@@ -69,6 +69,14 @@ in `build/boot-harness-rs/matrix-test/serial.log` was
 `Cathedral matrix: two identical worlds, local-only views, attenuated input and recovery passed`.
 The full desktop and cold-open qualification use the launcher below.
 
+The storage profile also passed on the same Omega revision with
+`python3 tools/boot-harness-rs/run.py --matrix-storage-test --release --timeout 180`.
+With 131 private pages, the storage provider had 21 of 419 physical frames left
+when the 123,808-byte installed fixture required a 31-page reply. Its 160-page
+grant leaves 35 of 448 frames for that reply. The guest passed scoped roots,
+recursive delegation and revocation, launches from the realm, sibling launches,
+and provider replacement.
+
 ### Shared Omega desktop launcher (qualification)
 
 `tools/boot-harness-rs/desktop_composition.py` now owns the previously test-local
