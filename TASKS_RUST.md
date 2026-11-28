@@ -45,6 +45,10 @@ IDs outside main's ancestry, but their content is already squash-merged as
 harness host tests passed during review. Do not merge that branch again based
 only on its unmerged commit IDs; no fresh native boot was run for this check.
 
+### Hosted policy checks on current Omega
+
+[The hosted desktop policy tests](tools/omega-user/policy-test/README.md) run the shipping Colors, Notes and Background state machines and Chooser keyboard decisions on Linux x86-64. Omega `115110a7` passed those assertions in Psi and as a native ELF. The stock matrix service and shared import-declaration reader also passed package checking. Fresh F5 qualification uses the desktop harness below.
+
 ### Shared Omega desktop launcher (qualification)
 
 `tools/boot-harness-rs/desktop_composition.py` now owns the previously test-local
