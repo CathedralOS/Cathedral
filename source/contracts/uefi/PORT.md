@@ -22,6 +22,13 @@ written through `LoadedImageAccess::discover`'s output. Omega
 that requirement. A successful calling-policy check alone does not establish
 the needed HandleProtocol result or execute the kernel.
 
+The x86-64 target selects its physical entry by the bundled
+`system/uefi_x86_64_entry.omg` requirement and package identity. Its table
+currently carries `console_out` and `boot_services` as `u64`. The kernel's
+richer table model still needs an admitted connection to that target entry.
+Omega specifies a typed console borrow for returning applications in its
+[UEFI entry specification](https://github.com/CathedralOS/Omega/blob/115110a7/wiki/spec/build/uefi_entry.md#returning-application-versus-os-handoff).
+
 ## Scope and status
 
 - Queue task: **UEFI-000**, reconciliation of existing declarations in
