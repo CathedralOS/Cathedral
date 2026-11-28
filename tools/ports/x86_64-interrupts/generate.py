@@ -29,16 +29,21 @@ header=['// SPDX-License-Identifier: MIT OR Apache-2.0','// Copyright 2017 Phili
 facts=header+['use x86_registers.omg;','use x86_idt_gate.omg;','']
 def omega_type(ty):
  return '|x86_registers|::'+ty if ty in ('SegmentSelector','RFlags') else ty
-for name,row in records.items():facts.append('pub data '+name+' [copy] { '+' '.join(f'{field}: {omega_type(ty)};' for field,ty,_ in row['fields'])+' }')
-facts+=['pub data PageFaultErrorCode [copy] { raw: u64; }','pub data DetachedIdt [copy] { entries: [|x86_idt_gate|::X86IdtGate; 256]; }','']
-for f in flags:facts.append(f'pub const PAGE_FAULT_{f["name"]}: PageFaultErrorCode = PageFaultErrorCode {{ raw: {f["value"]} }};')
-facts+=['pub const PAGE_FAULT_KNOWN_BITS: u64 = '+str(sum(f['value'] for f in flags))+';','pub const IDT_ENTRY_COUNT: u16 = 256;','pub const IDT_BYTE_LENGTH: u16 = 4096;','pub const IDT_BYTE_LIMIT: u16 = 4095;','']
+for name,row in records.items():facts.append('public data '+name+' [copy] { '+' '.join(f'{field}: {omega_type(ty)};' for field,ty,_ in row['fields'])+' }')
+facts+=['public data PageFaultErrorCode [copy] { raw: u64; }','public data DetachedIdt [copy] { entries: [|x86_idt_gate|::X86IdtGate; 256]; }','']
+for f in flags:facts.append(f'public const PAGE_FAULT_{f["name"]}: PageFaultErrorCode = PageFaultErrorCode {{ raw: {f["value"]} }};')
+facts+=['public const PAGE_FAULT_KNOWN_BITS: u64 = '+str(sum(f['value'] for f in flags))+';','public const IDT_ENTRY_COUNT: u16 = 256;','public const IDT_BYTE_LENGTH: u16 = 4096;','public const IDT_BYTE_LIMIT: u16 = 4095;','']
 emit(ROOT/'source/platform/drivers/facts/x86_interrupts.omg','\n'.join(facts))
 plans=header+['use {omega}/language/core/layout.omg;','']
 for name,row in records.items():
- plans+=['pub data '+name+'Layout {}','pub '+name+'Policy: '+name+'Layout satisfies |layout|::Layout;','pub machine '+name+'Layout::plan(schema: |layout|::Schema) -> |layout|::Plan satisfies |layout|::Layout::plan {','    let mut entries: [|layout|::FieldEntry; 64];']
- for i,(_,_,offset) in enumerate(row['fields']):plans.append(f'    entries[{i}] = |layout|::FieldEntry {{ key: schema.fields[{i}].key, placement: |layout|::FieldPlan::At {{ offset: {offset} }} }};')
- plans+=['    |layout|::Plan { entries: entries, entry_count: '+str(len(row['fields']))+', size_fixed: '+str(row['size'])+', size_is_dynamic: false, align: '+str(row['align'])+' }','}','']
+ plans += [
+  f'public {name}Policy<T> satisfies |layout|::FixedLayout<T> {{',
+  '    public machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan',
+  '    reaches none terminates {',
+  '        let mutable entries: [|layout|::FieldEntry; 64];',
+ ]
+ for i,(_,_,offset) in enumerate(row['fields']):plans.append(f'        entries[{i}] = |layout|::FieldEntry {{ key: schema.fields[{i}].key, representation: |layout|::FieldPlan::At {{ offset: {offset} }} }};')
+ plans+=['        |layout|::LayoutPlan { entries: entries, entry_count: '+str(len(row['fields']))+', size_fixed: '+str(row['size'])+', size_is_dynamic: false, align: '+str(row['align'])+' }','    }','}','']
 emit(ROOT/'source/platform/drivers/facts/interrupt_frame_layouts.omg','\n'.join(plans))
 code=header+['use {omega}/language/core/nat.omg;','use {facts}/x86_interrupts.omg;','use {facts}/x86_registers.omg;','']
 for name,row in records.items():

@@ -10,13 +10,9 @@ all64 requested bit positions, eight-byte size and eight-byte alignment.
 OMEGA_BIN=/path/to/omega tools/x86-page-table-layout-canary/run.sh
 ```
 
-The harness uses current application/package wiring and source checking. Fresh
-Omega eaa7993 passes13sources. The old jq assertion is retained as historical
-material; current Omega no longer emits the JSON artifacts it expected.
-The layout no longer returns a non-copy receiver-owned buffer: it constructs a
-local buffer under an explicit Layout witness. No runtime storage is granted.
-
-A local schema is needed to distinguish policy normalization from the current
-imported plan-laid private-field visibility limitation. Native emitted geometry
-is not measured, and no table installation, frame ownership or TLB operation is
-claimed. The separate numeric codec tests exercise the actual canonical type.
+The canary imports the current hardware-facts package and checks a local record
+against its fourteen-field policy. On Omega `115110a7f277`, the byte-position
+audit passes and the compiler stops at its fixed-layout validator with
+`Bits has no established fixed-field validation`. Native packed projection
+remains open. The existing numeric codecs exercise the semantic record
+independently of projection and hardware access.
