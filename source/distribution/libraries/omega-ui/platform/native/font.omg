@@ -13,123 +13,131 @@ use native_state.omg;
 public machine advance(character: i32, large: bool) -> i32 {
     |font_atlas|::advance(character, large)
 }
-public machine width(text: &[u8], count: u64, large: bool) -> i32 {
+public machine width(text: @[u8], count: u64, large: bool) -> i32 {
     transition { _ -> scan(text, count, large, 0u64, 0) }
-    machine scan(text: &[u8], count: u64, large: bool, index: u64, width: i32) -> i32 {
-        transition index < text.len && index < count && index < 8192u64 {
-            true -> step(text, count, large, index, width, text[index] as i32)
+    machine scan(text: @[u8], count: u64, large: bool, index: u64, width: i32) -> i32 {
+        transition index < text.length && index < count && index < 8192u64 {
+            true -> step(text, count, large, index, width, text[index] as i32),
             _ -> (width)
         }
     }
-    machine step(text: &[u8], count: u64, large: bool, index: u64, width: i32, character: i32) -> i32 requires index < 8192u64 {
+    machine step(text: @[u8], count: u64, large: bool, index: u64, width: i32, character: i32) -> i32 requires index < 8192u64 {
         transition { _ -> scan(text, count, large, index + 1u64, |types|::add_i32(width, advance(character, large))) }
     }
 }
-public machine prefix(editor: &|edit|::UiLineEdit, end: i32) -> i32 {
+public machine prefix(editor: @|edit|::UiLineEdit, end: i32) -> i32 {
     transition end >= 0 && end <= 128 {
-        true -> (width(&editor.bytes[0..(end as u64)], end as u64, false))
+        true -> (width(@editor.bytes[0..(end as u64)], end as u64, false)),
         _ -> (0)
     }
 }
-public machine hit(editor: &|edit|::UiLineEdit, x: i32) -> i32 {
+public machine hit(editor: @|edit|::UiLineEdit, x: i32) -> i32 {
     transition { _ -> scan(editor, x, 0, 0) }
-    machine scan(editor: &|edit|::UiLineEdit, x: i32, index: i32, width: i32) -> i32 {
+    machine scan(editor: @|edit|::UiLineEdit, x: i32, index: i32, width: i32) -> i32 {
         transition index >= 0 && index < editor.length && index < 128 {
-            true -> character(editor, x, index, width, editor.bytes[index] as i32)
+            true -> character(editor, x, index, width, editor.bytes[index] as i32),
             _ -> (index)
         }
     }
-    machine character(editor: &|edit|::UiLineEdit, x: i32, index: i32, width: i32, character: i32) -> i32 requires index >= 0 && index < 128 {
+    machine character(editor: @|edit|::UiLineEdit, x: i32, index: i32, width: i32, character: i32) -> i32 requires index >= 0 && index < 128 {
         let advance: i32 = advance(character, false);
         transition x < |types|::add_i32(width, advance / 2) {
-            true -> (index)
+            true -> (index),
             _ -> scan(editor, x, index + 1, |types|::add_i32(width, advance))
         }
     }
 }
-public machine measure(context: &mut |context|::UiContext) {
+public machine measure(context: @mutable |context|::UiContext) {
     transition { _ -> scan(context, 1) }
-    machine scan(context: &mut |context|::UiContext, index: i32) {
-        transition index > 0 && index < context.node_count && index < 128 { true -> node(context, index) _ -> done() }
+    machine scan(context: @mutable |context|::UiContext, index: i32) {
+        transition index > 0 && index < context.node_count && index < 128 { true -> node(context, index), _ -> done() }
     }
-    machine node(context: &mut |context|::UiContext, index: i32) requires index > 0 && index < 128 {
+    machine node(context: @mutable |context|::UiContext, index: i32) requires index > 0 && index < 128 {
         let large: bool = context.nodes[index].content_value >= 600 && context.nodes[index].style.height_px >= 28;
-        let text: &[u8] = |text|::view(&context.text_store, context.nodes[index].text);
-        let width: i32 = width(text, text.len, large);
+        let text: @[u8] = |text|::view(@context.text_store, context.nodes[index].text);
+        let width: i32 = width(text, text.length, large);
         |context|::set_text_metrics(context, index, width, |types|::select_i32(large, 32, 20));
         transition { _ -> scan(context, index + 1) }
     }
     machine done() {}
 }
-public machine paint(context: &|context|::UiContext, pixels: &mut [i32; 4096], row: i32, text_paint: &[|native_state|::NativeTextPaint; 128]) {
+public machine paint(context: @|context|::UiContext, pixels: @mutable [i32; 4096], row: i32, text_paint: @[|native_state|::NativeTextPaint; 128]) {
     transition { _ -> scan(context, pixels, row, text_paint, 1) }
-    machine scan(context: &|context|::UiContext, pixels: &mut [i32; 4096], row: i32, text_paint: &[|native_state|::NativeTextPaint; 128], index: i32) {
-        transition index > 0 && index < context.node_count && index < 128 { true -> node(context, pixels, row, text_paint, index) _ -> done() }
+    machine scan(context: @|context|::UiContext, pixels: @mutable [i32; 4096], row: i32, text_paint: @[|native_state|::NativeTextPaint; 128], index: i32) {
+        transition index > 0 && index < context.node_count && index < 128 { true -> node(context, pixels, row, text_paint, index), _ -> done() }
     }
-    machine node(context: &|context|::UiContext, pixels: &mut [i32; 4096], row: i32, text_paint: &[|native_state|::NativeTextPaint; 128], index: i32) requires index > 0 && index < 128 {
-        let rectangle: |types|::Rect = |context|::paint_rect(context, index);
-        let large: bool = context.nodes[index].content_value >= 600 && context.nodes[index].style.height_px >= 28;
-        let text: &[u8] = |text|::view(&context.text_store, context.nodes[index].text);
-        let height: i32 = |types|::select_i32(large, 32, 20);
-        let y: i32 = |types|::add_i32(rectangle.y as i32, |types|::max_i32(|types|::sub_i32(rectangle.h as i32, height) / 2, 0));
-        let centered: i32 = |types|::select_i32(context.nodes[index].text_align == 1, |types|::max_i32(|types|::sub_i32(rectangle.w as i32, context.nodes[index].intrinsic.w as i32) / 2, 0), 0);
-        let clip: |types|::Rect = text_clip(context, text_paint[index].field);
-        let x: i32 = |types|::sub_i32(|types|::add_i32(rectangle.x as i32, centered), text_paint[index].scroll);
-        let clip_left: i32 = clip.x as i32;
-        let clip_right: i32 = (clip.x + clip.w) as i32;
-        transition row >= y && row < |types|::add_i32(y, height) && text.len > 0u64 {
-            true -> label(context, pixels, row, text_paint, index, text, large, x, y, clip_left, clip_right, 0u64)
-            _ -> scan(context, pixels, row, text_paint, index + 1)
-        }
-    }
-    machine label(context: &|context|::UiContext, pixels: &mut [i32; 4096], row: i32, text_paint: &[|native_state|::NativeTextPaint; 128], index: i32, text: &[u8], large: bool, x: i32, y: i32, clip_left: i32, clip_right: i32, character: u64)
-    requires index > 0 && index < 128 {
-        transition character < text.len && character < 8192u64 {
-            true -> glyph(context, pixels, row, text_paint, index, text, large, x, y, clip_left, clip_right, character, text[character] as i32)
-            _ -> scan(context, pixels, row, text_paint, index + 1)
-        }
-    }
-    machine glyph(context: &|context|::UiContext, pixels: &mut [i32; 4096], row: i32, text_paint: &[|native_state|::NativeTextPaint; 128], index: i32, text: &[u8], large: bool, x: i32, y: i32, clip_left: i32, clip_right: i32, character: u64, byte: i32)
-    requires index > 0 && index < 128 && character < 8192u64 {
-        |font_atlas|::paint(byte, large, pixels, row, x, |types|::sub_i32(row, y), context.nodes[index].content_color, clip_left, clip_right);
-        transition { _ -> label(context, pixels, row, text_paint, index, text, large, |types|::add_i32(x, advance(byte, large)), y, clip_left, clip_right, character + 1u64) }
+    machine node(context: @|context|::UiContext, pixels: @mutable [i32; 4096], row: i32, text_paint: @[|native_state|::NativeTextPaint; 128], index: i32) requires index > 0 && index < 128 {
+        paint_node(context, pixels, row, text_paint, index);
+        transition { _ -> scan(context, pixels, row, text_paint, index + 1) }
     }
     machine done() {}
 }
-public machine glyph_row(pixels: &mut [i32; 4096], row: i32, glyph: &[u8], x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {
-    transition glyph.len >= 5u64 {
-        true -> metrics(pixels, row, glyph, x, local_y, color, clip_left, clip_right)
+
+machine paint_node(context: @|context|::UiContext, pixels: @mutable [i32; 4096], row: i32, text_paint: @[|native_state|::NativeTextPaint; 128], index: i32) requires index > 0 && index < 128 {
+    let rectangle: |types|::Rect = |context|::paint_rect(context, index);
+    let large: bool = context.nodes[index].content_value >= 600 && context.nodes[index].style.height_px >= 28;
+    let text: @[u8] = |text|::view(@context.text_store, context.nodes[index].text);
+    let height: i32 = |types|::select_i32(large, 32, 20);
+    let y: i32 = |types|::add_i32(rectangle.y as -Saturating, |types|::max_i32(|types|::sub_i32(rectangle.h as -Saturating, height) / 2, 0));
+    let centered: i32 = |types|::select_i32(context.nodes[index].text_align == 1, |types|::max_i32(|types|::sub_i32(rectangle.w as -Saturating, context.nodes[index].intrinsic.w as -Saturating) / 2, 0), 0);
+    let clip: |types|::Rect = text_clip(context, text_paint[index].field);
+    let x: i32 = |types|::sub_i32(|types|::add_i32(rectangle.x as -Saturating, centered), text_paint[index].scroll);
+    let clip_left: i32 = clip.x as -Saturating;
+    let clip_right: i32 = (clip.x + clip.w) as -Saturating;
+    let color: i32 = context.nodes[index].content_color;
+    let local_y: i32 = |types|::sub_i32(row, y);
+    transition row >= y && row < |types|::add_i32(y, height) && text.length > 0u64 {
+        true -> label(pixels, row, text, large, x, local_y, color, clip_left, clip_right, 0u64),
         _ -> done()
     }
-    machine metrics(pixels: &mut [i32; 4096], row: i32, glyph: &[u8], x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) requires glyph.len >= 5u64 {
+    machine label(pixels: @mutable [i32; 4096], row: i32, text: @[u8], large: bool, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32, character: u64) {
+        transition character < text.length && character < 8192u64 {
+            true -> glyph(pixels, row, text, large, x, local_y, color, clip_left, clip_right, character, text[character] as i32),
+            _ -> done()
+        }
+    }
+    machine glyph(pixels: @mutable [i32; 4096], row: i32, text: @[u8], large: bool, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32, character: u64, byte: i32)
+    requires character < 8192u64 {
+        |font_atlas|::paint(byte, large, pixels, row, x, local_y, color, clip_left, clip_right);
+        transition { _ -> label(pixels, row, text, large, |types|::add_i32(x, advance(byte, large)), local_y, color, clip_left, clip_right, character + 1u64) }
+    }
+    machine done() {}
+}
+
+public machine glyph_row(pixels: @mutable [i32; 4096], row: i32, glyph: @[u8], x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {
+    transition glyph.length >= 5u64 {
+        true -> metrics(pixels, row, glyph, x, local_y, color, clip_left, clip_right),
+        _ -> done()
+    }
+    machine metrics(pixels: @mutable [i32; 4096], row: i32, glyph: @[u8], x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) requires glyph.length >= 5u64 {
         let width: i32 = |types|::sub_i32(glyph[3] as i32, 64);
         let height: i32 = |types|::sub_i32(glyph[4] as i32, 64);
         let glyph_y: i32 = |types|::sub_i32(local_y, |types|::sub_i32(glyph[2] as i32, 64));
         transition glyph_y >= 0 && glyph_y < height && glyph_y < 32 && width > 0 {
-            true -> offset(pixels, row, glyph, |types|::add_i32(x, |types|::sub_i32(glyph[1] as i32, 64)), glyph_y, height, width, color, clip_left, clip_right)
+            true -> offset(pixels, row, glyph, |types|::add_i32(x, |types|::sub_i32(glyph[1] as i32, 64)), glyph_y, height, width, color, clip_left, clip_right),
             _ -> done()
         }
     }
-    machine offset(pixels: &mut [i32; 4096], row: i32, glyph: &[u8], x: i32, glyph_y: i32, height: i32, width: i32, color: i32, clip_left: i32, clip_right: i32) requires glyph_y >= 0 && glyph_y < 32 {
+    machine offset(pixels: @mutable [i32; 4096], row: i32, glyph: @[u8], x: i32, glyph_y: i32, height: i32, width: i32, color: i32, clip_left: i32, clip_right: i32) requires glyph_y >= 0 && glyph_y < 32 {
         let at: u64 = 5u64 + (glyph_y as u64) * 2u64;
-        transition at < glyph.len && at + 1u64 < glyph.len {
-            true -> located(pixels, row, glyph, x, height, width, color, clip_left, clip_right, at)
+        transition at < glyph.length && at + 1u64 < glyph.length {
+            true -> located(pixels, row, glyph, x, height, width, color, clip_left, clip_right, at),
             _ -> done()
         }
     }
-    machine located(pixels: &mut [i32; 4096], row: i32, glyph: &[u8], x: i32, height: i32, width: i32, color: i32, clip_left: i32, clip_right: i32, at: u64) requires at < glyph.len && at + 1u64 < glyph.len {
+    machine located(pixels: @mutable [i32; 4096], row: i32, glyph: @[u8], x: i32, height: i32, width: i32, color: i32, clip_left: i32, clip_right: i32, at: u64) requires at < glyph.length && at + 1u64 < glyph.length {
         let offset: i32 = |types|::add_i32(|types|::mul_i32(|types|::sub_i32(glyph[at] as i32, 33), 90), |types|::sub_i32(glyph[at + 1u64] as i32, 33));
         let start: i32 = |types|::add_i32(|types|::add_i32(5, |types|::mul_i32(height, 2)), offset);
-        transition start >= 0 { true -> runs(pixels, row, glyph, x, width, color, clip_left, clip_right, start as u64, 0) _ -> done() }
+        transition start >= 0 { true -> runs(pixels, row, glyph, x, width, color, clip_left, clip_right, start as u64, 0), _ -> done() }
     }
-    machine runs(pixels: &mut [i32; 4096], row: i32, glyph: &[u8], x: i32, width: i32, color: i32, clip_left: i32, clip_right: i32, at: u64, column: i32) {
-        transition column < width && at < 65534u64 && at + 1u64 < glyph.len {
-            true -> run(pixels, row, glyph, x, width, color, clip_left, clip_right, at, column)
+    machine runs(pixels: @mutable [i32; 4096], row: i32, glyph: @[u8], x: i32, width: i32, color: i32, clip_left: i32, clip_right: i32, at: u64, column: i32) {
+        transition column < width && at < 65534u64 && at + 1u64 < glyph.length {
+            true -> run(pixels, row, glyph, x, width, color, clip_left, clip_right, at, column),
             _ -> done()
         }
     }
-    machine run(pixels: &mut [i32; 4096], row: i32, glyph: &[u8], x: i32, width: i32, color: i32, clip_left: i32, clip_right: i32, at: u64, column: i32)
-    requires at < 65534u64 && at + 1u64 < glyph.len {
+    machine run(pixels: @mutable [i32; 4096], row: i32, glyph: @[u8], x: i32, width: i32, color: i32, clip_left: i32, clip_right: i32, at: u64, column: i32)
+    requires at < 65534u64 && at + 1u64 < glyph.length {
         let count: i32 = |types|::clamp_i32(|types|::sub_i32(glyph[at] as i32, 64), 1, 26);
         let alpha: i32 = |types|::mul_i32(|types|::clamp_i32(|types|::sub_i32(glyph[at + 1u64] as i32, 97), 0, 15), 100) / 15;
         span(pixels, row, |types|::add_i32(x, column), |types|::min_i32(count, |types|::sub_i32(width, column)), color, alpha, clip_left, clip_right);
@@ -137,25 +145,25 @@ public machine glyph_row(pixels: &mut [i32; 4096], row: i32, glyph: &[u8], x: i3
     }
     machine done() {}
 }
-public machine span(pixels: &mut [i32; 4096], row: i32, x: i32, count: i32, color: i32, alpha: i32, clip_left: i32, clip_right: i32) {
+public machine span(pixels: @mutable [i32; 4096], row: i32, x: i32, count: i32, color: i32, alpha: i32, clip_left: i32, clip_right: i32) {
     transition alpha > 0 && count > 0 {
-        true -> paint(pixels, row, |types|::max_i32(x, clip_left), |types|::min_i32(|types|::add_i32(x, count), clip_right), color, alpha)
+        true -> paint(pixels, row, |types|::max_i32(x, clip_left), |types|::min_i32(|types|::add_i32(x, count), clip_right), color, alpha),
         _ -> done()
     }
-    machine paint(pixels: &mut [i32; 4096], row: i32, x: i32, end: i32, color: i32, alpha: i32) {
-        transition x < end { true -> pixel(pixels, row, x, end, color, alpha) _ -> done() }
+    machine paint(pixels: @mutable [i32; 4096], row: i32, x: i32, end: i32, color: i32, alpha: i32) {
+        transition x < end { true -> pixel(pixels, row, x, end, color, alpha), _ -> done() }
     }
-    machine pixel(pixels: &mut [i32; 4096], row: i32, x: i32, end: i32, color: i32, alpha: i32) {
-        |raster|::blend_px_raw(pixels, row, x as i32 in Saturating, row as i32 in Saturating, color, alpha);
+    machine pixel(pixels: @mutable [i32; 4096], row: i32, x: i32, end: i32, color: i32, alpha: i32) {
+        |raster|::blend_px_raw(pixels, row, x as i32 +Saturating, row as i32 +Saturating, color, alpha);
         transition { _ -> paint(pixels, row, |types|::add_i32(x, 1), end, color, alpha) }
     }
     machine done() {}
 }
 
-machine text_clip(context: &|context|::UiContext, field: i32) -> |types|::Rect {
-    transition field > 0 && field < 128 { true -> field_rectangle(context, field) _ -> (|types|::Rect { x: 0, y: 0, w: context.width, h: context.height }) }
-    machine field_rectangle(context: &|context|::UiContext, field: i32) -> |types|::Rect requires field > 0 && field < 128 {
+machine text_clip(context: @|context|::UiContext, field: i32) -> |types|::Rect {
+    transition field > 0 && field < 128 { true -> field_rectangle(context, field), _ -> (|types|::Rect { x: 0 as +Saturating, y: 0 as +Saturating, w: context.width, h: context.height }) }
+    machine field_rectangle(context: @|context|::UiContext, field: i32) -> |types|::Rect requires field > 0 && field < 128 {
         let rectangle: |types|::Rect = |context|::node_rect(context, field);
-        |types|::Rect { x: rectangle.x + (12 as i32 in Saturating), y: rectangle.y, w: rectangle.w - (24 as i32 in Saturating), h: rectangle.h }
+        |types|::Rect { x: rectangle.x + (12 as i32 +Saturating), y: rectangle.y, w: rectangle.w - (24 as i32 +Saturating), h: rectangle.h }
     }
 }

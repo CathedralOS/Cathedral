@@ -27,8 +27,9 @@ editor or fixed field slots.
 Text uses grayscale coverage baked from bundled Inter fonts. Measurement, pointer
 caret placement and painting use the same advances. Regenerate the checked-in
 atlas from the Cathedral root with `python tools/omega-ui/bake_native_font.py`
-using Pillow; ordinary builds need
-no font runtime. Font digests/settings are in `font_atlas.json`.
+using the Pillow version recorded in `font_atlas.json`. The generator selects
+the basic single-glyph layout engine to reproduce the same advances across hosts.
+Ordinary builds consume the baked glyphs directly.
 
 The limits are explicit: 128 nodes including the root, eight nesting slots
 including the root, 8 KiB of frame text, 256 bytes per label, 128 bytes per editable

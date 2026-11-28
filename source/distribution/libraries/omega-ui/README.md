@@ -43,8 +43,8 @@ inspect its generated review and source diff, edit only the pending decisions,
 then run `python tools/omega-ui/dev.py resume --project <headless_test|gallery>`.
 Generated `omega.lock` files bind local source paths and stay out of Git.
 
-`test` runs the headless program with `omega run --both`, comparing Terminal Psi
-and native execution. `gallery` produces `build/omega-ui/gallery/omega-program.exe` and
+`test` runs the headless program in Terminal Psi, builds the native executable,
+and checks that both runs succeed. `gallery` produces `build/omega-ui/gallery/omega-program.exe` and
 deploys its font assets. `snapshots` runs that image's `OMEGA_HEADLESS` route,
 checking input, keyboard focus, redraw invalidation, task layouts, and filtering
 before writing captures to `build/omega-ui/gallery/`. The native route also alternates
