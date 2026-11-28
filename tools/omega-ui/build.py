@@ -47,6 +47,19 @@ def fingerprint(library, compiler):
     return inputs
 
 
+def component_description(source, symbol, build_manifest):
+    if not build_manifest:
+        return source.with_suffix('.so.component')
+    manifest = source.parent / 'omega-components.tsv'
+    lines = manifest.read_text(encoding='utf-8').splitlines()
+    if len(lines) != 2 or lines[0] != 'omega-native-components-v1':
+        raise ValueError('the probe requires a native manifest with one component')
+    row = lines[1].split('\t')
+    if len(row) != 3 or not row[0] or row[1:] != [source.name, symbol]:
+        raise ValueError('native manifest does not match the exported component')
+    return manifest
+
+
 def prepare(compiler=None):
     library = LIBRARY.resolve()
     required = ('src', 'platform/native', 'tests/native_component/layout/main.omg',
@@ -99,7 +112,7 @@ def prepare(compiler=None):
             f'.set omega_ui_{name}, omega_ui_{name}_base + {entry}',
         ])
         manifest['exports'][name] = {'entry': entry, 'symbol': symbol, 'bytes': len(body), 'component': source.name,
-                                     'component_sha256': digest(source), 'description_sha256': digest(source.with_suffix('.so.component'))}
+                                     'component_sha256': digest(source), 'description_sha256': digest(component_description(source, symbol, cli.build_manifest))}
         manifest['outputs'][blob.name] = digest(blob)
         rust.extend([f'pub const {name.upper()}_ENTRY: usize = {entry};',
                      f'pub static {name.upper()}_BYTES: &[u8] = include_bytes!(r#"{blob.as_posix()}"#);'])
