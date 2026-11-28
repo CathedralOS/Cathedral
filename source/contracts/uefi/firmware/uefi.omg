@@ -1,8 +1,9 @@
 // The UEFI x86-64 boot ABI Cathedral targets at hand-off — transcribed from the
 // UEFI specification (cross-check: reference_code/rust-osdev/uefi-rs). These are
 // FOREIGN structs, so they are plain `data` (firmware structs never cross a
-// schema-evolution edge → no identity numbers). The hosted layout test checks
-// their current x86-64 storage. The physical adapter needs an explicit foreign layout.
+// schema-evolution edge → no identity numbers). The header and console use
+// explicit x86-64 layouts. The rich System Table still needs a representation
+// of its two stored firmware borrows at physical entry.
 // The package Build binds each firmware requirement to the reflected field
 // of its table. The calling policy places the native arguments.
 //
@@ -47,7 +48,9 @@ established by UefiPhysicalEntry::enter;
 // the field to call. The string argument is a
 // null-terminated [u16] (CHAR16*, UCS-2).
 
-public data TextOutputProtocol {
+public data TextOutputProtocol = |layout|::LayoutStorage<TextOutputFields, TextOutputProtocolX64Layout>;
+
+public data TextOutputFields {
     reset:         address;   // EFI_TEXT_RESET (unused; present so output_string's offset is right)
     output_string: address;   // EFI_TEXT_STRING — bound below
     // test_string, query_mode, set_mode, … follow (unread at milestone 1).
@@ -71,7 +74,9 @@ public boundary trait SimpleTextOutput: |calling|::Calling<|policies|::ReceiverC
 // needs are named; the trailing service pointers are spec-defined and unread at
 // milestone 1.
 
-public data EfiTableHeader {
+public data EfiTableHeader = |layout|::LayoutStorage<EfiTableHeaderFields, EfiTableHeaderX64Layout>;
+
+public data EfiTableHeaderFields {
     signature:   u64;
     revision:    u32;
     header_size: u32;
@@ -136,3 +141,26 @@ public boundary trait UefiApplication<Role>:
 // provide disjoint image/storage roots before crossing ProgramStorageEntry.
 // Cathedral's Main::run is ordinary checked code with explicit context;
 // declaring this schema alone neither installs it nor vouches for its inputs.
+
+public EfiTableHeaderX64Layout satisfies |layout|::FixedLayout<EfiTableHeaderFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none terminates {
+        let mutable fields: [|layout|::FieldEntry; 64];
+        fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        fields[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 12 } };
+        fields[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 16 } };
+        fields[4] = |layout|::FieldEntry { key: schema.fields[4].key, representation: |layout|::FieldPlan::At { offset: 20 } };
+        |layout|::LayoutPlan { entries: fields, entry_count: 5, size_fixed: 24, size_is_dynamic: false, align: 8 }
+    }
+}
+
+public TextOutputProtocolX64Layout satisfies |layout|::FixedLayout<TextOutputFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none terminates {
+        let mutable fields: [|layout|::FieldEntry; 64];
+        fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        |layout|::LayoutPlan { entries: fields, entry_count: 2, size_fixed: 16, size_is_dynamic: false, align: 8 }
+    }
+}
