@@ -10,9 +10,12 @@ argument placement and the physical and semantic entry plans. The
 policies. The [raw](raw) inventory and [memory](memory) package have separate
 roots so raw declarations do not enter the kernel ABI compilation.
 
-To review the firmware source with its compiler's bundled system library, run
+The source check on Omega `115110a7` compiled 56 source files with the bundled
+system library. The dependency package review then checked the output
+contract for publication. To reproduce both results, run
 
 ```sh
+omega --check --target uefi_x86_64 source/contracts/uefi/firmware/build.omg
 omega packages update --project source/contracts/uefi/firmware --target uefi_x86_64
 ```
 
