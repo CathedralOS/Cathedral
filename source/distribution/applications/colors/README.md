@@ -64,3 +64,12 @@ draining multiple queued batches after one wake, with owner progress between
 batches. The desktop harness additionally
 checks successful saves and cold reopen; nested testing checks that inner and
 outer Colors remain independent. Kernel-lab probes still use the old Rust library.
+
+The [hosted policy test](../../../../tools/omega-user/policy-test) executes the shipped state machine through service acquisition and the read of an existing MC01 document. From the Cathedral root, run:
+
+```sh
+omega packages update --project tools/omega-user/policy-test --target linux_x86_64
+omega run --target linux_x86_64 tools/omega-user/policy-test/build.omg
+omega build --target linux_x86_64 --build-dir build/desktop-policy-test tools/omega-user/policy-test/build.omg
+build/desktop-policy-test/omega-program
+```
