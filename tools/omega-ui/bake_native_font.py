@@ -51,13 +51,13 @@ def main():
               'use {omega_ui}/types.omg;', 'use font.omg;',
               'data GlyphSpan { begin: u64; end: u64; }',
               'public machine advance(character: i32, large: bool) -> i32 {',
-              '    transition large { true -> (large_advance(character)) _ -> (body_advance(character)) }', '}',
-              'public machine paint(character: i32, large: bool, pixels: &mut [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {',
-              '''    transition large { true -> large_row(character, pixels, row, x, local_y, color, clip_left, clip_right) _ -> body_row(character, pixels, row, x, local_y, color, clip_left, clip_right) }
-    machine large_row(character: i32, pixels: &mut [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {
+              '    transition large { true -> (large_advance(character)), _ -> (body_advance(character)) }', '}',
+              'public machine paint(character: i32, large: bool, pixels: @mutable [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {',
+              '''    transition large { true -> large_row(character, pixels, row, x, local_y, color, clip_left, clip_right), _ -> body_row(character, pixels, row, x, local_y, color, clip_left, clip_right) }
+    machine large_row(character: i32, pixels: @mutable [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {
         large_paint(character, pixels, row, x, local_y, color, clip_left, clip_right);
     }
-    machine body_row(character: i32, pixels: &mut [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {
+    machine body_row(character: i32, pixels: @mutable [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {
         body_paint(character, pixels, row, x, local_y, color, clip_left, clip_right);
     }''', '}']
     records = []
@@ -66,7 +66,8 @@ def main():
         ('large', 'Inter-SemiBold.ttf', 24, 32, 25),
     ):
         path = LIBRARY / 'assets/fonts/inter' / filename
-        font = ImageFont.truetype(str(path), size * 4)
+        # Keep single-glyph advances identical on hosts with optional RAQM support.
+        font = ImageFont.truetype(str(path), size * 4, layout_engine=ImageFont.Layout.BASIC)
         data = {character: glyph(font, chr(character), height, baseline) for character in range(32, 127)}
         atlas = ''.join(data.values())
         starts = [0]
@@ -75,46 +76,55 @@ def main():
         offsets = ''.join(chr(33 + offset // 8100) + chr(33 + offset // 90 % 90) + chr(33 + offset % 90) for offset in starts)
         advances = ''.join(encoded[0] for encoded in data.values())
         output.extend([f'machine {name}_advance(character: i32) -> i32 {{',
-                       f'    let advances: &[u8] = {json.dumps(advances)};',
+                       f'    let advances: @[u8] = {json.dumps(advances)};',
                        '    table_advance(character, advances)', '}',
-                       f'machine {name}_paint(character: i32, pixels: &mut [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {{',
-                       f'    let atlas: &[u8] = {json.dumps(atlas)};',
-                       f'    let offsets: &[u8] = {json.dumps(offsets)};',
+                       f'machine {name}_paint(character: i32, pixels: @mutable [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {{',
+                       f'    let atlas: @[u8] = {json.dumps(atlas)};',
+                       f'    let offsets: @[u8] = {json.dumps(offsets)};',
                        '    atlas_paint(character, offsets, atlas, pixels, row, x, local_y, color, clip_left, clip_right);', '}'])
         records.append({'font': path.relative_to(LIBRARY).as_posix(), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                         'size': size, 'line_height': height, 'baseline': baseline, 'glyphs': 95,
                         'encoded_bytes': sum(map(len, data.values()))})
-    output.extend(['''machine table_advance(character: i32, advances: &[u8]) -> i32 {
+    output.extend(['''machine table_advance(character: i32, advances: @[u8]) -> i32 {
     let index: i32 = |types|::select_i32(character >= 32 && character <= 126, |types|::sub_i32(character, 32), 31);
-    transition index >= 0 && index < 95 && (index as u64) < advances.len {
-        true -> (|types|::sub_i32(advances[index as u64] as i32, 64))
+    transition index >= 0 && index < 95 && (index as u64) < advances.length {
+        true -> (|types|::sub_i32(advances[index as u64] as i32, 64)),
         _ -> (0)
     }
 }
-machine atlas_paint(character: i32, offsets: &[u8], atlas: &[u8], pixels: &mut [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {
+machine atlas_paint(character: i32, offsets: @[u8], atlas: @[u8], pixels: @mutable [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32) {
     let span: GlyphSpan = lookup(character, offsets);
-    transition span.begin <= span.end && span.end <= atlas.len {
-        true -> draw(atlas, pixels, row, x, local_y, color, clip_left, clip_right, span)
+    transition span.begin <= span.end && span.end <= atlas.length {
+        true -> draw(atlas, pixels, row, x, local_y, color, clip_left, clip_right, span),
         _ -> done()
     }
-    machine draw(atlas: &[u8], pixels: &mut [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32, span: GlyphSpan)
-    requires span.begin <= span.end && span.end <= atlas.len {
-        |font|::glyph_row(pixels, row, &atlas[span.begin..span.end], x, local_y, color, clip_left, clip_right);
+    machine draw(atlas: @[u8], pixels: @mutable [i32; 4096], row: i32, x: i32, local_y: i32, color: i32, clip_left: i32, clip_right: i32, span: GlyphSpan)
+    requires span.begin <= span.end && span.end <= atlas.length {
+        |font|::glyph_row(pixels, row, @atlas[span.begin..span.end], x, local_y, color, clip_left, clip_right);
     }
     machine done() {}
 }
-machine lookup(character: i32, offsets: &[u8]) -> GlyphSpan {
-    let index: i32 = |types|::select_i32(character >= 32 && character <= 126, |types|::sub_i32(character, 32), 31);
-    transition index >= 0 && index < 95 { true -> position(index, offsets) _ -> (GlyphSpan { begin: 0u64, end: 0u64 }) }
-    machine position(index: i32, offsets: &[u8]) -> GlyphSpan requires index >= 0 && index < 95 {
-        let at: u64 = (index as u64) * 3u64;
-        transition at + 5u64 < offsets.len { true -> bounds(offsets, at) _ -> (GlyphSpan { begin: 0u64, end: 0u64 }) }
+machine offset_digit(offsets: @[u8], at: u64) -> i32 {
+    transition at < offsets.length {
+        true -> read(offsets, at),
+        _ -> (-1)
     }
-    machine bounds(offsets: &[u8], at: u64) -> GlyphSpan requires at <= 282u64 && at + 5u64 < offsets.len {
-        let begin: i32 = |types|::add_i32(|types|::add_i32(|types|::mul_i32(|types|::sub_i32(offsets[at] as i32, 33), 8100), |types|::mul_i32(|types|::sub_i32(offsets[at + 1u64] as i32, 33), 90)), |types|::sub_i32(offsets[at + 2u64] as i32, 33));
-        let end: i32 = |types|::add_i32(|types|::add_i32(|types|::mul_i32(|types|::sub_i32(offsets[at + 3u64] as i32, 33), 8100), |types|::mul_i32(|types|::sub_i32(offsets[at + 4u64] as i32, 33), 90)), |types|::sub_i32(offsets[at + 5u64] as i32, 33));
+    machine read(offsets: @[u8], at: u64) -> i32 requires at < offsets.length {
+        |types|::sub_i32(offsets[at] as i32, 33)
+    }
+}
+machine lookup(character: i32, offsets: @[u8]) -> GlyphSpan {
+    let index: i32 = |types|::select_i32(character >= 32 && character <= 126, |types|::sub_i32(character, 32), 31);
+    transition index >= 0 && index < 95 { true -> position(index, offsets), _ -> (GlyphSpan { begin: 0u64, end: 0u64 }) }
+    machine position(index: i32, offsets: @[u8]) -> GlyphSpan requires index >= 0 && index < 95 {
+        let at: u64 = (index as u64) * 3u64;
+        transition at + 5u64 < offsets.length { true -> bounds(offsets, at), _ -> (GlyphSpan { begin: 0u64, end: 0u64 }) }
+    }
+    machine bounds(offsets: @[u8], at: u64) -> GlyphSpan requires at <= 282u64 && at + 5u64 < offsets.length {
+        let begin: i32 = |types|::add_i32(|types|::add_i32(|types|::mul_i32(offset_digit(offsets, at), 8100), |types|::mul_i32(offset_digit(offsets, at + 1u64), 90)), offset_digit(offsets, at + 2u64));
+        let end: i32 = |types|::add_i32(|types|::add_i32(|types|::mul_i32(offset_digit(offsets, at + 3u64), 8100), |types|::mul_i32(offset_digit(offsets, at + 4u64), 90)), offset_digit(offsets, at + 5u64));
         transition begin >= 0 && begin <= 65536 && end >= 0 && end <= 65536 && end >= begin {
-            true -> (GlyphSpan { begin: begin as u64, end: end as u64 })
+            true -> (GlyphSpan { begin: begin as u64, end: end as u64 }),
             _ -> (GlyphSpan { begin: 0u64, end: 0u64 })
         }
     }
