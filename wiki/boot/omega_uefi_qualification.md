@@ -1,11 +1,36 @@
 # Omega UEFI boot qualification
 
-Cathedral's Omega kernel now builds with reviewed Git dependencies, leaves UEFI
-firmware and wakes ordinary kernel code eight times from timer interrupts. Two
-fresh QEMU/OVMF boots passed: one ran undisturbed; the other checked eight actual
+On the November 8 toolchain, Cathedral's Omega kernel built with reviewed Git
+dependencies, left UEFI firmware and woke ordinary kernel code eight times from
+timer interrupts. Two fresh QEMU/OVMF boots passed: one ran undisturbed; the other checked eight actual
 interrupt returns and the retained tables, stacks and context. This qualifies a
 single-CPU kernel boot milestone. Scheduling, persistent kernel mappings, a
 desktop, SMP and physical hardware remain unfinished.
+
+## Physical entry on current Omega, 2026-11-28 UTC
+
+Omega `115110a7f27762f672e95686aca36d03cfb464f6` built the
+[firmware-arrival fixture](../../tools/boot-harness/firmware-arrival/main.omg)
+as a 4,096-byte x86-64 PE32+ EFI application. Its SHA-256 was
+`c0285cd271338b08b1faa6b1dfc8aced5ddc94f02e08ae05a2a1681fdfec2005`.
+QEMU 10.0.13 booted that fresh image on Q35 with one CPU using OVMF. The SHA-256
+of the OVMF code was
+`624e06de18b4fa535e90db7160d00d3d07d206422b89999bf1e27d920264e4e0`.
+
+The target's returning entry checked the System Table signature, minimum
+revision, header size, reserved field, CRC and nonzero Boot Services and console
+pointers. The OVMF serial log identified the disk and reported the status
+chosen after those checks passed.
+
+```text
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: failed to start Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0): Not Ready
+```
+
+Reproduce with `python3 tools/boot-harness/run.py --firmware-arrival`. This
+qualification used `--timeout 90`. The return occurs before any firmware
+service call, storage transfer or interrupt installation. The kernel timer
+receipt below was earned on its recorded earlier revision.
 
 ## Dependency build and timer boot, 2026-11-08 UTC
 
