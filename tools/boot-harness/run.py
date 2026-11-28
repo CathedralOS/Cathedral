@@ -194,6 +194,7 @@ def main(arguments=None):
         if options.prepare:
             run_checked(command + ['packages', 'update', '--project', str(entry.parent), '--target', target],
                         cwd=compiler_directory)
+        command = command + ['build']
         if options.timings:
             command = command + ['--timings']
         # Keep platform assumptions explicit. Omega checks the selected records
