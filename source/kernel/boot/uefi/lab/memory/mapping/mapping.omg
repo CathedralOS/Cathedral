@@ -1,3 +1,5 @@
+use {boot_storage}/inactive_tables.omg;
+use {omega}/language/core/access/access.omg;
 use {boot_storage}/page_storage.omg;
 use {boot_storage}/region_storage.omg;
 use {omega}/language/core/assembly.omg;
@@ -6,7 +8,6 @@ use {arch}/isa/x86_64/memory/memory.omg;
 use {omega}/language/core/extent.omg;
 use {omega}/language/core/layout.omg;
 use lab/memory/mapping/firmware/firmware.omg;
-use lab/memory/page.omg;
 use memory/profile.omg;
 use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/activation.omg;
@@ -36,14 +37,14 @@ data MappingAttempt {
 }
 
 
-public machine retired(attempt: @MappingAttempt) -> bool {
+machine retired(attempt: @MappingAttempt) -> bool {
     transition attempt {
         MappingAttempt::Retired { padding, mapping, verified } -> true,
         _ -> false
     }
 }
 
-public machine verified(attempt: @MappingAttempt) -> bool {
+machine verified(attempt: @MappingAttempt) -> bool {
     transition attempt {
         MappingAttempt::Retired { padding, mapping, verified } -> verified,
         _ -> false
@@ -63,10 +64,10 @@ requires address::Bound == 18446744073709551616
 // Prepare from real retained snapshots; retire Stable construction; program
 // External tables; activate; exercise the virtual alias; restore CR3; then
 // read every physical page. Every recoverable refusal returns all claims.
-public machine run(tables: BootPageTables, destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
+machine run(tables: BootPageTables, destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
                              inventory: @|firmware|::FirmwareTableInventory, firmware_root: u64) -> MappingAttempt
 requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply + |assembly|::MachineControl + |activation|::BootTranslation
+reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |assembly|::MachineControl + |activation|::BootTranslation
 crashes Abort
 {
     let root: u64 = root(@tables.reservation.tables);
@@ -135,13 +136,17 @@ crashes Abort
     machine retire_resident(padding: MappingPadding,
                           source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_storage|::MappingRegionPlacement, |region_storage|::MappingRegion>,
                           destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
-                          tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|memory|::InactivePageTablePlacement, |memory|::InactivePageTables>,
+                          tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|inactive_tables|::InactivePageTablePlacement, |inactive_tables|::InactivePageTables>,
                           firmware_root: u64, image: |clone|::X86ClonedPageTables) -> MappingAttempt
     requires address::Bound == 18446744073709551616
     {
-        transition |layout|::NativeAccess::<|memory|::InactivePageTablePlacement, |memory|::InactivePageTables, |memory|::InactivePageTableStorage, |profile|::BootMemory>::move_out(tables) {
-            |layout|::AccessExtraction::Moved { storage, value } -> program(padding, source, destination, storage, firmware_root, image)
-        }
+        let released: |layout|::AccessReturn<
+            |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+            |inactive_tables|::InactivePageTables
+        > = |access|::move_out_owned::<
+            |inactive_tables|::InactivePageTablePlacement, |inactive_tables|::InactivePageTables
+        >(tables);
+        program(padding, source, destination, released.source, firmware_root, image)
     }
     machine program(padding: MappingPadding,
                   source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_storage|::MappingRegionPlacement, |region_storage|::MappingRegion>,

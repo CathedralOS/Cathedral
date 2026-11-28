@@ -45,10 +45,10 @@ HardwareTableProfileProvider satisfies HardwareTableSupply {
 // through the External-only policy before publishing the new root. Vacancy
 // here means absence of an Omega resident, not zero bytes or absence of the
 // hardware's page-table representation. No Stable view crosses publication.
-public machine program(storage: @mutable |extent|::Extent in |extent|::Extent::Granted, image: @|clone|::X86ClonedPageTables) -> bool
+machine program(storage: @mutable |extent|::Extent in |extent|::Extent::Granted, image: @|clone|::X86ClonedPageTables) -> bool
 requires storage in |extent|::Extent::Vacant
 ensures storage in |extent|::Extent::Vacant
-reaches |layout|::ResourceProfileSupply
+reaches |layout|::ResourceProfileSupply<HardwareTableMemory>
 {
     transition |access|::view_extent_mut::<|table_storage|::HardwareTableStorage in |table_storage|::X86ClonedPageTables::HardwareVisible, HardwareTableMemory>(storage) {
         |layout|::AccessOutcome::Ready { view } -> write(view, image, 0),
@@ -67,10 +67,10 @@ reaches |layout|::ResourceProfileSupply
                image: @|clone|::X86ClonedPageTables, next: u64) -> bool
     requires next < 512
     {
-        |layout|::write(@mutable view.pml4[next], image.pml4[next]);
-        |layout|::write(@mutable view.pdpt[next], image.pdpt[next]);
-        |layout|::write(@mutable view.pd[next], image.pd[next]);
-        |layout|::write(@mutable view.pt[next], image.pt[next]);
+        view.pml4[next] = image.pml4[next];
+        view.pdpt[next] = image.pdpt[next];
+        view.pd[next] = image.pd[next];
+        view.pt[next] = image.pt[next];
         transition { _ -> write(view, image, next + 1) }
     }
     machine verify(view: @mutable |table_storage|::HardwareTableStorage in |table_storage|::X86ClonedPageTables::HardwareVisible,
@@ -86,10 +86,10 @@ reaches |layout|::ResourceProfileSupply
                   image: @|clone|::X86ClonedPageTables, next: u64, matched: bool) -> bool
     requires next < 512
     {
-        let root: u64 = |layout|::read(@view.pml4[next]);
-        let pointer: u64 = |layout|::read(@view.pdpt[next]);
-        let directory: u64 = |layout|::read(@view.pd[next]);
-        let leaf: u64 = |layout|::read(@view.pt[next]);
+        let root: u64 = view.pml4[next];
+        let pointer: u64 = view.pdpt[next];
+        let directory: u64 = view.pd[next];
+        let leaf: u64 = view.pt[next];
         let same: bool = root == image.pml4[next] && pointer == image.pdpt[next] &&
             directory == image.pd[next] && leaf == image.pt[next];
         transition { _ -> verify(view, image, next + 1, matched && same) }
@@ -104,7 +104,7 @@ reaches |layout|::ResourceProfileSupply
 machine observe(inventory: @|firmware|::FirmwareTableInventory, address: u64)
     -> |clone|::X86ObservedTablePage
 requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply
+reaches |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
     let index: u64 = |firmware|::find(inventory, address);
     transition index < 2048 {
@@ -145,7 +145,7 @@ reaches |layout|::ResourceProfileSupply
 machine child(inventory: @|firmware|::FirmwareTableInventory, word: u64, level: u64)
     -> |clone|::X86ObservedTablePage
 requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply
+reaches |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
     transition |walk|::classify(word, level) {
         |walk|::X86TableEntryRoute::Link { address } -> observe(inventory, address),
@@ -162,11 +162,11 @@ data MappingCloneResult {
     case Ready(tables: |clone|::X86ClonedPageTables);
 }
 
-public machine clone(inventory: @|firmware|::FirmwareTableInventory, firmware_root: u64,
+machine clone(inventory: @|firmware|::FirmwareTableInventory, firmware_root: u64,
                               new_root: u64, target: u64, virtual_address: u64, length: u64)
     -> MappingCloneResult
 requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply
+reaches |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
     transition |geometry|::x86_decompose_bootstrap_virtual_address(virtual_address) {
             |geometry|::X86BootstrapVirtualAddressCheck::Canonical { indices } -> observe(inventory, firmware_root, new_root, target, length, indices),

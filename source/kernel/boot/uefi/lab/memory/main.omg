@@ -1,3 +1,4 @@
+use {boot_storage}/word_storage.omg;
 use {boot_storage}/page_storage.omg;
 use {boot_storage}/region_storage.omg;
 use {omega}/language/core/foundation.omg as proof;
@@ -11,7 +12,7 @@ use {bootstrap_interrupts}/registrar.omg;
 use lab/memory/diagnostics/markers.omg;
 
 use {arch}/isa/x86_64/memory/memory.omg;
-use {paging_profile}/profile.omg;
+use {paging}/profile.omg;
 use {arch}/isa/x86_64/interrupts/segments.omg;
 use {arch}/isa/x86_64/interrupts/task_state.omg;
 use {arch}/isa/x86_64/interrupts/selectors.omg;
@@ -31,7 +32,6 @@ use lab/memory/mapping/firmware/root.omg;
 use lab/memory/mapping/firmware/firmware.omg;
 use lab/memory/mapping/mapping.omg;
 use lab/memory/mapping/activation.omg;
-use lab/memory/mapping/region.omg;
 
 data KernelState {
     entered: bool;
@@ -42,11 +42,9 @@ data KernelState {
     boot_information: |handoff|::BootInformation;
 }
 
-data Kernel {}
-
 // The privileged observer belongs to this boot composition. The shared core
 // predicate consumes only a sample and grants no machine or mapping authority.
-uefi_x86_64 machine Kernel::observe_paging() -> |profile|::BootstrapPagingProfile
+uefi_x86_64 machine observe_paging() -> |profile|::BootstrapPagingProfile
 reaches |assembly|::MachineControl
 {
     let mutable control0: u64 = 0;
@@ -81,13 +79,13 @@ BootVacantStorageProvider satisfies |extent|::VacantContentTransfer {
 // Start with the two roots supplied by the boot bridge and ordinary zeroed
 // local state. This activation owns the context for the kernel's lifetime;
 // selecting the entry neither allocates a context nor grants either root.
-public machine start(image: |extent|::Extent in |extent|::Extent::Granted, initial_storage: |extent|::Extent in |extent|::Extent::Granted)
+machine start(image: |extent|::Extent in |extent|::Extent::Granted, initial_storage: |extent|::Extent in |extent|::Extent::Granted)
 requires address::Bound == 18446744073709551616
-reaches |assembly|::PortIo + |assembly|::MachineControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply + |layout|::AccessLifecycle + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
+reaches |assembly|::PortIo + |assembly|::MachineControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|memory_profile|::BootMemory> + |layout|::AccessLifecycle<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord> + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
 invokes |extent|::ExtentRootProvider
 invokes |extent|::VacantContentTransfer
-invokes |layout|::ResourceProfileSupply
-invokes |layout|::AccessLifecycle
+invokes |layout|::ResourceProfileSupply<|memory_profile|::BootMemory>
+invokes |layout|::AccessLifecycle<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>
 invokes |activation|::BootVirtualReservation
 invokes |activation|::BootTranslation
 invokes |segments|::SegmentTablePreparation
@@ -109,11 +107,11 @@ crashes Trap
 machine enter(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                       initial_storage: |extent|::Extent in |extent|::Extent::Granted)
 requires address::Bound == 18446744073709551616
-reaches |assembly|::PortIo + |assembly|::MachineControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply + |layout|::AccessLifecycle + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
+reaches |assembly|::PortIo + |assembly|::MachineControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|memory_profile|::BootMemory> + |layout|::AccessLifecycle<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord> + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
 invokes |extent|::ExtentRootProvider
 invokes |extent|::VacantContentTransfer
-invokes |layout|::ResourceProfileSupply
-invokes |layout|::AccessLifecycle
+invokes |layout|::ResourceProfileSupply<|memory_profile|::BootMemory>
+invokes |layout|::AccessLifecycle<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>
 invokes |activation|::BootVirtualReservation
 invokes |activation|::BootTranslation
 invokes |segments|::SegmentTablePreparation
@@ -471,7 +469,7 @@ crashes Trap
     {
         // This is an inactive candidate for a single virtual page, not a
         // replacement for the firmware mappings of our live image and stack.
-        let reservation: |memory|::PageTableReservation = |memory|::prepare::<|memory_profile|::BootMemory>(
+        let reservation: |memory|::PageTableReservation = |memory|::prepare(
             tail, @target as @|extent|::Extent in |extent|::Extent::Granted, 1073741824
         );
         let verified: bool = reservation.verified;
@@ -518,7 +516,7 @@ crashes Trap
                          pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables)
     requires address::Bound == 18446744073709551616
     {
-        let profile: |profile|::BootstrapPagingProfile = Kernel::observe_paging();
+        let profile: |profile|::BootstrapPagingProfile = observe_paging();
         transition |profile|::supported(@profile) {
             true -> paging_wait(context, image, pair, tables, 1000000),
             _ -> retain_tables(context, image, pair, tables)
