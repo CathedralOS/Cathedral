@@ -1,18 +1,26 @@
 //! Replay the real compiled app against controlled protocol peers. No Rust
 //! copy of app state: observations are IPC requests, pixels and durable bytes.
+#[cfg(windows)]
 use super::code::Code;
-use cathedral_omega_app::{Instance, Step};
+use cathedral_omega_app::Instance;
+#[cfg(windows)]
+use cathedral_omega_app::Step;
 use cathedral_platform_contracts::matrix as wire;
 use std::{collections::VecDeque, vec, vec::Vec};
+#[cfg(windows)]
 include!(env!("OMEGA_APP_CONSTANTS"));
 pub(super) const BLUE: u64 = 0x315ca8;
 pub(super) const GOLD: u64 = 0xd18b35;
 pub(super) const ERROR: u64 = (-5i64) as u64;
 pub(super) fn with_app(run: impl FnOnce(&mut Peer<'_>)) {
+    #[cfg(windows)]
     let code = Code::new(BYTES);
     // SAFETY: Packaging validated this pure export, RX-mapped until after app
     // and every borrowed buffer have dropped. Queries and step implement ABI 1.
+    #[cfg(windows)]
     let step: Step = unsafe { core::mem::transmute(code.address.add(ENTRY)) };
+    #[cfg(target_os = "linux")]
+    let step = crate::native::step();
     let mut state = [0; 512];
     let mut packet = vec![0u64; 4096];
     // SAFETY: Same live export, disjoint exclusive buffers of the required size.

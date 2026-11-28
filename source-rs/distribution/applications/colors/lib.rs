@@ -7,5 +7,7 @@ mod session;
 pub use session::{LEFT, Probe, RIGHT, run, run_services};
 #[cfg(test)]
 extern crate std;
-#[cfg(all(test, windows))]
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod native;
+#[cfg(all(test, any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
 mod tests;
