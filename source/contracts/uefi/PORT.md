@@ -29,7 +29,10 @@ richer table model still needs an admitted connection to that target entry.
 Omega specifies a typed console borrow for returning applications in its
 [UEFI entry specification](https://github.com/CathedralOS/Omega/blob/115110a7/wiki/spec/build/uefi_entry.md#returning-application-versus-os-handoff).
 
-## Scope and status
+## Historical UEFI-000 inventory
+
+The sections below record the September 2026 inventory. The Build roots and
+compiler results above describe the subsequent firmware contract migration.
 
 - Queue task: **UEFI-000**, reconciliation of existing declarations in
   `uefi.omg` and `boot_services.omg` before raw-contract extension.
