@@ -16,6 +16,8 @@ remain unfinished.
 
 The [hosted boot policy checks](../../../../tools/boot-harness/README.md#hosted-boot-policy-checks) run the geometry, paging and firmware-map code on Linux independently of a firmware boot.
 
+The boot kernel uses Omega’s `allocation_bump` package for its bounded extent strategy. This requires [Omega #6945](https://github.com/CathedralOS/Omega/pull/6945).
+
 The [storage package](../policy/storage) and [cloned table layout](../policy/x86_64-paging/table_storage.omg) own the fixed sizes, alignments and field offsets for their records. The [layout canary](../../../../tools/boot-harness/storage-layout/main.omg) checks the sizes and alignments of all eight representations through an external consumer. The boot owner defines the [access policies](memory/access) for its retained memory. The active firmware page table has a read-only external view. The cloned hardware tables and the temporary mapping each use an external read/write view.
 
 Start at [main.omg](main.omg), the selected physical firmware arrival. It
