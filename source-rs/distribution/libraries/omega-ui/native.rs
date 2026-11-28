@@ -1,7 +1,10 @@
 // The validated exports borrow opaque state; no Rust layout mirrors Omega data.
 use crate::Error;
 use core::marker::PhantomData;
-#[cfg(target_os = "none")]
+#[cfg(any(
+    target_os = "none",
+    all(test, target_os = "linux", target_arch = "x86_64")
+))]
 core::arch::global_asm!(include_str!(env!("OMEGA_UI_ASSEMBLY")));
 pub type Query = unsafe extern "sysv64" fn(u64) -> u64;
 pub type Apply = unsafe extern "sysv64" fn(*mut u8, *mut i32) -> u64;
@@ -38,7 +41,10 @@ impl<'code> Api<'code> {
         Ok((bytes as usize, alignment as usize))
     }
 }
-#[cfg(target_os = "none")]
+#[cfg(any(
+    target_os = "none",
+    all(test, target_os = "linux", target_arch = "x86_64")
+))]
 pub fn native_api() -> Api<'static> {
     unsafe extern "sysv64" {
         fn omega_ui_layout(kind: u64) -> u64;

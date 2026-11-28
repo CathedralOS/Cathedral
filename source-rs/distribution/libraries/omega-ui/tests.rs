@@ -1,58 +1,80 @@
 use super::*;
 use std::vec;
 
+#[cfg(windows)]
 include!(env!("OMEGA_UI_CONSTANTS"));
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn VirtualAlloc(address: *mut u8, bytes: usize, allocation: u32, protection: u32) -> *mut u8;
-    fn VirtualProtect(address: *mut u8, bytes: usize, protection: u32, previous: *mut u32) -> i32;
-    fn VirtualFree(address: *mut u8, bytes: usize, operation: u32) -> i32;
-    fn FlushInstructionCache(process: isize, address: *const u8, bytes: usize) -> i32;
-}
-struct Code {
-    address: *mut u8,
-}
-impl Code {
-    fn new(bytes: &[u8]) -> Self {
-        // SAFETY: The test owns this fresh mapping, copies the checked compiled
-        // component, then removes write access before invoking any entry.
-        unsafe {
-            let address = VirtualAlloc(core::ptr::null_mut(), bytes.len(), 0x3000, 4);
-            assert!(!address.is_null());
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len());
-            let mut previous = 0;
-            assert_ne!(VirtualProtect(address, bytes.len(), 0x20, &mut previous), 0);
-            assert_ne!(FlushInstructionCache(-1, address, bytes.len()), 0);
-            Self { address }
+#[cfg(windows)]
+mod windows {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualAlloc(
+            address: *mut u8,
+            bytes: usize,
+            allocation: u32,
+            protection: u32,
+        ) -> *mut u8;
+        fn VirtualProtect(
+            address: *mut u8,
+            bytes: usize,
+            protection: u32,
+            previous: *mut u32,
+        ) -> i32;
+        fn VirtualFree(address: *mut u8, bytes: usize, operation: u32) -> i32;
+        fn FlushInstructionCache(process: isize, address: *const u8, bytes: usize) -> i32;
+    }
+    pub(super) struct Code {
+        pub(super) address: *mut u8,
+    }
+    impl Code {
+        pub(super) fn new(bytes: &[u8]) -> Self {
+            // SAFETY: The test owns this fresh mapping, copies the checked compiled
+            // component, then removes write access before invoking any entry.
+            unsafe {
+                let address = VirtualAlloc(core::ptr::null_mut(), bytes.len(), 0x3000, 4);
+                assert!(!address.is_null());
+                core::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len());
+                let mut previous = 0;
+                assert_ne!(VirtualProtect(address, bytes.len(), 0x20, &mut previous), 0);
+                assert_ne!(FlushInstructionCache(-1, address, bytes.len()), 0);
+                Self { address }
+            }
+        }
+    }
+    impl Drop for Code {
+        fn drop(&mut self) {
+            // SAFETY: Every API/instance using this test-owned mapping is gone.
+            unsafe {
+                assert_ne!(VirtualFree(self.address, 0, 0x8000), 0);
+            }
         }
     }
 }
-impl Drop for Code {
-    fn drop(&mut self) {
-        // SAFETY: Every API/instance using this test-owned mapping is gone.
-        unsafe {
-            assert_ne!(VirtualFree(self.address, 0, 0x8000), 0);
-        }
-    }
-}
+
 fn aligned_bytes(words: &mut [u128]) -> &mut [u8] {
     // SAFETY: u128 has no padding; exclusive slice retains allocation lifetime.
     unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), words.len() * 16) }
 }
 
 pub(super) fn with_ui(run: impl FnOnce(&mut Ui<'_, '_>)) {
-    let layout = Code::new(LAYOUT_BYTES);
-    let frame = Code::new(FRAME_BYTES);
+    #[cfg(windows)]
+    let (layout, frame) = (
+        windows::Code::new(LAYOUT_BYTES),
+        windows::Code::new(FRAME_BYTES),
+    );
     // SAFETY: Checked pure exports remain RX-mapped until every instance drops.
+    #[cfg(windows)]
     let api = unsafe {
         Api::from_entries(
             core::mem::transmute::<*mut u8, Query>(layout.address.add(LAYOUT_ENTRY)),
             core::mem::transmute::<*mut u8, Apply>(frame.address.add(FRAME_ENTRY)),
         )
     };
+    #[cfg(target_os = "linux")]
+    let api = crate::native::native_api();
     let (size, alignment) = api.layout().unwrap();
     assert!(alignment <= 16);
+    #[cfg(windows)]
     std::println!(
         "native state: {size} bytes, frame code: {} bytes",
         FRAME_BYTES.len()
