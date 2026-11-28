@@ -22,6 +22,23 @@ python tools/omega-user/chooser_test.py --compiler path/to/new/omega.exe
 python -m unittest discover -s tools/omega-user -p "test_*.py"
 ```
 
+The four stock applications also have hosted tests at
+`source/distribution/applications/{background,chooser,colors,notes}/bridge/test`.
+Each test calls the shipped adapter with its host packet and checks the reported
+state size, alignment and protocol version. From the Cathedral root on Linux
+x86-64, select an Omega compiler in `OMEGA_BIN` and run the four projects.
+
+```sh
+set -e
+for app in background chooser colors notes; do
+    project="source/distribution/applications/$app/bridge/test"
+    "$OMEGA_BIN" packages update --target linux_x86_64 --project "$project"
+    "$OMEGA_BIN" run --target linux_x86_64 "$project/build.omg"
+    "$OMEGA_BIN" build --target linux_x86_64 --build-dir "build/host-adapters/$app" "$project/build.omg"
+    "build/host-adapters/$app/omega-program"
+done
+```
+
 The standalone producer is source
 `6310a4b16e2df3070548e6882f21f8667b93daa2`, the revision the nested-machine
 header form was qualified with, with [producer.patch](producer.patch)
