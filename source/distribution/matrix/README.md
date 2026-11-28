@@ -62,3 +62,5 @@ omega run --target linux_x86_64 tools/omega-user/matrix-policy-test/build.omg
 omega build --target linux_x86_64 --build-dir build/matrix-policy-test tools/omega-user/matrix-policy-test/build.omg
 build/matrix-policy-test/omega-program
 ```
+
+On x86-64 Linux, the Rust conformance suite links the packaged native export using the guest's assembly entry. From `source-rs/`, run `cargo test --locked -p cathedral-stock-matrix --lib` with `OMEGA_BIN` pointing to the selected compiler. The suite covers admission, caller identity, lifecycle, scope, configuration, launch, recovery, session progress and workspace switching.
