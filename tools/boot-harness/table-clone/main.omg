@@ -1,15 +1,15 @@
 // Expected exit: 0. Path-copying preserves off-path translations and permissions.
 // This is numeric policy only; no address or snapshot grants memory authority.
 
-use {arch}/isa/x86_64/memory/clone.omg;
+use {paging}/clone.omg;
 machine require(value: bool) crashes Trap {
-    transition value { true -> done() false -> wrong() }
+    transition value { true -> done(), false -> wrong() }
     machine done() {}
     machine wrong() { crash Trap; }
 }
 
 machine source(kind: u64, writable: bool) -> |clone|::X86PagingPathSnapshot {
-    let mut snapshot: |clone|::X86PagingPathSnapshot;
+    let mutable snapshot: |clone|::X86PagingPathSnapshot;
     snapshot.pml4.available = true;
     snapshot.pml4.address = 0x1000;
     snapshot.pml4.entries[511] = 0x9003;
@@ -23,41 +23,41 @@ machine source(kind: u64, writable: bool) -> |clone|::X86PagingPathSnapshot {
     snapshot.pt.address = 0x4000;
     snapshot.pt.entries[1] = 0x12345083;
     transition writable {
-        true -> root(snapshot, kind, 0x2003)
+        true -> root(snapshot, kind, 0x2003),
         _ -> root(snapshot, kind, 0x2001)
     }
     machine root(snapshot: |clone|::X86PagingPathSnapshot, kind: u64, word: u64) -> |clone|::X86PagingPathSnapshot {
-        let mut saved: |clone|::X86PagingPathSnapshot = snapshot;
+        let mutable saved: |clone|::X86PagingPathSnapshot = snapshot;
         saved.pml4.entries[0] = word;
         transition kind {
-            1 -> gigabyte(saved)
-            2 -> megabyte(saved)
-            3 -> four_kilobyte(saved)
+            1 -> gigabyte(saved),
+            2 -> megabyte(saved),
+            3 -> four_kilobyte(saved),
             _ -> absent(saved)
         }
     }
     machine gigabyte(snapshot: |clone|::X86PagingPathSnapshot) -> |clone|::X86PagingPathSnapshot {
-        let mut saved: |clone|::X86PagingPathSnapshot = snapshot;
+        let mutable saved: |clone|::X86PagingPathSnapshot = snapshot;
         saved.pdpt.entries[1] = 0x40001083; // 1 GiB leaf, PAT set.
         saved.pd.available = false;
         saved.pt.available = false;
         saved
     }
     machine megabyte(snapshot: |clone|::X86PagingPathSnapshot) -> |clone|::X86PagingPathSnapshot {
-        let mut saved: |clone|::X86PagingPathSnapshot = snapshot;
+        let mutable saved: |clone|::X86PagingPathSnapshot = snapshot;
         saved.pdpt.entries[1] = 0x3003;
         saved.pd.entries[0] = 0x20001083; // 2 MiB leaf, PAT set.
         saved.pt.available = false;
         saved
     }
     machine four_kilobyte(snapshot: |clone|::X86PagingPathSnapshot) -> |clone|::X86PagingPathSnapshot {
-        let mut saved: |clone|::X86PagingPathSnapshot = snapshot;
+        let mutable saved: |clone|::X86PagingPathSnapshot = snapshot;
         saved.pdpt.entries[1] = 0x3003;
         saved.pd.entries[0] = 0x4003;
         saved
     }
     machine absent(snapshot: |clone|::X86PagingPathSnapshot) -> |clone|::X86PagingPathSnapshot {
-        let mut saved: |clone|::X86PagingPathSnapshot = snapshot;
+        let mutable saved: |clone|::X86PagingPathSnapshot = snapshot;
         saved.pml4.entries[0] = 0;
         saved.pdpt.available = false;
         saved.pd.available = false;
@@ -70,9 +70,9 @@ machine check(kind: u64, writable: bool, neighbor: u64, directory_neighbor: u64)
 crashes Trap
 {
     let before: |clone|::X86PagingPathSnapshot = source(kind, writable);
-    let result: |clone|::X86PageTableCloneResult = |clone|::X86PageTableClone::prepare(&before, 0x10000, 0x80000, 0x40000000);
+    let result: |clone|::X86PageTableCloneResult = |clone|::prepare(@before, 0x10000, 0x80000, 0x40000000);
     transition result {
-        |clone|::X86PageTableCloneResult::Ready { tables } -> inspect(before, tables, kind, writable, neighbor, directory_neighbor)
+        |clone|::X86PageTableCloneResult::Ready { tables } -> inspect(before, tables, kind, writable, neighbor, directory_neighbor),
         _ -> wrong()
     }
     machine inspect(before: |clone|::X86PagingPathSnapshot, tables: |clone|::X86ClonedPageTables,
@@ -81,37 +81,37 @@ crashes Trap
         require(tables.pml4[0] == 0x11003 && tables.pdpt[1] == 0x12003 && tables.pd[0] == 0x13003);
         require(tables.pt[0] == 0x8000000000080003);
         require(tables.pt[1] == neighbor && tables.pd[1] == directory_neighbor);
-        preserved(&before, &tables, kind, writable, 0);
+        preserved(@before, @tables, kind, writable, 0);
     }
     machine wrong() { crash Trap; }
 }
 
-machine preserved(before: &|clone|::X86PagingPathSnapshot, after: &|clone|::X86ClonedPageTables,
+machine preserved(before: @|clone|::X86PagingPathSnapshot, after: @|clone|::X86ClonedPageTables,
                   kind: u64, writable: bool, next: u64)
 requires next <= 512
 crashes Trap
 {
     transition next < 512 {
-        true -> inspect(before, after, kind, writable, next)
+        true -> inspect(before, after, kind, writable, next),
         _ -> done()
     }
-    machine inspect(before: &|clone|::X86PagingPathSnapshot, after: &|clone|::X86ClonedPageTables,
+    machine inspect(before: @|clone|::X86PagingPathSnapshot, after: @|clone|::X86ClonedPageTables,
                   kind: u64, writable: bool, next: u64)
     requires next < 512
     {
         transition next != 0 {
-            true -> root(before, after, kind, writable, next)
+            true -> root(before, after, kind, writable, next),
             _ -> directory(before, after, kind, writable, next)
         }
     }
-    machine root(before: &|clone|::X86PagingPathSnapshot, after: &|clone|::X86ClonedPageTables,
+    machine root(before: @|clone|::X86PagingPathSnapshot, after: @|clone|::X86ClonedPageTables,
                kind: u64, writable: bool, next: u64)
     requires next < 512
     {
         require(before.pml4.entries[next] == after.pml4[next]);
         transition { _ -> directory(before, after, kind, writable, next) }
     }
-    machine directory(before: &|clone|::X86PagingPathSnapshot, after: &|clone|::X86ClonedPageTables,
+    machine directory(before: @|clone|::X86PagingPathSnapshot, after: @|clone|::X86ClonedPageTables,
                     kind: u64, writable: bool, next: u64)
     requires next < 512
     {
@@ -125,7 +125,7 @@ crashes Trap
 
 machine rejected(result: |clone|::X86PageTableCloneResult) crashes Trap {
     transition result {
-        |clone|::X86PageTableCloneResult::Invalid -> done()
+        |clone|::X86PageTableCloneResult::Invalid -> done(),
         _ -> wrong()
     }
     machine done() {}
@@ -133,15 +133,15 @@ machine rejected(result: |clone|::X86PageTableCloneResult) crashes Trap {
 }
 
 machine restricted_parents() crashes Trap {
-    let mut before: |clone|::X86PagingPathSnapshot = source(3, true);
+    let mutable before: |clone|::X86PagingPathSnapshot = source(3, true);
     // A user-capable NX ancestor must retain both ceilings on the copied
     // pointer; a lower supervisor pointer must not gain user permission.
     before.pml4.entries[0] = 0x8000000000002007;
     before.pdpt.entries[1] = 0x8000000000003003;
     before.pd.entries[0] = 0x4007;
-    let result: |clone|::X86PageTableCloneResult = |clone|::X86PageTableClone::prepare(&before, 0x10000, 0x80000, 0x40000000);
+    let result: |clone|::X86PageTableCloneResult = |clone|::prepare(@before, 0x10000, 0x80000, 0x40000000);
     transition result {
-        |clone|::X86PageTableCloneResult::Ready { tables } -> inspect(tables)
+        |clone|::X86PageTableCloneResult::Ready { tables } -> inspect(tables),
         _ -> wrong()
     }
     machine inspect(tables: |clone|::X86ClonedPageTables) {
@@ -156,35 +156,35 @@ machine restricted_parents() crashes Trap {
 
 machine accepted(result: |clone|::X86PageTableCloneResult) -> bool {
     transition result {
-        |clone|::X86PageTableCloneResult::Ready { tables } -> true
+        |clone|::X86PageTableCloneResult::Ready { tables } -> true,
         _ -> false
     }
 }
 
 machine check_range() crashes Trap {
     let before: |clone|::X86PagingPathSnapshot = source(3, true);
-    transition |clone|::X86PageTableClone::prepare_range(&before, 0x10000, 0x80000, 0x40005000, 12288) {
-        |clone|::X86PageTableCloneResult::Ready { tables } -> inspect(before, tables)
+    transition |clone|::prepare_range(@before, 0x10000, 0x80000, 0x40005000, 12288) {
+        |clone|::X86PageTableCloneResult::Ready { tables } -> inspect(before, tables),
         _ -> wrong()
     }
     machine inspect(before: |clone|::X86PagingPathSnapshot, tables: |clone|::X86ClonedPageTables) {
         require(tables.pml4[0] == 0x11003 && tables.pdpt[1] == 0x12003 && tables.pd[0] == 0x13003);
-        range_words(&before, &tables, 0);
+        range_words(@before, @tables, 0);
     }
     machine wrong() { crash Trap; }
 }
 
 // Exactly the requested three leaves change; every other leaf remains the
 // inherited translation. This checks the operation, not only a success tag.
-machine range_words(before: &|clone|::X86PagingPathSnapshot, after: &|clone|::X86ClonedPageTables, next: u64)
+machine range_words(before: @|clone|::X86PagingPathSnapshot, after: @|clone|::X86ClonedPageTables, next: u64)
 requires next <= 512
 crashes Trap
 {
     transition next < 512 {
-        true -> compare(before, after, next)
+        true -> compare(before, after, next),
         _ -> done()
     }
-    machine compare(before: &|clone|::X86PagingPathSnapshot, after: &|clone|::X86ClonedPageTables, next: u64)
+    machine compare(before: @|clone|::X86PagingPathSnapshot, after: @|clone|::X86ClonedPageTables, next: u64)
     requires next < 512
     {
         let expected: u64 = match next >= 5 && next < 8 {
@@ -199,14 +199,14 @@ crashes Trap
 
 machine range_boundaries() crashes Trap {
     let original: |clone|::X86PagingPathSnapshot = source(3, true);
-    require(accepted(|clone|::X86PageTableClone::prepare_range(&original, 0x10000, 0x80000, 0x40000000, 2097152)));
-    require(accepted(|clone|::X86PageTableClone::prepare_range(&original, 0x10000, 0x80000, 0x401FE000, 8192)));
-    require(accepted(|clone|::X86PageTableClone::prepare_range(&original, 0x10000, 0x000FFFFFFFFFF000, 0x401FF000, 4096)));
-    rejected(|clone|::X86PageTableClone::prepare_range(&original, 0x10000, 0x80000, 0x40000000, 0));
-    rejected(|clone|::X86PageTableClone::prepare_range(&original, 0x10000, 0x80000, 0x40000000, 4097));
-    rejected(|clone|::X86PageTableClone::prepare_range(&original, 0x10000, 0x80000, 0x40000000, 2101248));
-    rejected(|clone|::X86PageTableClone::prepare_range(&original, 0x10000, 0x80000, 0x401FF000, 8192));
-    rejected(|clone|::X86PageTableClone::prepare_range(&original, 0x10000, 0x000FFFFFFFFFF000, 0x40000000, 8192));
+    require(accepted(|clone|::prepare_range(@original, 0x10000, 0x80000, 0x40000000, 2097152)));
+    require(accepted(|clone|::prepare_range(@original, 0x10000, 0x80000, 0x401FE000, 8192)));
+    require(accepted(|clone|::prepare_range(@original, 0x10000, 0x000FFFFFFFFFF000, 0x401FF000, 4096)));
+    rejected(|clone|::prepare_range(@original, 0x10000, 0x80000, 0x40000000, 0));
+    rejected(|clone|::prepare_range(@original, 0x10000, 0x80000, 0x40000000, 4097));
+    rejected(|clone|::prepare_range(@original, 0x10000, 0x80000, 0x40000000, 2101248));
+    rejected(|clone|::prepare_range(@original, 0x10000, 0x80000, 0x401FF000, 8192));
+    rejected(|clone|::prepare_range(@original, 0x10000, 0x000FFFFFFFFFF000, 0x40000000, 8192));
     // No failure may mutate the shared input, including a refusal after
     // constructing and updating a private candidate's first leaf.
     require(original.pt.entries[0] == 0 && original.pt.entries[1] == 0x12345083);
@@ -222,16 +222,16 @@ machine main() crashes Trap {
     check(2, true, 0x20001083, 0);
     check(3, true, 0x12345083, 0);
     check(3, false, 0x12345081, 0);
-    let mut original: |clone|::X86PagingPathSnapshot = source(1, true);
-    rejected(|clone|::X86PageTableClone::prepare(&original, 0x10001, 0x80000, 0x40000000));
-    rejected(|clone|::X86PageTableClone::prepare(&original, 0x10000, 0x80001, 0x40000000));
-    rejected(|clone|::X86PageTableClone::prepare(&original, 0x10000, 0x80000, 0x800000000000));
+    let mutable original: |clone|::X86PagingPathSnapshot = source(1, true);
+    rejected(|clone|::prepare(@original, 0x10001, 0x80000, 0x40000000));
+    rejected(|clone|::prepare(@original, 0x10000, 0x80001, 0x40000000));
+    rejected(|clone|::prepare(@original, 0x10000, 0x80000, 0x800000000000));
     original.pdpt.address = 0x3000;
-    rejected(|clone|::X86PageTableClone::prepare(&original, 0x10000, 0x80000, 0x40000000));
+    rejected(|clone|::prepare(@original, 0x10000, 0x80000, 0x40000000));
     original.pdpt.address = 0x2000;
     original.pml4.entries[0] = 0x2083; // Reserved PS at PML4.
-    rejected(|clone|::X86PageTableClone::prepare(&original, 0x10000, 0x80000, 0x40000000));
+    rejected(|clone|::prepare(@original, 0x10000, 0x80000, 0x40000000));
     original.pml4.entries[0] = 0x2003;
     original.pdpt.entries[1] = 0x40002083; // Reserved 1 GiB alignment bit.
-    rejected(|clone|::X86PageTableClone::prepare(&original, 0x10000, 0x80000, 0x40000000));
+    rejected(|clone|::prepare(@original, 0x10000, 0x80000, 0x40000000));
 }

@@ -13,7 +13,7 @@ use firmware/firmware.omg;
 // successful ExitBootServices, and the admitted grant.
 
 use {core}/memory/extent.omg;
-use {core}/memory/geometry.omg;
+use {boot_geometry}/geometry.omg;
 use {uefi}/uefi.omg;            // EfiHandle, EfiSystemTable, EfiStatus
 use {uefi}/boot_services.omg;   // MapKey, BootServicesTable and callable services
 use {uefi_memory}/memory_map.omg;    // EfiMemoryDescriptor and memory type/attribute data
@@ -181,11 +181,12 @@ requires address::Bound == 18446744073709551616
                best_offset: u64 in Trapping)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1 && offset <= 65496
     {
-        let d: &|memory_map|::EfiMemoryDescriptor = &context.map_buf.bytes[offset] as &|memory_map|::EfiMemoryDescriptor;
+        let descriptor: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(&context.map_buf.bytes, offset);
+        let d: &|memory_map|::EfiMemoryDescriptor = &descriptor;
         let is_free: bool = d.kind == |memory_map|::EFI_CONVENTIONAL_MEMORY &&
-                            (d.attribute & |memory_map|::EFI_MEMORY_RUNTIME.bits) == 0 &&
-                            (d.attribute & |memory_map|::EFI_MEMORY_HOT_PLUGGABLE.bits) == 0 &&
-                            (d.attribute & |memory_map|::EFI_MEMORY_SP.bits) == 0;
+                            (d.attribute & |memory_map|::efi_memory_runtime().bits) == 0 &&
+                            (d.attribute & |memory_map|::efi_memory_hot_pluggable().bits) == 0 &&
+                            (d.attribute & |memory_map|::efi_memory_sp().bits) == 0;
         transition is_free && d.number_of_pages > best_pages {
             true -> step(context, bs, handle, stale_retry_used, map_size, desc_size, key,
                          offset, d.physical_start, d.number_of_pages, offset)
@@ -295,7 +296,8 @@ requires address::Bound == 18446744073709551616
                            audit_offset: u64 in Trapping)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1 && audit_offset <= 65496
     {
-        let d: &|memory_map|::EfiMemoryDescriptor = &context.map_buf.bytes[audit_offset] as &|memory_map|::EfiMemoryDescriptor;
+        let descriptor: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(&context.map_buf.bytes, audit_offset);
+        let d: &|memory_map|::EfiMemoryDescriptor = &descriptor;
         transition { _ -> audit_geometry(context, bs, handle, stale_retry_used,
                                          map_size, desc_size, key,
                                          best_start, best_pages, length,
@@ -321,9 +323,9 @@ requires address::Bound == 18446744073709551616
     {
         transition (other_kind < |memory_map|::EFI_MAX_MEMORY_TYPE ||
                     other_kind >= |memory_map|::EFI_OEM_MEMORY_TYPE_MIN) &&
-                   (other_attribute & |memory_map|::EFI_MEMORY_RESERVED_MASK.bits) == 0 &&
-                   (other_attribute & |memory_map|::EFI_MEMORY_ISA_MASK.bits) <=
-                       (other_attribute & |memory_map|::EFI_MEMORY_ISA_VALID.bits) &&
+                   (other_attribute & |memory_map|::efi_memory_reserved_mask().bits) == 0 &&
+                   (other_attribute & |memory_map|::efi_memory_isa_mask().bits) <=
+                       (other_attribute & |memory_map|::efi_memory_isa_valid().bits) &&
                    other_pages > 0 &&
                    other_pages <= MAX_BOOTSTRAP_PAGE_COUNT &&
                    other_start % |extent|::PAGE_SIZE == 0 &&
@@ -493,7 +495,7 @@ requires address::Bound == 18446744073709551616
             storage_base: best_start,
             storage_length: length,
         };
-        let checked: |geometry|::BootGeometryCheck = |geometry|::BootGeometry::exclude_image_suffix(
+        let checked: |geometry|::BootGeometryCheck = |geometry|::exclude_image_suffix(
             geometry, context.image_retained_start
         );
         transition checked {
@@ -510,7 +512,7 @@ requires address::Bound == 18446744073709551616
     // unowned.
     machine exit(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                stale_retry_used: u64, key: |boot_services|::MapKey,
-               best_pages: u64, geometry: |geometry|::BootGeometry in |geometry|::BootGeometry::Separated)
+               best_pages: u64, geometry: |geometry|::SeparatedBootGeometry)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1
     {
         let exit_status: |uefi|::EfiStatus = |boot_services|::BootServices::exit_boot_services(bs, handle, key);
@@ -537,7 +539,7 @@ requires address::Bound == 18446744073709551616
     // Firmware has released the checked ranges. Ask the selected root provider
     // to grant the image prefix and initial allocation before using either.
     // Their numeric addresses and lengths alone do not establish ownership.
-    machine own(context: &mut |firmware|::Main, geometry: |geometry|::BootGeometry in |geometry|::BootGeometry::Separated, best_pages: u64)
+    machine own(context: &mut |firmware|::Main, geometry: |geometry|::SeparatedBootGeometry, best_pages: u64)
     requires address::Bound == 18446744073709551616
     {
         let image_geometry: |core_extent|::Extent = |core_extent|::Extent {

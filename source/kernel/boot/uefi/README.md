@@ -14,6 +14,8 @@ these recorded boots from the current ordinary-build result. General scheduling,
 persistent kernel address-space activation, a desktop and real-hardware support
 remain unfinished.
 
+The [hosted boot policy checks](../../../../tools/boot-harness/README.md#hosted-boot-policy-checks) run the geometry, paging and firmware-map code on Linux independently of a firmware boot.
+
 Start at [main.omg](main.omg), the selected physical firmware arrival. It
 validates the table and enters [firmware discovery](firmware/firmware.omg), then
 [ownership](firmware/ownership/ownership.omg) for the final map/exit/grant
@@ -236,7 +238,7 @@ The retained map is prerequisite data for firmware-table admission, not that
 admission itself. A numeric descriptor or CR3 value still cannot establish a
 qualified table root, stable memory, or a retained reachable table closure.
 
-The firmware-neutral [joint root geometry checker](../../core/memory/geometry.omg)
+The firmware-neutral [joint root geometry checker](../policy/geometry/geometry.omg)
 validates nonempty, nonoverflowing, disjoint image and initial-storage ranges.
 Its [host witness](../../../../tools/boot-harness/README.md#root-geometry-without-firmware)
 checks numeric acceptance and rejection without firmware. The boot transaction

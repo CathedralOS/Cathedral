@@ -2,8 +2,8 @@
 
 [Memory](memory/memory.omg) starts at `PageTableBuilder::prepare`: reserve aligned
 backing, derive the selected address coordinates, populate four tables, and check
-the retained result. Its siblings own [CPU profile checks](memory/profile.omg),
-[numeric path cloning](memory/clone.omg) and [walk classification](memory/walk.omg).
+the retained result. The x86-64 boot policy implements [CPU profile checks](../../../boot/policy/x86_64-paging/profile.omg),
+[numeric path cloning](../../../boot/policy/x86_64-paging/clone.omg) and [walk classification](../../../boot/policy/x86_64-paging/walk.omg).
 The [validation entrance](memory/validation/validation.omg) checks a complete
 four-page candidate before accepting it; descend into endpoint/walk policy,
 page images, entry encoding or address geometry. These ordinary values do not

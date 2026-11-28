@@ -1,5 +1,5 @@
-use isa/x86_64/memory/validation/geometry.omg;
-use isa/x86_64/memory/walk.omg;
+use geometry.omg;
+use walk.omg;
 
 // Numeric path-copying, not a grant or a hardware activation. The boot owner
 // supplies snapshots read through its retained firmware-table grants. Every
@@ -30,8 +30,6 @@ public data X86PageTableCloneResult {
     case Ready(tables: X86ClonedPageTables);
 }
 
-public data X86PageTableClone {}
-
 // Intel SDM volume 3A, sections 4.5, 4.6 and 4.9:
 // https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html
 // Splitting a large leaf preserves its mapping attributes. PAT is bit12 in
@@ -41,19 +39,19 @@ public data X86PageTableClone {}
 // sibling mappings below an originally read-only parent. U/S and NX ceilings
 // remain on the new pointer. New table pages use the boot owner's WB supply;
 // leaf PWT/PCD/PAT attributes continue describing the original mapped memory.
-machine X86PageTableClone::child_word(parent: u64, level: u64, index: u64,
+machine child_word(parent: u64, level: u64, index: u64,
                                      observed: u64) -> u64
 requires index < 512 && level >= 2 && level <= 4
 {
     transition (parent & 1) != 0 {
-        true -> present(parent, level, index, observed)
+        true -> present(parent, level, index, observed),
         _ -> 0
     }
     machine present(parent: u64, level: u64, index: u64, observed: u64) -> u64
     requires index < 512 && level >= 2 && level <= 4
     {
         transition (parent & 128) != 0 {
-            true -> large(parent, level, index)
+            true -> large(parent, level, index),
             _ -> restrict_write(parent, observed)
         }
     }
@@ -63,7 +61,7 @@ requires index < 512 && level >= 2 && level <= 4
         let flags: u64 = parent & ~0x000FFFFFFFFFF000u64;
         transition level == 3 {
             true -> restrict_write(parent,
-                flags | (parent & 4096) | ((parent & 0x000FFFFFC0000000) + (index << 21)))
+                flags | (parent & 4096) | ((parent & 0x000FFFFFC0000000) + (index << 21))),
             _ -> restrict_write(parent,
                 (flags & ~128u64) | ((parent & 4096) >> 5) |
                 ((parent & 0x000FFFFFFFE00000) + (index << 12)))
@@ -71,46 +69,46 @@ requires index < 512 && level >= 2 && level <= 4
     }
     machine restrict_write(parent: u64, word: u64) -> u64 {
         transition (parent & 2) != 0 {
-            true -> word
+            true -> word,
             _ -> (word & ~2u64)
         }
     }
 }
 
-machine X86PageTableClone::child_available(parent: u64, level: u64,
-                                         observed: &X86ObservedTablePage) -> bool {
-    transition |walk|::X86TableWalk::classify(parent, level) {
-        |walk|::X86TableEntryRoute::Invalid -> false
-        |walk|::X86TableEntryRoute::End -> true
+machine child_available(parent: u64, level: u64,
+                                         observed: @X86ObservedTablePage) -> bool {
+    transition |walk|::classify(parent, level) {
+        |walk|::X86TableEntryRoute::Invalid -> false,
+        |walk|::X86TableEntryRoute::End -> true,
         |walk|::X86TableEntryRoute::Link { address } -> (observed.available && observed.address == address)
     }
 }
 
-machine X86PageTableClone::copy_child(parent: u64, level: u64,
-                                    observed: &[u64; 512], result: &mut [u64; 512])
+machine copy_child(parent: u64, level: u64,
+                                    observed: @[u64; 512], result: @mutable [u64; 512])
 requires level >= 2 && level <= 4
 {
     transition { _ -> copy(parent, level, observed, result, 0) }
-    machine copy(parent: u64, level: u64, observed: &[u64; 512],
-               result: &mut [u64; 512], next: u64)
+    machine copy(parent: u64, level: u64, observed: @[u64; 512],
+               result: @mutable [u64; 512], next: u64)
     requires level >= 2 && level <= 4 && next <= 512
     {
         transition next < 512 {
-            true -> word(parent, level, observed, result, next)
+            true -> word(parent, level, observed, result, next),
             _ -> done()
         }
     }
-    machine word(parent: u64, level: u64, observed: &[u64; 512],
-               result: &mut [u64; 512], next: u64)
+    machine word(parent: u64, level: u64, observed: @[u64; 512],
+               result: @mutable [u64; 512], next: u64)
     requires level >= 2 && level <= 4 && next < 512
     {
-        result[next] = X86PageTableClone::child_word(parent, level, next, observed[next]);
+        result[next] = child_word(parent, level, next, observed[next]);
         transition { _ -> copy(parent, level, observed, result, next + 1) }
     }
     machine done() {}
 }
 
-machine X86PageTableClone::pointer(parent: u64, address: u64) -> u64 {
+machine pointer(parent: u64, address: u64) -> u64 {
     // Present + writable; keep supervisor/user and no-execute ceilings. The
     // old parent's read-only ceiling was already distributed into its children.
     address | 3u64 | (parent & 0x8000000000000004)
@@ -118,11 +116,11 @@ machine X86PageTableClone::pointer(parent: u64, address: u64) -> u64 {
 
 // One canonical range operation owns leaf installation. The single-page
 // entry keeps existing callers on that same path, not a second encoder.
-public machine X86PageTableClone::prepare(source: &X86PagingPathSnapshot,
+public machine prepare(source: @X86PagingPathSnapshot,
                                          new_root: u64, target: u64, virtual_address: u64)
     -> X86PageTableCloneResult
 {
-    X86PageTableClone::prepare_range(source, new_root, target, virtual_address, 4096)
+    prepare_range(source, new_root, target, virtual_address, 4096)
 }
 
 // The retained path supplies one leaf table: a range may use any contiguous
@@ -131,40 +129,40 @@ public machine X86PageTableClone::prepare(source: &X86PagingPathSnapshot,
 // only this numeric candidate; neither the borrowed snapshot nor hardware is
 // changed. Endpoints need not be representable addresses (the final page of
 // an address space is valid); actual PTE frame starts must be representable.
-public machine X86PageTableClone::prepare_range(source: &X86PagingPathSnapshot,
+public machine prepare_range(source: @X86PagingPathSnapshot,
                                                new_root: u64, target: u64,
                                                virtual_address: u64, length: u64)
     -> X86PageTableCloneResult
 {
     transition length >= 4096 && length <= 2097152 && length % 4096 == 0 &&
         target % 4096 == 0 && target <= 0x000FFFFFFFFFF000 {
-        true -> geometry(source, new_root, target, virtual_address, length / 4096)
+        true -> geometry(source, new_root, target, virtual_address, length / 4096),
         _ -> X86PageTableCloneResult::Invalid
     }
-    machine geometry(source: &X86PagingPathSnapshot, new_root: u64, target: u64,
+    machine geometry(source: @X86PagingPathSnapshot, new_root: u64, target: u64,
                    virtual_address: u64, pages: u64) -> X86PageTableCloneResult
     requires pages >= 1 && pages <= 512 && target <= 0x000FFFFFFFFFF000
     {
         transition |geometry|::x86_decompose_bootstrap_virtual_address(virtual_address) {
-            |geometry|::X86BootstrapVirtualAddressCheck::Canonical { indices } -> capacity(source, new_root, target, virtual_address, pages, indices.pt_index)
+            |geometry|::X86BootstrapVirtualAddressCheck::Canonical { indices } -> capacity(source, new_root, target, virtual_address, pages, indices.pt_index),
             _ -> X86PageTableCloneResult::Invalid
         }
     }
-    machine capacity(source: &X86PagingPathSnapshot, new_root: u64, target: u64,
+    machine capacity(source: @X86PagingPathSnapshot, new_root: u64, target: u64,
                    virtual_address: u64, pages: u64, first: u64) -> X86PageTableCloneResult
     requires pages >= 1 && pages <= 512 && first < 512 && target <= 0x000FFFFFFFFFF000
     {
         transition pages <= 512 - first {
-            true -> clone(source, new_root, target, virtual_address, pages, first)
+            true -> clone(source, new_root, target, virtual_address, pages, first),
             _ -> X86PageTableCloneResult::Invalid
         }
     }
-    machine clone(source: &X86PagingPathSnapshot, new_root: u64, target: u64,
+    machine clone(source: @X86PagingPathSnapshot, new_root: u64, target: u64,
                 virtual_address: u64, pages: u64, first: u64) -> X86PageTableCloneResult
     requires pages >= 1 && pages <= 512 && first < 512 && target <= 0x000FFFFFFFFFF000
     {
-        transition X86PageTableClone::clone_path(source, new_root, virtual_address) {
-            X86PageTableCloneResult::Ready { tables } -> write(tables, first, pages, target)
+        transition clone_path(source, new_root, virtual_address) {
+            X86PageTableCloneResult::Ready { tables } -> write(tables, first, pages, target),
             _ -> X86PageTableCloneResult::Invalid
         }
     }
@@ -172,10 +170,10 @@ public machine X86PageTableClone::prepare_range(source: &X86PagingPathSnapshot,
                 physical: u64) -> X86PageTableCloneResult
     requires slot < 512 && remaining >= 1 && remaining <= 512 && physical <= 0x000FFFFFFFFFF000
     {
-        let mut installed: X86ClonedPageTables = tables;
+        let mutable installed: X86ClonedPageTables = tables;
         installed.pt[slot] = physical | 0x8000000000000003;
         transition remaining > 1 {
-            true -> advance(installed, slot, remaining, physical)
+            true -> advance(installed, slot, remaining, physical),
             _ -> (X86PageTableCloneResult::Ready { tables: installed })
         }
     }
@@ -184,13 +182,13 @@ public machine X86PageTableClone::prepare_range(source: &X86PagingPathSnapshot,
     requires slot < 512 && remaining > 1 && remaining <= 512 && physical <= 0x000FFFFFFFFFF000
     {
         transition slot < 511 && physical <= 0x000FFFFFFFFFE000 {
-            true -> write(tables, slot + 1, remaining - 1, physical + 4096)
+            true -> write(tables, slot + 1, remaining - 1, physical + 4096),
             _ -> X86PageTableCloneResult::Invalid
         }
     }
 }
 
-machine X86PageTableClone::clone_path(source: &X86PagingPathSnapshot,
+machine clone_path(source: @X86PagingPathSnapshot,
                                      new_root: u64, virtual_address: u64)
     -> X86PageTableCloneResult
 {
@@ -198,65 +196,65 @@ machine X86PageTableClone::clone_path(source: &X86PagingPathSnapshot,
         source.pml4.address <= 0x000FFFFFFFFFF000 && new_root % 4096 == 0 &&
         new_root <= 0x000FFFFFFFFFC000 &&
         virtual_address % 4096 == 0 {
-        true -> canonical(source, new_root, virtual_address)
+        true -> canonical(source, new_root, virtual_address),
         _ -> X86PageTableCloneResult::Invalid
     }
-    machine canonical(source: &X86PagingPathSnapshot, new_root: u64, virtual_address: u64)
+    machine canonical(source: @X86PagingPathSnapshot, new_root: u64, virtual_address: u64)
         -> X86PageTableCloneResult
     requires new_root <= 0x000FFFFFFFFFC000
     {
         transition |geometry|::x86_decompose_bootstrap_virtual_address(virtual_address) {
-            |geometry|::X86BootstrapVirtualAddressCheck::Canonical { indices } -> root(source, new_root, indices)
+            |geometry|::X86BootstrapVirtualAddressCheck::Canonical { indices } -> root(source, new_root, indices),
             _ -> X86PageTableCloneResult::Invalid
         }
     }
-    machine root(source: &X86PagingPathSnapshot, new_root: u64,
+    machine root(source: @X86PagingPathSnapshot, new_root: u64,
                indices: |geometry|::X86BootstrapVirtualAddressIndices) -> X86PageTableCloneResult
     requires new_root <= 0x000FFFFFFFFFC000
     {
         let parent: u64 = source.pml4.entries[indices.pml4_index];
-        transition X86PageTableClone::child_available(parent, 4, &source.pdpt) {
-            true -> directory_pointer(source, new_root, indices, parent)
+        transition child_available(parent, 4, @source.pdpt) {
+            true -> directory_pointer(source, new_root, indices, parent),
             _ -> X86PageTableCloneResult::Invalid
         }
     }
-    machine directory_pointer(source: &X86PagingPathSnapshot, new_root: u64,
+    machine directory_pointer(source: @X86PagingPathSnapshot, new_root: u64,
                             indices: |geometry|::X86BootstrapVirtualAddressIndices, parent: u64)
         -> X86PageTableCloneResult
     requires new_root <= 0x000FFFFFFFFFC000
     {
-        let mut tables: X86ClonedPageTables;
+        let mutable tables: X86ClonedPageTables;
         tables.pml4 = source.pml4.entries;
-        X86PageTableClone::copy_child(parent, 4, &source.pdpt.entries, &mut tables.pdpt);
-        tables.pml4[indices.pml4_index] = X86PageTableClone::pointer(parent, new_root + 4096);
+        copy_child(parent, 4, @source.pdpt.entries, @mutable tables.pdpt);
+        tables.pml4[indices.pml4_index] = pointer(parent, new_root + 4096);
         let next: u64 = tables.pdpt[indices.pdpt_index];
-        transition X86PageTableClone::child_available(next, 3, &source.pd) {
-            true -> directory(source, new_root, indices, tables, next)
+        transition child_available(next, 3, @source.pd) {
+            true -> directory(source, new_root, indices, tables, next),
             _ -> X86PageTableCloneResult::Invalid
         }
     }
-    machine directory(source: &X86PagingPathSnapshot, new_root: u64,
+    machine directory(source: @X86PagingPathSnapshot, new_root: u64,
                     indices: |geometry|::X86BootstrapVirtualAddressIndices, tables: X86ClonedPageTables, parent: u64)
         -> X86PageTableCloneResult
     requires new_root <= 0x000FFFFFFFFFC000
     {
-        let mut copied: X86ClonedPageTables = tables;
-        X86PageTableClone::copy_child(parent, 3, &source.pd.entries, &mut copied.pd);
-        copied.pdpt[indices.pdpt_index] = X86PageTableClone::pointer(parent, new_root + 8192);
+        let mutable copied: X86ClonedPageTables = tables;
+        copy_child(parent, 3, @source.pd.entries, @mutable copied.pd);
+        copied.pdpt[indices.pdpt_index] = pointer(parent, new_root + 8192);
         let next: u64 = copied.pd[indices.pd_index];
-        transition X86PageTableClone::child_available(next, 2, &source.pt) {
-            true -> leaves(source, new_root, indices, copied, next)
+        transition child_available(next, 2, @source.pt) {
+            true -> leaves(source, new_root, indices, copied, next),
             _ -> X86PageTableCloneResult::Invalid
         }
     }
-    machine leaves(source: &X86PagingPathSnapshot, new_root: u64,
+    machine leaves(source: @X86PagingPathSnapshot, new_root: u64,
                  indices: |geometry|::X86BootstrapVirtualAddressIndices, tables: X86ClonedPageTables, parent: u64)
         -> X86PageTableCloneResult
     requires new_root <= 0x000FFFFFFFFFC000
     {
-        let mut copied: X86ClonedPageTables = tables;
-        X86PageTableClone::copy_child(parent, 2, &source.pt.entries, &mut copied.pt);
-        copied.pd[indices.pd_index] = X86PageTableClone::pointer(parent, new_root + 12288);
+        let mutable copied: X86ClonedPageTables = tables;
+        copy_child(parent, 2, @source.pt.entries, @mutable copied.pt);
+        copied.pd[indices.pd_index] = pointer(parent, new_root + 12288);
         X86PageTableCloneResult::Ready { tables: copied }
     }
 }

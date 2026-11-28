@@ -5,57 +5,55 @@
 // Scan the complete map: the first covering descriptor cannot hide a later
 // overlapping descriptor. Unknown/reserved ownership never becomes table RAM.
 
-use {core}/memory/geometry.omg;
+use {boot_geometry}/geometry.omg;
 use {memory}/memory_map.omg;
 
-public data FirmwareRootMap {}
-
-public machine FirmwareRootMap::frame(control3: u64) -> u64 {
+public machine frame(control3: u64) -> u64 {
     // The boot CPU policy excludes PCID and five-level paging. Only PWT/PCD
     // may accompany the 52-bit physical frame; zero is not a boot table root.
     transition (control3 & 0xFFF0000000000FE7) == 0 {
-        true -> (control3 & 0x000FFFFFFFFFF000)
+        true -> (control3 & 0x000FFFFFFFFFF000),
         _ -> 0
     }
 }
 
-public machine FirmwareRootMap::contains(bytes: &[u8; 65536], map_size: u64,
+public machine contains(bytes: @[u8; 65536], map_size: u64,
                                          descriptor_size: u64, root: u64,
-                                         excluded: &|geometry|::BootGeometry) -> bool
+                                         excluded: @|geometry|::BootGeometry) -> bool
 requires address::Bound == 18446744073709551616
 {
     transition map_size > 0 && map_size <= 65536 && descriptor_size >= 40 &&
         descriptor_size <= map_size && descriptor_size % 8 == 0 &&
         map_size % descriptor_size == 0 && root > 0 && root % 4096 == 0 &&
         root <= 0x000FFFFFFFFFF000 {
-        true -> exclusions(bytes, map_size, descriptor_size, root, excluded)
+        true -> exclusions(bytes, map_size, descriptor_size, root, excluded),
         _ -> false
     }
 
-    machine exclusions(bytes: &[u8; 65536], map_size: u64, descriptor_size: u64,
-                     root: u64, excluded: &|geometry|::BootGeometry) -> bool
+    machine exclusions(bytes: @[u8; 65536], map_size: u64, descriptor_size: u64,
+                     root: u64, excluded: @|geometry|::BootGeometry) -> bool
     requires address::Bound == 18446744073709551616 && root <= 0x000FFFFFFFFFF000 &&
         map_size > 0 && map_size <= 65536 && descriptor_size >= 40 && descriptor_size <= map_size
     {
-        let geometry: |geometry|::BootGeometry = |geometry|::BootGeometry {
+        let candidate: |geometry|::BootGeometry = |geometry|::BootGeometry {
             image_base: excluded.image_base, image_length: excluded.image_length,
             storage_base: excluded.storage_base, storage_length: excluded.storage_length,
         };
-        transition |geometry|::BootGeometry::check(geometry) {
-            |geometry|::BootGeometryCheck::Ready { geometry } -> separate(bytes, map_size, descriptor_size, root, geometry)
+        transition |geometry|::check(candidate) {
+            |geometry|::BootGeometryCheck::Ready { geometry } -> separate(bytes, map_size, descriptor_size, root, geometry),
             |geometry|::BootGeometryCheck::Rejected -> false
         }
     }
 
-    machine separate(bytes: &[u8; 65536], map_size: u64, descriptor_size: u64,
-                   root: u64, excluded: |geometry|::BootGeometry in |geometry|::BootGeometry::Separated) -> bool
+    machine separate(bytes: @[u8; 65536], map_size: u64, descriptor_size: u64,
+                   root: u64, excluded: |geometry|::SeparatedBootGeometry) -> bool
     requires address::Bound == 18446744073709551616 && root <= 0x000FFFFFFFFFF000 &&
         map_size > 0 && map_size <= 65536 && descriptor_size >= 40 && descriptor_size <= map_size
     {
         let end: u64 = root + 4096;
         transition (end <= excluded.image_base || root >= excluded.image_base + excluded.image_length) &&
             (end <= excluded.storage_base || root >= excluded.storage_base + excluded.storage_length) {
-            true -> walk(bytes, map_size, descriptor_size, root, 0, false)
+            true -> walk(bytes, map_size, descriptor_size, root, 0, false),
             _ -> false
         }
     }
@@ -63,67 +61,66 @@ requires address::Bound == 18446744073709551616
     // Keep the validated descriptor geometry at every loop arrival. In
     // particular, offset + descriptor_size cannot overflow its u64 carrier;
     // a malformed map returns false instead of acquiring a Trap route.
-    machine walk(bytes: &[u8; 65536], map_size: u64,
+    machine walk(bytes: @[u8; 65536], map_size: u64,
                descriptor_size: u64, root: u64,
                offset: u64, found: bool) -> bool
     requires address::Bound == 18446744073709551616 && offset <= 65496 && root <= 0x000FFFFFFFFFF000 &&
         map_size > 0 && map_size <= 65536 && descriptor_size >= 40 && descriptor_size <= map_size
     {
-        let descriptor: &|memory_map|::EfiMemoryDescriptor = &bytes[offset] as &|memory_map|::EfiMemoryDescriptor;
-        transition descriptor.number_of_pages > 0 && descriptor.number_of_pages <= 4503599627370495 &&
-            descriptor.physical_start % 4096 == 0 &&
-            descriptor.physical_start <= 18446744073709551615 - descriptor.number_of_pages * 4096 &&
+        let descriptor: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(bytes, offset);
+        transition descriptor.number_of_pages > 0 && descriptor.physical_start % 4096 == 0 &&
+            descriptor.number_of_pages <= ((18446744073709551615u64 - descriptor.physical_start) >> 12) &&
             (descriptor.kind < |memory_map|::EFI_MAX_MEMORY_TYPE || descriptor.kind >= |memory_map|::EFI_OEM_MEMORY_TYPE_MIN) &&
-            (descriptor.attribute & |memory_map|::EFI_MEMORY_RESERVED_MASK.bits) == 0 &&
-            ((descriptor.attribute & |memory_map|::EFI_MEMORY_ISA_MASK.bits) == 0 ||
-             (descriptor.attribute & |memory_map|::EFI_MEMORY_ISA_VALID.bits) != 0) {
-            true -> compare(bytes, map_size, descriptor_size, root, offset, found, descriptor)
+            (descriptor.attribute & |memory_map|::efi_memory_reserved_mask().bits) == 0 &&
+            ((descriptor.attribute & |memory_map|::efi_memory_isa_mask().bits) == 0 ||
+             (descriptor.attribute & |memory_map|::efi_memory_isa_valid().bits) != 0) {
+            true -> compare(bytes, map_size, descriptor_size, root, offset, found, descriptor),
             _ -> false
         }
     }
 
-    machine compare(bytes: &[u8; 65536], map_size: u64,
+    machine compare(bytes: @[u8; 65536], map_size: u64,
                   descriptor_size: u64, root: u64,
-                  offset: u64, found: bool, descriptor: &|memory_map|::EfiMemoryDescriptor) -> bool
+                  offset: u64, found: bool, descriptor: |memory_map|::EfiMemoryDescriptor) -> bool
     requires address::Bound == 18446744073709551616 && offset <= 65496 && root <= 0x000FFFFFFFFFF000 &&
-        map_size > 0 && map_size <= 65536 && descriptor_size >= 40 && descriptor_size <= map_size &&
-        descriptor.number_of_pages <= 4503599627370495 &&
-        descriptor.physical_start <= 18446744073709551615 - descriptor.number_of_pages * 4096
+        map_size > 0 && map_size <= 65536 && descriptor_size >= 40 && descriptor_size <= map_size
     {
-        let end: u64 = descriptor.physical_start + descriptor.number_of_pages * 4096;
-        transition root < end && descriptor.physical_start < root + 4096 {
-            true -> covering(bytes, map_size, descriptor_size, root, offset, found, descriptor, end)
+        // Both regions start on a 4-KiB boundary and the root is one page.
+        // Its page is covered exactly when its index lies inside the descriptor.
+        transition descriptor.physical_start <= root &&
+            ((root - descriptor.physical_start) >> 12) < descriptor.number_of_pages {
+            true -> covering(bytes, map_size, descriptor_size, root, offset, found, descriptor),
             _ -> advance(bytes, map_size, descriptor_size, root, offset, found)
         }
     }
 
-    machine covering(bytes: &[u8; 65536], map_size: u64,
+    machine covering(bytes: @[u8; 65536], map_size: u64,
                    descriptor_size: u64, root: u64,
                    offset: u64, found: bool,
-                   descriptor: &|memory_map|::EfiMemoryDescriptor, end: u64) -> bool
+                   descriptor: |memory_map|::EfiMemoryDescriptor) -> bool
     requires address::Bound == 18446744073709551616 && offset <= 65496 && root <= 0x000FFFFFFFFFF000 &&
         map_size > 0 && map_size <= 65536 && descriptor_size >= 40 && descriptor_size <= map_size
     {
         // UEFI 2.11 table 7.6 returns these non-runtime allocations to OS
         // ownership after ExitBootServices. Do not infer that Conventional,
         // runtime, ACPI, reserved or device memory contains a live table.
-        transition !found && descriptor.physical_start <= root && root + 4096 <= end &&
+        transition !found &&
             (descriptor.kind == |memory_map|::EFI_LOADER_DATA || descriptor.kind == |memory_map|::EFI_BOOT_SERVICES_CODE ||
              descriptor.kind == |memory_map|::EFI_BOOT_SERVICES_DATA) &&
-            (descriptor.attribute & (|memory_map|::EFI_MEMORY_RUNTIME.bits | |memory_map|::EFI_MEMORY_HOT_PLUGGABLE.bits | |memory_map|::EFI_MEMORY_SP.bits)) == 0 {
-            true -> advance(bytes, map_size, descriptor_size, root, offset, true)
+            (descriptor.attribute & (|memory_map|::efi_memory_runtime().bits | |memory_map|::efi_memory_hot_pluggable().bits | |memory_map|::efi_memory_sp().bits)) == 0 {
+            true -> advance(bytes, map_size, descriptor_size, root, offset, true),
             _ -> false
         }
     }
 
-    machine advance(bytes: &[u8; 65536], map_size: u64,
+    machine advance(bytes: @[u8; 65536], map_size: u64,
                   descriptor_size: u64, root: u64,
                   offset: u64, found: bool) -> bool
     requires address::Bound == 18446744073709551616 && offset <= 65496 && root <= 0x000FFFFFFFFFF000 &&
         map_size > 0 && map_size <= 65536 && descriptor_size >= 40 && descriptor_size <= map_size
     {
         transition offset + descriptor_size < map_size && offset + descriptor_size <= 65496 {
-            true -> walk(bytes, map_size, descriptor_size, root, offset + descriptor_size, found)
+            true -> walk(bytes, map_size, descriptor_size, root, offset + descriptor_size, found),
             _ -> found
         }
     }

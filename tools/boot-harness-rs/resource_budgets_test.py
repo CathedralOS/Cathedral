@@ -24,15 +24,16 @@ class Reservations(unittest.TestCase):
         self.assertEqual(channel_limits({"initial": {}, "launches": [{} for _ in range(7)]}), [4] * 8)
 
     def test_explicit_zero_and_full_pool(self):
+        self.assertEqual(channel_limits({"initial": {"ipc_channels": 252}, "launches": [{}]}), [252, 4])
         self.assertEqual(channel_limits({"initial": {"ipc_channels": 0}, "launch": {"ipc_channels": 8}}), [0, 8])
         self.assertEqual(channel_limits({"initial": {"ipc_channels": 8}, "launches": [{"ipc_channels": 8}, {}, {}, {}, {}]}), [8, 8, 4, 4, 4, 4])
 
     def test_invalid_values_and_overcommit(self):
-        for value in [-1, 189, True, "4", 1.5, None]:
+        for value in [-1, 253, True, "4", 1.5, None]:
             with self.subTest(value=value), self.assertRaises(ValueError):
                 channel_limits({"initial": {"ipc_channels": value}})
         with self.assertRaises(ValueError):
-            channel_limits({"initial": {"ipc_channels": 8}, "launches": [{"ipc_channels": 12} for _ in range(16)]})
+            channel_limits({"initial": {"ipc_channels": 252}, "launch": {"ipc_channels": 5}})
         with self.assertRaises(ValueError):
             channel_limits({"initial": {}, "launches": [{} for _ in range(31)]})
 
