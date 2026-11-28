@@ -16,7 +16,7 @@ remain unfinished.
 
 The [hosted boot policy checks](../../../../tools/boot-harness/README.md#hosted-boot-policy-checks) run the geometry, paging and firmware-map code on Linux independently of a firmware boot.
 
-The [storage package](../policy/storage) owns the fixed sizes, alignments and field offsets. The boot owner defines the [access policies](memory/access) for its retained memory. The active firmware page table has a read-only external view. The cloned hardware tables and the temporary mapping each use an external read/write view.
+The [storage package](../policy/storage) owns the fixed sizes, alignments and field offsets. The [layout canary](../../../../tools/boot-harness/storage-layout/main.omg) checks the sizes and alignments of all eight representations through an external consumer. The boot owner defines the [access policies](memory/access) for its retained memory. The active firmware page table has a read-only external view. The cloned hardware tables and the temporary mapping each use an external read/write view.
 
 Start at [main.omg](main.omg), the selected physical firmware arrival. It
 validates the table and enters [firmware discovery](firmware/firmware.omg), then
