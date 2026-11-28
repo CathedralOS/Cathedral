@@ -1,0 +1,192 @@
+use {boot_storage}/inactive_tables.omg;
+use {arch}/isa/x86_64/memory/validation/entries.omg;
+use {paging}/geometry.omg;
+use {omega}/language/core/reflect/reflect.omg;
+use {arch}/isa/x86_64/memory/validation/walk.omg;
+use {omega}/language/core/extent.omg;
+use {omega}/language/core/layout.omg;
+use {omega}/language/core/access/access.omg;
+use {facts}/x86_page_table_entry.omg;
+
+domain |inactive_tables|::InactivePageTables::Placed access InactivePageTableAccess;
+public data InactivePageTablePlacement = |inactive_tables|::InactivePageTables in Placed;
+data InactivePageTableView = |inactive_tables|::InactivePageTableStorage in Placed;
+
+InactivePageTableAccess satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
+    reaches none crashes none terminates {
+        let mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(@mutable plan, |reflect|::field(|inactive_tables|::InactivePageTables::pml4),
+            |layout|::FieldAccess::Stable { read: true, take: false, write: true, swap: false, exposure: |layout|::Exposure::Exported });
+        |access|::observe(@mutable plan, |reflect|::field(|inactive_tables|::InactivePageTables::pdpt),
+            |layout|::FieldAccess::Stable { read: true, take: false, write: true, swap: false, exposure: |layout|::Exposure::Exported });
+        |access|::observe(@mutable plan, |reflect|::field(|inactive_tables|::InactivePageTables::pd),
+            |layout|::FieldAccess::Stable { read: true, take: false, write: true, swap: false, exposure: |layout|::Exposure::Exported });
+        |access|::observe(@mutable plan, |reflect|::field(|inactive_tables|::InactivePageTables::pt),
+            |layout|::FieldAccess::Stable { read: true, take: false, write: true, swap: false, exposure: |layout|::Exposure::Exported });
+        plan
+    }
+}
+
+public data PreparedPageTables {
+    case Ready(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<InactivePageTablePlacement, |inactive_tables|::InactivePageTables>);
+    case Rejected(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant);
+}
+
+public data PageTableReservation {
+    padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
+    tables: PreparedPageTables;
+    tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
+    verified: bool;
+}
+
+public machine prepare(
+    storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, target: @|extent|::Extent in |extent|::Extent::Granted, virtual_address: u64
+) -> PageTableReservation
+requires storage.length >= 20479 && address::Bound == 18446744073709551616
+{
+    let padding_length: u64 = (4096 - (storage.base as u64) % 4096) % 4096;
+    let prefix: |extent|::VacantExtentParts = |extent|::split_vacant_extent(storage, padding_length);
+    let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(prefix.rest, 16384);
+    let base: u64 = parts.taken.base as u64;
+    let target_base: u64 = target.base as u64;
+    transition base <= 4503599627354112 && target_base <= 4503599627366400 &&
+        target_base % 4096 == 0 && target.length == 4096 {
+        true -> decompose(prefix.taken, parts.taken, parts.rest, base, target_base, virtual_address),
+        _ -> rejected(prefix.taken, parts.taken, parts.rest)
+    }
+
+    machine decompose(padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+                    tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, base: u64, target: u64, virtual_address: u64)
+        -> PageTableReservation
+    requires base <= 4503599627354112 && target <= 4503599627366400
+    {
+        transition |geometry|::x86_decompose_bootstrap_virtual_address(virtual_address) {
+            |geometry|::X86BootstrapVirtualAddressCheck::Canonical { indices } -> initialize(padding, storage, tail, base, target, indices),
+            _ -> rejected(padding, storage, tail)
+        }
+    }
+
+    machine initialize(padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+                     tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, base: u64, target: u64,
+                     indices: |geometry|::X86BootstrapVirtualAddressIndices) -> PageTableReservation
+    requires base <= 4503599627354112 && target <= 4503599627366400
+    {
+        let words: [u64; 512];
+        transition |access|::initialize_owned::<InactivePageTablePlacement, |inactive_tables|::InactivePageTables>(
+            storage, |inactive_tables|::InactivePageTables { pml4: words, pdpt: words, pd: words, pt: words }
+        ) {
+            |layout|::AccessOutcome::Ready { view } -> populate(padding, view, tail, base, target, indices),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> rejected(padding, returned.source, tail)
+        }
+    }
+
+    machine populate(padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+                   storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<InactivePageTablePlacement, |inactive_tables|::InactivePageTables>,
+                   tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, base: u64, target: u64,
+                   indices: |geometry|::X86BootstrapVirtualAddressIndices) -> PageTableReservation
+    requires base <= 4503599627354112 && target <= 4503599627366400
+    {
+        let mutable retained: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<InactivePageTablePlacement, |inactive_tables|::InactivePageTables> = storage;
+        let verified: bool = populate_entries(
+            |access|::view_resident_mut::<InactivePageTablePlacement, |inactive_tables|::InactivePageTables, InactivePageTableView>(@mutable retained),
+            base, target, indices
+        );
+        PageTableReservation {
+            padding: padding, tables: PreparedPageTables::Ready { storage: retained },
+            tail: tail, verified: verified,
+        }
+    }
+
+    machine rejected(padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+                   tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant) -> PageTableReservation {
+        PageTableReservation {
+            padding: padding, tables: PreparedPageTables::Rejected { storage: storage },
+            tail: tail, verified: false,
+        }
+    }
+}
+
+machine entry(target: u64, no_execute: bool) -> u64 {
+    let entry: |x86_page_table_entry|::X86PageTableEntry = |x86_page_table_entry|::X86PageTableEntry {
+        present: true, writable: true, user: false, write_through: false,
+        cache_disable: false, accessed: false, dirty: false, page_size_or_pat: false,
+        global: false, software_low: 0, frame_number: (target >> 12) & 1099511627775,
+        software_high: 0, protection_key: 0, no_execute: no_execute,
+    };
+    |x86_page_table_entry|::x86_encode_page_table_entry(@entry)
+}
+
+machine step(base: u64, index: u64, word: u64)
+    -> |walk|::X86BootstrapPageTableWalkStep
+requires 0 <= index && index <= 511 {
+    let entry: |x86_page_table_entry|::X86PageTableEntry = |x86_page_table_entry|::x86_decode_page_table_entry(word);
+    |walk|::X86BootstrapPageTableWalkStep {
+        table_address: base, index: index, entry_address: base | (index * 8),
+        entry: |entries|::X86BootstrapAddressBoundPageTableEntryCandidate {
+            physical_address: entry.frame_number << 12, entry: entry,
+        },
+    }
+}
+
+machine populate_entries(view: @mutable InactivePageTableView,
+                                  base: u64, target: u64, indices: |geometry|::X86BootstrapVirtualAddressIndices) -> bool
+requires base <= 4503599627354112 && target <= 4503599627366400
+{
+    view.pml4[indices.pml4_index] = entry(base + 4096, false);
+    view.pdpt[indices.pdpt_index] = entry(base + 8192, false);
+    view.pd[indices.pd_index] = entry(base + 12288, false);
+    view.pt[indices.pt_index] = entry(target, true);
+    let pml4: u64 = view.pml4[indices.pml4_index];
+    let pdpt: u64 = view.pdpt[indices.pdpt_index];
+    let pd: u64 = view.pd[indices.pd_index];
+    let pt: u64 = view.pt[indices.pt_index];
+    let empty: bool = check_unused(view, @indices, 0);
+    let endpoints: |walk|::X86BootstrapFourKilobyteWalkEndpoints = |walk|::X86BootstrapFourKilobyteWalkEndpoints {
+        virtual_page_address: indices.address, physical_frame_address: target,
+        descriptor: |walk|::X86BootstrapFourLevelWalkDescriptor {
+            pml4: step(base, indices.pml4_index, pml4),
+            pdpt: step(base + 4096, indices.pdpt_index, pdpt),
+            pd: step(base + 8192, indices.pd_index, pd),
+            pt: step(base + 12288, indices.pt_index, pt),
+            indices: indices,
+        },
+    };
+    let matching: bool = pml4 == entry(base + 4096, false) &&
+        pdpt == entry(base + 8192, false) && pd == entry(base + 12288, false) &&
+        pt == entry(target, true);
+    transition |walk|::x86_validate_bootstrap_four_kilobyte_walk_endpoints(endpoints) {
+        |walk|::X86BootstrapFourKilobyteWalkEndpointCheck::EndpointConsistent { candidate } -> (matching && empty),
+        _ -> false
+    }
+}
+
+// Read the actual resident pages, not the pre-placement zero initializer.
+// Checking every unused slot also detects overlap between field placements.
+machine check_unused(view: @InactivePageTableView,
+                                      indices: @|geometry|::X86BootstrapVirtualAddressIndices, index: u64) -> bool
+requires index <= 512
+{
+    transition index < 512 { true -> inspect(view, indices, index), _ -> true }
+    machine inspect(view: @InactivePageTableView,
+                  indices: @|geometry|::X86BootstrapVirtualAddressIndices, index: u64) -> bool
+    requires index < 512
+    {
+        let pml4: u64 = view.pml4[index];
+        let pdpt: u64 = view.pdpt[index];
+        let pd: u64 = view.pd[index];
+        let pt: u64 = view.pt[index];
+        transition (index == indices.pml4_index || pml4 == 0) &&
+            (index == indices.pdpt_index || pdpt == 0) &&
+            (index == indices.pd_index || pd == 0) && (index == indices.pt_index || pt == 0) {
+            true -> next(view, indices, index + 1),
+            _ -> false
+        }
+    }
+    machine next(view: @InactivePageTableView,
+               indices: @|geometry|::X86BootstrapVirtualAddressIndices, index: u64) -> bool
+    requires index <= 512
+    {
+        transition index < 512 { true -> inspect(view, indices, index), _ -> true }
+    }
+}
