@@ -196,7 +196,7 @@ replayable evidence chain.
 ## Conformance evidence
 
 - Cathedral's current physical declarations are in
-  [`source/contracts/uefi`](../../../source/contracts/uefi/uefi.omg).
+  [`source/contracts/uefi`](../../../source/contracts/uefi/firmware/uefi.omg).
 - The selected physical adapter is
   [`main.omg`](../../../source/kernel/boot/uefi/main.omg),
   and the separate semantic continuation is

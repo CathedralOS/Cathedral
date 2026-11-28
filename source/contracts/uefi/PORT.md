@@ -1,5 +1,27 @@
 # UEFI raw-contract port
 
+## Build roots
+
+The kernel's live firmware ABI is in [firmware](firmware). Its Build selects
+the table fields for OutputString, GetMemoryMap, ExitBootServices and
+HandleProtocol. The [calling](calling) package implements their UEFI x86-64
+argument placement and the physical and semantic entry plans. The
+[hosted canary](../../../tools/uefi-calling-policy-canary) exercises those
+policies. The [raw](raw) inventory and [memory](memory) package have separate
+roots so raw declarations do not enter the kernel ABI compilation.
+
+To review the firmware source with its compiler's bundled system library, run
+
+```sh
+omega packages update --project source/contracts/uefi/firmware --target uefi_x86_64
+```
+
+Omega package review must retain the firmware lifetime of the borrowed image
+written through `LoadedImageAccess::discover`'s output. Omega
+`115110a7` reports that it cannot retain `boundary.reference_outputs` for
+that requirement. A successful calling-policy check alone does not establish
+the needed HandleProtocol result or execute the kernel.
+
 ## Scope and status
 
 - Queue task: **UEFI-000**, reconciliation of existing declarations in
