@@ -1,10 +1,194 @@
-// Compile-only acceptance root for the UEFI calling-policy contract.
+// Run the production calling policies on normalized signatures. These are
+// ordinary numeric checks of the plan, without a firmware call.
+use {system}/calling.omg as abi;
+use {uefi_calling}/entry.omg;
+use {uefi_calling}/services.omg as firmware_calls;
 
-use {uefi}/uefi.omg;
-use {uefi}/boot_services.omg;
-
-data Main {
+machine require(value: bool) crashes Trap {
+    transition value { true -> done(), false -> wrong() }
+    machine done() {}
+    machine wrong() { crash Trap; }
 }
 
-machine Main::main(&mut self) {
+machine reg_number(register: |abi|::MachineRegister) -> u64 {
+    match register {
+        |abi|::MachineRegister::X86Rax -> 0,
+        |abi|::MachineRegister::X86Rcx -> 1,
+        |abi|::MachineRegister::X86Rdx -> 2,
+        |abi|::MachineRegister::X86R8 -> 3,
+        |abi|::MachineRegister::X86R9 -> 4,
+        |abi|::MachineRegister::X86R10 -> 5,
+        |abi|::MachineRegister::X86R11 -> 6,
+        |abi|::MachineRegister::X86Xmm { index } -> match index {
+            0 -> 7, 1 -> 8, 2 -> 9, 3 -> 10, 4 -> 11, 5 -> 12, _ -> 99
+        },
+        _ -> 99
+    }
+}
+
+machine register_slot(place: |abi|::ValuePlacement, expected: u64) -> bool {
+    let good: bool = match place.locations[0] {
+        |abi|::ValueLocation::Register { register, value_byte_offset, byte_size } ->
+            reg_number(register) == expected && value_byte_offset == 0 && byte_size == 8,
+        _ -> false
+    };
+    good && place.location_count == 1
+}
+
+machine indirect_slot(place: |abi|::ValuePlacement, expected: u64, home: u64) -> bool {
+    match place.locations[0] {
+        |abi|::ValueLocation::Indirect { pointer, has_copy, copy_stack_byte_offset, byte_size, alignment } ->
+            indirect_pointer(pointer, expected) && has_copy && copy_stack_byte_offset == home &&
+            byte_size == 16 && alignment == 8 && place.location_count == 1,
+        _ -> false
+    }
+}
+machine indirect_pointer(pointer: |abi|::IndirectPointerLocation, expected: u64) -> bool {
+    match pointer {
+        |abi|::IndirectPointerLocation::Register { register } -> reg_number(register) == expected,
+        _ -> false
+    }
+}
+
+machine common(convention: |abi|::CallingConvention, control: |abi|::EntryControl, state: |abi|::StatePlan,
+               shadow_bytes: u64, stack_alignment: u64) -> bool {
+    let correct_convention: bool = match convention { |abi|::CallingConvention::MicrosoftX64 -> true, _ -> false };
+    let correct_control: bool = match control { |abi|::EntryControl::CallReturn -> true, _ -> false };
+    let regime: bool = match state.initial_regime { |abi|::MachineRegime::X86Long64 -> true, _ -> false };
+    let stack: bool = match state.stack { |abi|::EntryStack::ProviderSelected -> true, _ -> false };
+    let preemption: bool = match state.preemption { |abi|::Preemption::NotApplicable -> true, _ -> false };
+    correct_convention && correct_control && regime && stack && preemption &&
+        shadow_bytes == 32 && stack_alignment == 16 &&
+        state.permitted_transitive_use.general_registers && state.permitted_transitive_use.flags
+}
+
+machine root_plan(result: |abi|::BoundaryPlanResult) -> bool {
+    match result {
+        |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.convention, plan.call.entry_control, plan.state,
+            plan.call.shadow_bytes, plan.call.stack_alignment) && !plan.call.has_result &&
+            plan.call.parameter_count == 2 && indirect_slot(plan.call.parameters[0], 1, 32) &&
+            indirect_slot(plan.call.parameters[1], 2, 48) && plan.call.ordinary_clobbers.register_count == 7 &&
+            reg_number(plan.call.ordinary_clobbers.registers[0]) == 0 && reg_number(plan.call.ordinary_clobbers.registers[1]) == 1 &&
+            reg_number(plan.call.ordinary_clobbers.registers[2]) == 2 && reg_number(plan.call.ordinary_clobbers.registers[3]) == 3 &&
+            reg_number(plan.call.ordinary_clobbers.registers[4]) == 4 && reg_number(plan.call.ordinary_clobbers.registers[5]) == 5 &&
+            reg_number(plan.call.ordinary_clobbers.registers[6]) == 6,
+        _ -> false
+    }
+}
+machine volatile_registers(registers: @|abi|::RegisterSet, index: u64) -> bool {
+    transition index < 13 {
+        true -> one(registers, index),
+        false -> (registers.register_count == 13)
+    }
+    machine one(registers: @|abi|::RegisterSet, index: u64) -> bool
+    requires index < 13 {
+        transition reg_number(registers.registers[index]) == index {
+            true -> volatile_registers(registers, index + 1),
+            false -> (false)
+        }
+    }
+}
+
+machine boot_services(result: |abi|::BoundaryPlanResult) -> bool {
+    match result {
+        |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.convention, plan.call.entry_control, plan.state,
+            plan.call.shadow_bytes, plan.call.stack_alignment) && dispatch_only(plan.table_arguments, 29) &&
+            volatile_registers(@plan.call.ordinary_clobbers, 0) &&
+            plan.call.parameter_count == 5 && register_slot(plan.call.parameters[0], 1) && register_slot(plan.call.parameters[1], 2) &&
+            register_slot(plan.call.parameters[2], 3) && register_slot(plan.call.parameters[3], 4) &&
+            stack_argument(plan.call.parameters[4].locations[0]) && register_slot(plan.call.result, 0),
+        _ -> false
+    }
+}
+machine short_service(result: |abi|::BoundaryPlanResult, count: u64) -> bool {
+    match result {
+        |abi|::BoundaryPlanResult::Accepted { plan } -> dispatch_only(plan.table_arguments, 29) &&
+            volatile_registers(@plan.call.ordinary_clobbers, 0) &&
+            plan.call.parameter_count == count && register_slot(plan.call.parameters[0], 1) &&
+            register_slot(plan.call.parameters[1], 2) &&
+            (count == 2 || register_slot(plan.call.parameters[2], 3)) &&
+            register_slot(plan.call.result, 0),
+        _ -> false
+    }
+}
+
+machine physical(result: |abi|::BoundaryPlanResult) -> bool {
+    match result {
+        |abi|::BoundaryPlanResult::Accepted { plan } ->
+            common(plan.call.convention, plan.call.entry_control, plan.state,
+                   plan.call.shadow_bytes, plan.call.stack_alignment) &&
+            plan.call.parameter_count == 2 && register_slot(plan.call.parameters[0], 1) &&
+            register_slot(plan.call.parameters[1], 2) && plan.call.has_result &&
+            register_slot(plan.call.result, 0),
+        _ -> false
+    }
+}
+
+machine dispatch_only(arguments: |abi|::TableArguments, expected: u64) -> bool {
+    match arguments { |abi|::TableArguments::DispatchOnly { parameter } -> parameter == expected, _ -> false }
+}
+machine stack_argument(location: |abi|::ValueLocation) -> bool {
+    match location {
+        |abi|::ValueLocation::Stack { stack_byte_offset, value_byte_offset, byte_size, alignment } ->
+            stack_byte_offset == 32 && value_byte_offset == 0 && byte_size == 8 && alignment == 8,
+        _ -> false
+    }
+}
+machine receiver(result: |abi|::BoundaryPlanResult) -> bool {
+    match result {
+        |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.convention, plan.call.entry_control, plan.state,
+            plan.call.shadow_bytes, plan.call.stack_alignment) &&
+            (match plan.table_arguments { |abi|::TableArguments::PassAll -> true, _ -> false }) &&
+            volatile_registers(@plan.call.ordinary_clobbers, 0) &&
+            plan.call.parameter_count == 2 && register_slot(plan.call.parameters[0], 1) &&
+            register_slot(plan.call.parameters[1], 2) && register_slot(plan.call.result, 0),
+        _ -> false
+    }
+}
+machine rejected(result: |abi|::BoundaryPlanResult) -> bool {
+    match result { |abi|::BoundaryPlanResult::Rejected { reason } -> true, _ -> false }
+}
+
+machine main() crashes Trap {
+    let mutable sig: |abi|::BoundarySignature;
+    sig.parameter_count = 2;
+    sig.native_parameter_count = 2;
+    sig.shape_count = 1;
+    sig.shapes[0] = |abi|::ValueShape { class: |abi|::ValueClass::Record { first_field: 0, field_count: 2 }, byte_size: 16, alignment: 8 };
+    require(root_plan(|entry|::UefiX86_64CallingPolicy::plan(sig)));
+
+    sig.has_result = true;
+    sig.shape_count = 3;
+    sig.field_count = 1;
+    sig.shapes[0] = |abi|::ValueShape { class: |abi|::ValueClass::Reference, byte_size: 8, alignment: 8 };
+    sig.shapes[1] = |abi|::ValueShape { class: |abi|::ValueClass::Integer, byte_size: 8, alignment: 8 };
+    sig.shapes[2] = |abi|::ValueShape { class: |abi|::ValueClass::Record { first_field: 0, field_count: 1 }, byte_size: 8, alignment: 8 };
+    sig.fields[0] = |abi|::ValueField { shape: 1, byte_offset: 0 };
+    // EFI_HANDLE and EFI_STATUS are records wrapping one machine word.
+    sig.parameters[0] = 2;
+    sig.result = 2;
+    require(physical(|entry|::UefiX86_64CallingPolicy::plan(sig)));
+    sig.parameters[0] = 0;
+    sig.native_parameters[0] = |abi|::NativeParameterIdentity { identity: 29, native_ordinal: 0,
+        origin: |abi|::NativeParameterOrigin::SemanticFormal { formal_ordinal: 0 },
+        shape: |abi|::NativeParameterShape::Semantic { root: 0 } };
+    require(receiver(|firmware_calls|::ReceiverCalling::plan(sig)));
+    sig.parameters[1] = 2;
+    sig.parameters[2] = 2;
+    sig.parameter_count = 3;
+    sig.native_parameter_count = 3;
+    require(short_service(|firmware_calls|::TableServiceCalling::plan(sig), 2));
+    sig.parameters[2] = 0;
+    sig.parameter_count = 4;
+    sig.native_parameter_count = 4;
+    require(short_service(|firmware_calls|::TableServiceCalling::plan(sig), 3));
+    sig.parameters[1] = 0;
+    sig.native_parameter_count = 6;
+    sig.parameter_count = 6;
+    require(boot_services(|firmware_calls|::TableServiceCalling::plan(sig)));
+    sig.shapes[1].byte_size = 16;
+    require(rejected(|firmware_calls|::TableServiceCalling::plan(sig)));
+    sig.shapes[1].byte_size = 8;
+    sig.native_parameters[0].native_ordinal = 1;
+    require(rejected(|firmware_calls|::TableServiceCalling::plan(sig)));
 }
