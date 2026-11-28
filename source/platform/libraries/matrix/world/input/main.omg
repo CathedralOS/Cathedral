@@ -6,9 +6,10 @@ use {protocol}/main.omg;
 use names.omg;
 use description.omg;
 
-public data Stream [copy] {
+public data Stream [copy]
+requires self.group <= 3u64 {
     id: |names|::Name;
-    group: u64 [0..=3];
+    group: u64;
     retiring: bool;
     described: |description|::Description;
     // Set once a recipient holds this stream's name; the description is then fixed.
@@ -39,141 +40,146 @@ public data Input {
     last_local_stream: u64;
     last_local_group: u64;
 }
+public domain u64::StreamIndex requires self <= 3u64;
+
 public data Admitted [copy] {
-    case Slot(index: u64 [0..=3]);
+    case Slot(index: u64 in StreamIndex);
     case Failed(code: u64);
 }
 
 // A stream named for the first time joins a group of its own name.
-public machine admit(input: &mut Input, id: |names|::Name) -> Admitted {
+public machine admit(input: @mutable Input, id: |names|::Name) -> Admitted {
     transition |names|::valid(id) {
-        true -> existing(input, id, 0u64)
+        true -> existing(input, id, 0u64),
         _ -> (Admitted::Failed { code: |main|::INVALID_ARGUMENT })
     }
-    machine existing(input: &mut Input, id: |names|::Name, index: u64) -> Admitted requires index <= 4u64 {
+    machine existing(input: @mutable Input, id: |names|::Name, index: u64) -> Admitted requires index <= 4u64 {
         transition index < 4u64 {
-            true -> compared(input, id, index)
+            true -> compared(input, id, index),
             _ -> bind(input, id, id)
         }
     }
-    machine compared(input: &mut Input, id: |names|::Name, index: u64) -> Admitted requires index < 4u64 {
+    machine compared(input: @mutable Input, id: |names|::Name, index: u64) -> Admitted requires index < 4u64 {
         transition |names|::same(input.streams[index].id, id) {
-            true -> found(input, index)
+            true -> found(input, index),
             _ -> existing(input, id, index + 1u64)
         }
     }
-    machine found(input: &Input, index: u64) -> Admitted requires index < 4u64 {
+    machine found(input: @Input, index: u64) -> Admitted requires index < 4u64 {
         transition input.streams[index].retiring {
-            true -> (Admitted::Failed { code: |main|::PEER_CLOSED })
-            _ -> (Admitted::Slot { index: index })
+            true -> (Admitted::Failed { code: |main|::PEER_CLOSED }),
+            _ -> (Admitted::Slot { index: index as +StreamIndex })
         }
     }
 }
 // Local admission allocates monotonically, so a stale local name cannot recreate
 // a retired channel. A live stream keeps its group; rebinding elsewhere is BUSY.
-public machine bind(input: &mut Input, id: |names|::Name, group: |names|::Name) -> Admitted {
+public machine bind(input: @mutable Input, id: |names|::Name, group: |names|::Name) -> Admitted {
     transition |names|::valid(id) && |names|::valid(group) {
-        true -> existing(input, id, group, 0u64)
+        true -> existing(input, id, group, 0u64),
         _ -> (Admitted::Failed { code: |main|::INVALID_ARGUMENT })
     }
-    machine existing(input: &mut Input, id: |names|::Name, group: |names|::Name, index: u64) -> Admitted requires index <= 4u64 {
+    machine existing(input: @mutable Input, id: |names|::Name, group: |names|::Name, index: u64) -> Admitted requires index <= 4u64 {
         transition index < 4u64 {
-            true -> compared(input, id, group, index)
+            true -> compared(input, id, group, index),
             _ -> fresh(input, id, group)
         }
     }
-    machine compared(input: &mut Input, id: |names|::Name, group: |names|::Name, index: u64) -> Admitted requires index < 4u64 {
+    machine compared(input: @mutable Input, id: |names|::Name, group: |names|::Name, index: u64) -> Admitted requires index < 4u64 {
         transition |names|::same(input.streams[index].id, id) {
-            true -> found(input, group, index)
+            true -> found(input, group, index),
             _ -> existing(input, id, group, index + 1u64)
         }
     }
-    machine found(input: &Input, group: |names|::Name, index: u64) -> Admitted requires index < 4u64 {
+    machine found(input: @Input, group: |names|::Name, index: u64) -> Admitted requires index < 4u64 {
         transition {
-            input.streams[index].retiring -> (Admitted::Failed { code: |main|::PEER_CLOSED })
-            |names|::same(input.groups[input.streams[index].group].id, group) -> (Admitted::Slot { index: index })
+            input.streams[index].retiring -> (Admitted::Failed { code: |main|::PEER_CLOSED }),
+            |names|::same(input.groups[input.streams[index].group].id, group) -> (Admitted::Slot { index: index as +StreamIndex }),
             _ -> (Admitted::Failed { code: |main|::BUSY })
         }
     }
-    machine fresh(input: &mut Input, id: |names|::Name, group: |names|::Name) -> Admitted {
+    machine fresh(input: @mutable Input, id: |names|::Name, group: |names|::Name) -> Admitted {
+        let vacant: u64 = free_stream(input, 0u64);
         transition !id.inherited && id.value <= input.last_local_stream {
-            true -> (Admitted::Failed { code: |main|::PEER_CLOSED })
-            _ -> slotted(input, id, group, free_stream(input, 0u64))
+            true -> (Admitted::Failed { code: |main|::PEER_CLOSED }),
+            _ -> slotted(input, id, group, vacant)
         }
     }
-    machine slotted(input: &mut Input, id: |names|::Name, group: |names|::Name, slot: u64) -> Admitted {
+    machine slotted(input: @mutable Input, id: |names|::Name, group: |names|::Name, slot: u64) -> Admitted {
+        let chosen: u64 = group_slot(input, group);
         transition slot < 4u64 {
-            true -> grouped(input, id, group, slot, group_slot(input, group))
+            true -> grouped(input, id, group, slot, chosen),
             _ -> (Admitted::Failed { code: |main|::NO_MEMORY })
         }
     }
-    machine grouped(input: &mut Input, id: |names|::Name, group: |names|::Name, slot: u64, group_slot: u64) -> Admitted requires slot < 4u64 {
+    machine grouped(input: @mutable Input, id: |names|::Name, group: |names|::Name, slot: u64, group_slot: u64) -> Admitted requires slot < 4u64 {
         transition group_slot < 4u64 {
-            true -> checked(input, id, group, slot, group_slot)
+            true -> checked(input, id, group, slot, group_slot),
             _ -> (Admitted::Failed { code: |main|::NO_MEMORY })
         }
     }
-    machine checked(input: &mut Input, id: |names|::Name, group: |names|::Name, slot: u64, group_slot: u64) -> Admitted requires slot < 4u64 && group_slot < 4u64 {
+    machine checked(input: @mutable Input, id: |names|::Name, group: |names|::Name, slot: u64, group_slot: u64) -> Admitted requires slot < 4u64 && group_slot < 4u64 {
         transition input.groups[group_slot].retiring {
-            true -> (Admitted::Failed { code: |main|::PEER_CLOSED })
+            true -> (Admitted::Failed { code: |main|::PEER_CLOSED }),
             _ -> bound(input, id, group, slot, group_slot)
         }
     }
-    machine bound(input: &mut Input, id: |names|::Name, group: |names|::Name, slot: u64, group_slot: u64) -> Admitted requires slot < 4u64 && group_slot < 4u64 {
+    machine bound(input: @mutable Input, id: |names|::Name, group: |names|::Name, slot: u64, group_slot: u64) -> Admitted requires slot < 4u64 && group_slot < 4u64 {
         input.groups[group_slot].id = group;
         // Only an explicit upstream retirement ends an inherited route.
         input.groups[group_slot].retained = input.groups[group_slot].retained || group.inherited;
         remember(input, id, group);
-        let mut stream: Stream;
+        let mutable stream: Stream;
         stream.id = id;
         stream.group = group_slot;
         stream.cursor_cycle = 1u64;
         input.streams[slot] = stream;
-        Admitted::Slot { index: slot }
+        Admitted::Slot { index: slot as +StreamIndex }
     }
-    machine remember(input: &mut Input, id: |names|::Name, group: |names|::Name) {
-        transition !id.inherited { true -> local_stream(input, id, group) _ -> local_group(input, group) }
+    machine remember(input: @mutable Input, id: |names|::Name, group: |names|::Name) {
+        transition !id.inherited { true -> local_stream(input, id, group), _ -> local_group(input, group) }
     }
-    machine local_stream(input: &mut Input, id: |names|::Name, group: |names|::Name) {
+    machine local_stream(input: @mutable Input, id: |names|::Name, group: |names|::Name) {
         input.last_local_stream = id.value;
         transition { _ -> local_group(input, group) }
     }
-    machine local_group(input: &mut Input, group: |names|::Name) {
+    machine local_group(input: @mutable Input, group: |names|::Name) {
         transition !group.inherited && group.value > input.last_local_group {
-            true -> newest(input, group.value)
+            true -> newest(input, group.value),
             _ -> done()
         }
     }
-    machine newest(input: &mut Input, value: u64) { input.last_local_group = value; }
+    machine newest(input: @mutable Input, value: u64) { input.last_local_group = value; }
 }
 // The routing slot holding stream `id`, or 4.
-public machine stream_of(input: &Input, id: |names|::Name) -> u64 { stream_at(input, id, 0u64) }
-machine stream_at(input: &Input, id: |names|::Name, index: u64) -> u64 requires index <= 4u64 {
+public machine stream_of(input: @Input, id: |names|::Name) -> u64 { stream_at(input, id, 0u64) }
+machine stream_at(input: @Input, id: |names|::Name, index: u64) -> u64 requires index <= 4u64 {
     transition index < 4u64 {
-        true -> checked(input, id, index)
+        true -> checked(input, id, index),
         _ -> (4u64)
     }
-    machine checked(input: &Input, id: |names|::Name, index: u64) -> u64 requires index < 4u64 {
+    machine checked(input: @Input, id: |names|::Name, index: u64) -> u64 requires index < 4u64 {
         transition |names|::same(input.streams[index].id, id) {
-            true -> (index)
+            true -> (index),
             _ -> stream_at(input, id, index + 1u64)
         }
     }
 }
 // The group slot holding group `id`, or 4.
-public machine group_of(input: &Input, id: |names|::Name) -> u64 { holding(input, id, 0u64) }
+public machine group_of(input: @Input, id: |names|::Name) -> u64 { holding(input, id, 0u64) }
 // First free group slot, or 4.
-public machine free_group_slot(input: &Input) -> u64 { free_group(input, 0u64) }
+public machine free_group_slot(input: @Input) -> u64 { free_group(input, 0u64) }
 // Does any bound stream route through group slot `group`?
-public machine group_in_use(input: &Input, group: u64 [0..=3]) -> bool { using(input, group, 0u64) }
-machine using(input: &Input, group: u64 [0..=3], index: u64) -> bool requires index <= 4u64 {
+public machine group_in_use(input: @Input, group: u64) -> bool
+    requires group <= 3u64 { using(input, group, 0u64) }
+machine using(input: @Input, group: u64, index: u64) -> bool requires index <= 4u64 && group <= 3u64 {
     transition index < 4u64 {
-        true -> checked(input, group, index)
+        true -> checked(input, group, index),
         _ -> (false)
     }
-    machine checked(input: &Input, group: u64 [0..=3], index: u64) -> bool requires index < 4u64 {
+    machine checked(input: @Input, group: u64, index: u64) -> bool requires index < 4u64 && group <= 3u64 {
         transition |names|::valid(input.streams[index].id) && input.streams[index].group == group {
-            true -> (true)
+            true -> (true),
             _ -> using(input, group, index + 1u64)
         }
     }
@@ -183,135 +189,136 @@ public const BOUND: u64 = 0u64;
 public const INHERITED: u64 = 1u64;
 public const LOCAL: u64 = 2u64;
 public const FREE: u64 = 3u64;
-public machine streams_counted(input: &Input, mode: u64) -> u64 { counting_streams(input, mode, 0u64, 0u64) }
-public machine groups_counted(input: &Input, mode: u64) -> u64 { counting_groups(input, mode, 0u64, 0u64) }
+public machine streams_counted(input: @Input, mode: u64) -> u64 { counting_streams(input, mode, 0u64, 0u64) }
+public machine groups_counted(input: @Input, mode: u64) -> u64 { counting_groups(input, mode, 0u64, 0u64) }
 machine name_matches(id: |names|::Name, mode: u64) -> bool {
     let valid: bool = |names|::valid(id);
     transition {
-        mode == BOUND -> (valid)
-        mode == INHERITED -> (valid && id.inherited)
-        mode == LOCAL -> (valid && !id.inherited)
+        mode == BOUND -> (valid),
+        mode == INHERITED -> (valid && id.inherited),
+        mode == LOCAL -> (valid && !id.inherited),
         _ -> (!valid)
     }
 }
-machine counting_streams(input: &Input, mode: u64, index: u64, count: u64) -> u64 requires index <= 4u64 && count <= index {
+machine counting_streams(input: @Input, mode: u64, index: u64, count: u64) -> u64 requires index <= 4u64 && count <= index {
     transition index < 4u64 {
-        true -> checked(input, mode, index, count)
+        true -> checked(input, mode, index, count),
         _ -> (count)
     }
-    machine checked(input: &Input, mode: u64, index: u64, count: u64) -> u64 requires index < 4u64 && count <= index {
+    machine checked(input: @Input, mode: u64, index: u64, count: u64) -> u64 requires index < 4u64 && count <= index {
         transition name_matches(input.streams[index].id, mode) {
-            true -> counting_streams(input, mode, index + 1u64, count + 1u64)
+            true -> counting_streams(input, mode, index + 1u64, count + 1u64),
             _ -> counting_streams(input, mode, index + 1u64, count)
         }
     }
 }
-machine counting_groups(input: &Input, mode: u64, index: u64, count: u64) -> u64 requires index <= 4u64 && count <= index {
+machine counting_groups(input: @Input, mode: u64, index: u64, count: u64) -> u64 requires index <= 4u64 && count <= index {
     transition index < 4u64 {
-        true -> checked(input, mode, index, count)
+        true -> checked(input, mode, index, count),
         _ -> (count)
     }
-    machine checked(input: &Input, mode: u64, index: u64, count: u64) -> u64 requires index < 4u64 && count <= index {
+    machine checked(input: @Input, mode: u64, index: u64, count: u64) -> u64 requires index < 4u64 && count <= index {
         transition name_matches(input.groups[index].id, mode) {
-            true -> counting_groups(input, mode, index + 1u64, count + 1u64)
+            true -> counting_groups(input, mode, index + 1u64, count + 1u64),
             _ -> counting_groups(input, mode, index + 1u64, count)
         }
     }
 }
 // First unbound stream slot, or 4 when all are bound.
-machine free_stream(input: &Input, index: u64) -> u64 requires index <= 4u64 {
+machine free_stream(input: @Input, index: u64) -> u64 requires index <= 4u64 {
     transition index < 4u64 {
-        true -> checked(input, index)
+        true -> checked(input, index),
         _ -> (4u64)
     }
-    machine checked(input: &Input, index: u64) -> u64 requires index < 4u64 {
+    machine checked(input: @Input, index: u64) -> u64 requires index < 4u64 {
         transition |names|::valid(input.streams[index].id) {
-            true -> free_stream(input, index + 1u64)
+            true -> free_stream(input, index + 1u64),
             _ -> (index)
         }
     }
 }
 // The slot already holding this group, else the first empty one, else 4.
-machine group_slot(input: &Input, group: |names|::Name) -> u64 {
+machine group_slot(input: @Input, group: |names|::Name) -> u64 {
     let held: u64 = holding(input, group, 0u64);
-    transition held < 4u64 { true -> (held) _ -> (free_group(input, 0u64)) }
+    transition held < 4u64 { true -> (held), _ -> (free_group(input, 0u64)) }
 }
-machine holding(input: &Input, group: |names|::Name, index: u64) -> u64 requires index <= 4u64 {
+machine holding(input: @Input, group: |names|::Name, index: u64) -> u64 requires index <= 4u64 {
     transition index < 4u64 {
-        true -> checked(input, group, index)
+        true -> checked(input, group, index),
         _ -> (4u64)
     }
-    machine checked(input: &Input, group: |names|::Name, index: u64) -> u64 requires index < 4u64 {
+    machine checked(input: @Input, group: |names|::Name, index: u64) -> u64 requires index < 4u64 {
         transition |names|::same(input.groups[index].id, group) {
-            true -> (index)
+            true -> (index),
             _ -> holding(input, group, index + 1u64)
         }
     }
 }
-machine free_group(input: &Input, index: u64) -> u64 requires index <= 4u64 {
+machine free_group(input: @Input, index: u64) -> u64 requires index <= 4u64 {
     transition index < 4u64 {
-        true -> checked(input, index)
+        true -> checked(input, index),
         _ -> (4u64)
     }
-    machine checked(input: &Input, index: u64) -> u64 requires index < 4u64 {
+    machine checked(input: @Input, index: u64) -> u64 requires index < 4u64 {
         transition |names|::valid(input.groups[index].id) {
-            true -> free_group(input, index + 1u64)
+            true -> free_group(input, index + 1u64),
             _ -> (index)
         }
     }
 }
 // A child lost its grant or left: drop its focus and captures. Held keys become
 // suppressed so their releases are swallowed; a held button blocks until release.
-public machine forget(input: &mut Input, child: u64 [0..=4]) {
+public machine forget(input: @mutable Input, child: u64)
+    requires child <= 4u64 {
     forget_focus(input, child + 1u64, 0u64);
     forget_capture(input, child + 1u64, 0u64);
 }
-machine forget_focus(input: &mut Input, target: u64, index: u64) requires index <= 4u64 {
+machine forget_focus(input: @mutable Input, target: u64, index: u64) requires index <= 4u64 {
     transition index < 4u64 {
-        true -> checked(input, target, index)
+        true -> checked(input, target, index),
         _ -> done()
     }
-    machine checked(input: &mut Input, target: u64, index: u64) requires index < 4u64 {
+    machine checked(input: @mutable Input, target: u64, index: u64) requires index < 4u64 {
         transition input.groups[index].focus == target {
-            true -> cleared(input, target, index)
+            true -> cleared(input, target, index),
             _ -> forget_focus(input, target, index + 1u64)
         }
     }
-    machine cleared(input: &mut Input, target: u64, index: u64) requires index < 4u64 {
+    machine cleared(input: @mutable Input, target: u64, index: u64) requires index < 4u64 {
         input.groups[index].focus = 0u64;
         suppress_group(input, index, 0u64);
         transition { _ -> forget_focus(input, target, index + 1u64) }
     }
 }
 // Every live stream of the group suppresses what it currently holds.
-public machine suppress_group(input: &mut Input, group: u64 [0..=3], index: u64) requires index <= 4u64 {
+public machine suppress_group(input: @mutable Input, group: u64, index: u64) requires index <= 4u64 && group <= 3u64 {
     transition index < 4u64 {
-        true -> checked(input, group, index)
+        true -> checked(input, group, index),
         _ -> done()
     }
-    machine checked(input: &mut Input, group: u64 [0..=3], index: u64) requires index < 4u64 {
+    machine checked(input: @mutable Input, group: u64, index: u64) requires index < 4u64 && group <= 3u64 {
         transition input.streams[index].group == group {
-            true -> suppressed(input, group, index)
+            true -> suppressed(input, group, index),
             _ -> suppress_group(input, group, index + 1u64)
         }
     }
-    machine suppressed(input: &mut Input, group: u64 [0..=3], index: u64) requires index < 4u64 {
+    machine suppressed(input: @mutable Input, group: u64, index: u64) requires index < 4u64 && group <= 3u64 {
         input.streams[index].suppressed = input.streams[index].suppressed | input.streams[index].held;
         transition { _ -> suppress_group(input, group, index + 1u64) }
     }
 }
-machine forget_capture(input: &mut Input, target: u64, index: u64) requires index <= 4u64 {
+machine forget_capture(input: @mutable Input, target: u64, index: u64) requires index <= 4u64 {
     transition index < 4u64 {
-        true -> checked(input, target, index)
+        true -> checked(input, target, index),
         _ -> done()
     }
-    machine checked(input: &mut Input, target: u64, index: u64) requires index < 4u64 {
+    machine checked(input: @mutable Input, target: u64, index: u64) requires index < 4u64 {
         transition input.streams[index].capture == target {
-            true -> released(input, target, index)
+            true -> released(input, target, index),
             _ -> forget_capture(input, target, index + 1u64)
         }
     }
-    machine released(input: &mut Input, target: u64, index: u64) requires index < 4u64 {
+    machine released(input: @mutable Input, target: u64, index: u64) requires index < 4u64 {
         input.streams[index].capture = 0u64;
         input.streams[index].blocked = input.streams[index].blocked || input.streams[index].buttons != 0u64;
         input.streams[index].buttons = 0u64;
@@ -320,15 +327,15 @@ machine forget_capture(input: &mut Input, target: u64, index: u64) requires inde
 }
 // Interrupt one stream's delivery without erasing the group's remembered focus.
 // The cursor cycle advances so a renderer discards what it held for this stream.
-public machine cancel(stream: &mut Stream) {
+public machine cancel(stream: @mutable Stream) {
     stream.pointed = false;
     stream.capture = 0u64;
     stream.suppressed = stream.suppressed | stream.held;
     stream.blocked = stream.blocked || stream.buttons != 0u64;
     stream.buttons = 0u64;
-    transition stream.cursor_cycle != 0u64 { true -> cycled(stream) _ -> done() }
-    machine cycled(stream: &mut Stream) {
-        stream.cursor_cycle = ((stream.cursor_cycle as u64 in Wrapping) + 1u64) as u64;
+    transition stream.cursor_cycle != 0u64 { true -> cycled(stream), _ -> done() }
+    machine cycled(stream: @mutable Stream) {
+        stream.cursor_cycle = (stream.cursor_cycle +% 1u64);
     }
 }
 machine done() {}

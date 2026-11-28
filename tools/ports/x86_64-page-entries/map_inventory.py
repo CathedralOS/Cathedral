@@ -14,7 +14,7 @@ for path,file in doc['files'].items():
    status='omitted';reason='Rust nominal/formatting/conversion scaffolding omitted; raw numeric results and explicit constructors preserve the retained operations.'
   elif n in {28,115}:
    status='omitted';reason='Ambient atomic memory-encryption configuration is outside this explicit default-mask slice; addresses.omg separately supports explicit mask inputs.'
-  elif name in {'PageTableEntry','PageTableFlags'}:dest=facts;anchor='public data X86PageTableEntry {';reason='Reuses canonical field schema, including software/protection-key fields; no duplicate wrapper or bitflags type.'
+  elif name in {'PageTableEntry','PageTableFlags'}:dest=facts;anchor='public data X86PageTableEntry';reason='Reuses canonical field schema, including software/protection-key fields; no duplicate wrapper or bitflags type.'
   elif name.isupper():anchor='public machine decode(';reason='Pinned flag bit is represented in the existing canonical field(s), decoded and encoded without loss; no redundant flag wrapper. Single-bit fixtures cover every position.'
   elif name=='FrameError':anchor='public data FrameResult {'
   elif name in {'new','set_unused'} and n<100:anchor='public machine decode(';reason='Zero construction/reset represented by decode(0) and ordinary owned-value replacement; no interior mutable alias.'

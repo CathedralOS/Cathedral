@@ -12,7 +12,7 @@ def main():
  run('cargo','test','--quiet','--locked','--manifest-path',HERE/'Cargo.toml')
  ist=(ROOT/'source/platform/drivers/facts/x86_interrupt_stacks.omg').read_text()
  for n,name in enumerate(('DOUBLE_FAULT','NMI','MACHINE_CHECK','MASKABLE_IRQ'),1):
-  pattern=r'pub const X86_'+name+r'_STACK: X86IstStackClass = X86IstStackClass \{\s*stack_class: '+str(n)+r',\s*ist_index: '+str(n)+r',\s*\};'
+  pattern=r'public const X86_'+name+r'_STACK: X86IstStackClass = X86IstStackClass \{\s*stack_class: '+str(n)+r',\s*ist_index: '+str(n)+r',\s*\};'
   if not re.search(pattern,ist):raise SystemExit('Existing IST coupling changed: '+name)
  print('PASS existing four IST policy pairs remain coupled and unchanged',flush=True)
  if args.host_only:return
