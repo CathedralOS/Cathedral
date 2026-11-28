@@ -9,7 +9,7 @@ following the [ownership contract](../../../wiki/spec/execution/updates.md#enfor
 The current Omega sources have two entrances:
 
 - [memory/extent.omg](memory/extent.omg) supplies the explicitly selected
-  `ExtentRootProvider`; [geometry.omg](memory/geometry.omg) checks separation of
+  `ExtentRootProvider`; [boot geometry policy](../boot/policy/geometry/geometry.omg) checks separation of
   boot image/storage candidates before the firmware owner grants them.
 - [timing/wake.omg](timing/wake.omg) records an observed time, publishes a
   coalescing wake and lets an ordinary task claim it. It does not capture the

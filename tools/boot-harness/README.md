@@ -206,9 +206,31 @@ Host-only stale-image and milestone controls:
 python tools/boot-harness/test_harness.py
 ```
 
+## Hosted boot policy checks
+
+From the Cathedral root, run the five policy fixtures with a sibling Omega
+checkout or an explicit compiler path.
+
+```sh
+python3 tools/boot-harness/policy_test.py
+# With a built compiler
+python3 tools/boot-harness/policy_test.py --compiler /path/to/omega
+```
+
+The runner updates each fixture's local package lock, interprets the selected
+application in Psi, builds it from the same `build.omg`, and runs the fresh native
+executable. Complete any requested package review and rerun the command.
+Omega revision `115110a7f27762f672e95686aca36d03cfb464f6` was tested on
+Linux x86-64. The separate QEMU smoke test above exercises firmware handoff,
+interrupt delivery and timer wakes.
+
+The paging-profile fixture checks CR0, CR4 and EFER against the bootstrap
+requirements and exercises each excluded mode. The other fixtures are detailed
+below.
+
 ## Root geometry without firmware
 
-`root-geometry/main.omg` runs the kernel's `BootGeometry::check` on twelve
+`root-geometry/main.omg` runs the kernel's geometry checker on twelve
 cases: both range orders, adjacency in both orders, overlap, containment,
 identical ranges, either empty root, either overflowing endpoint, and the
 largest accepted one-past endpoint. A wrong result crashes; success exits 0.
@@ -217,21 +239,13 @@ either storage ordering, boundaries outside the image or leaving an empty
 residual, and initial storage overlapping the retained tail. All twenty cases
 must succeed in both native and Psi execution.
 
-```text
-omega packages update --project tools/boot-harness/root-geometry
-omega run --both tools/boot-harness/root-geometry/main.omg
-```
-
-Complete ordinary package review if requested. The checkout-local lock is
-regenerated, not shared. Use an Omega compiler containing `711be509b7d2` or
-later for the payload reread proof repair this helper exercises. The native and
-Psi runs validate numeric geometry only. The helper grants no storage,
+The native and Psi runs validate numeric geometry. The helper grants no storage,
 performs no firmware calls, and cannot establish stack survival or successful
 UEFI handoff. The boot transaction separately invokes this checker before exit.
 
 ## Firmware-root map policy
 
-`firmware-root/main.omg` runs the same `FirmwareRootMap` checker used after
+`firmware-root/main.omg` runs the same firmware-root checker used after
 the CPU observation. It covers a valid root in an unsorted runtime-stride map,
 CR3 flags/reserved bits, malformed map and descriptor sizes, missing/duplicate
 coverage, image/storage exclusions, disallowed ownership and attributes, and
@@ -239,11 +253,6 @@ page-count/end overflow. An incorrect decision crashes; success exits 0.
 The scan carries its validated map/stride bounds through every loop state and
 uses Exact arithmetic. An arbitrary-input caller in the harness forbids Trap
 independently of the assertion helper, matching the kernel's crash restriction.
-
-```text
-omega packages update --project tools/boot-harness/firmware-root
-omega run --both tools/boot-harness/firmware-root/main.omg
-```
 
 Both engines must exit 0. These synthetic bytes establish numeric policy
 behavior, never physical backing or access authority. The firmware smoke test
@@ -256,17 +265,12 @@ successful mapping installation.
 numeric cases, including absent entries, child links, both large-page sizes,
 large-page PAT, reserved alignment bits, PT PAT and invalid levels.
 
-```text
-omega packages update --project tools/boot-harness/table-walk
-omega run --both tools/boot-harness/table-walk/main.omg
-```
-
 Both engines must exit 0. These decisions grant no backing or table authority;
 the UEFI boot separately acquires and retains each reached physical frame.
 
 ## Path-copy policy and retirement control
 
-`table-clone/main.omg` exercises the actual `arch::isa::x86_64::memory::clone` operation:
+`table-clone/main.omg` exercises the actual kernel paging policy’s `prepare_range` operation:
 absent paths, 4-KiB/2-MiB/1-GiB paths, large-leaf PAT conversion, read-only
 parent ceilings, NX and supervisor/user preservation, unchanged off-path words,
 and malformed geometry or supplied-child links. The shared range operation also
@@ -275,11 +279,6 @@ the final table suffix and final representable physical frame. Zero, unaligned,
 oversized, cross-table and physical-frame-overflow requests refuse without
 changing the borrowed snapshot. This is numeric policy, not a
 root grant or hardware activation.
-
-```text
-omega packages update --project tools/boot-harness/table-clone
-omega run --both tools/boot-harness/table-clone/main.omg
-```
 
 Both engines must exit 0. For the source-level retirement control, copy the
 authored source tree to an isolated scratch project, change only the final
