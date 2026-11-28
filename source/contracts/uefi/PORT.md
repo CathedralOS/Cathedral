@@ -22,7 +22,32 @@ written through `LoadedImageAccess::discover`'s output. Omega
 that requirement. A successful calling-policy check alone does not establish
 the needed HandleProtocol result or execute the kernel.
 
-## Scope and status
+The [hosted firmware layout test](../../../tools/ports/uefi-firmware-layout)
+uses the complete firmware package and the bundled system library. A native
+Linux x86-64 executable checked the sizes and alignments of seven source
+carriers and 39 field offsets. These include the four native function slots
+and the image base and size. To reproduce the measurements, run
+
+```sh
+omega build --target linux_x86_64 --build-dir build/uefi-firmware-layout tools/ports/uefi-firmware-layout/build.omg
+build/uefi-firmware-layout/omega-program
+```
+
+The local table declarations currently use Omega’s default storage layout. A
+firmware-backed view also requires an explicit foreign representation at the
+physical entry.
+
+The x86-64 target selects its physical entry by the bundled
+`system/uefi_x86_64_entry.omg` requirement and package identity. Its table
+currently carries `console_out` and `boot_services` as `u64`. The kernel's
+richer table model still needs an admitted connection to that target entry.
+Omega specifies a typed console borrow for returning applications in its
+[UEFI entry specification](https://github.com/CathedralOS/Omega/blob/115110a7/wiki/spec/build/uefi_entry.md#returning-application-versus-os-handoff).
+
+## Historical UEFI-000 inventory
+
+The sections below record the September 2026 inventory. The Build roots and
+compiler results above describe the subsequent firmware contract migration.
 
 - Queue task: **UEFI-000**, reconciliation of existing declarations in
   `uefi.omg` and `boot_services.omg` before raw-contract extension.
