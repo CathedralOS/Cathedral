@@ -1,5 +1,17 @@
 # x86 empty page-table-page source canary
 
+To review the current detached validators for UEFI x86-64, run this from the
+repository root:
+
+```sh
+python3 tools/x86-empty-page-table-canary/review.py --compiler /path/to/omega
+```
+
+The review copies the production validation directory byte for byte into a
+temporary package under the checkout and imports the real hardware facts and
+x86-64 paging geometry. Omega checks the address, walk, single-page and
+four-image validators independently of the boot interrupt provider.
+
 This compile-only harness checks Cathedral's first source-owned bootstrap
 page-table policy and state. The QEMU/UEFI-x64 profile explicitly selects the
 baseline four-level, 48-bit canonical-address regime with LA57 disabled: four
