@@ -49,6 +49,26 @@ only on its unmerged commit IDs; no fresh native boot was run for this check.
 
 [The hosted desktop policy tests](tools/omega-user/policy-test/README.md) run the shipping Colors, Notes and Background state machines and Chooser keyboard decisions on Linux x86-64. Omega `115110a7` passed those assertions in Psi and as a native ELF. The stock matrix service and shared import-declaration reader also passed package checking. Fresh F5 qualification uses the desktop harness below.
 
+### Stock matrix policy in two QEMU processes
+
+On 2026-11-28, Cathedral `78aba8919b2bdf8fcaa1e4fa9beccd6f63be2bf1`
+passed `python3 tools/boot-harness-rs/run.py --matrix-test --timeout 180` on
+Linux x86-64 with Omega `115110a7f27762f672e95686aca36d03cfb464f6`,
+Rust 1.94.0, OVMF and QEMU 10.0.13. The normal component producer compiled
+the stock matrix policy from source. Cargo linked its 204,944-byte payload into
+the Rust matrix host, and the guest launched two instances of that host.
+The native component ELF had SHA-256
+`0df3088344ff11d526bc7be863ad183b931ab37f06ed6fcb7cbb37360e376e6a`.
+The extracted payload had SHA-256
+`4fe7373d541a112efbd2371d16bfd3eb0ce96d589596257ef5d7d457cd419438`.
+
+The guest reported that a leaf held one LOSS without replay and a clean subtree
+closed and reopened. Input registration and retirement, nested producer
+capacity, scoped quotas, focus and disconnect checks passed. The final marker
+in `build/boot-harness-rs/matrix-test/serial.log` was
+`Cathedral matrix: two identical worlds, local-only views, attenuated input and recovery passed`.
+The full desktop and cold-open qualification use the launcher below.
+
 ### Shared Omega desktop launcher (qualification)
 
 `tools/boot-harness-rs/desktop_composition.py` now owns the previously test-local
