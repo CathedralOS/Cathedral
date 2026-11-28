@@ -21,30 +21,32 @@ public data Outcome [copy] {
     case Failed(code: u64);
 }
 
-public machine create(gate: &|kernel|::Gate) -> Creation reaches |kernel|::Kernel invokes |kernel|::Kernel {
-    let mut record: [u64; 8];
-    let status: u64 = |kernel|::Kernel::notify_create(gate, &mut record);
+public machine create(gate: @|kernel|::Gate) -> Creation reaches |kernel|::Kernel invokes |kernel|::Kernel {
+    let mutable record: [u64; 8];
+    let status: u64 = |kernel|::Kernel::notify_create(gate, @mutable record);
     transition status == 0u64 {
-        true -> (Creation::Ready { bell: Bell { wait: record[0], signal: record[1], control: record[2] } })
+        true -> (Creation::Ready { bell: Bell { wait: record[0], signal: record[1], control: record[2] } }),
         _ -> (Creation::Failed { code: status })
     }
 }
-public machine signal(gate: &|kernel|::Gate, signal: &Signal) -> u64 reaches |kernel|::Kernel invokes |kernel|::Kernel {
+public machine signal(gate: @|kernel|::Gate, signal: @Signal) -> u64 reaches |kernel|::Kernel invokes |kernel|::Kernel {
     |kernel|::Kernel::notify_signal(gate, signal.handle)
 }
-public machine wait(gate: &|kernel|::Gate, bell: &Bell, deadline: u64, timed: u64 [0..=1]) -> Outcome
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine wait(gate: @|kernel|::Gate, bell: @Bell, deadline: u64, timed: u64) -> Outcome
+    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel
+    requires timed <= 1u64
+{
     let status: u64 = block |kernel|::Kernel::notify_wait(gate, bell.wait, deadline, timed);
     transition status {
-        0u64 -> (Outcome::Signaled)
-        1u64 -> (Outcome::TimedOut)
-        2u64 -> (Outcome::Closed)
-        3u64 -> (Outcome::Revoked)
-        4u64 -> (Outcome::Cancelled)
+        0u64 -> (Outcome::Signaled),
+        1u64 -> (Outcome::TimedOut),
+        2u64 -> (Outcome::Closed),
+        3u64 -> (Outcome::Revoked),
+        4u64 -> (Outcome::Cancelled),
         _ -> (Outcome::Failed { code: status })
     }
 }
-public machine close(gate: &|kernel|::Gate, bell: &mut Bell) -> u64 reaches |kernel|::Kernel invokes |kernel|::Kernel {
+public machine close(gate: @|kernel|::Gate, bell: @mutable Bell) -> u64 reaches |kernel|::Kernel invokes |kernel|::Kernel {
     let wait: u64 = bell.wait;
     let signal: u64 = bell.signal;
     let control: u64 = bell.control;
@@ -56,11 +58,11 @@ public machine close(gate: &|kernel|::Gate, bell: &mut Bell) -> u64 reaches |ker
     let dropped_signal: u64 = |kernel|::Kernel::notify_drop(gate, signal);
     let dropped_control: u64 = |kernel|::Kernel::notify_drop(gate, control);
     transition closed == 0u64 && dropped_wait == 0u64 && dropped_signal == 0u64 {
-        true -> (dropped_control)
+        true -> (dropped_control),
         _ -> (0xfffffffffffffffbu64)
     }
 }
-public machine release(gate: &|kernel|::Gate, signal: &mut Signal) -> u64 reaches |kernel|::Kernel invokes |kernel|::Kernel {
+public machine release(gate: @|kernel|::Gate, signal: @mutable Signal) -> u64 reaches |kernel|::Kernel invokes |kernel|::Kernel {
     let handle: u64 = signal.handle;
     signal.handle = 0u64;
     |kernel|::Kernel::notify_drop(gate, handle)
@@ -68,35 +70,35 @@ public machine release(gate: &|kernel|::Gate, signal: &mut Signal) -> u64 reache
 
 // Connection setup uses zero correlation; established request grants use a
 // nonzero request ID. Decoding returns it for the connection to authenticate.
-public machine delegate(gate: &|kernel|::Gate, signal: u64, endpoint: u64, correlation: u64) -> u64
+public machine delegate(gate: @|kernel|::Gate, signal: u64, endpoint: u64, correlation: u64) -> u64
     reaches |kernel|::Kernel invokes |kernel|::Kernel {
-    let mut packet: [u64; 10];
+    let mutable packet: [u64; 10];
     packet[0] = 8u64;
     packet[1] = signal;
     packet[2] = correlation;
-    |kernel|::Kernel::notify_send(gate, endpoint, &packet)
+    |kernel|::Kernel::notify_send(gate, endpoint, @packet)
 }
-public machine accept(gate: &|kernel|::Gate, endpoint: u64) -> Acceptance
+public machine accept(gate: @|kernel|::Gate, endpoint: u64) -> Acceptance
     reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let mut packet: [u64; 10];
-    let status: u64 = block |kernel|::Kernel::notify_receive(gate, endpoint, &mut packet);
+    let mutable packet: [u64; 10];
+    let status: u64 = block |kernel|::Kernel::notify_receive(gate, endpoint, @mutable packet);
     transition status < 0x8000000000000000u64 {
-        true -> accepted(gate, status, packet)
+        true -> accepted(gate, status, packet),
         _ -> (Acceptance::Failed { code: status })
     }
 }
-machine accepted(gate: &|kernel|::Gate, status: u64, packet: [u64; 10]) -> Acceptance reaches |kernel|::Kernel {
+machine accepted(gate: @|kernel|::Gate, status: u64, packet: [u64; 10]) -> Acceptance reaches |kernel|::Kernel {
     transition status == 8u64 && packet[0] == 8u64 && packet[1] != 0u64 {
-        true -> (Acceptance::Ready { signal: Signal { handle: packet[1] }, correlation: packet[2] })
+        true -> (Acceptance::Ready { signal: Signal { handle: packet[1] }, correlation: packet[2] }),
         _ -> malformed(gate, packet[1])
     }
 }
-machine malformed(gate: &|kernel|::Gate, handle: u64) -> Acceptance reaches |kernel|::Kernel {
+machine malformed(gate: @|kernel|::Gate, handle: u64) -> Acceptance reaches |kernel|::Kernel {
     transition handle != 0u64 {
-        true -> discard(gate, handle)
+        true -> discard(gate, handle),
         _ -> (Acceptance::Failed { code: 0xffffffffffffffEAu64 })
     }
-    machine discard(gate: &|kernel|::Gate, handle: u64) -> Acceptance reaches |kernel|::Kernel {
+    machine discard(gate: @|kernel|::Gate, handle: u64) -> Acceptance reaches |kernel|::Kernel {
         let ignored: u64 = |kernel|::Kernel::notify_drop(gate, handle);
         Acceptance::Failed { code: 0xffffffffffffffEAu64 }
     }

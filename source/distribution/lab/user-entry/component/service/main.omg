@@ -14,58 +14,58 @@ public data State {
     handled: u64;
     parks: u64;
 }
-public machine check(gate: &|kernel|::Gate) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let mut context: State;
-    let status: u64 = block |startup|::open(gate, &mut context);
+public machine check(gate: @|kernel|::Gate) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+    let mutable context: State;
+    let status: u64 = block |startup|::open(gate, @mutable context);
     transition status == 0u64 {
-        true -> block run(gate, &mut context)
-        _ -> block cleanup(gate, &mut context, status)
+        true -> block run(gate, @mutable context),
+        _ -> block cleanup(gate, @mutable context, status)
     }
 }
-machine run(gate: &|kernel|::Gate, context: &mut State) -> u64 reaches |kernel|::Kernel {
+machine run(gate: @|kernel|::Gate, context: @mutable State) -> u64 reaches |kernel|::Kernel {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
-        |time|::Tick::Read { value } -> block turn(gate, context, value)
+        |time|::Tick::Read { value } -> block turn(gate, context, value),
         _ -> block cleanup(gate, context, 201u64)
     }
 }
-machine turn(gate: &|kernel|::Gate, context: &mut State, now: u64) -> u64 reaches |kernel|::Kernel {
+machine turn(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches |kernel|::Kernel {
     transition |time|::reached(now, context.deadline) {
-        true -> block cleanup(gate, context, 202u64)
+        true -> block cleanup(gate, context, 202u64),
         _ -> block clients(gate, context, now)
     }
 }
-machine clients(gate: &|kernel|::Gate, context: &mut State, now: u64) -> u64 reaches |kernel|::Kernel {
+machine clients(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches |kernel|::Kernel {
     let first: u64 = block |requests|::step(gate, context, 0u64, now);
     let second: u64 = block |requests|::step(gate, context, 1u64, now);
     let owner: u64 = block |requests|::step(gate, context, 2u64, now);
     transition first == 0u64 && second == 0u64 && owner == 0u64 {
-        true -> block wait(gate, context, now)
+        true -> block wait(gate, context, now),
         _ -> block cleanup(gate, context, 203u64)
     }
 }
-machine wait(gate: &|kernel|::Gate, context: &mut State, now: u64) -> u64 reaches |kernel|::Kernel {
+machine wait(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches |kernel|::Kernel {
     transition context.stopped {
-        true -> block cleanup(gate, context, 0u64)
+        true -> block cleanup(gate, context, 0u64),
         _ -> block parked(gate, context, now)
     }
-    machine parked(gate: &|kernel|::Gate, context: &mut State, now: u64) -> u64 reaches |kernel|::Kernel {
-        let mut set: |waiting|::Set;
-        |waiting|::reset(&mut set, context.deadline);
-        |main|::watch(&context.clients[0], &mut set);
-        |main|::watch(&context.clients[1], &mut set);
-        |main|::watch(&context.clients[2], &mut set);
-        let status: u64 = block |waiting|::wait(gate, &set);
-        context.parks = ((context.parks as u64 in Wrapping) + 1u64) as u64;
+    machine parked(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches |kernel|::Kernel {
+        let mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, context.deadline);
+        |main|::watch(@context.clients[0], @mutable set);
+        |main|::watch(@context.clients[1], @mutable set);
+        |main|::watch(@context.clients[2], @mutable set);
+        let status: u64 = block |waiting|::wait(gate, @set);
+        context.parks = ((context.parks as u64 +Wrapping) + 1u64) as u64;
         transition status < |kernel|::ERROR_BASE || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
-            true -> block run(gate, context)
+            true -> block run(gate, context),
             _ -> block cleanup(gate, context, 204u64)
         }
     }
 }
-machine cleanup(gate: &|kernel|::Gate, context: &mut State, status: u64) -> u64 reaches |kernel|::Kernel {
-    block |main|::close(gate, &mut context.clients[0]);
-    block |main|::close(gate, &mut context.clients[1]);
-    block |main|::close(gate, &mut context.clients[2]);
+machine cleanup(gate: @|kernel|::Gate, context: @mutable State, status: u64) -> u64 reaches |kernel|::Kernel {
+    block |main|::close(gate, @mutable context.clients[0]);
+    block |main|::close(gate, @mutable context.clients[1]);
+    block |main|::close(gate, @mutable context.clients[2]);
     status
 }

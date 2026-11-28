@@ -4,19 +4,19 @@
 use server/main.omg;
 use kernel.omg;
 
-public machine matches(listener: &|main|::Server, issued: |main|::Ticket) -> bool {
+public machine matches(listener: @|main|::Server, issued: |main|::Ticket) -> bool {
     listener.peer.fault == 0u64 && issued.request != 0u64
         && listener.incarnation == issued.incarnation && listener.peer.receiver == issued.receiver
         && (listener.pending == issued.request || listener.held == issued.request)
 }
-public machine hold(listener: &mut |main|::Server, issued: |main|::Ticket) -> u64 {
+public machine hold(listener: @mutable |main|::Server, issued: |main|::Ticket) -> u64 {
     transition {
-        !listener.peer.pipeline -> (|kernel|::DENIED)
-        !matches(listener, issued) || listener.pending != issued.request -> (|kernel|::IO_ERROR)
-        listener.held != 0u64 -> (|kernel|::BUSY)
+        !listener.peer.pipeline -> (|kernel|::DENIED),
+        !matches(listener, issued) || listener.pending != issued.request -> (|kernel|::IO_ERROR),
+        listener.held != 0u64 -> (|kernel|::BUSY),
         _ -> retained(listener)
     }
-    machine retained(listener: &mut |main|::Server) -> u64 {
+    machine retained(listener: @mutable |main|::Server) -> u64 {
         listener.held = listener.pending;
         listener.held_object = listener.object;
         listener.pending = 0u64;
@@ -25,44 +25,44 @@ public machine hold(listener: &mut |main|::Server, issued: |main|::Ticket) -> u6
     }
 }
 // Borrow the sealed input for this ticket; reply/close still owns its release.
-public machine object(listener: &|main|::Server, issued: |main|::Ticket) -> u64 {
+public machine object(listener: @|main|::Server, issued: |main|::Ticket) -> u64 {
     transition {
-        !matches(listener, issued) -> (0u64)
-        listener.pending == issued.request -> (listener.object)
+        !matches(listener, issued) -> (0u64),
+        listener.pending == issued.request -> (listener.object),
         _ -> (listener.held_object)
     }
 }
-public machine settle(gate: &|kernel|::Gate, listener: &mut |main|::Server, request: u64) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine settle(gate: @|kernel|::Gate, listener: @mutable |main|::Server, request: u64) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
     transition {
-        request == 0u64 -> done()
-        listener.pending == request -> block current(gate, listener)
-        listener.held == request -> block held(gate, listener)
+        request == 0u64 -> done(),
+        listener.pending == request -> block current(gate, listener),
+        listener.held == request -> block held(gate, listener),
         _ -> done()
     }
-    machine current(gate: &|kernel|::Gate, listener: &mut |main|::Server) reaches |kernel|::Kernel {
+    machine current(gate: @|kernel|::Gate, listener: @mutable |main|::Server) reaches |kernel|::Kernel {
         let object: u64 = listener.object;
         listener.pending = 0u64;
         listener.object = 0u64;
         block release(gate, object);
     }
-    machine held(gate: &|kernel|::Gate, listener: &mut |main|::Server) reaches |kernel|::Kernel {
+    machine held(gate: @|kernel|::Gate, listener: @mutable |main|::Server) reaches |kernel|::Kernel {
         let object: u64 = listener.held_object;
         listener.held = 0u64;
         listener.held_object = 0u64;
         block release(gate, object);
     }
 }
-public machine clear(gate: &|kernel|::Gate, listener: &mut |main|::Server) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine clear(gate: @|kernel|::Gate, listener: @mutable |main|::Server) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
     let current: u64 = listener.pending;
     let held: u64 = listener.held;
     block settle(gate, listener, current);
     block settle(gate, listener, held);
 }
-machine release(gate: &|kernel|::Gate, object: u64) reaches |kernel|::Kernel {
+machine release(gate: @|kernel|::Gate, object: u64) reaches |kernel|::Kernel {
     transition object != 0u64 {
-        true -> block releasing(gate, object)
+        true -> block releasing(gate, object),
         _ -> done()
     }
-    machine releasing(gate: &|kernel|::Gate, object: u64) reaches |kernel|::Kernel { let ignored: u64 = block |kernel|::Kernel::memory_release(gate, object); }
+    machine releasing(gate: @|kernel|::Gate, object: u64) reaches |kernel|::Kernel { let ignored: u64 = block |kernel|::Kernel::memory_release(gate, object); }
 }
 machine done() {}

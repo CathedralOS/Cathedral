@@ -9,35 +9,39 @@ use time.omg;
 
 // Publication moved the broker ends. Establish control and start the handshake
 // deadline now, after loading, for either admission path.
-public machine finish(gate: &|kernel|::Gate, child: &mut |main|::Admitted, launch: u64, ticket: u64, clock: u64, window: u64 [0..=9223372036854775807], objects: bool) -> u64 reaches |kernel|::Kernel invokes |kernel|::Kernel {
+public machine finish(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, launch: u64, ticket: u64, clock: u64, window: u64, objects: bool) -> u64 reaches |kernel|::Kernel invokes |kernel|::Kernel
+    requires window <= 9223372036854775807u64
+{
     child.task = ticket;
     child.live = true;
     child.handoff[0] = 0u64;
     child.handoff[1] = 0u64;
     let control: |task_main|::Control = |task_main|::control(gate, launch);
     transition control {
-        |task_main|::Control::Ready { channel } -> timed(gate, child, channel, clock, window, objects)
+        |task_main|::Control::Ready { channel } -> timed(gate, child, channel, clock, window, objects),
         |task_main|::Control::Failed { code } -> (code)
     }
-    machine timed(gate: &|kernel|::Gate, child: &mut |main|::Admitted, control: |ipc_main|::Channel, clock: u64, window: u64 [0..=9223372036854775807], objects: bool) -> u64
-        reaches |kernel|::Kernel {
+    machine timed(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, control: |ipc_main|::Channel, clock: u64, window: u64, objects: bool) -> u64
+        reaches |kernel|::Kernel
+        requires window <= 9223372036854775807u64
+    {
         child.control = control;
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> listen(child, |time|::after(value, window), objects)
+            |time|::Tick::Read { value } -> listen(child, |time|::after(value, window), objects),
             |time|::Tick::Failed { code } -> (code)
         }
     }
-    machine listen(child: &mut |main|::Admitted, deadline: u64, objects: bool) -> u64 {
-        let status: u64 = |server_main|::begin(&mut child.listener, child.data.sender, child.data.receiver, deadline, objects);
+    machine listen(child: @mutable |main|::Admitted, deadline: u64, objects: bool) -> u64 {
+        let status: u64 = |server_main|::begin(@mutable child.listener, child.channel.sender, child.channel.receiver, deadline, objects);
         transition status == 0u64 {
-            true -> handed(child)
+            true -> handed(child),
             _ -> (status)
         }
     }
-    machine handed(child: &mut |main|::Admitted) -> u64 {
-        child.data.sender = 0u64;
-        child.data.receiver = 0u64;
+    machine handed(child: @mutable |main|::Admitted) -> u64 {
+        child.channel.sender = 0u64;
+        child.channel.receiver = 0u64;
         0u64
     }
 }
