@@ -1,26 +1,18 @@
-# UEFI calling-policy source canary
+# UEFI calling policies
 
-This compile-only harness pins the named
-`UefiX86_64CallingPolicy: UefiX86_64 satisfies CallingPolicy` evidence and the
-UEFI entry schema that consumes it. It deliberately excludes the boot
-package's provider grants and lockfile, so a separate trust re-approval cannot
-hide a calling-policy regression. The typed policy check also pins the actual
-Microsoft x64 entry plan: RCX/RDX indirect parameter copies, their disjoint
-stack homes, the volatile-register set, 16-byte alignment, 32-byte shadow
-space, call/return control, provider-selected stack, and machine-state policy.
-The same structured check selects the exact matching machine-contract row and
-requires a non-suspending, non-blocking, effect-free terminating computation
-with one complete empty write frame for each of its four states.
-
-Run:
+Run the Cathedral entry and service policies on Linux x86-64 with the same
+calling vocabulary used by the firmware contract.
 
 ```sh
 tools/uefi-calling-policy-canary/run.sh
 ```
 
-Set `OMEGA_BIN` to test with a specific compiler binary. Otherwise the harness
-uses an installed `omega`, a built sibling `../Omega/target/debug/omega`, or
-builds that sibling with Cargo, in that order.
+The harness builds and runs a fresh hosted native executable. Set `OMEGA_BIN`
+to the compiler binary or `OMEGA_REPO` to its source checkout. Add `--psi`
+to run the same assertions through the interpreter after native execution.
+Omega `115110a7` refuses the UTF-8-qualified reason field when the interpreter
+constructs a policy rejection. [Omega #6941](https://github.com/CathedralOS/Omega/pull/6941)
 
-The typed-artifact assertion uses `jq`; the harness fails with an explicit
-dependency error when it is unavailable.
+The checks cover the two indirect entry arguments and their stack copies,
+the console's explicit receiver, dispatch-only selection for Boot Services,
+and the fifth native argument at stack offset 32. No call reaches firmware.
