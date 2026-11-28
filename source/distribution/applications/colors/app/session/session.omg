@@ -6,101 +6,101 @@ use storage/storage.omg;
 use rendering/rendering.omg;
 use session/input.omg;
 
-public machine resume(s: &mut |local_state|::State, reply: |operations|::Reply) -> |operations|::Command {
+public machine resume(s: @mutable |local_state|::State, reply: |operations|::Reply) -> |operations|::Command {
     transition s.phase {
-        |local_state|::Phase::Start -> acquire_interaction(s)
-        |local_state|::Phase::InteractionReady -> acquire_storage(s)
-        |local_state|::Phase::StorageReady -> |storage|::load(s)
-        |local_state|::Phase::Polled -> polled(s, reply)
-        |local_state|::Phase::Awakened -> awakened(s, reply)
-        |local_state|::Phase::ControlReplied -> wait(s)
-        |local_state|::Phase::Storage { step } -> |storage|::complete(s, step, reply)
+        |local_state|::Phase::Start -> acquire_interaction(s),
+        |local_state|::Phase::InteractionReady -> acquire_storage(s),
+        |local_state|::Phase::StorageReady -> |storage|::load(s),
+        |local_state|::Phase::Polled -> polled(s, reply),
+        |local_state|::Phase::Awakened -> awakened(s, reply),
+        |local_state|::Phase::ControlReplied -> wait(s),
+        |local_state|::Phase::Storage { step } -> |storage|::complete(s, step, reply),
         |local_state|::Phase::Rendering { step } -> |rendering|::complete(s, step, reply)
     }
 }
 
-machine acquire_interaction(s: &mut |local_state|::State) -> |operations|::Command {
+machine acquire_interaction(s: @mutable |local_state|::State) -> |operations|::Command {
     s.phase = |local_state|::Phase::InteractionReady;
     |operations|::Command::AcquireInteraction
 }
 
-machine acquire_storage(s: &mut |local_state|::State) -> |operations|::Command {
+machine acquire_storage(s: @mutable |local_state|::State) -> |operations|::Command {
     s.phase = |local_state|::Phase::StorageReady;
     |operations|::Command::AcquireStorage
 }
 
-public machine poll(s: &mut |local_state|::State) -> |operations|::Command {
+public machine poll(s: @mutable |local_state|::State) -> |operations|::Command {
     s.phase = |local_state|::Phase::Polled;
     |operations|::Command::Poll
 }
 
-machine polled(s: &mut |local_state|::State, reply: |operations|::Reply) -> |operations|::Command {
+machine polled(s: @mutable |local_state|::State, reply: |operations|::Reply) -> |operations|::Command {
     transition reply {
-        |operations|::Reply::View { view } -> observed(s, view)
+        |operations|::Reply::View { view } -> observed(s, view),
         _ -> (|operations|::Command::Exit)
     }
 }
 
-machine observed(s: &mut |local_state|::State, view: |operations|::View) -> |operations|::Command {
+machine observed(s: @mutable |local_state|::State, view: |operations|::View) -> |operations|::Command {
     transition view.status == 0u64 && view.epoch != 0u64
         && view.width != 0u64 && view.height != 0u64
         && view.width < 65536u64 && view.height < 65536u64 {
-        true -> accept(s, view)
+        true -> accept(s, view),
         _ -> hidden(s)
     }
-    machine hidden(s: &mut |local_state|::State) -> |operations|::Command {
+    machine hidden(s: @mutable |local_state|::State) -> |operations|::Command {
         s.scene = false;
         s.dirty = true;
         wait(s)
     }
-    machine accept(s: &mut |local_state|::State, view: |operations|::View) -> |operations|::Command {
+    machine accept(s: @mutable |local_state|::State, view: |operations|::View) -> |operations|::Command {
         transition s.epoch != view.epoch {
-            true -> rebound(s, view)
+            true -> rebound(s, view),
             _ -> geometry(s, view)
         }
     }
-    machine rebound(s: &mut |local_state|::State, view: |operations|::View) -> |operations|::Command {
+    machine rebound(s: @mutable |local_state|::State, view: |operations|::View) -> |operations|::Command {
         |input|::reset_channels(s);
         s.scene = false;
         s.dirty = true;
         s.epoch = view.epoch;
         geometry(s, view)
     }
-    machine geometry(s: &mut |local_state|::State, view: |operations|::View) -> |operations|::Command {
+    machine geometry(s: @mutable |local_state|::State, view: |operations|::View) -> |operations|::Command {
         s.dirty = s.dirty || s.width != view.width || s.height != view.height;
         s.width = view.width;
         s.height = view.height;
         s.frames = view.frames;
         s.more = view.more;
-        s.drained = ((s.drained as u64 in Saturating) + 1) as u64;
+        s.drained = s.drained +| 1u64;
         |input|::accept(s, view.input)
     }
 }
 
-public machine after_input(s: &mut |local_state|::State) -> |operations|::Command {
+public machine after_input(s: @mutable |local_state|::State) -> |operations|::Command {
     transition s.more && s.drained < 8u64 {
-        true -> poll(s)
+        true -> poll(s),
         _ -> |rendering|::render(s)
     }
 }
 
-public machine wait(s: &mut |local_state|::State) -> |operations|::Command {
+public machine wait(s: @mutable |local_state|::State) -> |operations|::Command {
     s.drained = 0u64;
     s.phase = |local_state|::Phase::Awakened;
     |operations|::Command::Wait
 }
 
-machine awakened(s: &mut |local_state|::State, reply: |operations|::Reply) -> |operations|::Command {
+machine awakened(s: @mutable |local_state|::State, reply: |operations|::Reply) -> |operations|::Command {
     transition reply {
-        |operations|::Reply::Wake -> wake(s)
-        |operations|::Reply::Control { loss, cpu } -> control(s, loss, cpu)
+        |operations|::Reply::Wake -> wake(s),
+        |operations|::Reply::Control { loss, cpu } -> control(s, loss, cpu),
         _ -> (|operations|::Command::Exit)
     }
-    machine wake(s: &mut |local_state|::State) -> |operations|::Command {
-        s.wakes = ((s.wakes as u64 in Saturating) + 1) as u64;
+    machine wake(s: @mutable |local_state|::State) -> |operations|::Command {
+        s.wakes = s.wakes +| 1u64;
         poll(s)
     }
-    machine control(s: &mut |local_state|::State, loss: bool, cpu: u64) -> |operations|::Command {
+    machine control(s: @mutable |local_state|::State, loss: bool, cpu: u64) -> |operations|::Command {
         s.phase = |local_state|::Phase::ControlReplied;
         |operations|::Command::Control { report: |control|::report(s, loss, cpu) }
     }
