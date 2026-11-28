@@ -15,15 +15,17 @@ class BuildTests(unittest.TestCase):
         missing = subprocess.CalledProcessError(2, ['omega', '--build-profile'],
                                                stderr='unrecognized option `--build-profile`')
         with patch.object(build.subprocess, 'check_output', side_effect=[
-                missing, '       omega packages update [package-or-alias...]', 'omega 0.1.0-dev\n']):
-            profile, update = build.compiler_commands(Path('omega'))
-        self.assertEqual(update, ['packages', 'update'])
-        self.assertEqual(profile, {'version': 'omega 0.1.0-dev'})
+                missing, 'omega packages update [package-or-alias...]\nomega build [--target <name>] <root.omg>', 'omega 0.1.0-dev\n']):
+            cli = build.compiler_cli.identify(Path('omega'))
+        self.assertEqual(cli.update, ('packages', 'update'))
+        self.assertEqual(cli.compile(Path('app'), Path('out'), target='linux_x86_64'),
+                         ['build', '--target', 'linux_x86_64', '--build-dir', 'out', str(Path('app/build.omg'))])
+        self.assertEqual(cli.profile, {'version': 'omega 0.1.0-dev'})
 
     def test_legacy_compiler_must_report_an_optimized_profile(self):
         with patch.object(build.subprocess, 'check_output', return_value='{"opt_level":"0"}'):
             with self.assertRaisesRegex(ValueError, 'optimized'):
-                build.compiler_commands(Path('omega'))
+                build.compiler_cli.identify(Path('omega'))
 
     def test_dependency_and_output_changes_rebuild_but_an_intact_cache_does_not(self):
         with tempfile.TemporaryDirectory() as directory:

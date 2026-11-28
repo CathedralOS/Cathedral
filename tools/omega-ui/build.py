@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'omega-component'))
 from elf import Elf, component
 import process
+import compiler_cli
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = ROOT / 'source/distribution/libraries/omega-ui'
@@ -36,7 +37,8 @@ def digest(path):
 def fingerprint(library, compiler):
     inputs = {'compiler': digest(compiler)}
     inputs['adapter/build.py'] = digest(Path(__file__))
-    inputs['adapter/process.py'] = digest(Path(process.__file__))
+    inputs['adapter/../omega-component/compiler_cli.py'] = digest(Path(compiler_cli.__file__))
+    inputs['adapter/../omega-component/process.py'] = digest(Path(process.__file__))
     inputs['adapter/../omega-component/elf.py'] = digest(Path(__file__).parent.parent / 'omega-component/elf.py')
     for folder in ('src', 'platform/native', 'tests/native_component'):
         for path in sorted((library / folder).rglob('*.omg')):
@@ -56,13 +58,10 @@ def prepare(compiler=None):
                          'library. See tools/omega-ui/README.md.')
     compiler = select_compiler(compiler)
     try:
-        profile = json.loads(subprocess.check_output([str(compiler), '--build-profile'], text=True,
-                                                    stderr=subprocess.PIPE))
+        cli = compiler_cli.identify(compiler)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise ValueError(f'cannot read build profile from Omega compiler {compiler}; '
                          'use the supported compiler in tools/omega-ui/README.md#build') from error
-    if profile.get('opt_level') not in ('1', '2', '3', 's', 'z'):
-        raise ValueError('an optimized Omega compiler is required')
     inputs = fingerprint(library, compiler)
     receipt = OUTPUT / 'receipt.json'
     if receipt.exists():
@@ -70,15 +69,15 @@ def prepare(compiler=None):
         if saved['library'] == str(library) and saved['inputs'] == inputs and all((OUTPUT / name).exists() and digest(OUTPUT / name) == value for name, value in saved['outputs'].items()):
             return OUTPUT
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    manifest = {'inputs': inputs, 'library': str(library), 'compiler': str(compiler), 'profile': profile, 'exports': {}, 'outputs': {}}
+    manifest = {'inputs': inputs, 'library': str(library), 'compiler': str(compiler), 'profile': cli.profile, 'exports': {}, 'outputs': {}}
     assembly = []
     rust = []
     for name in ('layout', 'frame'):
         project = library / 'tests/native_component' / name
         directory = OUTPUT / name
         for step, arguments in (
-            ('review', ['update', '--project', str(project), '--target', 'linux_x86_64']),
-            ('compile', ['--target', 'linux_x86_64', '--build-dir', str(directory), str(project / 'main.omg')]),
+            ('review', [*cli.update, '--project', str(project), '--target', 'linux_x86_64']),
+            ('compile', cli.compile(project, directory, target='linux_x86_64')),
         ):
             with (OUTPUT / f'{name}-{step}.log').open('w', encoding='utf-8') as log:
                 result = process.run([str(compiler), *arguments], cwd=project, stdout=log, stderr=subprocess.STDOUT)

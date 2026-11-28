@@ -1,10 +1,10 @@
 """Reject incorrect pixels and unavailable reference execution."""
-import json
+import os
 import struct
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 import dev
 from dev import verify_bitmap_pair, verify_overlay_background, verify_reference_execution
@@ -27,13 +27,37 @@ class DevelopmentOracleTests(unittest.TestCase):
             compiler.write_bytes(b'compiler')
             profile = {'schema': 'omega-compiler-build-profile-v1', 'opt_level': '3'}
             with patch('dev.ROOT', root), patch('dev.select_compiler', return_value=compiler) as select, \
-                    patch('dev.run', return_value=SimpleNamespace(stdout=json.dumps(profile))) as run, \
+                    patch('dev.compiler_cli.identify', return_value=dev.compiler_cli.CompilerCLI(profile, ('update',), False)), \
+                    patch('dev.run') as run, \
                     patch('sys.argv', ['dev.py', 'review', '--project', 'headless_test']):
                 dev.main()
             select.assert_called_once_with(None)
             self.assertEqual(dev.PROJECTS['headless_test'], dev.LIBRARY / 'tests/headless')
             run.assert_any_call([compiler, 'update'], cwd=dev.PROJECTS['headless_test'])
             self.assertTrue((root / 'build/omega-ui/compiler.json').is_file())
+
+    def test_current_compiler_runs_both_the_interpreter_and_the_built_program(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            compiler = root / 'omega'
+            compiler.write_bytes(b'compiler')
+            cli = dev.compiler_cli.CompilerCLI({'version': 'current'}, ('packages', 'update'), True)
+            with patch('dev.ROOT', root), patch('dev.select_compiler', return_value=compiler), \
+                    patch('dev.compiler_cli.identify', return_value=cli), \
+                    patch('dev.run', return_value=subprocess.CompletedProcess([], 0, 'Psi exit 0\n')) as run, \
+                    patch('sys.argv', ['dev.py', 'test']):
+                dev.main()
+                calls = [call.args[0] for call in run.call_args_list]
+                self.assertEqual(calls[0], [compiler, 'run', 'build.omg'])
+                project = dev.PROJECTS['headless_test']
+                native = Path(calls[1][3])
+                self.assertEqual(calls[1], [compiler, 'build', '--build-dir', str(native), str(project / 'build.omg')])
+                self.assertEqual(calls[2], [native / ('omega-program.exe' if os.name == 'nt' else 'omega-program')])
+                run.reset_mock()
+                run.return_value = subprocess.CompletedProcess([], 0, 'Psi declined\n')
+                with self.assertRaisesRegex(ValueError, 'requires successful Psi'):
+                    dev.main()
+                self.assertEqual(run.call_count, 1)
 
     def test_reference_decline_cannot_pass_as_dual_execution(self):
         verify_reference_execution("PASS: library\nnative exit 0\ninterp exit: 0\n")
