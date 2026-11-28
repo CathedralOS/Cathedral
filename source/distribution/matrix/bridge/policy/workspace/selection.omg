@@ -1,3 +1,4 @@
+use wire_word.omg;
 // Native switch encoding. The service carries a typed ready/waiting command;
 // numeric tags and the historical waiting offset are confined to this file.
 use {service}/children/workspace/main.omg;
@@ -8,18 +9,18 @@ const NEXT: u64 = 1u64;
 const COMPLETE: u64 = 2u64;
 const CANCEL: u64 = 3u64;
 
-public machine selection_decision(packet: &mut [u64; 128]) -> u64 {
+public machine selection_decision(packet: @mutable [u64; 128]) -> u64 {
     transition packet[16] == 0u64 || (packet[16] >= 1u64 && packet[16] <= 7u64)
         || (packet[16] >= 33u64 && packet[16] <= 39u64) {
-        true -> decoded(packet)
+        true -> decoded(packet),
         _ -> (0u64)
     }
-    machine decoded(packet: &mut [u64; 128]) -> u64 {
-        let mut work: |operation|::Switch;
+    machine decoded(packet: @mutable [u64; 128]) -> u64 {
+        let mutable work: |operation|::Switch;
         work.phase = decode_phase(packet[16]);
         work.ticket = packet[17];
         work.refusal = packet[18];
-        let result: u64 = apply(packet, &mut work);
+        let result: u64 = apply(packet, @mutable work);
         packet[16] = encode_phase(work.phase);
         packet[17] = work.ticket;
         packet[18] = work.refusal;
@@ -27,42 +28,42 @@ public machine selection_decision(packet: &mut [u64; 128]) -> u64 {
     }
 }
 
-machine apply(packet: &[u64; 128], work: &mut |operation|::Switch) -> u64 {
-    transition packet[1] {
-        BEGIN -> boolean(|main|::begin(work, packet[2]))
-        NEXT -> next(work)
-        COMPLETE -> completion(packet, work)
-        CANCEL -> boolean(|main|::cancel(work, packet[2]))
+machine apply(packet: @[u64; 128], work: @mutable |operation|::Switch) -> u64 {
+    transition {
+        packet[1] == BEGIN -> |wire_word|::boolean(|main|::begin(work, packet[2])),
+        packet[1] == NEXT -> next(work),
+        packet[1] == COMPLETE -> completion(packet, work),
+        packet[1] == CANCEL -> |wire_word|::boolean(|main|::cancel(work, packet[2])),
         _ -> (0u64)
     }
-    machine next(work: &mut |operation|::Switch) -> u64 {
+    machine next(work: @mutable |operation|::Switch) -> u64 {
         let dispatch: |operation|::Dispatch = |main|::next(work);
         transition dispatch {
-            |operation|::Dispatch::Issue { command } -> encode_command(command)
+            |operation|::Dispatch::Issue { command } -> encode_command(command),
             |operation|::Dispatch::Wait -> (0u64)
         }
     }
 }
 
-machine completion(packet: &[u64; 128], work: &mut |operation|::Switch) -> u64 {
+machine completion(packet: @[u64; 128], work: @mutable |operation|::Switch) -> u64 {
     // The fatal Failed command cannot be completed into a successful finish.
     transition packet[3] >= 1u64 && packet[3] <= 6u64 {
-        true -> decoded(packet, work)
+        true -> decoded(packet, work),
         _ -> (0u64)
     }
-    machine decoded(packet: &[u64; 128], work: &mut |operation|::Switch) -> u64
+    machine decoded(packet: @[u64; 128], work: @mutable |operation|::Switch) -> u64
         requires packet[3] >= 1u64 && packet[3] <= 6u64 {
         let completion: |operation|::Completion = |operation|::Completion {
             ticket: packet[2], command: decode_command(packet[3]),
             status: packet[4], committed: packet[5] != 0u64
         };
-        boolean(|main|::complete(work, completion))
+        |wire_word|::boolean(|main|::complete(work, completion))
     }
 }
 
 machine decode_phase(value: u64) -> |operation|::Phase {
     transition value >= 1u64 && value <= 7u64 {
-        true -> ready(value)
+        true -> ready(value),
         _ -> waiting_or_dormant(value)
     }
     machine ready(value: u64) -> |operation|::Phase requires value >= 1u64 && value <= 7u64 {
@@ -70,7 +71,7 @@ machine decode_phase(value: u64) -> |operation|::Phase {
     }
     machine waiting_or_dormant(value: u64) -> |operation|::Phase {
         transition value >= 33u64 && value <= 39u64 {
-            true -> waiting(value)
+            true -> waiting(value),
             _ -> (|operation|::Phase::Dormant)
         }
     }
@@ -81,48 +82,44 @@ machine decode_phase(value: u64) -> |operation|::Phase {
 
 machine decode_command(value: u64) -> |operation|::Command requires value >= 1u64 && value <= 7u64 {
     transition value {
-        1u64 -> (|operation|::Command::BeginScene)
-        2u64 -> (|operation|::Command::AwaitScene)
-        3u64 -> (|operation|::Command::Activate)
-        4u64 -> (|operation|::Command::BeginRestore)
-        5u64 -> (|operation|::Command::AwaitRestore)
-        6u64 -> (|operation|::Command::Finish)
+        1u64 -> (|operation|::Command::BeginScene),
+        2u64 -> (|operation|::Command::AwaitScene),
+        3u64 -> (|operation|::Command::Activate),
+        4u64 -> (|operation|::Command::BeginRestore),
+        5u64 -> (|operation|::Command::AwaitRestore),
+        6u64 -> (|operation|::Command::Finish),
         _ -> (|operation|::Command::Failed)
     }
 }
 
 machine encode_phase(phase: |operation|::Phase) -> u64 {
     transition phase {
-        |operation|::Phase::Ready { command } -> encode_command(command)
-        |operation|::Phase::Waiting { command } -> encode_waiting(command)
+        |operation|::Phase::Ready { command } -> encode_command(command),
+        |operation|::Phase::Waiting { command } -> encode_waiting(command),
         |operation|::Phase::Dormant -> (0u64)
     }
 }
 
 machine encode_command(command: |operation|::Command) -> u64 {
     transition command {
-        |operation|::Command::BeginScene -> (1u64)
-        |operation|::Command::AwaitScene -> (2u64)
-        |operation|::Command::Activate -> (3u64)
-        |operation|::Command::BeginRestore -> (4u64)
-        |operation|::Command::AwaitRestore -> (5u64)
-        |operation|::Command::Finish -> (6u64)
+        |operation|::Command::BeginScene -> (1u64),
+        |operation|::Command::AwaitScene -> (2u64),
+        |operation|::Command::Activate -> (3u64),
+        |operation|::Command::BeginRestore -> (4u64),
+        |operation|::Command::AwaitRestore -> (5u64),
+        |operation|::Command::Finish -> (6u64),
         |operation|::Command::Failed -> (7u64)
     }
 }
 
 machine encode_waiting(command: |operation|::Command) -> u64 {
     transition command {
-        |operation|::Command::BeginScene -> (33u64)
-        |operation|::Command::AwaitScene -> (34u64)
-        |operation|::Command::Activate -> (35u64)
-        |operation|::Command::BeginRestore -> (36u64)
-        |operation|::Command::AwaitRestore -> (37u64)
-        |operation|::Command::Finish -> (38u64)
+        |operation|::Command::BeginScene -> (33u64),
+        |operation|::Command::AwaitScene -> (34u64),
+        |operation|::Command::Activate -> (35u64),
+        |operation|::Command::BeginRestore -> (36u64),
+        |operation|::Command::AwaitRestore -> (37u64),
+        |operation|::Command::Finish -> (38u64),
         |operation|::Command::Failed -> (39u64)
     }
-}
-
-machine boolean(value: bool) -> u64 {
-    value as u64
 }

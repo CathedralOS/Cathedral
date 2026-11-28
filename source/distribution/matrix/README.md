@@ -51,3 +51,14 @@ late replies, yielding transport and resource reclamation. Common import-record
 validation lives in [platform contracts](../../platform/contracts/imports/README.md).
 The chooser imports the distribution configuration codec directly. Neither this
 bridge nor the stock matrix policy is a new platform API.
+
+The [hosted matrix policy test](../../../tools/omega-user/matrix-policy-test) sends a layout request through the shipping packet dispatcher and checks both output rectangles. The [independent native consumer](bridge/native) sends the same request across the provider boundary used by the Rust host.
+
+From the Cathedral root, run the hosted check with the current Omega compiler.
+
+```sh
+omega packages update --project tools/omega-user/matrix-policy-test --target linux_x86_64
+omega run --target linux_x86_64 tools/omega-user/matrix-policy-test/build.omg
+omega build --target linux_x86_64 --build-dir build/matrix-policy-test tools/omega-user/matrix-policy-test/build.omg
+build/matrix-policy-test/omega-program
+```
