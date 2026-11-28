@@ -36,9 +36,19 @@ omega build --target linux_x86_64 --build-dir build/uefi-firmware-layout tools/p
 build/uefi-firmware-layout/omega-program
 ```
 
-The local table declarations currently use Omega’s default storage layout. A
-firmware-backed view also requires an explicit foreign representation at the
-physical entry.
+The Header, Text Output prefix, Boot Services prefix and Loaded Image protocol
+select explicit x86-64 `FixedLayout` policies. The four native function
+bindings reflect the named fields of the selected table schemas. The native
+consumer checked the same seven sizes and alignments and the same 39 field
+offsets with these policies. In the initial native run, changing the expected
+HandleProtocol slot from 152 to 160 made the control trap.
+
+The richer System Table still uses default storage for its two firmware
+borrows. Selecting the 120-byte x86-64 foreign layout for that type makes
+Omega `115110a7` reject field key 11 at offset 96 because the selected Boot
+Services referent extends past the fixed storage. The physical entry needs a
+validated representation of the stored borrow there. The protocol GUID and
+writable protocol-result slot also retain their default source storage.
 
 The x86-64 target selects its physical entry by the bundled
 `system/uefi_x86_64_entry.omg` requirement and package identity. Its table
