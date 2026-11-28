@@ -21,78 +21,78 @@ use geometry.omg;
 
 // A child's request. A changed incarnation on the same slot means a replacement
 // occupant, whose predecessor's grant and queues are discarded first.
-public machine request(world: &mut |level|::World, slot: u64, incarnation: u64, words: &[u64; 8]) -> [u64; 8] {
+public machine request(world: @mutable |level|::World, slot: u64, incarnation: u64, words: @[u64; 8]) -> [u64; 8] {
     transition |level|::identify(world, slot, incarnation) && slot < 5u64 {
-        true -> current(world, slot, incarnation, words)
+        true -> current(world, slot, incarnation, words),
         _ -> (|geometry|::error(|main|::DENIED))
     }
-    machine current(world: &mut |level|::World, slot: u64, incarnation: u64, words: &[u64; 8]) -> [u64; 8] requires slot < 5u64 {
+    machine current(world: @mutable |level|::World, slot: u64, incarnation: u64, words: @[u64; 8]) -> [u64; 8] requires slot < 5u64 {
         let valid: bool = |geometry|::valid_grant(world.children[slot].grant);
         let epoch: u64 = world.children[slot].grant.epoch;
         let ticket: u64 = world.children[slot].frame_ticket;
         let granted: bool = |producer|::producer_word(words[0]);
         transition {
-            granted -> |producer|::request(world, slot, incarnation, words)
-            words[0] == |main|::MATRIX_VIEW && |geometry|::zeros_from(words, 1u64) -> (|children|::view(&world.children[slot]))
-            words[0] == |main|::MATRIX_POLL && |geometry|::zeros_from(words, 1u64) && valid -> (|children|::poll(&mut world.children[slot]))
-            words[0] == |main|::POLL_TAGGED && words[1] >= 1u64 && words[1] <= 0xffffffffu64 && |geometry|::zeros_from(words, 2u64) -> tagged(world, slot, valid, words[1])
-            words[0] == |main|::MATRIX_NEXT && |geometry|::zeros_from(words, 2u64) && valid && words[1] == epoch -> (|children|::next(&mut world.children[slot]))
-            words[0] == |main|::FRAME_DEMAND && |geometry|::zeros_from(words, 2u64) && valid && words[1] == epoch -> (frame_demand(epoch, ticket))
-            words[0] == |main|::FRAME_READY && |geometry|::zeros_from(words, 3u64) && valid && words[1] == epoch && ticket != 0u64 && words[2] == ticket -> frame_ready(world, slot)
-            words[0] == |main|::SURFACE_INFO && |geometry|::zeros_from(words, 1u64) && valid -> (surface_info(world, slot))
+            granted -> |producer|::request(world, slot, incarnation, words),
+            words[0] == |main|::MATRIX_VIEW && |geometry|::zeros_from(words, 1u64) -> (|children|::view(@world.children[slot])),
+            words[0] == |main|::MATRIX_POLL && |geometry|::zeros_from(words, 1u64) && valid -> (|children|::poll(@mutable world.children[slot])),
+            words[0] == |main|::POLL_TAGGED && words[1] >= 1u64 && words[1] <= 0xffffffffu64 && |geometry|::zeros_from(words, 2u64) -> tagged(world, slot, valid, words[1]),
+            words[0] == |main|::MATRIX_NEXT && |geometry|::zeros_from(words, 2u64) && valid && words[1] == epoch -> (|children|::next(@mutable world.children[slot])),
+            words[0] == |main|::FRAME_DEMAND && |geometry|::zeros_from(words, 2u64) && valid && words[1] == epoch -> (frame_demand(epoch, ticket)),
+            words[0] == |main|::FRAME_READY && |geometry|::zeros_from(words, 3u64) && valid && words[1] == epoch && ticket != 0u64 && words[2] == ticket -> frame_ready(world, slot),
+            words[0] == |main|::SURFACE_INFO && |geometry|::zeros_from(words, 1u64) && valid -> (surface_info(world, slot)),
             words[0] == |main|::CURSOR_PREFERENCE && |geometry|::zeros_from(words, 4u64) ->
-                (|children|::cursor_preference(&mut world.children[slot], words[1], words[2], words[3]))
+                (|children|::cursor_preference(@mutable world.children[slot], words[1], words[2], words[3])),
             words[0] == |main|::INPUT_CAPACITY && |geometry|::zeros_from(words, 4u64) && valid && words[1] == epoch && words[2] <= 4u64 && words[3] <= 4u64 ->
-                limiting(world, slot, epoch, words[2], words[3])
+                limiting(world, slot, epoch, words[2], words[3]),
             words[0] == |main|::INPUT_DIRECTORY && |geometry|::zeros_from(words, 4u64) ->
-                (|children|::directory(&world.children[slot], words[1], words[2], words[3]))
+                (|children|::directory(@world.children[slot], words[1], words[2], words[3])),
             words[0] == |main|::INPUT_DESCRIPTION && |geometry|::zeros_from(words, 4u64) ->
-                (|children|::description_row(&world.children[slot], words[1], words[2], words[3]))
+                (|children|::description_row(@world.children[slot], words[1], words[2], words[3])),
             _ -> (|geometry|::error(|main|::DENIED))
         }
     }
     machine frame_demand(epoch: u64, ticket: u64) -> [u64; 8] {
-        let mut reply: [u64; 8];
+        let mutable reply: [u64; 8];
         reply[1] = epoch;
         reply[2] = ticket;
         reply
     }
     // The source acknowledges its current accepted scene for the pending request.
-    machine frame_ready(world: &mut |level|::World, slot: u64) -> [u64; 8] requires slot < 5u64 {
+    machine frame_ready(world: @mutable |level|::World, slot: u64) -> [u64; 8] requires slot < 5u64 {
         world.children[slot].frame_ready = true;
         |geometry|::ok()
     }
-    machine surface_info(world: &|level|::World, slot: u64) -> [u64; 8] requires slot < 5u64 {
-        let mut reply: [u64; 8];
-        reply[1] = world.children[slot].surface_limit;
-        reply[2] = |surfaces|::live_count(&world.children[slot], 0u64, 0u64);
+    machine surface_info(world: @|level|::World, slot: u64) -> [u64; 8] requires slot < 5u64 {
+        let mutable reply: [u64; 8];
+        reply[1] = (world.children[slot].surface_limit as - |children|::SurfaceCount);
+        reply[2] = |surfaces|::live_count(@world.children[slot], 0u64, 0u64);
         reply
     }
     // Success echoes the limits; BUSY keeps the old ones.
-    machine limiting(world: &mut |level|::World, slot: u64, epoch: u64, channels: u64, groups: u64) -> [u64; 8]
+    machine limiting(world: @mutable |level|::World, slot: u64, epoch: u64, channels: u64, groups: u64) -> [u64; 8]
         requires slot < 5u64 && channels <= 4u64 && groups <= 4u64 {
-        let status: u64 = |children|::limit_input(&mut world.children[slot], channels, groups);
+        let status: u64 = |children|::limit_input(@mutable world.children[slot], channels, groups);
         transition status == 0u64 {
-            true -> (limited(epoch, channels, groups))
+            true -> (limited(epoch, channels, groups)),
             _ -> (|geometry|::error(status))
         }
     }
     machine limited(epoch: u64, channels: u64, groups: u64) -> [u64; 8] {
-        let mut reply: [u64; 8];
+        let mutable reply: [u64; 8];
         reply[1] = epoch;
         reply[2] = channels;
         reply[3] = groups;
         reply
     }
     // Word zero packs the caller's tag above the status; the payload is POLL's.
-    machine tagged(world: &mut |level|::World, slot: u64, valid: bool, tag: u64) -> [u64; 8] requires slot < 5u64 && tag <= 0xffffffffu64 {
+    machine tagged(world: @mutable |level|::World, slot: u64, valid: bool, tag: u64) -> [u64; 8] requires slot < 5u64 && tag <= 0xffffffffu64 {
         transition valid {
-            true -> tag_reply(|children|::poll(&mut world.children[slot]), tag)
+            true -> tag_reply(|children|::poll(@mutable world.children[slot]), tag),
             _ -> tag_reply(|geometry|::error(|main|::DENIED), tag)
         }
     }
     machine tag_reply(reply: [u64; 8], tag: u64) -> [u64; 8] requires tag <= 0xffffffffu64 {
-        let mut tagged: [u64; 8] = reply;
+        let mutable tagged: [u64; 8] = reply;
         tagged[0] = (tag << 32u64) | (reply[0] & 0xffffffffu64);
         tagged
     }
@@ -100,29 +100,29 @@ public machine request(world: &mut |level|::World, slot: u64, incarnation: u64, 
 // Placement, revocation, input registration and producer grants within already
 // supplied authority. Binding, slots and launch policy remain the owner's
 // choices. These words are never accepted from a child.
-public machine owner_command(world: &mut |level|::World, words: &[u64; 8]) -> [u64; 8] {
+public machine owner_command(world: @mutable |level|::World, words: @[u64; 8]) -> [u64; 8] {
     transition {
-        words[0] >= |main|::INPUT_GROUP_CREATE && words[0] <= |main|::INPUT_SELECT -> (|registration|::owner_command(world, words))
+        words[0] >= |main|::INPUT_GROUP_CREATE && words[0] <= |main|::INPUT_SELECT -> (|registration|::owner_command(world, words)),
         words[0] == |main|::INPUT_PRODUCER_GRANT && words[6] == 0u64 && words[7] == 0u64 && words[1] < world.slots
             && words[2] <= 4u64 && words[4] <= 4u64 && words[5] <= 4u64 ->
-            (|geometry|::error(|producer|::grant(world, words[1], words[2], words[3], words[4], words[5])))
-        words[0] == |main|::INPUT_PRODUCER_REVOKE && |geometry|::zeros_from(words, 2u64) && words[1] < world.slots -> revoked(world, words[1])
+            (|geometry|::error(|producer|::grant(world, words[1], words[2], words[3], words[4], words[5]))),
+        words[0] == |main|::INPUT_PRODUCER_REVOKE && |geometry|::zeros_from(words, 2u64) && words[1] < world.slots -> revoked(world, words[1]),
         words[0] == |matrix|::PLACE && words[7] == 0u64 && words[1] < world.slots ->
             (|geometry|::error(|level|::place(world, words[1],
-                |geometry|::Rect { x: words[2], y: words[3], width: words[4], height: words[5] }, words[6])))
-        words[0] == |matrix|::REVOKE && |geometry|::zeros_from(words, 2u64) && words[1] < world.slots -> (|geometry|::error(|level|::revoke(world, words[1])))
-        words[0] == |matrix|::SURFACE_LIMIT && |geometry|::zeros_from(words, 3u64) && words[1] < world.slots -> (|geometry|::error(|surfaces|::limit(world, words[1], words[2])))
-        words[0] == |main|::HEALTH && |geometry|::zeros_from(words, 1u64) -> (|geometry|::ok())
+                |geometry|::Rect { x: words[2], y: words[3], width: words[4], height: words[5] }, words[6]))),
+        words[0] == |matrix|::REVOKE && |geometry|::zeros_from(words, 2u64) && words[1] < world.slots -> (|geometry|::error(|level|::revoke(world, words[1]))),
+        words[0] == |matrix|::SURFACE_LIMIT && |geometry|::zeros_from(words, 3u64) && words[1] < world.slots -> (|geometry|::error(|surfaces|::limit(world, words[1], words[2]))),
+        words[0] == |main|::HEALTH && |geometry|::zeros_from(words, 1u64) -> (|geometry|::ok()),
         _ -> (|geometry|::error(|main|::DENIED))
     }
-    machine revoked(world: &mut |level|::World, slot: u64) -> [u64; 8] {
+    machine revoked(world: @mutable |level|::World, slot: u64) -> [u64; 8] {
         |producer|::revoke(world, slot);
         |geometry|::ok()
     }
 }
 // Input may progress during a publication only while the snapshot preserves the
 // view and allowance that publication was prepared under.
-public machine poll_preserves_view(world: &|level|::World, reply: &[u64; 8]) -> bool {
+public machine poll_preserves_view(world: @|level|::World, reply: @[u64; 8]) -> bool {
     reply[0] == 0u64 && world.parent.epoch == reply[1] && world.parent.width == reply[2]
         && world.parent.height == reply[3] && world.parent.keys == (reply[4] & |main|::VALID_KEY_MASK)
         && world.allowance == |geometry|::smaller(reply[4] >> |main|::SURFACE_BITS, |main|::MAX_SURFACES)
@@ -130,12 +130,12 @@ public machine poll_preserves_view(world: &|level|::World, reply: &[u64; 8]) -> 
 // Input injected by a trusted upstream source, not necessarily hardware, on the
 // single local stream. Coordinates are clamped by this world; no child may call
 // this. Capacity pressure interrupts the stream instead of failing the sample.
-public machine source_command(world: &mut |level|::World, words: &[u64; 8]) -> [u64; 8] {
+public machine source_command(world: @mutable |level|::World, words: @[u64; 8]) -> [u64; 8] {
     transition {
         words[0] == |main|::POINTER_SOURCE && words[3] <= 7u64 && |geometry|::zeros_from(words, 4u64) ->
-            (|geometry|::error(|surfaces|::capacity::sample(world, |main|::SINGLE_INPUT_STREAM, |main|::POINTER, words[1], words[2], words[3])))
+            (|geometry|::error(|capacity|::sample(world, |main|::SINGLE_INPUT_STREAM, |main|::POINTER, words[1], words[2], words[3]))),
         words[0] == |main|::KEY_SOURCE && |geometry|::zeros_from(words, 3u64) ->
-            (|geometry|::error(|surfaces|::capacity::sample(world, |main|::SINGLE_INPUT_STREAM, |main|::KEY, words[1], words[2], 0u64)))
+            (|geometry|::error(|capacity|::sample(world, |main|::SINGLE_INPUT_STREAM, |main|::KEY, words[1], words[2], 0u64))),
         _ -> (|geometry|::error(|main|::DENIED))
     }
 }
