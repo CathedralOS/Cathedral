@@ -8,6 +8,23 @@ own harness and is not evidence that the Omega source works. The
 [current qualification](../../wiki/boot/omega_uefi_qualification.md) records
 the observed boot results, failure controls, and remaining limits.
 
+## Firmware physical entry
+
+On an OVMF/QEMU x86-64 setup, run the small firmware-return fixture using
+
+```sh
+python3 tools/boot-harness/run.py --firmware-arrival
+```
+
+This builds a fresh EFI application with Omega's target-owned physical entry.
+The application checks the System Table header, its CRC, and the presence of
+Boot Services and console output. It returns `EFI_NOT_READY` after those checks
+pass, or `EFI_INVALID_PARAMETER` if a check fails. The harness observes the
+status that OVMF reports for the booted QEMU disk. This exercises firmware
+arrival and return without granting storage, invoking console output or
+installing interrupts. The kernel smoke still requires all kernel markers and
+eight timer wakes.
+
 ## F5 in VS Code
 
 Open the Cathedral repository folder, select **Cathedral (Omega): Build & Boot
