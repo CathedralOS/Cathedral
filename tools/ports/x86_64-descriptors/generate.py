@@ -42,16 +42,21 @@ head+=['public const DESCRIPTOR_TABLE_GDT: u8 = 0;','public const DESCRIPTOR_TAB
 emit(ROOT/'source/platform/drivers/facts/x86_descriptors.omg','\n'.join(head))
 plans=['// SPDX-License-Identifier: MIT OR Apache-2.0','// Requested hardware geometry; not an observation or authority grant.','use {omega}/language/core/layout.omg;','']
 for name,row in records.items():
- plans+=['pub data '+name+'Layout {}','pub '+name+'Policy: '+name+'Layout satisfies |layout|::Layout;','pub machine '+name+'Layout::plan(schema: |layout|::Schema) -> |layout|::Plan satisfies |layout|::Layout::plan {','    let mut entries: [|layout|::FieldEntry; 64];']
+ plans += [
+  f'public {name}Policy<T> satisfies |layout|::FixedLayout<T> {{',
+  '    public machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan',
+  '    reaches none terminates {',
+  '        let mutable entries: [|layout|::FieldEntry; 64];',
+ ]
  entry=0
  for i,(_,ty,offset) in enumerate(row['fields']):
   if ty.startswith('u') and offset % (int(ty[1:])//8):
    width=16 if row['align']==2 else 32
    for bit in range(0,int(ty[1:]),width):
-    plans.append(f'    entries[{entry}] = |layout|::FieldEntry {{ key: schema.fields[{i}].key, placement: |layout|::FieldPlan::Bits {{ container: {offset+bit//8}, container_width: {width}, destination_lsb: 0, source_lsb: {bit}, width: {width} }} }};');entry+=1
+    plans.append(f'        entries[{entry}] = |layout|::FieldEntry {{ key: schema.fields[{i}].key, representation: |layout|::FieldPlan::Bits {{ container: {offset+bit//8}, container_width: {width}, destination_lsb: 0, source_lsb: {bit}, width: {width} }} }};');entry+=1
   else:
-   plans.append(f'    entries[{entry}] = |layout|::FieldEntry {{ key: schema.fields[{i}].key, placement: |layout|::FieldPlan::At {{ offset: {offset} }} }};');entry+=1
- plans+=['    |layout|::Plan { entries: entries, entry_count: '+str(entry)+', size_fixed: '+str(row['size'])+', size_is_dynamic: false, align: '+str(row['align'])+' }','}','']
+   plans.append(f'        entries[{entry}] = |layout|::FieldEntry {{ key: schema.fields[{i}].key, representation: |layout|::FieldPlan::At {{ offset: {offset} }} }};');entry+=1
+ plans+=['        |layout|::LayoutPlan { entries: entries, entry_count: '+str(entry)+', size_fixed: '+str(row['size'])+', size_is_dynamic: false, align: '+str(row['align'])+' }','    }','}','']
 emit(ROOT/'source/platform/drivers/facts/x86_descriptor_layouts.omg','\n'.join(plans))
 code=['// SPDX-License-Identifier: MIT OR Apache-2.0','// Literal little-endian codecs; no casts to pointers or inferred native ABI.','use x86_descriptors.omg;','']
 for name,row in records.items():
@@ -60,10 +65,10 @@ for name,row in records.items():
   if ty.startswith('['):
    count=int(re.search(r'; (\d+)',ty)[1]);fields +=[(f'{field}[{i}]','u64',offset+i*8) for i in range(count)]
   else:fields.append((field,ty,offset))
- code +=[f'public machine encode_{name}(value: &|x86_descriptors|::{name}) -> [u8; {row["size"]}] {{',f'    let mut output: [u8; {row["size"]}];']
+ code +=[f'public machine encode_{name}(value: @|x86_descriptors|::{name}) -> [u8; {row["size"]}] {{',f'    let mutable output: [u8; {row["size"]}];']
  for field,ty,offset in fields:
   for b in range(int(ty[1:])//8):code.append(f'    output[{offset+b}] = ((value.{field} >> {b*8}) & 255) as u8;')
- code+=['    output','}',f'public machine decode_{name}(input: &[u8; {row["size"]}]) -> |x86_descriptors|::{name} {{']
+ code+=['    output','}',f'public machine decode_{name}(input: @[u8; {row["size"]}]) -> |x86_descriptors|::{name} {{']
  values={}
  for field,ty,offset in fields:
   expr=' | '.join(f'((input[{offset+b}] as {ty}) << {b*8})' for b in range(int(ty[1:])//8));values[field]=expr

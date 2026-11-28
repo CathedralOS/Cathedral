@@ -7,11 +7,15 @@ The oracle adapts `../cases.omg::bytes_TaskStateSegment`: the privilege-stack wo
 From the repository root, using a compiler and its matching bundled library:
 
 ```sh
-omega update --project tools/ports/x86_64-descriptors/tss_codec --target macos_arm64
-# Review any requested decisions, then use omega update --resume for that project.
-omega run --both tools/ports/x86_64-descriptors/tss_codec/main.omg
-omega update --project tools/ports/x86_64-descriptors/tss_codec/corrupt_byte --target macos_arm64
-omega run --both tools/ports/x86_64-descriptors/tss_codec/corrupt_byte/main.omg
+project=tools/ports/x86_64-descriptors/tss_codec
+omega packages update --project "$project" --target linux_x86_64
+omega run --target linux_x86_64 "$project/build.omg"
+omega build --target linux_x86_64 --build-dir build/tss-codec "$project/build.omg"
+build/tss-codec/omega-program
 ```
+
+Repeat with `project=tools/ports/x86_64-descriptors/tss_codec_corrupt_byte`
+and a separate output directory. The positive and negative projects are siblings
+so each package captures only its own Build and golden-byte assertions.
 
 Expected: the original exits 0 in both engines; the corrupted twin traps in both. The Build files bind all four hosted targets; only targets with recorded execution are qualified.

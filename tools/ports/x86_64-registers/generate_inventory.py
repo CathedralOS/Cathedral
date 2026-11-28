@@ -28,17 +28,17 @@ methods={
 'src/registers/segmentation.rs':{78:'selector_new',84:'selector_new',88:'selector_index',94:'selector_rpl',100:'selector_set_rpl'},
 }
 for path,file in manifest['files'].items():
- file.update(disposition='translated',reason='Claimed pure register slice translated; live instruction methods, unrelated root modules and Rust-only boilerplate deliberately omitted with per-anchor reasons.',targets=[{'path':facts,'anchor':'pub data Cr0Flags'}])
+ file.update(disposition='translated',reason='Claimed pure register slice translated; live instruction methods, unrelated root modules and Rust-only boilerplate deliberately omitted with per-anchor reasons.',targets=[{'path':facts,'anchor':'public data Cr0Flags'}])
  for key,row in file['symbols'].items():
   number=int(key.split(':',1)[0]);name=key.split(':',1)[1];target=None
-  if (path,number) in constant_by_line:target=(facts,'pub const '+constant_by_line[(path,number)])
-  elif name in types:target=(facts,'pub data '+name+' [copy]')
-  elif path=='src/registers/debug.rs' and name=='Dr7Value':target=(facts,'pub data Dr7Bits [copy]')
+  if (path,number) in constant_by_line:target=(facts,'public const '+constant_by_line[(path,number)])
+  elif name in types:target=(facts,'public data '+name+' [copy]')
+  elif path=='src/registers/debug.rs' and name=='Dr7Value':target=(facts,'public data Dr7Bits [copy]')
   elif number in methods.get(path,{}):target=(helpers,methods[path][number])
   elif path=='src/lib.rs' and name in {'Ring0','Ring1','Ring2','Ring3'}:target=(facts,'PRIVILEGE_LEVEL_RING'+name[-1])
   elif path=='src/registers/control.rs' and name=='PriorityClass1':target=(facts,'PRIORITY_CLASS_CLASS1')
   elif path=='src/registers/debug.rs' and name in {'InstructionExecution','DataWrites','IoReadsWrites','DataReadsWrites','Length1B','Length2B','Length8B','Length4B'}:
-   target=(facts,'pub data BreakpointCondition' if not name.startswith('Length') else 'pub data BreakpointSize')
+   target=(facts,'public data BreakpointCondition' if not name.startswith('Length') else 'public data BreakpointSize')
   if target:
    row.update(disposition='translated',reason='Inert raw value, validity predicate, field projection, or detached transformation only. STAR read/write mappings cover extracted bit/validation work, never the live instruction. Unchecked Dr7 construction is explicit raw Dr7Bits, not a validity proof.',targets=[{'path':target[0],'anchor':target[1]}])
   else:
@@ -53,6 +53,6 @@ for path,row in supplement['files'].items():
   parts=key.split(':')
   if ':variant::' in key and parts[3] in schema['enums']:
    name=parts[3]
-   manifest['supplemental_enum_mappings'].append({'source':path,'key':key,'anchor':entry['anchor'],'target':{'path':facts,'anchor':'pub data '+name+' [copy]'},'reason':'Complete implicit/explicit numeric code family appears beside this raw carrier; constants and discriminants independently measured in vectors.'})
+   manifest['supplemental_enum_mappings'].append({'source':path,'key':key,'anchor':entry['anchor'],'target':{'path':facts,'anchor':'public data '+name+' [copy]'},'reason':'Complete implicit/explicit numeric code family appears beside this raw carrier; constants and discriminants independently measured in vectors.'})
 path=ROOT/'source/platform/drivers/facts/x86_registers-inventory.json';emit(path,json.dumps(manifest,indent=2)+'\n')
 print(shared.check(manifest,checkout))
