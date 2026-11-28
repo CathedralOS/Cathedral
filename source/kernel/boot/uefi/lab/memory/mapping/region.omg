@@ -1,3 +1,4 @@
+use memory/access/region_access.omg;
 use {boot_storage}/region_storage.omg;
 use {omega}/language/core/extent.omg;
 use {omega}/language/core/layout.omg;
@@ -10,7 +11,7 @@ use memory/profile.omg;
 
 
 data MappingRegionPreparation {
-    case Ready(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_storage|::MappingRegionPlacement, |region_storage|::MappingRegion>);
+    case Ready(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>);
     case Rejected(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant);
 }
 
@@ -22,7 +23,7 @@ machine prepare_mapping_region(storage: |extent|::Extent in |extent|::Extent::Gr
 reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
 {
     let words: [u64; |region_storage|::MAPPING_WORD_COUNT];
-    transition |layout|::NativeAccess::<|region_storage|::MappingRegionPlacement, |region_storage|::MappingRegion, |region_storage|::MappingRegionStorage, |profile|::BootMemory>::initialize(
+    transition |layout|::NativeAccess::<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion, |region_storage|::MappingRegionStorage, |profile|::BootMemory>::initialize(
         storage, |region_storage|::MappingRegion { words: words }
     ) {
         |layout|::AccessOutcome::Ready { view } -> (MappingRegionPreparation::Ready { storage: view }),
@@ -33,11 +34,11 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
 // Only called after the scoped provider restored and checked the old CR3.
 // Each page's distinct endpoints catch repeated/swapped physical frames;
 // checking just one page or a shared value would not establish the range.
-machine check_mapping_region(storage: @mutable |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_storage|::MappingRegionPlacement, |region_storage|::MappingRegion>) -> bool {
-    let view: @mutable |region_storage|::MappingRegionStorage in |region_storage|::MappingRegion::Placed =
-        |access|::view_resident_mut::<|region_storage|::MappingRegionPlacement, |region_storage|::MappingRegion, |region_storage|::MappingRegionStorage in |region_storage|::MappingRegion::Placed>(storage);
+machine check_mapping_region(storage: @mutable |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>) -> bool {
+    let view: @mutable |region_access|::MappingRegionView =
+        |access|::view_resident_mut::<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion, |region_access|::MappingRegionView>(storage);
     transition { _ -> page(view, 0) }
-    machine page(view: @|region_storage|::MappingRegionStorage in |region_storage|::MappingRegion::Placed, next: u64) -> bool
+    machine page(view: @|region_access|::MappingRegionView, next: u64) -> bool
     requires next <= |region_storage|::MAPPING_PAGE_COUNT
     {
         transition next < |region_storage|::MAPPING_PAGE_COUNT {
@@ -45,7 +46,7 @@ machine check_mapping_region(storage: @mutable |extent|::Extent in |extent|::Ext
             _ -> true
         }
     }
-    machine observe(view: @|region_storage|::MappingRegionStorage in |region_storage|::MappingRegion::Placed, next: u64) -> bool
+    machine observe(view: @|region_access|::MappingRegionView, next: u64) -> bool
     requires next < |region_storage|::MAPPING_PAGE_COUNT
     {
         let first: u64 = view.words[next * 512];

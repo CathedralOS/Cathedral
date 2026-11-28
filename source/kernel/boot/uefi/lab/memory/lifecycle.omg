@@ -1,3 +1,4 @@
+use memory/access/word_access.omg;
 use {boot_storage}/word_storage.omg;
 use {omega}/language/core/foundation.omg as proof;
 use {omega}/language/core/content.omg;
@@ -10,27 +11,27 @@ use memory/profile.omg;
 
 
 // Initialize and extract kernel words using the memory library. Build selects
-// this implementation for the |word_storage|::KernelWordPlacement policy and |word_storage|::KernelWord data.
-KernelMemoryPlacement satisfies |layout|::AccessLifecycle<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord> {
+// this implementation for the |word_access|::KernelWordPlacement policy and |word_storage|::KernelWord data.
+KernelMemoryPlacement satisfies |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> {
     machine initialize(
         storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         value: |word_storage|::KernelWord
     ) -> |layout|::AccessOutcome<
-        |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>,
+        |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>,
         |layout|::AccessReturn<|extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, |word_storage|::KernelWord>,
         |layout|::AccessInitializationFailure
     >
     reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
     {
-        |layout|::NativeAccess::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage, |profile|::BootMemory>::initialize(storage, value)
+        |layout|::NativeAccess::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage, |profile|::BootMemory>::initialize(storage, value)
     }
 
     machine move_out(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>
+        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
     ) -> |layout|::AccessExtraction<|extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, |word_storage|::KernelWord>
     reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
     {
-        |layout|::NativeAccess::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage, |profile|::BootMemory>::move_out(storage)
+        |layout|::NativeAccess::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage, |profile|::BootMemory>::move_out(storage)
     }
 }
 
@@ -53,9 +54,9 @@ data KernelMemoryResult {
 // rejection returns the original vacant allocation and unconsumed value.
 // Neither branch drops the allocation's unused tail.
 machine exercise(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant) -> KernelMemoryResult
-reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::AccessLifecycle<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>
+reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
 {
-    transition |access|::initialize_owned::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>(
+    transition |access|::initialize_owned::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>(
         storage, |word_storage|::KernelWord { value: 17 }
     ) {
         |layout|::AccessOutcome::Ready { view } -> use_resident(view),
@@ -63,14 +64,14 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::Acces
     }
 
     machine use_resident(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>
+        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
     ) -> KernelMemoryResult {
-        let mutable active: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord> = storage;
+        let mutable active: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> = storage;
         let observation: KernelMemoryObservation = overwrite(
-            |access|::view_resident_mut::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage in |word_storage|::KernelWord::Placed>(@mutable active), 29
+            |access|::view_resident_mut::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_access|::KernelWordView>(@mutable active), 29
         );
         let returned: |layout|::AccessReturn<|extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, |word_storage|::KernelWord> =
-            |access|::move_out_owned::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>(active);
+            |access|::move_out_owned::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>(active);
         KernelMemoryResult {
             storage: returned.source, initialized: true,
             initial: observation.initial, updated: observation.updated,
@@ -110,7 +111,7 @@ ensures result in |extent|::Extent::Granted & |extent|::Extent::Vacant,
 // Keep the mutation across a helper boundary. The view ends before whole-value
 // extraction; ending this loan alone cannot turn resident content into vacancy.
 machine overwrite(
-    view: @mutable |word_storage|::KernelWordStorage in |word_storage|::KernelWord::Placed, replacement: u64
+    view: @mutable |word_access|::KernelWordView, replacement: u64
 ) -> KernelMemoryObservation {
     let initial: u64 = view.value;
     view.value = replacement;
@@ -149,7 +150,7 @@ machine allocation_exhausted(attempt: @|bump|::Attempt) -> bool {
 // pass merely by returning the requested scalar lengths.
 machine exercise_pair(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant) -> KernelMemoryPair
 requires storage.length >= 16
-reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::AccessLifecycle<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>
+reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
 {
     let available: u64 = storage.length;
     let mutable strategy: |bump|::Bump = |bump|::open(storage);
@@ -169,7 +170,7 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::Acces
         attempt: attempt, preserved: preserved,
     };
     let tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = strategy.tail;
-    transition |access|::initialize_owned::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>(
+    transition |access|::initialize_owned::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>(
         first, |word_storage|::KernelWord { value: 17 }
     ) {
         |layout|::AccessOutcome::Ready { view } -> initialize_second(view, second, tail, probe),
@@ -179,11 +180,11 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::Acces
     }
 
     machine initialize_second(
-        first: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>,
+        first: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>,
         second: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         probe: KernelAllocationProbe
     ) -> KernelMemoryPair {
-        transition |access|::initialize_owned::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>(
+        transition |access|::initialize_owned::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>(
             second, |word_storage|::KernelWord { value: 41 }
         ) {
             |layout|::AccessOutcome::Ready { view } -> observe(first, view, tail, probe),
@@ -192,37 +193,37 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::Acces
     }
 
     machine reject_second(
-        first: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>,
+        first: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>,
         second: |layout|::AccessReturn<|extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, |word_storage|::KernelWord>,
         tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, probe: KernelAllocationProbe
     ) -> KernelMemoryPair {
         let returned: |layout|::AccessReturn<|extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, |word_storage|::KernelWord> =
-            |access|::move_out_owned::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>(first);
+            |access|::move_out_owned::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>(first);
         KernelMemoryPair {
             first: returned.source, second: second.source, tail: tail, probe: probe, verified: false,
         }
     }
 
     machine observe(
-        first: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>,
-        second: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>,
+        first: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>,
+        second: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>,
         tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, probe: KernelAllocationProbe
     ) -> KernelMemoryPair {
-        let mutable first_active: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord> = first;
-        let mutable second_active: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord> = second;
+        let mutable first_active: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> = first;
+        let mutable second_active: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> = second;
         let first_observation: KernelMemoryObservation = overwrite(
-            |access|::view_resident_mut::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage in |word_storage|::KernelWord::Placed>(@mutable first_active), 29
+            |access|::view_resident_mut::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_access|::KernelWordView>(@mutable first_active), 29
         );
         let second_observation: KernelMemoryObservation = overwrite(
-            |access|::view_resident_mut::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage in |word_storage|::KernelWord::Placed>(@mutable second_active), 73
+            |access|::view_resident_mut::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_access|::KernelWordView>(@mutable second_active), 73
         );
         let first_after_second: u64 = read(
-            |access|::view_resident_mut::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage in |word_storage|::KernelWord::Placed>(@mutable first_active)
+            |access|::view_resident_mut::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_access|::KernelWordView>(@mutable first_active)
         );
         let first_returned: |layout|::AccessReturn<|extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, |word_storage|::KernelWord> =
-            |access|::move_out_owned::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>(first_active);
+            |access|::move_out_owned::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>(first_active);
         let second_returned: |layout|::AccessReturn<|extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, |word_storage|::KernelWord> =
-            |access|::move_out_owned::<|word_storage|::KernelWordPlacement, |word_storage|::KernelWord>(second_active);
+            |access|::move_out_owned::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>(second_active);
         let verified: bool = probe.preserved &&
             first_observation.initial == 17 && first_observation.updated == 29 &&
             second_observation.initial == 41 && second_observation.updated == 73 &&
@@ -235,6 +236,6 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::Acces
     }
 }
 
-machine read(view: @mutable |word_storage|::KernelWordStorage in |word_storage|::KernelWord::Placed) -> u64 {
+machine read(view: @mutable |word_access|::KernelWordView) -> u64 {
     view.value
 }

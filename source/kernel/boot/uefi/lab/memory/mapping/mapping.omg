@@ -1,10 +1,12 @@
+use memory/access/page_access.omg;
+use memory/access/region_access.omg;
 use {boot_storage}/inactive_tables.omg;
 use {omega}/language/core/access/access.omg;
 use {boot_storage}/page_storage.omg;
 use {boot_storage}/region_storage.omg;
 use {omega}/language/core/assembly.omg;
 use {paging}/clone.omg;
-use {arch}/isa/x86_64/memory/memory.omg;
+use lab/memory/inactive_builder.omg;
 use {omega}/language/core/extent.omg;
 use {omega}/language/core/layout.omg;
 use lab/memory/mapping/firmware/firmware.omg;
@@ -16,14 +18,14 @@ use lab/memory/mapping/region.omg;
 data BootPageTables {
     leading: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
     target_padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
-    target: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_storage|::KernelPagePlacement, |page_storage|::KernelPage>;
-    reservation: |memory|::PageTableReservation;
+    target: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>;
+    reservation: |inactive_builder|::PageTableReservation;
 }
 
 data MappingPadding {
     leading: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
     target: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
-    baseline: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_storage|::KernelPagePlacement, |page_storage|::KernelPage>;
+    baseline: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>;
     tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
     tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
 }
@@ -51,11 +53,11 @@ machine verified(attempt: @MappingAttempt) -> bool {
     }
 }
 
-machine root(tables: @|memory|::PreparedPageTables) -> u64
+machine root(tables: @|inactive_builder|::PreparedPageTables) -> u64
 requires address::Bound == 18446744073709551616
 {
     transition tables {
-        |memory|::PreparedPageTables::Ready { storage } -> (storage.base as u64),
+        |inactive_builder|::PreparedPageTables::Ready { storage } -> (storage.base as u64),
         _ -> 0
     }
 }
@@ -86,7 +88,7 @@ crashes Abort
         let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(tables.reservation.tail, |region_storage|::MAPPING_BYTE_COUNT);
         let retained: BootPageTables = BootPageTables {
             leading: tables.leading, target_padding: tables.target_padding, target: tables.target,
-            reservation: |memory|::PageTableReservation {
+            reservation: |inactive_builder|::PageTableReservation {
                 padding: tables.reservation.padding, tables: tables.reservation.tables,
                 tail: parts.rest, verified: verified,
             },
@@ -100,7 +102,7 @@ crashes Abort
         }
     }
     machine clone(tables: BootPageTables,
-                source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_storage|::MappingRegionPlacement, |region_storage|::MappingRegion>,
+                source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
                 destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
                 inventory: @|firmware|::FirmwareTableInventory, firmware_root: u64, root: u64) -> MappingAttempt
     requires address::Bound == 18446744073709551616
@@ -115,7 +117,7 @@ crashes Abort
         }
     }
     machine extract(tables: BootPageTables,
-                  source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_storage|::MappingRegionPlacement, |region_storage|::MappingRegion>,
+                  source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
                   destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
                   firmware_root: u64, image: |clone|::X86ClonedPageTables) -> MappingAttempt
     requires address::Bound == 18446744073709551616
@@ -126,17 +128,17 @@ crashes Abort
             tables: tables.reservation.padding, tail: tables.reservation.tail,
         };
         transition tables.reservation.tables {
-            |memory|::PreparedPageTables::Ready { storage } -> retire_resident(padding, source, destination, storage, firmware_root, image),
-            |memory|::PreparedPageTables::Rejected { storage } -> (MappingAttempt::Prepared {
+            |inactive_builder|::PreparedPageTables::Ready { storage } -> retire_resident(padding, source, destination, storage, firmware_root, image),
+            |inactive_builder|::PreparedPageTables::Rejected { storage } -> (MappingAttempt::Prepared {
                 padding: padding,
                 mapping: |activation|::BootMapping { source: source, destination: destination, tables: storage, firmware_root: firmware_root },
             })
         }
     }
     machine retire_resident(padding: MappingPadding,
-                          source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_storage|::MappingRegionPlacement, |region_storage|::MappingRegion>,
+                          source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
                           destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
-                          tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|inactive_tables|::InactivePageTablePlacement, |inactive_tables|::InactivePageTables>,
+                          tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|inactive_builder|::InactivePageTablePlacement, |inactive_tables|::InactivePageTables>,
                           firmware_root: u64, image: |clone|::X86ClonedPageTables) -> MappingAttempt
     requires address::Bound == 18446744073709551616
     {
@@ -144,12 +146,12 @@ crashes Abort
             |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
             |inactive_tables|::InactivePageTables
         > = |access|::move_out_owned::<
-            |inactive_tables|::InactivePageTablePlacement, |inactive_tables|::InactivePageTables
+            |inactive_builder|::InactivePageTablePlacement, |inactive_tables|::InactivePageTables
         >(tables);
         program(padding, source, destination, released.source, firmware_root, image)
     }
     machine program(padding: MappingPadding,
-                  source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_storage|::MappingRegionPlacement, |region_storage|::MappingRegion>,
+                  source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
                   destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination, tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
                   firmware_root: u64, image: |clone|::X86ClonedPageTables) -> MappingAttempt
     requires address::Bound == 18446744073709551616
