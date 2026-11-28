@@ -1,8 +1,14 @@
 //! The packaging tool checks the single pure export and embeds its code.
-#[cfg(target_os = "none")]
+#[cfg(any(
+    target_os = "none",
+    all(test, target_os = "linux", target_arch = "x86_64")
+))]
 core::arch::global_asm!(include_str!(env!("OMEGA_MATRIX_ASSEMBLY")));
-#[cfg(target_os = "none")]
-pub(super) fn decide(packet: &mut [u64; 128]) -> u64 {
+#[cfg(any(
+    target_os = "none",
+    all(test, target_os = "linux", target_arch = "x86_64")
+))]
+pub(crate) fn decide(packet: &mut [u64; 128]) -> u64 {
     unsafe extern "sysv64" {
         fn omega_app_step(packet: *mut u64) -> u64;
     }
@@ -15,7 +21,11 @@ pub(super) fn decide(packet: &mut [u64; 128]) -> u64 {
     crate::tests::decide(packet)
 }
 
-#[cfg(not(any(target_os = "none", all(test, windows))))]
+#[cfg(not(any(
+    target_os = "none",
+    all(test, windows),
+    all(test, target_os = "linux", target_arch = "x86_64")
+)))]
 pub(super) fn decide(_: &mut [u64; 128]) -> u64 {
-    panic!("matrix policy runs in the x86-64 guest or Windows conformance fixture")
+    panic!("matrix policy runs in the x86-64 guest or an x86-64 conformance fixture")
 }

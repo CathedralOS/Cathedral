@@ -225,7 +225,7 @@ python tools/boot-harness/test_harness.py
 
 ## Hosted boot policy checks
 
-From the Cathedral root, run the five policy fixtures with a sibling Omega
+From the Cathedral root, run the seven hosted fixtures with a sibling Omega
 checkout or an explicit compiler path.
 
 ```sh
@@ -310,3 +310,7 @@ reject that stream for the missing mapped-write/physical-readback marker.
 An old image, an early boot failure or a timeout without retirement does not
 satisfy this control. Do not change the production source to keep the negative
 expectation, or weaken the smoke oracle to accept it as a successful boot.
+
+## Boot storage projections
+
+The handoff fixture writes and reads both ends of the nine-word header and the 65,536-byte payload. The inactive-table fixture does the same for each of four 512-entry pages. Both use fresh local storage with the kernel’s fixed-layout declarations. Their results cover field projection in the compiled representation. Firmware memory ownership and page-table activation require the separate boot checks.
