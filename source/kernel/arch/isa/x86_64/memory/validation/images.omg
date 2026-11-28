@@ -1,5 +1,5 @@
 use {paging}/geometry.omg;
-use {paging}/walk.omg;
+use isa/x86_64/memory/validation/walk.omg;
 use {facts}/x86_page_table_entry.omg;
 
 // Ordinary candidate data. A future placed-page provider must bind this shape
@@ -18,7 +18,7 @@ public data X86EmptyPageTablePagePolicyCheck {
 // insufficient for this bootstrap baseline: accepting residual software or
 // address bits would make zero-initialized storage and a reused dirty page
 // indistinguishable at the policy boundary.
-machine x86_page_table_entry_is_zero(entry: &|x86_page_table_entry|::X86PageTableEntry) -> bool {
+machine x86_page_table_entry_is_zero(entry: @|x86_page_table_entry|::X86PageTableEntry) -> bool {
     !entry.present &&
     !entry.writable &&
     !entry.user &&
@@ -50,20 +50,18 @@ machine x86_scan_empty_page_table_page(
     candidate: X86PageTablePageCandidate,
     remaining: u64,
     zero_so_far: bool
-)
+) -> X86EmptyPageTablePagePolicyCheck
 requires 1 <= remaining && remaining <= 512
-terminates by remaining;
--> X86EmptyPageTablePagePolicyCheck
+terminates by remaining
 {
     let index: u64 = |geometry|::X86_PAGE_TABLE_ENTRY_COUNT - remaining;
-    let entry: &|x86_page_table_entry|::X86PageTableEntry = &candidate.entries[index];
-    let still_zero: bool = zero_so_far && x86_page_table_entry_is_zero(entry);
+    let still_zero: bool = zero_so_far && x86_page_table_entry_is_zero(@candidate.entries[index]);
     transition remaining > 1 {
         true -> x86_scan_empty_page_table_page(
             candidate,
             remaining - 1,
             still_zero
-        )
+        ),
         _ -> settle_empty_page_table_page(candidate, still_zero)
     }
 
@@ -72,7 +70,7 @@ terminates by remaining;
         zero: bool
     ) -> X86EmptyPageTablePagePolicyCheck {
         transition zero {
-            true -> accept_empty_page_table_page(candidate)
+            true -> accept_empty_page_table_page(candidate),
             _ -> reject_empty_page_table_page()
         }
     }
@@ -110,8 +108,8 @@ public data X86BootstrapSingleEntryPageImageCheck {
 // permission, cache, software, address, and role-dependent field is copied as
 // uninterpreted data rather than inferred or normalized here.
 machine x86_page_table_entries_are_equal(
-    left: &|x86_page_table_entry|::X86PageTableEntry,
-    right: &|x86_page_table_entry|::X86PageTableEntry
+    left: @|x86_page_table_entry|::X86PageTableEntry,
+    right: @|x86_page_table_entry|::X86PageTableEntry
 ) -> bool {
     left.present == right.present &&
     left.writable == right.writable &&
@@ -135,38 +133,38 @@ machine x86_page_table_entries_are_equal(
 // level step retained by the endpoint-consistent descriptor without assigning
 // any further meaning to the entry fields.
 public machine x86_bootstrap_page_table_walk_steps_are_equal(
-    left: &|walk|::X86BootstrapPageTableWalkStep,
-    right: &|walk|::X86BootstrapPageTableWalkStep
+    left: @|walk|::X86BootstrapPageTableWalkStep,
+    right: @|walk|::X86BootstrapPageTableWalkStep
 ) -> bool {
     left.table_address == right.table_address &&
     left.index == right.index &&
     left.entry_address == right.entry_address &&
     left.entry.physical_address == right.entry.physical_address &&
-    x86_page_table_entries_are_equal(&left.entry.entry, &right.entry.entry)
+    x86_page_table_entries_are_equal(@left.entry.entry, @right.entry.entry)
 }
 
 // Keep the selected-versus-zero policy explicit while leaving the recursive
 // scanner with one visibly decreasing edge. The selected slot preserves every
 // retained entry field; an unselected slot preserves the exact-zero baseline.
 machine x86_bootstrap_single_entry_page_slot_is_consistent(
-    entry: &|x86_page_table_entry|::X86PageTableEntry,
-    expected: &|x86_page_table_entry|::X86PageTableEntry,
+    entry: @|x86_page_table_entry|::X86PageTableEntry,
+    expected: @|x86_page_table_entry|::X86PageTableEntry,
     selected: bool
 ) -> bool {
     transition selected {
-        true -> compare_selected_bootstrap_page_entry(entry, expected)
+        true -> compare_selected_bootstrap_page_entry(entry, expected),
         _ -> compare_zero_bootstrap_page_entry(entry)
     }
 
     machine compare_selected_bootstrap_page_entry(
-        entry: &|x86_page_table_entry|::X86PageTableEntry,
-        expected: &|x86_page_table_entry|::X86PageTableEntry
+        entry: @|x86_page_table_entry|::X86PageTableEntry,
+        expected: @|x86_page_table_entry|::X86PageTableEntry
     ) -> bool {
         x86_page_table_entries_are_equal(entry, expected)
     }
 
     machine compare_zero_bootstrap_page_entry(
-        entry: &|x86_page_table_entry|::X86PageTableEntry
+        entry: @|x86_page_table_entry|::X86PageTableEntry
     ) -> bool {
         x86_page_table_entry_is_zero(entry)
     }
@@ -179,7 +177,7 @@ public machine x86_validate_bootstrap_single_entry_page_image(
 ) -> X86BootstrapSingleEntryPageImageCheck {
     let step_consistent: bool =
         |walk|::x86_bootstrap_page_table_walk_step_is_consistent(
-            &candidate.step,
+            @candidate.step,
             candidate.step.index
         );
     transition step_consistent && candidate.step.entry.entry.present {
@@ -187,7 +185,7 @@ public machine x86_validate_bootstrap_single_entry_page_image(
             candidate,
             |geometry|::X86_PAGE_TABLE_ENTRY_COUNT,
             true
-        ))
+        )),
         _ -> reject_bootstrap_single_entry_page_image()
     }
 
@@ -205,18 +203,16 @@ machine x86_scan_bootstrap_single_entry_page_image(
     candidate: X86BootstrapSingleEntryPageImageCandidate,
     remaining: u64,
     consistent_so_far: bool
-)
+) -> X86BootstrapSingleEntryPageImageCheck
 requires 1 <= remaining && remaining <= 512
-terminates by remaining;
--> X86BootstrapSingleEntryPageImageCheck
+terminates by remaining
 {
     let index: u64 = |geometry|::X86_PAGE_TABLE_ENTRY_COUNT - remaining;
-    let entry: &|x86_page_table_entry|::X86PageTableEntry = &candidate.page.entries[index];
     let selected: bool = index == candidate.step.index;
     let slot_consistent: bool =
         x86_bootstrap_single_entry_page_slot_is_consistent(
-            entry,
-            &candidate.step.entry.entry,
+            @candidate.page.entries[index],
+            @candidate.step.entry.entry,
             selected
         );
     let still_consistent: bool = consistent_so_far && slot_consistent;
@@ -225,7 +221,7 @@ terminates by remaining;
             candidate,
             remaining - 1,
             still_consistent
-        )
+        ),
         _ -> settle_bootstrap_single_entry_page_image(
             candidate,
             still_consistent
@@ -237,7 +233,7 @@ terminates by remaining;
         consistent: bool
     ) -> X86BootstrapSingleEntryPageImageCheck {
         transition consistent {
-            true -> accept_bootstrap_single_entry_page_image(candidate)
+            true -> accept_bootstrap_single_entry_page_image(candidate),
             _ -> reject_bootstrap_single_entry_page_image()
         }
     }
