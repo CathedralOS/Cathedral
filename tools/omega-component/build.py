@@ -9,32 +9,13 @@ import subprocess
 from elf import Elf, component
 from locking import exclusive
 import process
+import compiler_cli
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def compiler_commands(compiler):
-    # Older desktop compilers report their optimization level. Current Omega
-    # enforces it when building the compiler and groups updates under packages.
-    try:
-        raw = subprocess.check_output([str(compiler), '--build-profile'], text=True,
-                                      stderr=subprocess.PIPE)
-    except subprocess.CalledProcessError as error:
-        if 'unrecognized option `--build-profile`' not in error.stderr:
-            raise
-        usage = subprocess.check_output([str(compiler), '--help'], text=True)
-        if 'omega packages update ' not in usage:
-            raise ValueError(f'Cannot identify package update command for {compiler}') from error
-        version = subprocess.check_output([str(compiler), '--version'], text=True).strip()
-        return {'version': version}, ['packages', 'update']
-    profile = json.loads(raw)
-    if profile.get('opt_level') not in ('1', '2', '3', 's', 'z'):
-        raise ValueError('an optimized Omega compiler is required')
-    return profile, ['update']
 
 
 def prepare(source, compiler=None):
@@ -50,7 +31,7 @@ def prepare_locked(source, compiler, output):
     if not selected:
         raise ValueError('build the qualified producer in tools/omega-user/README.md or set OMEGA_BIN')
     compiler = Path(selected).resolve()
-    profile, update = compiler_commands(compiler)
+    cli = compiler_cli.identify(compiler)
     # The native consumer and app plus their explicit local package dependencies.
     import re
     roots, pending = set(), [source]
@@ -63,7 +44,7 @@ def prepare_locked(source, compiler, output):
         roots.add(root)
         manifest = (root / 'build.omg').read_text(encoding='utf-8')
         pending.extend(root / path for path in re.findall(r'location:\s*"([^"]+)"', manifest))
-    paths = {compiler, Path(__file__), Path(__file__).with_name('elf.py'), Path(__file__).with_name('locking.py'), Path(__file__).with_name('process.py')}
+    paths = {compiler, Path(__file__), Path(__file__).with_name('elf.py'), Path(__file__).with_name('locking.py'), Path(__file__).with_name('process.py'), Path(compiler_cli.__file__)}
     for root in roots:
         paths.update(p for p in root.rglob('*.omg') if 'build' not in p.relative_to(root).parts[:-1])
     inputs = lambda: {str(path): digest(path) for path in sorted(paths)}
@@ -75,8 +56,8 @@ def prepare_locked(source, compiler, output):
             return output, roots | paths
     output.mkdir(parents=True, exist_ok=True)
     for step, args in (
-        ('review', [*update, '--project', str(source), '--target', 'linux_x86_64', '--offline']),
-        ('compile', ['--target', 'linux_x86_64', '--build-dir', str(output / 'native'), str(source / 'main.omg')]),
+        ('review', [*cli.update, '--project', str(source), '--target', 'linux_x86_64', '--offline']),
+        ('compile', cli.compile(source, output / 'native', target='linux_x86_64')),
     ):
         log = output / (step + '.log')
         with log.open('w', encoding='utf-8') as stream:
@@ -100,7 +81,7 @@ def prepare_locked(source, compiler, output):
     (output / 'component.rs').write_text(f'pub const ENTRY: usize = {entry};\npub static BYTES: &[u8] = include_bytes!(r#"{blob.as_posix()}"#);\n')
     if inputs() != before:
         raise RuntimeError('source/compiler changed during compilation; retry')
-    receipt.write_text(json.dumps({'inputs': before, 'profile': profile, 'symbol': symbol,
+    receipt.write_text(json.dumps({'inputs': before, 'profile': cli.profile, 'symbol': symbol,
         'component_sha256': digest(binary), 'entry': entry, 'bytes': len(body),
         'outputs': {name: digest(output / name) for name in ('app.bin', 'component.S', 'component.rs')}}, indent=2) + '\n')
     return output, roots | paths

@@ -56,6 +56,21 @@ provide a comparison fixture. They adapt the same app model through the earlier
 host packet format. [Compiled-code tests](../../../../source-rs/distribution/applications/colors/tests/behavior.rs)
 exercise this model's save, uncertainty, close and input policy.
 
+The Linux bridge test uses the Rust host packet format. It queries the exported
+state size, alignment and ABI version, then requests the interaction and storage
+services from a fresh Colors state. Run both engines from the repository root.
+
+```sh
+project=source/distribution/applications/colors/bridge/test
+omega packages update --project "$project" --target linux_x86_64 --offline
+omega run "$project/build.omg"
+omega build --target linux_x86_64 --build-dir build/colors-bridge-test "$project/build.omg"
+build/colors-bridge-test/omega-program
+```
+
+The test selects static composition. The sibling production build in
+`bridge/native` selects independent composition for the Rust host.
+
 Build the independent process with [tools/omega-user](../../../../tools/omega-user/README.md).
 `colors_test.py` holds and rejects a real save, requires concurrent owner replies,
 checks confirmed pixels and image backing, retires the owner independently and
@@ -64,3 +79,12 @@ draining multiple queued batches after one wake, with owner progress between
 batches. The desktop harness additionally
 checks successful saves and cold reopen; nested testing checks that inner and
 outer Colors remain independent. Kernel-lab probes still use the old Rust library.
+
+The [hosted policy test](../../../../tools/omega-user/policy-test) executes the shipped state machine through service acquisition and the read of an existing MC01 document. From the Cathedral root, run:
+
+```sh
+omega packages update --project tools/omega-user/policy-test --target linux_x86_64
+omega run --target linux_x86_64 tools/omega-user/policy-test/build.omg
+omega build --target linux_x86_64 --build-dir build/desktop-policy-test tools/omega-user/policy-test/build.omg
+build/desktop-policy-test/omega-program
+```

@@ -2,21 +2,30 @@
 
 The canonical PTE schema remains in `source/platform/drivers/facts/x86_page_table_entry.omg`.
 Its stateless policy now lives in `x86_page_table_layout.omg`. This canary demands
-all fourteen field projections on a local equivalent schema through that actual
-policy. `check-schema.py` binds the test schema to the canonical one and audits
-all64 requested bit positions, eight-byte size and eight-byte alignment.
+all fourteen field projections on the canonical schema through its actual
+policy. `check-schema.py` audits the field order, all 64 requested bit
+positions, eight-byte size and eight-byte alignment.
 
 ```sh
 OMEGA_BIN=/path/to/omega tools/x86-page-table-layout-canary/run.sh
 ```
 
-The harness uses current application/package wiring and source checking. Fresh
-Omega eaa7993 passes13sources. The old jq assertion is retained as historical
-material; current Omega no longer emits the JSON artifacts it expected.
-The layout no longer returns a non-copy receiver-owned buffer: it constructs a
-local buffer under an explicit Layout witness. No runtime storage is granted.
+The canary imports the current hardware-facts package and applies its policy
+to the record declared by that package. On Omega `115110a7f277`, the byte-position
+audit passes and the compiler stops at its fixed-layout validator with
+`Bits has no established fixed-field validation`. Native packed projection
+remains open. The existing numeric codecs exercise the semantic record
+independently of projection and hardware access.
 
-A local schema is needed to distinguish policy normalization from the current
-imported plan-laid private-field visibility limitation. Native emitted geometry
-is not measured, and no table installation, frame ownership or TLB operation is
-claimed. The separate numeric codec tests exercise the actual canonical type.
+The [page-entry codec fixture](../boot-harness/page-entry-codec/main.omg) checks
+the high execute-disable bit, the frame number and the low flag fields. It
+round-trips zero, all ones and alternating bit patterns. Run it independently
+of the packed layout check:
+
+```sh
+project=tools/boot-harness/page-entry-codec
+omega packages update --project "$project" --target linux_x86_64
+omega run --target linux_x86_64 "$project/build.omg"
+omega build --target linux_x86_64 --build-dir build/page-entry-codec "$project/build.omg"
+build/page-entry-codec/omega-program
+```

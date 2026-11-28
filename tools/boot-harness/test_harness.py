@@ -13,6 +13,17 @@ spec.loader.exec_module(boot)
 
 
 class BootHarnessTests(unittest.TestCase):
+    def test_physical_arrival_requires_the_started_boot_option_and_its_exact_status(self):
+        device = b'"UEFI QEMU HARDDISK" from PciRoot(0x0)/Sata(0x0)'
+        start = b'BdsDxe: starting Boot0001 ' + device + b'\r\n'
+        returned = b'BdsDxe: failed to start Boot0001 ' + device + b': Not Ready\r\n'
+        boot.check_firmware_arrival(start + returned)
+        for output in (returned, returned + start, start + returned.replace(b'0001', b'0002'),
+                       start + returned.replace(b'Not Ready', b'Invalid Parameter'),
+                       start + returned.replace(b'HARDDISK', b'OTHER')):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                boot.check_firmware_arrival(output)
+
     def test_overlapping_runs_cannot_replace_each_others_image_or_log(self):
         with tempfile.TemporaryDirectory() as temporary:
             parent = Path(temporary)
@@ -136,6 +147,9 @@ class BootHarnessTests(unittest.TestCase):
                     '--interrupt-delivery-assumptions', str(delivery),
                 ])
             self.assertEqual(result, 0)
+            self.assertEqual(calls[0][1:3], ['packages', 'update'])
+            self.assertEqual(calls[1][1], 'build')
+            self.assertEqual(Path(calls[1][-1]), Path(calls[0][calls[0].index('--project') + 1]) / 'build.omg')
             self.assertNotIn('--bootstrap-assumptions', calls[0])
             self.assertNotIn('--interrupt-delivery-assumptions', calls[0])
             for flag, record in [('--bootstrap-assumptions', bootstrap),

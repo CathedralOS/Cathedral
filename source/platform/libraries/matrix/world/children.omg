@@ -16,7 +16,10 @@ public const GROUPS: u64 = 4u64;
 public const NO_CURSOR: u64 = 0u64;
 public const DEFAULT_CURSOR: u64 = 1u64;
 public const HIDDEN_CURSOR: u64 = 2u64;
-public data Child {
+public domain u64::SurfaceCount requires self <= 64u64;
+
+public data Child
+requires self.next_stream <= 3u64 && self.channel_limit <= 4u64 && self.group_limit <= 4u64 {
     placed: bool;
     rect: |geometry|::Rect;
     keys: u64;
@@ -32,11 +35,11 @@ public data Child {
     frame_ticket: u64;
     frame_ready: bool;
     surfaces: [|surfaces|::Surface; 64];
-    surface_base: u64 [0..=64];
-    surface_limit: u64 [0..=64];
+    surface_base: u64 in SurfaceCount;
+    surface_limit: u64 in SurfaceCount;
     next_surface: u64;
     queues: [|events|::Queue; 4];
-    next_stream: u64 [0..=3];
+    next_stream: u64;
     next_input_name: u64;
     group_names: [u64; 4];
     group_sources: [|names|::Name; 4];
@@ -50,9 +53,14 @@ public data Child {
     directory_revision: u64;
     // Connection-local ceilings on live bindings; unlimited until the child sets them.
     input_limited: bool;
-    channel_limit: u64 [0..=4];
-    group_limit: u64 [0..=4];
+    channel_limit: u64;
+    group_limit: u64;
 }
+// A retired grant keeps its base but supplies no surface ranks.
+public machine clear_surface_limit(child: @mutable Child) {
+    child.surface_limit = 0u64 as +SurfaceCount;
+}
+
 public data Pushed [copy] {
     case Delivered;
     case Dropped;
@@ -63,14 +71,14 @@ public data Pushed [copy] {
 // key set keeps the epoch unless forced; any change starts a fresh epoch and
 // discards queued input, bindings, names and the directory. Capacity limits
 // belong to the connection and survive.
-public machine refresh(child: &mut Child, parent: |geometry|::Grant, force: bool) {
+public machine refresh(child: @mutable Child, parent: |geometry|::Grant, force: bool) {
     let clipped: |geometry|::Grant = clipped(child, parent);
     transition !force && clipped.width == child.grant.width && clipped.height == child.grant.height
         && clipped.keys == child.grant.keys {
-        true -> done()
+        true -> done(),
         _ -> reset(child, clipped)
     }
-    machine reset(child: &mut Child, clipped: |geometry|::Grant) {
+    machine reset(child: @mutable Child, clipped: |geometry|::Grant) {
         child.frame_ticket = 0u64;
         child.frame_ready = false;
         clear_queues(child, 0u64);
@@ -83,49 +91,49 @@ public machine refresh(child: &mut Child, parent: |geometry|::Grant, force: bool
         child.next_event = 0u64;
         child.notify = true;
         transition child.epoch < 0xffffffffffffffffu64 {
-            true -> advanced(child, clipped)
+            true -> advanced(child, clipped),
             _ -> exhausted(child)
         }
     }
-    machine advanced(child: &mut Child, clipped: |geometry|::Grant) requires child.epoch < 0xffffffffffffffffu64 {
+    machine advanced(child: @mutable Child, clipped: |geometry|::Grant) requires child.epoch < 0xffffffffffffffffu64 {
         child.epoch = child.epoch + 1u64;
         child.grant = |geometry|::Grant { epoch: child.epoch, width: clipped.width, height: clipped.height, keys: clipped.keys };
     }
-    machine exhausted(child: &mut Child) { child.grant = |geometry|::no_grant(); }
+    machine exhausted(child: @mutable Child) { child.grant = |geometry|::no_grant(); }
 }
-machine clipped(child: &Child, parent: |geometry|::Grant) -> |geometry|::Grant {
+machine clipped(child: @Child, parent: |geometry|::Grant) -> |geometry|::Grant {
     transition child.placed && |geometry|::valid_grant(parent) {
-        true -> (|geometry|::clip(parent, child.rect, child.keys))
+        true -> (|geometry|::clip(parent, child.rect, child.keys)),
         _ -> (|geometry|::no_grant())
     }
 }
-machine clear_queues(child: &mut Child, index: u64) requires index <= 4u64 {
+machine clear_queues(child: @mutable Child, index: u64) requires index <= 4u64 {
     transition index < 4u64 {
-        true -> cleared(child, index)
+        true -> cleared(child, index),
         _ -> done()
     }
-    machine cleared(child: &mut Child, index: u64) requires index < 4u64 {
+    machine cleared(child: @mutable Child, index: u64) requires index < 4u64 {
         let empty: |events|::Queue;
         child.queues[index] = empty;
         transition { _ -> clear_queues(child, index + 1u64) }
     }
 }
-machine clear_cursors(child: &mut Child, index: u64) requires index <= 4u64 {
+machine clear_cursors(child: @mutable Child, index: u64) requires index <= 4u64 {
     transition index < 4u64 {
-        true -> cleared(child, index)
+        true -> cleared(child, index),
         _ -> done()
     }
-    machine cleared(child: &mut Child, index: u64) requires index < 4u64 {
+    machine cleared(child: @mutable Child, index: u64) requires index < 4u64 {
         child.cursors[index] = NO_CURSOR;
         transition { _ -> clear_cursors(child, index + 1u64) }
     }
 }
-machine clear_groups(child: &mut Child, index: u64) requires index <= 4u64 {
+machine clear_groups(child: @mutable Child, index: u64) requires index <= 4u64 {
     transition index < 4u64 {
-        true -> cleared(child, index)
+        true -> cleared(child, index),
         _ -> done()
     }
-    machine cleared(child: &mut Child, index: u64) requires index < 4u64 {
+    machine cleared(child: @mutable Child, index: u64) requires index < 4u64 {
         child.group_names[index] = 0u64;
         child.group_sources[index] = |names|::empty();
         child.group_retired[index] = false;
@@ -133,13 +141,13 @@ machine clear_groups(child: &mut Child, index: u64) requires index <= 4u64 {
         transition { _ -> clear_groups(child, index + 1u64) }
     }
 }
-public machine view(child: &Child) -> [u64; 8] {
+public machine view(child: @Child) -> [u64; 8] {
     transition |geometry|::valid_grant(child.grant) {
-        true -> granted(child.grant)
+        true -> granted(child.grant),
         _ -> (|geometry|::error(|main|::DENIED))
     }
     machine granted(grant: |geometry|::Grant) -> [u64; 8] {
-        let mut words: [u64; 8];
+        let mutable words: [u64; 8];
         words[1] = grant.epoch;
         words[2] = grant.width;
         words[3] = grant.height;
@@ -147,69 +155,72 @@ public machine view(child: &Child) -> [u64; 8] {
         words
     }
 }
-public machine channel_capacity(child: &Child) -> u64 {
-    transition child.input_limited { true -> (child.channel_limit) _ -> (STREAMS) }
+public machine channel_capacity(child: @Child) -> u64 {
+    transition child.input_limited { true -> (child.channel_limit), _ -> (STREAMS) }
 }
-public machine group_capacity(child: &Child) -> u64 {
-    transition child.input_limited { true -> (child.group_limit) _ -> (GROUPS) }
+public machine group_capacity(child: @Child) -> u64 {
+    transition child.input_limited { true -> (child.group_limit), _ -> (GROUPS) }
 }
 // Preflight before routing changes focus, capture or held state. Bound names
 // still consume capacity while their queues are empty.
-public machine can_push(child: &Child, index: u64 [0..=3], group: u64 [0..=3], name: |names|::Name) -> u64 {
+public machine can_push(child: @Child, index: u64, group: u64, name: |names|::Name) -> u64
+    requires index <= 3u64 && group <= 3u64 {
     transition |names|::valid(child.queues[index].source) {
-        true -> (0u64)
+        true -> (0u64),
         _ -> channels(child, group, name)
     }
-    machine channels(child: &Child, group: u64 [0..=3], name: |names|::Name) -> u64 {
+    machine channels(child: @Child, group: u64, name: |names|::Name) -> u64
+        requires group <= 3u64 {
         transition bound_queues(child, 0u64, 0u64) >= channel_capacity(child) || child.next_input_name >= 0xffffffffu64 {
-            true -> (|main|::NO_MEMORY)
+            true -> (|main|::NO_MEMORY),
             _ -> groups(child, group, name)
         }
     }
-    machine groups(child: &Child, group: u64 [0..=3], name: |names|::Name) -> u64 {
+    machine groups(child: @Child, group: u64, name: |names|::Name) -> u64
+        requires group <= 3u64 {
         transition !|names|::same(child.group_sources[group], name)
             && (bound_groups(child, 0u64, 0u64) >= group_capacity(child) || child.next_group_name >= 0x7fffu64) {
-            true -> (|main|::NO_MEMORY)
+            true -> (|main|::NO_MEMORY),
             _ -> (0u64)
         }
     }
 }
 // The connection's own ceiling on live bindings. BUSY keeps the old limits while
 // retained names, including unread retirement boundaries, exceed the request.
-public machine limit_input(child: &mut Child, channels: u64, groups: u64) -> u64 requires channels <= 4u64 && groups <= 4u64 {
+public machine limit_input(child: @mutable Child, channels: u64, groups: u64) -> u64 requires channels <= 4u64 && groups <= 4u64 {
     let queues: u64 = bound_queues(child, 0u64, 0u64);
     let bound: u64 = bound_groups(child, 0u64, 0u64);
     transition queues > channels || bound > groups {
-        true -> (|main|::BUSY)
+        true -> (|main|::BUSY),
         _ -> limited(child, channels, groups)
     }
-    machine limited(child: &mut Child, channels: u64, groups: u64) -> u64 requires channels <= 4u64 && groups <= 4u64 {
+    machine limited(child: @mutable Child, channels: u64, groups: u64) -> u64 requires channels <= 4u64 && groups <= 4u64 {
         child.input_limited = true;
         child.channel_limit = channels;
         child.group_limit = groups;
         0u64
     }
 }
-machine bound_queues(child: &Child, index: u64, count: u64) -> u64 requires index <= 4u64 && count <= index {
+machine bound_queues(child: @Child, index: u64, count: u64) -> u64 requires index <= 4u64 && count <= index {
     transition index < 4u64 {
-        true -> counted(child, index, count)
+        true -> counted(child, index, count),
         _ -> (count)
     }
-    machine counted(child: &Child, index: u64, count: u64) -> u64 requires index < 4u64 && count <= index {
+    machine counted(child: @Child, index: u64, count: u64) -> u64 requires index < 4u64 && count <= index {
         transition |names|::valid(child.queues[index].source) {
-            true -> bound_queues(child, index + 1u64, count + 1u64)
+            true -> bound_queues(child, index + 1u64, count + 1u64),
             _ -> bound_queues(child, index + 1u64, count)
         }
     }
 }
-machine bound_groups(child: &Child, index: u64, count: u64) -> u64 requires index <= 4u64 && count <= index {
+machine bound_groups(child: @Child, index: u64, count: u64) -> u64 requires index <= 4u64 && count <= index {
     transition index < 4u64 {
-        true -> counted(child, index, count)
+        true -> counted(child, index, count),
         _ -> (count)
     }
-    machine counted(child: &Child, index: u64, count: u64) -> u64 requires index < 4u64 && count <= index {
+    machine counted(child: @Child, index: u64, count: u64) -> u64 requires index < 4u64 && count <= index {
         transition |names|::valid(child.group_sources[index]) {
-            true -> bound_groups(child, index + 1u64, count + 1u64)
+            true -> bound_groups(child, index + 1u64, count + 1u64),
             _ -> bound_groups(child, index + 1u64, count)
         }
     }
@@ -217,63 +228,70 @@ machine bound_groups(child: &Child, index: u64, count: u64) -> u64 requires inde
 // Queue one event on the world stream `index` for this child, binding the stream
 // to fresh child-local names on first delivery. A new binding carries the
 // stream's description and changes the directory. An invalid grant swallows input.
-public machine push(child: &mut Child, index: u64 [0..=3], channel: |names|::Name, group: u64 [0..=3], group_name: |names|::Name,
-    described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed {
+public machine push(child: @mutable Child, index: u64, channel: |names|::Name, group: u64, group_name: |names|::Name,
+    described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed
+        requires index <= 3u64 && group <= 3u64 {
     transition |geometry|::valid_grant(child.grant) {
-        true -> checked(child, index, channel, group, group_name, described, kind, x, y, value)
+        true -> checked(child, index, channel, group, group_name, described, kind, x, y, value),
         _ -> (Pushed::Delivered)
     }
-    machine checked(child: &mut Child, index: u64 [0..=3], channel: |names|::Name, group: u64 [0..=3], group_name: |names|::Name,
-        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed {
+    machine checked(child: @mutable Child, index: u64, channel: |names|::Name, group: u64, group_name: |names|::Name,
+        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed
+            requires index <= 3u64 && group <= 3u64 {
         let code: u64 = can_push(child, index, group, group_name);
         transition code == 0u64 && child.next_event < 0xffffffffffffffffu64 {
-            true -> counted(child, index, channel, group, group_name, described, kind, x, y, value)
+            true -> counted(child, index, channel, group, group_name, described, kind, x, y, value),
             _ -> refused(code)
         }
     }
     machine refused(code: u64) -> Pushed {
-        transition code == 0u64 { true -> (Pushed::Refused { code: |main|::NO_MEMORY }) _ -> (Pushed::Refused { code: code }) }
+        transition code == 0u64 { true -> (Pushed::Refused { code: |main|::NO_MEMORY }), _ -> (Pushed::Refused { code: code }) }
     }
-    machine counted(child: &mut Child, index: u64 [0..=3], channel: |names|::Name, group: u64 [0..=3], group_name: |names|::Name,
-        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed requires child.next_event < 0xffffffffffffffffu64 {
+    machine counted(child: @mutable Child, index: u64, channel: |names|::Name, group: u64, group_name: |names|::Name,
+        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed requires child.next_event < 0xffffffffffffffffu64
+            requires index <= 3u64 && group <= 3u64 {
         child.notify = true;
         child.next_event = child.next_event + 1u64;
         transition |names|::valid(child.queues[index].source) {
-            true -> (deliver(child, index, group, kind, x, y, value))
+            true -> (deliver(child, index, group, kind, x, y, value)),
             _ -> create(child, index, channel, group, group_name, described, kind, x, y, value)
         }
     }
-    machine create(child: &mut Child, index: u64 [0..=3], channel: |names|::Name, group: u64 [0..=3], group_name: |names|::Name,
-        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed {
+    machine create(child: @mutable Child, index: u64, channel: |names|::Name, group: u64, group_name: |names|::Name,
+        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed
+            requires index <= 3u64 && group <= 3u64 {
         transition child.next_input_name < 0xffffffffu64 {
-            true -> grouped(child, index, channel, group, group_name, described, kind, x, y, value)
+            true -> grouped(child, index, channel, group, group_name, described, kind, x, y, value),
             _ -> (Pushed::Refused { code: |main|::NO_MEMORY })
         }
     }
-    machine grouped(child: &mut Child, index: u64 [0..=3], channel: |names|::Name, group: u64 [0..=3], group_name: |names|::Name,
-        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed requires child.next_input_name < 0xffffffffu64 {
+    machine grouped(child: @mutable Child, index: u64, channel: |names|::Name, group: u64, group_name: |names|::Name,
+        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed requires child.next_input_name < 0xffffffffu64
+            requires index <= 3u64 && group <= 3u64 {
         transition |names|::same(child.group_sources[group], group_name) {
-            true -> named(child, index, channel, group, described, kind, x, y, value)
+            true -> named(child, index, channel, group, described, kind, x, y, value),
             _ -> group_named(child, index, channel, group, group_name, described, kind, x, y, value)
         }
     }
-    machine group_named(child: &mut Child, index: u64 [0..=3], channel: |names|::Name, group: u64 [0..=3], group_name: |names|::Name,
-        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed requires child.next_input_name < 0xffffffffu64 {
+    machine group_named(child: @mutable Child, index: u64, channel: |names|::Name, group: u64, group_name: |names|::Name,
+        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed requires child.next_input_name < 0xffffffffu64
+            requires index <= 3u64 && group <= 3u64 {
         transition child.next_group_name < 0x7fffu64 {
-            true -> group_bound(child, index, channel, group, group_name, described, kind, x, y, value)
+            true -> group_bound(child, index, channel, group, group_name, described, kind, x, y, value),
             _ -> (Pushed::Refused { code: |main|::NO_MEMORY })
         }
     }
-    machine group_bound(child: &mut Child, index: u64 [0..=3], channel: |names|::Name, group: u64 [0..=3], group_name: |names|::Name,
+    machine group_bound(child: @mutable Child, index: u64, channel: |names|::Name, group: u64, group_name: |names|::Name,
         described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed
-        requires child.next_input_name < 0xffffffffu64 && child.next_group_name < 0x7fffu64 {
+        requires child.next_input_name < 0xffffffffu64 && child.next_group_name < 0x7fffu64 && index <= 3u64 && group <= 3u64 {
         child.next_group_name = child.next_group_name + 1u64;
         child.group_names[group] = child.next_group_name;
         child.group_sources[group] = group_name;
         transition { _ -> named(child, index, channel, group, described, kind, x, y, value) }
     }
-    machine named(child: &mut Child, index: u64 [0..=3], channel: |names|::Name, group: u64 [0..=3],
-        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed requires child.next_input_name < 0xffffffffu64 {
+    machine named(child: @mutable Child, index: u64, channel: |names|::Name, group: u64,
+        described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed requires child.next_input_name < 0xffffffffu64
+            requires index <= 3u64 && group <= 3u64 {
         child.next_input_name = child.next_input_name + 1u64;
         child.queues[index].channel = child.next_input_name;
         child.queues[index].source = channel;
@@ -288,97 +306,107 @@ public machine push(child: &mut Child, index: u64 [0..=3], channel: |names|::Nam
 // Consecutive motion from one group coalesces; an intervening event from another
 // stream of the same group keeps both positions. A pointer's first arrival
 // opens its cursor preference.
-machine deliver(child: &mut Child, index: u64 [0..=3], group: u64 [0..=3], kind: u64, x: u64, y: u64, value: u64) -> Pushed {
-    let last: u64 = |events|::last_order(&child.queues[index]);
+machine deliver(child: @mutable Child, index: u64, group: u64, kind: u64, x: u64, y: u64, value: u64) -> Pushed
+    requires index <= 3u64 && group <= 3u64 {
+    let last: u64 = |events|::last_order(@child.queues[index]);
     let coalesce: bool = last != 0u64 && last == child.group_last_event[group];
     child.group_last_event[group] = child.next_event;
     cursor_seen(child, index, kind);
-    let delivered: bool = |events|::push(&mut child.queues[index], kind, x, y, value, child.next_event, coalesce);
-    transition delivered { true -> (Pushed::Delivered) _ -> (Pushed::Dropped) }
+    let delivered: bool = |events|::push(@mutable child.queues[index], kind, x, y, value, child.next_event, coalesce);
+    transition delivered { true -> (Pushed::Delivered), _ -> (Pushed::Dropped) }
 }
-machine cursor_seen(child: &mut Child, index: u64 [0..=3], kind: u64) {
+machine cursor_seen(child: @mutable Child, index: u64, kind: u64)
+    requires index <= 3u64 {
     transition kind == |main|::POINTER && child.cursors[index] == NO_CURSOR {
-        true -> defaulted(child, index)
+        true -> defaulted(child, index),
         _ -> done()
     }
-    machine defaulted(child: &mut Child, index: u64 [0..=3]) { child.cursors[index] = DEFAULT_CURSOR; }
+    machine defaulted(child: @mutable Child, index: u64)
+        requires index <= 3u64 { child.cursors[index] = DEFAULT_CURSOR; }
 }
 // The supplying stream was interrupted: collapse its queue to one boundary.
 // Cancellation is an ordering barrier for every group.
-public machine cancel_stream(child: &mut Child, index: u64 [0..=3], channel: |names|::Name) {
+public machine cancel_stream(child: @mutable Child, index: u64, channel: |names|::Name)
+    requires index <= 3u64 {
     transition |names|::same(child.queues[index].source, channel) && child.next_event < 0xffffffffffffffffu64 {
-        true -> cancelled(child, index)
+        true -> cancelled(child, index),
         _ -> done()
     }
-    machine cancelled(child: &mut Child, index: u64 [0..=3]) requires child.next_event < 0xffffffffffffffffu64 {
+    machine cancelled(child: @mutable Child, index: u64) requires child.next_event < 0xffffffffffffffffu64 && index <= 3u64 {
         child.cursors[index] = NO_CURSOR;
         child.next_event = child.next_event + 1u64;
-        |events|::cancel(&mut child.queues[index], child.next_event);
+        |events|::cancel(@mutable child.queues[index], child.next_event);
         clear_last_events(child, 0u64);
         child.notify = true;
     }
 }
-public machine retains_input(child: &Child, index: u64 [0..=3], channel: |names|::Name) -> bool {
+public machine retains_input(child: @Child, index: u64, channel: |names|::Name) -> bool
+    requires index <= 3u64 {
     |names|::same(child.queues[index].source, channel)
 }
 // The supplying stream ended: its queue becomes one RETIRED boundary that stays
 // in the directory until consumed. The name is never reused in this view.
-public machine retire_stream(child: &mut Child, index: u64 [0..=3], channel: |names|::Name) {
+public machine retire_stream(child: @mutable Child, index: u64, channel: |names|::Name)
+    requires index <= 3u64 {
     transition |names|::same(child.queues[index].source, channel) && child.next_event < 0xffffffffffffffffu64 {
-        true -> retiring(child, index)
+        true -> retiring(child, index),
         _ -> done()
     }
-    machine retiring(child: &mut Child, index: u64 [0..=3]) requires child.next_event < 0xffffffffffffffffu64 {
+    machine retiring(child: @mutable Child, index: u64) requires child.next_event < 0xffffffffffffffffu64 && index <= 3u64 {
         child.cursors[index] = NO_CURSOR;
         child.next_event = child.next_event + 1u64;
-        let changed: bool = !|events|::retiring(&child.queues[index]);
-        |events|::retire(&mut child.queues[index], child.next_event);
+        let changed: bool = !|events|::retiring(@child.queues[index]);
+        |events|::retire(@mutable child.queues[index], child.next_event);
         clear_last_events(child, 0u64);
         child.notify = true;
-        transition changed { true -> directory_changed(child) _ -> done() }
+        transition changed { true -> directory_changed(child), _ -> done() }
     }
 }
 // The group ended upstream; its boundary is delivered once its channels drained.
-public machine retire_input_group(child: &mut Child, index: u64 [0..=3], group: |names|::Name) {
+public machine retire_input_group(child: @mutable Child, index: u64, group: |names|::Name)
+    requires index <= 3u64 {
     transition |names|::same(child.group_sources[index], group) {
-        true -> ended(child, index)
+        true -> ended(child, index),
         _ -> done()
     }
-    machine ended(child: &mut Child, index: u64 [0..=3]) {
+    machine ended(child: @mutable Child, index: u64)
+        requires index <= 3u64 {
         child.group_retired[index] = true;
         child.notify = true;
     }
 }
-public machine retains_input_group(child: &Child, index: u64 [0..=3], group: |names|::Name) -> bool {
+public machine retains_input_group(child: @Child, index: u64, group: |names|::Name) -> bool
+    requires index <= 3u64 {
     |names|::same(child.group_sources[index], group) && child.group_retired[index]
 }
 // Membership changed: admission, retirement or a consumed boundary. Exhaustion
 // makes observation unavailable until a new view rather than wrapping.
-public machine directory_changed(child: &mut Child) {
+public machine directory_changed(child: @mutable Child) {
     child.notify = true;
-    transition child.directory_revision != 0u64 { true -> advanced(child) _ -> done() }
-    machine advanced(child: &mut Child) {
-        child.directory_revision = ((child.directory_revision as u64 in Wrapping) + 1u64) as u64;
+    transition child.directory_revision != 0u64 { true -> advanced(child), _ -> done() }
+    machine advanced(child: @mutable Child) {
+        child.directory_revision = (child.directory_revision +% 1u64);
     }
 }
-public machine cancel_keys(child: &mut Child, index: u64 [0..=3], channel: |names|::Name) {
+public machine cancel_keys(child: @mutable Child, index: u64, channel: |names|::Name)
+    requires index <= 3u64 {
     transition |names|::same(child.queues[index].source, channel) && child.next_event < 0xffffffffffffffffu64 {
-        true -> cancelled(child, index)
+        true -> cancelled(child, index),
         _ -> done()
     }
-    machine cancelled(child: &mut Child, index: u64 [0..=3]) requires child.next_event < 0xffffffffffffffffu64 {
+    machine cancelled(child: @mutable Child, index: u64) requires child.next_event < 0xffffffffffffffffu64 && index <= 3u64 {
         child.next_event = child.next_event + 1u64;
-        |events|::cancel_keys(&mut child.queues[index], child.next_event);
+        |events|::cancel_keys(@mutable child.queues[index], child.next_event);
         clear_last_events(child, 0u64);
         child.notify = true;
     }
 }
-machine clear_last_events(child: &mut Child, index: u64) requires index <= 4u64 {
+machine clear_last_events(child: @mutable Child, index: u64) requires index <= 4u64 {
     transition index < 4u64 {
-        true -> cleared(child, index)
+        true -> cleared(child, index),
         _ -> done()
     }
-    machine cleared(child: &mut Child, index: u64) requires index < 4u64 {
+    machine cleared(child: @mutable Child, index: u64) requires index < 4u64 {
         child.group_last_event[index] = 0u64;
         transition { _ -> clear_last_events(child, index + 1u64) }
     }
@@ -387,97 +415,99 @@ machine clear_last_events(child: &mut Child, index: u64) requires index <= 4u64 
 // channels drained. Otherwise only a group's earliest event is eligible, so
 // order holds within a group; round-robin among eligible streams keeps groups
 // independent. A consumed RETIRED boundary changes the directory.
-public machine next(child: &mut Child) -> [u64; 8] {
+public machine next(child: @mutable Child) -> [u64; 8] {
     let ended: u64 = retired_group(child, 0u64);
     transition ended < 4u64 {
-        true -> group_ended(child, ended)
+        true -> group_ended(child, ended),
         _ -> scan(child, 0u64)
     }
-    machine group_ended(child: &mut Child, index: u64) -> [u64; 8] requires index < 4u64 {
+    machine group_ended(child: @mutable Child, index: u64) -> [u64; 8] requires index < 4u64 {
         let group: u64 = child.group_names[index];
         child.group_retired[index] = false;
         child.group_names[index] = 0u64;
         child.group_sources[index] = |names|::empty();
         child.group_last_event[index] = 0u64;
-        let mut packet: [u64; 8];
+        let mutable packet: [u64; 8];
         packet[1] = child.grant.epoch;
         packet[2] = |main|::GROUP_RETIRED;
         packet[7] = group;
         packet
     }
-    machine scan(child: &mut Child, offset: u64) -> [u64; 8] requires offset <= 4u64 {
+    machine scan(child: @mutable Child, offset: u64) -> [u64; 8] requires offset <= 4u64 {
+        let start: u64 = child.next_stream;
         transition offset < 4u64 {
-            true -> candidate(child, offset, (child.next_stream + offset) % 4u64)
+            true -> candidate(child, offset, (start + offset) % 4u64),
             _ -> (none(child.grant.epoch))
         }
     }
-    machine candidate(child: &mut Child, offset: u64, index: u64) -> [u64; 8] requires offset < 4u64 && index < 4u64 {
-        let order: u64 = |events|::first_order(&child.queues[index]);
+    machine candidate(child: @mutable Child, offset: u64, index: u64) -> [u64; 8] requires offset < 4u64 && index < 4u64 {
+        let order: u64 = |events|::first_order(@child.queues[index]);
         transition order != 0u64 && !earlier_in_group(child, index, order, 0u64) {
-            true -> take(child, index)
+            true -> take(child, index),
             _ -> scan(child, offset + 1u64)
         }
     }
-    machine take(child: &mut Child, index: u64) -> [u64; 8] requires index < 4u64 {
+    machine take(child: @mutable Child, index: u64) -> [u64; 8] requires index < 4u64 {
         child.next_stream = (index + 1u64) % 4u64;
-        let packet: [u64; 8] = |events|::next(&mut child.queues[index], child.grant.epoch);
+        let epoch: u64 = child.grant.epoch;
+        let packet: [u64; 8] = |events|::next(@mutable child.queues[index], epoch);
         transition packet[2] == |main|::RETIRED {
-            true -> membership(child, packet)
+            true -> membership(child, packet),
             _ -> (packet)
         }
     }
-    machine membership(child: &mut Child, packet: [u64; 8]) -> [u64; 8] {
+    machine membership(child: @mutable Child, packet: [u64; 8]) -> [u64; 8] {
         directory_changed(child);
         packet
     }
 }
 machine none(epoch: u64) -> [u64; 8] {
-    let mut words: [u64; 8];
+    let mutable words: [u64; 8];
     words[1] = epoch;
     words[2] = |main|::NONE;
     words
 }
 // First group awaiting its retirement boundary, or 4.
-machine retired_group(child: &Child, index: u64) -> u64 requires index <= 4u64 {
+machine retired_group(child: @Child, index: u64) -> u64 requires index <= 4u64 {
     transition index < 4u64 {
-        true -> checked(child, index)
+        true -> checked(child, index),
         _ -> (4u64)
     }
-    machine checked(child: &Child, index: u64) -> u64 requires index < 4u64 {
+    machine checked(child: @Child, index: u64) -> u64 requires index < 4u64 {
         transition child.group_retired[index] {
-            true -> (index)
+            true -> (index),
             _ -> retired_group(child, index + 1u64)
         }
     }
 }
-machine earlier_in_group(child: &Child, index: u64, order: u64, other: u64) -> bool requires index < 4u64 && other <= 4u64 {
+machine earlier_in_group(child: @Child, index: u64, order: u64, other: u64) -> bool requires index < 4u64 && other <= 4u64 {
     transition other < 4u64 {
-        true -> compared(child, index, order, other)
+        true -> compared(child, index, order, other),
         _ -> (false)
     }
-    machine compared(child: &Child, index: u64, order: u64, other: u64) -> bool requires index < 4u64 && other < 4u64 {
-        let first: u64 = |events|::first_order(&child.queues[other]);
+    machine compared(child: @Child, index: u64, order: u64, other: u64) -> bool requires index < 4u64 && other < 4u64 {
+        let first: u64 = |events|::first_order(@child.queues[other]);
         transition child.queues[other].group == child.queues[index].group && first != 0u64 && first < order {
-            true -> (true)
+            true -> (true),
             _ -> earlier_in_group(child, index, order, other + 1u64)
         }
     }
 }
 // Interrupt every stream delivered to this child; its grant and names survive.
-public machine cancel_all(child: &mut Child) {
+public machine cancel_all(child: @mutable Child) {
     transition { _ -> cancelling(child, 0u64) }
-    machine cancelling(child: &mut Child, index: u64) requires index <= 4u64 {
+    machine cancelling(child: @mutable Child, index: u64) requires index <= 4u64 {
         transition index < 4u64 && child.next_event < 0xffffffffffffffffu64 {
-            true -> cancelled(child, index)
+            true -> cancelled(child, index),
             _ -> finished(child)
         }
     }
-    machine cancelled(child: &mut Child, index: u64) requires index < 4u64 && child.next_event < 0xffffffffffffffffu64 {
+    machine cancelled(child: @mutable Child, index: u64) requires index < 4u64 && child.next_event < 0xffffffffffffffffu64 {
         child.next_event = child.next_event + 1u64;
-        |events|::cancel(&mut child.queues[index], child.next_event);
+        |events|::cancel(@mutable child.queues[index], child.next_event);
         transition { _ -> cancelling(child, index + 1u64) }
     }
-    machine finished(child: &mut Child) {
+    machine finished(child: @mutable Child) {
         clear_cursors(child, 0u64);
         clear_last_events(child, 0u64);
         child.notify = true;
@@ -485,31 +515,31 @@ public machine cancel_all(child: &mut Child) {
 }
 // Atomic view plus one event, with MORE while anything stays queued. Word four
 // also carries the surface allowance, a pending frame request and demand.
-public machine poll(child: &mut Child) -> [u64; 8] {
+public machine poll(child: @mutable Child) -> [u64; 8] {
     let event: [u64; 8] = next(child);
-    let mut reply: [u64; 8] = view(child);
-    reply[4] = reply[4] | (((child.surface_limit as u64 in Wrapping) << |main|::SURFACE_BITS) as u64)
+    let mutable reply: [u64; 8] = view(child);
+    reply[4] = reply[4] | ((child.surface_limit as -SurfaceCount) <<% |main|::SURFACE_BITS)
         | requested(child) | demand_flag(child);
-    reply[5] = event[2] | (((event[7] as u64 in Wrapping) << 17u64) as u64) | (((event[5] as u64 in Wrapping) << 8u64) as u64)
-        | (((event[6] as u64 in Wrapping) << 32u64) as u64) | more(child, 0u64);
+    reply[5] = event[2] | (event[7] <<% 17u64) | (event[5] <<% 8u64)
+        | (event[6] <<% 32u64) | more(child, 0u64);
     reply[6] = event[3];
     reply[7] = event[4];
     reply
 }
-machine requested(child: &Child) -> u64 {
-    transition child.frame_ticket != 0u64 && !child.frame_ready { true -> (|main|::FRAME_REQUESTED) _ -> (0u64) }
+machine requested(child: @Child) -> u64 {
+    transition child.frame_ticket != 0u64 && !child.frame_ready { true -> (|main|::FRAME_REQUESTED), _ -> (0u64) }
 }
-machine demand_flag(child: &Child) -> u64 {
-    transition child.no_frames { true -> (|main|::NO_FRAMES) _ -> (0u64) }
+machine demand_flag(child: @Child) -> u64 {
+    transition child.no_frames { true -> (|main|::NO_FRAMES), _ -> (0u64) }
 }
-machine more(child: &Child, index: u64) -> u64 requires index <= 4u64 {
+machine more(child: @Child, index: u64) -> u64 requires index <= 4u64 {
     transition index < 4u64 {
-        true -> checked(child, index)
+        true -> checked(child, index),
         _ -> (0u64)
     }
-    machine checked(child: &Child, index: u64) -> u64 requires index < 4u64 {
-        transition |events|::pending(&child.queues[index]) || child.group_retired[index] {
-            true -> (|main|::MORE)
+    machine checked(child: @Child, index: u64) -> u64 requires index < 4u64 {
+        transition |events|::pending(@child.queues[index]) || child.group_retired[index] {
+            true -> (|main|::MORE),
             _ -> more(child, index + 1u64)
         }
     }
@@ -517,91 +547,91 @@ machine more(child: &Child, index: u64) -> u64 requires index <= 4u64 {
 // Read admitted bindings in increasing local-name order; name zero ends the
 // snapshot. Reading neither consumes input nor mints names, and a changed
 // revision restarts the whole snapshot rather than mixing two memberships.
-public machine directory(child: &Child, epoch: u64, revision: u64, after: u64) -> [u64; 8] {
+public machine directory(child: @Child, epoch: u64, revision: u64, after: u64) -> [u64; 8] {
     transition |geometry|::valid_grant(child.grant) && epoch == child.grant.epoch && after <= 0xffffffffu64
         && (revision != 0u64 || after == 0u64) {
-        true -> revised(child, epoch, revision, after)
+        true -> revised(child, epoch, revision, after),
         _ -> (|geometry|::error(|main|::DENIED))
     }
-    machine revised(child: &Child, epoch: u64, revision: u64, after: u64) -> [u64; 8] {
+    machine revised(child: @Child, epoch: u64, revision: u64, after: u64) -> [u64; 8] {
         transition {
-            child.directory_revision == 0u64 -> (|geometry|::error(|main|::NO_MEMORY))
-            revision != 0u64 && revision != child.directory_revision -> (|geometry|::error(|main|::BUSY))
+            child.directory_revision == 0u64 -> (|geometry|::error(|main|::NO_MEMORY)),
+            revision != 0u64 && revision != child.directory_revision -> (|geometry|::error(|main|::BUSY)),
             _ -> row(child, epoch, smallest_after(child, after, 0u64, 4u64))
         }
     }
-    machine row(child: &Child, epoch: u64, index: u64) -> [u64; 8] {
+    machine row(child: @Child, epoch: u64, index: u64) -> [u64; 8] {
         transition index < 4u64 {
-            true -> (listed(child, epoch, index))
+            true -> (listed(child, epoch, index)),
             _ -> (finished(child, epoch))
         }
     }
-    machine listed(child: &Child, epoch: u64, index: u64) -> [u64; 8] requires index < 4u64 {
-        let mut words: [u64; 8];
+    machine listed(child: @Child, epoch: u64, index: u64) -> [u64; 8] requires index < 4u64 {
+        let mutable words: [u64; 8];
         words[1] = epoch;
         words[2] = child.directory_revision;
         words[3] = child.queues[index].channel;
         words[4] = child.queues[index].group;
-        words[5] = state_of(&child.queues[index]);
+        words[5] = state_of(@child.queues[index]);
         words[6] = child.grant.keys;
         words
     }
-    machine finished(child: &Child, epoch: u64) -> [u64; 8] {
-        let mut words: [u64; 8];
+    machine finished(child: @Child, epoch: u64) -> [u64; 8] {
+        let mutable words: [u64; 8];
         words[1] = epoch;
         words[2] = child.directory_revision;
         words
     }
 }
-machine state_of(queue: &|events|::Queue) -> u64 {
-    transition |events|::retiring(queue) { true -> (|main|::CHANNEL_RETIRING) _ -> (|main|::CHANNEL_LIVE) }
+machine state_of(queue: @|events|::Queue) -> u64 {
+    transition |events|::retiring(queue) { true -> (|main|::CHANNEL_RETIRING), _ -> (|main|::CHANNEL_LIVE) }
 }
 // The bound queue whose local name is the smallest above `after`, or 4.
-machine smallest_after(child: &Child, after: u64, index: u64, best: u64) -> u64 requires index <= 4u64 && best <= 4u64 {
+machine smallest_after(child: @Child, after: u64, index: u64, best: u64) -> u64 requires index <= 4u64 && best <= 4u64 {
     transition index < 4u64 {
-        true -> compared(child, after, index, best)
+        true -> compared(child, after, index, best),
         _ -> (best)
     }
-    machine compared(child: &Child, after: u64, index: u64, best: u64) -> u64 requires index < 4u64 && best <= 4u64 {
+    machine compared(child: @Child, after: u64, index: u64, best: u64) -> u64 requires index < 4u64 && best <= 4u64 {
         transition child.queues[index].channel > after {
-            true -> better(child, after, index, best)
+            true -> better(child, after, index, best),
             _ -> smallest_after(child, after, index + 1u64, best)
         }
     }
-    machine better(child: &Child, after: u64, index: u64, best: u64) -> u64 requires index < 4u64 && best <= 4u64 {
+    machine better(child: @Child, after: u64, index: u64, best: u64) -> u64 requires index < 4u64 && best <= 4u64 {
         transition best < 4u64 {
-            true -> ranked(child, after, index, best)
+            true -> ranked(child, after, index, best),
             _ -> smallest_after(child, after, index + 1u64, index)
         }
     }
-    machine ranked(child: &Child, after: u64, index: u64, best: u64) -> u64 requires index < 4u64 && best < 4u64 {
+    machine ranked(child: @Child, after: u64, index: u64, best: u64) -> u64 requires index < 4u64 && best < 4u64 {
         transition child.queues[index].channel < child.queues[best].channel {
-            true -> smallest_after(child, after, index + 1u64, index)
+            true -> smallest_after(child, after, index + 1u64, index),
             _ -> smallest_after(child, after, index + 1u64, best)
         }
     }
 }
 // The bounded immutable description behind one directory row at this revision.
-public machine description_row(child: &Child, epoch: u64, revision: u64, name: u64) -> [u64; 8] {
+public machine description_row(child: @Child, epoch: u64, revision: u64, name: u64) -> [u64; 8] {
     let check: [u64; 8] = directory(child, epoch, revision, 0u64);
     transition revision != 0u64 && name != 0u64 && name <= 0xffffffffu64 && check[0] == 0u64 {
-        true -> located(child, epoch, revision, name, queue_named(child, name, 0u64))
+        true -> located(child, epoch, revision, name, queue_named(child, name, 0u64)),
         _ -> refused(check, revision, name)
     }
     machine refused(check: [u64; 8], revision: u64, name: u64) -> [u64; 8] {
         transition revision != 0u64 && name != 0u64 && name <= 0xffffffffu64 {
-            true -> (check)
+            true -> (check),
             _ -> (|geometry|::error(|main|::DENIED))
         }
     }
-    machine located(child: &Child, epoch: u64, revision: u64, name: u64, index: u64) -> [u64; 8] {
+    machine located(child: @Child, epoch: u64, revision: u64, name: u64, index: u64) -> [u64; 8] {
         transition index < 4u64 {
-            true -> (described(child, epoch, revision, name, index))
+            true -> (described(child, epoch, revision, name, index)),
             _ -> (|geometry|::error(|main|::DENIED))
         }
     }
-    machine described(child: &Child, epoch: u64, revision: u64, name: u64, index: u64) -> [u64; 8] requires index < 4u64 {
-        let mut words: [u64; 8];
+    machine described(child: @Child, epoch: u64, revision: u64, name: u64, index: u64) -> [u64; 8] requires index < 4u64 {
+        let mutable words: [u64; 8];
         words[1] = epoch;
         words[2] = revision;
         words[3] = name;
@@ -612,43 +642,43 @@ public machine description_row(child: &Child, epoch: u64, revision: u64, name: u
     }
 }
 // The queue bound to the child-local channel `name`, or 4.
-machine queue_named(child: &Child, name: u64, index: u64) -> u64 requires index <= 4u64 {
+machine queue_named(child: @Child, name: u64, index: u64) -> u64 requires index <= 4u64 {
     transition index < 4u64 {
-        true -> compared(child, name, index)
+        true -> compared(child, name, index),
         _ -> (4u64)
     }
-    machine compared(child: &Child, name: u64, index: u64) -> u64 requires index < 4u64 {
+    machine compared(child: @Child, name: u64, index: u64) -> u64 requires index < 4u64 {
         transition child.queues[index].channel == name && child.queues[index].channel != 0u64 {
-            true -> (index)
+            true -> (index),
             _ -> queue_named(child, name, index + 1u64)
         }
     }
 }
 // Accept a preference only for a pointer alias actually delivered to this view.
-public machine cursor_preference(child: &mut Child, epoch: u64, channel: u64, mode: u64) -> [u64; 8] {
+public machine cursor_preference(child: @mutable Child, epoch: u64, channel: u64, mode: u64) -> [u64; 8] {
     let index: u64 = queue_named(child, channel, 0u64);
     transition |geometry|::valid_grant(child.grant) && epoch == child.grant.epoch && channel != 0u64
         && mode <= |main|::CURSOR_HIDDEN && index < 4u64 {
-        true -> bound(child, mode, index)
+        true -> bound(child, mode, index),
         _ -> (|geometry|::error(|main|::DENIED))
     }
-    machine bound(child: &mut Child, mode: u64, index: u64) -> [u64; 8] requires index < 4u64 {
-        transition !|events|::retiring(&child.queues[index]) && child.cursors[index] != NO_CURSOR {
-            true -> preferred(child, mode, index)
+    machine bound(child: @mutable Child, mode: u64, index: u64) -> [u64; 8] requires index < 4u64 {
+        transition !|events|::retiring(@child.queues[index]) && child.cursors[index] != NO_CURSOR {
+            true -> preferred(child, mode, index),
             _ -> (|geometry|::error(|main|::DENIED))
         }
     }
-    machine preferred(child: &mut Child, mode: u64, index: u64) -> [u64; 8] requires index < 4u64 {
+    machine preferred(child: @mutable Child, mode: u64, index: u64) -> [u64; 8] requires index < 4u64 {
         transition mode == |main|::CURSOR_HIDDEN {
-            true -> hidden(child, index)
+            true -> hidden(child, index),
             _ -> shown(child, index)
         }
     }
-    machine hidden(child: &mut Child, index: u64) -> [u64; 8] requires index < 4u64 {
+    machine hidden(child: @mutable Child, index: u64) -> [u64; 8] requires index < 4u64 {
         child.cursors[index] = HIDDEN_CURSOR;
         |geometry|::ok()
     }
-    machine shown(child: &mut Child, index: u64) -> [u64; 8] requires index < 4u64 {
+    machine shown(child: @mutable Child, index: u64) -> [u64; 8] requires index < 4u64 {
         child.cursors[index] = DEFAULT_CURSOR;
         |geometry|::ok()
     }

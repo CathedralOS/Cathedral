@@ -36,6 +36,24 @@ class CompilerTests(unittest.TestCase):
             invoke.assert_called_once()
 
 
+class ComponentDescriptionTests(unittest.TestCase):
+    def test_current_manifest_binds_the_single_library_and_export(self):
+        from build import component_description
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'libprovider.so'
+            manifest = source.parent / 'omega-components.tsv'
+            header = 'omega-native-components-v1\n'
+            export = 'requirement\tlibprovider.so\tstep\n'
+            manifest.write_text(header + export)
+            self.assertEqual(component_description(source, 'step', True), manifest)
+            self.assertEqual(component_description(source, 'step', False), source.with_suffix('.so.component'))
+            for body in (header, header + export * 2, header + export.replace('libprovider', 'other'),
+                         header + export.replace('step', 'other')):
+                manifest.write_text(body)
+                with self.assertRaises(ValueError):
+                    component_description(source, 'step', True)
+
+
 class FingerprintTests(unittest.TestCase):
     def test_missing_source_is_reported_before_invoking_an_unrelated_installed_compiler(self):
         with tempfile.TemporaryDirectory() as directory:

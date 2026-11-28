@@ -91,3 +91,12 @@ is its first consumer.
 
 Consumers must account for the World record in their stack requirements;
 the stock matrix declares its stack in the native package.
+
+The [hosted FIFO test](../../../../../tools/omega-user/matrix-world-test) queues a pointer event, reads it back, and verifies its coordinates, view epoch, channel and group. The fixture checks the entire World package. Run it from the Cathedral root.
+
+```sh
+omega packages update --project tools/omega-user/matrix-world-test --target linux_x86_64
+omega run --target linux_x86_64 tools/omega-user/matrix-world-test/build.omg
+omega build --target linux_x86_64 --build-dir build/matrix-world-test tools/omega-user/matrix-world-test/build.omg
+build/matrix-world-test/omega-program
+```

@@ -163,6 +163,20 @@ def check_boot_output(output):
         raise ValueError('Expected exactly eight timer wake dots and a complete Timer wakes 8 line after Segments ready.')
 
 
+def check_firmware_arrival(output):
+    started = set()
+    for line in output.splitlines():
+        start = re.search(rb'BdsDxe: starting (Boot[0-9a-fA-F]{4}) ("UEFI QEMU HARDDISK[^"]*" from .+)', line)
+        if start:
+            started.add(start.groups())
+        returned = re.search(
+            rb'BdsDxe: failed to start (Boot[0-9a-fA-F]{4}) ("[^"]+" from .+): Not Ready$', line
+        )
+        if returned and returned.groups() in started:
+            return
+    raise ValueError('Expected OVMF to start the arrival image and report EFI_NOT_READY for that boot option.')
+
+
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', default=os.environ.get('OMEGA_BIN'))
@@ -178,7 +192,10 @@ def main(arguments=None):
                         default=os.environ.get('OMEGA_INTERRUPT_DELIVERY_ASSUMPTIONS'),
                         help='pass a reviewed installed-delivery condition record to Omega')
     parser.add_argument('--build-dir', type=Path, default=ROOT / 'build/boot-harness')
-    parser.add_argument('--smoke', action='store_true',
+    observation = parser.add_mutually_exclusive_group()
+    observation.add_argument('--firmware-arrival', action='store_true',
+                             help='boot the typed physical-entry fixture and observe its EFI status in OVMF')
+    observation.add_argument('--smoke', action='store_true',
                         help='require all ordered boot milestones and exactly eight timer wakes')
     parser.add_argument('--timings', action='store_true',
                         help='print compiler stage durations during the fresh build')
@@ -187,13 +204,18 @@ def main(arguments=None):
     if options.timeout <= 0:
         parser.error('--timeout must be positive')
     try:
-        profile = json.loads((ROOT / 'source/distribution/profile.json').read_text())
-        entry = (ROOT / 'source' / profile['boot_entry']).resolve()
-        target = profile['target']
+        if options.firmware_arrival:
+            entry = Path(__file__).resolve().parent / 'firmware-arrival/build.omg'
+            target = 'uefi_x86_64'
+        else:
+            profile = json.loads((ROOT / 'source/distribution/profile.json').read_text())
+            entry = (ROOT / 'source' / profile['boot_entry']).resolve()
+            target = profile['target']
         command, compiler_directory = compiler_command(options.compiler, options.omega_repo.resolve())
         if options.prepare:
             run_checked(command + ['packages', 'update', '--project', str(entry.parent), '--target', target],
                         cwd=compiler_directory)
+        command = command + ['build']
         if options.timings:
             command = command + ['--timings']
         # Keep platform assumptions explicit. Omega checks the selected records
@@ -202,7 +224,7 @@ def main(arguments=None):
             ('--bootstrap-assumptions', options.bootstrap_assumptions),
             ('--interrupt-delivery-assumptions', options.interrupt_delivery_assumptions),
         ]:
-            if record is not None:
+            if record is not None and not options.firmware_arrival:
                 command = command + [flag, str(record.resolve())]
         directory = create_run_directory(options.build_dir.resolve())
         print(f'Run directory: {directory}', flush=True)
@@ -216,25 +238,25 @@ def main(arguments=None):
         if not qemu.is_file():
             raise ValueError('qemu-system-x86_64 unavailable; use --build-only or install QEMU.')
         serial = directory / 'serial.log'
+        headless = options.smoke or options.firmware_arrival
         invocation = [str(qemu), '-machine', 'q35', '-smp', '1',
                       *firmware_arguments(qemu, directory),
                       '-drive', f'format=raw,file=fat:rw:{directory / "esp"}',
                       '-net', 'none', '-no-reboot', '-monitor', 'none',
-                      '-serial', f'file:{serial}' if options.smoke else 'stdio',
+                      '-serial', f'file:{serial}' if headless else 'stdio',
                       '-debugcon', f'file:{directory / "ovmf-debug.log"}',
                       '-global', 'isa-debugcon.iobase=0x402']
-        if options.smoke:
+        if headless:
             invocation += ['-display', 'none']
         # Record the exact VM configuration, including the single virtual CPU,
         # before launch. This does not establish source-level CPU authority.
         (directory / 'qemu-command.json').write_text(
             json.dumps(invocation, indent=2) + '\n', encoding='utf-8')
-        if not options.smoke:
+        if not headless:
             run_checked(invocation)
             return 0
         serial.write_bytes(b'')
-        # The guest keeps its installation live, so timeout is not success by itself.
-        # This run must produce every startup marker and the eight-wake result.
+        # Each headless mode requires its own serial evidence before passing.
         try:
             subprocess.run(invocation, stdin=subprocess.DEVNULL, check=True,
                            timeout=options.timeout)
@@ -242,10 +264,16 @@ def main(arguments=None):
             pass
         output = serial.read_bytes()
         try:
-            check_boot_output(output)
+            if options.firmware_arrival:
+                check_firmware_arrival(output)
+            else:
+                check_boot_output(output)
         except ValueError as error:
             raise ValueError(f'{error} Inspect {serial}') from error
-        print(f'Boot milestones and eight timer wakes observed: {serial}')
+        if options.firmware_arrival:
+            print(f'OVMF observed the validated physical entry return EFI_NOT_READY: {serial}')
+        else:
+            print(f'Boot milestones and eight timer wakes observed: {serial}')
         return 0
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f'Cathedral Omega boot failed: {error}', file=sys.stderr)

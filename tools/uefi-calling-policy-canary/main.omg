@@ -19,6 +19,9 @@ machine reg_number(register: |abi|::MachineRegister) -> u64 {
         |abi|::MachineRegister::X86R9 -> 4,
         |abi|::MachineRegister::X86R10 -> 5,
         |abi|::MachineRegister::X86R11 -> 6,
+        |abi|::MachineRegister::X86Xmm { index } -> match index {
+            0 -> 7, 1 -> 8, 2 -> 9, 3 -> 10, 4 -> 11, 5 -> 12, _ -> 99
+        },
         _ -> 99
     }
 }
@@ -72,10 +75,25 @@ machine root_plan(result: |abi|::BoundaryPlanResult) -> bool {
         _ -> false
     }
 }
+machine volatile_registers(registers: @|abi|::RegisterSet, index: u64) -> bool {
+    transition index < 13 {
+        true -> one(registers, index),
+        false -> (registers.register_count == 13)
+    }
+    machine one(registers: @|abi|::RegisterSet, index: u64) -> bool
+    requires index < 13 {
+        transition reg_number(registers.registers[index]) == index {
+            true -> volatile_registers(registers, index + 1),
+            false -> (false)
+        }
+    }
+}
+
 machine boot_services(result: |abi|::BoundaryPlanResult) -> bool {
     match result {
         |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.convention, plan.call.entry_control, plan.state,
             plan.call.shadow_bytes, plan.call.stack_alignment) && dispatch_only(plan.table_arguments, 29) &&
+            volatile_registers(@plan.call.ordinary_clobbers, 0) &&
             plan.call.parameter_count == 5 && register_slot(plan.call.parameters[0], 1) && register_slot(plan.call.parameters[1], 2) &&
             register_slot(plan.call.parameters[2], 3) && register_slot(plan.call.parameters[3], 4) &&
             stack_argument(plan.call.parameters[4].locations[0]) && register_slot(plan.call.result, 0),
@@ -85,6 +103,7 @@ machine boot_services(result: |abi|::BoundaryPlanResult) -> bool {
 machine short_service(result: |abi|::BoundaryPlanResult, count: u64) -> bool {
     match result {
         |abi|::BoundaryPlanResult::Accepted { plan } -> dispatch_only(plan.table_arguments, 29) &&
+            volatile_registers(@plan.call.ordinary_clobbers, 0) &&
             plan.call.parameter_count == count && register_slot(plan.call.parameters[0], 1) &&
             register_slot(plan.call.parameters[1], 2) &&
             (count == 2 || register_slot(plan.call.parameters[2], 3)) &&
@@ -120,6 +139,7 @@ machine receiver(result: |abi|::BoundaryPlanResult) -> bool {
         |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.convention, plan.call.entry_control, plan.state,
             plan.call.shadow_bytes, plan.call.stack_alignment) &&
             (match plan.table_arguments { |abi|::TableArguments::PassAll -> true, _ -> false }) &&
+            volatile_registers(@plan.call.ordinary_clobbers, 0) &&
             plan.call.parameter_count == 2 && register_slot(plan.call.parameters[0], 1) &&
             register_slot(plan.call.parameters[1], 2) && register_slot(plan.call.result, 0),
         _ -> false
@@ -138,21 +158,31 @@ machine main() crashes Trap {
     require(root_plan(|entry|::UefiX86_64CallingPolicy::plan(sig)));
 
     sig.has_result = true;
-    sig.shape_count = 2;
+    sig.shape_count = 3;
+    sig.field_count = 1;
     sig.shapes[0] = |abi|::ValueShape { class: |abi|::ValueClass::Reference, byte_size: 8, alignment: 8 };
     sig.shapes[1] = |abi|::ValueShape { class: |abi|::ValueClass::Integer, byte_size: 8, alignment: 8 };
-    sig.result = 1;
+    sig.shapes[2] = |abi|::ValueShape { class: |abi|::ValueClass::Record { first_field: 0, field_count: 1 }, byte_size: 8, alignment: 8 };
+    sig.fields[0] = |abi|::ValueField { shape: 1, byte_offset: 0 };
+    // EFI_HANDLE and EFI_STATUS are records wrapping one machine word.
+    sig.parameters[0] = 2;
+    sig.result = 2;
+    require(physical(|entry|::UefiX86_64CallingPolicy::plan(sig)));
+    sig.parameters[0] = 0;
     sig.native_parameters[0] = |abi|::NativeParameterIdentity { identity: 29, native_ordinal: 0,
         origin: |abi|::NativeParameterOrigin::SemanticFormal { formal_ordinal: 0 },
         shape: |abi|::NativeParameterShape::Semantic { root: 0 } };
-    require(physical(|entry|::UefiX86_64CallingPolicy::plan(sig)));
     require(receiver(|firmware_calls|::ReceiverCalling::plan(sig)));
+    sig.parameters[1] = 2;
+    sig.parameters[2] = 2;
     sig.parameter_count = 3;
     sig.native_parameter_count = 3;
     require(short_service(|firmware_calls|::TableServiceCalling::plan(sig), 2));
+    sig.parameters[2] = 0;
     sig.parameter_count = 4;
     sig.native_parameter_count = 4;
     require(short_service(|firmware_calls|::TableServiceCalling::plan(sig), 3));
+    sig.parameters[1] = 0;
     sig.native_parameter_count = 6;
     sig.parameter_count = 6;
     require(boot_services(|firmware_calls|::TableServiceCalling::plan(sig)));

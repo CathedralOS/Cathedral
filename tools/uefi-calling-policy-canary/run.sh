@@ -2,6 +2,13 @@
 # Exercise the production UEFI policies on a hosted Linux x86-64 target.
 set -euo pipefail
 
+run_psi=false
+case "$#:${1:-}" in
+  0:) ;;
+  1:--psi) run_psi=true ;;
+  *) echo "usage: $0 [--psi]" >&2; exit 2 ;;
+esac
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 project="$root/tools/uefi-calling-policy-canary"
 omega_repo="${OMEGA_REPO:-$root/../Omega}"
@@ -19,9 +26,10 @@ fi
 mkdir -p "$root/build"
 artifacts="$(mktemp -d "$root/build/uefi-policy.XXXXXXXX")"
 trap 'rm -rf "$artifacts"' EXIT
-"${compiler[@]}" packages update --target linux_x86_64 --project "$project"
 "${compiler[@]}" build --target linux_x86_64 --build-dir "$artifacts" "$project/build.omg"
 "$artifacts/omega-program"
 echo "PASS UEFI calling policies on native Linux x86-64"
-"${compiler[@]}" run --target linux_x86_64 "$project/build.omg"
-echo "PASS UEFI calling policies on Psi"
+if [[ "$run_psi" == true ]]; then
+  "${compiler[@]}" run --target linux_x86_64 "$project/build.omg"
+  echo "PASS UEFI calling policies on Psi"
+fi

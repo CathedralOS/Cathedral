@@ -52,22 +52,22 @@ public data Prepared {
     case Refused(code: u64);
 }
 
-public machine grant(scopes: &mut Scopes, slot: u64, incarnation: u64, source: u64, subtree: u64, available: u64) -> u64 {
+public machine grant(scopes: @mutable Scopes, slot: u64, incarnation: u64, source: u64, subtree: u64, available: u64) -> u64 {
     transition slot < 5u64 && incarnation != 0u64 && source < available {
-        true -> free(scopes, slot, incarnation, source, subtree)
+        true -> free(scopes, slot, incarnation, source, subtree),
         _ -> (|main|::DENIED)
     }
-    machine free(scopes: &mut Scopes, slot: u64, incarnation: u64, source: u64, subtree: u64) -> u64 requires slot < 5u64 {
+    machine free(scopes: @mutable Scopes, slot: u64, incarnation: u64, source: u64, subtree: u64) -> u64 requires slot < 5u64 {
         let held: bool = whole(scopes, source, 0u64);
-        let next: u64 = ((scopes.revisions[slot] as u64 in Wrapping) + 1u64) as u64;
+        let next: u64 = (scopes.revisions[slot] +% 1u64);
         transition {
-            scopes.bindings[slot].live || (subtree == 0u64 && held) -> (|main|::BUSY)
-            next == 0u64 || next > |scope|::MAX_REVISION -> (|main|::NO_MEMORY)
+            scopes.bindings[slot].live || (subtree == 0u64 && held) -> (|main|::BUSY),
+            next == 0u64 || next > |scope|::MAX_REVISION -> (|main|::NO_MEMORY),
             _ -> bound(scopes, slot, incarnation, source, subtree, next)
         }
     }
-    machine bound(scopes: &mut Scopes, slot: u64, incarnation: u64, source: u64, subtree: u64, next: u64) -> u64 requires slot < 5u64 {
-        let mut binding: Binding;
+    machine bound(scopes: @mutable Scopes, slot: u64, incarnation: u64, source: u64, subtree: u64, next: u64) -> u64 requires slot < 5u64 {
+        let mutable binding: Binding;
         binding.live = true;
         binding.incarnation = incarnation;
         binding.source = source;
@@ -78,46 +78,46 @@ public machine grant(scopes: &mut Scopes, slot: u64, incarnation: u64, source: u
     }
 }
 // Whether any binding holds `source` whole.
-machine whole(scopes: &Scopes, source: u64, index: u64) -> bool requires index <= 5u64 {
+machine whole(scopes: @Scopes, source: u64, index: u64) -> bool requires index <= 5u64 {
     transition index < 5u64 {
-        true -> compared(scopes, source, index)
+        true -> compared(scopes, source, index),
         _ -> (false)
     }
-    machine compared(scopes: &Scopes, source: u64, index: u64) -> bool requires index < 5u64 {
+    machine compared(scopes: @Scopes, source: u64, index: u64) -> bool requires index < 5u64 {
         transition scopes.bindings[index].live && scopes.bindings[index].source == source && scopes.bindings[index].scope == 0u64 {
-            true -> (true)
+            true -> (true),
             _ -> whole(scopes, source, index + 1u64)
         }
     }
 }
 // The source and scope bound to this connection.
-public machine binding(scopes: &Scopes, slot: u64, incarnation: u64) -> Bound {
+public machine binding(scopes: @Scopes, slot: u64, incarnation: u64) -> Bound {
     transition slot < 5u64 {
-        true -> held(scopes, slot, incarnation)
+        true -> held(scopes, slot, incarnation),
         _ -> (refused())
     }
-    machine held(scopes: &Scopes, slot: u64, incarnation: u64) -> Bound requires slot < 5u64 {
+    machine held(scopes: @Scopes, slot: u64, incarnation: u64) -> Bound requires slot < 5u64 {
         transition scopes.bindings[slot].live && scopes.bindings[slot].incarnation == incarnation {
-            true -> (Bound { status: 0u64, source: scopes.bindings[slot].source, scope: scopes.bindings[slot].scope })
+            true -> (Bound { status: 0u64, source: scopes.bindings[slot].source, scope: scopes.bindings[slot].scope }),
             _ -> (refused())
         }
     }
 }
 machine refused() -> Bound { Bound { status: |main|::DENIED, source: 0u64, scope: 0u64 } }
 // The binding's revision, or zero when the connection holds none.
-public machine revision_of(scopes: &Scopes, slot: u64, incarnation: u64) -> u64 {
+public machine revision_of(scopes: @Scopes, slot: u64, incarnation: u64) -> u64 {
     let bound: Bound = binding(scopes, slot, incarnation);
     transition bound.status == 0u64 && slot < 5u64 {
-        true -> current(scopes, slot)
+        true -> current(scopes, slot),
         _ -> (0u64)
     }
-    machine current(scopes: &Scopes, slot: u64) -> u64 requires slot < 5u64 { scopes.revisions[slot] }
+    machine current(scopes: @Scopes, slot: u64) -> u64 requires slot < 5u64 { scopes.revisions[slot] }
 }
-public machine authorize(scopes: &Scopes, slot: u64, incarnation: u64, revision: u64) -> Bound {
+public machine authorize(scopes: @Scopes, slot: u64, incarnation: u64, revision: u64) -> Bound {
     let bound: Bound = binding(scopes, slot, incarnation);
     let current: u64 = revision_of(scopes, slot, incarnation);
     transition bound.status == 0u64 && current == revision {
-        true -> (bound)
+        true -> (bound),
         _ -> (refused())
     }
 }
@@ -126,71 +126,71 @@ public machine authorize(scopes: &Scopes, slot: u64, incarnation: u64, revision:
 // requires a confirmed containment proof under this exact binding. A request
 // for the binding itself is answered here with the revision and the realm the
 // child was granted, or the matrix's own realm under a scope of zero.
-public machine prepare(scopes: &Scopes, slot: u64, incarnation: u64, words: [u64; 8], realm: u64) -> Prepared {
+public machine prepare(scopes: @Scopes, slot: u64, incarnation: u64, words: [u64; 8], realm: u64) -> Prepared {
     let bound: Bound = binding(scopes, slot, incarnation);
     let info: bool = words[0] == |matrix|::STORAGE_INFO && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64
         && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64;
     transition {
-        bound.status != 0u64 -> (Prepared::Refused { code: |main|::DENIED })
-        info -> (Prepared::Reply { words: info_reply(scopes, slot, incarnation, bound.scope, realm) })
+        bound.status != 0u64 -> (Prepared::Refused { code: |main|::DENIED }),
+        info -> (Prepared::Reply { words: info_reply(scopes, slot, incarnation, bound.scope, realm) }),
         _ -> authorized(scopes, slot, incarnation, words, bound)
     }
-    machine authorized(scopes: &Scopes, slot: u64, incarnation: u64, words: [u64; 8], bound: Bound) -> Prepared {
+    machine authorized(scopes: @Scopes, slot: u64, incarnation: u64, words: [u64; 8], bound: Bound) -> Prepared {
         let current: u64 = revision_of(scopes, slot, incarnation);
         let expected: u64 = |scope|::revision(words[0]);
         let operation: u64 = |scope|::operation(words[0]);
-        let lowest: u64 = ((|matrix|::STORAGE_BASE as u64 in Wrapping) + (|operations|::HEAD as u64 in Wrapping)) as u64;
-        let highest: u64 = ((|matrix|::STORAGE_BASE as u64 in Wrapping) + (|operations|::LAST as u64 in Wrapping)) as u64;
+        let lowest: u64 = (|matrix|::STORAGE_BASE +% |operations|::HEAD);
+        let highest: u64 = (|matrix|::STORAGE_BASE +% |operations|::LAST);
         transition current == expected && operation >= lowest && operation <= highest {
-            true -> stamping(scopes, slot, incarnation, words, bound)
+            true -> stamping(scopes, slot, incarnation, words, bound),
             _ -> (Prepared::Refused { code: |main|::DENIED })
         }
     }
-    machine stamping(scopes: &Scopes, slot: u64, incarnation: u64, words: [u64; 8], bound: Bound) -> Prepared {
-        let mut stamped: [u64; 8] = words;
-        let fits: bool = |scope|::stamp(&mut stamped, bound.scope);
+    machine stamping(scopes: @Scopes, slot: u64, incarnation: u64, words: [u64; 8], bound: Bound) -> Prepared {
+        let mutable stamped: [u64; 8] = words;
+        let fits: bool = |scope|::stamp(@mutable stamped, bound.scope);
         transition fits && slot < 5u64 {
-            true -> (Prepared::Forward { source: bound.source, words: stamped })
+            true -> (Prepared::Forward { source: bound.source, words: stamped }),
             _ -> folding(scopes, slot, incarnation, words, bound)
         }
     }
     // Both scope words are taken. Proving the innermost inside both remaining
     // restrictions makes it their intersection for this request; deletion can
     // only make the request fail, never broaden authority.
-    machine folding(scopes: &Scopes, slot: u64, incarnation: u64, words: [u64; 8], bound: Bound) -> Prepared {
+    machine folding(scopes: @Scopes, slot: u64, incarnation: u64, words: [u64; 8], bound: Bound) -> Prepared {
         transition slot < 5u64 {
-            true -> folded(scopes, slot, incarnation, words, bound)
+            true -> folded(scopes, slot, incarnation, words, bound),
             _ -> (Prepared::Refused { code: |main|::DENIED })
         }
     }
-    machine folded(scopes: &Scopes, slot: u64, incarnation: u64, words: [u64; 8], bound: Bound) -> Prepared requires slot < 5u64 {
-        let known: bool = proven(&scopes.bindings[slot], words[5], words[6], 0u64);
+    machine folded(scopes: @Scopes, slot: u64, incarnation: u64, words: [u64; 8], bound: Bound) -> Prepared requires slot < 5u64 {
+        let known: bool = proven(@scopes.bindings[slot], words[5], words[6], 0u64);
         let proof: Proof = Proof { slot: slot, incarnation: incarnation, revision: scopes.revisions[slot], first: words[5], second: words[6] };
-        let mut inner: [u64; 8] = words;
+        let mutable inner: [u64; 8] = words;
         inner[6] = 0u64;
         transition known {
-            true -> (Prepared::Forward { source: bound.source, words: inner })
+            true -> (Prepared::Forward { source: bound.source, words: inner }),
             _ -> (Prepared::Validate { source: bound.source, check: check_of(words, bound.scope), words: inner, proof: proof })
         }
     }
 }
-machine info_reply(scopes: &Scopes, slot: u64, incarnation: u64, scope: u64, realm: u64) -> [u64; 8] {
-    let mut reply: [u64; 8];
+machine info_reply(scopes: @Scopes, slot: u64, incarnation: u64, scope: u64, realm: u64) -> [u64; 8] {
+    let mutable reply: [u64; 8];
     reply[1] = revision_of(scopes, slot, incarnation);
     transition scope == 0u64 {
-        true -> realmed(reply, realm)
+        true -> realmed(reply, realm),
         _ -> realmed(reply, scope)
     }
     machine realmed(reply: [u64; 8], realm: u64) -> [u64; 8] {
-        let mut words: [u64; 8] = reply;
+        let mutable words: [u64; 8] = reply;
         words[2] = realm;
         words
     }
 }
 // HEAD of the innermost scope, restricted by the outer one and this owner's.
 machine check_of(words: [u64; 8], scope: u64) -> [u64; 8] {
-    let mut check: [u64; 8];
-    let head: u64 = ((|matrix|::STORAGE_BASE as u64 in Wrapping) + (|operations|::HEAD as u64 in Wrapping)) as u64;
+    let mutable check: [u64; 8];
+    let head: u64 = (|matrix|::STORAGE_BASE +% |operations|::HEAD);
     check[0] = (words[0] & ~0xffffu64) | head;
     check[1] = words[5];
     check[5] = words[6];
@@ -198,14 +198,14 @@ machine check_of(words: [u64; 8], scope: u64) -> [u64; 8] {
     check[7] = words[7];
     check
 }
-machine proven(binding: &Binding, first: u64, second: u64, index: u64) -> bool requires index <= 4u64 {
+machine proven(binding: @Binding, first: u64, second: u64, index: u64) -> bool requires index <= 4u64 {
     transition index < 4u64 {
-        true -> compared(binding, first, second, index)
+        true -> compared(binding, first, second, index),
         _ -> (false)
     }
-    machine compared(binding: &Binding, first: u64, second: u64, index: u64) -> bool requires index < 4u64 {
+    machine compared(binding: @Binding, first: u64, second: u64, index: u64) -> bool requires index < 4u64 {
         transition binding.proven[index] && binding.proofs[index * 2u64] == first && binding.proofs[index * 2u64 + 1u64] == second {
-            true -> (true)
+            true -> (true),
             _ -> proven(binding, first, second, index + 1u64)
         }
     }
@@ -213,22 +213,22 @@ machine proven(binding: &Binding, first: u64, second: u64, index: u64) -> bool r
 // Remember a successful check. Only the proof itself is reused, never the
 // operation's result; revocation, regrant and provider retirement discard the
 // binding and its proofs together.
-public machine confirm(scopes: &mut Scopes, proof: Proof) -> u64 {
+public machine confirm(scopes: @mutable Scopes, proof: Proof) -> u64 {
     let bound: Bound = authorize(scopes, proof.slot, proof.incarnation, proof.revision);
     transition bound.status == 0u64 && proof.slot < 5u64 {
-        true -> remembered(scopes, proof.slot, proof)
+        true -> remembered(scopes, proof.slot, proof),
         _ -> (|main|::DENIED)
     }
-    machine remembered(scopes: &mut Scopes, slot: u64, proof: Proof) -> u64 requires slot < 5u64 {
-        let known: bool = proven(&scopes.bindings[slot], proof.first, proof.second, 0u64);
+    machine remembered(scopes: @mutable Scopes, slot: u64, proof: Proof) -> u64 requires slot < 5u64 {
+        let known: bool = proven(@scopes.bindings[slot], proof.first, proof.second, 0u64);
         let next: u64 = scopes.bindings[slot].next_proof;
         transition {
-            known -> (0u64)
-            next < 4u64 -> stored(scopes, slot, proof, next)
+            known -> (0u64),
+            next < 4u64 -> stored(scopes, slot, proof, next),
             _ -> stored(scopes, slot, proof, 0u64)
         }
     }
-    machine stored(scopes: &mut Scopes, slot: u64, proof: Proof, next: u64) -> u64 requires slot < 5u64 && next < 4u64 {
+    machine stored(scopes: @mutable Scopes, slot: u64, proof: Proof, next: u64) -> u64 requires slot < 5u64 && next < 4u64 {
         scopes.bindings[slot].proofs[next * 2u64] = proof.first;
         scopes.bindings[slot].proofs[next * 2u64 + 1u64] = proof.second;
         scopes.bindings[slot].proven[next] = true;
@@ -238,44 +238,44 @@ public machine confirm(scopes: &mut Scopes, proof: Proof) -> u64 {
 }
 // A replaced or retired provider invalidates every grant naming that source;
 // other sources' bindings stay usable.
-public machine revoke_source(scopes: &mut Scopes, source: u64) {
+public machine revoke_source(scopes: @mutable Scopes, source: u64) {
     transition { _ -> dropping(scopes, source, 0u64) }
-    machine dropping(scopes: &mut Scopes, source: u64, index: u64) requires index <= 5u64 {
+    machine dropping(scopes: @mutable Scopes, source: u64, index: u64) requires index <= 5u64 {
         transition index < 5u64 {
-            true -> checked(scopes, source, index)
+            true -> checked(scopes, source, index),
             _ -> done()
         }
     }
-    machine checked(scopes: &mut Scopes, source: u64, index: u64) requires index < 5u64 {
+    machine checked(scopes: @mutable Scopes, source: u64, index: u64) requires index < 5u64 {
         transition scopes.bindings[index].live && scopes.bindings[index].source == source {
-            true -> cleared(scopes, source, index)
+            true -> cleared(scopes, source, index),
             _ -> dropping(scopes, source, index + 1u64)
         }
     }
-    machine cleared(scopes: &mut Scopes, source: u64, index: u64) requires index < 5u64 {
+    machine cleared(scopes: @mutable Scopes, source: u64, index: u64) requires index < 5u64 {
         let empty: Binding;
         scopes.bindings[index] = empty;
         transition { _ -> dropping(scopes, source, index + 1u64) }
     }
 }
 // Forget one slot's binding; returns its source plus one, or zero.
-public machine revoke(scopes: &mut Scopes, slot: u64) -> u64 {
+public machine revoke(scopes: @mutable Scopes, slot: u64) -> u64 {
     transition slot < 5u64 {
-        true -> revoked(scopes, slot)
+        true -> revoked(scopes, slot),
         _ -> (0u64)
     }
-    machine revoked(scopes: &mut Scopes, slot: u64) -> u64 requires slot < 5u64 {
+    machine revoked(scopes: @mutable Scopes, slot: u64) -> u64 requires slot < 5u64 {
         let live: bool = scopes.bindings[slot].live;
         let source: u64 = scopes.bindings[slot].source;
         let empty: Binding;
         scopes.bindings[slot] = empty;
         transition live {
-            true -> (((source as u64 in Wrapping) + 1u64) as u64)
+            true -> ((source +% 1u64)),
             _ -> (0u64)
         }
     }
 }
-public machine clear(scopes: &mut Scopes) {
+public machine clear(scopes: @mutable Scopes) {
     let empty: [Binding; 5];
     scopes.bindings = empty;
 }

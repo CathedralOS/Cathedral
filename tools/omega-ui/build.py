@@ -10,6 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'omega-component'))
 from elf import Elf, component
 import process
+import compiler_cli
 
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = ROOT / 'source/distribution/libraries/omega-ui'
@@ -36,13 +37,27 @@ def digest(path):
 def fingerprint(library, compiler):
     inputs = {'compiler': digest(compiler)}
     inputs['adapter/build.py'] = digest(Path(__file__))
-    inputs['adapter/process.py'] = digest(Path(process.__file__))
+    inputs['adapter/../omega-component/compiler_cli.py'] = digest(Path(compiler_cli.__file__))
+    inputs['adapter/../omega-component/process.py'] = digest(Path(process.__file__))
     inputs['adapter/../omega-component/elf.py'] = digest(Path(__file__).parent.parent / 'omega-component/elf.py')
     for folder in ('src', 'platform/native', 'tests/native_component'):
         for path in sorted((library / folder).rglob('*.omg')):
             if 'build' not in path.relative_to(library / folder).parts[:-1]:
                 inputs[path.relative_to(library).as_posix()] = digest(path)
     return inputs
+
+
+def component_description(source, symbol, build_manifest):
+    if not build_manifest:
+        return source.with_suffix('.so.component')
+    manifest = source.parent / 'omega-components.tsv'
+    lines = manifest.read_text(encoding='utf-8').splitlines()
+    if len(lines) != 2 or lines[0] != 'omega-native-components-v1':
+        raise ValueError('the probe requires a native manifest with one component')
+    row = lines[1].split('\t')
+    if len(row) != 3 or not row[0] or row[1:] != [source.name, symbol]:
+        raise ValueError('native manifest does not match the exported component')
+    return manifest
 
 
 def prepare(compiler=None):
@@ -56,13 +71,10 @@ def prepare(compiler=None):
                          'library. See tools/omega-ui/README.md.')
     compiler = select_compiler(compiler)
     try:
-        profile = json.loads(subprocess.check_output([str(compiler), '--build-profile'], text=True,
-                                                    stderr=subprocess.PIPE))
+        cli = compiler_cli.identify(compiler)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise ValueError(f'cannot read build profile from Omega compiler {compiler}; '
                          'use the supported compiler in tools/omega-ui/README.md#build') from error
-    if profile.get('opt_level') not in ('1', '2', '3', 's', 'z'):
-        raise ValueError('an optimized Omega compiler is required')
     inputs = fingerprint(library, compiler)
     receipt = OUTPUT / 'receipt.json'
     if receipt.exists():
@@ -70,15 +82,15 @@ def prepare(compiler=None):
         if saved['library'] == str(library) and saved['inputs'] == inputs and all((OUTPUT / name).exists() and digest(OUTPUT / name) == value for name, value in saved['outputs'].items()):
             return OUTPUT
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    manifest = {'inputs': inputs, 'library': str(library), 'compiler': str(compiler), 'profile': profile, 'exports': {}, 'outputs': {}}
+    manifest = {'inputs': inputs, 'library': str(library), 'compiler': str(compiler), 'profile': cli.profile, 'exports': {}, 'outputs': {}}
     assembly = []
     rust = []
     for name in ('layout', 'frame'):
         project = library / 'tests/native_component' / name
         directory = OUTPUT / name
         for step, arguments in (
-            ('review', ['update', '--project', str(project), '--target', 'linux_x86_64']),
-            ('compile', ['--target', 'linux_x86_64', '--build-dir', str(directory), str(project / 'main.omg')]),
+            ('review', [*cli.update, '--project', str(project), '--target', 'linux_x86_64']),
+            ('compile', cli.compile(project, directory, target='linux_x86_64')),
         ):
             with (OUTPUT / f'{name}-{step}.log').open('w', encoding='utf-8') as log:
                 result = process.run([str(compiler), *arguments], cwd=project, stdout=log, stderr=subprocess.STDOUT)
@@ -100,7 +112,7 @@ def prepare(compiler=None):
             f'.set omega_ui_{name}, omega_ui_{name}_base + {entry}',
         ])
         manifest['exports'][name] = {'entry': entry, 'symbol': symbol, 'bytes': len(body), 'component': source.name,
-                                     'component_sha256': digest(source), 'description_sha256': digest(source.with_suffix('.so.component'))}
+                                     'component_sha256': digest(source), 'description_sha256': digest(component_description(source, symbol, cli.build_manifest))}
         manifest['outputs'][blob.name] = digest(blob)
         rust.extend([f'pub const {name.upper()}_ENTRY: usize = {entry};',
                      f'pub static {name.upper()}_BYTES: &[u8] = include_bytes!(r#"{blob.as_posix()}"#);'])

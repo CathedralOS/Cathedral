@@ -6,16 +6,6 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CANARY_ROOT="$REPO_ROOT/tools/x86-page-table-layout-canary"
 OMEGA_REPO="${OMEGA_REPO:-$REPO_ROOT/../Omega}"
-SCRATCH_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cathedral-x86-pte.XXXXXX")"
-PROJECT_DIR="$SCRATCH_DIR/project"
-BUILD_DIR="$SCRATCH_DIR/artifacts"
-trap 'rm -rf "$SCRATCH_DIR"' EXIT
-
-mkdir -p "$PROJECT_DIR"
-install -m 0644 "$CANARY_ROOT/main.omg" "$PROJECT_DIR/main.omg"
-install -m 0644 "$CANARY_ROOT/build.omg" "$PROJECT_DIR/build.omg"
-cp -R "$REPO_ROOT/source/platform/drivers/facts" "$PROJECT_DIR/facts"
-CANARY_MAIN="$PROJECT_DIR/main.omg"
 
 run_omega() {
   if [[ -n "${OMEGA_BIN:-}" && -x "${OMEGA_BIN:-}" ]]; then
@@ -33,6 +23,7 @@ run_omega() {
 }
 
 python3 "$CANARY_ROOT/check-schema.py"
-run_omega --check "$CANARY_MAIN"
+run_omega packages update --project "$CANARY_ROOT"
+run_omega --check "$CANARY_ROOT/build.omg"
 
 echo "Cathedral x86 page-table policy field source check passed; native geometry NOT MEASURED"

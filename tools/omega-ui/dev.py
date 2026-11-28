@@ -14,9 +14,10 @@ import shutil
 import subprocess
 import struct
 import sys
+import tempfile
 
 
-from build import LIBRARY, ROOT, select_compiler
+from build import LIBRARY, ROOT, compiler_cli, select_compiler
 PROJECTS = {
     "gallery": LIBRARY / "examples" / "gallery",
     "headless_test": LIBRARY / "tests" / "headless",
@@ -126,36 +127,43 @@ def main():
     output = ROOT / "build" / "omega-ui"
     output.mkdir(parents=True, exist_ok=True)
     compiler = select_compiler(arguments.compiler)
-    profile = json.loads(run([compiler, "--build-profile"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout)
-    if profile.get("schema") != "omega-compiler-build-profile-v1" or profile.get("opt_level") not in ("1", "2", "3", "s", "z"):
-        raise RuntimeError(f"compiler does not report an optimized build: {profile}")
+    cli = compiler_cli.identify(compiler)
     receipt = {"compiler": str(compiler), "sha256": hashlib.sha256(compiler.read_bytes()).hexdigest(),
-               "profile": profile, "built_at_utc": datetime.now(timezone.utc).isoformat()}
+               "profile": cli.profile, "built_at_utc": datetime.now(timezone.utc).isoformat()}
     (output / "compiler.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    print(f"Omega opt-level {profile['opt_level']}, sha256 {receipt['sha256']}", flush=True)
+    print(f"Omega {cli.profile}, sha256 {receipt['sha256']}", flush=True)
 
     project = PROJECTS["headless_test" if arguments.action == "test" else arguments.project]
     if arguments.action in ("review", "resume"):
-        command = [compiler, "update"]
-        if arguments.offline:
+        command = [compiler, *cli.update]
+        if arguments.offline and arguments.action != "resume":
             command.append("--offline")
         if arguments.action == "resume":
             command.append("--resume")
         run(command, cwd=project)
     elif arguments.action == "test":
+        test_args = ["run", "build.omg"] if cli.build_manifest else ["run", "--both", "main.omg"]
         try:
-            result = run([compiler, "run", "--both", "main.omg"], cwd=project,
+            result = run([compiler, *test_args], cwd=project,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          text=True, encoding="utf-8", errors="replace")
         except subprocess.CalledProcessError as error:
             print(error.stdout or "", end="", flush=True)
             raise
         print(result.stdout, end="", flush=True)
-        verify_reference_execution(result.stdout)
+        if cli.build_manifest:
+            if "Psi exit 0" not in result.stdout.splitlines():
+                raise ValueError("Library verification requires successful Psi execution")
+            with tempfile.TemporaryDirectory(dir=output) as temporary:
+                native = Path(temporary)
+                run([compiler, *cli.compile(project, native)], cwd=project)
+                run([native / ("omega-program.exe" if os.name == "nt" else "omega-program")], cwd=project)
+        else:
+            verify_reference_execution(result.stdout)
     else:
         project = PROJECTS["gallery"]
         destination = output / "gallery"
-        run([compiler, "--timings", "--build-dir", destination, "main.omg"], cwd=project)
+        run([compiler, *cli.compile(project, destination, timings=True)], cwd=project)
         shutil.copytree(LIBRARY / "assets" / "fonts" / "inter", destination / "fonts", dirs_exist_ok=True)
         if arguments.action == "snapshots":
             environment = dict(os.environ, OMEGA_HEADLESS="1")

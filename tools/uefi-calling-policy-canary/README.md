@@ -7,9 +7,11 @@ calling vocabulary used by the firmware contract.
 tools/uefi-calling-policy-canary/run.sh
 ```
 
-The harness reviews the package, builds and runs a fresh hosted native
-executable, and runs the same assertions in Psi. Set `OMEGA_BIN` to the compiler binary
-or `OMEGA_REPO` to its source checkout.
+The harness builds and runs a fresh hosted native executable. Set `OMEGA_BIN`
+to the compiler binary or `OMEGA_REPO` to its source checkout. Add `--psi`
+to run the same assertions through the interpreter after native execution.
+Omega `115110a7` refuses the UTF-8-qualified reason field when the interpreter
+constructs a policy rejection. [Omega #6941](https://github.com/CathedralOS/Omega/pull/6941)
 
 The checks cover the two indirect entry arguments and their stack copies,
 the console's explicit receiver, dispatch-only selection for Boot Services,
