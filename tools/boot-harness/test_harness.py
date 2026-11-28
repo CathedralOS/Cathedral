@@ -136,6 +136,9 @@ class BootHarnessTests(unittest.TestCase):
                     '--interrupt-delivery-assumptions', str(delivery),
                 ])
             self.assertEqual(result, 0)
+            self.assertEqual(calls[0][1:3], ['packages', 'update'])
+            self.assertEqual(calls[1][1], 'build')
+            self.assertEqual(Path(calls[1][-1]), Path(calls[0][calls[0].index('--project') + 1]) / 'build.omg')
             self.assertNotIn('--bootstrap-assumptions', calls[0])
             self.assertNotIn('--interrupt-delivery-assumptions', calls[0])
             for flag, record in [('--bootstrap-assumptions', bootstrap),
