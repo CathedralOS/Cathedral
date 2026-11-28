@@ -1,3 +1,4 @@
+use {boot_storage}/handoff_storage.omg;
 use {omega}/language/core/extent.omg;
 use {omega}/language/core/layout.omg;
 use {omega}/language/core/access/access.omg;
@@ -8,12 +9,6 @@ use memory/profile.omg;
 // successful firmware exit. Kernel reads it before partitioning that storage.
 // The bytes describe the final map; they never establish backing or new grants.
 // No Omega Resident is created: these are explicit External byte transfers.
-public data BootHandoffImage {
-    header: [u64; 9];
-    bytes: [u8; 65536];
-}
-public data BootHandoffPlacement {}
-data BootHandoff {}
 
 data BootInformation {
     map_size: u64;
@@ -25,26 +20,9 @@ data BootInformation {
 }
 
 const BOOT_HANDOFF_MAGIC: u64 = 0x43415448424F4F54;
-const BOOT_HANDOFF_BYTES: u64 = 65608;
 
-machine BootHandoffPlacement::plan(schema: |layout|::Schema) -> |layout|::AccessPlan {
-    let mut fields: [|layout|::FieldEntry; 64];
-    fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
-    fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 72 } };
-    let services: [u64; 32];
-    let layout: |layout|::LayoutPlan = |layout|::LayoutPlan { entries: fields, entry_count: 2, size_fixed: BOOT_HANDOFF_BYTES, size_is_dynamic: false, align: 8 };
-    let access: |layout|::AccessPlan = |layout|::AccessPlan::with(
-        |layout|::AccessPlan::inaccessible(layout), schema.fields[0].key,
-        |layout|::FieldAccess::External { read: |layout|::ExternalRead::Read, write: true, exposure: |layout|::Exposure::Exported }
-    );
-    |layout|::AccessPlan::with_reach(
-        |layout|::AccessPlan::with(access, schema.fields[1].key,
-            |layout|::FieldAccess::External { read: |layout|::ExternalRead::Read, write: true, exposure: |layout|::Exposure::Exported }),
-        |layout|::BoundaryReach { services: services, service_count: 0 }
-    )
-}
 
-machine BootHandoff::publish(storage: &mut |extent|::Extent in |extent|::Granted, bytes: &[u8; 65536],
+public machine publish(storage: @mutable |extent|::Extent in |extent|::Extent::Granted, bytes: @[u8; 65536],
                              map_size: u64, descriptor_size: u64,
                              image_base: u64, image_size: u64, retained_start: u64) -> bool
 requires address::Bound == 18446744073709551616
@@ -53,143 +31,143 @@ reaches |layout|::ResourceProfileSupply
     transition map_size > 0 && map_size <= 65536 &&
                descriptor_size >= 40 && descriptor_size <= map_size &&
                descriptor_size % 8 == 0 && map_size % descriptor_size == 0 &&
-               storage.length >= BOOT_HANDOFF_BYTES {
-        true -> open(storage, bytes, map_size, descriptor_size, image_base, image_size, retained_start)
+               storage.length >= |handoff_storage|::BOOT_HANDOFF_BYTES {
+        true -> open(storage, bytes, map_size, descriptor_size, image_base, image_size, retained_start),
         _ -> false
     }
 
-    machine open(storage: &mut |extent|::Extent in |extent|::Granted, bytes: &[u8; 65536],
+    machine open(storage: @mutable |extent|::Extent in |extent|::Extent::Granted, bytes: @[u8; 65536],
                map_size: u64, descriptor_size: u64,
                image_base: u64, image_size: u64, retained_start: u64) -> bool
     requires address::Bound == 18446744073709551616 && map_size <= 65536
     {
         let base: u64 = storage.base as u64;
-        transition |access|::view_extent_mut<BootHandoffPlacement, BootHandoffImage, |profile|::BootMemory>(storage) {
+        transition |access|::view_extent_mut::<|handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed, |profile|::BootMemory>(storage) {
             |layout|::AccessOutcome::Ready { view } -> header(view, bytes, map_size, descriptor_size,
-                image_base, image_size, retained_start, base)
+                image_base, image_size, retained_start, base),
             |layout|::AccessOutcome::Rejected { returned, reason } -> false
         }
     }
 
-    machine header(view: &mut |layout|::Access<BootHandoffPlacement, BootHandoffImage>, bytes: &[u8; 65536],
+    machine header(view: @mutable |handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed, bytes: @[u8; 65536],
                  map_size: u64, descriptor_size: u64, image_base: u64, image_size: u64,
                  retained_start: u64, storage_base: u64) -> bool
     requires map_size <= 65536
     {
         // Clear completion first and publish it last. A partial packet must
         // not become an accepted handoff even if its numeric header fits.
-        |layout|::write(&mut view.header[0], 0u64);
-        |layout|::write(&mut view.header[1], 1u64);
-        |layout|::write(&mut view.header[2], map_size);
-        |layout|::write(&mut view.header[3], descriptor_size);
-        |layout|::write(&mut view.header[4], image_base);
-        |layout|::write(&mut view.header[5], image_size);
-        |layout|::write(&mut view.header[6], retained_start);
-        |layout|::write(&mut view.header[7], storage_base);
+        |layout|::write(@mutable view.header[0], 0u64);
+        |layout|::write(@mutable view.header[1], 1u64);
+        |layout|::write(@mutable view.header[2], map_size);
+        |layout|::write(@mutable view.header[3], descriptor_size);
+        |layout|::write(@mutable view.header[4], image_base);
+        |layout|::write(@mutable view.header[5], image_size);
+        |layout|::write(@mutable view.header[6], retained_start);
+        |layout|::write(@mutable view.header[7], storage_base);
         transition { _ -> copy(view, bytes, map_size, 0, 0) }
     }
 
-    machine copy(view: &mut |layout|::Access<BootHandoffPlacement, BootHandoffImage>,
-               bytes: &[u8; 65536], map_size: u64, next: u64,
+    machine copy(view: @mutable |handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed,
+               bytes: @[u8; 65536], map_size: u64, next: u64,
                checksum: u64 in Wrapping) -> bool
     requires map_size <= 65536 && next <= map_size
     {
         transition next < map_size {
-            true -> write_byte(view, bytes, map_size, next, checksum)
+            true -> write_byte(view, bytes, map_size, next, checksum),
             _ -> complete(view, checksum)
         }
     }
 
-    machine write_byte(view: &mut |layout|::Access<BootHandoffPlacement, BootHandoffImage>,
-                     bytes: &[u8; 65536], map_size: u64, next: u64,
+    machine write_byte(view: @mutable |handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed,
+                     bytes: @[u8; 65536], map_size: u64, next: u64,
                      checksum: u64 in Wrapping) -> bool
     requires map_size <= 65536 && next < map_size
     {
         let byte: u8 = bytes[next];
-        |layout|::write(&mut view.bytes[next], byte);
-        let summed: u64 in Wrapping = checksum + (byte as u64 in Wrapping);
+        |layout|::write(@mutable view.bytes[next], byte);
+        let summed: u64 in Wrapping = checksum + (byte as u64 +Wrapping);
         transition { _ -> copy(view, bytes, map_size, next + 1, summed) }
     }
 
-    machine complete(view: &mut |layout|::Access<BootHandoffPlacement, BootHandoffImage>,
+    machine complete(view: @mutable |handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed,
                    checksum: u64 in Wrapping) -> bool {
         // This copy-integrity checksum is not authentication or memory authority.
-        |layout|::write(&mut view.header[8], checksum as u64);
-        |layout|::write(&mut view.header[0], BOOT_HANDOFF_MAGIC);
+        |layout|::write(@mutable view.header[8], checksum as u64);
+        |layout|::write(@mutable view.header[0], BOOT_HANDOFF_MAGIC);
         true
     }
 }
 
-machine BootHandoff::receive(storage: &|extent|::Extent in |extent|::Granted, information: &mut BootInformation) -> bool
+public machine receive(storage: @|extent|::Extent in |extent|::Extent::Granted, information: @mutable BootInformation) -> bool
 requires address::Bound == 18446744073709551616
 reaches |layout|::ResourceProfileSupply
 {
     let base: u64 = storage.base as u64;
-    transition storage.length >= BOOT_HANDOFF_BYTES {
-        true -> open(storage, information, base)
+    transition storage.length >= |handoff_storage|::BOOT_HANDOFF_BYTES {
+        true -> open(storage, information, base),
         _ -> false
     }
 
-    machine open(storage: &|extent|::Extent in |extent|::Granted, information: &mut BootInformation, base: u64) -> bool {
-        transition |access|::view_extent<BootHandoffPlacement, BootHandoffImage, |profile|::BootMemory>(storage) {
-            |layout|::AccessOutcome::Ready { view } -> header(view, information, base)
+    machine open(storage: @|extent|::Extent in |extent|::Extent::Granted, information: @mutable BootInformation, base: u64) -> bool {
+        transition |access|::view_extent::<|handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed, |profile|::BootMemory>(storage) {
+            |layout|::AccessOutcome::Ready { view } -> header(view, information, base),
             |layout|::AccessOutcome::Rejected { returned, reason } -> false
         }
     }
 
-    machine header(view: &|layout|::Access<BootHandoffPlacement, BootHandoffImage>,
-                 information: &mut BootInformation, base: u64) -> bool {
-        let magic: u64 = |layout|::read(&view.header[0]);
-        let version: u64 = |layout|::read(&view.header[1]);
-        let map_size: u64 = |layout|::read(&view.header[2]);
-        let descriptor_size: u64 = |layout|::read(&view.header[3]);
-        let storage_base: u64 = |layout|::read(&view.header[7]);
+    machine header(view: @|handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed,
+                 information: @mutable BootInformation, base: u64) -> bool {
+        let magic: u64 = |layout|::read(@view.header[0]);
+        let version: u64 = |layout|::read(@view.header[1]);
+        let map_size: u64 = |layout|::read(@view.header[2]);
+        let descriptor_size: u64 = |layout|::read(@view.header[3]);
+        let storage_base: u64 = |layout|::read(@view.header[7]);
         transition magic == BOOT_HANDOFF_MAGIC && version == 1 && storage_base == base &&
                    map_size > 0 && map_size <= 65536 &&
                    descriptor_size >= 40 && descriptor_size <= map_size &&
                    descriptor_size % 8 == 0 && map_size % descriptor_size == 0 {
-            true -> metadata(view, information, map_size, descriptor_size)
+            true -> metadata(view, information, map_size, descriptor_size),
             _ -> false
         }
     }
 
-    machine metadata(view: &|layout|::Access<BootHandoffPlacement, BootHandoffImage>,
-                   information: &mut BootInformation, map_size: u64, descriptor_size: u64) -> bool
+    machine metadata(view: @|handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed,
+                   information: @mutable BootInformation, map_size: u64, descriptor_size: u64) -> bool
     requires map_size <= 65536
     {
         information.map_size = map_size;
         information.descriptor_size = descriptor_size;
-        information.image_base = |layout|::read(&view.header[4]);
-        information.image_size = |layout|::read(&view.header[5]);
-        information.retained_start = |layout|::read(&view.header[6]);
+        information.image_base = |layout|::read(@view.header[4]);
+        information.image_size = |layout|::read(@view.header[5]);
+        information.retained_start = |layout|::read(@view.header[6]);
         transition { _ -> copy(view, information, map_size, 0, 0) }
     }
 
-    machine copy(view: &|layout|::Access<BootHandoffPlacement, BootHandoffImage>,
-               information: &mut BootInformation, map_size: u64, next: u64,
+    machine copy(view: @|handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed,
+               information: @mutable BootInformation, map_size: u64, next: u64,
                checksum: u64 in Wrapping) -> bool
     requires map_size <= 65536 && next <= map_size
     {
         transition next < map_size {
-            true -> read_byte(view, information, map_size, next, checksum)
+            true -> read_byte(view, information, map_size, next, checksum),
             _ -> complete(view, checksum)
         }
     }
 
-    machine complete(view: &|layout|::Access<BootHandoffPlacement, BootHandoffImage>,
+    machine complete(view: @|handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed,
                    checksum: u64 in Wrapping) -> bool {
-        let expected: u64 = |layout|::read(&view.header[8]);
+        let expected: u64 = |layout|::read(@view.header[8]);
         checksum as u64 == expected
     }
 
-    machine read_byte(view: &|layout|::Access<BootHandoffPlacement, BootHandoffImage>,
-                    information: &mut BootInformation, map_size: u64, next: u64,
+    machine read_byte(view: @|handoff_storage|::BootHandoffStorage in |handoff_storage|::BootHandoffImage::Placed,
+                    information: @mutable BootInformation, map_size: u64, next: u64,
                     checksum: u64 in Wrapping) -> bool
     requires map_size <= 65536 && next < map_size
     {
-        let byte: u8 = |layout|::read(&view.bytes[next]);
+        let byte: u8 = |layout|::read(@view.bytes[next]);
         information.bytes[next] = byte;
-        let summed: u64 in Wrapping = checksum + (byte as u64 in Wrapping);
+        let summed: u64 in Wrapping = checksum + (byte as u64 +Wrapping);
         transition { _ -> copy(view, information, map_size, next + 1, summed) }
     }
 }
