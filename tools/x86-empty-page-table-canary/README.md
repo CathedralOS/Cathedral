@@ -9,7 +9,10 @@ python3 tools/x86-empty-page-table-canary/review.py --compiler /path/to/omega
 
 The review copies the production validation directory byte for byte into a
 temporary package under the checkout and imports the real hardware facts and
-x86-64 paging geometry. Omega checks the address, walk, single-page and
+x86-64 paging geometry. Pass `--exercise-host linux_x86_64` on a Linux x86-64
+host to execute the retained candidate in native code and Psi. The fixture
+accepts the clean 512-entry page, sets only the final entry’s execute-disable bit,
+and requires the validator to reject it. Omega checks the address, walk, single-page and
 four-image validators independently of the boot interrupt provider.
 
 This compile-only harness checks Cathedral's first source-owned bootstrap
