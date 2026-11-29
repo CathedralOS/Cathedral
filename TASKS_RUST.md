@@ -49,6 +49,30 @@ only on its unmerged commit IDs; no fresh native boot was run for this check.
 
 [The hosted desktop policy tests](tools/omega-user/policy-test/README.md) run the shipping Colors, Notes and Background state machines and Chooser keyboard decisions on Linux x86-64. Omega `115110a7` passed those assertions in Psi and as a native ELF. The stock matrix service and shared import-declaration reader also passed package checking. Fresh F5 qualification uses the desktop harness below.
 
+### Stock Colors native component on Linux x86-64
+
+On 2026-11-28, Cathedral `95fa97f27980629b13de077db34a2c1da3c7f027`
+built the stock Colors bridge with Omega
+`c7333e5ca38bdecd90b9abd247bffa5706e90f72`. That revision includes the
+checked layout queries needed by the independently compiled Colors provider.
+[Omega change and regression tests](https://github.com/CathedralOS/Omega/pull/6996)
+
+Build Omega with `mbx build --locked -p omega`. Set `OMEGA_BIN` to that
+compiler and `OMEGA_LIBRARY_ROOT` to `source/library` in the same Omega
+checkout. From Cathedral, run the normal producer and its Rust host tests.
+
+```sh
+python3 tools/omega-component/build.py source/distribution/applications/colors/bridge/native
+(cd source-rs && cargo +1.94.0 test --locked -p cathedral-colors --lib)
+```
+
+The Linux component ELF had SHA-256
+`d3ccf95c92853f9c1c4ab4d2d080723ff025ad96f02ff76f73f7fbedd6a82d69`.
+Its 77,680-byte payload had entry offset 6,746 and SHA-256
+`e73eccbbff44dc7f3b1da56347a2e694081b414f175d1c44cbb4432d8695a3b4`.
+All 14 host tests passed with the packaged provider linked into the Linux process,
+including cold reopen, input cancellation, uncertain saves and close handling.
+
 ### Stock matrix policy in two QEMU processes
 
 On 2026-11-28, Cathedral `78aba8919b2bdf8fcaa1e4fa9beccd6f63be2bf1`

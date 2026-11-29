@@ -155,9 +155,12 @@ python -m unittest discover -s tools/omega-component -p "test_*.py"
 python tools/omega-ui/test_guest.py
 ```
 
-Windows tests RX-map the actual compiled exports and execute different app views,
-independent instances, multiple editors, click/drag/motion, invalid frames and
-recovery. The guest test uses disposable disks and real QMP input on fresh/cold
+On x86-64 Linux, `cargo test --locked -p cathedral-omega-ui --lib` links the
+packaged layout and frame exports into executable text using the guest's
+assembly entries. On Windows the tests map those exports into executable
+memory. The same seven tests exercise different app views, independent
+instances, multiple editors, input, motion, malformed packets and recovery.
+The guest test uses disposable disks and real QMP input on fresh/cold
 boots, including region removal/restoration, editing and close/reopen.
 
 ## Bounds
