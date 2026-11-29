@@ -1,3 +1,4 @@
+use {boot_geometry}/address_geometry.omg;
 use memory/access/mapped_access.omg;
 use memory/access/region_access.omg;
 use {boot_storage}/region_storage.omg;
@@ -70,7 +71,7 @@ BootstrapTranslationProvider satisfies BootTranslation {
     { exercise_native(mapping) }
 }
 
-uefi_x86_64 machine exercise_native(mapping: @mutable BootMapping) -> bool
+machine exercise_native(mapping: @mutable BootMapping) -> bool
 requires address::Bound == 18446744073709551616
 reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
 crashes Abort
@@ -102,7 +103,7 @@ crashes Abort
         // Geometry is checked after entry has independently established the
         // address model. A contract cannot use its own conjunction to justify
         // forming the partial address-to-count casts inside that conjunction.
-        let root: u64 = mapping.tables.base as u64;
+        let root: u64 = |address_geometry|::offset_of(mapping.tables.base);
         transition supported && write_back &&
             (control3 & 0x000FFFFFFFFFF000) == mapping.firmware_root &&
             mapping.tables.length == 16384 && root % 4096 == 0 &&
@@ -114,22 +115,22 @@ crashes Abort
         machine install(mapping: @mutable BootMapping, previous: u64) -> bool
         requires address::Bound == 18446744073709551616
         {
-            let root: u64 = mapping.tables.base as u64;
+            let root: u64 = |address_geometry|::offset_of(mapping.tables.base);
             // The selected profile has neither PGE nor PCID. MOV CR3 is the
             // local serializing publication and complete non-global TLB flush.
             asm { write_cr3 root }
             let mutable installed: u64 = 0;
             asm { read_cr3 installed }
             transition installed == root {
-                true -> probe(mapping, previous),
+                true -> probe_mapped(mapping, previous),
                 _ -> wrong()
             }
         }
-        machine probe(mapping: @mutable BootMapping, previous: u64) -> bool {
+        machine probe_mapped(mapping: @mutable BootMapping, previous: u64) -> bool {
             // This private helper's only admitted invocation is below the
             // successful installation above. Its view dies on return, even
             // when a post-install geometry/readback check fails.
-            let verified: bool = probe(@mutable mapping.destination);
+            let verified: bool = probe((@mutable mapping.destination) as @mutable |extent|::Extent in |extent|::Extent::Granted);
             asm { write_cr3 previous }
             let mutable restored: u64 = 0;
             asm { read_cr3 restored }

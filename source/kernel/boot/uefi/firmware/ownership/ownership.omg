@@ -143,7 +143,7 @@ requires address::Bound == 18446744073709551616
                    map_size % desc_size == 0 {
             true -> walk(context, bs, handle, stale_retry_used,
                          map_size as u64 +Trapping, desc_size as u64 +Trapping,
-                         key, 0, 0, 0, 0),
+                         key, 0 as u64 +Trapping, 0, 0, 0 as u64 +Trapping),
             _    -> map_failed(context, bs, handle, stale_retry_used,
                                attempted_capacity, status_code, map_size)
         }
@@ -184,7 +184,7 @@ requires address::Bound == 18446744073709551616
                best_offset: u64 in Trapping)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1 && offset <= 65496
     {
-        let decoded: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(@context.map_buf.bytes, offset);
+        let decoded: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(@context.map_buf.bytes, offset as -Trapping);
         let d: @|memory_map|::EfiMemoryDescriptor = @decoded;
         let is_free: bool = d.kind == |memory_map|::EFI_CONVENTIONAL_MEMORY &&
                             (d.attribute & |memory_map|::efi_memory_runtime().bits) == 0 &&
@@ -252,7 +252,7 @@ requires address::Bound == 18446744073709551616
     {
         let checked_pages: u64 in Trapping = best_pages as u64 +Trapping;
         let checked_length: u64 in Trapping = checked_pages * |extent|::PAGE_SIZE;
-        let length: u64 = checked_length as u64;
+        let length: u64 = checked_length as -Trapping;
         let max_address: u64 = 0xFFFF_FFFF_FFFF_FFFF;
         // The selected span must hold the complete handoff packet before we
         // make the irreversible ExitBootServices call.
@@ -286,7 +286,7 @@ requires address::Bound == 18446744073709551616
         transition { _ -> audit_descriptor(context, bs, handle, stale_retry_used,
                                            map_size, desc_size, key, best_start,
                                            best_pages, length, best_end,
-                                           best_offset, 0) }
+                                           best_offset, 0 as u64 +Trapping) }
     }
 
     machine audit_descriptor(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
@@ -299,7 +299,7 @@ requires address::Bound == 18446744073709551616
                            audit_offset: u64 in Trapping)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1 && audit_offset <= 65496
     {
-        let decoded: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(@context.map_buf.bytes, audit_offset);
+        let decoded: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(@context.map_buf.bytes, audit_offset as -Trapping);
         let d: @|memory_map|::EfiMemoryDescriptor = @decoded;
         transition { _ -> audit_geometry(context, bs, handle, stale_retry_used,
                                          map_size, desc_size, key,
@@ -357,10 +357,10 @@ requires address::Bound == 18446744073709551616
     {
         let checked_pages: u64 in Trapping = other_pages as u64 +Trapping;
         let checked_length: u64 in Trapping = checked_pages * |extent|::PAGE_SIZE;
-        let other_length: u64 = checked_length as u64;
+        let other_length: u64 = checked_length as -Trapping;
         let checked_other_length: u64 in Trapping = other_length as u64 +Trapping;
         let last_offset: u64 in Trapping = checked_other_length - 1;
-        let exact_last_offset: u64 = last_offset as u64;
+        let exact_last_offset: u64 = last_offset as -Trapping;
         let max_address: u64 = 0xFFFF_FFFF_FFFF_FFFF;
         transition other_start <= max_address - exact_last_offset &&
                    other_virtual_start <= max_address - exact_last_offset {
@@ -493,7 +493,7 @@ requires address::Bound == 18446744073709551616
         // The explicit address-model premise proves this captured address
         // fits firmware's 64-bit coordinates; host pointer width is irrelevant.
         let candidate: |geometry|::BootGeometry = |geometry|::BootGeometry {
-            image_base: context.image_base as u64,
+            image_base: |address_geometry|::offset_of(context.image_base),
             image_length: context.image_size,
             storage_base: best_start,
             storage_length: length,
@@ -553,11 +553,11 @@ requires address::Bound == 18446744073709551616
             base: |address_geometry|::address_at(geometry.storage_base),
             length: geometry.storage_length,
         };
-        let image: |core_extent|::Extent = |core_extent|::ExtentRootProvider::grant(image_geometry);
-        let mutable storage: |core_extent|::Extent in |core_extent|::Granted = |core_extent|::ExtentRootProvider::grant(storage_geometry);
+        let image: |core_extent|::Extent in |core_extent|::Granted = |core_extent|::ExtentRootProvider::grant(image_geometry) as + |core_extent|::Granted;
+        let mutable storage: |core_extent|::Extent in |core_extent|::Granted = |core_extent|::ExtentRootProvider::grant(storage_geometry) as + |core_extent|::Granted;
         let published: bool = |handoff|::publish(@mutable storage, @context.map_buf.bytes,
             context.final_map_size, context.final_descriptor_size,
-            context.image_base as u64, context.image_size, context.image_retained_start);
+            |address_geometry|::offset_of(context.image_base), context.image_size, context.image_retained_start);
         let roots: KernelRoots = KernelRoots { image: image, initial_storage: storage };
         transition published {
             true -> serial_init(roots, best_pages as u64 +Trapping),
@@ -583,7 +583,7 @@ requires address::Bound == 18446744073709551616
         asm { out 1019, 3 }     // LCR: 8N1, DLAB off
         asm { out 1018, 7 }     // FCR: enable + clear both FIFOs
         asm { out 1020, 11 }    // MCR: DTR | RTS | OUT2
-        transition { _ -> to_mib(roots, best_pages, 0) }
+        transition { _ -> to_mib(roots, best_pages, 0 as u64 +Trapping) }
     }
 
     // Count MiB in groups of 256 pages. Stop at 100000 MiB because every larger
@@ -593,7 +593,7 @@ requires address::Bound == 18446744073709551616
                  pages: u64 in Trapping, mib: u64 in Trapping) {
         transition pages >= 256 && mib < 100000 {
             true -> to_mib(roots, pages - 256, mib + 1),
-            _    -> owned_wait(roots, mib, MAX_UART_STATUS_POLLS)
+            _    -> owned_wait(roots, mib, MAX_UART_STATUS_POLLS as u64 +Trapping)
         }
     }
 
@@ -627,7 +627,7 @@ requires address::Bound == 18446744073709551616
         asm { out 1016, 101 }   // 'e'
         asm { out 1016, 100 }   // 'd'
         asm { out 1016, 32 }    // ' '
-        transition { _ -> digits_wait(roots, mib, MAX_UART_STATUS_POLLS) }
+        transition { _ -> digits_wait(roots, mib, MAX_UART_STATUS_POLLS as u64 +Trapping) }
     }
 
     machine digits_wait(roots: KernelRoots, mib: u64 in Trapping,
@@ -652,7 +652,7 @@ requires address::Bound == 18446744073709551616
     // a non-digit byte.
     machine report_size(roots: KernelRoots, mib: u64 in Trapping) {
         transition mib <= 99999 {
-            true -> ten_thousands(roots, mib, 0),
+            true -> ten_thousands(roots, mib, 0 as u64 +Trapping),
             _ -> oversized_mib(roots)
         }
     }
@@ -683,7 +683,7 @@ requires address::Bound == 18446744073709551616
     machine ten_thousands_emit(roots: KernelRoots,
                              rest: u64 in Trapping, count: u64 in Trapping) {
         transition count == 0 {
-            true -> thousands(roots, rest, 0, 0),
+            true -> thousands(roots, rest, 0 as u64 +Trapping, 0),
             _    -> ten_thousands_digit(roots, rest, 48 + count)
         }
     }
@@ -691,9 +691,9 @@ requires address::Bound == 18446744073709551616
                               rest: u64 in Trapping, digit: u64 in Trapping)
     requires 48 <= digit && digit <= 57
     {
-        let byte: u8 = digit as u8;
+        let byte: u8 = digit as -Trapping as u8;
         asm { out 1016, byte }
-        transition { _ -> thousands(roots, rest, 0, 1) }
+        transition { _ -> thousands(roots, rest, 0 as u64 +Trapping, 1) }
     }
 
     machine thousands(roots: KernelRoots, rest: u64 in Trapping,
@@ -708,7 +708,7 @@ requires address::Bound == 18446744073709551616
     machine thousands_emit(roots: KernelRoots, rest: u64 in Trapping,
                          count: u64 in Trapping, printed: u64) {
         transition count == 0 && printed == 0 {
-            true -> hundreds(roots, rest, 0, 0),
+            true -> hundreds(roots, rest, 0 as u64 +Trapping, 0),
             _    -> thousands_digit(roots, rest, 48 + count)
         }
     }
@@ -716,9 +716,9 @@ requires address::Bound == 18446744073709551616
                           rest: u64 in Trapping, digit: u64 in Trapping)
     requires 48 <= digit && digit <= 57
     {
-        let byte: u8 = digit as u8;
+        let byte: u8 = digit as -Trapping as u8;
         asm { out 1016, byte }
-        transition { _ -> hundreds(roots, rest, 0, 1) }
+        transition { _ -> hundreds(roots, rest, 0 as u64 +Trapping, 1) }
     }
 
     machine hundreds(roots: KernelRoots, rest: u64 in Trapping,
@@ -733,7 +733,7 @@ requires address::Bound == 18446744073709551616
     machine hundreds_emit(roots: KernelRoots, rest: u64 in Trapping,
                         count: u64 in Trapping, printed: u64) {
         transition count == 0 && printed == 0 {
-            true -> tens(roots, rest, 0, 0),
+            true -> tens(roots, rest, 0 as u64 +Trapping, 0),
             _    -> hundreds_digit(roots, rest, 48 + count)
         }
     }
@@ -741,9 +741,9 @@ requires address::Bound == 18446744073709551616
                          rest: u64 in Trapping, digit: u64 in Trapping)
     requires 48 <= digit && digit <= 57
     {
-        let byte: u8 = digit as u8;
+        let byte: u8 = digit as -Trapping as u8;
         asm { out 1016, byte }
-        transition { _ -> tens(roots, rest, 0, 1) }
+        transition { _ -> tens(roots, rest, 0 as u64 +Trapping, 1) }
     }
 
     machine tens(roots: KernelRoots, rest: u64 in Trapping,
@@ -766,7 +766,7 @@ requires address::Bound == 18446744073709551616
                      rest: u64 in Trapping, digit: u64 in Trapping)
     requires 48 <= digit && digit <= 57
     {
-        let byte: u8 = digit as u8;
+        let byte: u8 = digit as -Trapping as u8;
         asm { out 1016, byte }
         transition { _ -> ones_digit(roots, 48 + rest) }
     }
@@ -776,7 +776,7 @@ requires address::Bound == 18446744073709551616
     machine ones_digit(roots: KernelRoots, digit: u64 in Trapping)
     requires 48 <= digit && digit <= 57
     {
-        let byte: u8 = digit as u8;
+        let byte: u8 = digit as -Trapping as u8;
         asm { out 1016, byte }
         transition { _ -> tail_send(roots) }
     }

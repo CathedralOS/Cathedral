@@ -1,3 +1,4 @@
+use {boot_geometry}/address_geometry.omg;
 use memory/access/handoff_access.omg;
 use {boot_storage}/handoff_storage.omg;
 use {omega}/language/core/extent.omg;
@@ -42,7 +43,7 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
                image_base: u64, image_size: u64, retained_start: u64) -> bool
     requires address::Bound == 18446744073709551616 && map_size <= 65536
     {
-        let base: u64 = storage.base as u64;
+        let base: u64 = |address_geometry|::offset_of(storage.base);
         transition |access|::view_extent_mut::<|handoff_access|::BootHandoffView, |profile|::BootMemory>(storage) {
             |layout|::AccessOutcome::Ready { view } -> header(view, bytes, map_size, descriptor_size,
                 image_base, image_size, retained_start, base),
@@ -65,7 +66,7 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
         view.header[5] = image_size;
         view.header[6] = retained_start;
         view.header[7] = storage_base;
-        transition { _ -> copy(view, bytes, map_size, 0, 0) }
+        transition { _ -> copy(view, bytes, map_size, 0, 0 as u64 +Wrapping) }
     }
 
     machine copy(view: @mutable |handoff_access|::BootHandoffView,
@@ -93,7 +94,7 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
     machine complete(view: @mutable |handoff_access|::BootHandoffView,
                    checksum: u64 in Wrapping) -> bool {
         // This copy-integrity checksum is not authentication or memory authority.
-        view.header[8] = checksum as u64;
+        view.header[8] = checksum as -Wrapping;
         view.header[0] = BOOT_HANDOFF_MAGIC;
         true
     }
@@ -103,7 +104,7 @@ machine receive(storage: @|extent|::Extent in |extent|::Extent::Granted, informa
 requires address::Bound == 18446744073709551616
 reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
 {
-    let base: u64 = storage.base as u64;
+    let base: u64 = |address_geometry|::offset_of(storage.base);
     transition storage.length >= |handoff_storage|::BOOT_HANDOFF_BYTES {
         true -> open(storage, information, base),
         _ -> false
@@ -141,7 +142,7 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
         information.image_base = view.header[4];
         information.image_size = view.header[5];
         information.retained_start = view.header[6];
-        transition { _ -> copy(view, information, map_size, 0, 0) }
+        transition { _ -> copy(view, information, map_size, 0, 0 as u64 +Wrapping) }
     }
 
     machine copy(view: @|handoff_access|::BootHandoffView,
@@ -158,7 +159,7 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
     machine complete(view: @|handoff_access|::BootHandoffView,
                    checksum: u64 in Wrapping) -> bool {
         let expected: u64 = view.header[8];
-        checksum as u64 == expected
+        (checksum as -Wrapping) == expected
     }
 
     machine read_byte(view: @|handoff_access|::BootHandoffView,
