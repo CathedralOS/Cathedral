@@ -1,0 +1,44 @@
+use {omega}/build/dependency.omg;
+use {omega}/language/core/external_binding.omg as native;
+use {omega}/language/core/reflect/reflect.omg as reflect;
+use uefi.omg;
+use boot_services.omg;
+use loaded_image.omg;
+
+// Firmware contracts use the ordinary, revision-pinned std calling vocabulary.
+// Package acquisition and trust decisions remain subject to root review.
+
+machine build<'selection>(builder: @mutable BuildPlan) {
+    builder.product = BuildProduct::Package { name: "cathedral_uefi" };
+    let mutable std_dependency: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "system" });
+    |dependency|::with_alias(@mutable std_dependency, "std");
+    _ = Build::dependency(builder, std_dependency);
+
+    let mutable policies: DependencyDescription = |dependency|::from_source(Source::Path { location: "../calling" });
+    |dependency|::with_alias(@mutable policies, "uefi_calling");
+    _ = Build::dependency(builder, policies);
+
+    let output_string: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|uefi|::SimpleTextOutput::output_string::console),
+        field: |reflect|::field(|uefi|::TextOutputFields::output_string),
+    };
+    Build::bind_native::<|uefi|::SimpleTextOutput::output_string>(builder, uefi_x86_64, output_string);
+
+    let get_memory_map: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|boot_services|::BootServices::get_memory_map::table),
+        field: |reflect|::field(|boot_services|::BootServicesFields::get_memory_map),
+    };
+    Build::bind_native::<|boot_services|::BootServices::get_memory_map>(builder, uefi_x86_64, get_memory_map);
+
+    let exit_boot_services: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|boot_services|::BootServices::exit_boot_services::table),
+        field: |reflect|::field(|boot_services|::BootServicesFields::exit_boot_services),
+    };
+    Build::bind_native::<|boot_services|::BootServices::exit_boot_services>(builder, uefi_x86_64, exit_boot_services);
+
+    let discover: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|loaded_image|::LoadedImageAccess::discover::services),
+        field: |reflect|::field(|boot_services|::BootServicesFields::handle_protocol),
+    };
+    Build::bind_native::<|loaded_image|::LoadedImageAccess::discover>(builder, uefi_x86_64, discover);
+}

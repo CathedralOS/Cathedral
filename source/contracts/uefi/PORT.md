@@ -1,6 +1,66 @@
 # UEFI raw-contract port
 
-## Scope and status
+## Build roots
+
+The kernel's live firmware ABI is in [firmware](firmware). Its Build selects
+the table fields for OutputString, GetMemoryMap, ExitBootServices and
+HandleProtocol. The [calling](calling) package implements their UEFI x86-64
+argument placement and the physical and semantic entry plans. The
+[hosted canary](../../../tools/uefi-calling-policy-canary) exercises those
+policies. The [raw](raw) inventory and [memory](memory) package have separate
+roots so raw declarations do not enter the kernel ABI compilation.
+
+The source check on Omega `f3977b1c` compiled 56 source files with the bundled
+system library, and dependency package review completed cleanly for all three
+source packages (`cathedral_uefi`, `cathedral_uefi_calling`, and `system`),
+retaining the firmware lifetime on `LoadedImageAccess::discover`'s typed
+reference output (`boundary.reference_outputs`). To reproduce both results, run
+
+```sh
+omega --check --target uefi_x86_64 source/contracts/uefi/firmware/build.omg
+omega packages update --project source/contracts/uefi/firmware --target uefi_x86_64
+```
+
+Combining `cathedral_uefi` with the independent UEFI physical-entry smoke
+(`tools/boot-harness/firmware-arrival`) also builds to a PE32+ image on Omega
+`f3977b1c` after settling shared dependencies before sibling Builds run.
+
+The [hosted firmware layout test](../../../tools/ports/uefi-firmware-layout)
+uses the complete firmware package and the bundled system library. A native
+Linux x86-64 executable checked the sizes and alignments of seven source
+carriers and 39 field offsets. These include the four native function slots
+and the image base and size. To reproduce the measurements, run
+
+```sh
+omega build --target linux_x86_64 --build-dir build/uefi-firmware-layout tools/ports/uefi-firmware-layout/build.omg
+build/uefi-firmware-layout/omega-program
+```
+
+The Header, Text Output prefix, Boot Services prefix and Loaded Image protocol
+select explicit x86-64 `FixedLayout` policies. The four native function
+bindings reflect the named fields of the selected table schemas. The native
+consumer checked the same seven sizes and alignments and the same 39 field
+offsets with these policies. In the initial native run, changing the expected
+HandleProtocol slot from 152 to 160 made the control trap.
+
+The richer System Table still uses default storage for its two firmware
+borrows. Selecting the 120-byte x86-64 foreign layout for that type makes
+Omega `115110a7` reject field key 11 at offset 96 because the selected Boot
+Services referent extends past the fixed storage. The physical entry needs a
+validated representation of the stored borrow there. The protocol GUID and
+writable protocol-result slot also retain their default source storage.
+
+The x86-64 target selects its physical entry by the bundled
+`system/uefi_x86_64_entry.omg` requirement and package identity. Its table
+currently carries `console_out` and `boot_services` as `u64`. The kernel's
+richer table model still needs an admitted connection to that target entry.
+Omega specifies a typed console borrow for returning applications in its
+[UEFI entry specification](https://github.com/CathedralOS/Omega/blob/115110a7/wiki/spec/build/uefi_entry.md#returning-application-versus-os-handoff).
+
+## Historical UEFI-000 inventory
+
+The sections below record the September 2026 inventory. The Build roots and
+compiler results above describe the subsequent firmware contract migration.
 
 - Queue task: **UEFI-000**, reconciliation of existing declarations in
   `uefi.omg` and `boot_services.omg` before raw-contract extension.

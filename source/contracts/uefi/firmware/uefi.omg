@@ -1,0 +1,166 @@
+// The UEFI x86-64 boot ABI Cathedral targets at hand-off — transcribed from the
+// UEFI specification (cross-check: reference_code/rust-osdev/uefi-rs). These are
+// FOREIGN structs, so they are plain `data` (firmware structs never cross a
+// schema-evolution edge → no identity numbers). The header and console use
+// explicit x86-64 layouts. The rich System Table still needs a representation
+// of its two stored firmware borrows at physical entry.
+// The package Build binds each firmware requirement to the reflected field
+// of its table. The calling policy places the native arguments.
+//
+// Typed firmware declarations are retained as source ABI definitions. Their
+// presence does not install a physical entry or establish pointer validity.
+
+use witnesses.omg as policies;
+use boot_services.omg;
+use loaded_image.omg;
+use {omega}/language/core/extent.omg; // ProgramStorageEntry
+use {omega}/language/core/assembly.omg;
+use {omega}/language/core/program_image.omg;
+use {omega}/language/core/layout.omg;
+use {std}/calling.omg;
+
+// --- Scalars (UEFI spec) --------------------------------------------------
+
+// EFI_STATUS is UINTN (pointer-width). On x86-64 that is 64-bit; 0 == success,
+// high bit set == error.
+public data EfiStatus [copy] { code: u64; }
+
+public const EFI_SUCCESS:           EfiStatus = EfiStatus { code: 0 };
+public const EFI_UNSUPPORTED:       EfiStatus = EfiStatus { code: 0x8000_0000_0000_0003 };
+public const EFI_INVALID_PARAMETER: EfiStatus = EfiStatus { code: 0x8000_0000_0000_0002 };
+public const EFI_BUFFER_TOO_SMALL:  EfiStatus = EfiStatus { code: 0x8000_0000_0000_0005 };
+
+// EFI_HANDLE — an opaque firmware handle. We never dereference it, only hold and
+// pass it (a gated token; extern brief §12.2 case 3, opaque).
+public data EfiHandle [copy] { raw: address; }
+
+// The physical UEFI invocation identifies this loaded application, not an
+// arbitrary handle whose numerical bits happen to be nonzero. UEFI installs
+// LoadedImage on that handle before entry. Copying the handle grants no bytes.
+public domain EfiHandle::LoadedApplication
+established by UefiPhysicalEntry::enter;
+
+// --- Simple Text Output protocol (con_out) --------------------------------
+//
+// An EFI protocol struct embeds its function pointers as inline fields — the
+// object IS the vtable. The FIELD MODEL: declare the fn-ptr fields in spec order
+// (the layout test checks OutputString at offset 8). The typed Build binding names
+// the field to call. The string argument is a
+// null-terminated [u16] (CHAR16*, UCS-2).
+
+public data TextOutputProtocol = |layout|::LayoutStorage<TextOutputFields, TextOutputProtocolX64Layout>;
+
+public data TextOutputFields {
+    reset:         address;   // EFI_TEXT_RESET (unused; present so output_string's offset is right)
+    output_string: address;   // EFI_TEXT_STRING — bound below
+    // test_string, query_mode, set_mode, … follow (unread at milestone 1).
+}
+
+public boundary trait SimpleTextOutput: |calling|::Calling<|policies|::ReceiverCalling> {
+    // Milestone-1's exact null-terminated greeting carrier. A bare slice is
+    // deliberately not a native ABI: it leaves pointer/length/terminator
+    // choices unstated. This fixed-array reference lowers as the firmware's
+    // single CHAR16* parameter without publishing Omega's private slice shape.
+    machine output_string(
+        console: @TextOutputProtocol,
+        string: @[u16; 19]
+    ) -> EfiStatus
+    reaches none crashes none;
+}
+
+// --- The System Table (firmware's root hand-off structure) ----------------
+//
+// The x86-64 UEFI layout places the header first. Only the header and fields boot
+// needs are named; the trailing service pointers are spec-defined and unread at
+// milestone 1.
+
+public data EfiTableHeader = |layout|::LayoutStorage<EfiTableHeaderFields, EfiTableHeaderX64Layout>;
+
+public data EfiTableHeaderFields {
+    signature:   u64;
+    revision:    u32;
+    header_size: u32;
+    crc32:       u32;
+    reserved:    u32;
+}
+
+// Standard table identity plus the complete x86-64 prefix Cathedral reads.
+// HeaderSize may grow in a later compatible revision, but it must cover every
+// declared EFI_SYSTEM_TABLE field through ConfigurationTable before boot
+// projects BootServices from the firmware-vouched reference.
+public const EFI_SYSTEM_TABLE_SIGNATURE: u64 = 0x5453_5953_2049_4249;
+public const EFI_SYSTEM_TABLE_REQUIRED_SIZE: u32 = 120;
+// Cathedral's x86-64 calling profile begins at UEFI 2.0. Later revisions are
+// prefix-compatible when HeaderSize covers every consumed field.
+public const EFI_MIN_SUPPORTED_REVISION: u32 = 0x0002_0000;
+
+// Every field is listed in specification order. Unread members determine the
+// offsets of the following fields. The source layout test checks this prefix.
+public data EfiSystemTable<'firmware> {
+    header:                  EfiTableHeader;
+    firmware_vendor:         address;              // CHAR16*
+    firmware_revision:       u32;
+    console_in_handle:       EfiHandle;
+    con_in:                  address;              // EFI_SIMPLE_TEXT_INPUT_PROTOCOL*
+    console_out_handle:      EfiHandle;
+    con_out:                 @'firmware TextOutputProtocol;  // milestone 1 dispatches through this
+    standard_error_handle:   EfiHandle;
+    std_err:                 address;              // EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL*
+    runtime_services:        address;              // EFI_RUNTIME_SERVICES*
+    boot_services:           @'firmware |boot_services|::BootServicesTable; // milestone 2 dispatches through this (boot_services.omg)
+    number_of_table_entries: u64;               // UINTN
+    configuration_table:     address;              // EFI_CONFIGURATION_TABLE*
+}
+
+// --- The firmware hand-off and semantic program-storage entry ---------------
+//
+// The firmware arrival and the kernel's semantic entry are different calls.
+// This package owns the concrete firmware table layout, so its physical
+// requirement names that exact type rather than recasting an opaque target
+// table. Selecting its provider supplies code, not image/storage authority.
+public boundary trait UefiPhysicalEntry<Role> {
+    machine enter<'firmware>(handle: EfiHandle in LoadedApplication, table: @'firmware EfiSystemTable<'firmware>) -> EfiStatus
+    requires address::Bound == 18446744073709551616
+    reaches SimpleTextOutput + |loaded_image|::LoadedImageAccess + |boot_services|::BootServices + |extent|::ExtentRootProvider + |extent|::ProgramStorageEntry + |program_image|::ProgramImage + |layout|::ResourceProfileSupply<Role> + |assembly|::PortIo + |assembly|::MachineControl
+    invokes SimpleTextOutput
+    invokes |loaded_image|::LoadedImageAccess
+    invokes |boot_services|::BootServices
+    invokes |extent|::ExtentRootProvider
+    invokes |extent|::ProgramStorageEntry
+    invokes |program_image|::ProgramImage
+    invokes |layout|::ResourceProfileSupply<Role>
+    crashes Trap crashes Abort;
+}
+
+public boundary trait UefiApplication<Role>:
+    |extent|::ProgramStorageEntry + UefiPhysicalEntry<Role> + |calling|::Calling<|policies|::UefiX86_64CallingPolicy>
+{
+}
+
+// The checked target adapter must validate physical firmware arrival and
+// provide disjoint image/storage roots before crossing ProgramStorageEntry.
+// Cathedral's Main::run is ordinary checked code with explicit context;
+// declaring this schema alone neither installs it nor vouches for its inputs.
+
+public EfiTableHeaderX64Layout satisfies |layout|::FixedLayout<EfiTableHeaderFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none terminates {
+        let mutable fields: [|layout|::FieldEntry; 64];
+        fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        fields[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 12 } };
+        fields[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 16 } };
+        fields[4] = |layout|::FieldEntry { key: schema.fields[4].key, representation: |layout|::FieldPlan::At { offset: 20 } };
+        |layout|::LayoutPlan { entries: fields, entry_count: 5, size_fixed: 24, size_is_dynamic: false, align: 8 }
+    }
+}
+
+public TextOutputProtocolX64Layout satisfies |layout|::FixedLayout<TextOutputFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none terminates {
+        let mutable fields: [|layout|::FieldEntry; 64];
+        fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        |layout|::LayoutPlan { entries: fields, entry_count: 2, size_fixed: 16, size_is_dynamic: false, align: 8 }
+    }
+}

@@ -1,0 +1,98 @@
+use {omega}/language/core/layout.omg;
+// LoadedImage discovery remains an ordinary firmware call. General protocol
+// lookup can produce null. This narrower operation requires the exact physical
+// invocation's LoadedApplication handle and the LoadedImage GUID: UEFI installs
+// that protocol before entry, so the admitted firmware behavior guarantees a
+// live protocol view. A nonzero arbitrary handle is not enough. The view expires
+// with Boot Services, and its geometry grants no storage authority.
+use witnesses.omg as policies;
+use {std}/calling.omg;
+use uefi.omg;
+use boot_services.omg;
+
+public data EfiGuid [copy] {
+    data1: u32;
+    data2: u16;
+    data3: u16;
+    data4: [u8; 8];
+}
+
+public domain EfiGuid::LoadedImageGuid
+requires self.data1 == 0x5b1b31a1 && self.data2 == 0x9562 &&
+         self.data3 == 0x11d2 && self.data4[0] == 0x8e &&
+         self.data4[1] == 0x3f && self.data4[2] == 0 &&
+         self.data4[3] == 0xa0 && self.data4[4] == 0xc9 &&
+         self.data4[5] == 0x69 && self.data4[6] == 0x72 &&
+         self.data4[7] == 0x3b;
+
+public const LOADED_IMAGE_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x5b1b31a1,
+    data2: 0x9562,
+    data3: 0x11d2,
+    data4: [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
+
+// The complete x64 EFI_LOADED_IMAGE_PROTOCOL prefix through Unload. Pointer
+// fields not projected here stay inert addresses. The x86-64 policy includes
+// the padding after Revision and LoadOptionsSize.
+public data EfiLoadedImage = |layout|::LayoutStorage<EfiLoadedImageFields, EfiLoadedImageX64Layout>;
+
+public data EfiLoadedImageFields {
+    revision: u32;
+    parent_handle: address;
+    system_table: address;
+    device_handle: address;
+    file_path: address;
+    reserved: address;
+    load_options_size: u32;
+    load_options: address;
+    image_base: address;
+    image_size: u64;
+    image_code_type: u32;
+    image_data_type: u32;
+    unload: address;
+}
+
+// HandleProtocol writes one pointer into caller-owned output storage. Model
+// that storage explicitly: borrowing a reference reborrows its referent, not
+// its descriptor. This single-field record has the firmware output pointer at
+// offset zero; the calling plan passes its address, never a copied protocol.
+public data LoadedImageOutput<'firmware> {
+    image: @'firmware EfiLoadedImage;
+}
+
+public boundary trait LoadedImageAccess: |calling|::Calling<|policies|::TableServiceCalling> {
+    // This protocol-specific view of HandleProtocol accepts only its GUID.
+    // Not a general nullable HandleProtocol binding. The selected provider's
+    // postcondition is conditional on this exact admitted handle/protocol pair.
+    machine discover<'firmware>(
+        services: @'firmware |boot_services|::BootServicesTable,
+        handle: |uefi|::EfiHandle in |uefi|::LoadedApplication,
+        protocol: @EfiGuid,
+        output: @mutable LoadedImageOutput<'firmware>
+    ) -> |uefi|::EfiStatus
+    reaches none
+    requires protocol in EfiGuid::LoadedImageGuid
+    ensures result.code == 0 crashes none;
+}
+
+public EfiLoadedImageX64Layout satisfies |layout|::FixedLayout<EfiLoadedImageFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none terminates {
+        let mutable fields: [|layout|::FieldEntry; 64];
+        fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        fields[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 16 } };
+        fields[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 24 } };
+        fields[4] = |layout|::FieldEntry { key: schema.fields[4].key, representation: |layout|::FieldPlan::At { offset: 32 } };
+        fields[5] = |layout|::FieldEntry { key: schema.fields[5].key, representation: |layout|::FieldPlan::At { offset: 40 } };
+        fields[6] = |layout|::FieldEntry { key: schema.fields[6].key, representation: |layout|::FieldPlan::At { offset: 48 } };
+        fields[7] = |layout|::FieldEntry { key: schema.fields[7].key, representation: |layout|::FieldPlan::At { offset: 56 } };
+        fields[8] = |layout|::FieldEntry { key: schema.fields[8].key, representation: |layout|::FieldPlan::At { offset: 64 } };
+        fields[9] = |layout|::FieldEntry { key: schema.fields[9].key, representation: |layout|::FieldPlan::At { offset: 72 } };
+        fields[10] = |layout|::FieldEntry { key: schema.fields[10].key, representation: |layout|::FieldPlan::At { offset: 80 } };
+        fields[11] = |layout|::FieldEntry { key: schema.fields[11].key, representation: |layout|::FieldPlan::At { offset: 84 } };
+        fields[12] = |layout|::FieldEntry { key: schema.fields[12].key, representation: |layout|::FieldPlan::At { offset: 88 } };
+        |layout|::LayoutPlan { entries: fields, entry_count: 13, size_fixed: 96, size_is_dynamic: false, align: 8 }
+    }
+}
