@@ -49,6 +49,71 @@ only on its unmerged commit IDs; no fresh native boot was run for this check.
 
 [The hosted desktop policy tests](tools/omega-user/policy-test/README.md) run the shipping Colors, Notes and Background state machines and Chooser keyboard decisions on Linux x86-64. Omega `115110a7` passed those assertions in Psi and as a native ELF. The stock matrix service and shared import-declaration reader also passed package checking. Fresh F5 qualification uses the desktop harness below.
 
+### Stock Colors native component on Linux x86-64
+
+On 2026-11-28, Cathedral `95fa97f27980629b13de077db34a2c1da3c7f027`
+built the stock Colors bridge with Omega
+`c7333e5ca38bdecd90b9abd247bffa5706e90f72`. That revision includes the
+checked layout queries needed by the independently compiled Colors provider.
+[Omega change and regression tests](https://github.com/CathedralOS/Omega/pull/6996)
+
+Build Omega with `mbx build --locked -p omega`. Set `OMEGA_BIN` to that
+compiler and `OMEGA_LIBRARY_ROOT` to `source/library` in the same Omega
+checkout. From Cathedral, run the normal producer and its Rust host tests.
+
+```sh
+python3 tools/omega-component/build.py source/distribution/applications/colors/bridge/native
+(cd source-rs && cargo +1.94.0 test --locked -p cathedral-colors --lib)
+```
+
+The Linux component ELF had SHA-256
+`d3ccf95c92853f9c1c4ab4d2d080723ff025ad96f02ff76f73f7fbedd6a82d69`.
+Its 77,680-byte payload had entry offset 6,746 and SHA-256
+`e73eccbbff44dc7f3b1da56347a2e694081b414f175d1c44cbb4432d8695a3b4`.
+All 14 host tests passed with the packaged provider linked into the Linux process,
+including cold reopen, input cancellation, uncertain saves and close handling.
+
+The stock desktop profile selects the standalone Omega Colors entry. The Rust
+Colors session is used only by the recursive desktop lab, which supplies its
+probe commands. The Linux host tests still exercise the Omega component.
+
+### Stock matrix policy in two QEMU processes
+
+On 2026-11-28, Cathedral `78aba8919b2bdf8fcaa1e4fa9beccd6f63be2bf1`
+passed `python3 tools/boot-harness-rs/run.py --matrix-test --timeout 180` on
+Linux x86-64 with Omega `115110a7f27762f672e95686aca36d03cfb464f6`,
+Rust 1.94.0, OVMF and QEMU 10.0.13. The normal component producer compiled
+the stock matrix policy from source. Cargo linked its 204,944-byte payload into
+the Rust matrix host, and the guest launched two instances of that host.
+The native component ELF had SHA-256
+`0df3088344ff11d526bc7be863ad183b931ab37f06ed6fcb7cbb37360e376e6a`.
+The extracted payload had SHA-256
+`4fe7373d541a112efbd2371d16bfd3eb0ce96d589596257ef5d7d457cd419438`.
+
+The guest reported that a leaf held one LOSS without replay and a clean subtree
+closed and reopened. Input registration and retirement, nested producer
+capacity, scoped quotas, focus and disconnect checks passed. The final marker
+in `build/boot-harness-rs/matrix-test/serial.log` was
+`Cathedral matrix: two identical worlds, local-only views, attenuated input and recovery passed`.
+The full desktop and cold-open qualification use the launcher below.
+
+The integrated matrix desktop profile passed on Linux x86-64 with the source-built
+Omega compiler `c7333e5ca38bdecd90b9abd247bffa5706e90f72`. Run
+`python3 tools/boot-harness-rs/run.py --matrix-desktop-test --release --timeout 240`
+with that compiler selected. QEMU displayed both the nested and sibling apps.
+The harness verified scanout clipping, keyboard focus and subtree recovery,
+then quit QEMU, reopened the same test volume in a fresh process and checked both
+saved app colors on screen. The screenshot is in
+`build/boot-harness-rs/matrix-desktop-test/display.png`.
+
+The storage profile also passed on the same Omega revision with
+`python3 tools/boot-harness-rs/run.py --matrix-storage-test --release --timeout 180`.
+With 131 private pages, the storage provider had 21 of 419 physical frames left
+when the 123,808-byte installed fixture required a 31-page reply. Its 160-page
+grant leaves 35 of 448 frames for that reply. The guest passed scoped roots,
+recursive delegation and revocation, launches from the realm, sibling launches,
+and provider replacement.
+
 ### Shared Omega desktop launcher (qualification)
 
 `tools/boot-harness-rs/desktop_composition.py` now owns the previously test-local

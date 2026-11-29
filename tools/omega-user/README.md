@@ -22,6 +22,77 @@ python tools/omega-user/chooser_test.py --compiler path/to/new/omega.exe
 python -m unittest discover -s tools/omega-user -p "test_*.py"
 ```
 
+The four stock applications also have hosted tests at
+`source/distribution/applications/{background,chooser,colors,notes}/bridge/test`.
+Each test calls the shipped adapter with its host packet and checks the reported
+state size, alignment and protocol version. From the Cathedral root on Linux
+x86-64, select an Omega compiler in `OMEGA_BIN` and run the four projects.
+
+```sh
+set -e
+for app in background chooser colors notes; do
+    project="source/distribution/applications/$app/bridge/test"
+    "$OMEGA_BIN" packages update --target linux_x86_64 --project "$project"
+    "$OMEGA_BIN" run --target linux_x86_64 "$project/build.omg"
+    "$OMEGA_BIN" build --target linux_x86_64 --build-dir "build/host-adapters/$app" "$project/build.omg"
+    "build/host-adapters/$app/omega-program"
+done
+```
+
+## Current Omega and the executable-owned gate
+
+The [standalone source migration](https://github.com/CathedralOS/Cathedral/tree/752ef2f9dc6490fc35b6dfda175273aead52bc1e)
+updates the runtime, Colors and Background entries to current Omega. Its runtime
+package passed review with all 62 reflected function-table bindings. On
+2026-11-29, a Linux compiler containing the fixes for independently published
+layout queries and staged calling contracts compiled the staged source
+regression. With the complete Colors process and its real bindings it reached
+native binding admission with this diagnostic.
+
+```text
+native function table needs provenance from an admitted foreign issuer; a readable record alone cannot establish its function address
+```
+
+The current desktop bridge has a separate hosted qualification. [Layout-query
+repair](https://github.com/CathedralOS/Omega/pull/6996) · [Staged contract
+repair](https://github.com/CathedralOS/Omega/pull/7006) · [Hosted Colors
+qualification](../../TASKS_RUST.md#stock-colors-native-component-on-linux-x86-64)
+
+To reproduce the process check with a compiler containing both repairs, run
+these commands from the linked Cathedral migration checkout.
+
+```sh
+cd source/distribution/applications/colors/native
+"$OMEGA_BIN" build --target linux_x86_64 build.omg
+```
+
+The stock desktop preparer on the same migration built the release desktop
+supervisor at 28 of 496 load pages. Package review for the standalone
+Background process then returned `joined Product inputs differ from the
+handoff of a supplied Build library`. The desktop image stopped at that
+earlier package handoff, before QEMU started.
+
+The executable's [x86-64 startup](../../source/platform/libraries/user-runtime/arch/x86_64/entry.S)
+passes the address of its own read-only gate to the Omega export. A fresh
+assembly of that file placed 62 eight-byte relocations in the 496-byte table.
+Every relocation selected the local executable wrapper corresponding to the
+Omega field at that byte offset. Startup references the table with a PC-relative
+relocation. The reference kernel checks the caller's handles on each operation.
+
+The current Linux driver constructs an ordinary local `Gate` for compilation.
+The native verifier accepts a qualified table from an admitted native import or
+syscall. Cathedral's process producer consumes a component payload with no external imports or
+runtime relocations and statically links its startup afterward. Omega therefore
+needs checked evidence connecting that component's gate argument to the exact
+table supplied by startup and the wrappers in the final executable. The
+verified native path must carry that evidence through the independent component
+and reject a substituted table or wrapper. [Runtime
+contract](../../source/platform/libraries/user-runtime/README.md) · [Omega
+function-table contract](https://github.com/CathedralOS/Omega/blob/ea8ce40465b9b0191a699dc510833e20e4dccd99/wiki/spec/build/foreign_bindings.md#function-table-bindings)
+· [Native verifier](https://github.com/CathedralOS/Omega/blob/ea8ce40465b9b0191a699dc510833e20e4dccd99/source-rust/subsystems/compiler/psi-to-native/verification/native-bindings/function_field.rs)
+
+## Qualified standalone producer
+
 The standalone producer is source
 `6310a4b16e2df3070548e6882f21f8667b93daa2`, the revision the nested-machine
 header form was qualified with, with [producer.patch](producer.patch)
@@ -52,6 +123,8 @@ remains unfinished.
 `--compiler` explicitly chooses the producer for these standalone runs.
 Compilation is capped at 12 GiB, twenty minutes and one checking worker by default.
 Component and UI builds share one compiler slot across Cargo processes.
+
+## Reviewing the standalone native bindings
 
 The compiler may request initial review of the runtime's native boundaries.
 Inspect the review path printed in `build/omega-component/distribution/lab/user-entry/native/review.log`

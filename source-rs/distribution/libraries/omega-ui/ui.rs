@@ -198,7 +198,7 @@ pub struct Frame<'frame, 'memory, 'code> {
     ui: &'frame mut Ui<'memory, 'code>,
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
 #[test]
 fn native_commands_reject_malformed_packets_independently_of_rust_input_checks() {
     crate::tests::with_ui(|ui| {
@@ -364,7 +364,7 @@ impl Frame<'_, '_, '_> {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
 #[test]
 fn nodes_from_a_destroyed_instance_do_not_match_reused_storage() {
     crate::tests::with_ui(|ui| {

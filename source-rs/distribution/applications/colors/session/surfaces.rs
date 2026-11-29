@@ -6,10 +6,9 @@ pub struct Scene {
     base: u64,
     accent: Option<u64>,
     revision: u64,
-    close: Option<u64>,
 }
 impl Scene {
-    fn probe(parent: &mut Services, view: wire::Packet) -> Result<Self, u64> {
+    pub(super) fn new(parent: &mut Services, view: wire::Packet) -> Self {
         assert_eq!(
             call(parent, [wire::RUN_MEMORY, 0, 0, 0, 0, 0, 0, 0]),
             wire::error(abi::DENIED)
@@ -45,42 +44,11 @@ impl Scene {
             base: names[0],
             accent: Some(names[1]),
             revision: 2,
-            close: None,
         };
         scene.remove_accent(parent);
         scene.restore_accent(parent);
-        image::probe(parent, view[1], names[2]).unwrap();
-        Ok(scene)
-    }
-    pub fn new<const PROBES: bool>(parent: &mut Services, view: wire::Packet) -> Result<Self, u64> {
-        if PROBES {
-            return Self::probe(parent, view);
-        }
-        let mut names = [0; 4];
-        for (rank, name) in names.iter_mut().enumerate() {
-            let reply = call(
-                parent,
-                [wire::SURFACE_CREATE, view[1], rank as u64, 0, 0, 0, 0, 0],
-            );
-            accepted(reply[0])?;
-            *name = reply[1];
-        }
-        image::submit(parent, view[1], names[2])?;
-        Ok(Self {
-            epoch: view[1],
-            base: names[0],
-            accent: Some(names[1]),
-            revision: 2,
-            close: Some(names[3]),
-        })
-    }
-    pub fn close_button(
-        &self,
-        parent: &mut Services,
-        view: wire::Packet,
-        confirm: bool,
-    ) -> Result<(), u64> {
-        closing::paint(parent, view, self.close.unwrap(), confirm)
+        image::probe(parent, view[1], names[2]);
+        scene
     }
     pub fn paint(
         &mut self,

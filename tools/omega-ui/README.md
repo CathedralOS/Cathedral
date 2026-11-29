@@ -12,9 +12,10 @@ pixels. The demo's entire model and view now live in
 
 Add `cathedral-omega-ui.workspace = true` to an app's Cargo dependencies. Its build
 script prepares the same native exports automatically; the boot harness contains
-no special preparation rule for the demo. The build uses Cathedral's checked-in distribution source. Its standard library
-is an ordinary immutable Git package dependency, acquired through Omega's normal
-package review; the UI does not keep a private standard-library snapshot.
+no special preparation rule for the demo. The build uses Cathedral's checked-in
+distribution source. The headless test requests output and process-exit services
+from the compiler's bundled `system` package. The Windows gallery manifest records
+its own Git dependency.
 The UI source uses nested machines, explicit machine arguments and Build-owned
 native bindings. It builds with the producer qualified for the desktop closure,
 the one the standalone [process runtime](../omega-user/README.md) names; its
@@ -77,14 +78,14 @@ python tools/omega-ui/dev.py gallery
 python tools/omega-ui/dev.py snapshots
 ```
 
-These commands use the same compiler selection as the component builder. Initial
-review may acquire the pinned Git dependency; `--offline` restricts review to
-already acquired sources. Review the actual pending rows and resume through
+These commands use the same compiler selection as the component builder. The
+first gallery review may acquire its pinned Git dependency. `--offline` restricts
+review to previously acquired sources. Review the actual pending rows and resume through
 Omega's normal acceptance workflow before running the program.
 
 Import the UI context file with `use {omega_ui}/context.omg;`. Its public
 context type is `|context|::UiContext`. Call
-`|context|::setup(&mut context, width, height)` to configure it. Nested
+`|context|::setup(@mutable context, width, height, dark)` to configure it. Nested
 machines receive their own arguments.
 `gallery` and `snapshots` require Windows; the executable and captures are in
 `build/omega-ui/gallery`. Regenerate the font atlas only when changing fonts with
@@ -154,9 +155,12 @@ python -m unittest discover -s tools/omega-component -p "test_*.py"
 python tools/omega-ui/test_guest.py
 ```
 
-Windows tests RX-map the actual compiled exports and execute different app views,
-independent instances, multiple editors, click/drag/motion, invalid frames and
-recovery. The guest test uses disposable disks and real QMP input on fresh/cold
+On x86-64 Linux, `cargo test --locked -p cathedral-omega-ui --lib` links the
+packaged layout and frame exports into executable text using the guest's
+assembly entries. On Windows the tests map those exports into executable
+memory. The same seven tests exercise different app views, independent
+instances, multiple editors, input, motion, malformed packets and recovery.
+The guest test uses disposable disks and real QMP input on fresh/cold
 boots, including region removal/restoration, editing and close/reopen.
 
 ## Bounds

@@ -12,7 +12,8 @@ import tempfile
 from run import ROOT, compiler_command, run_checked
 
 
-FIXTURES = ("root-geometry", "paging-profile", "firmware-root", "table-walk", "table-clone")
+FIXTURES = ("root-geometry", "paging-profile", "firmware-root", "table-walk", "table-clone",
+            "handoff-storage", "inactive-tables", "storage-layout")
 
 
 def main():

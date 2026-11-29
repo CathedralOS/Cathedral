@@ -9,6 +9,10 @@ import time
 import zlib
 
 
+class QmpDisconnected(RuntimeError):
+    """The QMP stream ended before the response arrived."""
+
+
 def command(stream, name, arguments=None):
     request = {"execute": name}
     if arguments is not None:
@@ -18,12 +22,25 @@ def command(stream, name, arguments=None):
     while True:
         line = stream.readline()
         if not line:
-            raise RuntimeError("QMP disconnected")
+            raise QmpDisconnected("QMP disconnected")
         reply = json.loads(line)
         if "error" in reply:
             raise RuntimeError(f"QMP {name}: {reply['error']}")
         if "return" in reply:
             return reply["return"]
+
+
+def finish_capture(stream, process, output):
+    if process.poll() is None:
+        try:
+            command(stream, "quit")
+        except (QmpDisconnected, ConnectionError):
+            # QEMU can close QMP before delivering the final quit reply.
+            pass
+    # Wait for host teardown and disk flushing, including after a lost reply.
+    status = process.wait(timeout=30)
+    if status != 0:
+        raise RuntimeError(f"QEMU exited with status {status} (logs in {output})")
 
 
 def run(qemu_command, output, timeout, creationflags, ready_marker, verify, *, allow_initial_exit=False):
@@ -73,11 +90,7 @@ def run(qemu_command, output, timeout, creationflags, ready_marker, verify, *, a
                         qmp_to_ready_marker_ms=round((time.monotonic()-connected)*1000, 1),
                         ready_marker=ready_marker), indent=2))
                     verify(stream, output, text)
-                    if process.poll() is None:
-                        command(stream, "quit")
-            # QMP acknowledges quit before host teardown and disk flushing end.
-            # This is a host-exit allowance, separate from guest service deadlines.
-            process.wait(timeout=30)
+                    finish_capture(stream, process, output)
         finally:
             if process.poll() is None:
                 process.terminate()

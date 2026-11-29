@@ -225,7 +225,7 @@ python tools/boot-harness/test_harness.py
 
 ## Hosted boot policy checks
 
-From the Cathedral root, run the five policy fixtures with a sibling Omega
+From the Cathedral root, run the eight hosted fixtures with a sibling Omega
 checkout or an explicit compiler path.
 
 ```sh
@@ -240,6 +240,10 @@ executable. Complete any requested package review and rerun the command.
 Omega revision `115110a7f27762f672e95686aca36d03cfb464f6` was tested on
 Linux x86-64. The separate QEMU smoke test above exercises firmware handoff,
 interrupt delivery and timer wakes.
+
+The storage-layout fixture checks the size and alignment of the kernel word, kernel page,
+firmware root, mapping and mapped regions, boot handoff, hardware table and inactive
+table carriers. It uses the same type declarations as the boot package.
 
 The paging-profile fixture checks CR0, CR4 and EFER against the bootstrap
 requirements and exercises each excluded mode. The other fixtures are detailed
@@ -310,3 +314,7 @@ reject that stream for the missing mapped-write/physical-readback marker.
 An old image, an early boot failure or a timeout without retirement does not
 satisfy this control. Do not change the production source to keep the negative
 expectation, or weaken the smoke oracle to accept it as a successful boot.
+
+## Boot storage projections
+
+The handoff fixture writes and reads both ends of the nine-word header and the 65,536-byte payload. The inactive-table fixture does the same for each of four 512-entry pages. Both use fresh local storage with the kernel’s fixed-layout declarations. Their results cover field projection in the compiled representation. Firmware memory ownership and page-table activation require the separate boot checks.
