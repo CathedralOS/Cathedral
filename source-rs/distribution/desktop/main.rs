@@ -49,7 +49,7 @@ fn main(role: u64, argument: u64, environment: cathedral_user_runtime::task::Env
         #[cfg(all(not(feature = "desktop"), feature = "storage-lab"))]
         0 if owner => storage::run(),
         #[cfg(all(feature = "desktop", not(feature = "shell")))]
-        0 | 2 => cathedral_colors::run::<true>(argument, environment, lab::command),
+        0 | 2 => cathedral_colors::run_probe(argument, environment, lab::command),
         #[cfg(feature = "desktop")]
         3 => loop {
             core::hint::spin_loop();

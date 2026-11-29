@@ -10,17 +10,20 @@ argument placement and the physical and semantic entry plans. The
 policies. The [raw](raw) inventory and [memory](memory) package have separate
 roots so raw declarations do not enter the kernel ABI compilation.
 
-To review the firmware source with its compiler's bundled system library, run
+The source check on Omega `f3977b1c` compiled 56 source files with the bundled
+system library, and dependency package review completed cleanly for all three
+source packages (`cathedral_uefi`, `cathedral_uefi_calling`, and `system`),
+retaining the firmware lifetime on `LoadedImageAccess::discover`'s typed
+reference output (`boundary.reference_outputs`). To reproduce both results, run
 
 ```sh
+omega --check --target uefi_x86_64 source/contracts/uefi/firmware/build.omg
 omega packages update --project source/contracts/uefi/firmware --target uefi_x86_64
 ```
 
-Omega package review must retain the firmware lifetime of the borrowed image
-written through `LoadedImageAccess::discover`'s output. Omega
-`115110a7` reports that it cannot retain `boundary.reference_outputs` for
-that requirement. A successful calling-policy check alone does not establish
-the needed HandleProtocol result or execute the kernel.
+Combining `cathedral_uefi` with the independent UEFI physical-entry smoke
+(`tools/boot-harness/firmware-arrival`) also builds to a PE32+ image on Omega
+`f3977b1c` after settling shared dependencies before sibling Builds run.
 
 The [hosted firmware layout test](../../../tools/ports/uefi-firmware-layout)
 uses the complete firmware package and the bundled system library. A native

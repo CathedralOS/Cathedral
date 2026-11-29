@@ -73,6 +73,10 @@ Its 77,680-byte payload had entry offset 6,746 and SHA-256
 All 14 host tests passed with the packaged provider linked into the Linux process,
 including cold reopen, input cancellation, uncertain saves and close handling.
 
+The stock desktop profile selects the standalone Omega Colors entry. The Rust
+Colors session is used only by the recursive desktop lab, which supplies its
+probe commands. The Linux host tests still exercise the Omega component.
+
 ### Stock matrix policy in two QEMU processes
 
 On 2026-11-28, Cathedral `78aba8919b2bdf8fcaa1e4fa9beccd6f63be2bf1`
@@ -92,6 +96,15 @@ capacity, scoped quotas, focus and disconnect checks passed. The final marker
 in `build/boot-harness-rs/matrix-test/serial.log` was
 `Cathedral matrix: two identical worlds, local-only views, attenuated input and recovery passed`.
 The full desktop and cold-open qualification use the launcher below.
+
+The integrated matrix desktop profile passed on Linux x86-64 with the source-built
+Omega compiler `c7333e5ca38bdecd90b9abd247bffa5706e90f72`. Run
+`python3 tools/boot-harness-rs/run.py --matrix-desktop-test --release --timeout 240`
+with that compiler selected. QEMU displayed both the nested and sibling apps.
+The harness verified scanout clipping, keyboard focus and subtree recovery,
+then quit QEMU, reopened the same test volume in a fresh process and checked both
+saved app colors on screen. The screenshot is in
+`build/boot-harness-rs/matrix-desktop-test/display.png`.
 
 The storage profile also passed on the same Omega revision with
 `python3 tools/boot-harness-rs/run.py --matrix-storage-test --release --timeout 180`.
