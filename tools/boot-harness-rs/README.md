@@ -404,6 +404,11 @@ saw, numbered in order beside the failure's screenshot.
 
 ## Integrated matrix desktop
 
+This profile links the independent Omega Colors and matrix components into
+Rust hosts. On Linux, set `OMEGA_BIN` to the compiler built from Omega
+`c7333e5ca38bdecd90b9abd247bffa5706e90f72` and use its matching source
+library. The cloud setup provides this pair through `build/cloud/bin/omega-components`.
+
 `python tools/boot-harness-rs/run.py --matrix-desktop-test --release --timeout 120`
 uses [profiles/matrix-desktop.json](profiles/matrix-desktop.json). The existing
 compositor and physical decoder are connected explicitly to a root matrix; the

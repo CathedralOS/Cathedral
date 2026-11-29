@@ -93,6 +93,15 @@ in `build/boot-harness-rs/matrix-test/serial.log` was
 `Cathedral matrix: two identical worlds, local-only views, attenuated input and recovery passed`.
 The full desktop and cold-open qualification use the launcher below.
 
+The integrated matrix desktop profile passed on Linux x86-64 with the source-built
+Omega compiler `c7333e5ca38bdecd90b9abd247bffa5706e90f72`. Run
+`python3 tools/boot-harness-rs/run.py --matrix-desktop-test --release --timeout 240`
+with that compiler selected. QEMU displayed both the nested and sibling apps.
+The harness verified scanout clipping, keyboard focus and subtree recovery,
+then quit QEMU, reopened the same test volume in a fresh process and checked both
+saved app colors on screen. The screenshot is in
+`build/boot-harness-rs/matrix-desktop-test/display.png`.
+
 The storage profile also passed on the same Omega revision with
 `python3 tools/boot-harness-rs/run.py --matrix-storage-test --release --timeout 180`.
 With 131 private pages, the storage provider had 21 of 419 physical frames left
