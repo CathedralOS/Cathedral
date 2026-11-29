@@ -1,6 +1,6 @@
 #![no_std]
 #![no_main]
-//! The installed Colors program has no startup-owner or device-provider code.
+//! Run the Omega Colors component with the Rust service adapter.
 mod native;
 cathedral_user_runtime::service_bootstrap!(&cathedral_platform_contracts::imports::REQUIRED, 3, 0);
 cathedral_user_runtime::entry_with_services!(main);

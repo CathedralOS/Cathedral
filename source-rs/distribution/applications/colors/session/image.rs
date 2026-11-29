@@ -4,7 +4,7 @@ use cathedral_user_runtime::memory::{Object, Private};
 fn send(parent: &mut Services, words: wire::Packet, object: &Object) -> wire::Packet {
     parent.request_interaction(words, Some(object)).unwrap()
 }
-pub(super) fn probe(parent: &mut Services, epoch: u64, surface: u64) -> Result<(), u64> {
+pub(super) fn probe(parent: &mut Services, epoch: u64, surface: u64) {
     let mut pixels = Private::allocate(1).unwrap();
     for (index, pixel) in pixels.bytes_mut().chunks_exact_mut(4).enumerate() {
         let color: u32 = if ((index % 32 / 8) ^ (index / 32 / 8)) & 1 == 0 {
@@ -49,27 +49,4 @@ pub(super) fn probe(parent: &mut Services, epoch: u64, surface: u64) -> Result<(
     invalid[2] = 0;
     assert_eq!(send(parent, invalid, &object), wire::error(abi::BAD_HANDLE));
     // Forwarders now own the read rights; the producing app keeps no mapping/handle.
-    Ok(())
-}
-
-/// Ordinary presentation has no adversarial probes. A resized binding returns
-/// to the app loop so it can acquire fresh surfaces without losing state.
-pub(super) fn submit(parent: &mut Services, epoch: u64, surface: u64) -> Result<(), u64> {
-    let mut pixels = Private::allocate(1).unwrap();
-    for (index, pixel) in pixels.bytes_mut().chunks_exact_mut(4).enumerate() {
-        let color: u32 = if ((index % 32 / 8) ^ (index / 32 / 8)) & 1 == 0 {
-            0xffcc44
-        } else {
-            0x7755dd
-        };
-        pixel.copy_from_slice(&color.to_le_bytes());
-    }
-    let mut object = pixels.freeze().unwrap();
-    object.unmap().unwrap();
-    let reply = send(
-        parent,
-        [wire::SURFACE_IMAGE, epoch, surface, 180, 110, 32, 32, 32],
-        &object,
-    );
-    if reply[0] == 0 { Ok(()) } else { Err(reply[0]) }
 }
