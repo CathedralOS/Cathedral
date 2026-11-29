@@ -1,7 +1,4 @@
-// The Rust probe app knows only its local extent, events and parent connection.
-// Enter toggles its color through its own private object. The owner may probe
-// it over the control link; lab compositions add proof commands to that link,
-// non-probe sessions answer every command with their liveness report.
+// The desktop lab supplies the proof commands on this app's owner-control link.
 use cathedral_desktop_matrix_contracts::matrix as wire;
 use cathedral_kernel_contracts::user as abi;
 use cathedral_platform_contracts::input;
@@ -42,22 +39,12 @@ impl Probe<'_> {
         }
     }
 }
-pub fn run<const PROBES: bool>(
+pub fn run_probe(
     style: u64,
     environment: Environment,
     command: fn(u64, &mut Probe<'_>) -> Option<u64>,
 ) -> u64 {
-    run_services::<PROBES>(
-        style,
-        cathedral_user_runtime::services::Services::load(&environment).unwrap(),
-        command,
-    )
-}
-pub fn run_services<const PROBES: bool>(
-    style: u64,
-    mut services: cathedral_user_runtime::services::Services,
-    command: fn(u64, &mut Probe<'_>) -> Option<u64>,
-) -> u64 {
+    let mut services = Services::load(&environment).unwrap();
     static mut CONTROL: SharedSlot = SharedSlot::empty();
     let slot = &raw mut CONTROL;
     // SAFETY: The single app entry owns this control slot until exit.
@@ -115,14 +102,10 @@ pub fn run_services<const PROBES: bool>(
     let mut wakes = 0;
     let mut save_status = 0;
     let mut pointers = 0;
-    let mut close = closing::Button::default();
     loop {
         let mut snapshot = call(parent, [wire::POLL, 0, 0, 0, 0, 0, 0, 0]);
         let mut view = wire::poll_view(snapshot);
         if view[0] == 0 {
-            if !PROBES && scene.as_ref().is_some_and(|s| s.epoch != view[1]) {
-                close.rebind();
-            }
             if state.is_none() {
                 state = Some(state::State::open(scope.take().unwrap(), style));
             }
@@ -130,15 +113,6 @@ pub fn run_services<const PROBES: bool>(
                 let event = wire::poll_event(snapshot);
                 if event[0] != 0 || event[2] == wire::NONE {
                     break;
-                }
-                if !PROBES {
-                    let previous = close.confirm;
-                    if close.close(event, view[2], state.as_ref().unwrap().error != 0) {
-                        return 0;
-                    }
-                    if previous != close.confirm {
-                        painted = None;
-                    }
                 }
                 if event[2] == wire::POINTER {
                     pointers += 1;
@@ -176,36 +150,20 @@ pub fn run_services<const PROBES: bool>(
             let color = state.as_ref().unwrap().color();
             let error = state.as_ref().unwrap().error;
             if wire::poll_frames(snapshot) && painted != Some((view, color, error)) {
-                let rendered = (|| -> Result<(), u64> {
-                    if scene.as_ref().is_none_or(|s| s.epoch != view[1]) {
-                        scene = Some(surfaces::Scene::new::<PROBES>(parent, view)?);
-                    }
-                    scene.as_mut().unwrap().paint(
-                        parent,
-                        view,
-                        color,
-                        state.as_ref().unwrap().error,
-                    )?;
-                    if !PROBES {
-                        scene
-                            .as_ref()
-                            .unwrap()
-                            .close_button(parent, view, close.confirm)?;
-                    }
-                    Ok(())
-                })();
-                if let Err(status) = rendered {
+                if scene.as_ref().is_none_or(|s| s.epoch != view[1]) {
+                    scene = Some(surfaces::Scene::new(parent, view));
+                }
+                if let Err(status) = scene.as_mut().unwrap().paint(parent, view, color, error) {
                     let now = call(parent, [wire::VIEW, 0, 0, 0, 0, 0, 0, 0]);
                     assert!(
                         now[0] != 0 || now[1] != view[1],
                         "color drawing refused: {status}"
                     );
                     scene = None;
-                    close.rebind();
                     painted = None;
                     continue;
                 }
-                painted = Some((view, color, state.as_ref().unwrap().error));
+                painted = Some((view, color, error));
                 paints += 1;
                 #[cfg(feature = "trace-input")]
                 time::trace("app-painted");
@@ -243,27 +201,20 @@ pub fn run_services<const PROBES: bool>(
                             .unwrap();
                         continue;
                     }
-                    // A non-probe session answers owner commands with its liveness
-                    // report; lab compositions act on proof commands first.
-                    let status = if PROBES {
-                        let Some(status) = command(
-                            operation,
-                            &mut Probe {
-                                style,
-                                parent,
-                                control: &mut control,
-                                view,
-                                scene: &mut scene,
-                                state: &mut state,
-                                painted: &mut painted,
-                                save_status: &mut save_status,
-                            },
-                        ) else {
-                            continue;
-                        };
-                        status
-                    } else {
-                        0
+                    let Some(status) = command(
+                        operation,
+                        &mut Probe {
+                            style,
+                            parent,
+                            control: &mut control,
+                            view,
+                            scene: &mut scene,
+                            state: &mut state,
+                            painted: &mut painted,
+                            save_status: &mut save_status,
+                        },
+                    ) else {
+                        continue;
                     };
                     control
                         .reply(&wire::encode([

@@ -73,6 +73,10 @@ Its 77,680-byte payload had entry offset 6,746 and SHA-256
 All 14 host tests passed with the packaged provider linked into the Linux process,
 including cold reopen, input cancellation, uncertain saves and close handling.
 
+The stock desktop profile selects the standalone Omega Colors entry. The Rust
+Colors session is used only by the recursive desktop lab, which supplies its
+probe commands. The Linux host tests still exercise the Omega component.
+
 ### Stock matrix policy in two QEMU processes
 
 On 2026-11-28, Cathedral `78aba8919b2bdf8fcaa1e4fa9beccd6f63be2bf1`

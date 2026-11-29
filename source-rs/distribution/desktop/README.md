@@ -42,8 +42,8 @@ display failure is reported to the launch terminal. There is no automatic loop
 and no attempt to reconstruct a running user through this path.
 The matrix now retries a failed configured launcher once without restarting its app.
 
-Colors' [close control](../applications/colors/session/closing.rs) renders an X and handles local
-pointer clicks. A clean close returns from the app; the matrix reclaims the
+Colors renders an X and handles local pointer clicks in its
+[Omega input handler](../../../source/distribution/applications/colors/app/session/input.omg). A clean close returns from the app; the matrix reclaims the
 child and its launch slot through its existing exit path. An uncertain storage
 result requires a second, explicit CLOSE ANYWAY click. Its LOSS reply also
 reports that uncertainty, so the chooser cannot silently close it.
