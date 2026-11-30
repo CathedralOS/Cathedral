@@ -79,18 +79,21 @@ impl Surface {
         };
         [if ok { 0 } else { abi::INVALID_ARGUMENT }, 0, 0, 0, 0, 0]
     }
-    fn fill(&mut self, x: u64, y: u64, width: u64, height: u64, color: u64) {
-        let pixel = framebuffer::pixel(self.format, color);
+    fn fill_raw(&mut self, x: u64, y: u64, width: u64, height: u64, pixel: u32) {
         for row in y..y + height {
-            for column in x..x + width {
-                let pointer = (self.address + (row * self.stride + column) * 4) as *mut u32;
+            let row_start = (self.address + (row * self.stride + x) * 4) as *mut u32;
+            for column in 0..width {
                 // SAFETY: Exclusive boot-installed aperture lives for this task.
                 // Validated geometry/rectangles bound every aligned 32-bit access.
                 unsafe {
-                    pointer.write_volatile(pixel);
+                    row_start.add(column as usize).write_volatile(pixel);
                 }
             }
         }
+    }
+    fn fill(&mut self, x: u64, y: u64, width: u64, height: u64, color: u64) {
+        let pixel = framebuffer::pixel(self.format, color);
+        self.fill_raw(x, y, width, height, pixel);
         // Read back both corners before acknowledging the draw. These accesses
         // also check the provider's stride and channel ordering against its writes.
         for (column, row) in [(x, y), (x + width - 1, y + height - 1)] {
@@ -110,17 +113,17 @@ impl Surface {
         else {
             return [abi::INVALID_ARGUMENT, 0, 0, 0, 0, 0];
         };
+        let pixel = framebuffer::pixel(self.format, color);
         for (index, &byte) in bytes.iter().enumerate() {
+            let cell_x = x + index as u64 * 6 * scale;
             for (row, bits) in cathedral_bitmap_font::glyph(byte).into_iter().enumerate() {
-                for column in 0..5 {
+                if bits == 0 {
+                    continue;
+                }
+                let py = y + row as u64 * scale;
+                for column in 0..5u64 {
                     if bits & (1 << (4 - column)) != 0 {
-                        self.fill(
-                            x + (index as u64 * 6 + column) * scale,
-                            y + row as u64 * scale,
-                            scale,
-                            scale,
-                            color,
-                        );
+                        self.fill_raw(cell_x + column * scale, py, scale, scale, pixel);
                     }
                 }
             }

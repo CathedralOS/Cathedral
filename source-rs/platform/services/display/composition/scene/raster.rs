@@ -71,15 +71,29 @@ impl Scene {
                 }
                 wire::TEXT => {
                     let scale = draw.rect.h / 7;
-                    let dy = (y - draw.rect.y) / scale;
-                    for (i, pixel) in target.iter_mut().enumerate() {
-                        let dx = (start + i as u64 - draw.rect.x) / scale;
-                        let ch = draw.value.to_le_bytes()[(dx / 6) as usize];
-                        if dx % 6 < 5
-                            && cathedral_bitmap_font::glyph(ch)[dy as usize] & (1 << (4 - dx % 6))
-                                != 0
-                        {
-                            *pixel = 0xffffff;
+                    let dy = ((y - draw.rect.y) / scale) as usize;
+                    let bytes = draw.value.to_le_bytes();
+                    let cell_w = 6 * scale;
+                    let rel_start = start - draw.rect.x;
+                    let rel_end = end - draw.rect.x;
+                    let first_char = (rel_start / cell_w) as usize;
+                    let last_char = ((rel_end - 1) / cell_w) as usize;
+                    for ch_idx in first_char..=last_char {
+                        let bits = cathedral_bitmap_font::glyph(bytes[ch_idx])[dy];
+                        if bits == 0 {
+                            continue;
+                        }
+                        let cell_x = ch_idx as u64 * cell_w;
+                        for col in 0..5u64 {
+                            if bits & (1 << (4 - col)) != 0 {
+                                let run_x0 = (cell_x + col * scale).max(rel_start);
+                                let run_x1 = (cell_x + (col + 1) * scale).min(rel_end);
+                                if run_x0 < run_x1 {
+                                    target[(run_x0 - rel_start) as usize
+                                        ..(run_x1 - rel_start) as usize]
+                                        .fill(0xffffff);
+                                }
+                            }
                         }
                     }
                 }

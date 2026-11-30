@@ -9,7 +9,7 @@ behavior, compatibility and trust consequences, viable alternatives, unresolved
 questions, and acceptance evidence.
 
 IDs are stable and are not reused after removal. The next available ID is
-`0003`. A substantial proposal may have a same-named companion directory. Its
+`0004`. A substantial proposal may have a same-named companion directory. Its
 entry page maps the responsibilities; companion pages do not become independent
 contracts or competing sources of truth.
 
@@ -37,3 +37,8 @@ semantic or trust choice blocking a concrete requirement belongs in
   object identity, content and placement, compares established engine families,
   and defines the first chunk-layout measurements. No engine or disk format is
   selected; sharing, retention and isolation promises remain proposed.
+- [0003: MARKII platform compositor protocol & PerfAware UI stack](0003_markii_platform_ui_and_compositor.md)
+  establishes the two-tier boundary (minimal `platform/` render commands, shared
+  font atlas, input primitives, and raw bitmap slots; optional widget-free thin
+  layout library) and records the PerfAware baseline audit and phased plan toward
+  4K @ 240 Hz (4.167 ms/frame).

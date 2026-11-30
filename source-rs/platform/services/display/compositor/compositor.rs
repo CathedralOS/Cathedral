@@ -2,7 +2,7 @@
 use crate::surface::Surface;
 use cathedral_display_service::composition::{
     Composition,
-    scene::{Client, Rect, Scene, labels::Labels},
+    scene::{Client, DamageList, Rect, Scene, labels::Labels},
 };
 use cathedral_kernel_contracts::user as abi;
 use cathedral_platform_contracts::display;
@@ -164,8 +164,8 @@ impl Compositor {
             wake: [false; 3],
         }
     }
-    fn redraw(&mut self, rect: Rect) {
-        if !rect.valid() {
+    fn redraw_list(&mut self, list: &DamageList) {
+        if list.is_empty() {
             return;
         }
         #[cfg(feature = "trace-input")]
@@ -177,17 +177,27 @@ impl Compositor {
                 .and_then(|o| o.bytes())
                 .unwrap_or(&[])
         });
-        let mut row = [0u32; 256];
-        for y in rect.y..rect.y + rect.h {
-            for x in (rect.x..rect.x + rect.w).step_by(row.len()) {
-                let len = (rect.x + rect.w - x).min(row.len() as u64) as usize;
-                let row = &mut row[..len];
-                self.composition.paint_images(x, y, row, &images);
-                self.output.row(x, y, row);
+        static mut ROW_SCRATCH: [u32; 1920] = [0u32; 1920];
+        let row_scratch = &raw mut ROW_SCRATCH;
+        // SAFETY: Single-threaded compositor redraw; never re-entered.
+        let scratch = unsafe { &mut *row_scratch };
+        for &rect in list.as_slice() {
+            for y in rect.y..rect.y + rect.h {
+                for x in (rect.x..rect.x + rect.w).step_by(scratch.len()) {
+                    let len = (rect.x + rect.w - x).min(scratch.len() as u64) as usize;
+                    let row = &mut scratch[..len];
+                    self.composition.paint_images(x, y, row, &images);
+                    self.output.row(x, y, row);
+                }
             }
         }
         #[cfg(feature = "trace-input")]
         cathedral_user_runtime::time::trace("compositor-redraw-end");
+    }
+    fn redraw(&mut self, rect: Rect) {
+        let mut list = DamageList::empty();
+        list.push(rect);
+        self.redraw_list(&list);
     }
 }
 
