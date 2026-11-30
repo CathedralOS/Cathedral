@@ -1,6 +1,8 @@
 use commands.omg as cmd;
 use damage.omg as dmg;
 use font_lut.omg as font;
+use image_table.omg as img;
+use atlas.omg as atl;
 
 // MARKII Platform Tile-Based Command Stream Executor (100% Pure Omega, ZII).
 //
@@ -1249,6 +1251,377 @@ requires lx0 <= 64u32 && lx1 <= 64u32 && ly <= 64u32 && ly1 <= 64u32
     {
         fill_span(tile, ly * 64u32, lx0, lx1, argb);
         transition { _ -> fill_tile_block(tile, lx0, lx1, ly + 1u32, ly1, argb) }
+    }
+    machine done() {}
+}
+
+// Sub-rect clipped raw bitmap blit from sealed ImageTable slot into a 64x64 L1D tile.
+public machine blit_image_into_tile(
+    tile: @mutable TileBuffer,
+    tile_x: u32,
+    tile_y: u32,
+    c: |cmd|::RenderCommand,
+    tbl: @|img|::ImageTable
+)
+requires tile_x <= 16384u32 && tile_y <= 16384u32
+{
+    let slot: u32 = c.param0 as u32;
+    let tile_clip: |dmg|::DamageRect = |dmg|::DamageRect { x: tile_x, y: tile_y, w: 64u32, h: 64u32 };
+    let r: |dmg|::DamageRect = clip_cmd(c.x, c.y, c.w, c.h, tile_clip);
+    let ok: bool = (slot < 4u32) && |dmg|::rect_valid(r) && (r.x >= tile_x) && (r.y >= tile_y) && (r.w <= 64u32) && (r.h <= 64u32);
+    transition ok {
+        true -> check_slot(tile, tile_x, tile_y, c, tbl, slot, r),
+        _ -> done()
+    }
+    machine check_slot(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        c: |cmd|::RenderCommand,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        r: |dmg|::DamageRect
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && slot < 4u32 && r.x >= tile_x && r.y >= tile_y && r.w <= 64u32 && r.h <= 64u32
+    {
+        let lx0: u32 = r.x - tile_x;
+        let ly0: u32 = r.y - tile_y;
+        let rw: u32 = r.w;
+        let rh: u32 = r.h;
+        let slot_ok: bool = tbl.slots[slot].valid;
+        transition slot_ok {
+            true -> check_bounds(tile, c, tbl, slot, r.x, r.y, rw, rh, lx0, ly0),
+            _ -> done()
+        }
+    }
+    machine check_bounds(
+        tile: @mutable TileBuffer,
+        c: |cmd|::RenderCommand,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        rx: u32,
+        ry: u32,
+        rw: u32,
+        rh: u32,
+        lx0: u32,
+        ly0: u32
+    )
+    requires slot < 4u32
+    {
+        transition (lx0 <= 64u32) && (ly0 <= 64u32) && (rw <= 64u32) && (rh <= 64u32) {
+            true -> enter_blit(tile, c, tbl, slot, rx, ry, rw, rh, lx0, ly0),
+            _ -> done()
+        }
+    }
+    machine enter_blit(
+        tile: @mutable TileBuffer,
+        c: |cmd|::RenderCommand,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        rx: u32,
+        ry: u32,
+        rw: u32,
+        rh: u32,
+        lx0: u32,
+        ly0: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && rw <= 64u32 && rh <= 64u32
+    {
+        transition {
+            _ -> row_loop(
+                tile, tbl, slot, lx0, ly0,
+                min_u32(lx0 + rw, 64u32),
+                min_u32(ly0 + rh, 64u32),
+                (c.param1 as i64) + ((rx as i64) - (c.x as i64)),
+                (c.param2 as i64) + ((ry as i64) - (c.y as i64)),
+                0u32
+            )
+        }
+    }
+    machine row_loop(
+        tile: @mutable TileBuffer,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        lx0: u32,
+        ly0: u32,
+        lx1: u32,
+        ly1: u32,
+        sx_base: i64,
+        sy_base: i64,
+        dy: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && lx1 <= 64u32 && ly1 <= 64u32 && dy <= 64u32
+    {
+        transition (ly0 + dy < ly1) && (dy < 64u32) {
+            true -> col_loop(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, 0u32),
+            _ -> done()
+        }
+    }
+    machine col_loop(
+        tile: @mutable TileBuffer,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        lx0: u32,
+        ly0: u32,
+        lx1: u32,
+        ly1: u32,
+        sx_base: i64,
+        sy_base: i64,
+        dy: u32,
+        dx: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && lx1 <= 64u32 && ly1 <= 64u32 && dy < 64u32 && ly0 + dy < ly1 && dx <= 64u32
+    {
+        transition (lx0 + dx < lx1) && (dx < 64u32) {
+            true -> copy_px(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx),
+            _ -> row_loop(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy + 1u32)
+        }
+    }
+    machine copy_px(
+        tile: @mutable TileBuffer,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        lx0: u32,
+        ly0: u32,
+        lx1: u32,
+        ly1: u32,
+        sx_base: i64,
+        sy_base: i64,
+        dy: u32,
+        dx: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && lx1 <= 64u32 && ly1 <= 64u32 && dy < 64u32 && ly0 + dy < ly1 && dx < 64u32 && lx0 + dx < lx1
+    {
+        let sx: i64 = ((sx_base as +Wrapping) + ((dx as i64) as +Wrapping)) as -Wrapping;
+        let sy: i64 = ((sy_base as +Wrapping) + ((dy as i64) as +Wrapping)) as -Wrapping;
+        let iw: u32 = tbl.slots[slot].width;
+        let ih: u32 = tbl.slots[slot].height;
+        let istride: u32 = tbl.slots[slot].stride;
+        let in_src: bool = (sx >= 0i64) && (sy >= 0i64) && (sx < (iw as i64)) && (sy < (ih as i64)) && (sx < 64i64) && (sy < 64i64) && (istride <= 64u32);
+        transition in_src {
+            true -> compute_idx(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx, sx as u32, sy as u32, istride),
+            _ -> col_loop(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx + 1u32)
+        }
+    }
+    machine compute_idx(
+        tile: @mutable TileBuffer,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        lx0: u32,
+        ly0: u32,
+        lx1: u32,
+        ly1: u32,
+        sx_base: i64,
+        sy_base: i64,
+        dy: u32,
+        dx: u32,
+        sx_u: u32,
+        sy_u: u32,
+        istride: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && lx1 <= 64u32 && ly1 <= 64u32 && dy < 64u32 && ly0 + dy < ly1 && dx < 64u32 && lx0 + dx < lx1 && sx_u < 64u32 && sy_u < 64u32 && istride <= 64u32
+    {
+        let src_idx: u32 = sy_u * istride + sx_u;
+        let dst_idx: u32 = (ly0 + dy) * 64u32 + (lx0 + dx);
+        transition (src_idx < 4096u32) && (dst_idx < 4096u32) {
+            true -> write_px(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx, src_idx, dst_idx),
+            _ -> col_loop(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx + 1u32)
+        }
+    }
+    machine write_px(
+        tile: @mutable TileBuffer,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        lx0: u32,
+        ly0: u32,
+        lx1: u32,
+        ly1: u32,
+        sx_base: i64,
+        sy_base: i64,
+        dy: u32,
+        dx: u32,
+        src_idx: u32,
+        dst_idx: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && lx1 <= 64u32 && ly1 <= 64u32 && dy < 64u32 && ly0 + dy < ly1 && dx < 64u32 && lx0 + dx < lx1 && src_idx < 4096u32 && dst_idx < 4096u32
+    {
+        let argb: u32 = tbl.slots[slot].pixels[src_idx];
+        let a: u32 = argb >> 24u32;
+        let rgb: u32 = argb & 0x00FF_FFFFu32;
+        tile.pixels[dst_idx] = blend_rgb(tile.pixels[dst_idx], rgb, a);
+        transition { _ -> col_loop(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx + 1u32) }
+    }
+    machine done() {}
+}
+
+// Blend a binary direct-indexed grayscale glyph from the shared compositor atlas
+// into a 64x64 L1D tile using 0-IDIV SWAR blend_rgb (zero ASCII decoding).
+public machine blit_atlas_glyph_into_tile(
+    tile: @mutable TileBuffer,
+    tile_x: u32,
+    tile_y: u32,
+    atlas: @|atl|::GrayscaleAtlas,
+    ch: u32,
+    dst_x: i32,
+    dst_y: i32,
+    argb: u32
+)
+requires tile_x <= 16384u32 && tile_y <= 16384u32
+{
+    transition (ch >= 32u32) && (ch < 128u32) {
+        true -> lookup(tile, tile_x, tile_y, atlas, ch - 32u32, dst_x, dst_y, argb),
+        _ -> done()
+    }
+    machine lookup(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        slot: u32,
+        dst_x: i32,
+        dst_y: i32,
+        argb: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && slot < 96u32
+    {
+        let g: |atl|::AtlasGlyph = atlas.glyphs[slot];
+        transition g.valid {
+            true -> row_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, argb & 0x00FF_FFFFu32, (argb >> 24u32) & 0xFFu32, 0u32),
+            _ -> done()
+        }
+    }
+    machine row_loop(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy <= 32u32
+    {
+        transition gy < g.h {
+            true -> col_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, 0u32),
+            _ -> done()
+        }
+    }
+    machine col_loop(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32,
+        gx: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy < 32u32 && gx <= 32u32
+    {
+        transition gx < g.w {
+            true -> step_px(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx),
+            _ -> row_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy + 1u32)
+        }
+    }
+    machine step_px(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32,
+        gx: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy < 32u32 && gx < 32u32
+    {
+        let sx: i64 = (dst_x as i64) + (gx as i64);
+        let sy: i64 = (dst_y as i64) + (gy as i64);
+        let tx64: i64 = tile_x as i64;
+        let ty64: i64 = tile_y as i64;
+        let c_idx: u32 = g.offset + gy * g.w + gx;
+        let in_tile: bool = (sx >= tx64) && (sy >= ty64) && (sx < tx64 + 64i64) && (sy < ty64 + 64i64) && (c_idx < 8192u32);
+        transition in_tile {
+            true -> check_dst(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx, c_idx, (sx - tx64) as u32, (sy - ty64) as u32),
+            _ -> col_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx + 1u32)
+        }
+    }
+    machine check_dst(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32,
+        gx: u32,
+        c_idx: u32,
+        dx_u: u32,
+        dy_u: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy < 32u32 && gx < 32u32 && c_idx < 8192u32
+    {
+        transition (dx_u < 64u32) && (dy_u < 64u32) {
+            true -> compute_dst(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx, c_idx, dx_u, dy_u),
+            _ -> col_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx + 1u32)
+        }
+    }
+    machine compute_dst(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32,
+        gx: u32,
+        c_idx: u32,
+        dx_u: u32,
+        dy_u: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy < 32u32 && gx < 32u32 && c_idx < 8192u32 && dx_u < 64u32 && dy_u < 64u32
+    {
+        let dst_idx: u32 = dy_u * 64u32 + dx_u;
+        transition {
+            _ -> blend_px(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx, c_idx, dst_idx)
+        }
+    }
+    machine blend_px(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32,
+        gx: u32,
+        c_idx: u32,
+        dst_idx: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy < 32u32 && gx < 32u32 && c_idx < 8192u32 && dst_idx < 4096u32
+    {
+        let cov: u32 = atlas.coverage[c_idx] as u32;
+        let eff_a: u32 = (base_a * cov) >> 8u32;
+        tile.pixels[dst_idx] = blend_rgb(tile.pixels[dst_idx], rgb, eff_a);
+        transition { _ -> col_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx + 1u32) }
     }
     machine done() {}
 }

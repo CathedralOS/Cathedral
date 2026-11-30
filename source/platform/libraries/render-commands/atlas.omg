@@ -1,0 +1,113 @@
+// MARKII Platform Binary Direct-Indexed Grayscale Glyph Atlas (100% Pure Omega, ZII).
+//
+// Compositor-owned shared glyph atlas (Proposal 0003):
+// - Direct O(1) lookup by ASCII codepoint (32..=126 -> slot 0..94)
+// - Raw 8-bit linear coverage bytes [0..=255] in a contiguous 8 KiB arena
+// - Zero base-90 ASCII offset decoding, zero `/ 15` divisions, zero per-app atlases
+// - Blends directly through executor::blend_rgb (0-IDIV SWAR fixed-point).
+
+public data AtlasGlyph [copy]
+requires w <= 32u32 && h <= 32u32 && offset <= 8192u32
+{
+    valid: bool;
+    offset: u32;
+    w: u32;
+    h: u32;
+    advance: u32;
+}
+
+public data GrayscaleAtlas
+requires used <= 8192u32
+{
+    glyphs: [AtlasGlyph; 96];
+    coverage: [u8; 8192];
+    used: u32;
+}
+
+// Register a w x h grayscale glyph (0..255 coverage) for ASCII codepoint `ch` (32..127).
+public machine atlas_register_box_glyph(
+    atlas: @mutable GrayscaleAtlas,
+    ch: u32,
+    w: u32,
+    h: u32,
+    advance: u32,
+    edge_cov: u8,
+    fill_cov: u8
+) -> bool
+requires w >= 1u32 && w <= 32u32 && h >= 1u32 && h <= 32u32
+{
+    let size: u32 = w * h;
+    let cur: u32 = atlas.used;
+    let ok: bool = (ch >= 32u32) && (ch < 128u32) && (size <= 8192u32 - cur);
+    transition ok {
+        true -> alloc_and_fill(atlas, ch - 32u32, cur, w, h, advance, size, edge_cov, fill_cov),
+        _ -> (false)
+    }
+
+    machine alloc_and_fill(
+        atlas: @mutable GrayscaleAtlas,
+        slot: u32,
+        base: u32,
+        w: u32,
+        h: u32,
+        advance: u32,
+        size: u32,
+        edge_cov: u8,
+        fill_cov: u8
+    ) -> bool
+    requires slot < 96u32 && base <= 8192u32 && w >= 1u32 && w <= 32u32 && h >= 1u32 && h <= 32u32 && size <= 8192u32 - base
+    {
+        fill_rows(atlas, base, w, h, 0u32, edge_cov, fill_cov);
+        atlas.glyphs[slot] = AtlasGlyph {
+            valid: true,
+            offset: base,
+            w: w,
+            h: h,
+            advance: advance
+        };
+        atlas.used = base + size;
+        true
+    }
+
+    machine fill_rows(atlas: @mutable GrayscaleAtlas, base: u32, w: u32, h: u32, y: u32, edge_cov: u8, fill_cov: u8)
+    requires base <= 8192u32 && w >= 1u32 && w <= 32u32 && h >= 1u32 && h <= 32u32 && y <= h
+    {
+        transition y < h {
+            true -> fill_cols(atlas, base, w, h, y, 0u32, edge_cov, fill_cov),
+            _ -> done()
+        }
+    }
+
+    machine fill_cols(atlas: @mutable GrayscaleAtlas, base: u32, w: u32, h: u32, y: u32, x: u32, edge_cov: u8, fill_cov: u8)
+    requires base <= 8192u32 && w >= 1u32 && w <= 32u32 && h >= 1u32 && h <= 32u32 && y < h && x <= w
+    {
+        transition x < w {
+            true -> put_cov(atlas, base, w, h, y, x, edge_cov, fill_cov),
+            _ -> fill_rows(atlas, base, w, h, y + 1u32, edge_cov, fill_cov)
+        }
+    }
+
+    machine put_cov(atlas: @mutable GrayscaleAtlas, base: u32, w: u32, h: u32, y: u32, x: u32, edge_cov: u8, fill_cov: u8)
+    requires base <= 8192u32 && w >= 1u32 && w <= 32u32 && h >= 1u32 && h <= 32u32 && y < h && x < w
+    {
+        let is_edge: bool = (x == 0u32) || (y == 0u32) || (x + 1u32 == w) || (y + 1u32 == h);
+        let cov: u8 = pick_u8(is_edge, edge_cov, fill_cov);
+        let idx: u32 = base + y * w + x;
+        transition idx < 8192u32 {
+            true -> write_c(atlas, idx, cov, base, w, h, y, x, edge_cov, fill_cov),
+            _ -> fill_cols(atlas, base, w, h, y, x + 1u32, edge_cov, fill_cov)
+        }
+    }
+
+    machine write_c(atlas: @mutable GrayscaleAtlas, idx: u32, cov: u8, base: u32, w: u32, h: u32, y: u32, x: u32, edge_cov: u8, fill_cov: u8)
+    requires idx < 8192u32 && base <= 8192u32 && w >= 1u32 && w <= 32u32 && h >= 1u32 && h <= 32u32 && y < h && x < w
+    {
+        atlas.coverage[idx] = cov;
+        transition { _ -> fill_cols(atlas, base, w, h, y, x + 1u32, edge_cov, fill_cov) }
+    }
+
+    machine pick_u8(cond: bool, a: u8, b: u8) -> u8 {
+        transition cond { true -> (a), _ -> (b) }
+    }
+    machine done() {}
+}

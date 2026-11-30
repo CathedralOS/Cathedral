@@ -2,6 +2,8 @@ use commands.omg as cmd;
 use damage.omg as dmg;
 use executor.omg as exec;
 use layout.omg as lay;
+use image_table.omg as img;
+use atlas.omg as atl;
 use {omega}/language/core/process_authority.omg;
 use {omega}/language/core/process_exit.omg;
 use {system}/console.omg;
@@ -13,7 +15,8 @@ use {system}/console.omg;
 // 2. Persistent 3-slot SlotRing state transitions (Writable -> SealedRead -> Released)
 // 3. Bounded 16-rect disjoint DamageList (opposite corners stay disjoint, overflow collapses)
 // 4. Widget-free Tier-2 layout composing 3 distinct custom button styles + glyph runs
-// 5. PerfAware 4K (3840x2160) tiled execution (10 frames of 18% dirty drag + 1 full 4K frame)
+// 5. Raw bitmap OP_IMAGE_BLIT (sub-rect clipped from ImageTable) & binary GrayscaleAtlas blend
+// 6. PerfAware 4K (3840x2160) tiled execution (10 frames of 18% dirty drag + 1 full 4K frame)
 //    with DCE-proof pixel checksums.
 
 data BenchState {
@@ -21,6 +24,8 @@ data BenchState {
     ring: |cmd|::SlotRing;
     damage: |dmg|::DamageList;
     tile: |exec|::TileBuffer;
+    images: |img|::ImageTable;
+    atlas: |atl|::GrayscaleAtlas;
     line: [u8; 48];
 }
 
@@ -77,7 +82,20 @@ machine verify_all(st: @mutable BenchState) -> bool {
     let danger_idx: u32 = 48u32 * 64u32 + 12u32;
     let px_danger: bool = st.tile.pixels[danger_idx] == 0x00B8_3232u32;
 
-    b0 && b1 && b2 && ring_ok && dmg_disjoint && dmg_coalesce && hit_ok && px_bg && px_danger
+    // 5. Sealed raw bitmap OP_IMAGE_BLIT (sub-rect clipped) & binary GrayscaleAtlas blend
+    |img|::image_slot_init(@mutable st.images, 0u32, 8u32, 8u32);
+    |img|::image_slot_put_px(@mutable st.images, 0u32, 2u32, 2u32, 0xFF33_CC66u32);
+    let blit_cmd: |cmd|::RenderCommand = |cmd|::make_image_blit(0u16, 2u16, 2u16, 50, 50, 4u32, 4u32);
+    |exec|::blit_image_into_tile(@mutable st.tile, 0u32, 0u32, blit_cmd, @st.images);
+    let img_idx: u32 = 50u32 * 64u32 + 50u32;
+    let img_ok: bool = st.tile.pixels[img_idx] == 0x0033_CC66u32;
+
+    let reg_ok: bool = |atl|::atlas_register_box_glyph(@mutable st.atlas, 65u32, 8u32, 10u32, 9u32, 128u8, 255u8);
+    |exec|::blit_atlas_glyph_into_tile(@mutable st.tile, 0u32, 0u32, @st.atlas, 65u32, 20, 20, 0xFFFF_FFFFu32);
+    let atl_idx: u32 = 22u32 * 64u32 + 22u32;
+    let atl_ok: bool = reg_ok && (st.tile.pixels[atl_idx] != 0x0014_161Au32);
+
+    b0 && b1 && b2 && ring_ok && dmg_disjoint && dmg_coalesce && hit_ok && px_bg && px_danger && img_ok && atl_ok
 }
 
 // Build a realistic 4K (3840x2160) UI scene: background + 24 rounded bordered cards + 96 glyphs.
