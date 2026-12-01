@@ -29,7 +29,7 @@ for name, writes in expected.items():
     if actual != writes or 'reaches |assembly|::PortIo' not in text:
         raise SystemExit(name + ': existing ordered write sequence or explicit PortIo changed')
 ack = body('machine complete(')
-if ('requires acknowledgement in |interrupt|::InterruptAcknowledgement::Pending' not in ack
+if ('acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending' not in ack
         or 'ensures timer_acknowledgement_completed(acknowledgement)' not in ack
         or 'asm ensures timer_acknowledgement_completed(acknowledgement)' not in ack):
     raise SystemExit('PIC acknowledgement lifecycle/order changed')
