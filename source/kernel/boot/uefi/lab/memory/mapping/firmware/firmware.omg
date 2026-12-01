@@ -1,5 +1,4 @@
 use {boot_geometry}/address_geometry.omg;
-use memory/profile.omg as boot_profile;
 // A bounded boot inventory, not an allocator. Each distinct physical page has
 // exactly one retained grant; a page used at several translation levels is
 // visited once at each level without issuing duplicate authority. The fixed
@@ -30,12 +29,32 @@ data FirmwareTableInventory {
 }
 
 
+machine install_root(slot: @mutable FirmwareTableSlot, root: |extent|::Extent in |extent|::Extent::Granted)
+crashes Trap
+{
+    let detached: FirmwareTableSlot = $slot;
+    $slot = FirmwareTableSlot::Held { storage: root };
+    transition detached {
+        FirmwareTableSlot::Empty -> done(),
+        FirmwareTableSlot::Held { storage } -> unexpected(storage)
+    }
+
+    machine done() {}
+
+    machine unexpected(storage: |extent|::Extent in |extent|::Extent::Granted)
+    crashes Trap
+    {
+        crash Trap;
+    }
+}
+
 machine begin(root: |extent|::Extent in |extent|::Extent::Granted) -> FirmwareTableInventory
 requires address::Bound == 18446744073709551616
+crashes Trap
 {
     let mutable inventory: FirmwareTableInventory;
     inventory.addresses[0] = |address_geometry|::offset_of(root.base);
-    inventory.roots[0] = FirmwareTableSlot::Held { storage: root };
+    install_root(@mutable inventory.roots[0], root);
     inventory.levels_seen[0] = 16;
     inventory.table_count = 1;
     inventory.queue_levels[0] = 4;
@@ -46,7 +65,7 @@ requires address::Bound == 18446744073709551616
 machine snapshot(inventory: @FirmwareTableInventory, table_index: u64)
     -> |root|::FirmwareRootSnapshot
 requires table_index < 2048
-reaches |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
+reaches |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
     transition @inventory.roots[table_index] {
         FirmwareTableSlot::Held { storage } -> (|root|::snapshot::<|root|::FirmwareMemory>(storage)),
@@ -78,8 +97,18 @@ invokes |extent|::ExtentRootProvider
         let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(
             |extent|::Extent { base: |address_geometry|::address_at(address), length: 4096 }
         ) as + |extent|::Extent::Granted;
-        slot = FirmwareTableSlot::Held { storage: storage };
-        true
+        let detached: FirmwareTableSlot = $slot;
+        $slot = FirmwareTableSlot::Held { storage: storage };
+        transition detached {
+            FirmwareTableSlot::Empty -> true,
+            FirmwareTableSlot::Held { storage as existing } -> unexpected(existing)
+        }
+    }
+
+    machine unexpected(existing: |extent|::Extent in |extent|::Extent::Granted) -> bool
+    crashes Trap
+    {
+        crash Trap;
     }
 }
 
@@ -106,9 +135,9 @@ machine find(inventory: @FirmwareTableInventory, address: u64) -> u64 {
 machine collect(root: |extent|::Extent in |extent|::Extent::Granted, information: @|handoff|::BootInformation,
                                 excluded: @|geometry|::BootGeometry) -> FirmwareTableInventory
 requires address::Bound == 18446744073709551616
-reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 invokes |extent|::ExtentRootProvider
-invokes |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
+invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
     let mutable inventory: FirmwareTableInventory = begin(root);
     let complete: bool = walk(@mutable inventory, information, excluded);
@@ -122,9 +151,9 @@ invokes |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
 machine walk(inventory: @mutable FirmwareTableInventory,
                              information: @|handoff|::BootInformation, excluded: @|geometry|::BootGeometry) -> bool
 requires address::Bound == 18446744073709551616
-reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 invokes |extent|::ExtentRootProvider
-invokes |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
+invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
     transition { _ -> next_table(inventory, information, excluded, 0) }
 

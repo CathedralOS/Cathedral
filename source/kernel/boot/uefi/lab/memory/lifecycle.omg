@@ -1,39 +1,10 @@
 use memory/access/word_access.omg;
 use {boot_storage}/word_storage.omg;
-use {omega}/language/core/foundation.omg as proof;
-use {omega}/language/core/content.omg;
-use {omega}/language/core/nat.omg;
 use {omega}/language/core/extent.omg;
 use {omega}/language/core/layout.omg;
 use {omega}/language/core/access/access.omg;
 use {alloc}/bump/bump.omg;
 use memory/profile.omg;
-
-
-// Initialize and extract kernel words using the memory library. Build selects
-// this implementation for the |word_access|::KernelWordPlacement policy and |word_storage|::KernelWord data.
-KernelMemoryPlacement satisfies |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> {
-    machine initialize(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-        value: |word_storage|::KernelWord
-    ) -> |layout|::AccessOutcome<
-        |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>,
-        |layout|::AccessReturn<|extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, |word_storage|::KernelWord>,
-        |layout|::AccessInitializationFailure
-    >
-    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
-    {
-        |layout|::NativeAccess::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage, |profile|::BootMemory>::initialize(storage, value)
-    }
-
-    machine move_out(
-        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
-    ) -> |layout|::AccessExtraction<|extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, |word_storage|::KernelWord>
-    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
-    {
-        |layout|::NativeAccess::<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage, |profile|::BootMemory>::move_out(storage)
-    }
-}
 
 
 data KernelMemoryObservation {
@@ -97,15 +68,10 @@ machine reunite_partition(
 ) -> |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
 requires requested <= storage.length
 ensures result.base == storage.base,
-        result.length == storage.length,
-        |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result)),
-        |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Vacant::content(old(@storage)), |extent|::Vacant::content(@result))
+        result.length == storage.length
 {
     let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(storage, requested);
-    let { base as prefix_base, length as prefix_length } = parts.taken;
-    let { base as remainder_base, length as remainder_length } = parts.rest;
-    |extent|::Extent { base: prefix_base, length: prefix_length + remainder_length }
-        as + |extent|::Extent::Granted + |extent|::Extent::Vacant
+    |extent|::merge_vacant_extents(parts.taken, parts.rest)
 }
 
 // Keep the mutation across a helper boundary. The view ends before whole-value

@@ -1,6 +1,12 @@
 use memory/access/word_access.omg;
+use memory/access/page_access.omg;
+use memory/access/region_access.omg;
+use {boot_storage}/word_storage.omg;
+use {boot_storage}/page_storage.omg;
+use {boot_storage}/region_storage.omg;
 use lab/memory/inactive_builder.omg;
 use {omega}/build/dependency.omg;
+use {omega}/language/core/assembly.omg;
 use {omega}/language/core/interrupt.omg;
 use {omega}/language/core/extent.omg as core_extent;
 use {omega}/language/core/code_segment.omg;
@@ -12,7 +18,6 @@ use memory/profile.omg;
 use lab/memory/mapping/firmware/root.omg;
 use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/activation.omg;
-use lab/memory/lifecycle.omg;
 use {uefi}/uefi.omg;
 use main.omg;
 use lab/memory/main.omg as kernel_memory;
@@ -41,7 +46,11 @@ machine build(builder: @mutable BuildPlan) {
     _ = Build::dependency(builder, paging_dependency);
     let mutable bootstrap_interrupts_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "interrupts" });
     |dependency|::with_alias(@mutable bootstrap_interrupts_dependency, "bootstrap_interrupts");
-    _ = Build::dependency(builder, bootstrap_interrupts_dependency);
+    let interrupts_reach: [BoundaryServiceReference; 2] = [
+        Build::service::<|assembly|::MachineControl>(builder),
+        Build::service::<|assembly|::PortIo>(builder)
+    ];
+    _ = |dependency|::add(builder, bootstrap_interrupts_dependency, @interrupts_reach[..]);
     Build::select_provider::<|registrar|::BootstrapInterruptRegistrar, |registrar|::CheckedBootstrapInterruptRegistrar>(builder, uefi_x86_64);
     Build::select_representation::<|interrupt|::InterruptAcknowledgement, |entry|::CathedralAcknowledgementRepresentation>(builder);
     Build::select_representation::<|static_interrupt|::StaticInterruptCompletionPermit, |static_interrupt|::StaticInterruptCompletionPermitRepresentation>(builder);
@@ -61,7 +70,11 @@ machine build(builder: @mutable BuildPlan) {
     _ = Build::dependency(builder, facts_dependency);
     let mutable arch_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../arch" });
     |dependency|::with_alias(@mutable arch_dependency, "arch");
-    _ = Build::dependency(builder, arch_dependency);
+    let arch_reach: [BoundaryServiceReference; 2] = [
+        Build::service::<|assembly|::MachineControl>(builder),
+        Build::service::<|assembly|::PortIo>(builder)
+    ];
+    _ = |dependency|::add(builder, arch_dependency, @arch_reach[..]);
     let mutable memory_map_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "firmware/memory_map" });
     |dependency|::with_alias(@mutable memory_map_dependency, "memory_map");
     _ = Build::dependency(builder, memory_map_dependency);
@@ -100,7 +113,18 @@ machine build(builder: @mutable BuildPlan) {
         |layout|::AccessLifecycle<|inactive_builder|::InactivePageTablePlacement, |inactive_builder|::InactivePageTables>,
         |layout|::NativeAccess<|inactive_builder|::InactivePageTablePlacement, |inactive_builder|::InactivePageTables, |inactive_builder|::InactivePageTableStorage, |profile|::BootMemory>
     >(builder, uefi_x86_64);
-    Build::select_provider::<|layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_access|::KernelWord>, |lifecycle|::KernelMemoryPlacement>(builder, uefi_x86_64);
+    Build::select_provider::<
+        |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>,
+        |layout|::NativeAccess<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage, |profile|::BootMemory>
+    >(builder, uefi_x86_64);
+    Build::select_provider::<
+        |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>,
+        |layout|::NativeAccess<|page_access|::KernelPagePlacement, |page_storage|::KernelPage, |page_storage|::KernelPageStorage, |profile|::BootMemory>
+    >(builder, uefi_x86_64);
+    Build::select_provider::<
+        |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
+        |layout|::NativeAccess<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion, |region_storage|::MappingRegionStorage, |profile|::BootMemory>
+    >(builder, uefi_x86_64);
     Build::select_provider::<|core_extent|::ProgramStorageEntry, |core_extent|::ProgramStorageEntryNativeProvider>(builder, uefi_x86_64);
     Build::select_provider::<|program_image|::ProgramImage, |program_image|::ProgramImageNativeProvider>(builder, uefi_x86_64);
     Build::select_provider::<|uefi|::UefiPhysicalEntry<|profile|::BootMemory>, |main|::CathedralBootstrap>(builder, uefi_x86_64);

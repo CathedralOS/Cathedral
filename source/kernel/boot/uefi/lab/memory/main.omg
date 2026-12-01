@@ -1,5 +1,6 @@
 use {boot_geometry}/address_geometry.omg;
 use memory/access/page_access.omg;
+use memory/access/region_access.omg;
 use memory/access/word_access.omg;
 use {boot_storage}/word_storage.omg;
 use {boot_storage}/page_storage.omg;
@@ -7,8 +8,11 @@ use {boot_storage}/region_storage.omg;
 use {omega}/language/core/foundation.omg as proof;
 use {omega}/language/core/content.omg;
 use {omega}/language/core/nat.omg;
+use {omega}/language/core/static_interrupt.omg;
 use {bootstrap_interrupts}/install.omg;
 use {bootstrap_interrupts}/registrar.omg;
+use {bootstrap_interrupts}/table.omg as interrupt_table;
+use {bootstrap_interrupts}/context.omg as interrupt_context;
 // After firmware exit, validate the copied boot record, exercise owned memory,
 // and load the descriptor tables. The final call runs the timer event loop
 // while this activation keeps its memory owners and task-state storage alive.
@@ -33,6 +37,7 @@ use {memory_map}/firmware_root.omg;
 use memory/profile.omg as memory_profile;
 use lab/memory/mapping/firmware/root.omg;
 use lab/memory/mapping/firmware/firmware.omg;
+use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/mapping.omg;
 use lab/memory/mapping/activation.omg;
 
@@ -84,11 +89,16 @@ BootVacantStorageProvider satisfies |extent|::VacantContentTransfer {
 // selecting the entry neither allocates a context nor grants either root.
 machine start(image: |extent|::Extent in |extent|::Extent::Granted, initial_storage: |extent|::Extent in |extent|::Extent::Granted)
 requires address::Bound == 18446744073709551616
-reaches |assembly|::PortIo + |assembly|::MachineControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|memory_profile|::BootMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
+reaches |assembly|::PortIo + |assembly|::MachineControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|memory_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
 invokes |extent|::ExtentRootProvider
 invokes |extent|::VacantContentTransfer
 invokes |layout|::ResourceProfileSupply<|memory_profile|::BootMemory>
+invokes |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory>
+invokes |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
+invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 invokes |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
+invokes |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>
+invokes |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
 invokes |activation|::BootVirtualReservation
 invokes |activation|::BootTranslation
 invokes |segments|::SegmentTablePreparation
@@ -98,6 +108,8 @@ invokes |selectors|::KernelSelectorPreparation
 invokes |code_segment|::CodeSegmentControl
 invokes |data_segment|::DataSegmentControl
 invokes |registrar|::BootstrapInterruptRegistrar
+invokes |static_interrupt|::StaticInterruptTableValidation<|interrupt_table|::BootstrapIdt, |interrupt_table|::table_policy>
+invokes |static_interrupt|::StaticInterruptWork<|interrupt_context|::BootstrapInterruptContext>
 crashes Abort
 crashes Trap
 {
@@ -110,11 +122,16 @@ crashes Trap
 machine enter(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                       initial_storage: |extent|::Extent in |extent|::Extent::Granted)
 requires address::Bound == 18446744073709551616
-reaches |assembly|::PortIo + |assembly|::MachineControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|memory_profile|::BootMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
+reaches |assembly|::PortIo + |assembly|::MachineControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|memory_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
 invokes |extent|::ExtentRootProvider
 invokes |extent|::VacantContentTransfer
 invokes |layout|::ResourceProfileSupply<|memory_profile|::BootMemory>
+invokes |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory>
+invokes |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
+invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 invokes |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
+invokes |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>
+invokes |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
 invokes |activation|::BootVirtualReservation
 invokes |activation|::BootTranslation
 invokes |segments|::SegmentTablePreparation
@@ -124,6 +141,8 @@ invokes |selectors|::KernelSelectorPreparation
 invokes |code_segment|::CodeSegmentControl
 invokes |data_segment|::DataSegmentControl
 invokes |registrar|::BootstrapInterruptRegistrar
+invokes |static_interrupt|::StaticInterruptTableValidation<|interrupt_table|::BootstrapIdt, |interrupt_table|::table_policy>
+invokes |static_interrupt|::StaticInterruptWork<|interrupt_context|::BootstrapInterruptContext>
 crashes Abort
 crashes Trap
 {
@@ -755,7 +774,7 @@ crashes Trap
         let reservation: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(
             |extent|::Extent { base: |address_geometry|::address_at(0x40000000), length: |region_storage|::MAPPING_BYTE_COUNT }
         ) as + |extent|::Extent::Granted;
-        let destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination = |activation|::BootVirtualReservation::reserve(reservation) as = |extent|::Extent::Granted + |activation|::BootVirtualDestination;
+        let destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination = |activation|::BootVirtualReservation::reserve(reservation) as + |extent|::Extent::Granted + |activation|::BootVirtualDestination;
         let attempt: |mapping|::MappingAttempt = |mapping|::run(tables, destination, @inventory, context.firmware_root);
         let retired: bool = |mapping|::retired(@attempt);
         let verified: bool = |mapping|::verified(@attempt);
