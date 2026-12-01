@@ -66,7 +66,11 @@ The deepest trust bottoms out in `{seed, checker, specs, hardware}`:
 
 - **The proof checker.** Omega's own first-party lattice checker, the single
   component that re-checks every code-certificate and proof-certificate before
-  admission. Auditing your own checker is the irreducible core.
+  admission. Auditing your own checker is the irreducible core. As AI-authored
+  proofs scale (demonstrated by Anthropic's November 2026 Lean 4 lattice
+  formalizations), separating the specification surface from proof bodies and
+  replaying proofs in an independent minimal kernel (as `Comparator` + `nanoda`
+  do for Lean) becomes the standard way to harden this leg of the anchor.
 - **The bootstrap seed.** A hand-audited compiler seed, so no trusting-trust
   binary sits in the lineage.
 - **The specifications.** The soft, load-bearing entry. A proof shows
