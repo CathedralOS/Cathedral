@@ -1,4 +1,6 @@
 use {boot_geometry}/address_geometry.omg;
+use memory/profile.omg as boot_profile;
+use {boot_storage}/handoff_storage.omg;
 use firmware/firmware.omg;
 // source/boot/uefi/own_machine.omg
 //
@@ -64,8 +66,8 @@ data KernelRoots {
 // allocated memory and not an Extent. Cathedral advertises 16 KiB first and
 // uses the remaining provision only after an exact EFI_BUFFER_TOO_SMALL result
 // reports a requirement within the fixed ceiling.
-public machine own_machine(context: &mut |firmware|::Main, handle: |uefi|::EfiHandle, table: &|uefi|::EfiSystemTable)
-reaches |boot_services|::BootServices + |core_extent|::ExtentRootProvider + |core_extent|::ProgramStorageEntry + |layout|::ResourceProfileSupply + |assembly|::PortIo + |assembly|::MachineControl
+machine own_machine<'firmware>(context: @mutable |firmware|::Main, handle: |uefi|::EfiHandle, table: @'firmware |uefi|::EfiSystemTable<'firmware>)
+reaches |boot_services|::BootServices + |core_extent|::ExtentRootProvider + |core_extent|::ProgramStorageEntry + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory> + |assembly|::PortIo + |assembly|::MachineControl
 requires address::Bound == 18446744073709551616
 {
     // The boundary vouches the reference shape, not arbitrary firmware field
@@ -76,20 +78,20 @@ requires address::Bound == 18446744073709551616
                table.header.revision >= |uefi|::EFI_MIN_SUPPORTED_REVISION &&
                table.header.header_size >= |uefi|::EFI_SYSTEM_TABLE_REQUIRED_SIZE &&
                table.header.reserved == 0 {
-        true -> validate_boot_services(context, handle, table)
+        true -> validate_boot_services(context, handle, table),
         _    -> idle()
     }
 
-    machine validate_boot_services(context: &mut |firmware|::Main, handle: |uefi|::EfiHandle,
-                                 table: &|uefi|::EfiSystemTable)
+    machine validate_boot_services<'firmware>(context: @mutable |firmware|::Main, handle: |uefi|::EfiHandle,
+                                 table: @'firmware |uefi|::EfiSystemTable<'firmware>)
     requires address::Bound == 18446744073709551616
     {
-        let bs: &|boot_services|::BootServicesTable = table.boot_services;
+        let bs: @|boot_services|::BootServicesTable = table.boot_services;
         transition bs.hdr.signature == |boot_services|::EFI_BOOT_SERVICES_SIGNATURE &&
                    bs.hdr.revision == table.header.revision &&
                    bs.hdr.header_size >= |boot_services|::EFI_BOOT_SERVICES_REQUIRED_SIZE &&
                    bs.hdr.reserved == 0 {
-            true -> refresh_map(context, bs, handle, 0)
+            true -> refresh_map(context, bs, handle, 0),
             _    -> idle()
         }
     }
@@ -97,29 +99,29 @@ requires address::Bound == 18446744073709551616
     // Get a fresh map and its inseparable key. This state is also the only
     // retry target after ExitBootServices reports EFI_INVALID_PARAMETER: the
     // old key and every descriptor-derived candidate are discarded together.
-    machine refresh_map(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine refresh_map(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                       stale_retry_used: u64)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1
     {
         transition { _ -> get_map(context, bs, handle, stale_retry_used, 16384) }
     }
 
-    machine get_map(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine get_map(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                   stale_retry_used: u64,
                   attempted_capacity: u64)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1 && 16384 <= attempted_capacity && attempted_capacity <= 65536
     {
-        let mut map_size: u64 = attempted_capacity; // in = capacity, out = actual/needed
-        let mut key: |boot_services|::MapKey = |boot_services|::MapKey { raw: 0 };
-        let mut desc_size: u64 = 0;                 // out = the RUNTIME descriptor stride
-        let mut desc_version: u32 = 0;
+        let mutable map_size: u64 = attempted_capacity; // in = capacity, out = actual/needed
+        let mutable key: |boot_services|::MapKey = |boot_services|::MapKey { raw: 0 };
+        let mutable desc_size: u64 = 0;                 // out = the RUNTIME descriptor stride
+        let mutable desc_version: u32 = 0;
         let status: |uefi|::EfiStatus = |boot_services|::BootServices::get_memory_map(
             bs,
-            &mut map_size,
-            &mut context.map_buf.bytes,
-            &mut key,
-            &mut desc_size,
-            &mut desc_version
+            @mutable map_size,
+            @mutable context.map_buf.bytes,
+            @mutable key,
+            @mutable desc_size,
+            @mutable desc_version
         );
         let status_code: u64 = status.code;
         context.final_map_size = map_size;
@@ -140,8 +142,8 @@ requires address::Bound == 18446744073709551616
                    map_size <= attempted_capacity && map_size <= 65536 &&
                    map_size % desc_size == 0 {
             true -> walk(context, bs, handle, stale_retry_used,
-                         map_size as u64 in Trapping, desc_size as u64 in Trapping,
-                         key, 0, 0, 0, 0)
+                         map_size as u64 +Trapping, desc_size as u64 +Trapping,
+                         key, 0 as u64 +Trapping, 0, 0, 0 as u64 +Trapping),
             _    -> map_failed(context, bs, handle, stale_retry_used,
                                attempted_capacity, status_code, map_size)
         }
@@ -150,14 +152,14 @@ requires address::Bound == 18446744073709551616
     // Only the exact capacity signal may expand the advertised window, and
     // only once. Key, descriptor size/version, and all buffer contents from the
     // failed call are ignored. A requirement above the static ceiling parks.
-    machine map_failed(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine map_failed(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                      stale_retry_used: u64,
                      attempted_capacity: u64,
                      status_code: u64, required_size: u64)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1 && 16384 <= attempted_capacity && attempted_capacity <= 65536
     {
         transition attempted_capacity == 16384 && status_code == |uefi|::EFI_BUFFER_TOO_SMALL.code && required_size > 16384 && required_size <= 65536 {
-            true -> get_map(context, bs, handle, stale_retry_used, 65536)
+            true -> get_map(context, bs, handle, stale_retry_used, 65536),
             _    -> idle()
         }
     }
@@ -175,28 +177,28 @@ requires address::Bound == 18446744073709551616
     // edge supplies 0; the loop edge proves <= 65496 (65536 buffer bytes minus
     // the 40-byte descriptor footprint) before advancing. `in Trapping` on the walk
     // arithmetic: hostile out-values trip a trap instead of wrapping.
-    machine walk(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine walk(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                stale_retry_used: u64,
                map_size: u64 in Trapping, desc_size: u64 in Trapping, key: |boot_services|::MapKey,
                offset: u64 in Trapping, best_start: u64, best_pages: u64,
                best_offset: u64 in Trapping)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1 && offset <= 65496
     {
-        let descriptor: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(&context.map_buf.bytes, offset);
-        let d: &|memory_map|::EfiMemoryDescriptor = &descriptor;
+        let decoded: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(@context.map_buf.bytes, offset as -Trapping);
+        let d: @|memory_map|::EfiMemoryDescriptor = @decoded;
         let is_free: bool = d.kind == |memory_map|::EFI_CONVENTIONAL_MEMORY &&
                             (d.attribute & |memory_map|::efi_memory_runtime().bits) == 0 &&
                             (d.attribute & |memory_map|::efi_memory_hot_pluggable().bits) == 0 &&
                             (d.attribute & |memory_map|::efi_memory_sp().bits) == 0;
         transition is_free && d.number_of_pages > best_pages {
             true -> step(context, bs, handle, stale_retry_used, map_size, desc_size, key,
-                         offset, d.physical_start, d.number_of_pages, offset)
+                         offset, d.physical_start, d.number_of_pages, offset),
             _    -> step(context, bs, handle, stale_retry_used, map_size, desc_size, key,
                          offset, best_start, best_pages, best_offset)
         }
     }
 
-    machine step(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine step(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                stale_retry_used: u64,
                map_size: u64 in Trapping, desc_size: u64 in Trapping, key: |boot_services|::MapKey,
                offset: u64 in Trapping, best_start: u64, best_pages: u64,
@@ -208,7 +210,7 @@ requires address::Bound == 18446744073709551616
         // DIRECT guard fact for the prover; it costs one always-true compare.
         transition offset + desc_size + desc_size <= map_size && offset + desc_size <= 65496 {
             true -> walk(context, bs, handle, stale_retry_used, map_size, desc_size, key,
-                         offset + desc_size, best_start, best_pages, best_offset)
+                         offset + desc_size, best_start, best_pages, best_offset),
             _    -> validate_candidate(context, bs, handle, stale_retry_used,
                                        map_size, desc_size, key,
                                        best_start, best_pages, best_offset)
@@ -221,7 +223,7 @@ requires address::Bound == 18446744073709551616
     // backing fact. Page-count bounding makes the following multiplication
     // exact; alignment follows the UEFI page contract but is checked rather
     // than trusted from raw descriptor bytes.
-    machine validate_candidate(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine validate_candidate(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                              stale_retry_used: u64,
                              map_size: u64 in Trapping,
                              desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -234,12 +236,12 @@ requires address::Bound == 18446744073709551616
                    best_start % |extent|::PAGE_SIZE == 0 {
             true -> validate_candidate_end(context, bs, handle, stale_retry_used,
                                            map_size, desc_size, key,
-                                           best_start, best_pages, best_offset)
+                                           best_start, best_pages, best_offset),
             _ -> idle()
         }
     }
 
-    machine validate_candidate_end(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine validate_candidate_end(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                                  stale_retry_used: u64,
                                  map_size: u64 in Trapping,
                                  desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -248,16 +250,16 @@ requires address::Bound == 18446744073709551616
                                  best_offset: u64 in Trapping)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1 && 1 <= best_pages && best_pages <= 4503599627370495
     {
-        let checked_pages: u64 in Trapping = best_pages as u64 in Trapping;
+        let checked_pages: u64 in Trapping = best_pages as u64 +Trapping;
         let checked_length: u64 in Trapping = checked_pages * |extent|::PAGE_SIZE;
-        let length: u64 = checked_length as u64;
+        let length: u64 = checked_length as -Trapping;
         let max_address: u64 = 0xFFFF_FFFF_FFFF_FFFF;
         // The selected span must hold the complete handoff packet before we
         // make the irreversible ExitBootServices call.
-        transition length >= |handoff|::BOOT_HANDOFF_BYTES && best_start <= max_address - length {
+        transition length >= |handoff_storage|::BOOT_HANDOFF_BYTES && best_start <= max_address - length {
             true -> prepare_audit(context, bs, handle, stale_retry_used,
                                   map_size, desc_size, key, best_start,
-                                  best_pages, length, best_offset)
+                                  best_pages, length, best_offset),
             _ -> idle()
         }
     }
@@ -270,7 +272,7 @@ requires address::Bound == 18446744073709551616
     // that validation, skip only the selected record's own
     // overlap comparison. Every other range must lie wholly to one side of the
     // chosen conventional span. No ordering assumption is made.
-    machine prepare_audit(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine prepare_audit(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                         stale_retry_used: u64,
                         map_size: u64 in Trapping,
                         desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -278,16 +280,16 @@ requires address::Bound == 18446744073709551616
                         best_offset: u64 in Trapping)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1
     {
-        let checked_start: u64 in Trapping = best_start as u64 in Trapping;
-        let checked_length: u64 in Trapping = length as u64 in Trapping;
+        let checked_start: u64 in Trapping = best_start as u64 +Trapping;
+        let checked_length: u64 in Trapping = length as u64 +Trapping;
         let best_end: u64 in Trapping = checked_start + checked_length;
         transition { _ -> audit_descriptor(context, bs, handle, stale_retry_used,
                                            map_size, desc_size, key, best_start,
                                            best_pages, length, best_end,
-                                           best_offset, 0) }
+                                           best_offset, 0 as u64 +Trapping) }
     }
 
-    machine audit_descriptor(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine audit_descriptor(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                            stale_retry_used: u64,
                            map_size: u64 in Trapping,
                            desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -297,8 +299,8 @@ requires address::Bound == 18446744073709551616
                            audit_offset: u64 in Trapping)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1 && audit_offset <= 65496
     {
-        let descriptor: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(&context.map_buf.bytes, audit_offset);
-        let d: &|memory_map|::EfiMemoryDescriptor = &descriptor;
+        let decoded: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(@context.map_buf.bytes, audit_offset as -Trapping);
+        let d: @|memory_map|::EfiMemoryDescriptor = @decoded;
         transition { _ -> audit_geometry(context, bs, handle, stale_retry_used,
                                          map_size, desc_size, key,
                                          best_start, best_pages, length,
@@ -308,7 +310,7 @@ requires address::Bound == 18446744073709551616
                                          d.number_of_pages) }
     }
 
-    machine audit_geometry(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine audit_geometry(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                          stale_retry_used: u64,
                          map_size: u64 in Trapping,
                          desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -336,12 +338,12 @@ requires address::Bound == 18446744073709551616
                                        best_start, best_pages, length, best_end,
                                        best_offset, audit_offset,
                                        other_start, other_virtual_start,
-                                       other_pages)
+                                       other_pages),
             _ -> idle()
         }
     }
 
-    machine audit_geometry_end(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine audit_geometry_end(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                              stale_retry_used: u64,
                              map_size: u64 in Trapping,
                              desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -353,12 +355,12 @@ requires address::Bound == 18446744073709551616
                              other_pages: u64)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1 && 1 <= other_pages && other_pages <= 4503599627370495
     {
-        let checked_pages: u64 in Trapping = other_pages as u64 in Trapping;
+        let checked_pages: u64 in Trapping = other_pages as u64 +Trapping;
         let checked_length: u64 in Trapping = checked_pages * |extent|::PAGE_SIZE;
-        let other_length: u64 = checked_length as u64;
-        let checked_other_length: u64 in Trapping = other_length as u64 in Trapping;
+        let other_length: u64 = checked_length as -Trapping;
+        let checked_other_length: u64 in Trapping = other_length as u64 +Trapping;
         let last_offset: u64 in Trapping = checked_other_length - 1;
-        let exact_last_offset: u64 = last_offset as u64;
+        let exact_last_offset: u64 = last_offset as -Trapping;
         let max_address: u64 = 0xFFFF_FFFF_FFFF_FFFF;
         transition other_start <= max_address - exact_last_offset &&
                    other_virtual_start <= max_address - exact_last_offset {
@@ -366,14 +368,14 @@ requires address::Bound == 18446744073709551616
                                   map_size, desc_size, key,
                                   best_start, best_pages, length, best_end,
                                   best_offset, audit_offset,
-                                  other_start, last_offset)
+                                  other_start, last_offset),
             _ -> idle()
         }
     }
 
     // The selected record has now passed the same complete descriptor-geometry
     // validation as every other record; skip only its overlap comparison.
-    machine audit_overlap(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine audit_overlap(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                         stale_retry_used: u64,
                         map_size: u64 in Trapping,
                         desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -387,7 +389,7 @@ requires address::Bound == 18446744073709551616
         transition audit_offset == best_offset {
             true -> audit_step(context, bs, handle, stale_retry_used,
                                map_size, desc_size, key, best_start, best_pages,
-                               length, best_end, best_offset, audit_offset)
+                               length, best_end, best_offset, audit_offset),
             _ -> audit_classify(context, bs, handle, stale_retry_used,
                                 map_size, desc_size, key,
                                 best_start, best_pages, length, best_end,
@@ -396,7 +398,7 @@ requires address::Bound == 18446744073709551616
         }
     }
 
-    machine audit_classify(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine audit_classify(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                          stale_retry_used: u64,
                          map_size: u64 in Trapping,
                          desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -407,13 +409,13 @@ requires address::Bound == 18446744073709551616
                          other_start: u64, last_offset: u64 in Trapping)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1
     {
-        let checked_start: u64 in Trapping = other_start as u64 in Trapping;
+        let checked_start: u64 in Trapping = other_start as u64 +Trapping;
         let other_last: u64 in Trapping = checked_start + last_offset;
         transition other_start < best_start {
             true -> audit_left(context, bs, handle, stale_retry_used,
                                map_size, desc_size, key,
                                best_start, best_pages, length, best_end,
-                               best_offset, audit_offset, other_last)
+                               best_offset, audit_offset, other_last),
             _ -> audit_right(context, bs, handle, stale_retry_used,
                              map_size, desc_size, key,
                              best_start, best_pages, length, best_end,
@@ -421,7 +423,7 @@ requires address::Bound == 18446744073709551616
         }
     }
 
-    machine audit_left(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine audit_left(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                      stale_retry_used: u64,
                      map_size: u64 in Trapping,
                      desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -435,12 +437,12 @@ requires address::Bound == 18446744073709551616
         transition other_last < best_start {
             true -> audit_step(context, bs, handle, stale_retry_used,
                                map_size, desc_size, key, best_start, best_pages,
-                               length, best_end, best_offset, audit_offset)
+                               length, best_end, best_offset, audit_offset),
             _ -> idle()
         }
     }
 
-    machine audit_right(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine audit_right(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                       stale_retry_used: u64,
                       map_size: u64 in Trapping,
                       desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -453,12 +455,12 @@ requires address::Bound == 18446744073709551616
         transition other_start >= best_end {
             true -> audit_step(context, bs, handle, stale_retry_used,
                                map_size, desc_size, key, best_start, best_pages,
-                               length, best_end, best_offset, audit_offset)
+                               length, best_end, best_offset, audit_offset),
             _ -> idle()
         }
     }
 
-    machine audit_step(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine audit_step(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                      stale_retry_used: u64,
                      map_size: u64 in Trapping,
                      desc_size: u64 in Trapping, key: |boot_services|::MapKey,
@@ -473,7 +475,7 @@ requires address::Bound == 18446744073709551616
             true -> audit_descriptor(context, bs, handle, stale_retry_used,
                                      map_size, desc_size, key,
                                      best_start, best_pages, length, best_end,
-                                     best_offset, audit_offset + desc_size)
+                                     best_offset, audit_offset + desc_size),
             _ -> prepare_entry(context, bs, handle, stale_retry_used,
                       key, best_start, best_pages, length)
         }
@@ -483,25 +485,25 @@ requires address::Bound == 18446744073709551616
     // This value is numeric evidence only: successful firmware completion and
     // surviving-stack/installation custody still establish the actual roots.
     // A stale key discards this preparation with the map it was derived from.
-    machine prepare_entry(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine prepare_entry(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                         stale_retry_used: u64, key: |boot_services|::MapKey,
                         best_start: u64, best_pages: u64, length: u64)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1
     {
         // The explicit address-model premise proves this captured address
         // fits firmware's 64-bit coordinates; host pointer width is irrelevant.
-        let geometry: |geometry|::BootGeometry = |geometry|::BootGeometry {
-            image_base: context.image_base as u64,
+        let candidate: |geometry|::BootGeometry = |geometry|::BootGeometry {
+            image_base: |address_geometry|::offset_of(context.image_base),
             image_length: context.image_size,
             storage_base: best_start,
             storage_length: length,
         };
         let checked: |geometry|::BootGeometryCheck = |geometry|::exclude_image_suffix(
-            geometry, context.image_retained_start
+            candidate, context.image_retained_start
         );
         transition checked {
             |geometry|::BootGeometryCheck::Ready { geometry } -> exit(context, bs, handle,
-                stale_retry_used, key, best_pages, geometry)
+                stale_retry_used, key, best_pages, geometry),
             |geometry|::BootGeometryCheck::Rejected -> idle()
         }
     }
@@ -511,7 +513,7 @@ requires address::Bound == 18446744073709551616
     // do not grant, discard the old map-derived candidate, and obtain a new map
     // and key before the one permitted retry. Any other firmware error parks
     // unowned.
-    machine exit(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine exit(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                stale_retry_used: u64, key: |boot_services|::MapKey,
                best_pages: u64, geometry: |geometry|::SeparatedBootGeometry)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1
@@ -519,7 +521,7 @@ requires address::Bound == 18446744073709551616
         let exit_status: |uefi|::EfiStatus = |boot_services|::BootServices::exit_boot_services(bs, handle, key);
         let exit_code: u64 = exit_status.code;
         transition exit_code == 0 {
-            true -> own(context, geometry, best_pages)
+            true -> own(context, geometry, best_pages),
             _    -> exit_failed(context, bs, handle, stale_retry_used, exit_code)
         }
     }
@@ -527,12 +529,12 @@ requires address::Bound == 18446744073709551616
     // The first stale key gets the spec-required fresh map/exit pair. A second
     // stale rejection parks: hostile or broken firmware cannot keep Cathedral
     // in an unbounded bootstrap loop, and no rejected transaction can grant.
-    machine exit_failed(context: &mut |firmware|::Main, bs: &|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
+    machine exit_failed(context: @mutable |firmware|::Main, bs: @|boot_services|::BootServicesTable, handle: |uefi|::EfiHandle,
                       stale_retry_used: u64, exit_code: u64)
     requires address::Bound == 18446744073709551616 && stale_retry_used <= 1
     {
         transition stale_retry_used == 0 && exit_code == |uefi|::EFI_INVALID_PARAMETER.code {
-            true -> refresh_map(context, bs, handle, 1)
+            true -> refresh_map(context, bs, handle, 1),
             _    -> idle()
         }
     }
@@ -540,7 +542,7 @@ requires address::Bound == 18446744073709551616
     // Firmware has released the checked ranges. Ask the selected root provider
     // to grant the image prefix and initial allocation before using either.
     // Their numeric addresses and lengths alone do not establish ownership.
-    machine own(context: &mut |firmware|::Main, geometry: |geometry|::SeparatedBootGeometry, best_pages: u64)
+    machine own(context: @mutable |firmware|::Main, geometry: |geometry|::SeparatedBootGeometry, best_pages: u64)
     requires address::Bound == 18446744073709551616
     {
         let image_geometry: |core_extent|::Extent = |core_extent|::Extent {
@@ -551,14 +553,14 @@ requires address::Bound == 18446744073709551616
             base: |address_geometry|::address_at(geometry.storage_base),
             length: geometry.storage_length,
         };
-        let image: |core_extent|::Extent = |core_extent|::ExtentRootProvider::grant(image_geometry);
-        let mut storage: |core_extent|::Extent in |core_extent|::Granted = |core_extent|::ExtentRootProvider::grant(storage_geometry);
-        let published: bool = |handoff|::BootHandoff::publish(&mut storage, &context.map_buf.bytes,
+        let image: |core_extent|::Extent in |core_extent|::Granted = |core_extent|::ExtentRootProvider::grant(image_geometry) as + |core_extent|::Granted;
+        let mutable storage: |core_extent|::Extent in |core_extent|::Granted = |core_extent|::ExtentRootProvider::grant(storage_geometry) as + |core_extent|::Granted;
+        let published: bool = |handoff|::publish(@mutable storage, @context.map_buf.bytes,
             context.final_map_size, context.final_descriptor_size,
-            context.image_base as u64, context.image_size, context.image_retained_start);
+            |address_geometry|::offset_of(context.image_base), context.image_size, context.image_retained_start);
         let roots: KernelRoots = KernelRoots { image: image, initial_storage: storage };
         transition published {
-            true -> serial_init(roots, best_pages as u64 in Trapping)
+            true -> serial_init(roots, best_pages as u64 +Trapping),
             _ -> retain_roots(roots)
         }
     }
@@ -581,7 +583,7 @@ requires address::Bound == 18446744073709551616
         asm { out 1019, 3 }     // LCR: 8N1, DLAB off
         asm { out 1018, 7 }     // FCR: enable + clear both FIFOs
         asm { out 1020, 11 }    // MCR: DTR | RTS | OUT2
-        transition { _ -> to_mib(roots, best_pages, 0) }
+        transition { _ -> to_mib(roots, best_pages, 0 as u64 +Trapping) }
     }
 
     // Count MiB in groups of 256 pages. Stop at 100000 MiB because every larger
@@ -590,8 +592,8 @@ requires address::Bound == 18446744073709551616
     machine to_mib(roots: KernelRoots,
                  pages: u64 in Trapping, mib: u64 in Trapping) {
         transition pages >= 256 && mib < 100000 {
-            true -> to_mib(roots, pages - 256, mib + 1)
-            _    -> owned_wait(roots, mib, MAX_UART_STATUS_POLLS)
+            true -> to_mib(roots, pages - 256, mib + 1),
+            _    -> owned_wait(roots, mib, MAX_UART_STATUS_POLLS as u64 +Trapping)
         }
     }
 
@@ -604,17 +606,17 @@ requires address::Bound == 18446744073709551616
     // and enters the kernel without writing into a busy transmitter.
     machine owned_wait(roots: KernelRoots, mib: u64 in Trapping,
                      remaining_polls: u64 in Trapping) {
-        let mut lsr: u8 = 0;
+        let mutable lsr: u8 = 0;
         asm { in lsr, 1021 }
         transition (lsr & 32) == 0 {
-            true -> owned_wait_busy(roots, mib, remaining_polls)
+            true -> owned_wait_busy(roots, mib, remaining_polls),
             _    -> owned_send(roots, mib)
         }
     }
     machine owned_wait_busy(roots: KernelRoots, mib: u64 in Trapping,
                           remaining_polls: u64 in Trapping) {
         transition remaining_polls > 1 {
-            true -> owned_wait(roots, mib, remaining_polls - 1)
+            true -> owned_wait(roots, mib, remaining_polls - 1),
             _    -> enter_kernel(roots)
         }
     }
@@ -625,22 +627,22 @@ requires address::Bound == 18446744073709551616
         asm { out 1016, 101 }   // 'e'
         asm { out 1016, 100 }   // 'd'
         asm { out 1016, 32 }    // ' '
-        transition { _ -> digits_wait(roots, mib, MAX_UART_STATUS_POLLS) }
+        transition { _ -> digits_wait(roots, mib, MAX_UART_STATUS_POLLS as u64 +Trapping) }
     }
 
     machine digits_wait(roots: KernelRoots, mib: u64 in Trapping,
                       remaining_polls: u64 in Trapping) {
-        let mut lsr: u8 = 0;
+        let mutable lsr: u8 = 0;
         asm { in lsr, 1021 }
         transition (lsr & 32) == 0 {
-            true -> digits_wait_busy(roots, mib, remaining_polls)
+            true -> digits_wait_busy(roots, mib, remaining_polls),
             _    -> report_size(roots, mib)
         }
     }
     machine digits_wait_busy(roots: KernelRoots, mib: u64 in Trapping,
                            remaining_polls: u64 in Trapping) {
         transition remaining_polls > 1 {
-            true -> digits_wait(roots, mib, remaining_polls - 1)
+            true -> digits_wait(roots, mib, remaining_polls - 1),
             _    -> enter_kernel(roots)
         }
     }
@@ -650,7 +652,7 @@ requires address::Bound == 18446744073709551616
     // a non-digit byte.
     machine report_size(roots: KernelRoots, mib: u64 in Trapping) {
         transition mib <= 99999 {
-            true -> ten_thousands(roots, mib, 0)
+            true -> ten_thousands(roots, mib, 0 as u64 +Trapping),
             _ -> oversized_mib(roots)
         }
     }
@@ -671,100 +673,144 @@ requires address::Bound == 18446744073709551616
     // route receives only values that fit its five decimal places.
     machine ten_thousands(roots: KernelRoots,
                         rest: u64 in Trapping, count: u64 in Trapping)
-    requires count <= 9 && embed(rest) + embed(count) * 10000 <= 99999
+    requires count <= 9
     {
-        transition rest >= 10000 {
-            true -> ten_thousands(roots, rest - 10000, count + 1)
+        transition rest >= 10000 && count < 9 {
+            true -> ten_thousands(roots, rest - 10000, count + 1),
             _    -> ten_thousands_emit(roots, rest, count)
         }
     }
     machine ten_thousands_emit(roots: KernelRoots,
-                             rest: u64 in Trapping, count: u64 in Trapping) {
+                             rest: u64 in Trapping, count: u64 in Trapping)
+    requires count <= 9
+    {
+        transition rest <= 9999 {
+            true -> ten_thousands_checked(roots, rest, count),
+            _    -> oversized_mib(roots)
+        }
+    }
+    machine ten_thousands_checked(roots: KernelRoots,
+                                rest: u64 in Trapping, count: u64 in Trapping)
+    requires rest <= 9999 && count <= 9
+    {
         transition count == 0 {
-            true -> thousands(roots, rest, 0, 0)
+            true -> thousands(roots, rest, 0 as u64 +Trapping, 0),
             _    -> ten_thousands_digit(roots, rest, 48 + count)
         }
     }
     machine ten_thousands_digit(roots: KernelRoots,
                               rest: u64 in Trapping, digit: u64 in Trapping)
-    requires 48 <= digit && digit <= 57
+    requires rest <= 9999 && 48 <= digit && digit <= 57
     {
-        let byte: u8 = digit as u8;
+        let byte: u8 = digit as -Trapping as u8;
         asm { out 1016, byte }
-        transition { _ -> thousands(roots, rest, 0, 1) }
+        transition { _ -> thousands(roots, rest, 0 as u64 +Trapping, 1) }
     }
 
     machine thousands(roots: KernelRoots, rest: u64 in Trapping,
                     count: u64 in Trapping, printed: u64)
-    requires count <= 9 && embed(rest) + embed(count) * 1000 <= 9999
+    requires count <= 9
     {
-        transition rest >= 1000 {
-            true -> thousands(roots, rest - 1000, count + 1, printed)
+        transition rest >= 1000 && count < 9 {
+            true -> thousands(roots, rest - 1000, count + 1, printed),
             _    -> thousands_emit(roots, rest, count, printed)
         }
     }
     machine thousands_emit(roots: KernelRoots, rest: u64 in Trapping,
-                         count: u64 in Trapping, printed: u64) {
+                         count: u64 in Trapping, printed: u64)
+    requires count <= 9
+    {
+        transition rest <= 999 {
+            true -> thousands_checked(roots, rest, count, printed),
+            _    -> oversized_mib(roots)
+        }
+    }
+    machine thousands_checked(roots: KernelRoots, rest: u64 in Trapping,
+                            count: u64 in Trapping, printed: u64)
+    requires rest <= 999 && count <= 9
+    {
         transition count == 0 && printed == 0 {
-            true -> hundreds(roots, rest, 0, 0)
+            true -> hundreds(roots, rest, 0 as u64 +Trapping, 0),
             _    -> thousands_digit(roots, rest, 48 + count)
         }
     }
     machine thousands_digit(roots: KernelRoots,
                           rest: u64 in Trapping, digit: u64 in Trapping)
-    requires 48 <= digit && digit <= 57
+    requires rest <= 999 && 48 <= digit && digit <= 57
     {
-        let byte: u8 = digit as u8;
+        let byte: u8 = digit as -Trapping as u8;
         asm { out 1016, byte }
-        transition { _ -> hundreds(roots, rest, 0, 1) }
+        transition { _ -> hundreds(roots, rest, 0 as u64 +Trapping, 1) }
     }
 
     machine hundreds(roots: KernelRoots, rest: u64 in Trapping,
                    count: u64 in Trapping, printed: u64)
-    requires count <= 9 && embed(rest) + embed(count) * 100 <= 999
+    requires count <= 9
     {
-        transition rest >= 100 {
-            true -> hundreds(roots, rest - 100, count + 1, printed)
+        transition rest >= 100 && count < 9 {
+            true -> hundreds(roots, rest - 100, count + 1, printed),
             _    -> hundreds_emit(roots, rest, count, printed)
         }
     }
     machine hundreds_emit(roots: KernelRoots, rest: u64 in Trapping,
-                        count: u64 in Trapping, printed: u64) {
+                        count: u64 in Trapping, printed: u64)
+    requires count <= 9
+    {
+        transition rest <= 99 {
+            true -> hundreds_checked(roots, rest, count, printed),
+            _    -> oversized_mib(roots)
+        }
+    }
+    machine hundreds_checked(roots: KernelRoots, rest: u64 in Trapping,
+                           count: u64 in Trapping, printed: u64)
+    requires rest <= 99 && count <= 9
+    {
         transition count == 0 && printed == 0 {
-            true -> tens(roots, rest, 0, 0)
+            true -> tens(roots, rest, 0 as u64 +Trapping, 0),
             _    -> hundreds_digit(roots, rest, 48 + count)
         }
     }
     machine hundreds_digit(roots: KernelRoots,
                          rest: u64 in Trapping, digit: u64 in Trapping)
-    requires 48 <= digit && digit <= 57
+    requires rest <= 99 && 48 <= digit && digit <= 57
     {
-        let byte: u8 = digit as u8;
+        let byte: u8 = digit as -Trapping as u8;
         asm { out 1016, byte }
-        transition { _ -> tens(roots, rest, 0, 1) }
+        transition { _ -> tens(roots, rest, 0 as u64 +Trapping, 1) }
     }
 
     machine tens(roots: KernelRoots, rest: u64 in Trapping,
                count: u64 in Trapping, printed: u64)
-    requires count <= 9 && embed(rest) + embed(count) * 10 <= 99
+    requires count <= 9
     {
-        transition rest >= 10 {
-            true -> tens(roots, rest - 10, count + 1, printed)
+        transition rest >= 10 && count < 9 {
+            true -> tens(roots, rest - 10, count + 1, printed),
             _    -> tens_emit(roots, rest, count, printed)
         }
     }
     machine tens_emit(roots: KernelRoots, rest: u64 in Trapping,
-                    count: u64 in Trapping, printed: u64) {
+                    count: u64 in Trapping, printed: u64)
+    requires count <= 9
+    {
+        transition rest <= 9 {
+            true -> tens_checked(roots, rest, count, printed),
+            _    -> oversized_mib(roots)
+        }
+    }
+    machine tens_checked(roots: KernelRoots, rest: u64 in Trapping,
+                       count: u64 in Trapping, printed: u64)
+    requires rest <= 9 && count <= 9
+    {
         transition count == 0 && printed == 0 {
-            true -> ones_digit(roots, 48 + rest)
+            true -> ones_digit(roots, 48 + rest),
             _    -> tens_digit(roots, rest, 48 + count)
         }
     }
     machine tens_digit(roots: KernelRoots,
                      rest: u64 in Trapping, digit: u64 in Trapping)
-    requires 48 <= digit && digit <= 57
+    requires rest <= 9 && 48 <= digit && digit <= 57
     {
-        let byte: u8 = digit as u8;
+        let byte: u8 = digit as -Trapping as u8;
         asm { out 1016, byte }
         transition { _ -> ones_digit(roots, 48 + rest) }
     }
@@ -774,7 +820,7 @@ requires address::Bound == 18446744073709551616
     machine ones_digit(roots: KernelRoots, digit: u64 in Trapping)
     requires 48 <= digit && digit <= 57
     {
-        let byte: u8 = digit as u8;
+        let byte: u8 = digit as -Trapping as u8;
         asm { out 1016, byte }
         transition { _ -> tail_send(roots) }
     }
@@ -818,7 +864,7 @@ requires address::Bound == 18446744073709551616
 //      through their FIELDS at plan offsets, and the table pointer stays OFF
 //      the wire (EFI table services take no This — protocol methods like
 //      output_string do, and stay This-call `VtableField` bindings).
-//   3. Recast at a runtime offset — `&context.map_buf.bytes[offset] as &EfiMemoryDescriptor`
+//   3. Recast at a runtime offset — `&context.map_buf.bytes[offset] as @EfiMemoryDescriptor`
 //      is the §5b borrow-recast, indexed by a runtime `offset` with a runtime
 //      `desc_size` stride, bounds-guarded on the transitions.
 //   4. A large static buffer field ([u8; 65536]) with a smaller runtime capacity

@@ -16,6 +16,10 @@ remain unfinished.
 
 The [hosted boot policy checks](../../../../tools/boot-harness/README.md#hosted-boot-policy-checks) run the geometry, paging and firmware-map code on Linux independently of a firmware boot.
 
+The boot kernel uses Omega’s `allocation_bump` package for its bounded extent strategy. This requires [Omega #6945](https://github.com/CathedralOS/Omega/pull/6945).
+
+The [storage package](../policy/storage) and [cloned table layout](../policy/x86_64-paging/table_storage.omg) own the fixed sizes, alignments and field offsets for their records. The [layout canary](../../../../tools/boot-harness/storage-layout/main.omg) checks the sizes and alignments of all eight representations through an external consumer. The boot owner defines the [access policies](memory/access) for its retained memory. The active firmware page table has a read-only external view. The cloned hardware tables and the temporary mapping each use an external read/write view.
+
 Start at [main.omg](main.omg), the selected physical firmware arrival. It
 validates the table and enters [firmware discovery](firmware/firmware.omg), then
 [ownership](firmware/ownership/ownership.omg) for the final map/exit/grant
@@ -25,7 +29,7 @@ transaction. [handoff](handoff/handoff.omg) owns the copied boot record; the
 The semantic continuation is currently the [memory lab](lab/memory/main.omg),
 not a normal task-starting kernel. Its [mapping entrance](lab/memory/mapping/mapping.omg)
 descends into clone/program/activate/retire checks. The build selects that
-continuation through `Kernel::start`, which owns ordinary local kernel state.
+continuation through `start`, which owns ordinary local kernel state.
 The qualification records which image and dependency pins produced each timer
 result, together with any remaining ordinary-build checks.
 The [native-boot note](../../../../TASKS_RUST.md#native-omega-boot-qualification-after-the-structure-pass)
@@ -34,16 +38,16 @@ original compiler and source identities.
 
 This directory contains Cathedral's boot source and a bounded physical-entry
 ladder. `build.omg` selects `CathedralBootstrap` for firmware arrival and binds
-the target's semantic slot to `Kernel::start(image, initial_storage)`. The entry
+the target's semantic slot to `start(image, initial_storage)`. The entry
 creates a zero-initialized local `KernelState` and explicitly lends it to
-`Kernel::enter(context, image, initial_storage)`.
+`enter(context, image, initial_storage)`.
 `main.omg` validates the incoming table header and invokes the checked
 sequence in `firmware/firmware.omg`. That sequence greets, discovers LoadedImage geometry, and enters
 the map/exit/report implementation in `firmware/ownership/ownership.omg`. After successful
 ExitBootServices it grants both retained roots, writes the final-map handoff
 packet into initial storage, and calls `ProgramStorageEntry`.
 The explicitly selected native provider transfers them to the exact
-Build-selected `Kernel::start`. Its ordinary call to `Kernel::enter` checks the
+Build-selected `start`. Its ordinary call to `enter` checks the
 local context, copies and checks
 the handoff packet, records root lengths and reports arrival. It then admits vacancy for the fresh initial-storage
 root, partitions 4096 bytes, splits and reunites that prefix at zero, half, and
@@ -66,7 +70,7 @@ acceptance requires the timer line too. The six-marker baseline reported 35 MiB 
 QEMU/OVMF using Omega `9e04918b1d1`. The current source requires Omega's exact address-model
 typing, representation-recast effect tracking and occurrence-local state-prefix
 checking, in addition to the canonical `ProgramStorageEntryNativeProvider`,
-ordinary local context in `Kernel::start` and the private entry stack. The
+ordinary local context in `start` and the private entry stack. The
 current fresh-image result is recorded separately in [qualification.md](../../../../wiki/boot/omega_uefi_qualification.md). The memory step additionally
 requires preserved result-membership contracts through provider settlement and
 linear returns. The ownership report occurs only after successful ExitBootServices;
@@ -82,10 +86,10 @@ entry bridges and the target reserve. The foreign leaves retain their default
 contract does not assume a 128 KiB firmware stack: it admits only the incoming
 return-address slot before the image-backed private stack is installed.
 The active stack remains retained storage and is excluded from the image
-extent supplied to `Kernel::enter`.
+extent supplied to `enter`.
 
-`Kernel::start` owns a zero-initialized local `KernelState` on that private
-stack and passes its mutable reference explicitly to `Kernel::enter`. The
+`start` owns a zero-initialized local `KernelState` on that private
+stack and passes its mutable reference explicitly to `enter`. The
 installed entry contract supplies only the image and initial-storage roots;
 Build selection does not allocate the context. The kernel refuses to report
 entry if its entered flag or either initial root-length field is nonzero.
@@ -186,7 +190,7 @@ The final optimized producer (`opt_level=1`, `nightly-2026-09-04`, SHA256
 ran `--prepare --smoke` against Cathedral `1687e07b`. It passes that call and
 stops in package candidate checking with 18 domain-evidence diagnostics:
 retaining `Granted` on initial storage after `BootHandoff::publish`, forwarding
-qualified variant payloads in `Kernel::enter::admit_firmware_root`, and retaining
+qualified variant payloads in `enter::admit_firmware_root`, and retaining
 the table grant after `MappingHandoff::program`. No fresh image is produced and
 QEMU is not started. Subsequent Cathedral main `4f163da2` changes the Rust
 desktop and distribution UI library, not these boot sources or harness inputs.
@@ -332,7 +336,7 @@ the provider's external backing premise independently.
 ## Retained inactive page tables
 
 After `Page ready`, the kernel passes the remaining vacant tail to the
-x86-64 [page-table builder](../../arch/isa/x86_64/memory/memory.omg) and lends the existing resident
+x86-64 [page-table builder](lab/memory/inactive_builder.omg) and lends the existing resident
 page as the target. Four consecutive aligned pages hold PML4, PDPT, PD and PT
 words. Four Stable array permissions cover their 2048 slots; the builder uses
 the shared hardware-facts codec rather than relying on ordinary record layout.
@@ -356,7 +360,7 @@ must retain its storage even when earlier partial transfers retire live facts.
 `lab/memory/mapping/firmware/root.omg` copies a qualified 4096-byte page through a read-only
 External placed view. It retains the view through the copying states and
 returns an ordinary 512-word snapshot; the caller keeps the original extent.
-`PageFrame::prepare` exercises it on the known resident page before extraction,
+`prepare` in the [page lab](lab/memory/page.omg) exercises it on the known resident page before extraction,
 checking 29 and 97 at its endpoints and zero in every interior slot. Only a
 valid snapshot permits `Page ready`. A fresh QEMU image with the snapshot
 oracle changed to require 98 stops after `Memory paired`.

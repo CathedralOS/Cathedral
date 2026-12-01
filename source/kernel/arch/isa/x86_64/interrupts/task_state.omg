@@ -16,17 +16,17 @@ use {facts}/x86_descriptor_bytes.omg;
 // complete exception floor is installed. This call itself leaves cached code
 // and data selections unchanged.
 public boundary trait TaskStatePreparation {
-    machine activate(storage: &mut TaskStateStorage) -> bool
+    machine activate(storage: @mutable TaskStateStorage) -> bool
     requires address::Bound == 18446744073709551616
-    reaches |assembly|::MachineControl + |task_register|::TaskRegisterControl
+    reaches |assembly|::MachineControl
     invokes |task_register|::TaskRegisterControl
     crashes Abort;
 }
 
 public BootstrapTaskStatePreparation satisfies TaskStatePreparation {
-    machine activate(storage: &mut TaskStateStorage) -> bool
+    machine activate(storage: @mutable TaskStateStorage) -> bool
     requires address::Bound == 18446744073709551616
-    reaches |assembly|::MachineControl + |task_register|::TaskRegisterControl
+    reaches |assembly|::MachineControl
     invokes |task_register|::TaskRegisterControl
     crashes Abort
     { activate_task(storage) }
@@ -45,9 +45,9 @@ public data TaskStateStorage {
     after: u64;
 }
 
-machine activate_task(storage: &mut TaskStateStorage) -> bool
+machine activate_task(storage: @mutable TaskStateStorage) -> bool
 requires address::Bound == 18446744073709551616
-reaches |assembly|::MachineControl + |task_register|::TaskRegisterControl
+reaches |assembly|::MachineControl
 invokes |task_register|::TaskRegisterControl
 crashes Abort
 {
@@ -56,10 +56,10 @@ crashes Abort
     storage.before = 0x13579BDF2468ACE0;
     storage.after = 0xFEDCBA9876543210;
     storage.gdt_after = 0xBADC0FFEE0DDF00D;
-    let double_fault_top: u64 = (address_of(&storage.double_fault_stack[512]) as u64) & 0xFFFFFFFFFFFFFFF0;
-    let nmi_top: u64 = (address_of(&storage.nmi_stack[512]) as u64) & 0xFFFFFFFFFFFFFFF0;
-    let machine_check_top: u64 = (address_of(&storage.machine_check_stack[512]) as u64) & 0xFFFFFFFFFFFFFFF0;
-    let irq_top: u64 = (address_of(&storage.irq_stack[512]) as u64) & 0xFFFFFFFFFFFFFFF0;
+    let double_fault_top: u64 = address_offset(address_of(@storage.double_fault_stack[512])) & 0xFFFFFFFFFFFFFFF0;
+    let nmi_top: u64 = address_offset(address_of(@storage.nmi_stack[512])) & 0xFFFFFFFFFFFFFFF0;
+    let machine_check_top: u64 = address_offset(address_of(@storage.machine_check_stack[512])) & 0xFFFFFFFFFFFFFFF0;
+    let irq_top: u64 = address_offset(address_of(@storage.irq_stack[512])) & 0xFFFFFFFFFFFFFFF0;
     // Preserve Cathedral's typed table and its existing explicit hardware codec.
     // Both remain owned; changing the typed value later would require a new
     // encoding before the CPU could consume it.
@@ -70,35 +70,35 @@ crashes Abort
         interrupt_stack_table: [double_fault_top, nmi_top, machine_check_top, irq_top, 0, 0, 0],
         reserved_3: 0, reserved_4: 0, iomap_base: 104,
     };
-    storage.task_bytes = |x86_descriptor_bytes|::encode_TaskStateSegment(&storage.task);
-    let task_base: u64 = address_of(&storage.task_bytes[0]) as u64;
+    storage.task_bytes = |x86_descriptor_bytes|::encode_TaskStateSegment(@storage.task);
+    let task_base: u64 = address_offset(address_of(@storage.task_bytes[0]));
     storage.gdt[0] = 0;
     storage.gdt[1] = 0x00AF9B000000FFFF;
     storage.gdt[2] = 0x00CF93000000FFFF;
     storage.gdt[3] = 103 | ((task_base & 0xFFFFFF) << 16)
         | (0x89u64 << 40) | (((task_base >> 24) & 255) << 56);
     storage.gdt[4] = task_base >> 32;
-    let table_base: u64 = address_of(&storage.gdt[0]) as u64;
+    let table_base: u64 = address_offset(address_of(@storage.gdt[0]));
     let desired: [u8; 10] = gdtr_bytes(39, table_base);
     asm { cli }
-    asm clobbers r10 { lgdt &desired }
+    asm clobbers r10 { lgdt @desired }
 
     // The compiler operation checks the current GDTR and this descriptor
     // against these exact borrowed owners before it can issue LTR.
-    let activated: bool = |task_register|::TaskRegisterControl::activate<5>(
-        &mut storage.gdt, &storage.task_bytes, 24);
+    let activated: bool = |task_register|::TaskRegisterControl::activate::<5>(
+        @mutable storage.gdt, @storage.task_bytes, 24);
     activated && task_state_selected(storage)
 }
 
 // Later bootstrap operations recheck the same retained table and guards after
 // changing CPU selections; an earlier observation cannot stand in for this read.
-public machine task_state_selected(storage: &TaskStateStorage) -> bool
+public machine task_state_selected(storage: @TaskStateStorage) -> bool
 requires address::Bound == 18446744073709551616
-reaches |assembly|::MachineControl + |task_register|::TaskRegisterControl
+reaches |assembly|::MachineControl
 invokes |task_register|::TaskRegisterControl
 {
     let selected: u16 = |task_register|::TaskRegisterControl::selector();
-    let task_base: u64 = address_of(&storage.task_bytes[0]) as u64;
+    let task_base: u64 = address_offset(address_of(@storage.task_bytes[0]));
     let busy_descriptor: u64 = 103 | ((task_base & 0xFFFFFF) << 16)
         | (0x8Bu64 << 40) | (((task_base >> 24) & 255) << 56);
     selected == 24
@@ -110,6 +110,13 @@ invokes |task_register|::TaskRegisterControl
         && storage.gdt_after == 0xBADC0FFEE0DDF00D
         && storage.before == 0x13579BDF2468ACE0
         && storage.after == 0xFEDCBA9876543210
+}
+
+machine address_offset(value: address) -> u64
+requires address::Bound == 18446744073709551616
+{
+    let origin: address = 0;
+    value - origin
 }
 
 machine gdtr_bytes(limit: u16, base: u64) -> [u8; 10] {

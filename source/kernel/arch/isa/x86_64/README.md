@@ -1,6 +1,6 @@
 # x86-64 mechanisms
 
-[Memory](memory/memory.omg) starts at `PageTableBuilder::prepare`: reserve aligned
+[UEFI inactive table construction](../../../boot/uefi/lab/memory/inactive_builder.omg) starts at `prepare`: reserve aligned
 backing, derive the selected address coordinates, populate four tables, and check
 the retained result. The x86-64 boot policy implements [CPU profile checks](../../../boot/policy/x86_64-paging/profile.omg),
 [numeric path cloning](../../../boot/policy/x86_64-paging/clone.omg) and [walk classification](../../../boot/policy/x86_64-paging/walk.omg).

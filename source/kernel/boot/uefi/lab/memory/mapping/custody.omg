@@ -1,4 +1,5 @@
 use {boot_geometry}/address_geometry.omg;
+use memory/access/table_access.omg;
 use {paging}/clone.omg;
 use {paging}/geometry.omg;
 use {paging}/walk.omg;
@@ -8,11 +9,9 @@ use {omega}/language/core/access/access.omg;
 use lab/memory/mapping/firmware/firmware.omg;
 use lab/memory/mapping/firmware/root.omg;
 
-data MappingHandoff {}
 
 public data HardwareTableMemory {}
 public boundary trait HardwareTableSupply: |layout|::ResourceProfileSupply<HardwareTableMemory> {}
-public data HardwareTablePlacement {}
 
 // This occurrence covers only the four owned replacement pages after their
 // Stable resident has been extracted and every construction loan has ended.
@@ -20,11 +19,11 @@ public data HardwareTablePlacement {}
 // The backing remains identity mapped and retained, but never Stable. The boot
 // provider admits that exact phase/range, not arbitrary Granted geometry.
 HardwareTableProfileProvider satisfies HardwareTableSupply {
-    machine profile(storage: &|extent|::Extent in |extent|::Granted) -> |layout|::ResourceProfile {
+    machine profile(storage: @|extent|::Extent in |extent|::Extent::Granted) -> |layout|::ResourceProfile {
         let services: [u64; 32];
-        let mut transfers: [|layout|::TransferRule; 16];
+        let mutable transfers: [|layout|::TransferRule; 16];
         transfers[0] = |layout|::TransferRule { width_bits: 64, alignment_bytes: 8 };
-        let mut regions: [|layout|::ResourceRegion; 32];
+        let mutable regions: [|layout|::ResourceRegion; 32];
         regions[0] = |layout|::ResourceRegion {
             range: |layout|::RelativeRange { offset: 0, length: storage.length },
             peer: |layout|::PeerWritability::HostileShared,
@@ -40,79 +39,58 @@ HardwareTableProfileProvider satisfies HardwareTableSupply {
     }
 }
 
-machine HardwareTablePlacement::plan(schema: |layout|::Schema) -> |layout|::AccessPlan {
-    let mut fields: [|layout|::FieldEntry; 64];
-    fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
-    fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 4096 } };
-    fields[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 8192 } };
-    fields[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 12288 } };
-    let layout: |layout|::LayoutPlan = |layout|::LayoutPlan {
-        entries: fields, entry_count: 4, size_fixed: 16384, size_is_dynamic: false, align: 4096,
-    };
-    let first: |layout|::AccessPlan = |layout|::AccessPlan::with(|layout|::AccessPlan::inaccessible(layout), schema.fields[0].key, HardwareTablePlacement::access());
-    let second: |layout|::AccessPlan = |layout|::AccessPlan::with(first, schema.fields[1].key, HardwareTablePlacement::access());
-    let third: |layout|::AccessPlan = |layout|::AccessPlan::with(second, schema.fields[2].key, HardwareTablePlacement::access());
-    let services: [u64; 32];
-    |layout|::AccessPlan::with_reach(
-        |layout|::AccessPlan::with(third, schema.fields[3].key, HardwareTablePlacement::access()),
-        |layout|::BoundaryReach { services: services, service_count: 0 }
-    )
-}
 
-machine HardwareTablePlacement::access() -> |layout|::FieldAccess {
-    |layout|::FieldAccess::External { read: |layout|::ExternalRead::Read, write: true, exposure: |layout|::Exposure::Exported }
-}
 
 // Extraction retires the Omega resident; it does not promise which bytes an
 // extraction implementation leaves behind. Therefore write every word again
 // through the External-only policy before publishing the new root. Vacancy
 // here means absence of an Omega resident, not zero bytes or absence of the
 // hardware's page-table representation. No Stable view crosses publication.
-machine MappingHandoff::program(storage: &mut |extent|::Extent in |extent|::Granted, image: &|clone|::X86ClonedPageTables) -> bool
-requires storage in |extent|::Vacant
-ensures storage in |extent|::Vacant
-reaches |layout|::ResourceProfileSupply
+machine program(storage: @mutable |extent|::Extent in |extent|::Extent::Granted, image: @|clone|::X86ClonedPageTables) -> bool
+requires storage in |extent|::Extent::Vacant
+ensures storage in |extent|::Extent::Vacant
+reaches |layout|::ResourceProfileSupply<HardwareTableMemory>
 {
-    transition |access|::view_extent_mut<HardwareTablePlacement, |clone|::X86ClonedPageTables, HardwareTableMemory>(storage) {
-        |layout|::AccessOutcome::Ready { view } -> write(view, image, 0)
+    transition |access|::view_extent_mut::<|table_access|::HardwareTableView, HardwareTableMemory>(storage) {
+        |layout|::AccessOutcome::Ready { view } -> write(view, image, 0),
         |layout|::AccessOutcome::Rejected { returned, reason } -> false
     }
-    machine write(view: &mut |layout|::Access<HardwareTablePlacement, |clone|::X86ClonedPageTables>,
-                image: &|clone|::X86ClonedPageTables, next: u64) -> bool
+    machine write(view: @mutable |table_access|::HardwareTableView,
+                image: @|clone|::X86ClonedPageTables, next: u64) -> bool
     requires next <= 512
     {
         transition next < 512 {
-            true -> word(view, image, next)
+            true -> word(view, image, next),
             _ -> verify(view, image, 0, true)
         }
     }
-    machine word(view: &mut |layout|::Access<HardwareTablePlacement, |clone|::X86ClonedPageTables>,
-               image: &|clone|::X86ClonedPageTables, next: u64) -> bool
+    machine word(view: @mutable |table_access|::HardwareTableView,
+               image: @|clone|::X86ClonedPageTables, next: u64) -> bool
     requires next < 512
     {
-        |layout|::write(&mut view.pml4[next], image.pml4[next]);
-        |layout|::write(&mut view.pdpt[next], image.pdpt[next]);
-        |layout|::write(&mut view.pd[next], image.pd[next]);
-        |layout|::write(&mut view.pt[next], image.pt[next]);
+        view.pml4[next] = image.pml4[next];
+        view.pdpt[next] = image.pdpt[next];
+        view.pd[next] = image.pd[next];
+        view.pt[next] = image.pt[next];
         transition { _ -> write(view, image, next + 1) }
     }
-    machine verify(view: &mut |layout|::Access<HardwareTablePlacement, |clone|::X86ClonedPageTables>,
-                 image: &|clone|::X86ClonedPageTables, next: u64, matched: bool) -> bool
+    machine verify(view: @mutable |table_access|::HardwareTableView,
+                 image: @|clone|::X86ClonedPageTables, next: u64, matched: bool) -> bool
     requires next <= 512
     {
         transition next < 512 {
-            true -> compare(view, image, next, matched)
+            true -> compare(view, image, next, matched),
             _ -> matched
         }
     }
-    machine compare(view: &mut |layout|::Access<HardwareTablePlacement, |clone|::X86ClonedPageTables>,
-                  image: &|clone|::X86ClonedPageTables, next: u64, matched: bool) -> bool
+    machine compare(view: @mutable |table_access|::HardwareTableView,
+                  image: @|clone|::X86ClonedPageTables, next: u64, matched: bool) -> bool
     requires next < 512
     {
-        let root: u64 = |layout|::read(&view.pml4[next]);
-        let pointer: u64 = |layout|::read(&view.pdpt[next]);
-        let directory: u64 = |layout|::read(&view.pd[next]);
-        let leaf: u64 = |layout|::read(&view.pt[next]);
+        let root: u64 = view.pml4[next];
+        let pointer: u64 = view.pdpt[next];
+        let directory: u64 = view.pd[next];
+        let leaf: u64 = view.pt[next];
         let same: bool = root == image.pml4[next] && pointer == image.pdpt[next] &&
             directory == image.pd[next] && leaf == image.pt[next];
         transition { _ -> verify(view, image, next + 1, matched && same) }
@@ -124,38 +102,38 @@ reaches |layout|::ResourceProfileSupply
 // rather than the inventory's parallel lookup array. Missing or invalid links
 // leave unavailable pages; the core cloner independently validates the whole
 // path before accepting it. Large leaves need no invented child observation.
-machine MappingHandoff::observe(inventory: &|firmware|::FirmwareTableInventory, address: u64)
+machine observe(inventory: @|firmware|::FirmwareTableInventory, address: u64)
     -> |clone|::X86ObservedTablePage
 requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply
+reaches |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
-    let index: u64 = |firmware|::FirmwareTables::find(inventory, address);
+    let index: u64 = |firmware|::find(inventory, address);
     transition index < 2048 {
-        true -> slot(inventory, address, index)
+        true -> slot(inventory, address, index),
         _ -> unavailable()
     }
-    machine slot(inventory: &|firmware|::FirmwareTableInventory, address: u64, index: u64)
+    machine slot(inventory: @|firmware|::FirmwareTableInventory, address: u64, index: u64)
         -> |clone|::X86ObservedTablePage
     requires index < 2048 && address::Bound == 18446744073709551616
     {
-        transition &inventory.roots[index] {
-            |firmware|::FirmwareTableSlot::Held { storage } -> backing(storage, address)
+        transition @inventory.roots[index] {
+            |firmware|::FirmwareTableSlot::Held { storage } -> backing(storage, address),
             _ -> unavailable()
         }
     }
-    machine backing(storage: &|extent|::Extent in |extent|::Granted, address: u64) -> |clone|::X86ObservedTablePage
+    machine backing(storage: @|extent|::Extent in |extent|::Extent::Granted, address: u64) -> |clone|::X86ObservedTablePage
     requires address::Bound == 18446744073709551616
     {
         transition storage.base == |address_geometry|::address_at(address) && storage.length == 4096 {
-            true -> read(storage, address)
+            true -> read(storage, address),
             _ -> unavailable()
         }
     }
-    machine read(storage: &|extent|::Extent in |extent|::Granted, address: u64) -> |clone|::X86ObservedTablePage {
-        transition |root|::PagingHandoff::snapshot<|root|::FirmwareMemory>(storage) {
+    machine read(storage: @|extent|::Extent in |extent|::Extent::Granted, address: u64) -> |clone|::X86ObservedTablePage {
+        transition |root|::snapshot::<|root|::FirmwareMemory>(storage) {
             |root|::FirmwareRootSnapshot::Ready { entries } -> (|clone|::X86ObservedTablePage {
                 available: true, address: address, entries: entries,
-            })
+            }),
             _ -> unavailable()
         }
     }
@@ -165,13 +143,13 @@ reaches |layout|::ResourceProfileSupply
     }
 }
 
-machine MappingHandoff::child(inventory: &|firmware|::FirmwareTableInventory, word: u64, level: u64)
+machine child(inventory: @|firmware|::FirmwareTableInventory, word: u64, level: u64)
     -> |clone|::X86ObservedTablePage
 requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply
+reaches |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
     transition |walk|::classify(word, level) {
-        |walk|::X86TableEntryRoute::Link { address } -> MappingHandoff::observe(inventory, address)
+        |walk|::X86TableEntryRoute::Link { address } -> observe(inventory, address),
         _ -> unavailable()
     }
     machine unavailable() -> |clone|::X86ObservedTablePage {
@@ -185,31 +163,31 @@ data MappingCloneResult {
     case Ready(tables: |clone|::X86ClonedPageTables);
 }
 
-machine MappingHandoff::clone(inventory: &|firmware|::FirmwareTableInventory, firmware_root: u64,
+machine clone(inventory: @|firmware|::FirmwareTableInventory, firmware_root: u64,
                               new_root: u64, target: u64, virtual_address: u64, length: u64)
     -> MappingCloneResult
 requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply
+reaches |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
 {
     transition |geometry|::x86_decompose_bootstrap_virtual_address(virtual_address) {
-            |geometry|::X86BootstrapVirtualAddressCheck::Canonical { indices } -> observe(inventory, firmware_root, new_root, target, length, indices)
+            |geometry|::X86BootstrapVirtualAddressCheck::Canonical { indices } -> observe_path(inventory, firmware_root, new_root, target, length, indices),
         _ -> MappingCloneResult::Unavailable
     }
-    machine observe(inventory: &|firmware|::FirmwareTableInventory, firmware_root: u64,
+    machine observe_path(inventory: @|firmware|::FirmwareTableInventory, firmware_root: u64,
                   new_root: u64, target: u64, length: u64, indices: |geometry|::X86BootstrapVirtualAddressIndices)
         -> MappingCloneResult
     requires address::Bound == 18446744073709551616
     {
-        let mut source: |clone|::X86PagingPathSnapshot;
-        source.pml4 = MappingHandoff::observe(inventory, firmware_root);
+        let mutable source: |clone|::X86PagingPathSnapshot;
+        source.pml4 = observe(inventory, firmware_root);
         let root: u64 = source.pml4.entries[indices.pml4_index];
-        source.pdpt = MappingHandoff::child(inventory, root, 4);
+        source.pdpt = child(inventory, root, 4);
         let directory_pointer: u64 = source.pdpt.entries[indices.pdpt_index];
-        source.pd = MappingHandoff::child(inventory, directory_pointer, 3);
+        source.pd = child(inventory, directory_pointer, 3);
         let directory: u64 = source.pd.entries[indices.pd_index];
-        source.pt = MappingHandoff::child(inventory, directory, 2);
-        transition |clone|::prepare_range(&source, new_root, target, indices.address, length) {
-            |clone|::X86PageTableCloneResult::Ready { tables } -> (MappingCloneResult::Ready { tables: tables })
+        source.pt = child(inventory, directory, 2);
+        transition |clone|::prepare_range(@source, new_root, target, indices.address, length) {
+            |clone|::X86PageTableCloneResult::Ready { tables } -> (MappingCloneResult::Ready { tables: tables }),
             _ -> MappingCloneResult::Unavailable
         }
     }
