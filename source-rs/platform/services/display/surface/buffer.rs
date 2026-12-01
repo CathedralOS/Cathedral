@@ -35,13 +35,19 @@ impl Surface {
         if pixels.chunks_exact(4).any(|pixel| pixel[3] != 0) {
             return Err(Error(abi::INVALID_ARGUMENT as i64));
         }
-        for (index, bytes) in pixels.chunks_exact(4).enumerate() {
-            let color = u32::from_le_bytes(bytes.try_into().unwrap());
-            let column = x + index as u64 % width;
-            let row = y + index as u64 / width;
-            let pointer = (self.address + (row * self.stride + column) * 4) as *mut u32;
-            // SAFETY: Exclusive device aperture and fully validated rectangle.
-            unsafe { pointer.write_volatile(framebuffer::pixel(self.format, u64::from(color))) };
+        let row_bytes_len = (width * 4) as usize;
+        for (row_offset, row_slice) in pixels.chunks_exact(row_bytes_len).enumerate() {
+            let row_start =
+                (self.address + ((y + row_offset as u64) * self.stride + x) * 4) as *mut u32;
+            for (col, bytes) in row_slice.chunks_exact(4).enumerate() {
+                let color = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                // SAFETY: Exclusive device aperture and fully validated rectangle.
+                unsafe {
+                    row_start
+                        .add(col)
+                        .write_volatile(framebuffer::pixel(self.format, u64::from(color)));
+                }
+            }
         }
         // Drop unmaps the pinned read lease before main sends completion.
         Ok(())

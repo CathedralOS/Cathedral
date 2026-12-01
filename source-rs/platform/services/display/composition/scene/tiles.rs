@@ -71,23 +71,33 @@ impl Tiles {
             if y < rect.y || y - rect.y >= rect.h {
                 continue;
             }
-            for px in x.max(rect.x)..x.saturating_add(row.len() as u64).min(rect.x + rect.w) {
-                match paint {
-                    Paint::Solid(color) => row[(px - x) as usize] = color,
-                    Paint::Cursor(color) => {
-                        let (dx, dy) = (px - rect.x, y - rect.y);
+            let start = x.max(rect.x);
+            let end = x.saturating_add(row.len() as u64).min(rect.x + rect.w);
+            if start >= end {
+                continue;
+            }
+            let target = &mut row[(start - x) as usize..(end - x) as usize];
+            match paint {
+                Paint::Solid(color) => target.fill(color),
+                Paint::Cursor(color) => {
+                    let dy = y - rect.y;
+                    for (i, pixel) in target.iter_mut().enumerate() {
+                        let dx = start + i as u64 - rect.x;
                         // Fixed arrow: clipping never rescales or shifts its origin.
                         if (dy < 9 && dx <= dy / 2)
                             || ((9..12).contains(&dy) && (2..4).contains(&dx))
                         {
-                            row[(px - x) as usize] = color;
+                            *pixel = color;
                         }
                     }
-                    Paint::Image(stride) => {
-                        let at = ((y - rect.y) * stride + px - rect.x) as usize * 4;
-                        if let Some(bytes) = images[index].get(at..at + 4) {
-                            row[(px - x) as usize] =
-                                u32::from_le_bytes(bytes.try_into().unwrap()) & 0xffffff;
+                }
+                Paint::Image(stride) => {
+                    let byte_start = ((y - rect.y) * stride + (start - rect.x)) as usize * 4;
+                    let byte_end = byte_start + target.len() * 4;
+                    if let Some(src) = images[index].get(byte_start..byte_end) {
+                        for (dst, bytes) in target.iter_mut().zip(src.chunks_exact(4)) {
+                            *dst = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+                                & 0xffffff;
                         }
                     }
                 }

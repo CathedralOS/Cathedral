@@ -1,0 +1,167 @@
+use commands.omg as cmd;
+
+// MARKII Tier-2 Optional Thin Layout & Command-Emitter Library (100% Pure Omega, ZII).
+//
+// Zero opinionated widget taxonomy:
+// - Provides only immediate-mode layout rects (Row / Column / Split / Padding),
+//   local hit-testing (no display-frame barrier), and thin convenience emitters
+//   over MARKII `CommandBuffer` (`emit_box`, `emit_rounded_box`, `emit_ascii_label`).
+// - Applications compose their own custom controls (e.g., 5+ distinct button styles)
+//   in a few lines directly over layout + input + render commands.
+
+public data LayoutRect [copy] {
+    x: i32;
+    y: i32;
+    w: u32;
+    h: u32;
+}
+
+public data LayoutCursor [copy] {
+    bounds: LayoutRect;
+    cursor_x: i32;
+    cursor_y: i32;
+    gap: u32;
+}
+
+public machine cursor_from_rect(r: LayoutRect, pad: u32, gap: u32) -> LayoutCursor {
+    let p_sat: i32 in Saturating = clamp_coord(pad) as +Saturating;
+    let px: i32 = ((r.x as +Saturating) + p_sat) as -Saturating;
+    let py: i32 = ((r.y as +Saturating) + p_sat) as -Saturating;
+    let pad2: u32 = min_u32(pad, 16384u32) * 2u32;
+    let pw: u32 = sub_sat_u32(r.w, pad2);
+    let ph: u32 = sub_sat_u32(r.h, pad2);
+    LayoutCursor {
+        bounds: LayoutRect { x: px, y: py, w: pw, h: ph },
+        cursor_x: px,
+        cursor_y: py,
+        gap: min_u32(gap, 16384u32)
+    }
+}
+
+// Allocate the next vertical slot inside a column cursor.
+public machine take_column(cur: @mutable LayoutCursor, height: u32) -> LayoutRect {
+    let out: LayoutRect = LayoutRect {
+        x: cur.bounds.x,
+        y: cur.cursor_y,
+        w: cur.bounds.w,
+        h: height
+    };
+    let step: i32 in Saturating = (clamp_coord(height) as +Saturating) + (clamp_coord(cur.gap) as +Saturating);
+    cur.cursor_y = ((cur.cursor_y as +Saturating) + step) as -Saturating;
+    out
+}
+
+// Allocate the next horizontal slot inside a row cursor.
+public machine take_row(cur: @mutable LayoutCursor, width: u32) -> LayoutRect {
+    let out: LayoutRect = LayoutRect {
+        x: cur.cursor_x,
+        y: cur.bounds.y,
+        w: width,
+        h: cur.bounds.h
+    };
+    let step: i32 in Saturating = (clamp_coord(width) as +Saturating) + (clamp_coord(cur.gap) as +Saturating);
+    cur.cursor_x = ((cur.cursor_x as +Saturating) + step) as -Saturating;
+    out
+}
+
+// Split a rect horizontally at `left_w` with `divider_w` gap (right pane gets remainder).
+public machine split_left(r: LayoutRect, left_w: u32) -> LayoutRect {
+    let lw: u32 = min_u32(left_w, r.w);
+    LayoutRect { x: r.x, y: r.y, w: lw, h: r.h }
+}
+
+public machine split_right(r: LayoutRect, left_w: u32, divider_w: u32) -> LayoutRect {
+    let sum_sat: u32 in Saturating = (left_w as +Saturating) + (divider_w as +Saturating);
+    let off: u32 = min_u32(sum_sat as -Saturating, r.w);
+    let rx: i32 = ((r.x as +Saturating) + (clamp_coord(off) as +Saturating)) as -Saturating;
+    LayoutRect { x: rx, y: r.y, w: r.w - off, h: r.h }
+}
+
+// Local pointer hit-test (zero display-frame barrier).
+public machine hit_test(r: LayoutRect, px: i32, py: i32) -> bool {
+    let rx: i64 = r.x as i64;
+    let ry: i64 = r.y as i64;
+    let px64: i64 = px as i64;
+    let py64: i64 = py as i64;
+    (px64 >= rx) && (py64 >= ry) && ((px64 - rx) < (r.w as i64)) && ((py64 - ry) < (r.h as i64))
+}
+
+// Convenience emitters straight into the platform MARKII CommandBuffer.
+public machine emit_box(buf: @mutable |cmd|::CommandBuffer, r: LayoutRect, argb: u32) -> bool {
+    |cmd|::cmd_buf_push(buf, |cmd|::make_fill_rect(r.x, r.y, r.w, r.h, argb))
+}
+
+public machine emit_rounded_box(
+    buf: @mutable |cmd|::CommandBuffer,
+    r: LayoutRect,
+    radius: u16,
+    border_w: u16,
+    fill_argb: u32,
+    border_argb: u32
+) -> bool {
+    |cmd|::cmd_buf_push(buf, |cmd|::make_fill_rounded_rect(r.x, r.y, r.w, r.h, radius, border_w, fill_argb, border_argb))
+}
+
+public machine emit_stroke(buf: @mutable |cmd|::CommandBuffer, r: LayoutRect, border_w: u16, argb: u32) -> bool {
+    |cmd|::cmd_buf_push(buf, |cmd|::make_stroke_rect(r.x, r.y, r.w, r.h, border_w, argb))
+}
+
+// Emit a positioned ASCII GlyphRun directly into the CommandBuffer (zero per-app font atlas).
+public machine emit_ascii_label(
+    buf: @mutable |cmd|::CommandBuffer,
+    x: i32,
+    y: i32,
+    px_size: u16,
+    argb: u32,
+    text: @[u8]
+) -> bool {
+    let first: u32 = buf.glyph_count;
+    let scale: u32 = min_u32(max_u32((px_size as u32) / 7u32, 1u32), 64u32);
+    let adv: u32 = 6u32 * scale;
+    let count: u32 = push_chars(buf, text, 0u64, adv, 0u32);
+    |cmd|::cmd_buf_push(buf, |cmd|::make_glyph_run(0u16, px_size, x, y, argb, first, count))
+
+    machine push_chars(buf: @mutable |cmd|::CommandBuffer, text: @[u8], i: u64, adv: u32, pushed: u32) -> u32
+    requires adv <= 512u32 && pushed <= 512u32
+    {
+        transition (i < text.length) && (pushed < 128u32) {
+            true -> step_c(buf, text, i, adv, pushed),
+            _ -> (pushed)
+        }
+        machine step_c(buf: @mutable |cmd|::CommandBuffer, text: @[u8], i: u64, adv: u32, pushed: u32) -> u32
+        requires i < text.length && adv <= 512u32 && pushed < 128u32
+        {
+            let ch: u32 = text[i] as u32;
+            let x_off: u32 = pushed * adv;
+            let ok: bool = |cmd|::cmd_buf_push_glyph(buf, |cmd|::GlyphInstance {
+                glyph_id: ch,
+                x_offset: clamp_i16(x_off),
+                y_offset: 0i16
+            });
+            transition ok {
+                true -> push_chars(buf, text, i + 1u64, adv, pushed + 1u32),
+                _ -> (pushed)
+            }
+        }
+    }
+}
+
+machine min_u32(a: u32, b: u32) -> u32
+ensures result <= a && result <= b
+{
+    transition a <= b { true -> (a), _ -> (b) }
+}
+machine max_u32(a: u32, b: u32) -> u32
+ensures result >= a && result >= b
+{
+    transition a >= b { true -> (a), _ -> (b) }
+}
+machine sub_sat_u32(a: u32, b: u32) -> u32 {
+    transition a >= b { true -> (a - b), _ -> (0u32) }
+}
+machine clamp_coord(v: u32) -> i32 {
+    transition v <= 65535u32 { true -> (v as i32), _ -> (65535) }
+}
+machine clamp_i16(v: u32) -> i16 {
+    transition v <= 32767u32 { true -> (v as i16), _ -> (32767i16) }
+}

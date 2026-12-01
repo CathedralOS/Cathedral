@@ -4,6 +4,7 @@
 // never cross a child-facing connection. A child may hold the whole
 // allowance, as a nested matrix holding a desktop does.
 use {protocol}/main.omg;
+use {protocol}/render_commands.omg;
 use geometry.omg;
 use demand.omg;
 use {protocol}/matrix.omg;
@@ -278,16 +279,28 @@ machine rank_of(child: @|children|::Child, name: u64, rank: u64) -> u64 requires
         }
     }
 }
-// Paint, image and cursor updates: bounded colour, extent and cursor shape.
+// Paint, image, cursor, MARKII command-slot, and child-surface link updates:
+// bounded colour, extent, slot index, and cursor shape.
 machine valid_update(words: @[u64; 8]) -> bool {
     let op: u64 = words[0];
-    let known: bool = op == |main|::MATRIX_PAINT || op == |main|::SURFACE_IMAGE || op == |matrix|::SURFACE_CURSOR;
-    let colour: bool = op == |main|::SURFACE_IMAGE || words[7] <= 0xffffffu64;
+    let known: bool = op == |main|::MATRIX_PAINT
+        || op == |main|::SURFACE_IMAGE
+        || op == |matrix|::SURFACE_CURSOR
+        || op == |render_commands|::SURFACE_COMMAND_SLOT
+        || op == |render_commands|::SURFACE_CHILD_LINK;
+    let colour: bool = op == |main|::SURFACE_IMAGE
+        || op == |render_commands|::SURFACE_COMMAND_SLOT
+        || op == |render_commands|::SURFACE_CHILD_LINK
+        || words[7] <= 0xffffffu64;
     let cursor: bool = op != |matrix|::SURFACE_CURSOR || (words[5] <= |main|::CURSOR_WIDTH && words[6] <= |main|::CURSOR_HEIGHT);
     let image: bool = op != |main|::SURFACE_IMAGE
         || (words[7] != 0u64 && words[5] <= words[7] && words[7] <= |main|::MAX_EXTENT && words[6] <= |main|::MAX_EXTENT);
+    let slot_ok: bool = op != |render_commands|::SURFACE_COMMAND_SLOT
+        || ((words[7] & 0xFFFF_FFFFu64) < 3u64 && words[5] <= |main|::MAX_EXTENT && words[6] <= |main|::MAX_EXTENT);
+    let child_ok: bool = op != |render_commands|::SURFACE_CHILD_LINK
+        || (words[7] != 0u64 && words[5] <= |main|::MAX_EXTENT && words[6] <= |main|::MAX_EXTENT);
     let extents: bool = words[3] <= 0xffffffffffffffffu64 - words[5] && words[4] <= 0xffffffffffffffffu64 - words[6];
-    known && colour && cursor && image && extents
+    known && colour && cursor && image && slot_ok && child_ok && extents
 }
 // Clip to the child's view, then offset by its placement; hidden or empty output
 // keeps the operation and colour with a zero rectangle.

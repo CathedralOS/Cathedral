@@ -1,0 +1,289 @@
+use commands.omg as cmd;
+use executor.omg as exec;
+use layout.omg as lay;
+use {omega}/language/core/filesystem_authority.omg as fs;
+use {omega}/language/core/native_execution_authority.omg as native_exec;
+use {omega}/language/core/presentation_authority.omg as presentation;
+use {omega}/language/core/process_authority.omg as streams;
+use {omega}/language/core/time_authority.omg as time;
+use {system}/console.omg;
+use {system}/targets/windows_x86_64/windows_gui_impl.omg;
+use {system}/windows_gui_host.omg as win;
+
+// 100% Pure-Omega Native Win32 Live Window Demo for Cathedral MARKII.
+//
+// Composes a live animated 320x192 UI using the widget-free `layout.omg`
+// emitter (split sidebar, 3 distinct custom button styles, animated bar,
+// platform shared bitmap glyphs), executes it through L1D-resident 64x64 tiles
+// into a 320x192 DIB, and blits 2x into a native 640x384 Win32 window.
+
+public boundary trait Clock {
+    machine sleep(milliseconds: u32) reaches |time|::ClockObservation + |time|::ExecutionDelay crashes none;
+}
+
+data DemoWindowState
+requires
+    self.frame <= 36u32,
+    self.pumped <= 16u32,
+{
+    cls: [u8; 7];
+    title: [u8; 16];
+    info: [i32; 11];
+    buf: |cmd|::CommandBuffer;
+    tile: |exec|::TileBuffer;
+    dib: [i32; 61440]; // 320 * 192 BGRA/RGBX
+    hwnd: u64;
+    hdc: u64;
+    msg: |win|::WindowsMessage;
+    close_requested: bool;
+    frame: u32;
+    pumped: u32;
+}
+
+// Rasterize all 5x3 (320x192) L1D-resident 64x64 tiles into `dib`.
+machine rasterize_all_tiles(st: @mutable DemoWindowState, ty_idx: u32)
+requires ty_idx <= 3u32
+{
+    transition ty_idx < 3u32 {
+        true -> row_tiles(st, ty_idx, 0u32),
+        _ -> done()
+    }
+    machine row_tiles(st: @mutable DemoWindowState, ty_idx: u32, tx_idx: u32)
+    requires ty_idx < 3u32 && tx_idx <= 5u32
+    {
+        transition tx_idx < 5u32 {
+            true -> one_tile(st, ty_idx, tx_idx),
+            _ -> rasterize_all_tiles(st, ty_idx + 1u32)
+        }
+    }
+    machine one_tile(st: @mutable DemoWindowState, ty_idx: u32, tx_idx: u32)
+    requires ty_idx < 3u32 && tx_idx < 5u32
+    {
+        let tx: u32 = tx_idx * 64u32;
+        let ty: u32 = ty_idx * 64u32;
+        |exec|::execute_tile(@mutable st.tile, tx, ty, 64u32, 64u32, @st.buf);
+        copy_tile_to_dib(@st.tile, @mutable st.dib, tx, ty, 0u32);
+        transition { _ -> row_tiles(st, ty_idx, tx_idx + 1u32) }
+    }
+    machine copy_tile_to_dib(tile: @|exec|::TileBuffer, dib: @mutable [i32; 61440], tx: u32, ty: u32, row: u32)
+    requires tx <= 256u32 && ty <= 128u32 && row <= 64u32
+    {
+        transition row < 64u32 {
+            true -> copy_row(tile, dib, tx, ty, row, 0u32),
+            _ -> done()
+        }
+        machine copy_row(tile: @|exec|::TileBuffer, dib: @mutable [i32; 61440], tx: u32, ty: u32, row: u32, col: u32)
+        requires tx <= 256u32 && ty <= 128u32 && row < 64u32 && col <= 64u32
+        {
+            transition col < 64u32 {
+                true -> copy_px(tile, dib, tx, ty, row, col),
+                _ -> copy_tile_to_dib(tile, dib, tx, ty, row + 1u32)
+            }
+        }
+        machine copy_px(tile: @|exec|::TileBuffer, dib: @mutable [i32; 61440], tx: u32, ty: u32, row: u32, col: u32)
+        requires tx <= 256u32 && ty <= 128u32 && row < 64u32 && col < 64u32
+        {
+            let src_i: u32 = row * 64u32 + col;
+            let dst_i: u32 = (ty + row) * 320u32 + (tx + col);
+            dib[dst_i] = (tile.pixels[src_i] & 0x00FF_FFFFu32) as i32;
+            transition { _ -> copy_row(tile, dib, tx, ty, row, col + 1u32) }
+        }
+        machine done() {}
+    }
+    machine done() {}
+}
+
+machine build_frame_scene(buf: @mutable |cmd|::CommandBuffer, frame: u32)
+requires frame <= 36u32
+{
+    |cmd|::cmd_buf_reset(buf, 320u16, 192u16, (frame as u64) + 1u64);
+    let root: |lay|::LayoutRect = |lay|::LayoutRect { x: 0, y: 0, w: 320u32, h: 192u32 };
+    _ = |lay|::emit_box(buf, root, 0xFF14_161Au32);
+
+    // Split left sidebar + right canvas
+    let left: |lay|::LayoutRect = |lay|::split_left(root, 96u32);
+    let right: |lay|::LayoutRect = |lay|::split_right(root, 96u32, 4u32);
+    _ = |lay|::emit_box(buf, left, 0xFF1C_2026u32);
+
+    // Sidebar: 3 distinct custom button styles composed directly over layout + commands
+    let mutable side_col: |lay|::LayoutCursor = |lay|::cursor_from_rect(left, 8u32, 8u32);
+    let b1: |lay|::LayoutRect = |lay|::take_column(@mutable side_col, 24u32);
+    let b2: |lay|::LayoutRect = |lay|::take_column(@mutable side_col, 24u32);
+    let b3: |lay|::LayoutRect = |lay|::take_column(@mutable side_col, 24u32);
+    _ = |lay|::emit_rounded_box(buf, b1, 6u16, 1u16, 0xFFC8_6428u32, 0xFFE8_A45Cu32);
+    _ = |lay|::emit_ascii_label(buf, 16, 16, 7u16, 0xFFFF_FFFFu32, "MARKII");
+    _ = |lay|::emit_stroke(buf, b2, 1u16, 0xFF5A_6476u32);
+    _ = |lay|::emit_ascii_label(buf, 16, 48, 7u16, 0xFFD0_D8E4u32, "GHOST");
+    _ = |lay|::emit_box(buf, b3, 0xFFB8_3232u32);
+    _ = |lay|::emit_ascii_label(buf, 16, 80, 7u16, 0xFFFF_FFFFu32, "RESET");
+
+    // Main canvas card + animated progress bar
+    let mutable main_col: |lay|::LayoutCursor = |lay|::cursor_from_rect(right, 10u32, 10u32);
+    let card: |lay|::LayoutRect = |lay|::take_column(@mutable main_col, 110u32);
+    _ = |lay|::emit_rounded_box(buf, card, 10u16, 2u16, 0xFF20_252Eu32, 0xFF3E_4756u32);
+    _ = |lay|::emit_ascii_label(buf, 122, 22, 14u16, 0xFFEA_EEF5u32, "CATHEDRAL");
+
+    let bar_bg: |lay|::LayoutRect = |lay|::take_column(@mutable main_col, 22u32);
+    _ = |lay|::emit_rounded_box(buf, bar_bg, 6u16, 1u16, 0xFF1A_1E24u32, 0xFF36_3E4Bu32);
+    let fill_w: u32 = 16u32 + frame * 5u32;
+    let bar_x: i32 = ((bar_bg.x as +Saturating) + (2 as i32 +Saturating)) as -Saturating;
+    let bar_y: i32 = ((bar_bg.y as +Saturating) + (2 as i32 +Saturating)) as -Saturating;
+    let bar_fg: |lay|::LayoutRect = |lay|::LayoutRect { x: bar_x, y: bar_y, w: fill_w, h: 18u32 };
+    _ = |lay|::emit_rounded_box(buf, bar_fg, 4u16, 0u16, 0xFF42_B883u32, 0u32);
+}
+
+machine run_demo(st: @mutable DemoWindowState)
+reaches
+    |native_exec|::NativeCodeExecution + |presentation|::WindowManagement +
+    |presentation|::SurfacePresentation + |presentation|::WindowEventObservation +
+    |presentation|::WindowEventDispatch + |presentation|::GlobalInputObservation +
+    |time|::ClockObservation + |time|::ExecutionDelay +
+    |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite +
+    |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation +
+    |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation +
+    |streams|::StandardInput + |streams|::StandardOutput + ProcessExit + Clock
+invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
+{
+    st.cls[0] = 35u8; st.cls[1] = 51u8; st.cls[2] = 50u8;
+    st.cls[3] = 55u8; st.cls[4] = 55u8; st.cls[5] = 48u8; st.cls[6] = 0u8;
+
+    // "Cathedral MKII\0"
+    st.title[0] = 67u8;  st.title[1] = 97u8;  st.title[2] = 116u8; st.title[3] = 104u8;
+    st.title[4] = 101u8; st.title[5] = 100u8; st.title[6] = 114u8; st.title[7] = 97u8;
+    st.title[8] = 108u8; st.title[9] = 32u8;  st.title[10] = 77u8; st.title[11] = 75u8;
+    st.title[12] = 73u8; st.title[13] = 73u8; st.title[14] = 0u8;  st.title[15] = 0u8;
+
+    st.info[0] = 40;
+    st.info[1] = 320;
+    st.info[2] = 0 - 192;
+    st.info[3] = 0x00200001;
+
+    st.hwnd = |win|::WindowsGuiHost::window_create_client(
+        @st.cls[..], @st.title[..], 0x10CF0000u32, 180, 140, 640, 384
+    );
+    transition st.hwnd != 0u64 {
+        true -> acquire_dc(st),
+        _ -> fail_win()
+    }
+
+    machine acquire_dc(st: @mutable DemoWindowState) {
+        st.hdc = |win|::WindowsGuiHost::get_dc(st.hwnd);
+        st.frame = 0u32;
+        transition st.hdc != 0u64 {
+            true -> frame_loop(st),
+            _ -> cleanup_fail(st)
+        }
+    }
+
+    machine frame_loop(st: @mutable DemoWindowState) {
+        transition st.frame < 36u32 {
+            true -> render_frame(st),
+            _ -> cleanup_ok(st)
+        }
+    }
+
+    machine render_frame(st: @mutable DemoWindowState) {
+        let f: u32 = st.frame;
+        build_frame_scene(@mutable st.buf, f);
+        rasterize_all_tiles(st, 0u32);
+        let copied: i32 = |win|::WindowsGuiHost::stretch_dibits(
+            st.hdc, 0, 0, 640, 384, 0, 0, 320, 192,
+            @st.dib[0], @st.info[0], 0u32, 0x00CC0020u32
+        );
+        transition copied > 0 {
+            true -> pace(st),
+            _ -> cleanup_fail(st)
+        }
+    }
+
+    machine pace(st: @mutable DemoWindowState) {
+        Clock::sleep(20u32);
+        st.pumped = 0u32;
+        transition { _ -> pump_loop(st) }
+    }
+
+    machine pump_loop(st: @mutable DemoWindowState) {
+        let have: bool = |win|::WindowsGuiHost::pump_message(@mutable st.msg);
+        transition have {
+            true -> inspect_msg(st),
+            _ -> check_alive(st)
+        }
+    }
+
+    machine inspect_msg(st: @mutable DemoWindowState) {
+        let target: u64 = |win|::windows_message_window(@st.msg);
+        let kind: u64 = |win|::windows_message_kind(@st.msg);
+        let cmd: u64 = |win|::windows_message_word_parameter(@st.msg) & 0xFFFFu64;
+        let is_close: bool = (target == st.hwnd) && ((kind == 0x0010u64) || ((kind == 0x0111u64) && (cmd == 2u64)));
+        transition {
+            is_close -> mark_close(st),
+            st.pumped < 16u32 -> pump_next(st),
+            _ -> check_alive(st)
+        }
+    }
+
+    machine mark_close(st: @mutable DemoWindowState) {
+        st.close_requested = true;
+        transition { _ -> check_alive(st) }
+    }
+
+    machine pump_next(st: @mutable DemoWindowState) {
+        st.pumped = st.pumped + 1u32;
+        transition { _ -> pump_loop(st) }
+    }
+
+    machine check_alive(st: @mutable DemoWindowState) {
+        let alive: bool = |win|::WindowsGuiHost::is_window(st.hwnd);
+        transition alive && !st.close_requested {
+            true -> step_frame(st),
+            _ -> cleanup_ok(st)
+        }
+    }
+
+    machine step_frame(st: @mutable DemoWindowState) {
+        transition st.frame < 36u32 {
+            true -> inc_frame(st),
+            _ -> cleanup_ok(st)
+        }
+    }
+
+    machine inc_frame(st: @mutable DemoWindowState) {
+        st.frame = st.frame + 1u32;
+        transition { _ -> frame_loop(st) }
+    }
+
+    machine cleanup_ok(st: @mutable DemoWindowState) {
+        let rel: i32 = |win|::WindowsGuiHost::release_dc(st.hwnd, st.hdc);
+        let des: bool = |win|::WindowsGuiHost::window_destroy(st.hwnd);
+        |console|::Console::write_line("PASS: Cathedral MARKII 100% Pure-Omega Win32 window demo blitted 36 frames (exit 0)");
+        ProcessExit::exit_process(0);
+    }
+
+    machine cleanup_fail(st: @mutable DemoWindowState) {
+        let rel: i32 = |win|::WindowsGuiHost::release_dc(st.hwnd, st.hdc);
+        let des: bool = |win|::WindowsGuiHost::window_destroy(st.hwnd);
+        |console|::Console::write_line("FAIL: MARKII Win32 window demo blit failure");
+        ProcessExit::exit_process(1);
+    }
+
+    machine fail_win() {
+        |console|::Console::write_line("FAIL: could not create MARKII Win32 window");
+        ProcessExit::exit_process(1);
+    }
+}
+
+public machine entry_start()
+reaches
+    |native_exec|::NativeCodeExecution + |presentation|::WindowManagement +
+    |presentation|::SurfacePresentation + |presentation|::WindowEventObservation +
+    |presentation|::WindowEventDispatch + |presentation|::GlobalInputObservation +
+    |time|::ClockObservation + |time|::ExecutionDelay +
+    |fs|::FilesystemContentRead + |fs|::FilesystemContentWrite +
+    |fs|::FilesystemMetadataQuery + |fs|::FilesystemMetadataMutation +
+    |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation +
+    |streams|::StandardInput + |streams|::StandardOutput + ProcessExit + Clock
+invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
+{
+    let mutable st: DemoWindowState;
+    run_demo(@mutable st);
+}

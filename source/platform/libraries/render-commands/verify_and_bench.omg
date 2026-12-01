@@ -1,0 +1,240 @@
+use commands.omg as cmd;
+use damage.omg as dmg;
+use executor.omg as exec;
+use layout.omg as lay;
+use image_table.omg as img;
+use atlas.omg as atl;
+use {omega}/language/core/process_authority.omg;
+use {omega}/language/core/process_exit.omg;
+use {system}/console.omg;
+
+// MARKII Pure-Omega Verification Suite & 4K (3840x2160) PerfAware Benchmark.
+//
+// Verifies:
+// 1. Zero-IDIV SWAR blend_rgb exact endpoints + midpoint
+// 2. Persistent 3-slot SlotRing state transitions (Writable -> SealedRead -> Released)
+// 3. Bounded 16-rect disjoint DamageList (opposite corners stay disjoint, overflow collapses)
+// 4. Widget-free Tier-2 layout composing 3 distinct custom button styles + glyph runs
+// 5. Raw bitmap OP_IMAGE_BLIT (sub-rect clipped from ImageTable) & binary GrayscaleAtlas blend
+// 6. PerfAware 4K (3840x2160) tiled execution (10 frames of 18% dirty drag + 1 full 4K frame)
+//    with DCE-proof pixel checksums.
+
+data BenchState {
+    buf: |cmd|::CommandBuffer;
+    ring: |cmd|::SlotRing;
+    damage: |dmg|::DamageList;
+    tile: |exec|::TileBuffer;
+    images: |img|::ImageTable;
+    atlas: |atl|::GrayscaleAtlas;
+    line: [u8; 48];
+}
+
+machine verify_all(st: @mutable BenchState) -> bool {
+    // 1. SWAR blend_rgb
+    let b0: bool = |exec|::blend_rgb(0x112233u32, 0xAABBCCu32, 0u32) == 0x112233u32;
+    let b1: bool = |exec|::blend_rgb(0x112233u32, 0xAABBCCu32, 255u32) == 0xAABBCCu32;
+    let b2: bool = |exec|::blend_rgb(0x000000u32, 0xFFFFFFu32, 128u32) == 0x808080u32;
+
+    // 2. Persistent 3-slot SlotRing
+    let s0: u32 = |cmd|::slot_acquire_writable(@mutable st.ring);
+    let r0: u64 = |cmd|::slot_seal_submit(@mutable st.ring, 0u32);
+    let s1: u32 = |cmd|::slot_acquire_writable(@mutable st.ring);
+    let r1: u64 = |cmd|::slot_seal_submit(@mutable st.ring, 1u32);
+    let s2: u32 = |cmd|::slot_acquire_writable(@mutable st.ring);
+    let r2: u64 = |cmd|::slot_seal_submit(@mutable st.ring, 2u32);
+    let s_busy: u32 = |cmd|::slot_acquire_writable(@mutable st.ring);
+    |cmd|::slot_release(@mutable st.ring, 0u32);
+    let s_reused: u32 = |cmd|::slot_acquire_writable(@mutable st.ring);
+    let ring_ok: bool = (s0 == 0u32) && (s1 == 1u32) && (s2 == 2u32) && (s_busy == 3u32) && (s_reused == 0u32) && (r2 == 3u64);
+
+    // 3. Disjoint 16-rect DamageList (opposite 4K corners stay 2 rects, not full-screen union)
+    |dmg|::damage_reset(@mutable st.damage);
+    |dmg|::damage_push(@mutable st.damage, |dmg|::DamageRect { x: 0u32, y: 0u32, w: 64u32, h: 24u32 });
+    |dmg|::damage_push(@mutable st.damage, |dmg|::DamageRect { x: 3776u32, y: 2136u32, w: 64u32, h: 24u32 });
+    let dmg_disjoint: bool = st.damage.count == 2u32;
+    |dmg|::damage_push(@mutable st.damage, |dmg|::DamageRect { x: 32u32, y: 0u32, w: 48u32, h: 24u32 });
+    let dmg_coalesce: bool = (st.damage.count == 2u32) && (st.damage.rects[0].w == 80u32);
+
+    // 4. Widget-free Tier-2 layout: compose 3 custom button styles directly over layout + commands
+    |cmd|::cmd_buf_reset(@mutable st.buf, 64u16, 64u16, 1u64);
+    let root: |lay|::LayoutRect = |lay|::LayoutRect { x: 0, y: 0, w: 64u32, h: 64u32 };
+    _ = |lay|::emit_box(@mutable st.buf, root, 0xFF14_161Au32);
+    let mutable col: |lay|::LayoutCursor = |lay|::cursor_from_rect(root, 4u32, 4u32);
+    let btn_primary: |lay|::LayoutRect = |lay|::take_column(@mutable col, 16u32);
+    let btn_ghost: |lay|::LayoutRect = |lay|::take_column(@mutable col, 16u32);
+    let btn_danger: |lay|::LayoutRect = |lay|::take_column(@mutable col, 16u32);
+
+    // Style 1: rounded accent pill + label
+    _ = |lay|::emit_rounded_box(@mutable st.buf, btn_primary, 4u16, 1u16, 0xFFC8_6428u32, 0xFFE8_A45Cu32);
+    let lbl_x: i32 = ((btn_primary.x as +Saturating) + (6 as i32 +Saturating)) as -Saturating;
+    let lbl_y: i32 = ((btn_primary.y as +Saturating) + (4 as i32 +Saturating)) as -Saturating;
+    _ = |lay|::emit_ascii_label(@mutable st.buf, lbl_x, lbl_y, 7u16, 0xFFFF_FFFFu32, "OK");
+    // Style 2: ghost outline button
+    _ = |lay|::emit_stroke(@mutable st.buf, btn_ghost, 1u16, 0xFF5A_6270u32);
+    // Style 3: flat danger square
+    _ = |lay|::emit_box(@mutable st.buf, btn_danger, 0xFFB8_3232u32);
+
+    let hit_ok: bool = |lay|::hit_test(btn_primary, 10, 10) && !|lay|::hit_test(btn_danger, 10, 10);
+    |exec|::execute_tile(@mutable st.tile, 0u32, 0u32, 64u32, 64u32, @st.buf);
+
+    // Verify rendered pixels: background at (0,0), danger interior at (12, 48)
+    let px_bg: bool = st.tile.pixels[0] == 0x0014_161Au32;
+    let danger_idx: u32 = 48u32 * 64u32 + 12u32;
+    let px_danger: bool = st.tile.pixels[danger_idx] == 0x00B8_3232u32;
+
+    // 5. Sealed raw bitmap OP_IMAGE_BLIT (sub-rect clipped) & binary GrayscaleAtlas blend
+    |img|::image_slot_init(@mutable st.images, 0u32, 8u32, 8u32);
+    |img|::image_slot_put_px(@mutable st.images, 0u32, 2u32, 2u32, 0xFF33_CC66u32);
+    let blit_cmd: |cmd|::RenderCommand = |cmd|::make_image_blit(0u16, 2u16, 2u16, 50, 50, 4u32, 4u32);
+    |exec|::blit_image_into_tile(@mutable st.tile, 0u32, 0u32, blit_cmd, @st.images);
+    let img_idx: u32 = 50u32 * 64u32 + 50u32;
+    let img_ok: bool = st.tile.pixels[img_idx] == 0x0033_CC66u32;
+
+    let reg_ok: bool = |atl|::atlas_register_box_glyph(@mutable st.atlas, 65u32, 8u32, 10u32, 9u32, 128u8, 255u8);
+    |exec|::blit_atlas_glyph_into_tile(@mutable st.tile, 0u32, 0u32, @st.atlas, 65u32, 20, 20, 0xFFFF_FFFFu32);
+    let atl_idx: u32 = 22u32 * 64u32 + 22u32;
+    let atl_ok: bool = reg_ok && (st.tile.pixels[atl_idx] != 0x0014_161Au32);
+
+    b0 && b1 && b2 && ring_ok && dmg_disjoint && dmg_coalesce && hit_ok && px_bg && px_danger && img_ok && atl_ok
+}
+
+// Build a realistic 4K (3840x2160) UI scene: background + 24 rounded bordered cards + 96 glyphs.
+machine build_4k_scene(buf: @mutable |cmd|::CommandBuffer) {
+    |cmd|::cmd_buf_reset(buf, 3840u16, 2160u16, 1u64);
+    _ = |cmd|::cmd_buf_push(buf, |cmd|::make_fill_rect(0, 0, 3840u32, 2160u32, 0xFF14_161Au32));
+    add_cards(buf, 0u32);
+
+    machine add_cards(buf: @mutable |cmd|::CommandBuffer, idx: u32)
+    requires idx <= 24u32
+    {
+        transition idx < 24u32 {
+            true -> one_card(buf, idx),
+            _ -> done()
+        }
+    }
+    machine one_card(buf: @mutable |cmd|::CommandBuffer, idx: u32)
+    requires idx < 24u32
+    {
+        let col: u32 = idx % 6u32;
+        let row: u32 = idx / 6u32;
+        let x: i32 = 48 + ((col * 624u32) as i32);
+        let y: i32 = 48 + ((row * 516u32) as i32);
+        _ = |cmd|::cmd_buf_push(buf, |cmd|::make_fill_rounded_rect(x, y, 600u32, 480u32, 16u16, 2u16, 0xFF20_242Cu32, 0xFF3E_4656u32));
+        _ = |lay|::emit_ascii_label(buf, x + 24, y + 24, 21u16, 0xFFEA_EEF5u32, "CARD");
+        transition { _ -> add_cards(buf, idx + 1u32) }
+    }
+    machine done() {}
+}
+
+machine run_drag_frames(st: @mutable BenchState, frame: u32, acc: u64) -> u64
+requires frame <= 10u32
+{
+    transition frame < 10u32 {
+        true -> step(st, frame, acc),
+        _ -> (acc)
+    }
+    machine step(st: @mutable BenchState, frame: u32, acc: u64) -> u64
+    requires frame < 10u32
+    {
+        let c: u64 = |exec|::execute_damage_tiled(@mutable st.tile, @st.buf, @st.damage);
+        let next: u64 in Wrapping = (acc as +Wrapping) + (c as +Wrapping);
+        transition { _ -> run_drag_frames(st, frame + 1u32, next as -Wrapping) }
+    }
+}
+
+machine print_u64(buf: @mutable [u8; 48], val: u64)
+reaches |process_authority|::StandardOutput
+{
+    let n: u32 = write_digits(buf, val, 0u32);
+    reverse_digits(buf, 0u32, n);
+    let n64: u64 = n as u64;
+    |console|::Console::write_line(@buf[0..n64]);
+
+    machine write_digits(buf: @mutable [u8; 48], v: u64, pos: u32) -> u32
+    requires pos <= 40u32
+    ensures result >= 1u32 && result <= 40u32
+    {
+        let d: u8 = ((v % 10u64) + 48u64) as u8;
+        let next_v: u64 = v / 10u64;
+        transition pos < 40u32 {
+            true -> put(buf, d, next_v, pos),
+            _ -> (1u32)
+        }
+        machine put(buf: @mutable [u8; 48], d: u8, next_v: u64, pos: u32) -> u32
+        requires pos < 40u32
+        ensures result >= 1u32 && result <= 40u32
+        {
+            buf[pos] = d;
+            let next_pos: u32 = pos + 1u32;
+            transition (next_v > 0u64) && (next_pos < 40u32) {
+                true -> write_digits(buf, next_v, next_pos),
+                _ -> (next_pos)
+            }
+        }
+    }
+    machine reverse_digits(buf: @mutable [u8; 48], lo: u32, len: u32)
+    requires lo <= 40u32 && len <= 40u32
+    {
+        transition (len > 1u32) && (lo < len) {
+            true -> check_hi(buf, lo, len),
+            _ -> done()
+        }
+        machine check_hi(buf: @mutable [u8; 48], lo: u32, len: u32)
+        requires lo < len && len > 1u32 && len <= 40u32
+        {
+            let hi: u32 = len - 1u32 - lo;
+            transition lo < hi {
+                true -> swap(buf, lo, hi, len),
+                _ -> done()
+            }
+        }
+        machine swap(buf: @mutable [u8; 48], a: u32, b: u32, len: u32)
+        requires a < 40u32 && b < 40u32 && len <= 40u32
+        {
+            let tmp: u8 = buf[a];
+            buf[a] = buf[b];
+            buf[b] = tmp;
+            transition { _ -> reverse_digits(buf, a + 1u32, len) }
+        }
+        machine done() {}
+    }
+}
+
+public machine entry_start()
+reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit
+{
+    let mutable st: BenchState;
+    let ok: bool = verify_all(@mutable st);
+    transition ok {
+        true -> run_bench(@mutable st),
+        _ -> fail()
+    }
+
+    machine run_bench(st: @mutable BenchState) {
+        |console|::Console::write_line("PASS: MARKII Pure-Omega platform checks passed (SWAR blend, SlotRing, DamageList, TileExecutor, ThinLayout)");
+
+        build_4k_scene(@mutable st.buf);
+
+        // 2 disjoint dirty rects (~18% of 4K = 1,502,400 pixels/frame x 10 frames = 15,024,000 pixels)
+        |dmg|::damage_reset(@mutable st.damage);
+        |dmg|::damage_push(@mutable st.damage, |dmg|::DamageRect { x: 1200u32, y: 48u32, w: 680u32, h: 2040u32 });
+        |dmg|::damage_push(@mutable st.damage, |dmg|::DamageRect { x: 48u32, y: 48u32, w: 240u32, h: 480u32 });
+        let drag_dce: u64 = run_drag_frames(st, 0u32, 0u64);
+
+        // Full 4K frame (3840x2160 = 8,294,400 pixels)
+        |dmg|::damage_reset(@mutable st.damage);
+        |dmg|::damage_push(@mutable st.damage, |dmg|::DamageRect { x: 0u32, y: 0u32, w: 3840u32, h: 2160u32 });
+        let full_dce: u64 = |exec|::execute_damage_tiled(@mutable st.tile, @st.buf, @st.damage);
+
+        |console|::Console::write_line("MARKII_4K_DRAG_10F_DCE:");
+        print_u64(@mutable st.line, drag_dce);
+        |console|::Console::write_line("MARKII_4K_FULL_1F_DCE:");
+        print_u64(@mutable st.line, full_dce);
+        |process_exit|::ProcessExit::exit_process(0);
+    }
+
+    machine fail() {
+        |console|::Console::write_line("FAIL: MARKII verification failed");
+        |process_exit|::ProcessExit::exit_process(1);
+    }
+}

@@ -113,15 +113,15 @@ impl Compositor {
                 if let Some(status) = batch.failed {
                     return Err(status);
                 }
-                let mut damage = Rect::default();
+                let mut damage = DamageList::empty();
                 for i in 0..cathedral_platform_contracts::matrix::PRESENT_LIMIT {
                     if let Some(update) = self.presentation.updates[i].take() {
-                        damage = damage.union(self.install(update));
+                        damage.push(self.install(update));
                     }
                 }
                 self.presentation.last = revision;
                 self.presentation.revision = None;
-                self.redraw(damage);
+                self.redraw_list(&damage);
             }
             _ => return Err(abi::DENIED),
         }

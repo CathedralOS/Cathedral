@@ -40,7 +40,7 @@ The trusted boundary is firmware assumed, a tiny shim trusted, and everything ab
 
 ## Concerns & Design Space
 
-- **Secure boot & measured boot.** Each stage's signature is verified and its measurement is extended into a hardware register, so the booted state is both authorized and attested.
+- **Secure boot & measured boot.** Each stage's signature is verified and its measurement is extended into a hardware register, so the booted state is both authorized and attested. Because boot, firmware, and OS-image roots are long-lived, prefer hash-based signatures (such as SLH-DSA) or cross-foundation hybrids over relying solely on structured-lattice signatures (ML-DSA), and size boot manifests and envelopes for variable-length, multi-kilobyte suites (per CIRG Statement 1 on Anthropic's November 2026 structured-lattice findings).
 - **Bootloader & component verification.** Verification does not stop at the kernel. The privileged component set is measured too (ties to [[kernel_architecture]]).
 - **Recovery partition & bricked-update recovery.** A known-good fallback the update process cannot corrupt. A half-applied update is detectable and reversible ([[updates_and_hot_swap]] rollback).
 - **Rollback protection.** Prevent an attacker from forcing a downgrade to a known-vulnerable signed version, which is the dual of allowing legitimate rollback.

@@ -11,12 +11,12 @@ Legacy systems leak secrets by construction. Credentials live in dotfiles, confi
 A secret is an **operation capability**, not a payload. Components do not receive key material. They receive narrowly-scoped authority to use a key for a specific operation, brokered by a holder that keeps the bytes, ideally in hardware that never exports them.
 
 ```omega
-Capability<SignWithKey(K, alg: Ed25519)>
+Capability<SignWithKey(K, suite: SuiteId)>
 Capability<DecryptWithKey(K)>
 Capability<UseToken(T, scope: "read:contacts")>
 ```
 
-A component that needs to authenticate gets `UseToken(T, scope)`, not the token. A component that needs to sign gets `SignWithKey(K)`, not the private key. Leasing, attenuation, and revocation then work the same way they do for every other capability ([[capability_lifecycle]]). You can hand out a signing operation that expires, that is scoped to one algorithm, and that is revoked without rotating the underlying key. The hardware root of the key chain is anchored at boot ([[boot_and_trust_chain]]).
+A component that needs to authenticate gets `UseToken(T, scope)`, not the token. A component that needs to sign gets `SignWithKey(K)`, not the private key. Leasing, attenuation, and revocation then work the same way they do for every other capability ([[capability_lifecycle]]). You can hand out a signing operation that expires, that is scoped to one algorithm suite (including composite hybrids), and that is revoked without rotating the underlying key. The hardware root of the key chain is anchored at boot ([[boot_and_trust_chain]]).
 
 ### Realm sealing: envelope encryption with N wrapped keys
 
@@ -48,6 +48,7 @@ Strong sealing is on by default, so a stolen device reveals nothing. We do not u
 - **Payments: the Warden as a secure element.** A payment credential is operation-not-bytes taken to its sharpest. The Warden holds tokenized device credentials and keys, never raw card numbers (PANs), following the Apple Pay model. There is no reusable bearer secret to steal, and the system stays out of the PCI-DSS scope a card vault would drag in. The operation is signing a per-transaction cryptogram over `(amount, payee, nonce)`, which is un-replayable and un-rerouteable, gated by a local biometric unlock that never leaves the device. The Warden lives outside the user Matrix, at root, since holding it inside is needless risk, and it is grant-chain-forwardable into an app like any capability.
 - **Authorizing a charge.** The human gesture that authorizes a charge is a WYSIWYS confirm minting a one-shot `Charge` capability, which is [[human_permission_ux]]'s action-confirm. The auth, capture, and settle chain it drives is output-commit ([[transactions_and_consistency]]). Reversibility (chargebacks) is a separate adjudication service, not a property of the primitive.
 - **Org-managed keys.** An organization ([[multi_user_and_org_control]]) may own keys and delegate bounded operations to enrolled devices and users.
+- **Crypto-agility & post-quantum posture.** Warden interfaces, capability tokens, and realm key-wrapping must be algorithm-tagged, variable-length, and hybrid-capable across distinct mathematical foundations rather than pinned to one algorithm family or 32/64-byte key and signature sizes (per CIRG Statement 1 on Anthropic's November 2026 structured-lattice findings). Favor high-parameter cross-foundation hybrids for key exchange and wrapping (leaving room for unstructured-lattice or code-based KEMs alongside ML-KEM), hash-based or hybrid signatures for long-lived identities, and hashes of public keys for fixed-width peer identifiers.
 - **Zero value.** A zeroed signing or decryption operation is the fail-safe sentinel (shape 4 in [[omega_substrate]]). Invoking it yields a clearly-invalid result that verification rejects, never a forged signature or a silent plaintext, so an uninitialized key capability fails visibly rather than dangerously succeeding.
 
 ## Key Questions

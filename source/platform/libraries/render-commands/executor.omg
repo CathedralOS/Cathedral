@@ -1,0 +1,1813 @@
+use commands.omg as cmd;
+use damage.omg as dmg;
+use font_lut.omg as font;
+use image_table.omg as img;
+use atlas.omg as atl;
+
+// MARKII Platform Tile-Based Command Stream Executor (100% Pure Omega, ZII).
+//
+// PerfAware L1D-resident 64x64 tile architecture:
+// - TileBuffer is [u32; 4096] = 16 KiB (100% resident in L1D cache during all overdraw).
+// - Zero-IDIV SWAR alpha blending (2 channels per multiply, 0 integer divisions).
+// - 8x-unrolled opaque span fills.
+// - Straight-interior fast path + mirrored integer squared-distance rounded corners.
+// - Shared platform bitmap font LUT (0 runtime hex-decoding).
+// - Bounded 16-level clip stack & disjoint DamageList tile partitioning.
+
+public data TileBuffer {
+    pixels: [u32; 4096]; // 64 x 64 BGRA/RGBX pixels (16 KiB)
+}
+
+data ClipStack
+requires depth >= 1u32 && depth <= 16u32
+{
+    rects: [|dmg|::DamageRect; 16];
+    depth: u32;
+}
+
+// Packed SWAR alpha blend: 2 channels per op, zero integer divisions.
+// `alpha` in 0..=255; `dst` and `src` in 0x00RRGGBB.
+public machine blend_rgb(dst: u32, src: u32, alpha: u32) -> u32 {
+    transition {
+        alpha == 0u32 -> (dst & 0x00FF_FFFFu32),
+        alpha >= 255u32 -> (src & 0x00FF_FFFFu32),
+        _ -> swar_mix(dst, src, alpha)
+    }
+
+    machine swar_mix(dst: u32, src: u32, alpha: u32) -> u32 {
+        let a_w: u32 in Wrapping = (alpha as +Wrapping) + ((alpha as +Wrapping) >> (7u32 as +Wrapping));
+        let inv_w: u32 in Wrapping = (256u32 as +Wrapping) - a_w;
+        let rb_mask: u32 in Wrapping = 0x00FF_00FFu32 as +Wrapping;
+        let g_mask: u32 in Wrapping = 0x0000_FF00u32 as +Wrapping;
+        let dst_w: u32 in Wrapping = dst as +Wrapping;
+        let src_w: u32 in Wrapping = src as +Wrapping;
+        let rb_d: u32 in Wrapping = dst_w & rb_mask;
+        let g_d: u32 in Wrapping = dst_w & g_mask;
+        let rb_s: u32 in Wrapping = src_w & rb_mask;
+        let g_s: u32 in Wrapping = src_w & g_mask;
+        let rb: u32 in Wrapping = ((rb_d * inv_w + rb_s * a_w) >> (8u32 as +Wrapping)) & rb_mask;
+        let g: u32 in Wrapping = ((g_d * inv_w + g_s * a_w) >> (8u32 as +Wrapping)) & g_mask;
+        (rb | g) as -Wrapping
+    }
+}
+
+// 16x-unrolled opaque horizontal span fill (1 full 64-byte cache line per iteration).
+machine fill_span_opaque(tile: @mutable TileBuffer, row_base: u32, x: u32, x_end: u32, rgb: u32)
+requires row_base <= 4032u32 && x <= 64u32 && x_end <= 64u32
+{
+    transition {
+        x + 16u32 <= x_end -> step16(tile, row_base, x, x_end, rgb),
+        x + 4u32 <= x_end -> step4(tile, row_base, x, x_end, rgb),
+        x < x_end -> step1(tile, row_base, x, x_end, rgb),
+        _ -> done()
+    }
+    machine step16(tile: @mutable TileBuffer, row_base: u32, x: u32, x_end: u32, rgb: u32)
+    requires row_base <= 4032u32 && x <= 48u32 && x_end <= 64u32
+    {
+        let p0: u32 = row_base + x;
+        let p1: u32 = p0 + 1u32;
+        let p2: u32 = p0 + 2u32;
+        let p3: u32 = p0 + 3u32;
+        let p4: u32 = p0 + 4u32;
+        let p5: u32 = p0 + 5u32;
+        let p6: u32 = p0 + 6u32;
+        let p7: u32 = p0 + 7u32;
+        let p8: u32 = p0 + 8u32;
+        let p9: u32 = p0 + 9u32;
+        let p10: u32 = p0 + 10u32;
+        let p11: u32 = p0 + 11u32;
+        let p12: u32 = p0 + 12u32;
+        let p13: u32 = p0 + 13u32;
+        let p14: u32 = p0 + 14u32;
+        let p15: u32 = p0 + 15u32;
+        tile.pixels[p0] = rgb;
+        tile.pixels[p1] = rgb;
+        tile.pixels[p2] = rgb;
+        tile.pixels[p3] = rgb;
+        tile.pixels[p4] = rgb;
+        tile.pixels[p5] = rgb;
+        tile.pixels[p6] = rgb;
+        tile.pixels[p7] = rgb;
+        tile.pixels[p8] = rgb;
+        tile.pixels[p9] = rgb;
+        tile.pixels[p10] = rgb;
+        tile.pixels[p11] = rgb;
+        tile.pixels[p12] = rgb;
+        tile.pixels[p13] = rgb;
+        tile.pixels[p14] = rgb;
+        tile.pixels[p15] = rgb;
+        transition { _ -> fill_span_opaque(tile, row_base, x + 16u32, x_end, rgb) }
+    }
+    machine step4(tile: @mutable TileBuffer, row_base: u32, x: u32, x_end: u32, rgb: u32)
+    requires row_base <= 4032u32 && x <= 60u32 && x_end <= 64u32
+    {
+        let p0: u32 = row_base + x;
+        let p1: u32 = p0 + 1u32;
+        let p2: u32 = p0 + 2u32;
+        let p3: u32 = p0 + 3u32;
+        tile.pixels[p0] = rgb;
+        tile.pixels[p1] = rgb;
+        tile.pixels[p2] = rgb;
+        tile.pixels[p3] = rgb;
+        transition { _ -> fill_span_opaque(tile, row_base, x + 4u32, x_end, rgb) }
+    }
+    machine step1(tile: @mutable TileBuffer, row_base: u32, x: u32, x_end: u32, rgb: u32)
+    requires row_base <= 4032u32 && x < 64u32 && x_end <= 64u32
+    {
+        tile.pixels[row_base + x] = rgb;
+        transition { _ -> fill_span_opaque(tile, row_base, x + 1u32, x_end, rgb) }
+    }
+    machine done() {}
+}
+
+machine fill_span_blend(tile: @mutable TileBuffer, row_base: u32, x: u32, x_end: u32, rgb: u32, alpha: u32)
+requires row_base <= 4032u32 && x <= 64u32 && x_end <= 64u32
+{
+    transition x < x_end {
+        true -> step(tile, row_base, x, x_end, rgb, alpha),
+        _ -> done()
+    }
+    machine step(tile: @mutable TileBuffer, row_base: u32, x: u32, x_end: u32, rgb: u32, alpha: u32)
+    requires row_base <= 4032u32 && x < 64u32 && x_end <= 64u32
+    {
+        let idx: u32 = row_base + x;
+        tile.pixels[idx] = blend_rgb(tile.pixels[idx], rgb, alpha);
+        transition { _ -> fill_span_blend(tile, row_base, x + 1u32, x_end, rgb, alpha) }
+    }
+    machine done() {}
+}
+
+machine fill_span(tile: @mutable TileBuffer, row_base: u32, x0: u32, x1: u32, argb: u32)
+requires row_base <= 4032u32 && x0 <= 64u32 && x1 <= 64u32
+{
+    let alpha: u32 = argb >> 24u32;
+    let rgb: u32 = argb & 0x00FF_FFFFu32;
+    transition {
+        (alpha == 0u32) || (x0 >= x1) -> done(),
+        alpha == 255u32 -> fill_span_opaque(tile, row_base, x0, x1, rgb),
+        _ -> fill_span_blend(tile, row_base, x0, x1, rgb, alpha)
+    }
+    machine done() {}
+}
+
+// Clip a signed command rect against an unsigned screen clip rect.
+machine clip_cmd(x: i32, y: i32, w: u32, h: u32, clip: |dmg|::DamageRect) -> |dmg|::DamageRect {
+    transition |dmg|::rect_valid(clip) && (w > 0u32) && (h > 0u32) {
+        true -> compute(x, y, w, h, clip),
+        _ -> (|dmg|::DamageRect { x: 0u32, y: 0u32, w: 0u32, h: 0u32 })
+    }
+    machine compute(x: i32, y: i32, w: u32, h: u32, clip: |dmg|::DamageRect) -> |dmg|::DamageRect {
+        let cx0: i64 = clip.x as i64;
+        let cy0: i64 = clip.y as i64;
+        let cx1: i64 = cx0 + (clip.w as i64);
+        let cy1: i64 = cy0 + (clip.h as i64);
+        let rx0: i64 = max_i64(x as i64, cx0);
+        let ry0: i64 = max_i64(y as i64, cy0);
+        let rx1: i64 = min_i64((x as i64) + (w as i64), cx1);
+        let ry1: i64 = min_i64((y as i64) + (h as i64), cy1);
+        transition (rx0 < rx1) && (ry0 < ry1) && (rx0 >= 0i64) && (ry0 >= 0i64) && (rx1 <= 65535i64) && (ry1 <= 65535i64) {
+            true -> (|dmg|::DamageRect { x: rx0 as u32, y: ry0 as u32, w: (rx1 - rx0) as u32, h: (ry1 - ry0) as u32 }),
+            _ -> (|dmg|::DamageRect { x: 0u32, y: 0u32, w: 0u32, h: 0u32 })
+        }
+    }
+}
+
+// Execute the full CommandBuffer into a single 64x64 L1D-resident tile at (tile_x, tile_y).
+public machine execute_tile(
+    tile: @mutable TileBuffer,
+    tile_x: u32,
+    tile_y: u32,
+    tile_w: u32,
+    tile_h: u32,
+    buf: @|cmd|::CommandBuffer
+)
+requires tile_w <= 64u32 && tile_h <= 64u32 && tile_x <= 16384u32 && tile_y <= 16384u32
+{
+    let root: |dmg|::DamageRect = |dmg|::DamageRect { x: tile_x, y: tile_y, w: tile_w, h: tile_h };
+    let mutable clips: ClipStack = ClipStack {
+        rects: [root, root, root, root, root, root, root, root, root, root, root, root, root, root, root, root],
+        depth: 1u32
+    };
+    cmd_loop(tile, tile_x, tile_y, buf, @mutable clips, 0u32);
+
+    machine cmd_loop(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        buf: @|cmd|::CommandBuffer,
+        clips: @mutable ClipStack,
+        idx: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx <= 256u32
+    {
+        transition idx < buf.cmd_count {
+            true -> dispatch(tile, tile_x, tile_y, buf, clips, idx),
+            _ -> done()
+        }
+    }
+
+    machine dispatch(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        buf: @|cmd|::CommandBuffer,
+        clips: @mutable ClipStack,
+        idx: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32
+    {
+        let c: |cmd|::RenderCommand = buf.commands[idx];
+        let d: u32 = clips.depth;
+        let cur_clip: |dmg|::DamageRect = clips.rects[d - 1u32];
+        let op: u16 = c.op;
+        transition {
+            op == |cmd|::OP_PUSH_CLIP -> on_push_clip(tile, tile_x, tile_y, buf, clips, idx, c, cur_clip),
+            op == |cmd|::OP_POP_CLIP -> on_pop_clip(tile, tile_x, tile_y, buf, clips, idx),
+            op == |cmd|::OP_FILL_RECT -> on_fill_rect(tile, tile_x, tile_y, buf, clips, idx, c, cur_clip),
+            op == |cmd|::OP_FILL_ROUNDED_RECT -> on_rounded_rect(tile, tile_x, tile_y, buf, clips, idx, c, cur_clip),
+            op == |cmd|::OP_STROKE_RECT -> on_stroke_rect(tile, tile_x, tile_y, buf, clips, idx, c, cur_clip),
+            op == |cmd|::OP_GLYPH_RUN -> on_glyph_run(tile, tile_x, tile_y, buf, clips, idx, c, cur_clip),
+            _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+        }
+    }
+
+    machine on_push_clip(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        buf: @|cmd|::CommandBuffer,
+        clips: @mutable ClipStack,
+        idx: u32,
+        c: |cmd|::RenderCommand,
+        cur_clip: |dmg|::DamageRect
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32
+    {
+        let next_clip: |dmg|::DamageRect = clip_cmd(c.x, c.y, c.w, c.h, cur_clip);
+        let d: u32 = clips.depth;
+        transition d < 16u32 {
+            true -> push_slot(tile, tile_x, tile_y, buf, clips, idx, next_clip, d),
+            _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+        }
+        machine push_slot(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            r: |dmg|::DamageRect,
+            d: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && d >= 1u32 && d < 16u32
+        {
+            clips.rects[d] = r;
+            clips.depth = d + 1u32;
+            transition { _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32) }
+        }
+    }
+
+    machine on_pop_clip(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        buf: @|cmd|::CommandBuffer,
+        clips: @mutable ClipStack,
+        idx: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32
+    {
+        let d: u32 = clips.depth;
+        transition d > 1u32 {
+            true -> do_pop(tile, tile_x, tile_y, buf, clips, idx, d),
+            _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+        }
+        machine do_pop(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            d: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && d > 1u32 && d <= 16u32
+        {
+            clips.depth = d - 1u32;
+            transition { _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32) }
+        }
+    }
+
+    machine on_fill_rect(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        buf: @|cmd|::CommandBuffer,
+        clips: @mutable ClipStack,
+        idx: u32,
+        c: |cmd|::RenderCommand,
+        cur_clip: |dmg|::DamageRect
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32
+    {
+        let r: |dmg|::DamageRect = clip_cmd(c.x, c.y, c.w, c.h, cur_clip);
+        transition |dmg|::rect_valid(r) && (r.x >= tile_x) && (r.y >= tile_y) && (r.w <= 64u32) && (r.h <= 64u32) {
+            true -> check_fill(tile, tile_x, tile_y, buf, clips, idx, r, c.color_or_offset),
+            _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+        }
+        machine check_fill(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            r: |dmg|::DamageRect,
+            argb: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && r.x >= tile_x && r.y >= tile_y && r.w <= 64u32 && r.h <= 64u32
+        {
+            let lx0: u32 = r.x - tile_x;
+            let ly0: u32 = r.y - tile_y;
+            transition (lx0 <= 64u32) && (ly0 <= 64u32) {
+                true -> enter_fill(tile, tile_x, tile_y, buf, clips, idx, lx0, ly0, r.w, r.h, argb),
+                _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+            }
+        }
+        machine enter_fill(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            lx0: u32,
+            ly0: u32,
+            rw: u32,
+            rh: u32,
+            argb: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && ly0 <= 64u32 && rw <= 64u32 && rh <= 64u32
+        {
+            let lx1: u32 = min_u32(lx0 + rw, 64u32);
+            let ly1: u32 = min_u32(ly0 + rh, 64u32);
+            let alpha: u32 = argb >> 24u32;
+            let rgb: u32 = argb & 0x00FF_FFFFu32;
+            transition {
+                alpha == 255u32 -> run_fill_opaque(tile, tile_x, tile_y, buf, clips, idx, lx0, ly0, lx1, ly1, rgb),
+                alpha > 0u32 -> run_fill(tile, tile_x, tile_y, buf, clips, idx, lx0, ly0, lx1, ly1, argb),
+                _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+            }
+        }
+        machine run_fill_opaque(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32,
+            rgb: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && ly <= 64u32 && ly1 <= 64u32
+        {
+            transition ly < ly1 {
+                true -> fill_row_op(tile, tile_x, tile_y, buf, clips, idx, lx0, ly, lx1, ly1, rgb),
+                _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+            }
+        }
+        machine fill_row_op(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32,
+            rgb: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && ly < 64u32 && ly1 <= 64u32
+        {
+            fill_span_opaque(tile, ly * 64u32, lx0, lx1, rgb);
+            transition { _ -> run_fill_opaque(tile, tile_x, tile_y, buf, clips, idx, lx0, ly + 1u32, lx1, ly1, rgb) }
+        }
+        machine run_fill(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32,
+            argb: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && ly <= 64u32 && ly1 <= 64u32
+        {
+            transition ly < ly1 {
+                true -> fill_row(tile, tile_x, tile_y, buf, clips, idx, lx0, ly, lx1, ly1, argb),
+                _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+            }
+        }
+        machine fill_row(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32,
+            argb: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && ly < 64u32 && ly1 <= 64u32
+        {
+            fill_span(tile, ly * 64u32, lx0, lx1, argb);
+            transition { _ -> run_fill(tile, tile_x, tile_y, buf, clips, idx, lx0, ly + 1u32, lx1, ly1, argb) }
+        }
+    }
+
+    machine on_stroke_rect(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        buf: @|cmd|::CommandBuffer,
+        clips: @mutable ClipStack,
+        idx: u32,
+        c: |cmd|::RenderCommand,
+        cur_clip: |dmg|::DamageRect
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32
+    {
+        let r: |dmg|::DamageRect = clip_cmd(c.x, c.y, c.w, c.h, cur_clip);
+        transition |dmg|::rect_valid(r) && (r.x >= tile_x) && (r.y >= tile_y) && (r.w <= 64u32) && (r.h <= 64u32) {
+            true -> check_stroke(tile, tile_x, tile_y, buf, clips, idx, c, r),
+            _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+        }
+        machine check_stroke(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            r: |dmg|::DamageRect
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && r.x >= tile_x && r.y >= tile_y && r.w <= 64u32 && r.h <= 64u32
+        {
+            let lx0: u32 = r.x - tile_x;
+            let ly0: u32 = r.y - tile_y;
+            transition (lx0 <= 64u32) && (ly0 <= 64u32) {
+                true -> enter_stroke(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly0, r.w, r.h),
+                _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+            }
+        }
+        machine enter_stroke(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            lx0: u32,
+            ly0: u32,
+            rw: u32,
+            rh: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && ly0 <= 64u32 && rw <= 64u32 && rh <= 64u32
+        {
+            let lx1: u32 = min_u32(lx0 + rw, 64u32);
+            let ly1: u32 = min_u32(ly0 + rh, 64u32);
+            transition { _ -> run_stroke(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly0, lx1, ly1) }
+        }
+        machine run_stroke(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && lx0 <= lx1 && ly <= 64u32 && ly1 <= 64u32
+        {
+            transition ly < ly1 {
+                true -> stroke_row(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly, lx1, ly1),
+                _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+            }
+        }
+        machine stroke_row(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && lx0 <= lx1 && ly < 64u32 && ly1 <= 64u32
+        {
+            let bw: u32 = max_u32(c.param0 as u32, 1u32);
+            let bw64: i64 = bw as i64;
+            let sy: i64 = (tile_y as i64) + (ly as i64);
+            let top_cap: bool = sy < (c.y as i64) + bw64;
+            let bot_cap: bool = sy >= (c.y as i64) + (c.h as i64) - bw64;
+            let row_base: u32 = ly * 64u32;
+            transition top_cap || bot_cap {
+                true -> do_full_cap(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly, lx1, ly1, row_base),
+                _ -> do_sides(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly, lx1, ly1, row_base, bw)
+            }
+        }
+        machine do_full_cap(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32,
+            row_base: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && lx0 <= lx1 && ly < 64u32 && ly1 <= 64u32 && row_base <= 4032u32
+        {
+            fill_span(tile, row_base, lx0, lx1, c.color_or_offset);
+            transition { _ -> run_stroke(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly + 1u32, lx1, ly1) }
+        }
+        machine do_sides(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32,
+            row_base: u32,
+            bw: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && lx0 <= lx1 && ly < 64u32 && ly1 <= 64u32 && row_base <= 4032u32
+        {
+            let bw64: i64 = bw as i64;
+            let left_end: u32 = clamp_tile_x((c.x as i64) + bw64 - (tile_x as i64), lx0, lx1);
+            let right_start: u32 = clamp_tile_x((c.x as i64) + (c.w as i64) - bw64 - (tile_x as i64), lx0, lx1);
+            fill_span(tile, row_base, lx0, left_end, c.color_or_offset);
+            fill_span(tile, row_base, right_start, lx1, c.color_or_offset);
+            transition { _ -> run_stroke(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly + 1u32, lx1, ly1) }
+        }
+    }
+
+    // Rounded rect: straight interior uses fast 8x-unrolled span fill; corner rows use integer d^2 SDF.
+    machine on_rounded_rect(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        buf: @|cmd|::CommandBuffer,
+        clips: @mutable ClipStack,
+        idx: u32,
+        c: |cmd|::RenderCommand,
+        cur_clip: |dmg|::DamageRect
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32
+    {
+        let r: |dmg|::DamageRect = clip_cmd(c.x, c.y, c.w, c.h, cur_clip);
+        transition |dmg|::rect_valid(r) && (r.x >= tile_x) && (r.y >= tile_y) && (r.w <= 64u32) && (r.h <= 64u32) {
+            true -> check_rr(tile, tile_x, tile_y, buf, clips, idx, c, r),
+            _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+        }
+        machine check_rr(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            r: |dmg|::DamageRect
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && r.x >= tile_x && r.y >= tile_y && r.w <= 64u32 && r.h <= 64u32
+        {
+            let lx0: u32 = r.x - tile_x;
+            let ly0: u32 = r.y - tile_y;
+            transition (lx0 <= 64u32) && (ly0 <= 64u32) {
+                true -> enter_rr(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly0, r.w, r.h),
+                _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+            }
+        }
+        machine enter_rr(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            lx0: u32,
+            ly0: u32,
+            rw: u32,
+            rh: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && ly0 <= 64u32 && rw <= 64u32 && rh <= 64u32
+        {
+            let lx1: u32 = min_u32(lx0 + rw, 64u32);
+            let ly1: u32 = min_u32(ly0 + rh, 64u32);
+            let half_min: u32 = min_u32(c.w, c.h) >> 1u32;
+            let rad: u32 = min_u32(min_u32(c.param0 as u32, half_min), 48u32);
+            let bw: u32 = min_u32(c.param1 as u32, rad);
+            let sy0: i64 = (tile_y as i64) + (ly0 as i64);
+            let sy1: i64 = (tile_y as i64) + (ly1 as i64);
+            let sx0: i64 = (tile_x as i64) + (lx0 as i64);
+            let sx1: i64 = (tile_x as i64) + (lx1 as i64);
+            let by0: i64 = c.y as i64;
+            let by1: i64 = by0 + (c.h as i64);
+            let bx0: i64 = c.x as i64;
+            let bx1: i64 = bx0 + (c.w as i64);
+            let pure_interior: bool = ((c.color_or_offset >> 24u32) == 255u32)
+                && (sy0 >= by0 + (rad as i64)) && (sy1 <= by1 - (rad as i64))
+                && (sx0 >= bx0 + (bw as i64)) && (sx1 <= bx1 - (bw as i64));
+            transition pure_interior {
+                true -> run_rr_interior_opaque(tile, tile_x, tile_y, buf, clips, idx, lx0, ly0, lx1, ly1, c.color_or_offset & 0x00FF_FFFFu32),
+                _ -> run_rr(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly0, lx1, ly1)
+            }
+        }
+        machine run_rr_interior_opaque(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32,
+            rgb: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && ly <= 64u32 && ly1 <= 64u32
+        {
+            transition ly < ly1 {
+                true -> rr_int_row(tile, tile_x, tile_y, buf, clips, idx, lx0, ly, lx1, ly1, rgb),
+                _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+            }
+        }
+        machine rr_int_row(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32,
+            rgb: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && ly < 64u32 && ly1 <= 64u32
+        {
+            fill_span_opaque(tile, ly * 64u32, lx0, lx1, rgb);
+            transition { _ -> run_rr_interior_opaque(tile, tile_x, tile_y, buf, clips, idx, lx0, ly + 1u32, lx1, ly1, rgb) }
+        }
+        machine run_rr(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && lx0 <= lx1 && ly <= 64u32 && ly1 <= 64u32
+        {
+            transition ly < ly1 {
+                true -> rr_row(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly, lx1, ly1),
+                _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+            }
+        }
+        machine rr_row(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && lx0 <= lx1 && ly < 64u32 && ly1 <= 64u32
+        {
+            let half_min: u32 = min_u32(c.w, c.h) >> 1u32;
+            let rad: u32 = min_u32(min_u32(c.param0 as u32, half_min), 48u32);
+            let bw: u32 = min_u32(c.param1 as u32, rad);
+            let has_border: bool = (bw > 0u32) && ((c.border_or_count >> 24u32) > 0u32);
+            let sy: i64 = (tile_y as i64) + (ly as i64);
+            let by0: i64 = c.y as i64;
+            let by1: i64 = by0 + (c.h as i64);
+            let r_i: i64 = rad as i64;
+            let dy_top: i64 = (by0 + r_i - 1i64) - sy;
+            let dy_bot: i64 = sy - (by1 - r_i);
+            let dy: i64 = max_i64(dy_top, dy_bot);
+            let row_base: u32 = ly * 64u32;
+
+            transition (rad == 0u32) || (dy < 0i64) {
+                true -> rr_straight(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly, lx1, ly1, row_base, bw, has_border),
+                _ -> rr_corner(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly, lx1, ly1, row_base, rad, bw, has_border, dy)
+            }
+        }
+        machine rr_straight(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32,
+            row_base: u32,
+            bw: u32,
+            has_border: bool
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && lx0 <= lx1 && ly < 64u32 && ly1 <= 64u32 && row_base <= 4032u32
+        {
+            transition has_border {
+                true -> straight_bordered(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly, lx1, ly1, row_base, bw),
+                _ -> straight_plain(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly, lx1, ly1, row_base)
+            }
+            machine straight_plain(
+                tile: @mutable TileBuffer,
+                tile_x: u32,
+                tile_y: u32,
+                buf: @|cmd|::CommandBuffer,
+                clips: @mutable ClipStack,
+                idx: u32,
+                c: |cmd|::RenderCommand,
+                lx0: u32,
+                ly: u32,
+                lx1: u32,
+                ly1: u32,
+                row_base: u32
+            )
+            requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && lx0 <= lx1 && ly < 64u32 && ly1 <= 64u32 && row_base <= 4032u32
+            {
+                fill_span(tile, row_base, lx0, lx1, c.color_or_offset);
+                transition { _ -> run_rr(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly + 1u32, lx1, ly1) }
+            }
+            machine straight_bordered(
+                tile: @mutable TileBuffer,
+                tile_x: u32,
+                tile_y: u32,
+                buf: @|cmd|::CommandBuffer,
+                clips: @mutable ClipStack,
+                idx: u32,
+                c: |cmd|::RenderCommand,
+                lx0: u32,
+                ly: u32,
+                lx1: u32,
+                ly1: u32,
+                row_base: u32,
+                bw: u32
+            )
+            requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && lx0 <= lx1 && ly < 64u32 && ly1 <= 64u32 && row_base <= 4032u32
+            {
+                let le: u32 = clamp_tile_x((c.x as i64) + (bw as i64) - (tile_x as i64), lx0, lx1);
+                let rs: u32 = clamp_tile_x((c.x as i64) + (c.w as i64) - (bw as i64) - (tile_x as i64), lx0, lx1);
+                fill_span(tile, row_base, lx0, le, c.border_or_count);
+                fill_span(tile, row_base, le, rs, c.color_or_offset);
+                fill_span(tile, row_base, rs, lx1, c.border_or_count);
+                transition { _ -> run_rr(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly + 1u32, lx1, ly1) }
+            }
+        }
+        machine rr_corner(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            lx0: u32,
+            ly: u32,
+            lx1: u32,
+            ly1: u32,
+            row_base: u32,
+            rad: u32,
+            bw: u32,
+            has_border: bool,
+            dy: i64
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32 && lx0 <= 64u32 && lx1 <= 64u32 && lx0 <= lx1 && ly < 64u32 && ly1 <= 64u32 && row_base <= 4032u32 && rad <= 48u32 && bw <= 48u32 && bw <= rad
+        {
+            let r_i: i64 = rad as i64;
+            let bx0: i64 = c.x as i64;
+            let bx1: i64 = bx0 + (c.w as i64);
+            let lc_end: u32 = clamp_tile_x(bx0 + r_i - (tile_x as i64), lx0, lx1);
+            let rc_start: u32 = clamp_tile_x(bx1 - r_i - (tile_x as i64), lx0, lx1);
+
+            // Straight middle span between left and right corners.
+            let sy: i64 = (tile_y as i64) + (ly as i64);
+            let by0: i64 = c.y as i64;
+            let by1: i64 = by0 + (c.h as i64);
+            let in_cap: bool = has_border && ((sy < by0 + (bw as i64)) || (sy >= by1 - (bw as i64)));
+            let mid_col: u32 = pick_u32(in_cap, c.border_or_count, c.color_or_offset);
+            fill_span(tile, row_base, lc_end, rc_start, mid_col);
+
+            let dy_w: i64 in Wrapping = dy as +Wrapping;
+            let dy_sq: i64 = (dy_w * dy_w) as -Wrapping;
+            let r_sq: i64 = r_i * r_i;
+            let inner_r: i64 = (rad - bw) as i64;
+            let inner_sq: i64 = inner_r * inner_r;
+
+            corner_left(tile, tile_x, row_base, lx0, lc_end, bx0 + r_i - 1i64, dy_sq, r_sq, inner_sq, has_border, c.color_or_offset, c.border_or_count);
+            corner_right(tile, tile_x, row_base, rc_start, lx1, bx1 - r_i, dy_sq, r_sq, inner_sq, has_border, c.color_or_offset, c.border_or_count);
+            transition { _ -> run_rr(tile, tile_x, tile_y, buf, clips, idx, c, lx0, ly + 1u32, lx1, ly1) }
+        }
+    }
+
+    // Glyph run: fast Y/X coarse reject against tile clip before /7 division or glyph loop.
+    machine on_glyph_run(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        buf: @|cmd|::CommandBuffer,
+        clips: @mutable ClipStack,
+        idx: u32,
+        c: |cmd|::RenderCommand,
+        cur_clip: |dmg|::DamageRect
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32
+    {
+        let cy0: i64 = cur_clip.y as i64;
+        let cy1: i64 = cy0 + (cur_clip.h as i64);
+        let cx1: i64 = (cur_clip.x as i64) + (cur_clip.w as i64);
+        let gy: i64 = c.y as i64;
+        let gx: i64 = c.x as i64;
+        let px_h: i64 = max_i64(c.param1 as i64, 7i64) + 7i64;
+        let may_hit: bool = (gy < cy1) && (gy + px_h > cy0) && (gx < cx1);
+        transition may_hit {
+            true -> do_glyph_run(tile, tile_x, tile_y, buf, clips, idx, c, cur_clip),
+            _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32)
+        }
+        machine do_glyph_run(
+            tile: @mutable TileBuffer,
+            tile_x: u32,
+            tile_y: u32,
+            buf: @|cmd|::CommandBuffer,
+            clips: @mutable ClipStack,
+            idx: u32,
+            c: |cmd|::RenderCommand,
+            cur_clip: |dmg|::DamageRect
+        )
+        requires tile_x <= 16384u32 && tile_y <= 16384u32 && idx < 256u32
+        {
+            let scale: u32 = min_u32(max_u32((c.param1 as u32) / 7u32, 1u32), 64u32);
+            let start_g: u32 = min_u32(c.color_or_offset, 512u32);
+            let end_g: u32 = min_u32(start_g + min_u32(c.border_or_count, 512u32 - start_g), buf.glyph_count);
+            run_glyph_loop(tile, tile_x, tile_y, buf, c, cur_clip, scale, start_g, end_g);
+            transition { _ -> cmd_loop(tile, tile_x, tile_y, buf, clips, idx + 1u32) }
+        }
+    }
+
+    machine done() {}
+}
+
+// Hoisted top-level helpers (keeps qualified machine identities short and clean).
+machine corner_left(
+    tile: @mutable TileBuffer,
+    tile_x: u32,
+    row_base: u32,
+    x: u32,
+    x_end: u32,
+    cx: i64,
+    dy_sq: i64,
+    r_sq: i64,
+    inner_sq: i64,
+    has_border: bool,
+    fill_c: u32,
+    border_c: u32
+)
+requires row_base <= 4032u32 && x <= 64u32 && x_end <= 64u32
+{
+    transition x < x_end {
+        true -> step_l(tile, tile_x, row_base, x, x_end, cx, dy_sq, r_sq, inner_sq, has_border, fill_c, border_c),
+        _ -> done()
+    }
+    machine step_l(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        row_base: u32,
+        x: u32,
+        x_end: u32,
+        cx: i64,
+        dy_sq: i64,
+        r_sq: i64,
+        inner_sq: i64,
+        has_border: bool,
+        fill_c: u32,
+        border_c: u32
+    )
+    requires row_base <= 4032u32 && x < 64u32 && x_end <= 64u32
+    {
+        let dx_w: i64 in Wrapping = (cx as +Wrapping) - (((tile_x as i64) + (x as i64)) as +Wrapping);
+        let d2: i64 = (dx_w * dx_w + (dy_sq as +Wrapping)) as -Wrapping;
+        paint_corner_px(tile, row_base + x, d2, r_sq, inner_sq, has_border, fill_c, border_c);
+        transition { _ -> corner_left(tile, tile_x, row_base, x + 1u32, x_end, cx, dy_sq, r_sq, inner_sq, has_border, fill_c, border_c) }
+    }
+    machine done() {}
+}
+
+machine corner_right(
+    tile: @mutable TileBuffer,
+    tile_x: u32,
+    row_base: u32,
+    x: u32,
+    x_end: u32,
+    cx: i64,
+    dy_sq: i64,
+    r_sq: i64,
+    inner_sq: i64,
+    has_border: bool,
+    fill_c: u32,
+    border_c: u32
+)
+requires row_base <= 4032u32 && x <= 64u32 && x_end <= 64u32
+{
+    transition x < x_end {
+        true -> step_r(tile, tile_x, row_base, x, x_end, cx, dy_sq, r_sq, inner_sq, has_border, fill_c, border_c),
+        _ -> done()
+    }
+    machine step_r(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        row_base: u32,
+        x: u32,
+        x_end: u32,
+        cx: i64,
+        dy_sq: i64,
+        r_sq: i64,
+        inner_sq: i64,
+        has_border: bool,
+        fill_c: u32,
+        border_c: u32
+    )
+    requires row_base <= 4032u32 && x < 64u32 && x_end <= 64u32
+    {
+        let dx_w: i64 in Wrapping = (((tile_x as i64) + (x as i64)) as +Wrapping) - (cx as +Wrapping);
+        let d2: i64 = (dx_w * dx_w + (dy_sq as +Wrapping)) as -Wrapping;
+        paint_corner_px(tile, row_base + x, d2, r_sq, inner_sq, has_border, fill_c, border_c);
+        transition { _ -> corner_right(tile, tile_x, row_base, x + 1u32, x_end, cx, dy_sq, r_sq, inner_sq, has_border, fill_c, border_c) }
+    }
+    machine done() {}
+}
+
+machine paint_corner_px(
+    tile: @mutable TileBuffer,
+    p_idx: u32,
+    d2: i64,
+    r_sq: i64,
+    inner_sq: i64,
+    has_border: bool,
+    fill_c: u32,
+    border_c: u32
+)
+requires p_idx < 4096u32
+{
+    transition d2 <= r_sq {
+        true -> do_write(tile, p_idx, d2, inner_sq, has_border, fill_c, border_c),
+        _ -> done()
+    }
+    machine do_write(
+        tile: @mutable TileBuffer,
+        p_idx: u32,
+        d2: i64,
+        inner_sq: i64,
+        has_border: bool,
+        fill_c: u32,
+        border_c: u32
+    )
+    requires p_idx < 4096u32
+    {
+        let is_b: bool = has_border && (d2 >= inner_sq);
+        let src: u32 = pick_u32(is_b, border_c, fill_c);
+        let a: u32 = src >> 24u32;
+        let rgb: u32 = src & 0x00FF_FFFFu32;
+        tile.pixels[p_idx] = blend_rgb(tile.pixels[p_idx], rgb, a);
+    }
+    machine done() {}
+}
+
+machine run_glyph_loop(
+    tile: @mutable TileBuffer,
+    tile_x: u32,
+    tile_y: u32,
+    buf: @|cmd|::CommandBuffer,
+    c: |cmd|::RenderCommand,
+    cur_clip: |dmg|::DamageRect,
+    scale: u32,
+    g_idx: u32,
+    g_end: u32
+)
+requires tile_x <= 16384u32 && tile_y <= 16384u32 && scale >= 1u32 && scale <= 64u32 && g_idx <= 512u32 && g_end <= 512u32
+{
+    transition g_idx < g_end {
+        true -> draw_one_glyph(tile, tile_x, tile_y, buf, c, cur_clip, scale, g_idx, g_end),
+        _ -> done()
+    }
+    machine draw_one_glyph(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        buf: @|cmd|::CommandBuffer,
+        c: |cmd|::RenderCommand,
+        cur_clip: |dmg|::DamageRect,
+        scale: u32,
+        g_idx: u32,
+        g_end: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && scale >= 1u32 && scale <= 64u32 && g_idx < 512u32 && g_end <= 512u32
+    {
+        let inst: |cmd|::GlyphInstance = buf.glyphs[g_idx];
+        let gx: i64 = (c.x as i64) + (inst.x_offset as i64);
+        let gy: i64 = (c.y as i64) + (inst.y_offset as i64);
+        let gw: i64 = 5i64 * (scale as i64);
+        let gh: i64 = 7i64 * (scale as i64);
+        let cx0: i64 = cur_clip.x as i64;
+        let cy0: i64 = cur_clip.y as i64;
+        let cx1: i64 = cx0 + (cur_clip.w as i64);
+        let cy1: i64 = cy0 + (cur_clip.h as i64);
+        let vis: bool = (gx + gw > cx0) && (gx < cx1) && (gy + gh > cy0) && (gy < cy1);
+        transition vis {
+            true -> do_vis(tile, tile_x, tile_y, buf, c, cur_clip, scale, g_idx, g_end, gx, gy, |font|::glyph_packed(inst.glyph_id)),
+            _ -> run_glyph_loop(tile, tile_x, tile_y, buf, c, cur_clip, scale, g_idx + 1u32, g_end)
+        }
+    }
+    machine do_vis(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        buf: @|cmd|::CommandBuffer,
+        c: |cmd|::RenderCommand,
+        cur_clip: |dmg|::DamageRect,
+        scale: u32,
+        g_idx: u32,
+        g_end: u32,
+        gx: i64,
+        gy: i64,
+        packed: u64
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && scale >= 1u32 && scale <= 64u32 && g_idx < 512u32 && g_end <= 512u32
+    {
+        paint_glyph_rows(tile, tile_x, tile_y, cur_clip, gx, gy, scale, packed, c.w, 0u32);
+        transition { _ -> run_glyph_loop(tile, tile_x, tile_y, buf, c, cur_clip, scale, g_idx + 1u32, g_end) }
+    }
+    machine done() {}
+}
+
+machine paint_glyph_rows(
+    tile: @mutable TileBuffer,
+    tile_x: u32,
+    tile_y: u32,
+    cur_clip: |dmg|::DamageRect,
+    gx: i64,
+    gy: i64,
+    scale: u32,
+    packed: u64,
+    argb: u32,
+    r: u32
+)
+requires tile_x <= 16384u32 && tile_y <= 16384u32 && r <= 7u32
+{
+    transition r < 7u32 {
+        true -> do_row(tile, tile_x, tile_y, cur_clip, gx, gy, scale, packed, argb, r),
+        _ -> done()
+    }
+    machine do_row(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        cur_clip: |dmg|::DamageRect,
+        gx: i64,
+        gy: i64,
+        scale: u32,
+        packed: u64,
+        argb: u32,
+        r: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && r < 7u32
+    {
+        let bits: u32 = |font|::glyph_row_bits(packed, r);
+        transition bits != 0u32 {
+            true -> do_nonempty_row(tile, tile_x, tile_y, cur_clip, gx, gy, scale, packed, argb, r, bits),
+            _ -> paint_glyph_rows(tile, tile_x, tile_y, cur_clip, gx, gy, scale, packed, argb, r + 1u32)
+        }
+    }
+    machine do_nonempty_row(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        cur_clip: |dmg|::DamageRect,
+        gx: i64,
+        gy: i64,
+        scale: u32,
+        packed: u64,
+        argb: u32,
+        r: u32,
+        bits: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && r < 7u32
+    {
+        let py_w: i64 in Wrapping = (gy as +Wrapping) + (((r as i64) * (scale as i64)) as +Wrapping);
+        paint_glyph_cols(tile, tile_x, tile_y, cur_clip, gx, py_w as -Wrapping, scale, bits, argb, 0u32);
+        transition { _ -> paint_glyph_rows(tile, tile_x, tile_y, cur_clip, gx, gy, scale, packed, argb, r + 1u32) }
+    }
+    machine done() {}
+}
+
+machine paint_glyph_cols(
+    tile: @mutable TileBuffer,
+    tile_x: u32,
+    tile_y: u32,
+    cur_clip: |dmg|::DamageRect,
+    gx: i64,
+    py: i64,
+    scale: u32,
+    bits: u32,
+    argb: u32,
+    col: u32
+)
+requires tile_x <= 16384u32 && tile_y <= 16384u32 && col <= 5u32
+{
+    transition col < 5u32 {
+        true -> do_col(tile, tile_x, tile_y, cur_clip, gx, py, scale, bits, argb, col),
+        _ -> done()
+    }
+    machine do_col(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        cur_clip: |dmg|::DamageRect,
+        gx: i64,
+        py: i64,
+        scale: u32,
+        bits: u32,
+        argb: u32,
+        col: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && col < 5u32
+    {
+        let bit_set: bool = ((bits >> (4u32 - col)) & 1u32) != 0u32;
+        let px_w: i64 in Wrapping = (gx as +Wrapping) + (((col as i64) * (scale as i64)) as +Wrapping);
+        let px: i64 = px_w as -Wrapping;
+        let px_end: i64 = (px_w + ((scale as i64) as +Wrapping)) as -Wrapping;
+        let py_end: i64 = ((py as +Wrapping) + ((scale as i64) as +Wrapping)) as -Wrapping;
+        let cx0: i64 = cur_clip.x as i64;
+        let cy0: i64 = cur_clip.y as i64;
+        let cx1: i64 = cx0 + (cur_clip.w as i64);
+        let cy1: i64 = cy0 + (cur_clip.h as i64);
+        let sx0: i64 = max_i64(px, cx0);
+        let sx1: i64 = min_i64(px_end, cx1);
+        let sy0: i64 = max_i64(py, cy0);
+        let sy1: i64 = min_i64(py_end, cy1);
+        let tx64: i64 = tile_x as i64;
+        let ty64: i64 = tile_y as i64;
+        let lx0: u32 = clamp_tile_u32(((sx0 as +Wrapping) - (tx64 as +Wrapping)) as -Wrapping);
+        let lx1: u32 = clamp_tile_u32(((sx1 as +Wrapping) - (tx64 as +Wrapping)) as -Wrapping);
+        let ly0: u32 = clamp_tile_u32(((sy0 as +Wrapping) - (ty64 as +Wrapping)) as -Wrapping);
+        let ly1: u32 = clamp_tile_u32(((sy1 as +Wrapping) - (ty64 as +Wrapping)) as -Wrapping);
+        let ok: bool = bit_set && (lx0 < lx1) && (ly0 < ly1);
+        transition ok {
+            true -> do_fill_col(tile, tile_x, tile_y, cur_clip, gx, py, scale, bits, argb, col, lx0, lx1, ly0, ly1),
+            _ -> paint_glyph_cols(tile, tile_x, tile_y, cur_clip, gx, py, scale, bits, argb, col + 1u32)
+        }
+    }
+    machine do_fill_col(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        cur_clip: |dmg|::DamageRect,
+        gx: i64,
+        py: i64,
+        scale: u32,
+        bits: u32,
+        argb: u32,
+        col: u32,
+        lx0: u32,
+        lx1: u32,
+        ly0: u32,
+        ly1: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && col < 5u32 && lx0 <= 64u32 && lx1 <= 64u32 && ly0 <= 64u32 && ly1 <= 64u32
+    {
+        fill_tile_block(tile, lx0, lx1, ly0, ly1, argb);
+        transition { _ -> paint_glyph_cols(tile, tile_x, tile_y, cur_clip, gx, py, scale, bits, argb, col + 1u32) }
+    }
+    machine done() {}
+}
+
+machine fill_tile_block(tile: @mutable TileBuffer, lx0: u32, lx1: u32, ly: u32, ly1: u32, argb: u32)
+requires lx0 <= 64u32 && lx1 <= 64u32 && ly <= 64u32 && ly1 <= 64u32
+{
+    transition ly < ly1 {
+        true -> step_b(tile, lx0, lx1, ly, ly1, argb),
+        _ -> done()
+    }
+    machine step_b(tile: @mutable TileBuffer, lx0: u32, lx1: u32, ly: u32, ly1: u32, argb: u32)
+    requires lx0 <= 64u32 && lx1 <= 64u32 && ly < 64u32 && ly1 <= 64u32
+    {
+        fill_span(tile, ly * 64u32, lx0, lx1, argb);
+        transition { _ -> fill_tile_block(tile, lx0, lx1, ly + 1u32, ly1, argb) }
+    }
+    machine done() {}
+}
+
+// Sub-rect clipped raw bitmap blit from sealed ImageTable slot into a 64x64 L1D tile.
+public machine blit_image_into_tile(
+    tile: @mutable TileBuffer,
+    tile_x: u32,
+    tile_y: u32,
+    c: |cmd|::RenderCommand,
+    tbl: @|img|::ImageTable
+)
+requires tile_x <= 16384u32 && tile_y <= 16384u32
+{
+    let slot: u32 = c.param0 as u32;
+    let tile_clip: |dmg|::DamageRect = |dmg|::DamageRect { x: tile_x, y: tile_y, w: 64u32, h: 64u32 };
+    let r: |dmg|::DamageRect = clip_cmd(c.x, c.y, c.w, c.h, tile_clip);
+    let ok: bool = (slot < 4u32) && |dmg|::rect_valid(r) && (r.x >= tile_x) && (r.y >= tile_y) && (r.w <= 64u32) && (r.h <= 64u32);
+    transition ok {
+        true -> check_slot(tile, tile_x, tile_y, c, tbl, slot, r),
+        _ -> done()
+    }
+    machine check_slot(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        c: |cmd|::RenderCommand,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        r: |dmg|::DamageRect
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && slot < 4u32 && r.x >= tile_x && r.y >= tile_y && r.w <= 64u32 && r.h <= 64u32
+    {
+        let lx0: u32 = r.x - tile_x;
+        let ly0: u32 = r.y - tile_y;
+        let rw: u32 = r.w;
+        let rh: u32 = r.h;
+        let slot_ok: bool = tbl.slots[slot].valid;
+        transition slot_ok {
+            true -> check_bounds(tile, c, tbl, slot, r.x, r.y, rw, rh, lx0, ly0),
+            _ -> done()
+        }
+    }
+    machine check_bounds(
+        tile: @mutable TileBuffer,
+        c: |cmd|::RenderCommand,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        rx: u32,
+        ry: u32,
+        rw: u32,
+        rh: u32,
+        lx0: u32,
+        ly0: u32
+    )
+    requires slot < 4u32
+    {
+        transition (lx0 <= 64u32) && (ly0 <= 64u32) && (rw <= 64u32) && (rh <= 64u32) {
+            true -> enter_blit(tile, c, tbl, slot, rx, ry, rw, rh, lx0, ly0),
+            _ -> done()
+        }
+    }
+    machine enter_blit(
+        tile: @mutable TileBuffer,
+        c: |cmd|::RenderCommand,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        rx: u32,
+        ry: u32,
+        rw: u32,
+        rh: u32,
+        lx0: u32,
+        ly0: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && rw <= 64u32 && rh <= 64u32
+    {
+        transition {
+            _ -> row_loop(
+                tile, tbl, slot, lx0, ly0,
+                min_u32(lx0 + rw, 64u32),
+                min_u32(ly0 + rh, 64u32),
+                (c.param1 as i64) + ((rx as i64) - (c.x as i64)),
+                (c.param2 as i64) + ((ry as i64) - (c.y as i64)),
+                0u32
+            )
+        }
+    }
+    machine row_loop(
+        tile: @mutable TileBuffer,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        lx0: u32,
+        ly0: u32,
+        lx1: u32,
+        ly1: u32,
+        sx_base: i64,
+        sy_base: i64,
+        dy: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && lx1 <= 64u32 && ly1 <= 64u32 && dy <= 64u32
+    {
+        transition (ly0 + dy < ly1) && (dy < 64u32) {
+            true -> col_loop(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, 0u32),
+            _ -> done()
+        }
+    }
+    machine col_loop(
+        tile: @mutable TileBuffer,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        lx0: u32,
+        ly0: u32,
+        lx1: u32,
+        ly1: u32,
+        sx_base: i64,
+        sy_base: i64,
+        dy: u32,
+        dx: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && lx1 <= 64u32 && ly1 <= 64u32 && dy < 64u32 && ly0 + dy < ly1 && dx <= 64u32
+    {
+        transition (lx0 + dx < lx1) && (dx < 64u32) {
+            true -> copy_px(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx),
+            _ -> row_loop(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy + 1u32)
+        }
+    }
+    machine copy_px(
+        tile: @mutable TileBuffer,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        lx0: u32,
+        ly0: u32,
+        lx1: u32,
+        ly1: u32,
+        sx_base: i64,
+        sy_base: i64,
+        dy: u32,
+        dx: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && lx1 <= 64u32 && ly1 <= 64u32 && dy < 64u32 && ly0 + dy < ly1 && dx < 64u32 && lx0 + dx < lx1
+    {
+        let sx: i64 = ((sx_base as +Wrapping) + ((dx as i64) as +Wrapping)) as -Wrapping;
+        let sy: i64 = ((sy_base as +Wrapping) + ((dy as i64) as +Wrapping)) as -Wrapping;
+        let iw: u32 = tbl.slots[slot].width;
+        let ih: u32 = tbl.slots[slot].height;
+        let istride: u32 = tbl.slots[slot].stride;
+        let in_src: bool = (sx >= 0i64) && (sy >= 0i64) && (sx < (iw as i64)) && (sy < (ih as i64)) && (sx < 64i64) && (sy < 64i64) && (istride <= 64u32);
+        transition in_src {
+            true -> compute_idx(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx, sx as u32, sy as u32, istride),
+            _ -> col_loop(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx + 1u32)
+        }
+    }
+    machine compute_idx(
+        tile: @mutable TileBuffer,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        lx0: u32,
+        ly0: u32,
+        lx1: u32,
+        ly1: u32,
+        sx_base: i64,
+        sy_base: i64,
+        dy: u32,
+        dx: u32,
+        sx_u: u32,
+        sy_u: u32,
+        istride: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && lx1 <= 64u32 && ly1 <= 64u32 && dy < 64u32 && ly0 + dy < ly1 && dx < 64u32 && lx0 + dx < lx1 && sx_u < 64u32 && sy_u < 64u32 && istride <= 64u32
+    {
+        let src_idx: u32 = sy_u * istride + sx_u;
+        let dst_idx: u32 = (ly0 + dy) * 64u32 + (lx0 + dx);
+        transition (src_idx < 4096u32) && (dst_idx < 4096u32) {
+            true -> write_px(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx, src_idx, dst_idx),
+            _ -> col_loop(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx + 1u32)
+        }
+    }
+    machine write_px(
+        tile: @mutable TileBuffer,
+        tbl: @|img|::ImageTable,
+        slot: u32,
+        lx0: u32,
+        ly0: u32,
+        lx1: u32,
+        ly1: u32,
+        sx_base: i64,
+        sy_base: i64,
+        dy: u32,
+        dx: u32,
+        src_idx: u32,
+        dst_idx: u32
+    )
+    requires slot < 4u32 && lx0 <= 64u32 && ly0 <= 64u32 && lx1 <= 64u32 && ly1 <= 64u32 && dy < 64u32 && ly0 + dy < ly1 && dx < 64u32 && lx0 + dx < lx1 && src_idx < 4096u32 && dst_idx < 4096u32
+    {
+        let argb: u32 = tbl.slots[slot].pixels[src_idx];
+        let a: u32 = argb >> 24u32;
+        let rgb: u32 = argb & 0x00FF_FFFFu32;
+        tile.pixels[dst_idx] = blend_rgb(tile.pixels[dst_idx], rgb, a);
+        transition { _ -> col_loop(tile, tbl, slot, lx0, ly0, lx1, ly1, sx_base, sy_base, dy, dx + 1u32) }
+    }
+    machine done() {}
+}
+
+// Blend a binary direct-indexed grayscale glyph from the shared compositor atlas
+// into a 64x64 L1D tile using 0-IDIV SWAR blend_rgb (zero ASCII decoding).
+public machine blit_atlas_glyph_into_tile(
+    tile: @mutable TileBuffer,
+    tile_x: u32,
+    tile_y: u32,
+    atlas: @|atl|::GrayscaleAtlas,
+    ch: u32,
+    dst_x: i32,
+    dst_y: i32,
+    argb: u32
+)
+requires tile_x <= 16384u32 && tile_y <= 16384u32
+{
+    transition (ch >= 32u32) && (ch < 128u32) {
+        true -> lookup(tile, tile_x, tile_y, atlas, ch - 32u32, dst_x, dst_y, argb),
+        _ -> done()
+    }
+    machine lookup(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        slot: u32,
+        dst_x: i32,
+        dst_y: i32,
+        argb: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && slot < 96u32
+    {
+        let g: |atl|::AtlasGlyph = atlas.glyphs[slot];
+        transition g.valid {
+            true -> row_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, argb & 0x00FF_FFFFu32, (argb >> 24u32) & 0xFFu32, 0u32),
+            _ -> done()
+        }
+    }
+    machine row_loop(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy <= 32u32
+    {
+        transition gy < g.h {
+            true -> col_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, 0u32),
+            _ -> done()
+        }
+    }
+    machine col_loop(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32,
+        gx: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy < 32u32 && gx <= 32u32
+    {
+        transition gx < g.w {
+            true -> step_px(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx),
+            _ -> row_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy + 1u32)
+        }
+    }
+    machine step_px(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32,
+        gx: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy < 32u32 && gx < 32u32
+    {
+        let sx: i64 = (dst_x as i64) + (gx as i64);
+        let sy: i64 = (dst_y as i64) + (gy as i64);
+        let tx64: i64 = tile_x as i64;
+        let ty64: i64 = tile_y as i64;
+        let c_idx: u32 = g.offset + gy * g.w + gx;
+        let in_tile: bool = (sx >= tx64) && (sy >= ty64) && (sx < tx64 + 64i64) && (sy < ty64 + 64i64) && (c_idx < 8192u32);
+        transition in_tile {
+            true -> check_dst(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx, c_idx, (sx - tx64) as u32, (sy - ty64) as u32),
+            _ -> col_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx + 1u32)
+        }
+    }
+    machine check_dst(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32,
+        gx: u32,
+        c_idx: u32,
+        dx_u: u32,
+        dy_u: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy < 32u32 && gx < 32u32 && c_idx < 8192u32
+    {
+        transition (dx_u < 64u32) && (dy_u < 64u32) {
+            true -> compute_dst(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx, c_idx, dx_u, dy_u),
+            _ -> col_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx + 1u32)
+        }
+    }
+    machine compute_dst(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32,
+        gx: u32,
+        c_idx: u32,
+        dx_u: u32,
+        dy_u: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy < 32u32 && gx < 32u32 && c_idx < 8192u32 && dx_u < 64u32 && dy_u < 64u32
+    {
+        let dst_idx: u32 = dy_u * 64u32 + dx_u;
+        transition {
+            _ -> blend_px(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx, c_idx, dst_idx)
+        }
+    }
+    machine blend_px(
+        tile: @mutable TileBuffer,
+        tile_x: u32,
+        tile_y: u32,
+        atlas: @|atl|::GrayscaleAtlas,
+        g: |atl|::AtlasGlyph,
+        dst_x: i32,
+        dst_y: i32,
+        rgb: u32,
+        base_a: u32,
+        gy: u32,
+        gx: u32,
+        c_idx: u32,
+        dst_idx: u32
+    )
+    requires tile_x <= 16384u32 && tile_y <= 16384u32 && base_a <= 255u32 && gy < 32u32 && gx < 32u32 && c_idx < 8192u32 && dst_idx < 4096u32
+    {
+        let cov: u32 = atlas.coverage[c_idx] as u32;
+        let eff_a: u32 = (base_a * cov) >> 8u32;
+        tile.pixels[dst_idx] = blend_rgb(tile.pixels[dst_idx], rgb, eff_a);
+        transition { _ -> col_loop(tile, tile_x, tile_y, atlas, g, dst_x, dst_y, rgb, base_a, gy, gx + 1u32) }
+    }
+    machine done() {}
+}
+
+// Partition every disjoint rect in `damage` into L1D-resident 64x64 tiles and
+// execute the CommandBuffer, returning a DCE-proof pixel checksum across all tiles.
+public machine execute_damage_tiled(
+    tile: @mutable TileBuffer,
+    buf: @|cmd|::CommandBuffer,
+    damage: @|dmg|::DamageList
+) -> u64 {
+    rect_loop(tile, buf, damage, 0u32, 0u64)
+
+    machine rect_loop(
+        tile: @mutable TileBuffer,
+        buf: @|cmd|::CommandBuffer,
+        damage: @|dmg|::DamageList,
+        r_idx: u32,
+        acc: u64
+    ) -> u64
+    requires r_idx <= 16u32
+    {
+        transition r_idx < damage.count {
+            true -> do_rect(tile, buf, damage, r_idx, acc),
+            _ -> (acc)
+        }
+    }
+    machine do_rect(
+        tile: @mutable TileBuffer,
+        buf: @|cmd|::CommandBuffer,
+        damage: @|dmg|::DamageList,
+        r_idx: u32,
+        acc: u64
+    ) -> u64
+    requires r_idx < 16u32
+    {
+        let r: |dmg|::DamageRect = damage.rects[r_idx];
+        let next_acc: u64 = tile_y_loop(tile, buf, r, r.y, acc);
+        transition { _ -> rect_loop(tile, buf, damage, r_idx + 1u32, next_acc) }
+    }
+    machine tile_y_loop(
+        tile: @mutable TileBuffer,
+        buf: @|cmd|::CommandBuffer,
+        r: |dmg|::DamageRect,
+        ty: u32,
+        acc: u64
+    ) -> u64 {
+        let sum_y: u64 = (r.y as u64) + (r.h as u64);
+        let y_end: u32 = clamp_16k(sum_y);
+        transition (ty < y_end) && (ty <= 16384u32) {
+            true -> step_y(tile, buf, r, ty, y_end, acc),
+            _ -> (acc)
+        }
+    }
+    machine step_y(
+        tile: @mutable TileBuffer,
+        buf: @|cmd|::CommandBuffer,
+        r: |dmg|::DamageRect,
+        ty: u32,
+        y_end: u32,
+        acc: u64
+    ) -> u64
+    requires ty < y_end && ty <= 16384u32 && y_end <= 16384u32
+    {
+        let th: u32 = min_u32(64u32, y_end - ty);
+        transition (th >= 1u32) && (th <= 64u32) {
+            true -> do_y(tile, buf, r, ty, th, acc),
+            _ -> (acc)
+        }
+    }
+    machine do_y(
+        tile: @mutable TileBuffer,
+        buf: @|cmd|::CommandBuffer,
+        r: |dmg|::DamageRect,
+        ty: u32,
+        th: u32,
+        acc: u64
+    ) -> u64
+    requires ty <= 16384u32 && th >= 1u32 && th <= 64u32
+    {
+        let next_acc: u64 = tile_x_loop(tile, buf, r, ty, th, r.x, acc);
+        transition { _ -> tile_y_loop(tile, buf, r, ty + th, next_acc) }
+    }
+    machine tile_x_loop(
+        tile: @mutable TileBuffer,
+        buf: @|cmd|::CommandBuffer,
+        r: |dmg|::DamageRect,
+        ty: u32,
+        th: u32,
+        tx: u32,
+        acc: u64
+    ) -> u64
+    requires ty <= 16384u32 && th >= 1u32 && th <= 64u32
+    {
+        let sum_x: u64 = (r.x as u64) + (r.w as u64);
+        let x_end: u32 = clamp_16k(sum_x);
+        transition (tx < x_end) && (tx <= 16384u32) {
+            true -> step_x(tile, buf, r, ty, th, tx, x_end, acc),
+            _ -> (acc)
+        }
+    }
+    machine step_x(
+        tile: @mutable TileBuffer,
+        buf: @|cmd|::CommandBuffer,
+        r: |dmg|::DamageRect,
+        ty: u32,
+        th: u32,
+        tx: u32,
+        x_end: u32,
+        acc: u64
+    ) -> u64
+    requires ty <= 16384u32 && th >= 1u32 && th <= 64u32 && tx < x_end && tx <= 16384u32 && x_end <= 16384u32
+    {
+        let tw: u32 = min_u32(64u32, x_end - tx);
+        transition (tw >= 1u32) && (tw <= 64u32) {
+            true -> do_x(tile, buf, r, ty, th, tx, tw, acc),
+            _ -> (acc)
+        }
+    }
+    machine do_x(
+        tile: @mutable TileBuffer,
+        buf: @|cmd|::CommandBuffer,
+        r: |dmg|::DamageRect,
+        ty: u32,
+        th: u32,
+        tx: u32,
+        tw: u32,
+        acc: u64
+    ) -> u64
+    requires ty <= 16384u32 && th >= 1u32 && th <= 64u32 && tx <= 16384u32 && tw >= 1u32 && tw <= 64u32
+    {
+        execute_tile(tile, tx, ty, tw, th, buf);
+        // Sample 4 corners of the tile into a wrapping checksum to prevent DCE.
+        let p0: u64 = tile.pixels[0] as u64;
+        let idx1: u32 = tw - 1u32;
+        let idx2: u32 = (th - 1u32) * 64u32;
+        let idx3: u32 = idx2 + idx1;
+        let p1: u64 = tile.pixels[idx1] as u64;
+        let p2: u64 = tile.pixels[idx2] as u64;
+        let p3: u64 = tile.pixels[idx3] as u64;
+        // Non-cancelling wrapping polynomial checksum to guarantee zero DCE.
+        let sum: u64 in Wrapping = (acc as +Wrapping) * (131u64 as +Wrapping) + (p0 as +Wrapping) + (p1 as +Wrapping) + (p2 as +Wrapping) + (p3 as +Wrapping) + (1u64 as +Wrapping);
+        transition { _ -> tile_x_loop(tile, buf, r, ty, th, tx + tw, sum as -Wrapping) }
+    }
+}
+
+machine clamp_16k(v: u64) -> u32
+ensures result <= 16384u32
+{
+    transition v <= 16384u64 { true -> (v as u32), _ -> (16384u32) }
+}
+machine min_u32(a: u32, b: u32) -> u32
+ensures result <= a && result <= b
+{
+    transition a <= b { true -> (a), _ -> (b) }
+}
+machine max_u32(a: u32, b: u32) -> u32
+ensures result >= a && result >= b
+{
+    transition a >= b { true -> (a), _ -> (b) }
+}
+machine min_i64(a: i64, b: i64) -> i64 {
+    transition a <= b { true -> (a), _ -> (b) }
+}
+machine max_i64(a: i64, b: i64) -> i64 {
+    transition a >= b { true -> (a), _ -> (b) }
+}
+machine pick_u32(cond: bool, a: u32, b: u32) -> u32 {
+    transition cond { true -> (a), _ -> (b) }
+}
+machine clamp_tile_u32(v: i64) -> u32
+ensures result <= 64u32
+{
+    transition {
+        v <= 0i64 -> (0u32),
+        v >= 64i64 -> (64u32),
+        _ -> (v as u32)
+    }
+}
+machine clamp_tile_x(v: i64, lo: u32, hi: u32) -> u32
+requires lo <= 64u32 && hi <= 64u32 && lo <= hi
+ensures result >= lo && result <= hi
+{
+    transition {
+        v <= (lo as i64) -> (lo),
+        v >= (hi as i64) -> (hi),
+        _ -> (v as u32)
+    }
+}

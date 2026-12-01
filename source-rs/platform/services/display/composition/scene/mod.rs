@@ -6,7 +6,7 @@ pub mod labels;
 mod raster;
 mod snapshot;
 pub mod tiles;
-pub use geometry::Rect;
+pub use geometry::{DamageList, MAX_DAMAGE_RECTS, Rect};
 #[cfg(test)]
 mod tests;
 

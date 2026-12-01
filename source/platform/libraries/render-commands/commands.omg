@@ -1,0 +1,377 @@
+// MARKII Platform Render Command Stream & Persistent Slot Ring (100% Pure Omega, ZII).
+//
+// Tier 1 platform essentials (Proposal 0003):
+// - Flat, unopinionated, zero-widget-policy command stream
+// - Persistent 3-slot ring (Writable -> SealedRead -> Released) for zero-PTE-churn
+//   frame submission over shared memory (CPU tile renderer today, GPU fences later)
+// - Strict ZII: all-zero bytes = empty command buffer & writable slot ring.
+
+public const MAGIC: u32 = 0x4D4B_3243u32; // "MK2C"
+public const VERSION: u16 = 1u16;
+
+public const OP_NOOP: u16 = 0u16;
+public const OP_FILL_RECT: u16 = 1u16;
+public const OP_FILL_ROUNDED_RECT: u16 = 2u16;
+public const OP_STROKE_RECT: u16 = 3u16;
+public const OP_GLYPH_RUN: u16 = 4u16;
+public const OP_IMAGE_BLIT: u16 = 5u16;
+public const OP_PUSH_CLIP: u16 = 6u16;
+public const OP_POP_CLIP: u16 = 7u16;
+public const OP_CHILD_SURFACE: u16 = 8u16;
+
+public const SLOT_WRITABLE: u32 = 0u32;
+public const SLOT_SEALED_READ: u32 = 1u32;
+public const SLOT_RELEASED: u32 = 2u32;
+
+public data CommandHeader [copy] {
+    magic: u32;
+    version: u16;
+    flags: u16;
+    command_count: u32;
+    glyph_count: u32;
+    viewport_w: u16;
+    viewport_h: u16;
+    damage_count: u16;
+    reserved: u16;
+    revision: u64;
+}
+
+public data RenderCommand [copy] {
+    op: u16;
+    param0: u16;
+    param1: u16;
+    param2: u16;
+    x: i32;
+    y: i32;
+    w: u32;
+    h: u32;
+    color_or_offset: u32;
+    border_or_count: u32;
+}
+
+public data GlyphInstance [copy] {
+    glyph_id: u32;
+    x_offset: i16;
+    y_offset: i16;
+}
+
+public data CommandBuffer
+requires cmd_count <= 256u32 && glyph_count <= 512u32
+{
+    header: CommandHeader;
+    cmd_count: u32;
+    glyph_count: u32;
+    commands: [RenderCommand; 256];
+    glyphs: [GlyphInstance; 512];
+}
+
+// Persistent 3-slot shared-memory ring (zero per-frame map/unmap PTE churn).
+// ZII: all 3 slots start in SLOT_WRITABLE (0).
+public data SlotRing
+requires write_idx < 3u32 && active_idx < 3u32
+{
+    states: [u32; 3];
+    revisions: [u64; 3];
+    write_idx: u32;
+    active_idx: u32;
+    next_revision: u64 in Wrapping;
+}
+
+public machine cmd_buf_reset(buf: @mutable CommandBuffer, vw: u16, vh: u16, rev: u64) {
+    buf.cmd_count = 0u32;
+    buf.glyph_count = 0u32;
+    buf.header = CommandHeader {
+        magic: MAGIC,
+        version: VERSION,
+        flags: 0u16,
+        command_count: 0u32,
+        glyph_count: 0u32,
+        viewport_w: vw,
+        viewport_h: vh,
+        damage_count: 0u16,
+        reserved: 0u16,
+        revision: rev
+    };
+}
+
+public machine cmd_buf_push(buf: @mutable CommandBuffer, cmd: RenderCommand) -> bool {
+    let n: u32 = buf.cmd_count;
+    transition n < 256u32 {
+        true -> do_push(buf, cmd, n),
+        _ -> (false)
+    }
+    machine do_push(buf: @mutable CommandBuffer, cmd: RenderCommand, n: u32) -> bool
+    requires n < 256u32
+    {
+        buf.commands[n] = cmd;
+        buf.cmd_count = n + 1u32;
+        buf.header.command_count = n + 1u32;
+        true
+    }
+}
+
+public machine cmd_buf_push_glyph(buf: @mutable CommandBuffer, g: GlyphInstance) -> bool {
+    let n: u32 = buf.glyph_count;
+    transition n < 512u32 {
+        true -> do_push(buf, g, n),
+        _ -> (false)
+    }
+    machine do_push(buf: @mutable CommandBuffer, g: GlyphInstance, n: u32) -> bool
+    requires n < 512u32
+    {
+        buf.glyphs[n] = g;
+        buf.glyph_count = n + 1u32;
+        buf.header.glyph_count = n + 1u32;
+        true
+    }
+}
+
+public machine make_fill_rect(x: i32, y: i32, w: u32, h: u32, argb: u32) -> RenderCommand {
+    RenderCommand {
+        op: OP_FILL_RECT,
+        param0: 0u16,
+        param1: 0u16,
+        param2: 0u16,
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        color_or_offset: argb,
+        border_or_count: 0u32
+    }
+}
+
+public machine make_fill_rounded_rect(
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    radius: u16,
+    border_w: u16,
+    fill_argb: u32,
+    border_argb: u32
+) -> RenderCommand {
+    RenderCommand {
+        op: OP_FILL_ROUNDED_RECT,
+        param0: radius,
+        param1: border_w,
+        param2: 0u16,
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        color_or_offset: fill_argb,
+        border_or_count: border_argb
+    }
+}
+
+public machine make_stroke_rect(x: i32, y: i32, w: u32, h: u32, border_w: u16, argb: u32) -> RenderCommand {
+    RenderCommand {
+        op: OP_STROKE_RECT,
+        param0: border_w,
+        param1: 0u16,
+        param2: 0u16,
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        color_or_offset: argb,
+        border_or_count: 0u32
+    }
+}
+
+public machine make_glyph_run(
+    font_id: u16,
+    px_size: u16,
+    x: i32,
+    y: i32,
+    argb: u32,
+    first_glyph: u32,
+    glyph_count: u32
+) -> RenderCommand {
+    RenderCommand {
+        op: OP_GLYPH_RUN,
+        param0: font_id,
+        param1: px_size,
+        param2: 0u16,
+        x: x,
+        y: y,
+        w: argb,
+        h: 0u32,
+        color_or_offset: first_glyph,
+        border_or_count: glyph_count
+    }
+}
+
+public machine make_image_blit(
+    resource_slot: u16,
+    src_x: u16,
+    src_y: u16,
+    dst_x: i32,
+    dst_y: i32,
+    w: u32,
+    h: u32
+) -> RenderCommand {
+    RenderCommand {
+        op: OP_IMAGE_BLIT,
+        param0: resource_slot,
+        param1: src_x,
+        param2: src_y,
+        x: dst_x,
+        y: dst_y,
+        w: w,
+        h: h,
+        color_or_offset: 0u32,
+        border_or_count: 0u32
+    }
+}
+
+public machine make_push_clip(x: i32, y: i32, w: u32, h: u32) -> RenderCommand {
+    RenderCommand {
+        op: OP_PUSH_CLIP,
+        param0: 0u16,
+        param1: 0u16,
+        param2: 0u16,
+        x: x,
+        y: y,
+        w: w,
+        h: h,
+        color_or_offset: 0u32,
+        border_or_count: 0u32
+    }
+}
+
+public machine make_pop_clip() -> RenderCommand {
+    RenderCommand {
+        op: OP_POP_CLIP,
+        param0: 0u16,
+        param1: 0u16,
+        param2: 0u16,
+        x: 0,
+        y: 0,
+        w: 0u32,
+        h: 0u32,
+        color_or_offset: 0u32,
+        border_or_count: 0u32
+    }
+}
+
+public machine make_child_surface(surface_handle: u32, dst_x: i32, dst_y: i32, w: u32, h: u32) -> RenderCommand {
+    RenderCommand {
+        op: OP_CHILD_SURFACE,
+        param0: 0u16,
+        param1: 0u16,
+        param2: 0u16,
+        x: dst_x,
+        y: dst_y,
+        w: w,
+        h: h,
+        color_or_offset: surface_handle,
+        border_or_count: 0u32
+    }
+}
+
+// Matrix wire opcodes matching contracts/reference/render_commands.omg.
+public const SURFACE_COMMAND_SLOT: u64 = 52u64;
+public const SURFACE_CHILD_LINK: u64 = 53u64;
+
+// Encode a 64-byte (8 x u64) matrix surface update packet submitting a sealed
+// SlotRing slot (slot_idx in 0..3) and its bounding rect for matrix/world/surfaces.omg.
+public machine encode_command_slot_packet(
+    epoch: u64,
+    surface_name: u64,
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64,
+    slot_idx: u32,
+    revision_low: u32
+) -> [u64; 8]
+requires slot_idx < 3u32
+{
+    let mutable words: [u64; 8];
+    words[0] = SURFACE_COMMAND_SLOT;
+    words[1] = epoch;
+    words[2] = surface_name;
+    words[3] = x;
+    words[4] = y;
+    words[5] = w;
+    words[6] = h;
+    words[7] = (slot_idx as u64) | ((revision_low as u64) << 32u64);
+    words
+}
+
+// Encode a 64-byte (8 x u64) matrix surface update packet forwarding an
+// OP_CHILD_SURFACE placement through matrix/world/surfaces.omg.
+public machine encode_child_link_packet(
+    epoch: u64,
+    surface_name: u64,
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64,
+    child_handle: u64
+) -> [u64; 8]
+requires child_handle != 0u64
+{
+    let mutable words: [u64; 8];
+    words[0] = SURFACE_CHILD_LINK;
+    words[1] = epoch;
+    words[2] = surface_name;
+    words[3] = x;
+    words[4] = y;
+    words[5] = w;
+    words[6] = h;
+    words[7] = child_handle;
+    words
+}
+
+// Acquire next writable slot in the persistent 3-slot ring (returns 0..2 or 3 on busy).
+public machine slot_acquire_writable(ring: @mutable SlotRing) -> u32
+ensures result <= 3u32
+{
+    let w: u32 = ring.write_idx;
+    let s: u32 = ring.states[w];
+    transition (s == SLOT_WRITABLE) || (s == SLOT_RELEASED) {
+        true -> claim(ring, w),
+        _ -> (3u32)
+    }
+    machine claim(ring: @mutable SlotRing, w: u32) -> u32
+    requires w < 3u32
+    ensures result < 3u32
+    {
+        ring.states[w] = SLOT_WRITABLE;
+        w
+    }
+}
+
+// Seal a writable slot for compositor/GPU read custody and advance write cursor.
+public machine slot_seal_submit(ring: @mutable SlotRing, slot: u32) -> u64
+requires slot < 3u32
+{
+    let rev_w: u64 in Wrapping = ring.next_revision + (1u64 as +Wrapping);
+    ring.next_revision = rev_w;
+    let rev: u64 = rev_w as -Wrapping;
+    ring.states[slot] = SLOT_SEALED_READ;
+    ring.revisions[slot] = rev;
+    ring.active_idx = slot;
+    ring.write_idx = next_slot(slot);
+    rev
+
+    machine next_slot(s: u32) -> u32
+    requires s < 3u32
+    ensures result < 3u32
+    {
+        transition s == 2u32 {
+            true -> (0u32),
+            _ -> (s + 1u32)
+        }
+    }
+}
+
+// Mark a sealed slot released after CPU tile worker or GPU fence completion.
+public machine slot_release(ring: @mutable SlotRing, slot: u32)
+requires slot < 3u32
+{
+    ring.states[slot] = SLOT_RELEASED;
+}
