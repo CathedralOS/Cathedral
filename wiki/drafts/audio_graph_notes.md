@@ -84,8 +84,10 @@ misses its deadline cannot hold every other stream indefinitely. Silence or
 another explicit concealment policy is a choice to test, not an implicit replay
 of stale samples.
 
-Exclusive output remains a [separate deferred decision](../../OWNER_QUESTIONS.md#exclusive-audio-and-the-reserved-system-channel).
-Shared playback retains final service mixing; no raw handoff is selected.
-A future proposal must distinguish single-stream service policy from device
-delegation and resolve reserved-channel enforcement. Neither hypothetical handoff
-nor another platform's latency result establishes a Cathedral guarantee.
+Exclusive playback is settled under
+[scoped exclusive playback](../spec/human_surface/audio.md#scoped-exclusive-playback):
+it mirrors scoped fullscreen, preserves Matrix opacity and the reserved OS
+channel, and allows direct single-stream passthrough only as an internal service
+optimization when no other stream is active. No raw device handoff is part of
+the playback service, and another platform's latency result does not establish a
+Cathedral guarantee.

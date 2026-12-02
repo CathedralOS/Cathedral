@@ -5,7 +5,7 @@
 | Contract status | Current |
 | Specification coverage | Partial |
 | Implementation coverage | None |
-| Last reviewed | 2026-10-25 |
+| Last reviewed | 2026-12-01 |
 
 ## Baseline and ownership
 
@@ -50,8 +50,8 @@ generally equivalent to processing every source separately.
 Authority is scoped to the admitted stream and controls. An ordinary client
 cannot mute, replace or impersonate independently authorized system streams.
 This isolation does not promise audibility despite muted hardware, device failure
-or missed deadlines. Exclusive output and its interaction with reserved audio
-remain a separate decision.
+or missed deadlines. Exclusive playback requests follow the scoped-exclusive rule
+below and never suppress the reserved OS channel.
 
 ## Buffer protocol, funding and lifetime
 
@@ -94,12 +94,31 @@ hostile producer controls, a stalled source alongside a healthy one, and custody
 through teardown. Existing generic IPC proofs are reusable mechanisms, not audio
 implementation evidence.
 
-## Deferred scope and implementation
+## Scoped exclusive playback
 
-Exclusive single-stream service operation and raw device handoff are distinct
-possibilities, neither selected nor required for baseline playback. Their authority,
-reserved-channel and failure contracts need a separate decision. Do not implement
-handoff as the assumed fix for an unmeasured latency problem.
+The owner settled exclusive playback on 2026-12-01 on the same model as
+[scoped fullscreen](rendering.md#scoped-fullscreen). An app may request
+exclusive playback from its enclosing Matrix/audio host, but the request never
+grants raw hardware control or reveals whether the app is running directly on a
+physical output or inside a nested Matrix.
+
+The enclosing owner decides whether to honor the request within its own scope
+(muting or ducking competing sibling streams), forward the request upward, or
+keep mixing normally while presenting the stream as admitted. Exclusive playback
+never defeats ancestor controls (mute, volume, capture policy, revocation) or
+suppresses the reserved OS channel (alarms, accessibility, system alerts). The
+owner may withdraw it at any time.
+
+Beneath this contract, if an exclusive request reaches the final audio service
+and no other stream — including the reserved OS channel — is active, the service
+may use a single-stream passthrough path at the stream's native format and sample
+rate with minimal buffering, and fall back to normal mixing as soon as another
+stream or reserved system sound becomes active. Direct passthrough is an internal
+backend optimization, not a guarantee to the caller. Delegating an entire raw
+hardware audio device (such as a USB interface) is separate device-capability
+delegation, outside the audio playback service.
+
+## Deferred scope and implementation
 
 Capture/microphone consent, capture fan-out, focus assignment, routing UX, retained
 sample assets and spatial audio remain outside this partial playback contract.

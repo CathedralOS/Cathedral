@@ -9,9 +9,10 @@ Audio stacks sprawl because they bundle six concerns that each grew their own la
 ## The Cathedral Model
 
 The [shared-buffer playback contract](../../spec/human_surface/audio.md) now ratifies
-caller-funded sample transport, preserved ancestor controls and final service-owned
-mixing. The [audio hierarchy investigation](../../drafts/audio_graph_notes.md)
-retains further graph candidates. Capture, focus policy and exclusive mode below
+caller-funded sample transport, preserved ancestor controls, final service-owned
+mixing and [scoped exclusive playback](../../spec/human_surface/audio.md#scoped-exclusive-playback).
+The [audio hierarchy investigation](../../drafts/audio_graph_notes.md)
+retains further graph candidates. Capture and focus policy below
 remain design proposals, not accepted additions to that partial contract.
 No Rust audio driver or graph implementation establishes a latency guarantee.
 
@@ -41,11 +42,14 @@ Parents that only attenuate authority or contribute controls need no submix.
 Parents performing real bus effects may need one. Preserve signal semantics rather
 than flattening every transformation or requiring every parent to touch samples.
 
-Exclusive output is deferred to a separate owner decision. A service accepting
-one stream while retaining device control differs from raw device-capability
-handoff. Neither is the assumed implementation of low latency. A future proposal
-must say which output controls are surrendered and how reserved audio, failure
-and reclamation behave; shared-buffer playback does not depend on that proposal.
+[Scoped exclusive playback](../../spec/human_surface/audio.md#scoped-exclusive-playback)
+mirrors scoped fullscreen: an app asks its enclosing Matrix for exclusive
+playback, and the host may grant it locally, forward it upward or keep mixing
+normally without exposing physical hardware or surrendering ancestor controls or
+the reserved OS channel. When no other stream is active at the final mixer, the
+service may pass the stream straight through as an internal optimization and fall
+back to mixing whenever an alarm or system alert plays. Raw hardware-device
+handoff is outside the audio playback service.
 
 Capture fans out from one device read, and the mic is shared by default. The capture server reads the microphone once and fans the stream to each authorized listener, each holding a capture capability. This mirrors the compositor fanning capture out. A call app and a transcriber both receive it. A denied listener gets silence, a blank capture indistinguishable from a quiet room ([[human_permission_ux]]). Exclusive capture is an unusual gestural takeover.
 
@@ -69,7 +73,6 @@ Audio focus is OS-assigned from the foreground, and the reserved channel is a he
 
 - What workload and device measurements justify a latency/deadline promise? Scheduling, buffering, data readiness and processing costs must be established together.
 - Where do effects and resampling run, and which stages must stay inside the server's RT cycle?
-- Exclusive single-stream output and raw device handoff require a separate owner decision; neither blocks shared playback.
 - How does capture fan out to many listeners, and what does a denied listener receive?
 - Who assigns audio focus, and how are system sounds un-suppressible without being abusable?
 - What does an app-audio capture mix exclude by default, and how does its indicator relate to the mic-live indicator?
