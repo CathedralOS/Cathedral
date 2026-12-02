@@ -15,15 +15,17 @@ use {paging}/profile.omg;
 use {omega}/language/core/assembly.omg;
 use {omega}/language/core/extent.omg;
 use {omega}/language/core/layout.omg;
+use {omega}/language/core/reflect/reflect.omg as reflect;
 use {omega}/language/core/access/access.omg;
-domain Extent::BootVirtualDestination established by BootVirtualReservation::reserve;
+domain Extent::BootVirtualDestination
+access |layout|::IssuedBy<|reflect|::callable(BootVirtualReservation::reserve)>;
 
 boundary trait BootVirtualReservation {
     machine reserve(storage: |extent|::Extent in |extent|::Extent::Granted) -> |extent|::Extent
     reaches none
     requires address::Bound == 18446744073709551616
     ensures result in |extent|::Extent::Granted & BootVirtualDestination,
-        |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result)) crashes none;
+        |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result));
 }
 
 BootstrapVirtualReservationProvider satisfies BootVirtualReservation {
@@ -60,21 +62,21 @@ boundary trait BootTranslation {
     machine exercise(mapping: @mutable BootMapping) -> bool
     requires address::Bound == 18446744073709551616
     reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
-    crashes Abort;
+    crashes? Abort;
 }
 
 BootstrapTranslationProvider satisfies BootTranslation {
     machine exercise(mapping: @mutable BootMapping) -> bool
     requires address::Bound == 18446744073709551616
     reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
-    crashes Abort
+    crashes? Abort
     { exercise_native(mapping) }
 }
 
 machine exercise_native(mapping: @mutable BootMapping) -> bool
 requires address::Bound == 18446744073709551616
 reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
-crashes Abort
+crashes? Abort
     {
         // No firmware calls or enabled interrupt roots follow this handoff.
         // Recheck the live CPU regime immediately before switching; an earlier
@@ -114,6 +116,7 @@ crashes Abort
         }
         machine install(mapping: @mutable BootMapping, previous: u64) -> bool
         requires address::Bound == 18446744073709551616
+        crashes? Abort
         {
             let root: u64 = |address_geometry|::offset_of(mapping.tables.base);
             // The selected profile has neither PGE nor PCID. MOV CR3 is the
@@ -126,7 +129,9 @@ crashes Abort
                 _ -> wrong()
             }
         }
-        machine probe_mapped(mapping: @mutable BootMapping, previous: u64) -> bool {
+        machine probe_mapped(mapping: @mutable BootMapping, previous: u64) -> bool
+        crashes? Abort
+        {
             // This private helper's only admitted invocation is below the
             // successful installation above. Its view dies on return, even
             // when a post-install geometry/readback check fails.
@@ -139,7 +144,7 @@ crashes Abort
                 _ -> wrong()
             }
         }
-        machine wrong() -> bool { crash Abort; }
+        machine wrong() -> bool crashes Abort { crash Abort; }
 }
 
 public data MappedRegionMemory {}
@@ -188,6 +193,7 @@ reaches |layout|::ResourceProfileSupply<MappedRegionMemory>
     }
     machine page(view: @mutable |mapped_access|::MappedRegionView, next: u64) -> bool
     requires next <= |region_storage|::MAPPING_PAGE_COUNT
+    terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
     {
         transition next < |region_storage|::MAPPING_PAGE_COUNT {
             true -> observe(view, next),
@@ -196,6 +202,7 @@ reaches |layout|::ResourceProfileSupply<MappedRegionMemory>
     }
     machine observe(view: @mutable |mapped_access|::MappedRegionView, next: u64) -> bool
     requires next < |region_storage|::MAPPING_PAGE_COUNT
+    terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
     {
         let first: u64 = view.words[next * 512];
         let last: u64 = view.words[next * 512 + 511];
@@ -206,6 +213,7 @@ reaches |layout|::ResourceProfileSupply<MappedRegionMemory>
     }
     machine write(view: @mutable |mapped_access|::MappedRegionView, next: u64) -> bool
     requires next < |region_storage|::MAPPING_PAGE_COUNT
+    terminates by next -> |nat|::Nat::IncreasingTo(|region_storage|::MAPPING_PAGE_COUNT)
     {
         view.words[next * 512] = 73 + next;
         view.words[next * 512 + 511] = 97 + next;
