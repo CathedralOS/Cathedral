@@ -32,18 +32,4 @@ standard.
 
 ## Open questions
 
-### Exclusive audio and the reserved system channel
-
-**Deferred; does not block shared playback.** The owner ratified the
-[shared-buffer playback baseline](wiki/spec/human_surface/audio.md): caller-funded
-sample rings, authority-preserving forwarding and final platform mixing. There is
-no promised exclusive path or automatic raw device handoff.
-
-A later exclusive-output proposal must distinguish a service admitting only one
-stream from delegating actual device control. On an output without an independent
-enforced path, unrestricted handoff cannot also guarantee reserved mixing.
-That proposal must identify its customer, measured need, delegated authority,
-reserved-channel policy and failure/reclamation behavior.
-
-No exclusive-mode option is selected. Keep it out of the shared playback
-acceptance; return for a separate decision when a concrete use case requires it.
+None.
