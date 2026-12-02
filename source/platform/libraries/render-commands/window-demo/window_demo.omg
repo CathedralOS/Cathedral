@@ -1,11 +1,13 @@
-use commands.omg as cmd;
-use executor.omg as exec;
-use layout.omg as lay;
+use {omega}/language/core/numeric_policy/numeric_policy.omg;
+use {render_commands}/commands.omg as cmd;
+use {render_commands}/executor.omg as exec;
+use {render_commands}/layout.omg as lay;
 use {omega}/language/core/filesystem_authority.omg as fs;
 use {omega}/language/core/native_execution_authority.omg as native_exec;
 use {omega}/language/core/presentation_authority.omg as presentation;
 use {omega}/language/core/process_authority.omg as streams;
 use {omega}/language/core/time_authority.omg as time;
+use {omega}/language/core/unsafe.omg as trust;
 use {system}/console.omg;
 use {system}/targets/windows_x86_64/windows_gui_impl.omg;
 use {system}/windows_gui_host.omg as win;
@@ -18,7 +20,7 @@ use {system}/windows_gui_host.omg as win;
 // into a 320x192 DIB, and blits 2x into a native 640x384 Win32 window.
 
 public boundary trait Clock {
-    machine sleep(milliseconds: u32) reaches |time|::ClockObservation + |time|::ExecutionDelay crashes none;
+    machine sleep(milliseconds: u32) reaches |time|::ClockObservation + |time|::ExecutionDelay;
 }
 
 data DemoWindowState
@@ -43,6 +45,7 @@ requires
 // Rasterize all 5x3 (320x192) L1D-resident 64x64 tiles into `dib`.
 machine rasterize_all_tiles(st: @mutable DemoWindowState, ty_idx: u32)
 requires ty_idx <= 3u32
+terminates?
 {
     transition ty_idx < 3u32 {
         true -> row_tiles(st, ty_idx, 0u32),
@@ -50,6 +53,7 @@ requires ty_idx <= 3u32
     }
     machine row_tiles(st: @mutable DemoWindowState, ty_idx: u32, tx_idx: u32)
     requires ty_idx < 3u32 && tx_idx <= 5u32
+    terminates?
     {
         transition tx_idx < 5u32 {
             true -> one_tile(st, ty_idx, tx_idx),
@@ -58,6 +62,7 @@ requires ty_idx <= 3u32
     }
     machine one_tile(st: @mutable DemoWindowState, ty_idx: u32, tx_idx: u32)
     requires ty_idx < 3u32 && tx_idx < 5u32
+    terminates?
     {
         let tx: u32 = tx_idx * 64u32;
         let ty: u32 = ty_idx * 64u32;
@@ -67,6 +72,7 @@ requires ty_idx <= 3u32
     }
     machine copy_tile_to_dib(tile: @|exec|::TileBuffer, dib: @mutable [i32; 61440], tx: u32, ty: u32, row: u32)
     requires tx <= 256u32 && ty <= 128u32 && row <= 64u32
+    terminates?
     {
         transition row < 64u32 {
             true -> copy_row(tile, dib, tx, ty, row, 0u32),
@@ -74,6 +80,7 @@ requires ty_idx <= 3u32
         }
         machine copy_row(tile: @|exec|::TileBuffer, dib: @mutable [i32; 61440], tx: u32, ty: u32, row: u32, col: u32)
         requires tx <= 256u32 && ty <= 128u32 && row < 64u32 && col <= 64u32
+        terminates?
         {
             transition col < 64u32 {
                 true -> copy_px(tile, dib, tx, ty, row, col),
@@ -82,6 +89,7 @@ requires ty_idx <= 3u32
         }
         machine copy_px(tile: @|exec|::TileBuffer, dib: @mutable [i32; 61440], tx: u32, ty: u32, row: u32, col: u32)
         requires tx <= 256u32 && ty <= 128u32 && row < 64u32 && col < 64u32
+        terminates?
         {
             let src_i: u32 = row * 64u32 + col;
             let dst_i: u32 = (ty + row) * 320u32 + (tx + col);
@@ -126,15 +134,15 @@ requires frame <= 36u32
     let bar_bg: |lay|::LayoutRect = |lay|::take_column(@mutable main_col, 22u32);
     _ = |lay|::emit_rounded_box(buf, bar_bg, 6u16, 1u16, 0xFF1A_1E24u32, 0xFF36_3E4Bu32);
     let fill_w: u32 = 16u32 + frame * 5u32;
-    let bar_x: i32 = ((bar_bg.x as +Saturating) + (2 as i32 +Saturating)) as -Saturating;
-    let bar_y: i32 = ((bar_bg.y as +Saturating) + (2 as i32 +Saturating)) as -Saturating;
+    let bar_x: i32 = ((bar_bg.x as + |numeric_policy|::Saturating) + (2 as i32 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+    let bar_y: i32 = ((bar_bg.y as + |numeric_policy|::Saturating) + (2 as i32 + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
     let bar_fg: |lay|::LayoutRect = |lay|::LayoutRect { x: bar_x, y: bar_y, w: fill_w, h: 18u32 };
     _ = |lay|::emit_rounded_box(buf, bar_fg, 4u16, 0u16, 0xFF42_B883u32, 0u32);
 }
 
 machine run_demo(st: @mutable DemoWindowState)
 reaches
-    |native_exec|::NativeCodeExecution + |presentation|::WindowManagement +
+    |native_exec|::NativeImageLoad + |trust|::ForeignCodeExecution + |presentation|::WindowManagement +
     |presentation|::SurfacePresentation + |presentation|::WindowEventObservation +
     |presentation|::WindowEventDispatch + |presentation|::GlobalInputObservation +
     |time|::ClockObservation + |time|::ExecutionDelay +
@@ -143,6 +151,7 @@ reaches
     |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation +
     |streams|::StandardInput + |streams|::StandardOutput + ProcessExit + Clock
 invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
+terminates?
 {
     st.cls[0] = 35u8; st.cls[1] = 51u8; st.cls[2] = 50u8;
     st.cls[3] = 55u8; st.cls[4] = 55u8; st.cls[5] = 48u8; st.cls[6] = 0u8;
@@ -166,7 +175,7 @@ invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
         _ -> fail_win()
     }
 
-    machine acquire_dc(st: @mutable DemoWindowState) {
+    machine acquire_dc(st: @mutable DemoWindowState) terminates? {
         st.hdc = |win|::WindowsGuiHost::get_dc(st.hwnd);
         st.frame = 0u32;
         transition st.hdc != 0u64 {
@@ -175,14 +184,14 @@ invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
         }
     }
 
-    machine frame_loop(st: @mutable DemoWindowState) {
+    machine frame_loop(st: @mutable DemoWindowState) terminates? {
         transition st.frame < 36u32 {
             true -> render_frame(st),
             _ -> cleanup_ok(st)
         }
     }
 
-    machine render_frame(st: @mutable DemoWindowState) {
+    machine render_frame(st: @mutable DemoWindowState) terminates? {
         let f: u32 = st.frame;
         build_frame_scene(@mutable st.buf, f);
         rasterize_all_tiles(st, 0u32);
@@ -196,13 +205,13 @@ invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
         }
     }
 
-    machine pace(st: @mutable DemoWindowState) {
+    machine pace(st: @mutable DemoWindowState) terminates? {
         Clock::sleep(20u32);
         st.pumped = 0u32;
         transition { _ -> pump_loop(st) }
     }
 
-    machine pump_loop(st: @mutable DemoWindowState) {
+    machine pump_loop(st: @mutable DemoWindowState) terminates? {
         let have: bool = |win|::WindowsGuiHost::pump_message(@mutable st.msg);
         transition have {
             true -> inspect_msg(st),
@@ -210,7 +219,7 @@ invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
         }
     }
 
-    machine inspect_msg(st: @mutable DemoWindowState) {
+    machine inspect_msg(st: @mutable DemoWindowState) terminates? {
         let target: u64 = |win|::windows_message_window(@st.msg);
         let kind: u64 = |win|::windows_message_kind(@st.msg);
         let cmd: u64 = |win|::windows_message_word_parameter(@st.msg) & 0xFFFFu64;
@@ -222,17 +231,17 @@ invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
         }
     }
 
-    machine mark_close(st: @mutable DemoWindowState) {
+    machine mark_close(st: @mutable DemoWindowState) terminates? {
         st.close_requested = true;
         transition { _ -> check_alive(st) }
     }
 
-    machine pump_next(st: @mutable DemoWindowState) {
+    machine pump_next(st: @mutable DemoWindowState) terminates? {
         st.pumped = st.pumped + 1u32;
         transition { _ -> pump_loop(st) }
     }
 
-    machine check_alive(st: @mutable DemoWindowState) {
+    machine check_alive(st: @mutable DemoWindowState) terminates? {
         let alive: bool = |win|::WindowsGuiHost::is_window(st.hwnd);
         transition alive && !st.close_requested {
             true -> step_frame(st),
@@ -240,14 +249,14 @@ invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
         }
     }
 
-    machine step_frame(st: @mutable DemoWindowState) {
+    machine step_frame(st: @mutable DemoWindowState) terminates? {
         transition st.frame < 36u32 {
             true -> inc_frame(st),
             _ -> cleanup_ok(st)
         }
     }
 
-    machine inc_frame(st: @mutable DemoWindowState) {
+    machine inc_frame(st: @mutable DemoWindowState) terminates? {
         st.frame = st.frame + 1u32;
         transition { _ -> frame_loop(st) }
     }
@@ -274,7 +283,7 @@ invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
 
 public machine entry_start()
 reaches
-    |native_exec|::NativeCodeExecution + |presentation|::WindowManagement +
+    |native_exec|::NativeImageLoad + |trust|::ForeignCodeExecution + |presentation|::WindowManagement +
     |presentation|::SurfacePresentation + |presentation|::WindowEventObservation +
     |presentation|::WindowEventDispatch + |presentation|::GlobalInputObservation +
     |time|::ClockObservation + |time|::ExecutionDelay +
@@ -283,6 +292,7 @@ reaches
     |fs|::DirectoryEnumeration + |fs|::FilesystemNamespaceMutation +
     |streams|::StandardInput + |streams|::StandardOutput + ProcessExit + Clock
 invokes |win|::WindowsGuiHost invokes |windows_gui_impl|::WindowsGuiIo
+terminates?
 {
     let mutable st: DemoWindowState;
     run_demo(@mutable st);

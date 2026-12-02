@@ -11,8 +11,8 @@
 - `atlas.omg` — Compositor-owned binary direct-indexed 8 KiB `GrayscaleAtlas` (`0..=255` linear coverage, O(1) ASCII slot lookup, zero base-90 decoding or `/ 15` divisions).
 - `executor.omg` — L1D-resident 64×64 (`16 KiB`) tile-based command stream executor with zero-IDIV SWAR `blend_rgb`, 16× cache-line opaque span fills, pure-interior rounded-rect tile fast path, coarse glyph-run culling, `blit_image_into_tile`, `blit_atlas_glyph_into_tile`, and 16-level `ClipStack`.
 - `layout.omg` — Optional, **widget-free** thin immediate-mode layout & command emitter (`LayoutCursor`, `take_column`, `take_row`, `split_left`/`split_right`, local `hit_test`, `emit_box`, `emit_rounded_box`, `emit_stroke`, `emit_ascii_label`).
-- `verify_and_bench.omg` + `build.omg` — Native verification suite & 4K (3840×2160) PerfAware benchmark with Omega's full verified optimizer pipeline enabled.
-- `window_demo.omg` + `build_window_demo.omg` — Live 100% Pure-Omega native Win32 window demo (blits 36 animated frames of a 320×192 MARKII tiled scene at 2× into a 640×384 Win32 window, zero warnings, `exit 0`).
+- `verify-bench/` (`verify_and_bench.omg` + `build.omg`) — Native verification suite & 4K (3840×2160) PerfAware benchmark with Omega's full verified optimizer pipeline enabled (depends on `cathedral_render_commands`).
+- `window-demo/` (`window_demo.omg` + `build.omg`) — Live 100% Pure-Omega native Win32 window demo (blits 36 animated frames of a 320×192 MARKII tiled scene at 2× into a 640×384 Win32 window, zero warnings, `exit 0`).
 
 ## Measured 4K (3840×2160) Performance (`windows_x86_64`, single scalar core, 5 reps)
 
