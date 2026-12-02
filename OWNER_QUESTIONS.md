@@ -47,20 +47,3 @@ reserved-channel policy and failure/reclamation behavior.
 
 No exclusive-mode option is selected. Keep it out of the shared playback
 acceptance; return for a separate decision when a concrete use case requires it.
-
-### Validation scope for an optional PCID optimization
-
-**Resolved boundary.** The owner accepted [hardware-separated programs](wiki/spec/execution/isolation.md)
-on 2026-10-23 and removed PCC-based single-address-space isolation from the
-current roadmap. This replaces the former default-isolation question. PCID does
-not require merging program address spaces; its test coverage is a separate choice.
-
-**Requirement and choice (deferred).** The lab evidence below reports that the
-current emulator path cannot exercise the proposed PCID optimization, while WHPX
-can. Before enabling such a path, decide whether hardware/hypervisor-only coverage
-is acceptable with a retained non-PCID fallback, or require broader target coverage
-first. This does not block current hardware-separated execution or coordination.
-
-**Recommendation (unaccepted).** Leave the optimization disabled until there is a
-concrete implementation and validation plan. Do not infer approval of a different
-kernel page-table layout or weaker isolation from the accepted program boundary.
