@@ -1,3 +1,4 @@
+use {omega}/language/core/nat.omg;
 use {protocol}/main.omg;
 use {decisions}/outcomes.omg;
 // Resolve -> pinned inline reads -> compare -> publish -> apply. A lost reply
@@ -31,11 +32,11 @@ machine read_request(s: @mutable |local_state|::State, p: @mutable |operations|:
 machine read_length(at: u64) -> u64 { transition at == 96u64 { true -> (8u64), _ -> (32u64) } }
 public machine read_reply(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command {
     transition |transport|::failed(p) || p.frame[2] != s.reading_revision || p.frame[3] != 104u64 { true -> load_error(s, p), _ -> copy(s, p, 0u64) }
-    machine copy(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command { transition i < read_length(s.read_at) && i < 32u64 && s.read_at < 104u64 { true -> byte(s, p, i), _ -> next(s, p) } }
-    machine byte(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command requires i < 32u64 {
+    machine copy(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command terminates by i -> |nat|::Nat::IncreasingTo(32u64) { transition i < read_length(s.read_at) && i < 32u64 && s.read_at < 104u64 { true -> byte(s, p, i), _ -> next(s, p) } }
+    machine byte(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command requires i < 32u64 terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
         let at: u64 = |transport|::add(s.read_at, i); transition at < 104u64 { true -> put(s, p, i, at), _ -> load_error(s, p) }
     }
-    machine put(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64, at: u64) -> |operations|::Command requires i < 32u64 && at < 104u64 {
+    machine put(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64, at: u64) -> |operations|::Command requires i < 32u64 && at < 104u64 terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
         s.reading[at] = ((p.frame[4u64 + i / 8u64] >> ((i % 8u64) * 8u64)) & 255u64) as u8;
         transition { _ -> copy(s, p, i + 1u64) }
     }
@@ -57,8 +58,8 @@ machine loaded(s: @mutable |local_state|::State, p: @mutable |operations|::Excha
         let op: |operations|::Command = |transport|::storage(s, p, |local_state|::Phase::Saved, |main|::STORE_PUBLISH, object, revision, 0u64, 104u64);
         transition { _ -> bytes(s, p, 0u64) }
     }
-    machine bytes(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command { transition i < 104u64 { true -> byte(s, p, i), _ -> send(s, p) } }
-    machine byte(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command requires i < 104u64 { |transport|::put(p, i, s.draft[i] as u64); transition { _ -> bytes(s, p, i + 1u64) } }
+    machine bytes(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command terminates by i -> |nat|::Nat::IncreasingTo(104u64) { transition i < 104u64 { true -> byte(s, p, i), _ -> send(s, p) } }
+    machine byte(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command requires i < 104u64 terminates by i -> |nat|::Nat::IncreasingTo(104u64) { |transport|::put(p, i, s.draft[i] as u64); transition { _ -> bytes(s, p, i + 1u64) } }
     machine send(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command { p.payload_bytes = 104u64; |operations|::Command::Storage }
     machine conflict(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command { s.setting_status = 18u64; s.dirty = true; |session|::cycle(s, p) }
 }
