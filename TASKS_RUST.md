@@ -45,6 +45,21 @@ IDs outside main's ancestry, but their content is already squash-merged as
 harness host tests passed during review. Do not merge that branch again based
 only on its unmerged commit IDs; no fresh native boot was run for this check.
 
+### Current Omega verification (2026-12-02)
+
+On 2026-12-02, the hosted desktop policy suite, all four app bridge tests, all 19 default `source-rs/` workspace crates (including all Omega native components built via `tools/omega-component/build.py`), and the integrated QEMU/OVMF matrix tests passed on Linux x86-64 against Omega `d25ff39be7160372b23370718a0e106b5c997b26` (post-`CathedralOS/Omega#7921`):
+
+- `source/distribution/matrix/bridge/` updated to current operational modalities and bounded-loop termination proofs (`cathedral_matrix_policy` 212,672-byte component payload, entry offset 25,747, SHA-256 `d21bb369ff68e38c193e12da07cdd52e54dfdf23510c189c0f073d8541511a88`).
+- `source-rs/kernel/arch/board/pc/vmmouse.rs`: declared `rsi` and `rdi` as clobbered (`inout("rsi") 0u64 => _, inout("rdi") 0u64 => _`) on the VMware backdoor `in eax, dx` instruction, fixing a Ring-0 `#GP` fault where QEMU's `vmport` zero-extended callee-saved `RDI` (`session: &mut Session`) under the UEFI x64 ABI during `keyboard::reset` in `--matrix-desktop-test --release`.
+- `cargo test --locked` inside `source-rs/`: 483 passed (482 unit tests including 98/98 `cathedral-stock-matrix` and 13/13 `cathedral-arch`, plus 1 doc-test), 0 failed.
+- Hosted app bridge tests (`source/distribution/applications/{background,chooser,colors,notes}/bridge/test`): all four passed `packages update`, `omega run` (`Psi exit 0`), and native `linux_x86_64` execution.
+- `python3 tools/boot-harness-rs/run.py --matrix-test --timeout 180`: passed (`cathedral-stock-matrix` 158/496 dev load pages).
+- `python3 tools/boot-harness-rs/run.py --matrix-storage-test --release --timeout 180`: passed (`cathedral-stock-matrix` 140/496 release load pages).
+- `python3 tools/boot-harness-rs/run.py --matrix-desktop-test --release --timeout 240`: passed both fresh boot (192 ms nested key-to-scanout) and cold reopen.
+- `python3 -m unittest discover -s tools/boot-harness-rs -p "test_*.py"`: 10/10 passed; `python3 tools/source-layout/check.py`: passed (177 Omega, 151 Rust edges).
+
+Remaining for full F5 desktop and standalone Omega migration on current Omega: `source/distribution/libraries/omega-ui/` (numeric policy qualification + loop termination proofs), `source/kernel/boot/uefi/` (full Omega UEFI kernel boot), and standalone Omega userspace processes (`source/platform/libraries/user-runtime/` + `source/distribution/matrix/process/` — blocked on function-table provenance in Omega's native binding verifier).
+
 ### Hosted policy checks on current Omega
 
 [The hosted desktop policy tests](tools/omega-user/policy-test/README.md) run the shipping Colors, Notes and Background state machines and Chooser keyboard decisions on Linux x86-64. Omega `115110a7` passed those assertions in Psi and as a native ELF. The stock matrix service and shared import-declaration reader also passed package checking. Fresh F5 qualification uses the desktop harness below.
