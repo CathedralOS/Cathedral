@@ -1,0 +1,35 @@
+use verify_and_bench.omg as app;
+use {omega}/build/dependency.omg;
+use {omega}/language/core/process_authority.omg;
+use {omega}/language/core/process_exit.omg;
+
+machine build(builder: @mutable BuildPlan) {
+    builder.product = BuildProduct::Application { name: "markii_render_commands" };
+    builder.x86_deployment_features = X86DeploymentFeatures::AvxFma3;
+
+    // Enable Omega's full verified optimizer pipeline:
+    Optimizations::enable(@mutable builder.optimizations, Optimization::ControlFlowCleanup);
+    Optimizations::enable(@mutable builder.optimizations, Optimization::SparseConditionalConstantPropagation);
+    Optimizations::enable(@mutable builder.optimizations, Optimization::CopyPropagation);
+    Optimizations::enable(@mutable builder.optimizations, Optimization::GlobalValueNumbering);
+    Optimizations::enable(@mutable builder.optimizations, Optimization::DeadPureScalarElimination);
+    Optimizations::enable(@mutable builder.optimizations, Optimization::ProofCheckElision);
+    Optimizations::enable(@mutable builder.optimizations, Optimization::UnsignedPowerOfTwoRemainderMask);
+    Optimizations::enable(@mutable builder.optimizations, Optimization::X86ScaledIndexedLoad);
+    Optimizations::enable(@mutable builder.optimizations, Optimization::SelectedAcyclicCallInliningV1);
+    Optimizations::enable(@mutable builder.optimizations, Optimization::X86SelectXorZeroI64MaterializationV1);
+    Optimizations::enable(@mutable builder.optimizations, Optimization::X86RelaxConditionalBranchesToRel8V1);
+
+    let mutable render_commands: DependencyDescription = |dependency|::from_source(Source::Path { location: ".." });
+    |dependency|::with_alias(@mutable render_commands, "render_commands");
+    _ = Build::dependency(builder, render_commands);
+
+    let system: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "system" });
+    let system_reach: [BoundaryServiceReference; 2] = [
+        Build::service::<|process_authority|::StandardOutput>(builder),
+        Build::service::<|process_exit|::ProcessExit>(builder)
+    ];
+    _ = |dependency|::add(builder, system, @system_reach[..]);
+    Build::bind(builder, windows_x86_64::ProgramEntry, |app|::entry_start);
+    Build::bind(builder, linux_x86_64::ProgramEntry, |app|::entry_start);
+}

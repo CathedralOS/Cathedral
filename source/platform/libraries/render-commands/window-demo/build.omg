@@ -7,10 +7,12 @@ use {omega}/language/core/presentation_authority.omg as presentation;
 use {omega}/language/core/process_authority.omg as streams;
 use {omega}/language/core/process_exit.omg as process;
 use {omega}/language/core/time_authority.omg as time;
+use {omega}/language/core/unsafe.omg as trust;
 
 machine build(builder: @mutable BuildPlan) {
     builder.product = BuildProduct::Application { name: "markii_window_demo" };
     builder.x86_deployment_features = X86DeploymentFeatures::AvxFma3;
+    Build::enable_unsafe::<|trust|::ForeignCodeExecution>(builder);
 
     Optimizations::enable(@mutable builder.optimizations, Optimization::ControlFlowCleanup);
     Optimizations::enable(@mutable builder.optimizations, Optimization::SparseConditionalConstantPropagation);
@@ -22,8 +24,9 @@ machine build(builder: @mutable BuildPlan) {
     Optimizations::enable(@mutable builder.optimizations, Optimization::X86ScaledIndexedLoad);
     Optimizations::enable(@mutable builder.optimizations, Optimization::X86RelaxConditionalBranchesToRel8V1);
 
-    let allowed: [BoundaryServiceReference; 17] = [
-        Build::service::<|native_exec|::NativeCodeExecution>(builder),
+    let allowed: [BoundaryServiceReference; 18] = [
+        Build::service::<|native_exec|::NativeImageLoad>(builder),
+        Build::service::<|trust|::ForeignCodeExecution>(builder),
         Build::service::<|presentation|::WindowManagement>(builder),
         Build::service::<|presentation|::SurfacePresentation>(builder),
         Build::service::<|presentation|::WindowEventObservation>(builder),
@@ -41,6 +44,10 @@ machine build(builder: @mutable BuildPlan) {
         Build::service::<|streams|::StandardOutput>(builder),
         Build::service::<|process|::ProcessExit>(builder)
     ];
+    let mutable render_commands: DependencyDescription = |dependency|::from_source(Source::Path { location: ".." });
+    |dependency|::with_alias(@mutable render_commands, "render_commands");
+    _ = Build::dependency(builder, render_commands);
+
     let system: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "system" });
     _ = |dependency|::add(builder, system, @allowed[..]);
     Build::bind(builder, windows_x86_64::ProgramEntry, |app|::entry_start);
