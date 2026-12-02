@@ -111,9 +111,11 @@ Shared-resource and revocation semantics also depend on the authority, IPC and
 component specifications listed in the index. This proposal introduces no
 production wire schema.
 
-Owner choices live in [OWNER_QUESTIONS.md](../../OWNER_QUESTIONS.md), particularly
-stronger shared-cache/residency guarantees. The accepted rendering contract now
-keeps row partitioning internal and command backing caller-funded. The
+Any remaining owner choices live in [OWNER_QUESTIONS.md](../../OWNER_QUESTIONS.md).
+The accepted rendering and resource contracts keep row partitioning internal,
+command and resource backing owned by their original allocator, and renderer
+derived caches inside the renderer's own bounded memory with no cross-frame
+residency guarantee. The
 [evidence page](0000_rendering_and_composition/evidence_and_acceptance.md) links
 each conflict and separates experiments from acceptance requirements.
 

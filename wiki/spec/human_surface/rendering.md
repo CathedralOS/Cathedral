@@ -271,6 +271,6 @@ This is leaf-source software evidence: it does not implement app-published masks
 recursive source readiness, arbitrary views, remote capture or GPU synchronization.
 
 The accepted policy does not freeze that lab encoding. Exact drawing vocabulary,
-shared-cache residency/sponsorship, exact scene/mask
-publication, view APIs and device-failure recovery remain outside this contract.
+exact scene/mask publication, view APIs and device-failure recovery remain
+outside this contract.
 Alternatives remain in the [rendering proposal](../../proposals/0000_rendering_and_composition.md).
