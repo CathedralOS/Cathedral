@@ -28,7 +28,9 @@ pub unsafe fn exchange(command: u64, data: u64) -> Result<[u32; 4], DeviceError>
     }
     let (a, b, c, d): (u32, u32, u32, u32);
     // SAFETY: Fixed port and whitelisted input commands. Save LLVM's reserved
-    // RBX, explicitly capture all four reply registers, and restore the stack.
+    // RBX, explicitly capture all four reply registers, and clobber RSI/RDI
+    // because QEMU's vmport writes 32-bit results back to all six backdoor
+    // registers (zero-extending callee-saved RSI/RDI under the UEFI x64 ABI).
     unsafe {
         core::arch::asm!(
             "push rbx", "mov ebx, r8d", "in eax, dx", "mov r8d, ebx", "pop rbx",
@@ -36,6 +38,8 @@ pub unsafe fn exchange(command: u64, data: u64) -> Result<[u32; 4], DeviceError>
             inout("r8d") data as u32 => b,
             inout("ecx") command as u32 => c,
             inout("edx") 0x5658u32 => d,
+            inout("rsi") 0u64 => _,
+            inout("rdi") 0u64 => _,
             options(preserves_flags),
         );
     }
