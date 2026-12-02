@@ -3,8 +3,8 @@
 The accepted [resource contract](../../spec/human_surface/rendering_resources.md)
 owns image identity/access, local sharing, remote uploads, retirement and safe
 reclamation. The [presentation contract](../../spec/human_surface/rendering.md)
-owns demand and backend boundaries. This proposal now owns the remaining cache,
-acquisition and sponsorship alternatives; it does not replace those accepted rules.
+owns demand and backend boundaries. This proposal records the remaining internal
+cache and acquisition design notes; it does not replace those accepted rules.
 
 ## Demand acquisition alternatives
 
@@ -69,6 +69,8 @@ Admission considers the whole batch before exposing it as accepted work.
 
 Evicting unused derived caches and releasing inactive imports can reduce pressure.
 Active readers or device work cannot be discarded to satisfy an accounting
-counter. Shared cache costs and sponsor liability after producer failure need the
-[shared-cache decision](../../../OWNER_QUESTIONS.md#shared-render-cache-sponsorship-and-stronger-residency-guarantees)
-before this becomes a platform guarantee.
+counter. Under the settled
+[bounded retention rule](../../spec/human_surface/rendering_resources.md#bounded-retention-and-work),
+shared backing pages stay owned by their original allocator until released, and
+derived renderer caches belong to the renderer's own bounded memory with no
+cross-frame residency guarantee.

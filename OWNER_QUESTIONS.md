@@ -64,22 +64,3 @@ first. This does not block current hardware-separated execution or coordination.
 **Recommendation (unaccepted).** Leave the optimization disabled until there is a
 concrete implementation and validation plan. Do not infer approval of a different
 kernel page-table layout or weaker isolation from the accepted program boundary.
-
-### Shared render-cache sponsorship and stronger residency guarantees
-
-**Remaining choice; not a blocker for the baseline.** The owner accepted both
-drawing commands and completed images, destination-host-funded or explicitly
-sponsored uploads, and omission of unavailable draws with submission-specific
-feedback. Active acquisitions retain backing until readers finish. These rules
-live in the [resource contract](wiki/spec/human_surface/rendering_resources.md).
-
-A production shared image/font cache may still need a policy choosing the paying
-account when several consumers retain one derived allocation, and any availability
-promise stronger than registration plus bounded acquisition. The existing Rust
-page contract does not implement that shared-cache service or GPU residency.
-
-Do not reopen missing-resource appearance or remote upload ownership to implement
-the accepted route. Bring a concrete shared-cache or residency-guarantee customer,
-funding policy and reclamation acceptance before selecting those additional
-guarantees. GPU import, synchronization and presentation efficiency remain open
-engineering, not evidence that caller-funded local rendering must wait.

@@ -5,7 +5,7 @@
 | Contract status | Current |
 | Specification coverage | Partial |
 | Implementation coverage | Partial |
-| Last reviewed | 2026-10-25 |
+| Last reviewed | 2026-12-01 |
 
 ## Identity, authority and backing
 
@@ -145,12 +145,24 @@ metadata and queued transfer/render work require bounded accounting. Leaf-funded
 pixels do not fund unlimited compositor descriptors or submissions. Destination
 capacity must be admitted even when source memory is already funded.
 
-Charges persist until actual reclamation/use completion; killing or restarting a
-producer must not reset the bill for retained storage. Destination hosts fund or
-explicitly sponsor their local uploads; source funding is not destination credit.
-Shared derived-cache sponsor selection, cache eviction and any stronger residency
-guarantees remain separate policy choices. Registration is not a blanket promise
-that all decoded resources remain resident forever.
+Memory charges stay with the allocating process until every active reader
+releases the pages and the pages are freed; killing or restarting that process
+does not free or clear accounting for still-pinned pages. When an app shares an
+allocated page with the compositor or renderer — including through a child
+process that also shares that page with the compositor — the original allocator
+still owns the backing page under the
+[memory retention boundary](../resources/memory_budgets.md#retention-and-the-accounting-boundary).
+Destination hosts own and budget their local uploads; source memory is not
+destination credit.
+
+The owner closed shared render-cache billing and cross-frame residency guarantees
+on 2026-12-01. Any derived cache the renderer allocates internally (such as
+decoded images, glyph atlases or staging copies) belongs to the renderer's own
+bounded memory and may be evicted whenever no active draw or reader uses it.
+Cathedral defines neither a multi-app shared render-cache accounting service nor
+cross-frame residency guarantees for derived renderer caches or GPU objects.
+Registration is not a promise that decoded resources stay resident across frames;
+active acquisitions pin backing only through completed use.
 
 ## Evidence and limits
 
@@ -169,7 +181,7 @@ raster dispatch. Source/recipient failure tests and ordinary delivery are record
 in [the handoff](../../../TASKS_RUST.md). Fixed owner-selected masks and one Notes
 source do not establish a general privacy metadata protocol, recursive capture
 readiness, remote transfer or GPU lifetime behavior.
-Derived image/font cache policy, negotiated capacities and precise
-publication/transfer schemas remain engineering and policy work. The
+Internal renderer cache eviction, negotiated capacities and precise
+publication/transfer schemas remain implementation work. The
 [resource proposal](../../proposals/0000_rendering_and_composition/resource_custody.md)
-retains alternatives for those unresolved choices.
+retains design notes for those internal choices.

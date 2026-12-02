@@ -4,7 +4,7 @@ The accepted [presentation contract](../../spec/human_surface/rendering.md)
 owns placement, rendering demand, scoped fullscreen and backend-independent image
 forwarding/completion boundaries, optional bounded drawing and prepared glyph
 rasterization alongside completed images. Concrete GPU mechanisms, drawing
-encodings and shared-cache policy below remain design work, not device guarantees.
+encodings and internal renderer cache policy below remain design work, not device guarantees.
 
 > The low-level pipeline beneath the window manager: display server, GPU, decode, and audio. Each is capability-gated and kept narrow, because graphics stacks are historically a major source of OS complexity and instability.
 
