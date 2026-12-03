@@ -1,0 +1,773 @@
+// Task control, spawn staging, receipt polling, environment inspection, and
+// child wait completion matching source-rs/kernel/core/user_tasks/syscalls/tasks/{tasks,launch}.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_core_scheduler}/names.omg;
+use {cathedral_core_scheduler}/scheduler.omg as sch;
+use {cathedral_core_ipc}/table.omg as itable;
+use {cathedral_core_ipc}/bootstrap.omg as iboot;
+use {cathedral_core_ipc}/initial.omg as iinit;
+use {cathedral_core_user_tasks}/clock.omg;
+use {cathedral_core_user_tasks}/pending.omg as pend;
+use {cathedral_core_user_tasks}/supervision.omg as sup;
+use {cathedral_core_user_tasks}/telemetry.omg as tel;
+use {cathedral_core_user_tasks}/waits.omg;
+use session.omg as sess;
+
+public data SpawnRequest [copy] {
+    argument: u64;
+    initial_count: u64;
+    initial: [u64; 5];
+    delegated_count: u64;
+    delegated: [u64; 30];
+}
+
+public data SpawnParseOutcome [copy] {
+    case Ok(req: SpawnRequest);
+    case Err(code: u64);
+}
+
+machine clamp_launches(v: u64) -> u64
+ensures result <= |sess|::MAX_LAUNCHES
+reaches none {
+    transition v <= |sess|::MAX_LAUNCHES { true -> (v), _ -> (|sess|::MAX_LAUNCHES) }
+}
+
+machine read_le64(buf: @[u8], off: u64) -> u64
+requires buf.length >= 8u64 && off <= 296u64 && off <= buf.length - 8u64
+reaches none {
+    (buf[off] as u64)
+        | ((buf[off + 1u64] as u64) << 8u64)
+        | ((buf[off + 2u64] as u64) << 16u64)
+        | ((buf[off + 3u64] as u64) << 24u64)
+        | ((buf[off + 4u64] as u64) << 32u64)
+        | ((buf[off + 5u64] as u64) << 40u64)
+        | ((buf[off + 6u64] as u64) << 48u64)
+        | ((buf[off + 7u64] as u64) << 56u64)
+}
+
+public machine empty_spawn_request(arg: u64) -> SpawnRequest reaches none {
+    let init: [u64; 5];
+    let del: [u64; 30];
+    SpawnRequest {
+        argument: arg,
+        initial_count: 0u64,
+        initial: init,
+        delegated_count: 0u64,
+        delegated: del,
+    }
+}
+
+// Parse and validate a copied-in SPAWN_BYTES (56B) or SPAWN_TREE_BYTES (304B)
+// request record, rejecting out-of-range counts and nonzero trailing handle slots.
+public machine parse_spawn_bytes(bytes: @[u8], is_tree: bool) -> SpawnParseOutcome reaches none {
+    let need: u64 = need_len(is_tree);
+    transition {
+        bytes.length < need || need < 56u64 -> (SpawnParseOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+        _ -> decode_init(bytes, is_tree)
+    }
+    machine need_len(is_tree: bool) -> u64 reaches none {
+        transition is_tree { true -> (|user|::SPAWN_TREE_BYTES), _ -> (|user|::SPAWN_BYTES) }
+    }
+    machine decode_init(bytes: @[u8], is_tree: bool) -> SpawnParseOutcome
+    requires bytes.length >= 56u64
+    reaches none {
+        let arg: u64 = read_le64(bytes, 0u64);
+        let init_cnt: u64 = read_le64(bytes, 8u64);
+        transition init_cnt > |sess|::MAX_INITIAL_ENDPOINTS {
+            true -> (SpawnParseOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+            _ -> fill_init(bytes, is_tree, arg, init_cnt)
+        }
+    }
+    machine fill_init(bytes: @[u8], is_tree: bool, arg: u64, init_cnt: u64) -> SpawnParseOutcome
+    requires bytes.length >= 56u64 && init_cnt <= 5u64
+    reaches none {
+        let mutable init: [u64; 5];
+        read_words_5(bytes, @mutable init, 0u64);
+        transition tail_nonzero_5(@init, init_cnt) {
+            true -> (SpawnParseOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+            _ -> maybe_tree(bytes, is_tree, arg, init_cnt, init)
+        }
+    }
+    machine read_words_5(bytes: @[u8], dst: @mutable [u64; 5], i: u64)
+    requires bytes.length >= 56u64 && i <= 5u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(5u64) {
+        transition i < 5u64 { true -> step_5(bytes, dst, i), _ -> done() }
+        machine step_5(bytes: @[u8], dst: @mutable [u64; 5], i: u64)
+        requires bytes.length >= 56u64 && i < 5u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(5u64) {
+            dst[i] = read_le64(bytes, 16u64 + i * 8u64);
+            read_words_5(bytes, dst, i + 1u64)
+        }
+    }
+    machine tail_nonzero_5(arr: @[u64; 5], i: u64) -> bool
+    requires i <= 5u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(5u64) {
+        transition i < 5u64 { true -> cmp_5(arr, i), _ -> (false) }
+        machine cmp_5(arr: @[u64; 5], i: u64) -> bool
+        requires i < 5u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(5u64) {
+            transition arr[i] != 0u64 { true -> (true), _ -> tail_nonzero_5(arr, i + 1u64) }
+        }
+    }
+    machine maybe_tree(bytes: @[u8], is_tree: bool, arg: u64, init_cnt: u64, init: [u64; 5]) -> SpawnParseOutcome reaches none {
+        let empty_del: [u64; 30];
+        transition {
+            !is_tree -> (SpawnParseOutcome::Ok {
+                req: SpawnRequest {
+                    argument: arg,
+                    initial_count: init_cnt,
+                    initial: init,
+                    delegated_count: 0u64,
+                    delegated: empty_del,
+                }
+            }),
+            bytes.length >= 304u64 -> decode_tree(bytes, arg, init_cnt, init),
+            _ -> (SpawnParseOutcome::Err { code: |user|::INVALID_ARGUMENT })
+        }
+    }
+    machine decode_tree(bytes: @[u8], arg: u64, init_cnt: u64, init: [u64; 5]) -> SpawnParseOutcome
+    requires bytes.length >= 304u64
+    reaches none {
+        let del_cnt: u64 = read_le64(bytes, 56u64);
+        transition del_cnt > |user|::MAX_SPAWN_LOANS || del_cnt > 30u64 {
+            true -> (SpawnParseOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+            _ -> fill_del(bytes, arg, init_cnt, init, del_cnt)
+        }
+    }
+    machine fill_del(bytes: @[u8], arg: u64, init_cnt: u64, init: [u64; 5], del_cnt: u64) -> SpawnParseOutcome
+    requires bytes.length >= 304u64 && del_cnt <= 30u64
+    reaches none {
+        let mutable del: [u64; 30];
+        read_words_30(bytes, @mutable del, 0u64);
+        transition tail_nonzero_30(@del, del_cnt) {
+            true -> (SpawnParseOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+            _ -> (SpawnParseOutcome::Ok {
+                req: SpawnRequest {
+                    argument: arg,
+                    initial_count: init_cnt,
+                    initial: init,
+                    delegated_count: del_cnt,
+                    delegated: del,
+                }
+            })
+        }
+    }
+    machine read_words_30(bytes: @[u8], dst: @mutable [u64; 30], i: u64)
+    requires bytes.length >= 304u64 && i <= 30u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(30u64) {
+        transition i < 30u64 { true -> step_30(bytes, dst, i), _ -> done() }
+        machine step_30(bytes: @[u8], dst: @mutable [u64; 30], i: u64)
+        requires bytes.length >= 304u64 && i < 30u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(30u64) {
+            dst[i] = read_le64(bytes, 64u64 + i * 8u64);
+            read_words_30(bytes, dst, i + 1u64)
+        }
+    }
+    machine tail_nonzero_30(arr: @[u64; 30], i: u64) -> bool
+    requires i <= 30u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(30u64) {
+        transition i < 30u64 { true -> cmp_30(arr, i), _ -> (false) }
+        machine cmp_30(arr: @[u64; 30], i: u64) -> bool
+        requires i < 30u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(30u64) {
+            transition arr[i] != 0u64 { true -> (true), _ -> tail_nonzero_30(arr, i + 1u64) }
+        }
+    }
+    machine done() reaches none {}
+}
+
+data FinishWaitOutcome [copy] {
+    case Completed(out: [u8; 80]);
+    case Pending;
+    case Err(code: u64);
+}
+
+machine copy_40_to_80(src: [u8; 40]) -> [u8; 80] reaches none {
+    let mutable dst: [u8; 80];
+    fill(src, @mutable dst, 0u64);
+    dst
+    machine fill(src: [u8; 40], dst: @mutable [u8; 80], i: u64)
+    requires i <= 40u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(40u64) {
+        transition i < 40u64 { true -> step(src, dst, i), _ -> done() }
+        machine step(src: [u8; 40], dst: @mutable [u8; 80], i: u64)
+        requires i < 40u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(40u64) {
+            dst[i] = src[i];
+            fill(src, dst, i + 1u64)
+        }
+        machine done() reaches none {}
+    }
+}
+
+machine finish_child_wait(
+    s: @mutable |sess|::Session,
+    slot: u64,
+    w: |sess|::ChildWait,
+    now: u64,
+    writable_out: bool
+) -> FinishWaitOutcome reaches none {
+    transition w.launch < |sess|::MAX_LAUNCHES {
+        true -> check_sup(s, slot, w, now, writable_out),
+        _ -> (FinishWaitOutcome::Err { code: |user|::BAD_HANDLE })
+    }
+    machine check_sup(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ChildWait,
+        now: u64,
+        writable_out: bool
+    ) -> FinishWaitOutcome
+    requires w.launch < |sess|::MAX_LAUNCHES
+    reaches none {
+        transition |sup|::supervisor_wait(@s.launches[w.launch].model, slot, w.ticket) {
+            |sup|::WaitExitOutcome::Err { code } -> (FinishWaitOutcome::Err { code: code }),
+            |sup|::WaitExitOutcome::Live -> check_live_timeout(now, w.has_deadline, w.deadline),
+            |sup|::WaitExitOutcome::Reaped { outcome } -> deliver(s, w.launch, outcome, writable_out)
+        }
+    }
+    machine check_live_timeout(now: u64, has_dl: bool, dl: u64) -> FinishWaitOutcome reaches none {
+        transition |clock|::deadline_timed_out(now, has_dl, dl, false) {
+            true -> (FinishWaitOutcome::Err { code: |user|::TIMED_OUT }),
+            _ -> (FinishWaitOutcome::Pending)
+        }
+    }
+    machine deliver(s: @mutable |sess|::Session, lidx: u64, bytes: [u8; 40], writable_out: bool) -> FinishWaitOutcome
+    requires lidx < |sess|::MAX_LAUNCHES
+    reaches none {
+        transition !writable_out {
+            true -> (FinishWaitOutcome::Err { code: |user|::BAD_ADDRESS }),
+            _ -> consume_and_pack(s, lidx, bytes)
+        }
+        machine consume_and_pack(s: @mutable |sess|::Session, lidx: u64, bytes: [u8; 40]) -> FinishWaitOutcome
+        requires lidx < |sess|::MAX_LAUNCHES
+        reaches none {
+            _ = |sup|::supervisor_consume(@mutable s.launches[lidx].model);
+            FinishWaitOutcome::Completed { out: copy_40_to_80(bytes) }
+        }
+    }
+}
+
+// Dispatch task control syscalls (`YIELD`, `EXIT`, `TASK_LAUNCH`, `TASK_PORT`,
+// `TASK_CONNECT`, `TASK_CANCEL*`, `TASK_WAIT*`, `TASK_SPAWN*`, `TASK_ENVIRONMENT`).
+// For `TASK_SPAWN_WITH`/`TREE`/`BEGIN`, caller supplies the parsed `spawn_req`
+// (or `user_range_ok == false` if the user copy-in failed).
+public machine session_task_op(
+    s: @mutable |sess|::Session,
+    slot: u64,
+    number: u64,
+    first: u64,
+    second: u64,
+    third: u64,
+    spawn_req: SpawnRequest,
+    user_range_ok: bool,
+    now: u64
+) -> |sess|::SyscallOutcome reaches none {
+    transition slot < |sess|::MAX_TASKS {
+        true -> dispatch(s, slot, number, first, second, third, spawn_req, user_range_ok, now),
+        _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
+    }
+    machine dispatch(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        number: u64,
+        first: u64,
+        second: u64,
+        third: u64,
+        spawn_req: SpawnRequest,
+        user_range_ok: bool,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        transition {
+            number == |user|::TASK_ENVIRONMENT -> op_environment(s, slot, second, third, user_range_ok),
+            number == |user|::TASK_SPAWN_RESULT -> op_spawn_result(s, slot, first, third, user_range_ok),
+            number == |user|::YIELD -> op_yield(s, slot),
+            number == |user|::EXIT -> op_exit(s, slot, first),
+            number == |user|::TASK_LAUNCH -> op_enum_grants(s, slot, first, true),
+            number == |user|::TASK_PORT -> op_enum_grants(s, slot, first, false),
+            _ -> find_target(s, slot, number, first, second, third, spawn_req, user_range_ok, now)
+        }
+    }
+    machine op_yield(s: @mutable |sess|::Session, slot: u64) -> |sess|::SyscallOutcome
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        s.tasks[slot].report.yields = s.tasks[slot].report.yields +% 1u64;
+        |sess|::syscall_ok(0u64, |sch|::Event::Yield)
+    }
+    machine op_exit(s: @mutable |sess|::Session, slot: u64, code: u64) -> |sess|::SyscallOutcome
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        s.tasks[slot].report.exit = |sess|::ExitOutcome::Returned { status: code };
+        |sess|::syscall_ok(0u64, |sch|::Event::Exit)
+    }
+    machine op_environment(s: @|sess|::Session, slot: u64, second: u64, third: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+        transition {
+            second != 0u64 || third != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            _ -> fetch_init(s, slot, ok_dst)
+        }
+        machine fetch_init(s: @|sess|::Session, slot: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+            transition |iinit|::ipc_initial(@s.ipc, slot) {
+                |itable|::InitialOutcome::Err { code } -> |sess|::syscall_err(code),
+                |itable|::InitialOutcome::Ok { names, len } -> pack_env(names, len, ok_dst)
+            }
+        }
+        machine pack_env(names: [u64; 5], len: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+            transition !ok_dst {
+                true -> |sess|::syscall_err(|user|::BAD_ADDRESS),
+                _ -> do_pack(names, len)
+            }
+            machine do_pack(names: [u64; 5], len: u64) -> |sess|::SyscallOutcome reaches none {
+                let mutable out: [u8; 80];
+                |sess|::put_le64_80(@mutable out, 0u64, len);
+                |sess|::put_le64_80(@mutable out, 8u64, names[0]);
+                |sess|::put_le64_80(@mutable out, 16u64, names[1]);
+                |sess|::put_le64_80(@mutable out, 24u64, names[2]);
+                |sess|::put_le64_80(@mutable out, 32u64, names[3]);
+                |sess|::put_le64_80(@mutable out, 40u64, names[4]);
+                |sess|::syscall_out(0u64, |sch|::Event::Continue, |user|::ENVIRONMENT_BYTES, out)
+            }
+        }
+    }
+    machine op_spawn_result(s: @mutable |sess|::Session, slot: u64, receipt: u64, cancel: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+        let n: u64 = clamp_launches(s.launches_count);
+        transition cancel > 1u64 {
+            true -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            _ -> find_rcpt(s, slot, receipt, cancel == 1u64, ok_dst, 0u64, n)
+        }
+        machine find_rcpt(s: @mutable |sess|::Session, slot: u64, rcpt: u64, cancel: bool, ok_dst: bool, i: u64, n: u64) -> |sess|::SyscallOutcome
+        requires i <= n && n <= |sess|::MAX_LAUNCHES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+            transition i < n { true -> step_r(s, slot, rcpt, cancel, ok_dst, i, n), _ -> |sess|::syscall_err(|user|::BAD_HANDLE) }
+            machine step_r(s: @mutable |sess|::Session, slot: u64, rcpt: u64, cancel: bool, ok_dst: bool, i: u64, n: u64) -> |sess|::SyscallOutcome
+            requires i < n && n <= |sess|::MAX_LAUNCHES
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n) {
+                transition |sup|::supervisor_has_receipt(@s.launches[i].model, slot, rcpt) {
+                    true -> poll_it(s, slot, rcpt, cancel, ok_dst, i),
+                    _ -> find_rcpt(s, slot, rcpt, cancel, ok_dst, i + 1u64, n)
+                }
+            }
+        }
+        machine poll_it(s: @mutable |sess|::Session, slot: u64, rcpt: u64, cancel: bool, ok_dst: bool, i: u64) -> |sess|::SyscallOutcome
+        requires i < |sess|::MAX_LAUNCHES
+        reaches none {
+            transition !ok_dst {
+                true -> |sess|::syscall_err(|user|::BAD_ADDRESS),
+                _ -> do_poll(s, slot, rcpt, cancel, i)
+            }
+            machine do_poll(s: @mutable |sess|::Session, slot: u64, rcpt: u64, cancel: bool, i: u64) -> |sess|::SyscallOutcome
+            requires i < |sess|::MAX_LAUNCHES
+            reaches none {
+                transition |sup|::supervisor_poll_admission(@mutable s.launches[i].model, slot, rcpt, cancel) {
+                    |sup|::PollAdmissionOutcome::Err { code } -> |sess|::syscall_err(code),
+                    |sup|::PollAdmissionOutcome::Pending -> |sess|::syscall_err(|user|::WOULD_BLOCK),
+                    |sup|::PollAdmissionOutcome::Ready { result } -> finish_rcpt(s, i, result)
+                }
+            }
+            machine finish_rcpt(s: @mutable |sess|::Session, i: u64, res: |sup|::AdmissionResult) -> |sess|::SyscallOutcome
+            requires i < |sess|::MAX_LAUNCHES
+            reaches none {
+                _ = |sup|::supervisor_consume_admission(@mutable s.launches[i].model);
+                transition res {
+                    |sup|::AdmissionResult::Ok { ticket } -> pack_r(0u64, ticket),
+                    |sup|::AdmissionResult::Err { code } -> pack_r(code, 0u64)
+                }
+            }
+            machine pack_r(status: u64, child: u64) -> |sess|::SyscallOutcome reaches none {
+                let mutable out: [u8; 80];
+                |sess|::put_le64_80(@mutable out, 0u64, status);
+                |sess|::put_le64_80(@mutable out, 8u64, child);
+                |sess|::syscall_out(0u64, |sch|::Event::Continue, 16u64, out)
+            }
+        }
+    }
+    machine op_enum_grants(s: @|sess|::Session, slot: u64, target: u64, is_launch: bool) -> |sess|::SyscallOutcome reaches none {
+        let n: u64 = clamp_launches(s.launches_count);
+        scan_g(s, slot, target, is_launch, 0u64, n, 0u64, false)
+        machine scan_g(s: @|sess|::Session, slot: u64, target: u64, is_launch: bool, i: u64, n: u64, seen: u64, any: bool) -> |sess|::SyscallOutcome
+        requires i <= n && n <= |sess|::MAX_LAUNCHES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+            transition i < n { true -> probe_g(s, slot, target, is_launch, i, n, seen, any), _ -> miss_g(any) }
+            machine probe_g(s: @|sess|::Session, slot: u64, target: u64, is_launch: bool, i: u64, n: u64, seen: u64, any: bool) -> |sess|::SyscallOutcome
+            requires i < n && n <= |sess|::MAX_LAUNCHES
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n) {
+                let res: |sup|::SupHandleOutcome = query_g(@s.launches[i].model, slot, is_launch);
+                transition res {
+                    |sup|::SupHandleOutcome::Ok { name } -> hit_g(s, slot, target, is_launch, i, n, seen, name),
+                    _ -> scan_g(s, slot, target, is_launch, i + 1u64, n, seen, any)
+                }
+            }
+            machine query_g(m: @|sup|::Supervisor, slot: u64, is_launch: bool) -> |sup|::SupHandleOutcome reaches none {
+                transition is_launch {
+                    true -> |sup|::supervisor_launch(m, slot),
+                    _ -> |sup|::supervisor_port(m, slot)
+                }
+            }
+            machine hit_g(s: @|sess|::Session, slot: u64, target: u64, is_launch: bool, i: u64, n: u64, seen: u64, name: u64) -> |sess|::SyscallOutcome
+            requires i < n && n <= |sess|::MAX_LAUNCHES
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n) {
+                transition seen == target {
+                    true -> |sess|::syscall_ok(name, |sch|::Event::Continue),
+                    _ -> scan_g(s, slot, target, is_launch, i + 1u64, n, seen +% 1u64, true)
+                }
+            }
+            machine miss_g(any: bool) -> |sess|::SyscallOutcome reaches none {
+                transition any {
+                    true -> |sess|::syscall_err(|user|::BAD_HANDLE),
+                    _ -> |sess|::syscall_err(|user|::DENIED)
+                }
+            }
+        }
+    }
+    machine find_target(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        number: u64,
+        first: u64,
+        second: u64,
+        third: u64,
+        spawn_req: SpawnRequest,
+        user_range_ok: bool,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        let n: u64 = clamp_launches(s.launches_count);
+        scan_t(s, slot, number, first, second, third, spawn_req, user_range_ok, now, 0u64, n)
+        machine is_spawn_op(num: u64) -> bool reaches none {
+            num == |user|::TASK_SPAWN || num == |user|::TASK_SPAWN_WITH || num == |user|::TASK_SPAWN_TREE || num == |user|::TASK_SPAWN_BEGIN
+        }
+        machine scan_t(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            number: u64,
+            first: u64,
+            second: u64,
+            third: u64,
+            spawn_req: SpawnRequest,
+            user_range_ok: bool,
+            now: u64,
+            i: u64,
+            n: u64
+        ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && i <= n && n <= |sess|::MAX_LAUNCHES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+            transition i < n {
+                true -> check_t(s, slot, number, first, second, third, spawn_req, user_range_ok, now, i, n),
+                _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
+            }
+        }
+        machine check_t(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            number: u64,
+            first: u64,
+            second: u64,
+            third: u64,
+            spawn_req: SpawnRequest,
+            user_range_ok: bool,
+            now: u64,
+            i: u64,
+            n: u64
+        ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && i < n && n <= |sess|::MAX_LAUNCHES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+            let matched: bool = matches_launch(@s.launches[i].model, slot, number, first);
+            transition matched {
+                true -> run_target(s, slot, i, number, first, second, third, spawn_req, user_range_ok, now),
+                _ -> scan_t(s, slot, number, first, second, third, spawn_req, user_range_ok, now, i + 1u64, n)
+            }
+        }
+        machine matches_launch(m: @|sup|::Supervisor, slot: u64, number: u64, first: u64) -> bool reaches none {
+            transition {
+                is_spawn_op(number) -> match_h(|sup|::supervisor_launch(m, slot), first),
+                number == |user|::TASK_CONNECT -> match_h(|sup|::supervisor_port(m, slot), first),
+                _ -> wait_ok(|sup|::supervisor_wait(m, slot, first))
+            }
+        }
+        machine match_h(o: |sup|::SupHandleOutcome, want: u64) -> bool reaches none {
+            transition o { |sup|::SupHandleOutcome::Ok { name } -> (name == want), _ -> (false) }
+        }
+        machine wait_ok(o: |sup|::WaitExitOutcome) -> bool reaches none {
+            transition o { |sup|::WaitExitOutcome::Err { code } -> (false), _ -> (true) }
+        }
+        machine run_target(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            idx: u64,
+            number: u64,
+            first: u64,
+            second: u64,
+            third: u64,
+            spawn_req: SpawnRequest,
+            user_range_ok: bool,
+            now: u64
+        ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            transition {
+                is_spawn_op(number) -> op_spawn(s, slot, idx, number, first, second, third, spawn_req, user_range_ok),
+                number == |user|::TASK_CONNECT -> op_connect(s, slot, idx, first),
+                number == |user|::TASK_CANCEL || number == |user|::TASK_CANCEL_BEGIN -> op_cancel(s, slot, idx, number, first, second, third),
+                number == |user|::TASK_WAIT || number == |user|::TASK_WAIT_UNTIL || number == |user|::TASK_TRY_WAIT -> op_wait(s, slot, idx, number, first, second, third, user_range_ok, now),
+                _ -> |sess|::syscall_err(|user|::UNKNOWN)
+            }
+        }
+    }
+    machine op_spawn(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        idx: u64,
+        number: u64,
+        grant: u64,
+        second: u64,
+        third: u64,
+        req: SpawnRequest,
+        user_range_ok: bool
+    ) -> |sess|::SyscallOutcome
+    requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+    reaches none {
+        let structured: bool = number == |user|::TASK_SPAWN_WITH || number == |user|::TASK_SPAWN_TREE || number == |user|::TASK_SPAWN_BEGIN;
+        transition {
+            structured && third != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            structured && !user_range_ok -> |sess|::syscall_err(|user|::BAD_ADDRESS),
+            structured && (req.initial_count > |sess|::MAX_INITIAL_ENDPOINTS || req.delegated_count > |user|::MAX_SPAWN_LOANS) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            number == |user|::TASK_SPAWN_BEGIN -> mint_async(s, slot, idx, grant, req),
+            structured -> commit_sync(s, slot, idx, grant, req),
+            _ -> commit_sync(s, slot, idx, grant, empty_spawn_request(second))
+        }
+        machine mint_async(s: @mutable |sess|::Session, slot: u64, idx: u64, grant: u64, req: SpawnRequest) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            transition |names|::names_mint(@mutable s.names, slot) {
+                |names|::MintOutcome::Err { code } -> |sess|::syscall_err(code),
+                |names|::MintOutcome::Ok { name } -> req_async(s, slot, idx, grant, req, name)
+            }
+        }
+        machine req_async(s: @mutable |sess|::Session, slot: u64, idx: u64, grant: u64, req: SpawnRequest, rcpt: u64) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            transition |sup|::supervisor_request_async(@mutable s.launches[idx].model, slot, grant, req.argument, rcpt) {
+                |sup|::SupStatus::Err { code } -> |sess|::syscall_err(code),
+                |sup|::SupStatus::Ok -> finish_spawn(s, idx, req, rcpt, |sch|::Event::Continue)
+            }
+        }
+        machine commit_sync(s: @mutable |sess|::Session, slot: u64, idx: u64, grant: u64, req: SpawnRequest) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            transition |sup|::supervisor_request(@mutable s.launches[idx].model, slot, grant, req.argument) {
+                |sup|::SupStatus::Err { code } -> |sess|::syscall_err(code),
+                |sup|::SupStatus::Ok -> finish_spawn(s, idx, req, 0u64, |sch|::Event::Block)
+            }
+        }
+        machine finish_spawn(s: @mutable |sess|::Session, idx: u64, req: SpawnRequest, rcpt: u64, ev: |sch|::Event) -> |sess|::SyscallOutcome
+        requires idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            s.launches[idx].initial = req.initial;
+            s.launches[idx].initial_count = req.initial_count;
+            s.launches[idx].delegated = req.delegated;
+            s.launches[idx].delegated_count = req.delegated_count;
+            |pend|::pending_insert(@mutable s.deferred, |pend|::Work::Admission, idx);
+            |sess|::syscall_ok(rcpt, ev)
+        }
+    }
+    machine op_connect(s: @mutable |sess|::Session, slot: u64, idx: u64, port: u64) -> |sess|::SyscallOutcome
+    requires idx < |sess|::MAX_LAUNCHES
+    reaches none {
+        let ep: u64 = s.launches[idx].endpoint_base;
+        transition |sup|::supervisor_connect(@mutable s.launches[idx].model, slot, port) {
+            |sup|::SupStatus::Err { code } -> |sess|::syscall_err(code),
+            |sup|::SupStatus::Ok -> map_acc(|iboot|::ipc_accept_child(@mutable s.ipc, ep, slot))
+        }
+        machine map_acc(o: |itable|::IndexOutcome) -> |sess|::SyscallOutcome reaches none {
+            transition o {
+                |itable|::IndexOutcome::Ok { index } -> |sess|::syscall_ok(index, |sch|::Event::Continue),
+                |itable|::IndexOutcome::Err { code } -> |sess|::syscall_err(code)
+            }
+        }
+    }
+    machine op_cancel(s: @mutable |sess|::Session, slot: u64, idx: u64, number: u64, ticket: u64, second: u64, third: u64) -> |sess|::SyscallOutcome
+    requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+    reaches none {
+        transition number == |user|::TASK_CANCEL_BEGIN && (second != 0u64 || third != 0u64) {
+            true -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            _ -> req_cancel(s, slot, idx, number, ticket)
+        }
+        machine req_cancel(s: @mutable |sess|::Session, slot: u64, idx: u64, number: u64, ticket: u64) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            transition |sup|::supervisor_request_cancel(@mutable s.launches[idx].model, slot, ticket) {
+                |sup|::CancelOutcome::Err { code } -> |sess|::syscall_err(code),
+                |sup|::CancelOutcome::Ok { cancelled } -> finish_cancel(s, slot, idx, number, cancelled)
+            }
+        }
+        machine finish_cancel(s: @mutable |sess|::Session, slot: u64, idx: u64, number: u64, cancelled: bool) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            transition {
+                !cancelled -> |sess|::syscall_ok(0u64, |sch|::Event::Continue),
+                number == |user|::TASK_CANCEL -> enqueue_block(s, slot, idx),
+                _ -> enqueue_cont(s, idx)
+            }
+        }
+        machine enqueue_block(s: @mutable |sess|::Session, slot: u64, idx: u64) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            |pend|::pending_insert(@mutable s.deferred, |pend|::Work::Cancel, idx);
+            s.cancel_waiters = s.cancel_waiters | (1u32 << (slot as u32));
+            |sess|::syscall_ok(0u64, |sch|::Event::Block)
+        }
+        machine enqueue_cont(s: @mutable |sess|::Session, idx: u64) -> |sess|::SyscallOutcome
+        requires idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            |pend|::pending_insert(@mutable s.deferred, |pend|::Work::Cancel, idx);
+            |sess|::syscall_ok(0u64, |sch|::Event::Continue)
+        }
+    }
+    machine op_wait(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        idx: u64,
+        number: u64,
+        ticket: u64,
+        addr: u64,
+        third: u64,
+        writable_out: bool,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+    requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+    reaches none {
+        let is_until: bool = number == |user|::TASK_WAIT_UNTIL;
+        let clk_ok: bool = !is_until || clk_has(|clock|::clock_handle(@s.clock, slot));
+        transition {
+            !clk_ok -> |sess|::syscall_err(|user|::DENIED),
+            !is_until && third != |user|::EXIT_BYTES -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            !writable_out -> |sess|::syscall_err(|user|::BAD_ADDRESS),
+            is_until && !|clock|::deadline_valid(now, third) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            _ -> try_wait(s, slot, idx, number, ticket, addr, is_until, third, now, writable_out)
+        }
+        machine clk_has(o: |clock|::ClockHandleOutcome) -> bool reaches none {
+            transition o { |clock|::ClockHandleOutcome::Ok { name } -> (true), _ -> (false) }
+        }
+        machine try_wait(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            idx: u64,
+            number: u64,
+            ticket: u64,
+            addr: u64,
+            has_dl: bool,
+            dl: u64,
+            now: u64,
+            writable_out: bool
+        ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            let w: |sess|::ChildWait = |sess|::ChildWait {
+                launch: idx,
+                ticket: ticket,
+                address: addr,
+                has_deadline: has_dl,
+                deadline: dl,
+            };
+            transition finish_child_wait(s, slot, w, now, writable_out) {
+                FinishWaitOutcome::Err { code } -> |sess|::syscall_err(code),
+                FinishWaitOutcome::Completed { out } -> |sess|::syscall_out(0u64, |sch|::Event::Continue, |user|::EXIT_BYTES, out),
+                FinishWaitOutcome::Pending -> park_wait(s, slot, idx, number, w, now)
+            }
+        }
+        machine park_wait(s: @mutable |sess|::Session, slot: u64, idx: u64, number: u64, w: |sess|::ChildWait, now: u64) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            transition number == |user|::TASK_TRY_WAIT {
+                true -> |sess|::syscall_err(|user|::WOULD_BLOCK),
+                _ -> register_wait(s, slot, idx, w, now)
+            }
+        }
+        machine register_wait(s: @mutable |sess|::Session, slot: u64, idx: u64, w: |sess|::ChildWait, now: u64) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none {
+            s.tasks[slot].has_wait = true;
+            s.tasks[slot].child_wait = w;
+            _ = |waits|::registry_register(@mutable s.waits, slot, |waits|::WaitKind::Child, w.has_deadline, w.deadline, now);
+            _ = |waits|::registry_watch_child(@mutable s.waits, slot, idx);
+            s.tasks[slot].report.waits_blocked = s.tasks[slot].report.waits_blocked +% 1u64;
+            |sess|::syscall_ok(0u64, |sch|::Event::Block)
+        }
+    }
+}
+
+// Revalidate and complete one registered child wait (`tasks.rs::wake`).
+public machine session_wake_child(s: @mutable |sess|::Session, slot: u64, now: u64, writable_out: bool) reaches none {
+    transition slot < |sess|::MAX_TASKS {
+        true -> check_slot(s, slot, now, writable_out),
+        _ -> done()
+    }
+    machine check_slot(s: @mutable |sess|::Session, slot: u64, now: u64, writable_out: bool)
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        let w: |sess|::ChildWait = s.tasks[slot].child_wait;
+        transition s.tasks[slot].has_wait {
+            true -> try_finish(s, slot, w, now, writable_out),
+            _ -> done()
+        }
+    }
+    machine try_finish(s: @mutable |sess|::Session, slot: u64, w: |sess|::ChildWait, now: u64, writable_out: bool)
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        transition finish_child_wait(s, slot, w, now, writable_out) {
+            FinishWaitOutcome::Pending -> done(),
+            FinishWaitOutcome::Completed { out } -> finish_ok(s, slot, w, now, out),
+            FinishWaitOutcome::Err { code } -> finish_err(s, slot, w, now, code)
+        }
+    }
+    machine finish_ok(s: @mutable |sess|::Session, slot: u64, w: |sess|::ChildWait, now: u64, out: [u8; 80])
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        s.tasks[slot].has_wait = false;
+        |waits|::registry_remove(@mutable s.waits, slot);
+        |sess|::session_complete_copyout(s, slot, true, 0u64, w.address, |user|::EXIT_BYTES, out);
+        |sch|::scheduler_unblock(@mutable s.scheduler, slot);
+        maybe_timing(s, slot, w.has_deadline, w.deadline, now);
+    }
+    machine finish_err(s: @mutable |sess|::Session, slot: u64, w: |sess|::ChildWait, now: u64, code: u64)
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        s.tasks[slot].has_wait = false;
+        |waits|::registry_remove(@mutable s.waits, slot);
+        |sess|::session_complete(s, slot, false, code);
+        |sch|::scheduler_unblock(@mutable s.scheduler, slot);
+        maybe_timing(s, slot, w.has_deadline, w.deadline, now);
+    }
+    machine maybe_timing(s: @mutable |sess|::Session, slot: u64, has_dl: bool, dl: u64, now: u64)
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        transition s.scheduler.states[slot] {
+            |sch|::TaskState::Ready -> rec(s, slot, has_dl, dl, now),
+            _ -> done()
+        }
+        machine rec(s: @mutable |sess|::Session, slot: u64, has_dl: bool, dl: u64, now: u64) reaches none {
+            _ = |tel|::timing_wait_ready(@mutable s.timing, slot, |waits|::WaitKind::Child, has_dl, dl, now, now);
+        }
+    }
+    machine done() reaches none {}
+}
