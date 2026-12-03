@@ -25,3 +25,20 @@ core stack (`cathedral_core_session` over `cathedral_core_scheduler`,
    (`lifecycle.omg`): single-pass withdrawal of a lent subtree preserving an
    unrelated survivor's IPC delivery, 40-byte `encode_exit` publication,
    nearest-live-ancestor pool/loan reclamation, and `cancel_waiters` wakeup.
+6. Time and resource syscalls (`time_resources.omg`): `CLOCK_HANDLE`,
+   `CLOCK_READ` (8B & 24B trace), `CPU_READ`, `PHYSICAL_BUDGET`,
+   `RESOURCE_BUDGET`, `RESOURCE_ASSIGN`, `PHYSICAL_ASSIGN`, and atomic
+   5-family `RESOURCE_GROW` with rollback on insufficient owner funds.
+7. Task control syscalls (`tasks.omg`): `parse_spawn_bytes` validation, `YIELD`,
+   `EXIT`, `TASK_LAUNCH`/`TASK_PORT` enumeration, `TASK_SPAWN_BEGIN`/
+   `TASK_SPAWN_RESULT` async receipts, `TASK_CONNECT`, `TASK_CANCEL_BEGIN`,
+   `TASK_TRY_WAIT`/`TASK_WAIT_UNTIL` + `session_wake_waits` child wake, and
+   `TASK_ENVIRONMENT`.
+8. IPC and notification syscalls (`ipc_ops.omg`): `IPC_CREATE`/`BUDGET`/`SEND`/
+   `RECEIVE`/`SEND_CAP`/`TRY_RECEIVE_CAP`/`SEND_MEMORY`/`TRY_RECEIVE_MEMORY`/
+   `SEND_SHARED`/`RECEIVE_SHARED`/`CLOSE`, `NOTIFY_CREATE`/`BUDGET`/`SEND`/
+   `TRY_RECEIVE`/`WAIT`/`SIGNAL`/`CONTROL`/`DROP`.
+9. Full 25-task wait-completion burst mirroring `execution/waits/burst.rs`
+   (16 `Receive` + 8 `Readiness` waiters draining in 3 `COMPLETION_BATCH = 8`
+   waves with Readiness-first ordering, data/terminal-before-expiry ties,
+   too-small-buffer preservation, and non-consuming readiness observation).

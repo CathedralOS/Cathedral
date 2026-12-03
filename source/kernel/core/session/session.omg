@@ -41,16 +41,77 @@ public data TaskReport [copy] {
     yields: u64;
     waits_blocked: u64;
     readiness_blocked: u64;
+    ipc_sent: u64;
+    ipc_received: u64;
+    receives_blocked: u64;
+    rejected: u64;
+    wait_timeouts: u64;
+}
+
+public data ChildWait [copy] {
+    launch: u64;
+    ticket: u64;
+    address: u64;
+    has_deadline: bool;
+    deadline: u64;
+}
+
+public data ReceiveMode [copy] {
+    case Bytes;
+    case Endpoint;
+    case TryEndpoint;
+    case Memory;
+    case TryMemory;
+    case Shared;
+    case Notification;
+    case TryNotification;
+}
+
+public data ReceiveWait [copy] {
+    handle: u64;
+    address: u64;
+    capacity: u64;
+    mode: ReceiveMode;
+    has_deadline: bool;
+    deadline: u64;
+}
+
+public data ReadinessWait [copy] {
+    handles: [u64; 48];
+    kinds: [u64; 48];
+    count: u64;
+    deadline: u64;
+}
+
+public data TaskCompletion [copy] {
+    has_result: bool;
+    ok: bool;
+    value: u64;
+    copyout_addr: u64;
+    copyout_len: u64;
+    copyout: [u8; 80];
+}
+
+public data SyscallOutcome [copy] {
+    event: |sch|::Event;
+    ok: bool;
+    value: u64;
+    copyout_len: u64;
+    copyout: [u8; 80];
 }
 
 public data TaskSlot [copy] {
     active_space: bool;
     closing: |ret|::ClosingCursor;
     has_wait: bool;
+    child_wait: ChildWait;
     has_receive: bool;
+    receive_wait: ReceiveWait;
     has_notify: bool;
+    notify_wait: ReadinessWait;
     has_memory_call: bool;
     keyboard_wait: bool;
+    completion: TaskCompletion;
     report: TaskReport;
 }
 
@@ -140,7 +201,38 @@ public machine empty_report() -> TaskReport reaches none {
         yields: 0u64,
         waits_blocked: 0u64,
         readiness_blocked: 0u64,
+        ipc_sent: 0u64,
+        ipc_received: 0u64,
+        receives_blocked: 0u64,
+        rejected: 0u64,
+        wait_timeouts: 0u64,
     }
+}
+
+public machine empty_child_wait() -> ChildWait reaches none {
+    ChildWait { launch: 0u64, ticket: 0u64, address: 0u64, has_deadline: false, deadline: 0u64 }
+}
+
+public machine empty_receive_wait() -> ReceiveWait reaches none {
+    ReceiveWait {
+        handle: 0u64,
+        address: 0u64,
+        capacity: 0u64,
+        mode: ReceiveMode::Bytes,
+        has_deadline: false,
+        deadline: 0u64,
+    }
+}
+
+public machine empty_readiness_wait() -> ReadinessWait reaches none {
+    let hs: [u64; 48];
+    let ks: [u64; 48];
+    ReadinessWait { handles: hs, kinds: ks, count: 0u64, deadline: 0u64 }
+}
+
+public machine empty_completion() -> TaskCompletion reaches none {
+    let out: [u8; 80];
+    TaskCompletion { has_result: false, ok: false, value: 0u64, copyout_addr: 0u64, copyout_len: 0u64, copyout: out }
 }
 
 public machine empty_task_slot() -> TaskSlot reaches none {
@@ -148,10 +240,14 @@ public machine empty_task_slot() -> TaskSlot reaches none {
         active_space: false,
         closing: |ret|::closing_cursor_new(),
         has_wait: false,
+        child_wait: empty_child_wait(),
         has_receive: false,
+        receive_wait: empty_receive_wait(),
         has_notify: false,
+        notify_wait: empty_readiness_wait(),
         has_memory_call: false,
         keyboard_wait: false,
+        completion: empty_completion(),
         report: empty_report(),
     }
 }
@@ -187,6 +283,71 @@ reaches none {
         endpoint_base: 0u64,
         model: |sup|::supervisor_vacant(child),
     }
+}
+
+public machine syscall_ok(val: u64, ev: |sch|::Event) -> SyscallOutcome reaches none {
+    let out: [u8; 80];
+    SyscallOutcome { event: ev, ok: true, value: val, copyout_len: 0u64, copyout: out }
+}
+
+public machine syscall_err(code: u64) -> SyscallOutcome reaches none {
+    let out: [u8; 80];
+    SyscallOutcome { event: |sch|::Event::Continue, ok: false, value: code, copyout_len: 0u64, copyout: out }
+}
+
+public machine syscall_out(val: u64, ev: |sch|::Event, len: u64, out: [u8; 80]) -> SyscallOutcome reaches none {
+    SyscallOutcome { event: ev, ok: true, value: val, copyout_len: len, copyout: out }
+}
+
+public machine session_complete(s: @mutable Session, slot: u64, ok: bool, val: u64) reaches none {
+    let out: [u8; 80];
+    session_complete_copyout(s, slot, ok, val, 0u64, 0u64, out)
+}
+
+public machine session_complete_copyout(
+    s: @mutable Session,
+    slot: u64,
+    ok: bool,
+    val: u64,
+    addr: u64,
+    len: u64,
+    out: [u8; 80]
+) reaches none {
+    transition slot < MAX_TASKS {
+        true -> apply(s, slot, ok, val, addr, len, out),
+        _ -> done()
+    }
+    machine apply(s: @mutable Session, slot: u64, ok: bool, val: u64, addr: u64, len: u64, out: [u8; 80])
+    requires slot < MAX_TASKS
+    reaches none {
+        s.tasks[slot].report.rejected = bump_if(s.tasks[slot].report.rejected, !ok);
+        s.tasks[slot].report.wait_timeouts = bump_if(s.tasks[slot].report.wait_timeouts, !ok && val == |user|::TIMED_OUT);
+        s.tasks[slot].completion = TaskCompletion {
+            has_result: true,
+            ok: ok,
+            value: val,
+            copyout_addr: addr,
+            copyout_len: len,
+            copyout: out,
+        };
+    }
+    machine bump_if(v: u64, cond: bool) -> u64 reaches none {
+        transition cond { true -> (v +% 1u64), _ -> (v) }
+    }
+    machine done() reaches none {}
+}
+
+public machine put_le64_80(out: @mutable [u8; 80], off: u64, v: u64)
+requires off <= 72u64
+reaches none {
+    out[off] = (v & 0xffu64) as u8;
+    out[off + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+    out[off + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+    out[off + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+    out[off + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+    out[off + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+    out[off + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+    out[off + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
 }
 
 public machine session_next_epoch(s: @mutable Session) -> EpochOutcome reaches none {

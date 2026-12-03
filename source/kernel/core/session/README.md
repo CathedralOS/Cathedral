@@ -25,3 +25,20 @@ from `source-rs/kernel/core/user_tasks/`:
   selection (`readiness_select`), matching
   `lifecycle/{delegation,grants,links,withdrawal,reclamation}.rs` and
   `syscalls/ipc/{links,readiness}.rs`.
+- `time_resources.omg`: clock/CPU read syscalls (`session_execution_us`,
+  `session_time_op`: `CLOCK_HANDLE`, `CLOCK_READ` 8B/24B, `CPU_READ`) and
+  resource/physical budget syscalls (`session_resource_op`: `PHYSICAL_BUDGET`,
+  `RESOURCE_BUDGET`, `RESOURCE_GROW`, `PHYSICAL_ASSIGN`, `RESOURCE_ASSIGN`),
+  matching `syscalls/{time.rs,resources.rs}`.
+- `tasks.omg`: spawn-record validation (`parse_spawn_bytes`), task control
+  syscalls (`session_task_op`: `YIELD`, `EXIT`, `TASK_LAUNCH`, `TASK_PORT`,
+  `TASK_CONNECT`, `TASK_CANCEL`/`TASK_CANCEL_BEGIN`, `TASK_WAIT`/`UNTIL`/`TRY_WAIT`,
+  `TASK_SPAWN`/`WITH`/`TREE`/`BEGIN`, `TASK_SPAWN_RESULT`, `TASK_ENVIRONMENT`),
+  and child wait completion (`session_wake_child`), matching
+  `syscalls/tasks/{tasks,launch}.rs`.
+- `ipc_ops.omg`: capability/memory/notification send (`session_send_cap_op`),
+  copied receive modes (`session_receive_op`), blocking readiness registration
+  (`session_readiness_op`), unified IPC and notification dispatchers
+  (`session_ipc_op`, `session_notify_op`), and bounded `COMPLETION_BATCH = 8`
+  wait-completion waves (`session_wake_waits`), matching `syscalls/ipc/` and
+  `execution/waits/waits.rs`.
