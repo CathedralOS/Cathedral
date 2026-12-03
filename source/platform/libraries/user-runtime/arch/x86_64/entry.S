@@ -6,9 +6,7 @@
 _start:
     xor ebp, ebp
     cld
-    mov rdx, rsi
-    mov rsi, rdi
-    lea rdi, [rip + cathedral_kernel_gate]
+    lea rdx, [rip + cathedral_kernel_gate]
     call omega_app_step
     mov rdi, rax
     mov eax, 2                       // EXIT
