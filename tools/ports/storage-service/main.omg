@@ -1,0 +1,481 @@
+// End-to-end 64-byte wire-protocol verification suite for
+// cathedral_storage_service over cathedral_database_objects + cathedral_storage_engine.
+use {omega}/language/core/nat.omg;
+use {abi}/user.omg;
+use {wire}/storage.omg as wire;
+use {wire}/metadata.omg;
+use {wire}/entry.omg;
+use {engine}/engine.omg as eng;
+use {db}/store_ops.omg as db_ops;
+use {svc}/service.omg as svc;
+
+public data Trap {}
+
+machine assert_true(cond: bool) reaches none crashes? Trap {
+    transition cond { true -> ok(), _ -> fail() }
+    machine ok() reaches none {}
+    machine fail() reaches none crashes Trap { crash Trap; }
+}
+
+machine format_engine(backing: @mutable [u8], pages: u64) -> |eng|::Engine reaches none crashes? Trap {
+    let vid: [u8; 16] = [9u8, 8u8, 7u8, 6u8, 5u8, 4u8, 3u8, 2u8, 1u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8];
+    let r: |eng|::EngineOutcome = |eng|::engine_format(backing, @vid, pages);
+    transition r {
+        |eng|::EngineOutcome::Ready { engine } -> (engine),
+        |eng|::EngineOutcome::Err { error } -> fail()
+    }
+    machine fail() -> |eng|::Engine reaches none crashes Trap { crash Trap; }
+}
+
+machine make_meta(name: @[u8], media: @[u8]) -> |metadata|::Metadata reaches none crashes? Trap {
+    let r: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, media);
+    transition r {
+        |metadata|::MetadataOutcome::Valid { value } -> (value),
+        |metadata|::MetadataOutcome::Invalid -> fail()
+    }
+    machine fail() -> |metadata|::Metadata reaches none crashes Trap { crash Trap; }
+}
+
+machine call_plain(
+    engine: @mutable |eng|::Engine,
+    backing: @mutable [u8],
+    root: u8,
+    now: u64,
+    req: |wire|::Request
+) -> [u8; 64] reaches none crashes? Trap {
+    let req_bytes: [u8; 64] = |wire|::request_encode(req);
+    let empty_in: [u8; 0] = [];
+    let mutable empty_out: [u8; 1];
+    let r: |svc|::ServiceReply = |svc|::handle_request(
+        engine, backing, root, now, @req_bytes[..], false, @empty_in[..], @mutable empty_out[0..0]
+    );
+    transition r {
+        |svc|::ServiceReply::Packet { packet } -> (packet),
+        _ -> fail()
+    }
+    machine fail() -> [u8; 64] reaches none crashes Trap { crash Trap; }
+}
+
+machine call_with_in(
+    engine: @mutable |eng|::Engine,
+    backing: @mutable [u8],
+    root: u8,
+    now: u64,
+    req: |wire|::Request,
+    att_in: @[u8]
+) -> [u8; 64] reaches none crashes? Trap {
+    let req_bytes: [u8; 64] = |wire|::request_encode(req);
+    let mutable empty_out: [u8; 1];
+    let r: |svc|::ServiceReply = |svc|::handle_request(
+        engine, backing, root, now, @req_bytes[..], true, att_in, @mutable empty_out[0..0]
+    );
+    transition r {
+        |svc|::ServiceReply::Packet { packet } -> (packet),
+        _ -> fail()
+    }
+    machine fail() -> [u8; 64] reaches none crashes Trap { crash Trap; }
+}
+
+data BulkOut [copy] {
+    packet: [u8; 64];
+    len: u64;
+}
+
+machine call_for_out(
+    engine: @mutable |eng|::Engine,
+    backing: @mutable [u8],
+    root: u8,
+    now: u64,
+    req: |wire|::Request,
+    att_out: @mutable [u8]
+) -> BulkOut reaches none crashes? Trap {
+    let req_bytes: [u8; 64] = |wire|::request_encode(req);
+    let empty_in: [u8; 0] = [];
+    let r: |svc|::ServiceReply = |svc|::handle_request(
+        engine, backing, root, now, @req_bytes[..], false, @empty_in[..], att_out
+    );
+    transition r {
+        |svc|::ServiceReply::Attachment { packet, len } -> (BulkOut { packet: packet, len: len }),
+        _ -> fail()
+    }
+    machine fail() -> BulkOut reaches none crashes Trap { crash Trap; }
+}
+
+machine decode_ok_reply(pkt: @[u8; 64]) -> |wire|::Reply reaches none crashes? Trap {
+    let d: |wire|::ReplyOutcome = |wire|::reply_decode(@pkt[..]);
+    transition d {
+        |wire|::ReplyOutcome::Ok { reply } -> (reply),
+        |wire|::ReplyOutcome::Err { code } -> fail()
+    }
+    machine fail() -> |wire|::Reply reaches none crashes Trap { crash Trap; }
+}
+
+machine assert_err_code(pkt: @[u8; 64], expected: u64) reaches none crashes? Trap {
+    let d: |wire|::ReplyOutcome = |wire|::reply_decode(@pkt[..]);
+    transition d {
+        |wire|::ReplyOutcome::Ok { reply } -> fail(),
+        |wire|::ReplyOutcome::Err { code } -> assert_true(code == expected)
+    }
+    machine fail() reaches none crashes Trap { crash Trap; }
+}
+
+machine stamp_req(req: |wire|::Request, s0: u64, s1: u64) -> |wire|::Request reaches none {
+    |wire|::Request {
+        op: req.op,
+        object: req.object,
+        expected: req.expected,
+        argument: req.argument,
+        len: req.len,
+        scopes: [s0, s1],
+        deadline: req.deadline,
+    }
+}
+
+machine with_deadline(req: |wire|::Request, dl: u64) -> |wire|::Request reaches none {
+    |wire|::Request {
+        op: req.op,
+        object: req.object,
+        expected: req.expected,
+        argument: req.argument,
+        len: req.len,
+        scopes: req.scopes,
+        deadline: dl,
+    }
+}
+
+machine test_control_and_deadlines() reaches none crashes? Trap {
+    // Control HEALTH and CLOSE.
+    let c_health: |svc|::ControlReply = |svc|::handle_control(@|wire|::HEALTH[..], false);
+    assert_true(is_ready(c_health));
+    let c_health_att: |svc|::ControlReply = |svc|::handle_control(@|wire|::HEALTH[..], true);
+    assert_true(is_ctrl_err(c_health_att, |user|::INVALID_ARGUMENT));
+    let close_pkt: [u8; 64] = |wire|::request_encode(|wire|::request_new(|wire|::CLOSE, 0u64, 0u64, 0u64, 0u64));
+    let c_close: |svc|::ControlReply = |svc|::handle_control(@close_pkt[..], false);
+    assert_true(is_close(c_close));
+    let bad_close: [u8; 64] = |wire|::request_encode(|wire|::request_new(|wire|::CLOSE, 1u64, 0u64, 0u64, 0u64));
+    assert_true(is_ctrl_err(|svc|::handle_control(@bad_close[..], false), |user|::INVALID_ARGUMENT));
+
+    // Monotonic wrap-safe deadlines.
+    assert_true(!|svc|::deadline_reached(100u64, 0u64));
+    assert_true(!|svc|::deadline_reached(100u64, 101u64));
+    assert_true(|svc|::deadline_reached(100u64, 100u64));
+    assert_true(|svc|::deadline_reached(105u64, 100u64));
+    assert_true(!|svc|::deadline_reached(0xfffffffffffffff0u64, 10u64));
+    assert_true(|svc|::deadline_reached(10u64, 0xfffffffffffffff0u64));
+
+    machine is_ready(r: |svc|::ControlReply) -> bool reaches none {
+        transition r { |svc|::ControlReply::Ready -> (true), _ -> (false) }
+    }
+    machine is_close(r: |svc|::ControlReply) -> bool reaches none {
+        transition r { |svc|::ControlReply::Close -> (true), _ -> (false) }
+    }
+    machine is_ctrl_err(r: |svc|::ControlReply, want: u64) -> bool reaches none {
+        transition r {
+            |svc|::ControlReply::Error { packet } -> (|wire|::word(@packet[..], 0u64) == want),
+            _ -> (false)
+        }
+    }
+}
+
+machine fill_buf(buf: @mutable [u8], seed: u8)
+requires buf.length <= 8192u64
+reaches none {
+    let n: u64 = buf.length;
+    loop_f(buf, seed, 0u64, n)
+    machine loop_f(buf: @mutable [u8], seed: u8, idx: u64, n: u64)
+    requires idx <= n && n <= 8192u64 && n == buf.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(n) {
+        transition idx < n { true -> step(buf, seed, idx, n), _ -> done() }
+    }
+    machine step(buf: @mutable [u8], seed: u8, idx: u64, n: u64)
+    requires idx < n && n <= 8192u64 && n == buf.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(n) {
+        buf[idx] = (((seed as u64) * 19u64 + idx * 13u64) & 0xffu64) as u8;
+        loop_f(buf, seed, idx + 1u64, n)
+    }
+    machine done() reaches none {}
+}
+
+machine test_wire_protocol_and_scopes() reaches none crashes? Trap {
+    let mutable backing: [u8; 1048576]; // 256 pages (1 MiB)
+    let mutable engine: |eng|::Engine = format_engine(@mutable backing[..], 256u64);
+
+    // 1. Expired deadline refuses before touching store.
+    let expired: |wire|::Request = with_deadline(|wire|::request_new(|wire|::HEAD, 1u64, 0u64, 0u64, 0u64), 50u64);
+    let p_exp: [u8; 64] = call_plain(@mutable engine, @mutable backing[..], 0u8, 100u64, expired);
+    assert_err_code(@p_exp, |user|::TIMED_OUT);
+
+    // 2. PUBLISH empty object without attachment + PUBLISH multi-chunk 5000B object with attachment.
+    let p_empty: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::PUBLISH, 0u64, 0u64, 0u64, 0u64)
+    );
+    let r_empty: |wire|::Reply = decode_ok_reply(@p_empty);
+    assert_true(r_empty.object == 1u64 && r_empty.revision == 1u64 && r_empty.length == 0u64);
+
+    let mutable payload: [u8; 5000];
+    fill_buf(@mutable payload[..], 7u8);
+    let p_big: [u8; 64] = call_with_in(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::PUBLISH, 0u64, 0u64, 0u64, 5000u64),
+        @payload[..]
+    );
+    let r_big: |wire|::Reply = decode_ok_reply(@p_big);
+    assert_true(r_big.object == 2u64 && r_big.revision == 1u64 && r_big.length == 5000u64);
+
+    // 3. HEAD + READ (32-byte inline slice) + BULK (full with len=0 and offset slice).
+    let p_head: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::HEAD, 2u64, 0u64, 0u64, 0u64)
+    );
+    let r_head: |wire|::Reply = decode_ok_reply(@p_head);
+    assert_true(r_head.object == 2u64 && r_head.revision == 1u64 && r_head.length == 5000u64);
+
+    let p_read: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::READ, 2u64, 1u64, 4020u64, 24u64)
+    );
+    _ = decode_ok_reply(@p_read);
+    assert_true(|db_ops|::slices_equal(@p_read[32..56], @payload[4020..4044]));
+
+    let mutable bulk_buf: [u8; 8192];
+    let b_full: BulkOut = call_for_out(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::BULK, 2u64, 1u64, 0u64, 0u64),
+        @mutable bulk_buf[..]
+    );
+    let r_bfull: |wire|::Reply = decode_ok_reply(@b_full.packet);
+    assert_true(b_full.len == 5000u64 && r_bfull.extra == 5000u64);
+    assert_true(|db_ops|::slices_equal(@bulk_buf[0..5000], @payload[..]));
+
+    // 4. CREATE_NAMED under root ("Realm") and child ("Note") + METADATA + LOOKUP + FILTER + LIST + ENTRIES.
+    let name_realm: [u8; 5] = [82u8, 101u8, 97u8, 108u8, 109u8]; // "Realm"
+    let name_note: [u8; 4] = [78u8, 111u8, 116u8, 101u8]; // "Note"
+    let name_sub: [u8; 3] = [83u8, 117u8, 98u8]; // "Sub"
+    let mt_txt: [u8; 10] = [116u8, 101u8, 120u8, 116u8, 47u8, 112u8, 108u8, 97u8, 105u8, 110u8]; // "text/plain"
+    let m_realm: |metadata|::Metadata = make_meta(@name_realm[..], @mt_txt[..]);
+    let m_note: |metadata|::Metadata = make_meta(@name_note[..], @mt_txt[..]);
+    let m_sub: |metadata|::Metadata = make_meta(@name_sub[..], @mt_txt[..]);
+
+    let mutable create_buf: [u8; 72];
+    let enc_realm: [u8; 64] = |metadata|::encode(@m_realm);
+    |db_ops|::copy_bytes(@mutable create_buf[..], 0u64, @enc_realm[..], 0u64, 64u64);
+    let body_hi: [u8; 4] = [104u8, 105u8, 33u8, 10u8];
+    |db_ops|::copy_bytes(@mutable create_buf[..], 64u64, @body_hi[..], 0u64, 4u64);
+    let p_realm: [u8; 64] = call_with_in(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::CREATE_NAMED, 0u64, 0u64, 0u64, 68u64),
+        @create_buf[..]
+    );
+    let realm_id: u64 = decode_ok_reply(@p_realm).object;
+
+    let enc_note: [u8; 64] = |metadata|::encode(@m_note);
+    |db_ops|::copy_bytes(@mutable create_buf[..], 0u64, @enc_note[..], 0u64, 64u64);
+    let p_note: [u8; 64] = call_with_in(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::CREATE_NAMED, 0u64, 0u64, realm_id, 68u64),
+        @create_buf[..]
+    );
+    let note_id: u64 = decode_ok_reply(@p_note).object;
+
+    let enc_sub: [u8; 64] = |metadata|::encode(@m_sub);
+    |db_ops|::copy_bytes(@mutable create_buf[..], 0u64, @enc_sub[..], 0u64, 64u64);
+    let p_sub: [u8; 64] = call_with_in(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::CREATE_NAMED, 0u64, 0u64, note_id, 68u64),
+        @create_buf[..]
+    );
+    let sub_id: u64 = decode_ok_reply(@p_sub).object;
+
+    // METADATA (name & media_type).
+    let p_mname: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::METADATA, note_id, 0u64, 0u64, 0u64)
+    );
+    assert_true(|wire|::word(@p_mname[..], 0u64) == 0u64 && |wire|::word(@p_mname[..], 1u64) == 1u64);
+    assert_true(|db_ops|::slices_equal(@p_mname[32..36], @name_note[..]));
+
+    // LOOKUP ("Realm/Note/Sub") via 4096-byte page attachment.
+    let mutable page_att: [u8; 4096];
+    let path_str: [u8; 14] = [82u8, 101u8, 97u8, 108u8, 109u8, 47u8, 78u8, 111u8, 116u8, 101u8, 47u8, 83u8, 117u8, 98u8];
+    |db_ops|::copy_bytes(@mutable page_att[..], 0u64, @path_str[..], 0u64, 14u64);
+    let p_look: [u8; 64] = call_with_in(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::LOOKUP, 0u64, 0u64, 0u64, 14u64),
+        @page_att[..]
+    );
+    assert_true(decode_ok_reply(@p_look).object == sub_id);
+
+    // FILTER by "text/plain" under realm_id.
+    |db_ops|::copy_bytes(@mutable page_att[..], 0u64, @mt_txt[..], 0u64, 10u64);
+    let p_flt: [u8; 64] = call_with_in(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::FILTER, realm_id, 0u64, 0u64, 10u64),
+        @page_att[..]
+    );
+    assert_true(|wire|::word(@p_flt[..], 0u64) == 0u64 && |wire|::word(@p_flt[..], 1u64) == 1u64 && |wire|::word(@p_flt[..], 2u64) == note_id);
+
+    // ENTRIES under realm_id returns 1 80-byte Entry row; under sub_id returns packet-only count=0!
+    let mut_ent: BulkOut = call_for_out(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::ENTRIES, realm_id, 0u64, 0u64, 0u64),
+        @mutable bulk_buf[..]
+    );
+    assert_true(mut_ent.len == 80u64 && |wire|::word(@mut_ent.packet[..], 1u64) == 1u64 && |wire|::word(@mut_ent.packet[..], 2u64) == note_id);
+    let dec_ent: |entry|::EntryOutcome = |entry|::decode_entry(@bulk_buf[0..80]);
+    assert_true(entry_matches(dec_ent, note_id, @m_note));
+
+    let p_empty_ent: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::ENTRIES, sub_id, 0u64, 0u64, 0u64)
+    );
+    assert_true(|wire|::word(@p_empty_ent[..], 0u64) == 0u64 && |wire|::word(@p_empty_ent[..], 1u64) == 0u64);
+
+    // 5. Scope authorization checks!
+    // 5a. Reading realm_id or note_id under scope=realm_id succeeds.
+    let p_sc_ok: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        stamp_req(|wire|::request_new(|wire|::HEAD, note_id, 0u64, 0u64, 0u64), realm_id, 0u64)
+    );
+    assert_true(decode_ok_reply(@p_sc_ok).object == note_id);
+
+    // 5b. Overwriting, deleting, or editing metadata on scope root itself -> DENIED!
+    let p_sc_pub: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        stamp_req(|wire|::request_new(|wire|::PUBLISH, realm_id, 1u64, 0u64, 0u64), realm_id, 0u64)
+    );
+    assert_err_code(@p_sc_pub, |user|::DENIED);
+    let p_sc_del: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        stamp_req(|wire|::request_new(|wire|::DELETE, realm_id, 1u64, 0u64, 0u64), realm_id, 0u64)
+    );
+    assert_err_code(@p_sc_del, |user|::DENIED);
+    let p_sc_meta: [u8; 64] = call_with_in(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        stamp_req(|wire|::request_new(|wire|::SET_METADATA, realm_id, 1u64, 0u64, 64u64), realm_id, 0u64),
+        @page_att[..]
+    );
+    assert_err_code(@p_sc_meta, |user|::DENIED);
+
+    // 5c. Probing outside scope (obj 2) AND probing missing (obj 999) both return DENIED!
+    let p_sc_out: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        stamp_req(|wire|::request_new(|wire|::HEAD, 2u64, 0u64, 0u64, 0u64), realm_id, 0u64)
+    );
+    assert_err_code(@p_sc_out, |user|::DENIED);
+    let p_sc_miss: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        stamp_req(|wire|::request_new(|wire|::HEAD, 999u64, 0u64, 0u64, 0u64), realm_id, 0u64)
+    );
+    assert_err_code(@p_sc_miss, |user|::DENIED);
+
+    // 5d. Cross-scope COPY (source inside scope, parent outside scope) -> DENIED!
+    let p_sc_copy: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        stamp_req(|wire|::request_new(|wire|::COPY, note_id, 1u64, 0u64, 0u64), realm_id, 0u64)
+    );
+    assert_err_code(@p_sc_copy, |user|::DENIED);
+
+    // 5e. Double-stamped nested scopes [realm_id, note_id]: sub_id allowed, realm_id denied!
+    let p_sc2_ok: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        stamp_req(|wire|::request_new(|wire|::HEAD, sub_id, 0u64, 0u64, 0u64), realm_id, note_id)
+    );
+    assert_true(decode_ok_reply(@p_sc2_ok).object == sub_id);
+    let p_sc2_no: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        stamp_req(|wire|::request_new(|wire|::HEAD, realm_id, 0u64, 0u64, 0u64), realm_id, note_id)
+    );
+    assert_err_code(@p_sc2_no, |user|::DENIED);
+
+    // 6. PIN -> DELETE -> COLLECT -> BULK_PIN -> RELEASE -> COLLECT!
+    let p_pin: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::PIN, 2u64, 1u64, 0u64, 0u64)
+    );
+    assert_true(|wire|::word(@p_pin[..], 0u64) == 0u64);
+
+    // Deleting non-empty realm_id -> BUSY.
+    let p_busy: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::DELETE, realm_id, 1u64, 0u64, 0u64)
+    );
+    assert_err_code(@p_busy, |user|::BUSY);
+
+    // Delete object 2 (childless), run COLLECT, then BULK_PIN reads pinned 5000B payload!
+    let p_del2: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::DELETE, 2u64, 1u64, 0u64, 0u64)
+    );
+    assert_true(|wire|::word(@p_del2[..], 0u64) == 0u64);
+
+    let p_col1: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::COLLECT, 0u64, 0u64, 0u64, 0u64)
+    );
+    assert_true(|wire|::word(@p_col1[..], 0u64) == 0u64 && |wire|::word(@p_col1[..], 1u64) == 0u64);
+
+    let b_pin: BulkOut = call_for_out(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::BULK_PIN, 2u64, 1u64, 0u64, 5000u64),
+        @mutable bulk_buf[..]
+    );
+    assert_true(b_pin.len == 5000u64 && |db_ops|::slices_equal(@bulk_buf[0..5000], @payload[..]));
+
+    let p_rel: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::RELEASE, 2u64, 1u64, 0u64, 0u64)
+    );
+    assert_true(|wire|::word(@p_rel[..], 0u64) == 0u64);
+
+    let p_col2: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::COLLECT, 0u64, 0u64, 0u64, 0u64)
+    );
+    assert_true(|wire|::word(@p_col2[..], 0u64) == 0u64 && |wire|::word(@p_col2[..], 1u64) >= 4u64);
+
+    // 7. SET_METADATA + COPY_TREE named via wire protocol.
+    let name_new: [u8; 4] = [78u8, 101u8, 119u8, 49u8]; // "New1"
+    let m_new: |metadata|::Metadata = make_meta(@name_new[..], @mt_txt[..]);
+    let enc_new: [u8; 64] = |metadata|::encode(@m_new);
+    |db_ops|::copy_bytes(@mutable page_att[..], 0u64, @enc_new[..], 0u64, 64u64);
+    let p_setm: [u8; 64] = call_with_in(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::SET_METADATA, sub_id, 1u64, 0u64, 64u64),
+        @page_att[..]
+    );
+    assert_true(decode_ok_reply(@p_setm).revision == 2u64);
+
+    let name_dup: [u8; 3] = [68u8, 117u8, 112u8]; // "Dup"
+    |db_ops|::copy_bytes(@mutable page_att[..], 0u64, @name_dup[..], 0u64, 3u64);
+    let p_ctree: [u8; 64] = call_with_in(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::COPY_TREE, realm_id, 1u64, 0u64, 3u64),
+        @page_att[..]
+    );
+    let dup_id: u64 = decode_ok_reply(@p_ctree).object;
+    assert_true(dup_id > sub_id);
+
+    // Verify LIST under root includes realm_id and dup_id.
+    let p_list: [u8; 64] = call_plain(
+        @mutable engine, @mutable backing[..], 0u8, 10u64,
+        |wire|::request_new(|wire|::LIST, 0u64, 0u64, 0u64, 0u64)
+    );
+    assert_true(|wire|::word(@p_list[..], 0u64) == 0u64 && |wire|::word(@p_list[..], 1u64) == 3u64);
+
+    machine entry_matches(dec: |entry|::EntryOutcome, want_id: u64, want_meta: @|metadata|::Metadata) -> bool reaches none {
+        transition dec {
+            |entry|::EntryOutcome::Invalid -> (false),
+            |entry|::EntryOutcome::Valid { entry } -> (
+                entry.object == want_id && entry.revision == 1u64 && |metadata|::metadata_equal(@entry.metadata, want_meta)
+            )
+        }
+    }
+}
+
+public machine entry() reaches none crashes? Trap {
+    test_control_and_deadlines();
+    test_wire_protocol_and_scopes();
+}
