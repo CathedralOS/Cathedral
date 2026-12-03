@@ -5,37 +5,46 @@
 | Contract status | Current |
 | Specification coverage | Partial |
 | Implementation coverage | Partial |
-| Last reviewed | 2026-09-19 |
+| Last reviewed | 2026-12-03 |
 
 ## Scope
 
 This contract separates the standard UEFI application entry from Cathedral's
-authority-bearing program entry. UEFI owns the physical ABI and firmware
-service semantics. Cathedral owns the semantic resources accepted by its boot
-continuation. A target adapter joins the two without extending the UEFI ABI or
-turning address-shaped data into authority by construction.
+authority-bearing boot handoff. UEFI owns the physical ABI and firmware
+service semantics. Cathedral owns its boot loader, memory-map policy, and
+kernel continuation. An explicit boundary contract joins arrival to checked
+Cathedral code without extending the UEFI ABI or turning address-shaped data
+into authority by construction.
 
 This page specifies the separation and evidence flow. It does not yet fix the
-complete Cathedral boot-entry schema, the final image and bootstrap-storage
-rights, UEFI Runtime Services policy, or the complete post-exit machine
-inventory.
+complete Cathedral kernel boot-record schema, the final image and
+bootstrap-storage rights, UEFI Runtime Services policy, or the complete
+post-exit machine inventory.
 
 ## Two distinct boundaries
 
 The physical boundary is the UEFI application entry defined by the selected
-UEFI profile. On x86-64 its source-visible shape is an image handle and an EFI
-System Table reference, returning an EFI status under the UEFI x64 calling
-convention. Its emitted representation and behavior must conform to the UEFI
+UEFI profile (`uefi_x86_64::PhysicalEntry`, ratified under Omega's
+`uefi-physical-entry-session` decision on 2026-12-03). On x86-64 its wire ABI
+is the UEFI 2.11 §4.1 `EFI_IMAGE_ENTRY_POINT` under the Microsoft x64 calling
+convention (`RCX` image handle, `RDX` EFI System Table pointer, `RAX` EFI
+status). Its source-visible contract carries a linear `EfiBootSession in
+Active`, an `@EfiSystemTable in FirmwareArrival` whose embedded pointer fields
+remain inert `address`/`Ptr<T>` values, and an `EfiReturn in PreExitReturn`
+result. Its emitted representation and behavior must conform to the UEFI
 specification. Cathedral must not add semantic resource arguments to that
 physical ABI.
 
-The semantic boundary is Cathedral's program-storage and boot-continuation
-contract. It may carry qualified image storage, bootstrap storage, a scoped
-firmware session, and eventually a post-firmware machine inventory. These are
-Cathedral and Omega meanings, not promises added to UEFI.
-
-The two boundaries are related by an exact target adapter and its retained
-evidence. ABI compatibility alone establishes no semantic resource.
+The semantic boundary is Cathedral's kernel entry contract. When Cathedral's
+UEFI loader and kernel are built in the same Omega program, the loader binds
+`uefi_x86_64::PhysicalEntry` directly via `Build::bind`, completes its
+firmware validation and `ExitBootServices` transaction, establishes its
+qualified storage roots, and calls its kernel continuation directly with typed
+arguments (image and initial-storage roots, final memory map, and post-exit
+boot inventory) rather than serializing boot metadata across a fixed two-root
+`ProgramStorageEntry` seam. A separately composed loader/kernel boundary may
+still expose an explicit semantic handoff contract, provided ABI
+compatibility alone establishes no semantic resource.
 
 ## Authored and external firmware providers
 
@@ -63,52 +72,68 @@ hardware.
 
 ## Adapter responsibilities
 
-The physical-to-semantic path has two parts:
+The physical arrival path has two parts:
 
 1. A generated target shell implements only the selected entry symbol, calling
-   convention, register and stack plan, and result mapping.
-2. A source-authored target adapter validates and queries the UEFI structures,
-   obtains runtime geometry and exact operation outcomes, constructs the
-   semantic carriers, and crosses the installed Cathedral entry.
+   convention, register and private stack-switch plan, and result mapping.
+2. Cathedral's checked loader bound to `uefi_x86_64::PhysicalEntry` validates
+   and queries the UEFI structures, obtains runtime geometry and exact
+   operation outcomes, completes `ExitBootServices`, establishes the qualified
+   storage carriers, and enters the kernel continuation.
 
-The adapter must use ordinary UEFI mechanisms such as the image handle,
+The loader must use ordinary UEFI mechanisms such as the image handle,
 protocol discovery, allocation operations, and the memory-map transaction. It
 must not require a vendor extension or a modified UEFI calling convention.
+Transitive service reach and `terminates?` are admitted by `build.omg` as an
+ordinary external root rather than constrained by a closed physical-adapter
+trait ceiling in `system`.
 
-The adapter is not authorized to grant a resource from naked geometry. A
+The loader is not authorized to grant a resource from naked geometry. A
 qualified carrier must be tied to one of:
 
 - authority moved or loaned by a checked authored firmware provider;
 - an exact admitted external operation and its occurrence-scoped receipt; or
-- the exact installed semantic-entry parameter occurrence authorized by the
+- an exact installed entry parameter occurrence authorized by the
   resource-domain owner, with the preceding correspondence retained.
 
 Checked arithmetic may establish that `base` and `length` faithfully project
 an admitted allocation or image. It cannot establish backing, custody, rights,
 or freshness without that source evidence.
 
-Inlining or fusing the adapter with its sole consumer may erase the runtime
-call. It must not erase or broaden the logical establishment route. Reports and
-independent replay continue to identify the external premise or checked source
-claim, the exact adapter correspondence, and the installed consumer occurrence.
-The consumer does not thereby become a general resource minter.
+Inlining or fusing the loader with its sole kernel consumer may erase the
+runtime call. It must not erase or broaden the logical establishment route.
+Reports and independent replay continue to identify the external premise or
+checked source claim, the exact correspondence, and the installed consumer
+occurrence. The consumer does not thereby become a general resource minter.
 
 ## Firmware access during the boot phase
 
-Cathedral scopes access to the firmware-resident function-table interface
-exposed by the incoming System Table to the exact physical invocation and the
-UEFI boot-services lifetime. A boundary trait describing the methods does not
-make that access an ex-nihilo compiler grant.
+Cathedral scopes access to the firmware-resident function-table interfaces
+exposed through the incoming System Table to the exact physical invocation and
+the three linear UEFI boot-session phases:
 
-An implementation may represent this scoped access with a borrow-carrying
-session or an internal service binding. If it uses a `Service<R>` carrier, that
-binding must be derived from the exact incoming table occurrence and must end
-with the boot-services phase. Ordinary build-time provider availability cannot
-manufacture it independently.
+1. **`EfiBootSession in Active`** (from physical arrival until the first
+   `ExitBootServices` attempt): permits full Boot Services and boot-phase
+   UEFI protocols (borrowing `@'p EfiBootSession in Active`), or returning to
+   firmware by consuming `Active` into `EfiReturn in PreExitReturn`.
+2. **`EfiBootSession in ExitRetry`** (after a failed `ExitBootServices`
+   attempt such as a stale map key): firmware may already have partially shut
+   down non-memory-allocation services (UEFI 2.11 §7.4). Only UEFI Memory
+   Allocation Services (`GetMemoryMap`, `AllocatePages`, `FreePages`,
+   `AllocatePool`, `FreePool`) and retry `ExitBootServices` are permitted.
+   Neither arbitrary Boot Services nor returning to firmware (`PreExitReturn`)
+   is permitted; exhaustion or an unrecoverable error halts, resets, or aborts.
+3. **`BootServicesExited in Exited`** (after `ExitBootServices` succeeds):
+   Boot Services are permanently consumed. Neither Boot Services calls nor
+   firmware return can compile, and any retained Runtime Services access uses
+   a separate post-exit contract rather than preserving Boot Services through
+   equal pointer bits.
 
-Successful `ExitBootServices` consumes the boot-services phase. Stale or failed
-attempts do not. Any retained Runtime Services access is a separate post-exit
-contract and cannot preserve Boot Services by retaining equal pointer bits.
+Raw pointer fields inside `EfiSystemTable` stay inert (`address`/`Ptr<T>`). A
+boundary trait describing firmware operations or projecting a firmware-table
+pointer field into a checked borrow must be explicitly admitted by `build.omg`
+under Omega's foreign-storage view contract rather than treating address bits
+or a null check alone as authority.
 
 ## Resource carriers and qualifications
 
@@ -171,13 +196,14 @@ different user-visible authority or compatibility semantics.
 
 ## Current implementation boundary
 
-Cathedral selects `CathedralBootstrap` for `UefiPhysicalEntry` and binds
-`Kernel::start(image, initial_storage)` to the two-root `ProgramStorageEntry`
-slot. The adapter checks the firmware table and LoadedImage geometry, acquires
-and audits the final memory map, and completes `ExitBootServices` before
-establishing either handoff root. It copies the boot record into initial
-storage and transfers both roots through the selected storage-entry provider.
-`Kernel::start` owns ordinary local context and calls `Kernel::enter`.
+Pending Omega's `UEFI-PHYSICAL-ENTRY` implementation, Cathedral's current
+checked source still selects `CathedralBootstrap` for its local
+`UefiPhysicalEntry` trait and binds `Kernel::start(image, initial_storage)` to
+the two-root `ProgramStorageEntry` slot, copying the boot record into initial
+storage before transferring both roots. Once `uefi_x86_64::PhysicalEntry` and
+the three-state `EfiBootSession` land in Omega, `source/kernel/boot/uefi/`
+will bind `PhysicalEntry` directly and pass the boot record as typed arguments
+into the kernel continuation.
 
 A [fresh QEMU/OVMF image](../../boot/omega_uefi_qualification.md)
 reached all fifteen ordered markers, including the post-handoff memory and

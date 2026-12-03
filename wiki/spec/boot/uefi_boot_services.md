@@ -5,7 +5,7 @@
 | Contract status | Current |
 | Specification coverage | Partial |
 | Implementation coverage | Partial |
-| Last reviewed | 2026-09-19 |
+| Last reviewed | 2026-12-03 |
 
 ## Scope
 
@@ -109,18 +109,26 @@ no memory authority.
 
 ## Leaving firmware
 
-`ExitBootServices` must receive the `MapKey` from the exact map transaction that
-produced the selected and audited span.
+`ExitBootServices` consumes the live `EfiBootSession` (`Active` on the first
+attempt, `ExitRetry` on a retry) and must receive the `MapKey` from the exact
+map transaction that produced the selected and audited span.
 
-- On `EFI_SUCCESS`, the map is final, Boot Services are no longer live, and the
-  exact selected base and byte length may proceed to initial-root
-  establishment.
-- On the first `EFI_INVALID_PARAMETER`, Cathedral discards the key, all
-  descriptor metadata, and the selected candidate; obtains a whole fresh map
-  transaction; and retries the exit once.
+- On `EFI_SUCCESS`, the session transitions permanently to `Exited`, the map is
+  final, Boot Services are no longer live, returning to firmware is statically
+  disallowed, and the exact selected base and byte length may proceed to
+  initial-root establishment.
+- On the first `EFI_INVALID_PARAMETER`, the session transitions from `Active`
+  to `ExitRetry` (never back to `Active`, because UEFI 2.11 §7.4 permits
+  firmware to have already partially shut down non-memory-allocation services).
+  Cathedral discards the key, all descriptor metadata, and the selected
+  candidate; restricts subsequent Boot Services calls strictly to Memory
+  Allocation Services (`GetMemoryMap`, `AllocatePages`, `FreePages`,
+  `AllocatePool`, `FreePool`) to obtain a fresh map transaction; and retries
+  `ExitBootServices` once. Returning to firmware is disallowed once `ExitRetry`
+  is entered.
 - A second stale-key rejection, or any other exit error, enters the unowned
-  failure park. The path cannot loop indefinitely and cannot grant a root from
-  a rejected transaction.
+  failure park (halt/reset/abort) rather than returning to firmware. The path
+  cannot loop indefinitely and cannot grant a root from a rejected transaction.
 
 The successful path does not return to firmware. The failure park owns no root
 extent. The post-success owned park retains the established root across every
