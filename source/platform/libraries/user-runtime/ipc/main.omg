@@ -11,16 +11,16 @@ public data Opened {
     case Failed(code: u64);
 }
 public data Received [copy] {
-    case Message(bytes: u64 [0..=64]);
+    case Message(bytes: u64);
     case Failed(code: u64);
     case InvalidLength;
 }
 
-public machine open(gate: &|kernel|::Gate) -> Opened reaches |kernel|::Kernel invokes |kernel|::Kernel {
-    let mut record: [u64; 8];
-    let status: u64 = |kernel|::Kernel::channel(gate, &mut record);
+public machine open(gate: @|kernel|::Gate) -> Opened reaches none {
+    let mutable record: [u64; 8];
+    let status: u64 = |kernel|::Kernel::channel(gate, @mutable record);
     transition status == 0u64 {
-        true -> opened(record)
+        true -> opened(record),
         _ -> (Opened::Failed { code: status })
     }
     machine opened(record: [u64; 8]) -> Opened {
@@ -28,32 +28,30 @@ public machine open(gate: &|kernel|::Gate) -> Opened reaches |kernel|::Kernel in
     }
 }
 
-public machine send(gate: &|kernel|::Gate, sender: u64, message: &[u64; 8], bytes: u64 [0..=64]) -> u64
-    reaches |kernel|::Kernel invokes |kernel|::Kernel {
+public machine send(gate: @|kernel|::Gate, sender: u64, message: @[u64; 8], bytes: u64) -> u64 requires bytes <= 64u64 reaches none {
     |kernel|::Kernel::send(gate, sender, message, bytes)
 }
 
-public machine receive(gate: &|kernel|::Gate, receiver: u64, message: &mut [u64; 8]) -> Received
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let result: u64 = block |kernel|::Kernel::receive(gate, receiver, message);
+public machine receive(gate: @|kernel|::Gate, receiver: u64, message: @mutable [u64; 8]) -> Received reaches none blocks? {
+    let result: u64 = blocks? |kernel|::Kernel::receive(gate, receiver, message);
     transition result <= 64u64 {
-        true -> (Received::Message { bytes: result })
+        true -> (Received::Message { bytes: result }),
         _ -> failure(result)
     }
     machine failure(result: u64) -> Received {
         transition result >= 0x8000000000000000u64 {
-            true -> (Received::Failed { code: result })
+            true -> (Received::Failed { code: result }),
             _ -> (Received::InvalidLength)
         }
     }
 }
 
 // Consume the local pair. Releasing one endpoint never skips the other on error.
-public machine close(gate: &|kernel|::Gate, channel: Channel) -> u64 reaches |kernel|::Kernel invokes |kernel|::Kernel {
+public machine close(gate: @|kernel|::Gate, channel: Channel) -> u64 reaches none {
     let first: u64 = |kernel|::Kernel::close(gate, channel.sender);
     let second: u64 = |kernel|::Kernel::close(gate, channel.receiver);
     transition first == 0u64 {
-        true -> (second)
+        true -> (second),
         _ -> (first)
     }
 }

@@ -14,79 +14,72 @@ public data Acceptance {
     case Failed(code: u64);
 }
 
-public machine allocate(gate: &|kernel|::Gate, pages: u64 [1..=512]) -> Allocation
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let handle: u64 = block |kernel|::Kernel::memory_allocate(gate, pages);
+public machine allocate(gate: @|kernel|::Gate, pages: u64) -> Allocation requires pages >= 1u64 && pages <= 512u64 reaches none blocks? {
+    let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, pages);
     transition handle > 0u64 && handle < 0x8000000000000000u64 {
-        true -> block share(gate, handle)
+        true -> blocks? share(gate, handle),
         _ -> (Allocation::Failed { code: handle })
     }
 }
-machine share(gate: &|kernel|::Gate, handle: u64) -> Allocation reaches |kernel|::Kernel {
-    let status: u64 = block |kernel|::Kernel::memory_share(gate, handle);
+machine share(gate: @|kernel|::Gate, handle: u64) -> Allocation reaches none blocks? {
+    let status: u64 = blocks? |kernel|::Kernel::memory_share(gate, handle);
     transition status == 0u64 {
-        true -> (Allocation::Ready { writer: Writer { handle: handle } })
-        _ -> block failed_share(gate, handle, status)
+        true -> (Allocation::Ready { writer: Writer { handle: handle } }),
+        _ -> blocks? failed_share(gate, handle, status)
     }
 }
-machine failed_share(gate: &|kernel|::Gate, handle: u64, status: u64) -> Allocation reaches |kernel|::Kernel {
-    let ignored: u64 = block |kernel|::Kernel::memory_release(gate, handle);
+machine failed_share(gate: @|kernel|::Gate, handle: u64, status: u64) -> Allocation reaches none blocks? {
+    let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
     Allocation::Failed { code: status }
 }
 
-public machine write(gate: &|kernel|::Gate, writer: &Writer, index: u64,
-    words: &[u64; 8], count: u64 [1..=8]) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block |kernel|::Kernel::shared_write(gate, writer.handle, index, words, count)
+public machine write(gate: @|kernel|::Gate, writer: @Writer, index: u64,
+    words: @[u64; 8], count: u64) -> u64 requires count >= 1u64 && count <= 8u64 reaches none blocks? {
+    blocks? |kernel|::Kernel::shared_write(gate, writer.handle, index, words, count)
 }
-public machine read(gate: &|kernel|::Gate, reader: &Reader, index: u64,
-    words: &mut [u64; 8], count: u64 [1..=8]) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block |kernel|::Kernel::shared_read(gate, reader.handle, index, words, count)
+public machine read(gate: @|kernel|::Gate, reader: @Reader, index: u64,
+    words: @mutable [u64; 8], count: u64) -> u64 requires count >= 1u64 && count <= 8u64 reaches none blocks? {
+    blocks? |kernel|::Kernel::shared_read(gate, reader.handle, index, words, count)
 }
-public machine release_writer(gate: &|kernel|::Gate, writer: &mut Writer) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine release_writer(gate: @|kernel|::Gate, writer: @mutable Writer) -> u64 reaches none blocks? {
     let handle: u64 = writer.handle;
     writer.handle = 0u64;
-    block |kernel|::Kernel::memory_release(gate, handle)
+    blocks? |kernel|::Kernel::memory_release(gate, handle)
 }
-public machine release_reader(gate: &|kernel|::Gate, reader: &mut Reader) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine release_reader(gate: @|kernel|::Gate, reader: @mutable Reader) -> u64 reaches none blocks? {
     let handle: u64 = reader.handle;
     reader.handle = 0u64;
-    block |kernel|::Kernel::memory_release(gate, handle)
+    blocks? |kernel|::Kernel::memory_release(gate, handle)
 }
 
 // Setup packets have no payload. Both producer and readers can forward a view;
 // the receiver gains a fresh local read right, never writable authority.
-public machine delegate(gate: &|kernel|::Gate, handle: u64, endpoint: u64) -> u64
-    reaches |kernel|::Kernel invokes |kernel|::Kernel {
-    let mut packet: [u64; 10];
+public machine delegate(gate: @|kernel|::Gate, handle: u64, endpoint: u64) -> u64 reaches none {
+    let mutable packet: [u64; 10];
     packet[1] = handle;
-    |kernel|::Kernel::shared_send(gate, endpoint, &packet)
+    |kernel|::Kernel::shared_send(gate, endpoint, @packet)
 }
-public machine accept(gate: &|kernel|::Gate, endpoint: u64) -> Acceptance
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let mut packet: [u64; 10];
-    let status: u64 = block |kernel|::Kernel::shared_receive(gate, endpoint, &mut packet);
+public machine accept(gate: @|kernel|::Gate, endpoint: u64) -> Acceptance reaches none blocks? {
+    let mutable packet: [u64; 10];
+    let status: u64 = blocks? |kernel|::Kernel::shared_receive(gate, endpoint, @mutable packet);
     transition status < 0x8000000000000000u64 {
-        true -> block accepted(gate, status, packet)
+        true -> blocks? accepted(gate, status, packet),
         _ -> (Acceptance::Failed { code: status })
     }
 }
-machine accepted(gate: &|kernel|::Gate, status: u64, packet: [u64; 10]) -> Acceptance reaches |kernel|::Kernel {
+machine accepted(gate: @|kernel|::Gate, status: u64, packet: [u64; 10]) -> Acceptance reaches none blocks? {
     transition status == 0u64 && packet[0] == 0u64 && packet[1] != 0u64 {
-        true -> (Acceptance::Ready { reader: Reader { handle: packet[1] } })
-        _ -> block malformed(gate, packet[1])
+        true -> (Acceptance::Ready { reader: Reader { handle: packet[1] } }),
+        _ -> blocks? malformed(gate, packet[1])
     }
 }
-machine malformed(gate: &|kernel|::Gate, handle: u64) -> Acceptance reaches |kernel|::Kernel {
+machine malformed(gate: @|kernel|::Gate, handle: u64) -> Acceptance reaches none blocks? {
     transition handle != 0u64 {
-        true -> block discard(gate, handle)
+        true -> blocks? discard(gate, handle),
         _ -> (Acceptance::Failed { code: 0xffffffffffffffEAu64 })
     }
-    machine discard(gate: &|kernel|::Gate, handle: u64) -> Acceptance reaches |kernel|::Kernel {
-        let ignored: u64 = block |kernel|::Kernel::memory_release(gate, handle);
+    machine discard(gate: @|kernel|::Gate, handle: u64) -> Acceptance reaches none blocks? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
         Acceptance::Failed { code: 0xffffffffffffffEAu64 }
     }
 }

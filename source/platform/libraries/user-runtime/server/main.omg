@@ -28,17 +28,17 @@ public data Ticket [copy] {
     receiver: u64;
     request: u64;
 }
-public machine ticket(listener: &Server) -> Ticket {
+public machine ticket(listener: @Server) -> Ticket {
     Ticket { incarnation: listener.incarnation, receiver: listener.peer.receiver, request: listener.pending }
 }
 // Takes custody only on success. Close before rebinding; generation never wraps.
-public machine begin(listener: &mut Server, sender: u64, receiver: u64, deadline: u64, objects: bool) -> u64 {
+public machine begin(listener: @mutable Server, sender: u64, receiver: u64, deadline: u64, objects: bool) -> u64 {
     transition listener.peer.sender == 0u64 && listener.peer.receiver == 0u64
         && listener.incarnation < 0xffffffffffffffffu64 && sender != 0u64 && receiver != 0u64 {
-        true -> initialized(listener, sender, receiver, deadline, objects)
+        true -> initialized(listener, sender, receiver, deadline, objects),
         _ -> (|kernel|::INVALID_ARGUMENT)
     }
-    machine initialized(listener: &mut Server, sender: u64, receiver: u64, deadline: u64, objects: bool) -> u64
+    machine initialized(listener: @mutable Server, sender: u64, receiver: u64, deadline: u64, objects: bool) -> u64
         requires listener.incarnation < 0xffffffffffffffffu64 {
         let peer: |main|::Peer;
         listener.peer = peer;
@@ -49,179 +49,172 @@ public machine begin(listener: &mut Server, sender: u64, receiver: u64, deadline
         listener.pending = 0u64;
         listener.ready = false;
         listener.objects = objects;
-        |opening|::start(&mut listener.opening, deadline);
+        |opening|::start(@mutable listener.opening, deadline);
         0u64
     }
 }
 // Opt in before polling the fresh listener. Ordinary clients still negotiate
 // one request; only the explicit pipeline hello enables two-request clients.
-public machine enable_pipeline(listener: &mut Server) -> u64 {
+public machine enable_pipeline(listener: @mutable Server) -> u64 {
     transition !listener.ready && listener.last == 0u64 && listener.pending == 0u64 && listener.peer.sender != 0u64 {
-        true -> enabled(listener)
+        true -> enabled(listener),
         _ -> (|kernel|::BUSY)
     }
-    machine enabled(listener: &mut Server) -> u64 { listener.peer.pipeline = true; 0u64 }
+    machine enabled(listener: @mutable Server) -> u64 { listener.peer.pipeline = true; 0u64 }
 }
-public machine begin_pipeline(listener: &mut Server, sender: u64, receiver: u64, deadline: u64, objects: bool) -> u64 {
+public machine begin_pipeline(listener: @mutable Server, sender: u64, receiver: u64, deadline: u64, objects: bool) -> u64 {
     let status: u64 = begin(listener, sender, receiver, deadline, objects);
-    transition status == 0u64 { true -> enable_pipeline(listener) _ -> (status) }
+    transition status == 0u64 { true -> enable_pipeline(listener), _ -> (status) }
 }
 public data Event {
     case Pending;
     case Request(frame: |main|::Frame);
     case Failed(code: u64);
 }
-public machine accept(gate: &|kernel|::Gate, listener: &mut Server, sender: u64, receiver: u64, deadline: u64) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine accept(gate: @|kernel|::Gate, listener: @mutable Server, sender: u64, receiver: u64, deadline: u64) -> u64 reaches none blocks? terminates? {
     let status: u64 = begin(listener, sender, receiver, deadline, false);
     transition status == 0u64 {
-        true -> block connect(gate, listener, deadline)
+        true -> blocks? connect(gate, listener, deadline),
         _ -> (status)
     }
-    machine connect(gate: &|kernel|::Gate, listener: &mut Server, deadline: u64) -> u64 reaches |kernel|::Kernel {
-        let status: u64 = block |setup|::accept(gate, &mut listener.peer, deadline);
+    machine connect(gate: @|kernel|::Gate, listener: @mutable Server, deadline: u64) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? |setup|::accept(gate, @mutable listener.peer, deadline);
         transition status == 0u64 {
-            true -> connected(listener)
-            _ -> block retire(gate, listener, status)
+            true -> connected(listener),
+            _ -> blocks? retire(gate, listener, status)
         }
     }
-    machine connected(listener: &mut Server) -> u64 { listener.ready = true; 0u64 }
+    machine connected(listener: @mutable Server) -> u64 { listener.ready = true; 0u64 }
 }
 
-public machine poll(gate: &|kernel|::Gate, listener: &mut Server, now: u64) -> Event
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine poll(gate: @|kernel|::Gate, listener: @mutable Server, now: u64) -> Event reaches none blocks? terminates? {
     transition listener.peer.fault != 0u64 {
-        true -> (Event::Failed { code: listener.peer.fault })
-        _ -> block prepared(gate, listener, now)
+        true -> (Event::Failed { code: listener.peer.fault }),
+        _ -> blocks? prepared(gate, listener, now)
     }
-    machine prepared(gate: &|kernel|::Gate, listener: &mut Server, now: u64) -> Event reaches |kernel|::Kernel {
+    machine prepared(gate: @|kernel|::Gate, listener: @mutable Server, now: u64) -> Event reaches none blocks? terminates? {
         transition listener.ready {
-            true -> block available(gate, listener, now)
-            _ -> block opening(gate, listener, now)
+            true -> blocks? available(gate, listener, now),
+            _ -> blocks? opening(gate, listener, now)
         }
     }
-    machine opening(gate: &|kernel|::Gate, listener: &mut Server, now: u64) -> Event reaches |kernel|::Kernel {
-        let status: u64 = block |opening|::poll(gate, &mut listener.peer, &mut listener.opening, now);
+    machine opening(gate: @|kernel|::Gate, listener: @mutable Server, now: u64) -> Event reaches none blocks? terminates? {
+        let status: u64 = blocks? |opening|::poll(gate, @mutable listener.peer, @mutable listener.opening, now);
         transition {
-            status == 0u64 -> connected(listener)
-            status == |kernel|::WOULD_BLOCK -> (Event::Pending)
-            _ -> block failed(gate, listener, status)
+            status == 0u64 -> connected(listener),
+            status == |kernel|::WOULD_BLOCK -> (Event::Pending),
+            _ -> blocks? failed(gate, listener, status)
         }
     }
-    machine connected(listener: &mut Server) -> Event { listener.ready = true; Event::Pending }
-    machine available(gate: &|kernel|::Gate, listener: &mut Server, now: u64) -> Event reaches |kernel|::Kernel {
+    machine connected(listener: @mutable Server) -> Event { listener.ready = true; Event::Pending }
+    machine available(gate: @|kernel|::Gate, listener: @mutable Server, now: u64) -> Event reaches none blocks? terminates? {
         transition listener.pending != 0u64 {
-            true -> (Event::Failed { code: |kernel|::BUSY })
-            _ -> block receive(gate, listener, now)
+            true -> (Event::Failed { code: |kernel|::BUSY }),
+            _ -> blocks? receive(gate, listener, now)
         }
     }
-    machine receive(gate: &|kernel|::Gate, listener: &mut Server, now: u64) -> Event reaches |kernel|::Kernel {
-        let event: Event = block |incoming|::poll(gate, listener, now);
+    machine receive(gate: @|kernel|::Gate, listener: @mutable Server, now: u64) -> Event reaches none blocks? terminates? {
+        let event: Event = blocks? |incoming|::poll(gate, listener, now);
         transition event {
-            Event::Failed { code } -> block failed(gate, listener, code)
-            _ -> (event)
+            Event::Failed { code } -> blocks? failed(gate, listener, code),
+            Event::Pending -> (Event::Pending),
+            Event::Request { frame } -> (Event::Request { frame: frame })
         }
     }
-    machine failed(gate: &|kernel|::Gate, listener: &mut Server, code: u64) -> Event reaches |kernel|::Kernel {
-        let ignored: u64 = block retire(gate, listener, code);
+    machine failed(gate: @|kernel|::Gate, listener: @mutable Server, code: u64) -> Event reaches none blocks? terminates? {
+        let ignored: u64 = blocks? retire(gate, listener, code);
         Event::Failed { code: code }
     }
 }
-public machine reply(gate: &|kernel|::Gate, listener: &mut Server, payload: &[u64; 8]) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine reply(gate: @|kernel|::Gate, listener: @mutable Server, payload: @[u64; 8]) -> u64 reaches none blocks? terminates? {
     let issued: Ticket = ticket(listener);
-    block reply_to(gate, listener, issued, payload)
+    blocks? reply_to(gate, listener, issued, payload)
 }
 // Delayed providers use the ticket captured at receipt, never a client-supplied ID.
-public machine reply_to(gate: &|kernel|::Gate, listener: &mut Server, issued: Ticket, payload: &[u64; 8]) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block reply_object_to(gate, listener, issued, payload, 0u64)
+public machine reply_to(gate: @|kernel|::Gate, listener: @mutable Server, issued: Ticket, payload: @[u64; 8]) -> u64 reaches none blocks? terminates? {
+    blocks? reply_object_to(gate, listener, issued, payload, 0u64)
 }
-public machine reply_object_to(gate: &|kernel|::Gate, listener: &mut Server, issued: Ticket, payload: &[u64; 8], object: u64) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine reply_object_to(gate: @|kernel|::Gate, listener: @mutable Server, issued: Ticket, payload: @[u64; 8], object: u64) -> u64 reaches none blocks? terminates? {
     transition object == 0u64 {
-        true -> block reply_attached(gate, listener, issued, payload, |pending|::mailbox::NONE, 0u64)
-        _ -> block reply_attached(gate, listener, issued, payload, |pending|::mailbox::OBJECT, object)
+        true -> blocks? reply_attached(gate, listener, issued, payload, |mailbox|::NONE, 0u64),
+        _ -> blocks? reply_attached(gate, listener, issued, payload, |mailbox|::OBJECT, object)
     }
 }
 // Move one endpoint to the client. Success invalidates the local name; a failed
 // send keeps it. Publication failure after the handoff retires without replay.
-public machine reply_endpoint_to(gate: &|kernel|::Gate, listener: &mut Server, issued: Ticket, payload: &[u64; 8], endpoint: u64) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block reply_attached(gate, listener, issued, payload, |pending|::mailbox::ENDPOINT, endpoint)
+public machine reply_endpoint_to(gate: @|kernel|::Gate, listener: @mutable Server, issued: Ticket, payload: @[u64; 8], endpoint: u64) -> u64 reaches none blocks? terminates? {
+    blocks? reply_attached(gate, listener, issued, payload, |mailbox|::ENDPOINT, endpoint)
 }
 // Delegate a wait right. The source right stays with the caller either way; it
 // decides whether to drop its copy after a successful handoff.
-public machine reply_notification_to(gate: &|kernel|::Gate, listener: &mut Server, issued: Ticket, payload: &[u64; 8], notification: u64) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block reply_attached(gate, listener, issued, payload, |pending|::mailbox::NOTIFICATION, notification)
+public machine reply_notification_to(gate: @|kernel|::Gate, listener: @mutable Server, issued: Ticket, payload: @[u64; 8], notification: u64) -> u64 reaches none blocks? terminates? {
+    blocks? reply_attached(gate, listener, issued, payload, |mailbox|::NOTIFICATION, notification)
 }
-machine reply_attached(gate: &|kernel|::Gate, listener: &mut Server, issued: Ticket, payload: &[u64; 8], kind: u64 [0..=3], handle: u64) -> u64
-    reaches |kernel|::Kernel {
+machine reply_attached(gate: @|kernel|::Gate, listener: @mutable Server, issued: Ticket, payload: @[u64; 8], kind: u64, handle: u64) -> u64 requires kind <= 3u64 reaches none blocks? terminates? {
     transition |deferred|::matches(listener, issued) {
-        true -> block publish(gate, listener, issued.request, payload, kind, handle)
+        true -> blocks? publish(gate, listener, issued.request, payload, kind, handle),
         _ -> (|kernel|::IO_ERROR)
     }
-    machine publish(gate: &|kernel|::Gate, listener: &mut Server, request: u64, payload: &[u64; 8], kind: u64 [0..=3], handle: u64) -> u64 reaches |kernel|::Kernel {
-        let status: u64 = block |pending|::mailbox::send_attached(gate, &mut listener.peer, request, payload, kind, handle);
+    machine publish(gate: @|kernel|::Gate, listener: @mutable Server, request: u64, payload: @[u64; 8], kind: u64, handle: u64) -> u64 requires kind <= 3u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? |mailbox|::send_attached(gate, @mutable listener.peer, request, payload, kind, handle);
         transition {
-            status == 0u64 -> block published(gate, listener, request)
-            status == |kernel|::WOULD_BLOCK -> (status)
-            _ -> block retire(gate, listener, status)
+            status == 0u64 -> blocks? published(gate, listener, request),
+            status == |kernel|::WOULD_BLOCK -> (status),
+            _ -> blocks? retire(gate, listener, status)
         }
     }
-    machine published(gate: &|kernel|::Gate, listener: &mut Server, request: u64) -> u64 reaches |kernel|::Kernel {
-        block |deferred|::settle(gate, listener, request);
+    machine published(gate: @|kernel|::Gate, listener: @mutable Server, request: u64) -> u64 reaches none blocks? terminates? {
+        blocks? |deferred|::settle(gate, listener, request);
         let status: u64 = |kernel|::Kernel::notify_signal(gate, listener.peer.signal);
         transition status == 0u64 {
-            true -> (0u64)
-            _ -> block retire(gate, listener, status)
+            true -> (0u64),
+            _ -> blocks? retire(gate, listener, status)
         }
     }
 }
-public machine close(gate: &|kernel|::Gate, listener: &mut Server) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let ignored: u64 = block retire(gate, listener, |kernel|::PEER_CLOSED);
+public machine close(gate: @|kernel|::Gate, listener: @mutable Server) reaches none blocks? terminates? {
+    let ignored: u64 = blocks? retire(gate, listener, |kernel|::PEER_CLOSED);
 }
-machine retire(gate: &|kernel|::Gate, listener: &mut Server, code: u64) -> u64 reaches |kernel|::Kernel {
+machine retire(gate: @|kernel|::Gate, listener: @mutable Server, code: u64) -> u64 reaches none blocks? terminates? {
     listener.ready = false;
-    block |deferred|::clear(gate, listener);
-    let ignored: u64 = block |main|::close(gate, &mut listener.peer);
+    blocks? |deferred|::clear(gate, listener);
+    let ignored: u64 = blocks? |main|::close(gate, @mutable listener.peer);
     listener.peer.fault = code;
     code
 }
 
 // A service calls this while its application is working on a retained request.
 // A disconnected or pipelining client loses only its own connection and backing.
-public machine maintain(gate: &|kernel|::Gate, listener: &mut Server, now: u64) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine maintain(gate: @|kernel|::Gate, listener: @mutable Server, now: u64) -> u64 reaches none blocks? terminates? {
     transition {
-        listener.peer.fault != 0u64 -> (listener.peer.fault)
-        !listener.ready || listener.pending == 0u64 -> (|kernel|::BUSY)
-        _ -> block checked(gate, listener, now)
+        listener.peer.fault != 0u64 -> (listener.peer.fault),
+        !listener.ready || listener.pending == 0u64 -> (|kernel|::BUSY),
+        _ -> blocks? checked(gate, listener, now)
     }
-    machine checked(gate: &|kernel|::Gate, listener: &mut Server, now: u64) -> u64 reaches |kernel|::Kernel {
-        let status: u64 = block |pending|::check(gate, listener, now);
+    machine checked(gate: @|kernel|::Gate, listener: @mutable Server, now: u64) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? |pending|::check(gate, listener, now);
         transition status == 0u64 {
-            true -> (0u64)
-            _ -> block retire(gate, listener, status)
+            true -> (0u64),
+            _ -> blocks? retire(gate, listener, status)
         }
     }
 }
-public machine watch(listener: &Server, set: &mut |waiting|::Set) {
+public machine watch(listener: @Server, set: @mutable |waiting|::Set) {
     transition listener.peer.fault == 0u64 && listener.peer.receiver != 0u64 {
-        true -> watched(listener, set)
+        true -> watched(listener, set),
         _ -> done()
     }
-    machine watched(listener: &Server, set: &mut |waiting|::Set) {
+    machine watched(listener: @Server, set: @mutable |waiting|::Set) {
         |waiting|::add(set, |waiting|::IPC, listener.peer.receiver);
         transition listener.ready {
-            true -> active(listener, set)
+            true -> active(listener, set),
             _ -> |waiting|::expire_by(set, listener.opening.deadline)
         }
     }
-    machine active(listener: &Server, set: &mut |waiting|::Set) {
+    machine active(listener: @Server, set: @mutable |waiting|::Set) {
         |waiting|::add(set, |waiting|::NOTIFICATION, listener.peer.bell.wait);
         transition listener.peer.partial {
-            true -> |waiting|::expire_by(set, listener.peer.partial_deadline)
+            true -> |waiting|::expire_by(set, listener.peer.partial_deadline),
             _ -> done()
         }
     }
