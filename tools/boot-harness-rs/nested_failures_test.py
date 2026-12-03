@@ -64,14 +64,14 @@ def run(source, source_profile=None):
     shutil.copyfile(source_profile or harness.WORKSPACE/'distribution/profile.json',profile)
     composition=json.loads(profile.read_text())
     background=next(program for program in composition['startup']['realm_programs']
-                    if program.get('package')=='cathedral-background')
+                    if program.get('path')=='Background')
     subprocess.run([sys.executable,str(Path(__file__).with_name('run.py')),'--release','--build-only','--profile',str(profile)],check=True)
     specs=[('picker','cathedral-chooser','picker-startup-fault','Nested/Login','deliberate picker startup failure'),
            ('user','cathedral-stock-matrix','startup-fault','Nested/Users/User 1','deliberate matrix startup failure'),
            ('background','cathedral-background','startup-fault','Nested/Users/User 1/Background','deliberate background startup failure')]
     oracle=database_image.oracle()
     for mode,package,feature,target,panic in specs:
-        if mode=='background' and program_build.omega_source(background) is not None:
+        if mode=='background':
             failure=dict(background, entry='distribution/lab/background-startup-failure/native/main.omg')
             built=program_build.build(failure,True,[])
         else:
