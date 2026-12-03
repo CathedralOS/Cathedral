@@ -1,0 +1,236 @@
+// Pinned kernel session state, persistent launch/link/task tables, exit record
+// encoding, and monotonic link-epoch allocation matching
+// source-rs/kernel/core/user_tasks/{session.rs,outcomes.rs}.
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_core_scheduler}/names.omg;
+use {cathedral_core_scheduler}/scheduler.omg as sch;
+use {cathedral_core_ipc}/table.omg as itable;
+use {cathedral_core_ipc}/link.omg as ilink;
+use {cathedral_core_user_tasks}/devices.omg;
+use {cathedral_core_user_tasks}/funding.omg;
+use {cathedral_core_user_tasks}/pool.omg;
+use {cathedral_core_user_tasks}/supervision.omg as sup;
+use {cathedral_core_user_tasks}/pending.omg as pend;
+use {cathedral_core_user_tasks}/waits.omg;
+use {cathedral_core_user_tasks}/regions.omg;
+use {cathedral_core_user_tasks}/clock.omg;
+use {cathedral_core_user_tasks}/queue.omg;
+use {cathedral_core_user_tasks}/telemetry.omg as tel;
+use {cathedral_core_user_tasks}/retirement.omg as ret;
+
+public const MAX_TASKS: u64 = |user|::MAX_TASKS; // 31
+public const MAX_LAUNCHES: u64 = |user|::MAX_LAUNCHES; // 30
+public const MAX_LINKS: u64 = 32u64; // MAX_ENDPOINTS / 2
+public const MAX_INITIAL_ENDPOINTS: u64 = |user|::MAX_INITIAL_ENDPOINTS; // 5
+public const MAX_EPOCH: u64 = |itable|::MAX_EPOCH;
+
+public data ExitOutcome [copy] {
+    case None;
+    case Returned(status: u64);
+    case Fault(vector: u64, error: u64, address: u64, instruction: u64);
+    case Cancelled;
+}
+
+public data TaskReport [copy] {
+    exit: ExitOutcome;
+    completion_order: u64;
+    cancelled: u64;
+    cancelled_ready: u64;
+    cancelled_blocked: u64;
+    reaped: u64;
+    yields: u64;
+    waits_blocked: u64;
+    readiness_blocked: u64;
+}
+
+public data TaskSlot [copy] {
+    active_space: bool;
+    closing: |ret|::ClosingCursor;
+    has_wait: bool;
+    has_receive: bool;
+    has_notify: bool;
+    has_memory_call: bool;
+    keyboard_wait: bool;
+    report: TaskReport;
+}
+
+public data LaunchState [copy] {
+    has_draft: bool;
+    has_refusal: bool;
+    refusal: u64;
+    images_present: [bool; 30];
+    images: [u64; 30];
+    has_code: bool;
+    code: |pool|::Code;
+    dynamic: bool;
+    frame_limit: u64;
+    cpu_origin: u64;
+    delegated: [u64; 30];
+    delegated_count: u64;
+    initial: [u64; 5];
+    initial_count: u64;
+    disk: bool;
+    has_device: bool;
+    device_id: u64;
+    device_register_bytes: u64;
+    has_framebuffer: bool;
+    keyboard: bool;
+    endpoint_base: u64;
+    model: |sup|::Supervisor;
+}
+
+public data LinkState [copy] {
+    model: |ilink|::Link;
+    endpoint_base: u64;
+}
+
+public data Session {
+    tasks_count: u64;
+    launches_count: u64;
+    links_count: u64;
+    epoch: u64;
+    completed: u64;
+    cancel_waiters: u32;
+    has_keyboard_owner: bool;
+    keyboard_owner: u64;
+    child_launch_present: [bool; 31];
+    child_launch: [u64; 31];
+    scheduler: |sch|::Scheduler;
+    ipc: |itable|::Ipc;
+    regions: |regions|::Regions;
+    funding: |funding|::Funding;
+    retirement: |ret|::Retirement;
+    pool: |pool|::Pool;
+    executables: |pool|::Executables;
+    names: |names|::Names;
+    clock: |clock|::Clock;
+    devices: |devices|::Devices;
+    waits: |waits|::Registry;
+    deferred: |pend|::Pending;
+    keyboard: |queue|::ByteQueue;
+    timing: |tel|::Timing;
+    launches: [LaunchState; 30];
+    links: [LinkState; 32];
+    tasks: [TaskSlot; 31];
+}
+
+public data EpochOutcome [copy] {
+    case Ok(epoch: u64);
+    case Exhausted;
+}
+
+public data ValueOutcome [copy] {
+    case Ok(value: u64);
+    case Err(code: u64);
+}
+
+public data SessionStatus [copy] {
+    case Ok;
+    case Err(code: u64);
+}
+
+public machine empty_report() -> TaskReport reaches none {
+    TaskReport {
+        exit: ExitOutcome::None,
+        completion_order: 0u64,
+        cancelled: 0u64,
+        cancelled_ready: 0u64,
+        cancelled_blocked: 0u64,
+        reaped: 0u64,
+        yields: 0u64,
+        waits_blocked: 0u64,
+        readiness_blocked: 0u64,
+    }
+}
+
+public machine empty_task_slot() -> TaskSlot reaches none {
+    TaskSlot {
+        active_space: false,
+        closing: |ret|::closing_cursor_new(),
+        has_wait: false,
+        has_receive: false,
+        has_notify: false,
+        has_memory_call: false,
+        keyboard_wait: false,
+        report: empty_report(),
+    }
+}
+
+public machine empty_launch_state(child: u64) -> LaunchState
+requires child >= 1u64 && child < MAX_TASKS
+reaches none {
+    let ip: [bool; 30];
+    let im: [u64; 30];
+    let dg: [u64; 30];
+    let init: [u64; 5];
+    LaunchState {
+        has_draft: false,
+        has_refusal: false,
+        refusal: 0u64,
+        images_present: ip,
+        images: im,
+        has_code: false,
+        code: |pool|::Code::Admitted,
+        dynamic: false,
+        frame_limit: 0u64,
+        cpu_origin: 0u64,
+        delegated: dg,
+        delegated_count: 0u64,
+        initial: init,
+        initial_count: 0u64,
+        disk: false,
+        has_device: false,
+        device_id: 0u64,
+        device_register_bytes: 0u64,
+        has_framebuffer: false,
+        keyboard: false,
+        endpoint_base: 0u64,
+        model: |sup|::supervisor_vacant(child),
+    }
+}
+
+public machine session_next_epoch(s: @mutable Session) -> EpochOutcome reaches none {
+    let cur: u64 = s.epoch;
+    transition cur >= 1u64 && cur <= MAX_EPOCH {
+        true -> bump(s, cur),
+        _ -> (EpochOutcome::Exhausted)
+    }
+    machine bump(s: @mutable Session, cur: u64) -> EpochOutcome
+    requires cur <= MAX_EPOCH
+    reaches none {
+        s.epoch = cur + 1u64;
+        EpochOutcome::Ok { epoch: cur }
+    }
+}
+
+machine put_le64(out: @mutable [u8; 40], off: u64, v: u64)
+requires off <= 32u64
+reaches none {
+    out[off] = (v & 0xffu64) as u8;
+    out[off + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+    out[off + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+    out[off + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+    out[off + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+    out[off + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+    out[off + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+    out[off + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
+}
+
+// Encode ExitOutcome into 40-byte ABI exit record matching reclamation.rs::outcome.
+public machine encode_exit(exit: ExitOutcome) -> [u8; 40] reaches none {
+    let mutable out: [u8; 40];
+    transition exit {
+        ExitOutcome::Returned { status } -> pack(@mutable out, |user|::EXIT_RETURNED, status, 0u64, 0u64, 0u64),
+        ExitOutcome::Fault { vector, error, address, instruction } -> pack(@mutable out, |user|::EXIT_FAULT, vector, error, address, instruction),
+        ExitOutcome::Cancelled -> pack(@mutable out, |user|::EXIT_CANCELLED, 0u64, 0u64, 0u64, 0u64),
+        ExitOutcome::None -> (out)
+    }
+    machine pack(out: @mutable [u8; 40], w0: u64, w1: u64, w2: u64, w3: u64, w4: u64) -> [u8; 40] reaches none {
+        put_le64(out, 0u64, w0);
+        put_le64(out, 8u64, w1);
+        put_le64(out, 16u64, w2);
+        put_le64(out, 24u64, w3);
+        put_le64(out, 32u64, w4);
+        out
+    }
+}
