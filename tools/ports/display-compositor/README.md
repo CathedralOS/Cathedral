@@ -16,3 +16,6 @@ Exercises:
   synthetic pointer dispatch (`DEVICE`, `DEVICE_BATCH`, `LEASE`, `DRIVE`,
   `CAPTURE`, `NEXT`, `STATE`, `WAKE`, `STATS`), `SESSION_CONTROL` action handoff,
   and client/source disconnection cleanup.
+- Direct framebuffer surface policy (`surface.omg`: `INFO`, `CLEAR`, `RECT`,
+  `TEXT` scaled 5×7 glyph rasterization, atomic RGBX `BLIT` alpha rejection,
+  and BGR/RGB pixel encoding and readback).

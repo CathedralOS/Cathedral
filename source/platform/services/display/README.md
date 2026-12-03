@@ -13,3 +13,4 @@ Pure-Omega port of the complete pure composition engine in
 - `composition.omg`: top-level row scanout composition (`background -> labels -> tiles -> clients -> cursors`).
 - `presentation.omg`: atomic staged matrix presentation batches (`MATRIX_BEGIN`/`MATRIX_COMMIT`/`MATRIX_ABORT`), duplicate-slot refusal, and sticky control-failure poisoning.
 - `compositor.omg`: connection-authorized control, bootstrap, physical source, and 3-client request dispatcher (`INFO`, `BACKGROUND`, `ENABLE`, labels, presentation batches, matrix tiles/images/pointer, hosting, focus, pointer devices/batches/leases/capture, `PLACE`/`SUBMIT`/`STATUS`/`PIXEL`, and disconnect cleanup).
+- `surface.omg`: direct framebuffer surface request handler (`INFO`, `CLEAR`, `RECT`, `TEXT`, `BLIT`), RGB/BGR pixel encoding and readback, atomic RGBX alpha validation before mutation, and scaled 5×7 bitmap-font text rendering over bounded pixel slices.
