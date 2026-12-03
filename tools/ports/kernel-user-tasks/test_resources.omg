@@ -1,0 +1,231 @@
+// Verification tests for resources.omg matching
+// source-rs/kernel/core/user_tasks/resources/tests.rs (composing Ipc, Regions,
+// Funding, and Pool).
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_core_ipc}/table.omg as itable;
+use {cathedral_core_ipc}/bootstrap.omg as iboot;
+use {cathedral_core_ipc}/budget.omg as ibudget;
+use {cathedral_core_ipc}/channels.omg as ichan;
+use {cathedral_core_ipc}/lifecycle.omg as ilife;
+use {cathedral_core_user_tasks}/regions.omg;
+use {cathedral_core_user_tasks}/funding.omg;
+use {cathedral_core_user_tasks}/pool.omg;
+use {cathedral_core_user_tasks}/resources.omg;
+
+machine st_ok(o: |resources|::ResourceStatus) -> bool reaches none {
+    transition o { |resources|::ResourceStatus::Ok -> (true), _ -> (false) }
+}
+machine st_err(o: |resources|::ResourceStatus, want: u64) -> bool reaches none {
+    transition o { |resources|::ResourceStatus::Err { code } -> (code == want), _ -> (false) }
+}
+machine ist_ok(o: |itable|::StatusOutcome) -> bool reaches none {
+    transition o { |itable|::StatusOutcome::Ok -> (true), _ -> (false) }
+}
+machine rs_ok(o: |regions|::RegionStatus) -> bool reaches none {
+    transition o { |regions|::RegionStatus::Ok -> (true), _ -> (false) }
+}
+machine ri_ok(o: |regions|::RegionIndexOutcome) -> bool reaches none {
+    transition o { |regions|::RegionIndexOutcome::Ok { index } -> (true), _ -> (false) }
+}
+machine ri_val(o: |regions|::RegionIndexOutcome, want: u64) -> bool reaches none {
+    transition o { |regions|::RegionIndexOutcome::Ok { index } -> (index == want), _ -> (false) }
+}
+machine ri_err(o: |regions|::RegionIndexOutcome, want: u64) -> bool reaches none {
+    transition o { |regions|::RegionIndexOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+machine ri_get(o: |regions|::RegionIndexOutcome) -> u64 reaches none {
+    transition o { |regions|::RegionIndexOutcome::Ok { index } -> (index), _ -> (0u64) }
+}
+machine ipair_ok(o: |itable|::PairOutcome) -> bool reaches none {
+    transition o { |itable|::PairOutcome::Ok { send, receive } -> (true), _ -> (false) }
+}
+machine ipair_err(o: |itable|::PairOutcome, want: u64) -> bool reaches none {
+    transition o { |itable|::PairOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+machine ipair_recv(o: |itable|::PairOutcome) -> u64 reaches none {
+    transition o { |itable|::PairOutcome::Ok { send, receive } -> (receive), _ -> (0u64) }
+}
+machine ih_get(o: |itable|::HandleOutcome) -> u64 reaches none {
+    transition o { |itable|::HandleOutcome::Ok { ticket } -> (ticket), _ -> (0u64) }
+}
+machine fs_ok(o: |funding|::FundingStatus) -> bool reaches none {
+    transition o { |funding|::FundingStatus::Ok -> (true), _ -> (false) }
+}
+machine snap_eq(a: |resources|::ResourceSnapshot, b: |resources|::ResourceSnapshot) -> bool reaches none {
+    a.private_limit == b.private_limit && a.shared_limit == b.shared_limit && a.channel_limit == b.channel_limit
+        && a.private_charged == b.private_charged && a.shared_charged == b.shared_charged && a.channel_charged == b.channel_charged
+}
+machine snap_lims(s: |resources|::ResourceSnapshot, p: u64, sh: u64, c: u64) -> bool reaches none {
+    s.private_limit == p && s.shared_limit == sh && s.channel_limit == c
+}
+machine h_safe(r: @|regions|::Regions, caller: u64, idx: u64) -> u64 reaches none {
+    transition idx < |regions|::MAX_REGIONS { true -> |regions|::regions_handle(r, caller, idx), _ -> (0u64) }
+}
+
+machine test_five_family_grow(ipc: @mutable |itable|::Ipc, reg: @mutable |regions|::Regions) -> bool reaches none {
+    let empty_sp: [|itable|::EndpointSpec; 1];
+    let lims_ipc: [u64; 6] = [16u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let gs: [|regions|::MemoryGrant; 1] = [
+        |regions|::MemoryGrant { task: 0u64, private_pages: 32u64, shared_pages: 32u64 }
+    ];
+    let ok_i: bool = ist_ok(|iboot|::ipc_init_with_reservations(ipc, 1u64, 6u64, @empty_sp[0..0], @lims_ipc[0..6]))
+        && rs_ok(|regions|::regions_init(reg, 6u64, @gs[0..1]));
+    let mutable flims: [u64; 31];
+    flims[0] = 100u64;
+    let mutable fund: |funding|::Funding = |funding|::funding_new(flims);
+    let mutable p: |pool|::Pool = |pool|::pool_new(1u64, 6u64);
+    transition |pool|::pool_prepare(@mutable p, 0u64, 1u64) {
+        |pool|::PrepareOutcome::Ok { child, descendants } -> run_grow(ipc, reg, @mutable fund, @mutable p, ok_i, child, descendants),
+        _ -> (false)
+    }
+    machine run_grow(
+        ipc: @mutable |itable|::Ipc,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        p: @mutable |pool|::Pool,
+        ok_i: bool,
+        child: u64,
+        mask: u32
+    ) -> bool reaches none {
+        let ok1: bool = ok_i && |pool|::pool_commit(p, 0u64, child, mask)
+            && st_ok(|resources|::resources_grow(ipc, reg, fund, p, 0u64, child, [8u64, 8u64, 4u64, 1u64, 30u64]));
+        let obj: u64 = ri_get(|regions|::regions_allocate(reg, child, 4u64));
+        let ok2: bool = ok1 && ipair_ok(|ichan|::ipc_create(ipc, child))
+            && fs_ok(|funding|::funding_charge(fund, child, 10u64));
+        let before: |resources|::ResourceSnapshot = |resources|::resources_snapshot(ipc, reg, 0u64);
+        let held: |resources|::ResourceSnapshot = |resources|::resources_snapshot(ipc, reg, child);
+        let ok_f1: bool = check_atomic_fail(ipc, reg, fund, p, child, [1u64, 1u64, 99u64, 1u64, 1u64], before, held);
+        let ok_f2: bool = check_atomic_fail(ipc, reg, fund, p, child, [1u64, 1u64, 1u64, 9u64, 1u64], before, held);
+        let ok_f3: bool = check_atomic_fail(ipc, reg, fund, p, child, [1u64, 1u64, 1u64, 1u64, 999u64], before, held);
+        let ok_f4: bool = check_atomic_fail(ipc, reg, fund, p, child, [|resources|::MAX_U64, 0u64, 0u64, 0u64, 0u64], before, held);
+        let ok3: bool = st_ok(|resources|::resources_grow(ipc, reg, fund, p, 0u64, child, [4u64, 4u64, 2u64, 1u64, 10u64]));
+        let after: |resources|::ResourceSnapshot = |resources|::resources_snapshot(ipc, reg, child);
+        let fs_after: |funding|::FundingSnapshot = |funding|::funding_snapshot(fund, child);
+        ok2 && ok_f1 && ok_f2 && ok_f3 && ok_f4 && ok3
+            && snap_lims(after, 12u64, 12u64, 6u64)
+            && after.private_charged == 4u64 && after.shared_charged == 0u64 && after.channel_charged == 1u64
+            && check_acc(reg, obj, child)
+            && fs_after.limit == 40u64 && fs_after.used == 10u64
+            && |funding|::funding_capacity(fund) == 100u64
+            && (|pool|::pool_available(p, 0u64) +% |pool|::pool_available(p, child)) == 4u64
+    }
+    machine check_atomic_fail(
+        ipc: @mutable |itable|::Ipc,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        p: @mutable |pool|::Pool,
+        child: u64,
+        delta: [u64; 5],
+        before: |resources|::ResourceSnapshot,
+        held: |resources|::ResourceSnapshot
+    ) -> bool reaches none {
+        let failed: bool = !st_ok(|resources|::resources_grow(ipc, reg, fund, p, 0u64, child, delta));
+        let fs: |funding|::FundingSnapshot = |funding|::funding_snapshot(fund, child);
+        failed
+            && snap_eq(|resources|::resources_snapshot(ipc, reg, 0u64), before)
+            && snap_eq(|resources|::resources_snapshot(ipc, reg, child), held)
+            && |pool|::pool_available(p, child) == 2u64
+            && fs.limit == 30u64 && fs.used == 10u64
+    }
+    machine check_acc(reg: @|regions|::Regions, obj: u64, child: u64) -> bool reaches none {
+        transition obj < |regions|::MAX_REGIONS {
+            true -> (reg.entries[obj].has_account && reg.entries[obj].account == child),
+            _ -> (false)
+        }
+    }
+}
+
+machine test_subdivision_and_pinning(ipc: @mutable |itable|::Ipc, reg: @mutable |regions|::Regions) -> bool reaches none {
+    // 1. Nested subdivision conserves all 3 pools; failed assign is atomic.
+    let empty_sp: [|itable|::EndpointSpec; 1];
+    let lims1: [u64; 4] = [8u64, 0u64, 0u64, 4u64];
+    let g1: [|regions|::MemoryGrant; 1] = [
+        |regions|::MemoryGrant { task: 0u64, private_pages: 16u64, shared_pages: 16u64 }
+    ];
+    let ok1a: bool = ist_ok(|iboot|::ipc_init_with_reservations(ipc, 1u64, 4u64, @empty_sp[0..0], @lims1[0..4]))
+        && rs_ok(|regions|::regions_init(reg, 4u64, @g1[0..1]))
+        && st_ok(|resources|::resources_assign(ipc, reg, 0u64, 1u64, 12u64, 10u64, 6u64))
+        && st_ok(|resources|::resources_assign(ipc, reg, 1u64, 2u64, 8u64, 6u64, 4u64))
+        && snap_lims(|resources|::resources_snapshot(ipc, reg, 0u64), 4u64, 6u64, 2u64)
+        && snap_lims(|resources|::resources_snapshot(ipc, reg, 1u64), 4u64, 4u64, 2u64)
+        && snap_lims(|resources|::resources_snapshot(ipc, reg, 2u64), 8u64, 6u64, 4u64);
+    let b1: |resources|::ResourceSnapshot = |resources|::resources_snapshot(ipc, reg, 1u64);
+    let ok1b: bool = st_err(|resources|::resources_assign(ipc, reg, 1u64, 2u64, 9u64, 7u64, 7u64), |user|::NO_MEMORY)
+        && snap_eq(|resources|::resources_snapshot(ipc, reg, 1u64), b1)
+        && snap_lims(|resources|::resources_snapshot(ipc, reg, 2u64), 8u64, 6u64, 4u64)
+        && ipair_ok(|ichan|::ipc_create(ipc, 3u64))
+        && ipair_ok(|ichan|::ipc_create(ipc, 3u64))
+        && ipair_ok(|ichan|::ipc_create(ipc, 3u64))
+        && ipair_ok(|ichan|::ipc_create(ipc, 3u64))
+        && ipair_err(|ichan|::ipc_create(ipc, 3u64), |user|::NO_MEMORY);
+
+    // 2. Accepted pages pin original sponsor through death and cannot be withdrawn until reader releases.
+    let lims2: [u64; 3] = [0u64, 0u64, 0u64];
+    let g2: [|regions|::MemoryGrant; 2] = [
+        |regions|::MemoryGrant { task: 0u64, private_pages: 2u64, shared_pages: 0u64 },
+        |regions|::MemoryGrant { task: 2u64, private_pages: 0u64, shared_pages: 2u64 }
+    ];
+    let ok2a: bool = ist_ok(|iboot|::ipc_init_with_reservations(ipc, 1u64, 3u64, @empty_sp[0..0], @lims2[0..3]))
+        && rs_ok(|regions|::regions_init(reg, 3u64, @g2[0..2]))
+        && st_ok(|resources|::resources_assign(ipc, reg, 0u64, 1u64, 2u64, 0u64, 0u64));
+    let idx: u64 = ri_get(|regions|::regions_allocate(reg, 1u64, 2u64));
+    let nm: u64 = h_safe(reg, 1u64, idx);
+    let ok2b: bool = ri_ok(|regions|::regions_offer(reg, 1u64, nm, 2u64))
+        && ri_ok(|regions|::regions_accept(reg, 2u64, 1u64, nm));
+    let rd: u64 = h_safe(reg, 2u64, idx);
+    |regions|::regions_close(reg, idx, 1u64);
+    let ok2c: bool = ri_err(|regions|::regions_allocate(reg, 1u64, 1u64), |user|::NO_MEMORY)
+        && st_err(|resources|::resources_assign(ipc, reg, 0u64, 1u64, 0u64, 0u64, 0u64), |user|::BUSY)
+        && ri_val(|regions|::regions_access(reg, 2u64, rd), idx)
+        && ri_ok(|regions|::regions_release(reg, 2u64, rd))
+        && st_ok(|resources|::resources_assign(ipc, reg, 0u64, 1u64, 0u64, 0u64, 0u64))
+        && ri_val(|regions|::regions_allocate(reg, 0u64, 2u64), idx);
+
+    // 3. Retained IPC endpoint prevents withdrawing channel capacity after creator death.
+    let lims3: [u64; 2] = [2u64, 0u64];
+    let empty_g: [|regions|::MemoryGrant; 1];
+    let ok3a: bool = ist_ok(|iboot|::ipc_init_with_reservations(ipc, 1u64, 2u64, @empty_sp[0..0], @lims3[0..2]))
+        && rs_ok(|regions|::regions_init(reg, 2u64, @empty_g[0..0]))
+        && st_ok(|resources|::resources_assign(ipc, reg, 0u64, 1u64, 0u64, 0u64, 1u64));
+    |ilife|::ipc_close_task(ipc, 1u64);
+    let ok3b: bool = ist_ok(|iboot|::ipc_prepare_child(ipc, 0u64, 0u64, 1u64, 2u64))
+        && idx_ok(|iboot|::ipc_accept_child(ipc, 0u64, 0u64));
+    let recv_end: u64 = ipair_recv(|ichan|::ipc_create(ipc, 1u64));
+    let rmsg: [u8; 6] = [114u8, 101u8, 116u8, 97u8, 105u8, 110u8];
+    let h_send1: u64 = ih_get(|iboot|::ipc_handle(ipc, 1u64, 1u64));
+    let ok3c: bool = recv_end != 0u64
+        && ist_ok(|ichan|::ipc_send_cap(ipc, 1u64, h_send1, @rmsg[0..6], true, recv_end));
+    let h_recv0: u64 = ih_get(|iboot|::ipc_handle(ipc, 0u64, 1u64));
+    let retained: u64 = recv_att(|ichan|::ipc_receive_cap(ipc, 0u64, h_recv0, 64u64, true));
+    |ilife|::ipc_close_task(ipc, 1u64);
+    let ok3d: bool = retained != 0u64
+        && st_err(|resources|::resources_assign(ipc, reg, 0u64, 1u64, 0u64, 0u64, 0u64), |user|::BUSY)
+        && ist_ok(|ilife|::ipc_close(ipc, 0u64, retained))
+        && st_ok(|resources|::resources_assign(ipc, reg, 0u64, 1u64, 0u64, 0u64, 0u64))
+        && budget_lim(|ibudget|::ipc_budget(ipc, 0u64), 2u64);
+
+    ok1a && ok1b && ok2a && ok2b && ok2c && ok3a && ok3b && ok3c && ok3d
+
+    machine idx_ok(o: |itable|::IndexOutcome) -> bool reaches none {
+        transition o { |itable|::IndexOutcome::Ok { index } -> (true), _ -> (false) }
+    }
+    machine recv_att(o: |itable|::ReceiveOutcome) -> u64 reaches none {
+        transition o { |itable|::ReceiveOutcome::Some { msg } -> check(msg), _ -> (0u64) }
+        machine check(m: |itable|::Message) -> u64 reaches none {
+            transition m.has_attachment { true -> (m.attachment), _ -> (0u64) }
+        }
+    }
+    machine budget_lim(o: |itable|::BudgetOutcome, want: u64) -> bool reaches none {
+        transition o { |itable|::BudgetOutcome::Ok { limit, charged, max_handles, handles } -> (limit == want), _ -> (false) }
+    }
+}
+
+public machine test_resources_all(ipc: @mutable |itable|::Ipc, reg: @mutable |regions|::Regions) -> u64 reaches none {
+    let r1: bool = test_five_family_grow(ipc, reg);
+    let r2: bool = test_subdivision_and_pinning(ipc, reg);
+    transition {
+        !r1 -> (901u64),
+        !r2 -> (902u64),
+        _ -> (0u64)
+    }
+}
