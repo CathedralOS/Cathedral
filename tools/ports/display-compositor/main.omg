@@ -1,6 +1,7 @@
 // Hosted Psi + native verification suite for pure-Omega display compositor
 // presentation staging and request dispatching (presentation.omg + compositor.omg).
 use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_kernel_contracts}/framebuffer.omg;
 use {cathedral_display_contracts}/display.omg;
 use {cathedral_display_contracts}/composition.omg as wire;
 use {cathedral_display_contracts}/pointer.omg as ptr;
@@ -10,6 +11,7 @@ use {cathedral_display_composition}/geometry.omg;
 use {cathedral_display_composition}/tiles.omg;
 use {cathedral_display_composition}/scene.omg;
 use {cathedral_display_composition}/compositor.omg;
+use {cathedral_display_composition}/surface.omg;
 
 public machine entry() reaches none crashes? Trap {
     transition run_all() {
@@ -33,7 +35,11 @@ machine run_all() -> u64 reaches none {
     }
     machine s4() -> u64 reaches none {
         let r4: u64 = test_hosting_and_focus_session();
-        transition r4 == 0u64 { true -> test_pointer_source_batch_and_disconnect(), _ -> (r4) }
+        transition r4 == 0u64 { true -> s5(), _ -> (r4) }
+    }
+    machine s5() -> u64 reaches none {
+        let r5: u64 = test_pointer_source_batch_and_disconnect();
+        transition r5 == 0u64 { true -> test_direct_surface(), _ -> (r5) }
     }
 }
 
@@ -323,5 +329,89 @@ machine test_pointer_source_batch_and_disconnect() -> u64 reaches none {
         && comp.source_incarnation == 0u64 && d_src.count <= |geometry|::MAX_DAMAGE_RECTS {
         true -> (0u64),
         _ -> (501u64)
+    }
+}
+
+// Scenario 6: direct framebuffer surface policy (`INFO`, `CLEAR`, `RECT`, `TEXT`, `BLIT`, BGR readback).
+machine test_direct_surface() -> u64 reaches none {
+    let mutable fb: [u32; 4096]; // 64x64 pixels
+    let empty_pay: [u8; 0] = [];
+    let cfg_res: |surface|::SurfaceOutcome = |surface|::surface_new(64u64, 64u64, 64u64, |framebuffer|::BGR, 4096u64);
+    transition cfg_res {
+        |surface|::SurfaceOutcome::Ok { config } -> run_surface(@config, @mutable fb[..], @empty_pay[..]),
+        _ -> (601u64)
+    }
+
+    machine run_surface(cfg: @|surface|::SurfaceConfig, fb: @mutable [u32], empty_pay: @[u8]) -> u64 reaches none {
+        let w_info: [u64; 6] = [|display|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let b_info: [u8; 48] = |display|::encode_words(@w_info);
+        let r_info: [u64; 6] = |surface|::surface_request(cfg, fb, @b_info[..], empty_pay, false);
+
+        // CLEAR to RGB 0x123456 -> stored as BGR 0x563412, read back as RGB 0x123456.
+        let w_clr: [u64; 6] = [|display|::CLEAR, 0u64, 0u64, 0u64, 0u64, 0x123456u64];
+        let b_clr: [u8; 48] = |display|::encode_words(@w_clr);
+        let r_clr: [u64; 6] = |surface|::surface_request(cfg, fb, @b_clr[..], empty_pay, false);
+        let px_clr: u32 = |surface|::surface_read_pixel(cfg, fb, 10u64, 10u64);
+
+        // RECT at (4, 4, 8, 8) RGB 0xaabbcc.
+        let w_rect: [u64; 6] = [|display|::RECT, 4u64, 4u64, 8u64, 8u64, 0xaabbccu64];
+        let b_rect: [u8; 48] = |display|::encode_words(@w_rect);
+        let r_rect: [u64; 6] = |surface|::surface_request(cfg, fb, @b_rect[..], empty_pay, false);
+        let px_in: u32 = |surface|::surface_read_pixel(cfg, fb, 5u64, 5u64);
+        let px_out: u32 = |surface|::surface_read_pixel(cfg, fb, 3u64, 3u64);
+
+        // BLIT 2x1: first with non-zero alpha in pixel 1 -> rejected atomically (pixel 0 untouched!).
+        let bad_pay: [u8; 8] = [0x11u8, 0x22u8, 0x33u8, 0x00u8, 0x44u8, 0x55u8, 0x66u8, 0x01u8];
+        let good_pay: [u8; 8] = [0x11u8, 0x22u8, 0x33u8, 0x00u8, 0x44u8, 0x55u8, 0x66u8, 0x00u8];
+        let w_blit: [u64; 6] = [|display|::BLIT, 20u64, 20u64, 2u64, 1u64, 0u64];
+        let b_blit: [u8; 48] = |display|::encode_words(@w_blit);
+        let r_bad_blit: [u64; 6] = |surface|::surface_request(cfg, fb, @b_blit[..], @bad_pay[..], true);
+        let px_after_bad: u32 = |surface|::surface_read_pixel(cfg, fb, 20u64, 20u64);
+        let r_good_blit: [u64; 6] = |surface|::surface_request(cfg, fb, @b_blit[..], @good_pay[..], true);
+        let px_b0: u32 = |surface|::surface_read_pixel(cfg, fb, 20u64, 20u64);
+        let px_b1: u32 = |surface|::surface_read_pixel(cfg, fb, 21u64, 20u64);
+
+        // TEXT '!' at (30, 30, scale=1, color=0xffffff) lights up center stroke pixel (32, 30).
+        let excl: [u8; 1] = [33u8];
+        let enc: |display|::TextPacketOutcome = |display|::encode_text(30u64, 30u64, 1u64, 0xffffffu64, @excl[..]);
+        transition r_info[0u64] == 0u64 && r_info[1u64] == 64u64 && r_info[2u64] == 64u64 && r_info[4u64] == |framebuffer|::BGR
+            && r_clr[0u64] == 0u64 && px_clr == 0x123456u32
+            && r_rect[0u64] == 0u64 && px_in == 0xaabbccu32 && px_out == 0x123456u32
+            && r_bad_blit[0u64] == |user|::INVALID_ARGUMENT && px_after_bad == 0x123456u32
+            && r_good_blit[0u64] == 0u64 && px_b0 == 0x332211u32 && px_b1 == 0x665544u32 {
+            true -> check_text(cfg, fb, empty_pay, enc),
+            _ -> (602u64)
+        }
+    }
+
+    machine check_text(
+        cfg: @|surface|::SurfaceConfig,
+        fb: @mutable [u32],
+        empty_pay: @[u8],
+        enc: |display|::TextPacketOutcome
+    ) -> u64 reaches none {
+        transition enc {
+            |display|::TextPacketOutcome::Valid { packet } -> run_text(cfg, fb, empty_pay, packet),
+            _ -> (603u64)
+        }
+    }
+
+    machine run_text(
+        cfg: @|surface|::SurfaceConfig,
+        fb: @mutable [u32],
+        empty_pay: @[u8],
+        packet: [u8; 64]
+    ) -> u64 reaches none {
+        let r_txt: [u64; 6] = |surface|::surface_request(cfg, fb, @packet[..], empty_pay, false);
+        let px_lit: u32 = |surface|::surface_read_pixel(cfg, fb, 32u64, 30u64);
+        let row_src: [u32; 2] = [0x010203u32, 0x040506u32];
+        let row_ok: bool = |surface|::surface_write_row(cfg, fb, 0u64, 63u64, @row_src[..]);
+        let px_r0: u32 = |surface|::surface_read_pixel(cfg, fb, 0u64, 63u64);
+        let px_r1: u32 = |surface|::surface_read_pixel(cfg, fb, 1u64, 63u64);
+        transition r_txt[0u64] == 0u64 && px_lit == 0xffffffu32
+            && row_ok && px_r0 == 0x010203u32 && px_r1 == 0x040506u32 {
+            true -> (0u64),
+            _ -> (604u64)
+        }
     }
 }
