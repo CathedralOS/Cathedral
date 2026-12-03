@@ -1,3 +1,4 @@
+use {omega}/language/core/nat.omg;
 use {runtime}/services/main.omg as services_main;
 // The owner initiates control independently. Complete that connection before
 // asking the broker for service work, so startup cannot consume its setup window.
@@ -7,77 +8,76 @@ use {runtime}/main.omg as runtime_main;
 use {runtime}/time.omg;
 use {runtime}/server/owner.omg;
 
-public machine open(gate: &|kernel|::Gate, context: &mut |main|::Context) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine open(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> u64 reaches none blocks? terminates? {
     context.clock = |kernel|::Kernel::clock(gate);
     let startup: |runtime_main|::Startup = |runtime_main|::start(gate);
     transition startup {
-        |runtime_main|::Startup::Ready { environment } -> block timed(gate, context, environment)
-        |runtime_main|::Startup::Failed { code } -> (code)
+        |runtime_main|::Startup::Ready { environment } -> blocks? timed(gate, context, environment),
+        |runtime_main|::Startup::Failed { code } -> (code),
         |runtime_main|::Startup::InvalidEnvironment -> (|kernel|::INVALID_ARGUMENT)
     }
 }
-machine timed(gate: &|kernel|::Gate, context: &mut |main|::Context, environment: |runtime_main|::Environment) -> u64 reaches |kernel|::Kernel {
+machine timed(gate: @|kernel|::Gate, context: @mutable |main|::Context, environment: |runtime_main|::Environment) -> u64 reaches none blocks? terminates? {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
-        |time|::Tick::Read { value } -> block owner(gate, context, environment, value)
+        |time|::Tick::Read { value } -> blocks? owner(gate, context, environment, value),
         |time|::Tick::Failed { code } -> (code)
     }
 }
-machine owner(gate: &|kernel|::Gate, context: &mut |main|::Context, environment: |runtime_main|::Environment, now: u64) -> u64 reaches |kernel|::Kernel {
-    let status: u64 = block |owner|::open(gate, &mut context.owner, |time|::after(now, 300u64));
+machine owner(gate: @|kernel|::Gate, context: @mutable |main|::Context, environment: |runtime_main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
+    let status: u64 = blocks? |owner|::open(gate, @mutable context.owner, |time|::after(now, 300u64));
     transition status == 0u64 {
-        true -> block broker_time(gate, context, environment)
+        true -> blocks? broker_time(gate, context, environment),
         _ -> refused(gate, true, status)
     }
 }
-machine broker_time(gate: &|kernel|::Gate, context: &mut |main|::Context, environment: |runtime_main|::Environment) -> u64 reaches |kernel|::Kernel {
+machine broker_time(gate: @|kernel|::Gate, context: @mutable |main|::Context, environment: |runtime_main|::Environment) -> u64 reaches none blocks? terminates? {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
-        |time|::Tick::Read { value } -> block broker(gate, context, environment, value)
+        |time|::Tick::Read { value } -> blocks? broker(gate, context, environment, value),
         |time|::Tick::Failed { code } -> (code)
     }
 }
-machine broker(gate: &|kernel|::Gate, context: &mut |main|::Context, environment: |runtime_main|::Environment, now: u64) -> u64 reaches |kernel|::Kernel {
-    let status: u64 = block |services_main|::open(gate, &mut context.services, &environment, |time|::after(now, 300u64));
+machine broker(gate: @|kernel|::Gate, context: @mutable |main|::Context, environment: |runtime_main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
+    let status: u64 = blocks? |services_main|::open(gate, @mutable context.services, @environment, |time|::after(now, 300u64));
     transition status == 0u64 {
-        true -> (0u64)
+        true -> (0u64),
         _ -> refused(gate, false, status)
     }
 }
 // Preserve the transport's status while identifying which independent startup
 // connection failed. Emit only on failure so ordinary handshake timing is unchanged.
-machine refused(gate: &|kernel|::Gate, owner: bool, status: u64) -> u64 reaches |kernel|::Kernel {
+machine refused(gate: @|kernel|::Gate, owner: bool, status: u64) -> u64 reaches none {
     transition owner {
-        true -> owner_failed(gate, status)
+        true -> owner_failed(gate, status),
         _ -> broker_failed(gate, status)
     }
-    machine owner_failed(gate: &|kernel|::Gate, status: u64) -> u64 reaches |kernel|::Kernel {
+    machine owner_failed(gate: @|kernel|::Gate, status: u64) -> u64 reaches none {
         let text: [u8; 64] = "Cathedral chooser: owner handshake failed\n                      ";
-        report(gate, &text, status)
+        report(gate, @text, status)
     }
-    machine broker_failed(gate: &|kernel|::Gate, status: u64) -> u64 reaches |kernel|::Kernel {
+    machine broker_failed(gate: @|kernel|::Gate, status: u64) -> u64 reaches none {
         let text: [u8; 64] = "Cathedral chooser: broker handshake failed\n                     ";
-        report(gate, &text, status)
+        report(gate, @text, status)
     }
 }
-machine report(gate: &|kernel|::Gate, text: &[u8; 64], status: u64) -> u64 reaches |kernel|::Kernel {
-    let mut words: [u64; 8];
-    transition { _ -> pack(gate, text, &mut words, 0u64, status) }
-    machine pack(gate: &|kernel|::Gate, text: &[u8; 64], words: &mut [u64; 8], index: u64, status: u64) -> u64
-        reaches |kernel|::Kernel requires index <= 64u64 {
+machine report(gate: @|kernel|::Gate, text: @[u8; 64], status: u64) -> u64 reaches none {
+    let mutable words: [u64; 8];
+    pack(gate, text, @mutable words, 0u64, status)
+    machine pack(gate: @|kernel|::Gate, text: @[u8; 64], words: @mutable [u64; 8], index: u64, status: u64) -> u64 reaches none requires index <= 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         transition index < 64u64 {
-            true -> byte(gate, text, words, index, status)
+            true -> byte(gate, text, words, index, status),
             _ -> written(gate, words, 64u64, status)
         }
     }
-    machine byte(gate: &|kernel|::Gate, text: &[u8; 64], words: &mut [u64; 8], index: u64 [0..=63], status: u64) -> u64 reaches |kernel|::Kernel {
+    machine byte(gate: @|kernel|::Gate, text: @[u8; 64], words: @mutable [u64; 8], index: u64, status: u64) -> u64 requires index <= 63u64 reaches none terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         words[index / 8u64] = words[index / 8u64] | ((text[index] as u64) << ((index % 8u64) * 8u64));
         transition text[index] == 10u8 {
-            true -> written(gate, words, index + 1u64, status)
+            true -> written(gate, words, index + 1u64, status),
             _ -> pack(gate, text, words, index + 1u64, status)
         }
     }
-    machine written(gate: &|kernel|::Gate, words: &[u64; 8], bytes: u64 [0..=64], status: u64) -> u64 reaches |kernel|::Kernel {
+    machine written(gate: @|kernel|::Gate, words: @[u64; 8], bytes: u64, status: u64) -> u64 requires bytes <= 64u64 reaches none {
         let ignored: u64 = |kernel|::Kernel::write(gate, words, bytes);
         status
     }

@@ -1,53 +1,54 @@
 // Bound the declared rows before reading; never expose page padding to the app.
+use {omega}/language/core/nat.omg;
 use {app}/operations.omg;
 use {runtime}/kernel.omg;
 use {protocol}/storage/entries.omg;
-public machine receive(gate: &|kernel|::Gate, exchange: &mut |operations|::Exchange, object: u64, limit: u64, after: u64) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine receive(gate: @|kernel|::Gate, exchange: @mutable |operations|::Exchange, object: u64, limit: u64, after: u64) -> u64 reaches none blocks? terminates? {
     transition limit > 0u64 && limit <= 4080u64 && exchange.frame[0] == 0u64
         && exchange.frame[1] > 0u64 && exchange.frame[1] <= 51u64 && exchange.frame[2] > after {
-        true -> block extent(gate, exchange, object, limit, after)
+        true -> blocks? extent(gate, exchange, object, limit, after),
         _ -> (|kernel|::IO_ERROR)
     }
-    machine extent(gate: &|kernel|::Gate, exchange: &mut |operations|::Exchange, object: u64, limit: u64, after: u64) -> u64 reaches |kernel|::Kernel requires exchange.frame[1] <= 51u64 {
+    machine extent(gate: @|kernel|::Gate, exchange: @mutable |operations|::Exchange, object: u64, limit: u64, after: u64) -> u64 reaches none requires exchange.frame[1] <= 51u64 blocks? terminates? {
         let bytes: u64 = exchange.frame[1] * 80u64;
         transition bytes <= limit {
-            true -> block copy(gate, exchange, object, bytes, after)
+            true -> blocks? copy(gate, exchange, object, bytes, after),
             _ -> (|kernel|::IO_ERROR)
         }
     }
-    machine copy(gate: &|kernel|::Gate, exchange: &mut |operations|::Exchange, object: u64, bytes: u64, after: u64) -> u64 reaches |kernel|::Kernel {
-        let status: u64 = block chunk(gate, exchange, object, bytes, 0u64);
-        transition status == 0u64 && |entries|::valid(&exchange.payload, exchange.frame[1], after, exchange.frame[2]) {
-            true -> accepted(exchange, bytes)
+    machine copy(gate: @|kernel|::Gate, exchange: @mutable |operations|::Exchange, object: u64, bytes: u64, after: u64) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? chunk(gate, exchange, object, bytes, 0u64);
+        transition status == 0u64 && |entries|::valid(@exchange.payload, exchange.frame[1], after, exchange.frame[2]) {
+            true -> accepted(exchange, bytes),
             _ -> (|kernel|::IO_ERROR)
         }
     }
-    machine accepted(exchange: &mut |operations|::Exchange, bytes: u64) -> u64 { exchange.payload_bytes = bytes; 0u64 }
+    machine accepted(exchange: @mutable |operations|::Exchange, bytes: u64) -> u64 { exchange.payload_bytes = bytes; 0u64 }
 }
-machine chunk(gate: &|kernel|::Gate, exchange: &mut |operations|::Exchange, object: u64, bytes: u64, offset: u64) -> u64 reaches |kernel|::Kernel {
+machine chunk(gate: @|kernel|::Gate, exchange: @mutable |operations|::Exchange, object: u64, bytes: u64, offset: u64) -> u64 reaches none blocks? terminates? {
     transition offset < 510u64 && offset * 8u64 < bytes {
-        true -> block read(gate, exchange, object, bytes, offset)
+        true -> blocks? read(gate, exchange, object, bytes, offset),
         _ -> (0u64)
     }
-    machine read(gate: &|kernel|::Gate, exchange: &mut |operations|::Exchange, object: u64, bytes: u64, offset: u64) -> u64 reaches |kernel|::Kernel requires offset < 510u64 {
-        let mut words: [u64; 8];
-        let status: u64 = block |kernel|::Kernel::object_read(gate, object, offset, &mut words, 8u64);
+    machine read(gate: @|kernel|::Gate, exchange: @mutable |operations|::Exchange, object: u64, bytes: u64, offset: u64) -> u64 reaches none requires offset < 510u64 blocks? terminates? {
+        let mutable words: [u64; 8];
+        let status: u64 = blocks? |kernel|::Kernel::object_read(gate, object, offset, @mutable words, 8u64);
         transition status == 0u64 {
-            true -> block copied(gate, exchange, object, bytes, offset, &words)
+            true -> blocks? copied(gate, exchange, object, bytes, offset, @words),
             _ -> (status)
         }
     }
-    machine copied(gate: &|kernel|::Gate, exchange: &mut |operations|::Exchange, object: u64, bytes: u64, offset: u64, words: &[u64; 8]) -> u64 reaches |kernel|::Kernel requires offset < 510u64 {
+    machine copied(gate: @|kernel|::Gate, exchange: @mutable |operations|::Exchange, object: u64, bytes: u64, offset: u64, words: @[u64; 8]) -> u64 reaches none requires offset < 510u64 blocks? terminates? {
         unpack(exchange, words, bytes, offset, 0u64);
-        transition { _ -> block chunk(gate, exchange, object, bytes, offset + 8u64) }
+        transition { _ -> blocks? chunk(gate, exchange, object, bytes, offset + 8u64) }
     }
 }
-machine unpack(exchange: &mut |operations|::Exchange, words: &[u64; 8], bytes: u64, offset: u64 [0..=509], i: u64) {
+machine unpack(exchange: @mutable |operations|::Exchange, words: @[u64; 8], bytes: u64, offset: u64, i: u64) requires offset <= 509u64 && i <= 8u64 terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
     transition i < 8u64 && offset + i < 510u64 && (offset + i) * 8u64 < bytes {
-        true -> word(exchange, words, bytes, offset, i)
+        true -> word(exchange, words, bytes, offset, i),
         _ -> done()
     }
-    machine word(exchange: &mut |operations|::Exchange, words: &[u64; 8], bytes: u64, offset: u64 [0..=509], i: u64) requires i < 8u64 && offset + i < 510u64 {
+    machine word(exchange: @mutable |operations|::Exchange, words: @[u64; 8], bytes: u64, offset: u64, i: u64) requires offset <= 509u64 && i < 8u64 && offset + i < 510u64 terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
         exchange.payload[offset + i] = words[i];
         transition { _ -> unpack(exchange, words, bytes, offset, i + 1u64) }
     }
