@@ -142,7 +142,7 @@ def main():
             command.append("--resume")
         run(command, cwd=project)
     elif arguments.action == "test":
-        test_args = ["run", "build.omg"] if cli.build_manifest else ["run", "--both", "main.omg"]
+        test_args = ["run", "--psi-work-budget", "200000000", "build.omg"] if cli.build_manifest else ["run", "--both", "main.omg"]
         try:
             result = run([compiler, *test_args], cwd=project,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
