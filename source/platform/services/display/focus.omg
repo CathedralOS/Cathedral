@@ -1,0 +1,538 @@
+// Attenuated keyboard routing grants and held-key cancellation barriers
+// matching source-rs/platform/services/display/composition/input/focus/{focus.rs,events.rs}.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_display_contracts}/interaction.omg;
+use {cathedral_input_contracts}/input.omg;
+use geometry.omg;
+use scene.omg;
+use hosting.omg;
+
+const MAX_U64: u64 = 0xffffffffffffffffu64;
+const MAX_CLIENTS: u64 = 3u64;
+const MAX_QUEUE: u64 = 8u64;
+
+public data FocusGrant [copy] {
+    active: bool;
+    token: u64;
+    incarnation: u64;
+    has_parent: bool;
+    parent: u64;
+    mask: u64;
+    delegate: bool;
+}
+
+public data FocusQueue [copy] {
+    events: [[u64; 6]; 8];
+    len: u64;
+}
+
+public data Focus [copy] {
+    grants: [FocusGrant; 3];
+    queues: [FocusQueue; 3];
+    has_active: bool;
+    active: u64;
+    epoch: u64;
+    held: u64;
+    suppressed: u64;
+}
+
+public data FocusEventOutcome [copy] {
+    case Event(words: [u64; 6]);
+    case None;
+}
+
+data GrantOutcome [copy] {
+    case Ok(grant: FocusGrant);
+    case Err(code: u64);
+}
+
+machine empty_grant() -> FocusGrant reaches none {
+    (FocusGrant {
+        active: false,
+        token: 0u64,
+        incarnation: 0u64,
+        has_parent: false,
+        parent: 0u64,
+        mask: 0u64,
+        delegate: false
+    })
+}
+
+machine empty_queue() -> FocusQueue reaches none {
+    let mutable events: [[u64; 6]; 8];
+    (FocusQueue { events: events, len: 0u64 })
+}
+
+public machine focus_empty() -> Focus reaches none {
+    (Focus {
+        grants: [empty_grant(), empty_grant(), empty_grant()],
+        queues: [empty_queue(), empty_queue(), empty_queue()],
+        has_active: false,
+        active: 0u64,
+        epoch: 0u64,
+        held: 0u64,
+        suppressed: 0u64
+    })
+}
+
+machine focus_clear(focus: @mutable Focus, client: u64) reaches none
+requires client < MAX_CLIENTS
+{
+    let g: FocusGrant = focus.grants[client];
+    let mutable q: FocusQueue = empty_queue();
+    transition g.active && g.token != 0u64 {
+        true -> emit_lost(focus, client, q, g.token),
+        false -> store_empty(focus, client, q)
+    }
+    machine emit_lost(focus: @mutable Focus, client: u64, q: FocusQueue, token: u64) reaches none
+    requires client < MAX_CLIENTS
+    {
+        let mutable nq: FocusQueue = q;
+        nq.events[0u64] = |interaction|::focus_lost(token);
+        nq.len = 1u64;
+        focus.queues[client] = nq;
+    }
+    machine store_empty(focus: @mutable Focus, client: u64, q: FocusQueue) reaches none
+    requires client < MAX_CLIENTS
+    {
+        focus.queues[client] = q;
+    }
+}
+
+machine focus_switch(focus: @mutable Focus, has_target: bool, target: u64) reaches none {
+    let same: bool = (focus.has_active == has_target) && (!has_target || focus.active == target);
+    transition same {
+        true -> {},
+        false -> do_switch(focus, has_target, target)
+    }
+    machine do_switch(focus: @mutable Focus, has_target: bool, target: u64) reaches none {
+        let had: bool = focus.has_active;
+        let old: u64 = focus.active;
+        clear_old(focus, had, old);
+        focus.suppressed = focus.suppressed | focus.held;
+        focus.has_active = has_target;
+        focus.active = target;
+    }
+    machine clear_old(focus: @mutable Focus, had: bool, old: u64) reaches none {
+        transition had && old < MAX_CLIENTS {
+            true -> focus_clear(focus, old),
+            false -> {}
+        }
+    }
+}
+
+machine focus_mint(focus: @mutable Focus, client: u64, has_parent: bool, parent: u64, mask: u64, delegate: bool, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none {
+    let ep: u64 = focus.epoch;
+    transition client < MAX_CLIENTS && mask != 0u64 && (mask & ~|interaction|::KEY_MASK) == 0u64 {
+        true -> check_vis(focus, client, has_parent, parent, mask, delegate, clients, ep),
+        false -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
+    }
+    machine check_vis(focus: @mutable Focus, client: u64, has_parent: bool, parent: u64, mask: u64, delegate: bool, clients: @[|scene|::Client; 3], ep: u64) -> |hosting|::TokenOutcome reaches none
+    requires client < MAX_CLIENTS
+    {
+        let vis: bool = clients[client].visible;
+        let inc: u64 = clients[client].incarnation;
+        transition vis {
+            true -> check_ep(focus, client, has_parent, parent, mask, delegate, inc, ep),
+            _ -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
+        }
+    }
+    machine check_ep(focus: @mutable Focus, client: u64, has_parent: bool, parent: u64, mask: u64, delegate: bool, inc: u64, ep: u64) -> |hosting|::TokenOutcome reaches none
+    requires client < MAX_CLIENTS
+    {
+        transition ep < MAX_U64 {
+            true -> commit(focus, client, has_parent, parent, mask, delegate, inc, ep),
+            false -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
+        }
+    }
+    machine commit(focus: @mutable Focus, client: u64, has_parent: bool, parent: u64, mask: u64, delegate: bool, inc: u64, ep: u64) -> |hosting|::TokenOutcome reaches none
+    requires client < MAX_CLIENTS && ep < MAX_U64
+    {
+        let next_ep: u64 = ep + 1u64;
+        focus.epoch = next_ep;
+        focus.grants[client] = FocusGrant {
+            active: true,
+            token: next_ep,
+            incarnation: inc,
+            has_parent: has_parent,
+            parent: parent,
+            mask: mask,
+            delegate: delegate
+        };
+        (|hosting|::TokenOutcome::Ok { token: next_ep })
+    }
+}
+
+machine focus_owned(focus: @Focus, client: u64, token: u64, clients: @[|scene|::Client; 3]) -> GrantOutcome reaches none {
+    transition client < MAX_CLIENTS {
+        true -> check(focus, client, token, clients),
+        false -> (GrantOutcome::Err { code: |user|::DENIED })
+    }
+    machine check(focus: @Focus, client: u64, token: u64, clients: @[|scene|::Client; 3]) -> GrantOutcome reaches none
+    requires client < MAX_CLIENTS
+    {
+        let g: FocusGrant = focus.grants[client];
+        transition g.active && g.token == token && g.incarnation == clients[client].incarnation {
+            true -> (GrantOutcome::Ok { grant: g }),
+            false -> (GrantOutcome::Err { code: |user|::DENIED })
+        }
+    }
+}
+
+machine parent_matches(g: FocusGrant, tp: |hosting|::ParentOutcome) -> bool reaches none {
+    transition tp {
+        |hosting|::ParentOutcome::None -> (!g.has_parent),
+        |hosting|::ParentOutcome::Some { parent } -> (g.has_parent && g.parent == parent)
+    }
+}
+
+machine focus_valid(focus: @Focus, client: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> bool reaches none {
+    walk(focus, client, tree, clients, 0u64)
+    machine walk(focus: @Focus, cur: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3], step: u64) -> bool reaches none
+    requires step <= MAX_CLIENTS
+    terminates by step -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+    {
+        transition step < MAX_CLIENTS && cur < MAX_CLIENTS {
+            true -> check_one(focus, cur, tree, clients, step),
+            false -> (false)
+        }
+        machine check_one(focus: @Focus, cur: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3], step: u64) -> bool reaches none
+        requires step < MAX_CLIENTS && cur < MAX_CLIENTS
+        terminates by step -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            let g: FocusGrant = focus.grants[cur];
+            let c: |scene|::Client = clients[cur];
+            let tp: |hosting|::ParentOutcome = |hosting|::tree_parent(tree, cur);
+            transition g.active
+                && g.incarnation == c.incarnation
+                && c.visible
+                && |geometry|::rect_valid(c.scope)
+                && parent_matches(g, tp)
+            {
+                true -> ascend(focus, g, tree, clients, step),
+                false -> (false)
+            }
+        }
+        machine ascend(focus: @Focus, g: FocusGrant, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3], step: u64) -> bool reaches none
+        requires step < MAX_CLIENTS
+        terminates by step -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            transition g.has_parent {
+                false -> (true),
+                true -> walk(focus, g.parent, tree, clients, step + 1u64)
+            }
+        }
+    }
+}
+
+public machine focus_revoke_branch(focus: @mutable Focus, client: u64, tree: @|hosting|::Tree) reaches none {
+    maybe_drop_active(focus, client, tree);
+    walk(focus, client, tree, 0u64)
+    machine maybe_drop_active(focus: @mutable Focus, client: u64, tree: @|hosting|::Tree) reaches none {
+        transition focus.has_active && |hosting|::tree_within(tree, client, focus.active) {
+            true -> focus_switch(focus, false, 0u64),
+            false -> {}
+        }
+    }
+    machine walk(focus: @mutable Focus, client: u64, tree: @|hosting|::Tree, d: u64) reaches none
+    requires d <= MAX_CLIENTS
+    terminates by d -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+    {
+        transition d < MAX_CLIENTS {
+            true -> step_d(focus, client, tree, d),
+            false -> {}
+        }
+        machine step_d(focus: @mutable Focus, client: u64, tree: @|hosting|::Tree, d: u64) reaches none
+        requires d < MAX_CLIENTS
+        terminates by d -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            clear_if_within(focus, client, tree, d);
+            walk(focus, client, tree, d + 1u64)
+        }
+        machine clear_if_within(focus: @mutable Focus, client: u64, tree: @|hosting|::Tree, d: u64) reaches none
+        requires d < MAX_CLIENTS
+        {
+            let active: bool = focus.grants[d].active;
+            transition |hosting|::tree_within(tree, client, d) && active {
+                true -> do_clear(focus, d),
+                false -> {}
+            }
+        }
+        machine do_clear(focus: @mutable Focus, d: u64) reaches none
+        requires d < MAX_CLIENTS
+        {
+            focus_clear(focus, d);
+            focus.grants[d] = empty_grant();
+        }
+    }
+}
+
+public machine focus_root_grant(focus: @mutable Focus, client: u64, mask: u64, delegate: bool, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none {
+    transition client < MAX_CLIENTS {
+        true -> check_root(focus, client, mask, delegate, tree, clients),
+        false -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
+    }
+    machine check_root(focus: @mutable Focus, client: u64, mask: u64, delegate: bool, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none
+    requires client < MAX_CLIENTS
+    {
+        transition |hosting|::tree_parent(tree, client) {
+            |hosting|::ParentOutcome::None -> grant_root(focus, client, mask, delegate, tree, clients),
+            |hosting|::ParentOutcome::Some { parent } -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
+        }
+    }
+    machine grant_root(focus: @mutable Focus, client: u64, mask: u64, delegate: bool, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none
+    requires client < MAX_CLIENTS
+    {
+        focus_revoke_branch(focus, client, tree);
+        focus_mint(focus, client, false, 0u64, mask, delegate, clients)
+    }
+}
+
+public machine focus_delegate(focus: @mutable Focus, host: u64, token: u64, child: u64, mask: u64, delegate: bool, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none {
+    transition focus_owned(focus, host, token, clients) {
+        GrantOutcome::Ok { grant } -> check_child(focus, host, grant, child, mask, delegate, tree, clients),
+        GrantOutcome::Err { code } -> (|hosting|::TokenOutcome::Err { code: code })
+    }
+    machine check_child(focus: @mutable Focus, host: u64, grant: FocusGrant, child: u64, mask: u64, delegate: bool, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none {
+        transition child < MAX_CLIENTS && grant.delegate && (mask & ~grant.mask) == 0u64 {
+            true -> check_parent(focus, host, child, mask, delegate, tree, clients),
+            false -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
+        }
+    }
+    machine check_parent(focus: @mutable Focus, host: u64, child: u64, mask: u64, delegate: bool, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none
+    requires child < MAX_CLIENTS
+    {
+        transition |hosting|::tree_parent(tree, child) {
+            |hosting|::ParentOutcome::Some { parent } -> check_eq(focus, host, parent, child, mask, delegate, tree, clients),
+            |hosting|::ParentOutcome::None -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
+        }
+    }
+    machine check_eq(focus: @mutable Focus, host: u64, parent: u64, child: u64, mask: u64, delegate: bool, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none
+    requires child < MAX_CLIENTS
+    {
+        transition parent == host {
+            true -> commit(focus, host, child, mask, delegate, tree, clients),
+            false -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
+        }
+    }
+    machine commit(focus: @mutable Focus, host: u64, child: u64, mask: u64, delegate: bool, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none
+    requires child < MAX_CLIENTS
+    {
+        focus_revoke_branch(focus, child, tree);
+        focus_mint(focus, child, true, host, mask, delegate, clients)
+    }
+}
+
+public machine focus_select(focus: @mutable Focus, caller: u64, token: u64, target: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |scene|::StatusOutcome reaches none {
+    transition focus_owned(focus, caller, token, clients) {
+        GrantOutcome::Ok { grant } -> check_sel(focus, caller, grant, target, tree, clients),
+        GrantOutcome::Err { code } -> (|scene|::StatusOutcome::Err { code: code })
+    }
+    machine check_sel(focus: @mutable Focus, caller: u64, grant: FocusGrant, target: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |scene|::StatusOutcome reaches none {
+        let ok_delegate: bool = target == caller || grant.delegate;
+        let active_in_subtree: bool = focus.has_active && |hosting|::tree_within(tree, caller, focus.active);
+        transition target < MAX_CLIENTS
+            && |hosting|::tree_within(tree, caller, target)
+            && ok_delegate
+            && focus_valid(focus, target, tree, clients)
+            && active_in_subtree
+        {
+            true -> do_sel(focus, target),
+            false -> (|scene|::StatusOutcome::Err { code: |user|::DENIED })
+        }
+    }
+    machine do_sel(focus: @mutable Focus, target: u64) -> |scene|::StatusOutcome reaches none {
+        focus_switch(focus, true, target);
+        (|scene|::StatusOutcome::Ok)
+    }
+}
+
+public machine focus_click(focus: @mutable Focus, has_target: bool, target: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) reaches none {
+    walk(focus, has_target, target, tree, clients, 0u64)
+    machine walk(focus: @mutable Focus, has_cur: bool, cur: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3], step: u64) reaches none
+    requires step <= MAX_CLIENTS
+    terminates by step -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+    {
+        transition step < MAX_CLIENTS && has_cur && cur < MAX_CLIENTS {
+            true -> check_cur(focus, cur, tree, clients, step),
+            false -> focus_switch(focus, false, 0u64)
+        }
+        machine check_cur(focus: @mutable Focus, cur: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3], step: u64) reaches none
+        requires step < MAX_CLIENTS && cur < MAX_CLIENTS
+        terminates by step -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            transition focus_valid(focus, cur, tree, clients) {
+                true -> focus_switch(focus, true, cur),
+                false -> climb(focus, cur, tree, clients, step)
+            }
+        }
+        machine climb(focus: @mutable Focus, cur: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3], step: u64) reaches none
+        requires step < MAX_CLIENTS && cur < MAX_CLIENTS
+        terminates by step -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            transition |hosting|::tree_parent(tree, cur) {
+                |hosting|::ParentOutcome::Some { parent } -> walk(focus, true, parent, tree, clients, step + 1u64),
+                |hosting|::ParentOutcome::None -> focus_switch(focus, false, 0u64)
+            }
+        }
+    }
+}
+
+public machine focus_revoke(focus: @mutable Focus, client: u64, token: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) -> |scene|::StatusOutcome reaches none {
+    transition focus_owned(focus, client, token, clients) {
+        GrantOutcome::Ok { grant } -> do_rev(focus, client, tree),
+        GrantOutcome::Err { code } -> (|scene|::StatusOutcome::Err { code: code })
+    }
+    machine do_rev(focus: @mutable Focus, client: u64, tree: @|hosting|::Tree) -> |scene|::StatusOutcome reaches none {
+        focus_revoke_branch(focus, client, tree);
+        (|scene|::StatusOutcome::Ok)
+    }
+}
+
+public machine focus_source_lost(focus: @mutable Focus) reaches none {
+    focus_switch(focus, false, 0u64);
+    focus.suppressed = focus.suppressed | focus.held;
+}
+
+public machine focus_key(focus: @mutable Focus, event: |input|::Event, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) reaches none {
+    transition event.key == |input|::RESET {
+        true -> focus_source_lost(focus),
+        false -> check_range(focus, event, tree, clients)
+    }
+    machine check_range(focus: @mutable Focus, event: |input|::Event, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) reaches none {
+        transition event.key >= |input|::UP && event.key <= |input|::ENTER {
+            true -> handle_key(focus, event, tree, clients),
+            false -> {}
+        }
+    }
+    machine handle_key(focus: @mutable Focus, event: |input|::Event, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) reaches none
+    requires event.key >= |input|::UP && event.key <= |input|::ENTER
+    {
+        let shift: u64 = (event.key - 1u8) as u64;
+        let bit: u64 = 1u64 << shift;
+        transition event.state == |input|::RELEASE {
+            true -> on_release(focus, event, bit, tree, clients),
+            false -> on_press(focus, event, bit, tree, clients)
+        }
+    }
+    machine on_release(focus: @mutable Focus, event: |input|::Event, bit: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) reaches none {
+        focus.held = focus.held & ~bit;
+        transition (focus.suppressed & bit) != 0u64 {
+            true -> clear_sup(focus, bit),
+            false -> route_active(focus, event, bit, tree, clients)
+        }
+        machine clear_sup(focus: @mutable Focus, bit: u64) reaches none {
+            focus.suppressed = focus.suppressed & ~bit;
+        }
+    }
+    machine on_press(focus: @mutable Focus, event: |input|::Event, bit: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) reaches none {
+        focus.held = focus.held | bit;
+        transition (focus.suppressed & bit) != 0u64 {
+            true -> {},
+            false -> route_active(focus, event, bit, tree, clients)
+        }
+    }
+    machine route_active(focus: @mutable Focus, event: |input|::Event, bit: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) reaches none {
+        let act: u64 = focus.active;
+        transition focus.has_active && act < MAX_CLIENTS {
+            true -> check_valid(focus, act, event, bit, tree, clients),
+            false -> {}
+        }
+    }
+    machine check_valid(focus: @mutable Focus, client: u64, event: |input|::Event, bit: u64, tree: @|hosting|::Tree, clients: @[|scene|::Client; 3]) reaches none
+    requires client < MAX_CLIENTS
+    {
+        transition focus_valid(focus, client, tree, clients) {
+            true -> enqueue(focus, client, event, bit),
+            false -> focus_switch(focus, false, 0u64)
+        }
+    }
+    machine enqueue(focus: @mutable Focus, client: u64, event: |input|::Event, bit: u64) reaches none
+    requires client < MAX_CLIENTS
+    {
+        let g: FocusGrant = focus.grants[client];
+        transition g.active && (g.mask & bit) != 0u64 {
+            true -> push_or_overflow(focus, client, event, g.token),
+            false -> {}
+        }
+    }
+    machine push_or_overflow(focus: @mutable Focus, client: u64, event: |input|::Event, token: u64) reaches none
+    requires client < MAX_CLIENTS
+    {
+        let mutable q: FocusQueue = focus.queues[client];
+        let qlen: u64 = q.len;
+        transition qlen < MAX_QUEUE {
+            true -> store_ev(focus, client, q, qlen, event, token),
+            false -> overflow(focus, client)
+        }
+        machine store_ev(focus: @mutable Focus, client: u64, q: FocusQueue, qlen: u64, event: |input|::Event, token: u64) reaches none
+        requires client < MAX_CLIENTS && qlen < MAX_QUEUE
+        {
+            let mutable nq: FocusQueue = q;
+            nq.events[qlen] = |interaction|::key_event(event.key, event.state, token);
+            nq.len = qlen + 1u64;
+            focus.queues[client] = nq;
+        }
+        machine overflow(focus: @mutable Focus, client: u64) reaches none
+        requires client < MAX_CLIENTS
+        {
+            focus_clear(focus, client);
+            focus.suppressed = focus.suppressed | focus.held;
+        }
+    }
+}
+
+public machine focus_next(focus: @mutable Focus, client: u64) -> FocusEventOutcome reaches none
+requires client < MAX_CLIENTS
+{
+    let mutable q: FocusQueue = focus.queues[client];
+    let cur_len: u64 = q.len;
+    transition cur_len > 0u64 && cur_len <= MAX_QUEUE {
+        true -> take(focus, client, q, cur_len),
+        false -> (FocusEventOutcome::None)
+    }
+    machine take(focus: @mutable Focus, client: u64, q: FocusQueue, cur_len: u64) -> FocusEventOutcome reaches none
+    requires client < MAX_CLIENTS && cur_len > 0u64 && cur_len <= MAX_QUEUE
+    {
+        let mutable nq: FocusQueue = q;
+        let first: [u64; 6] = nq.events[0u64];
+        shift_left(@mutable nq, cur_len, 1u64);
+        nq.len = cur_len - 1u64;
+        focus.queues[client] = nq;
+        (FocusEventOutcome::Event { words: first })
+    }
+    machine shift_left(q: @mutable FocusQueue, cur_len: u64, i: u64) reaches none
+    requires cur_len <= MAX_QUEUE && i >= 1u64 && i <= MAX_QUEUE
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
+    {
+        transition i < cur_len {
+            true -> step_s(q, cur_len, i),
+            false -> {}
+        }
+        machine step_s(q: @mutable FocusQueue, cur_len: u64, i: u64) reaches none
+        requires cur_len <= MAX_QUEUE && i >= 1u64 && i < cur_len
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
+        {
+            q.events[i - 1u64] = q.events[i];
+            shift_left(q, cur_len, i + 1u64)
+        }
+    }
+}
+
+public machine focus_state(focus: @Focus) -> [u64; 6] reaches none {
+    transition focus.has_active && focus.active < MAX_CLIENTS {
+        true -> active_words(focus, focus.active),
+        false -> ([0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+    }
+    machine active_words(focus: @Focus, c: u64) -> [u64; 6] reaches none
+    requires c < MAX_CLIENTS
+    {
+        let g: FocusGrant = focus.grants[c];
+        let tok: u64 = grant_tok(g);
+        ([0u64, c + 1u64, tok, 0u64, 0u64, 0u64])
+    }
+    machine grant_tok(g: FocusGrant) -> u64 reaches none {
+        transition g.active { true -> (g.token), false -> (0u64) }
+    }
+}

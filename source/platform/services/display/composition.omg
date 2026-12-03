@@ -1,0 +1,121 @@
+// Top-level row scanout composition: background -> labels -> tiles -> clients -> cursors,
+// matching source-rs/platform/services/display/composition/composition.rs.
+use {omega}/language/core/nat.omg;
+use geometry.omg;
+use labels.omg;
+use tiles.omg;
+use scene.omg;
+use router.omg;
+
+const MAX_ROW_LEN: u64 = 65536u64;
+
+machine min_u64(a: u64, b: u64) -> u64 reaches none
+ensures result <= a && result <= b
+{
+    transition a <= b { true -> (a), false -> (b) }
+}
+
+machine max_u64(a: u64, b: u64) -> u64 reaches none
+ensures result >= a && result >= b
+{
+    transition a >= b { true -> (a), false -> (b) }
+}
+
+public machine composition_paint_row(
+    background: u32,
+    lbls: @|labels|::Labels,
+    tile_set: @|tiles|::Tiles,
+    clients: @[|scene|::Client; 3],
+    pointers: @|router|::Router,
+    x: u64,
+    y: u64,
+    row: @mutable [u32]
+) reaches none
+requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+{
+    fill_bg(row, background, 0u64);
+    |labels|::labels_paint_row(lbls, x, y, row);
+    |tiles|::tiles_paint_row(tile_set, x, y, row);
+    |scene|::client_paint_row(@clients[0u64], x, y, row);
+    |scene|::client_paint_row(@clients[1u64], x, y, row);
+    |scene|::client_paint_row(@clients[2u64], x, y, row);
+    let bounds: [|geometry|::Rect; 2] = |router|::router_cursor_bounds(pointers);
+    paint_cursor(pointers, clients, bounds[0u64], x, y, row);
+    paint_cursor(pointers, clients, bounds[1u64], x, y, row)
+    machine fill_bg(row: @mutable [u32], color: u32, i: u64) reaches none
+    requires row.length <= MAX_ROW_LEN && i <= row.length
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+    {
+        transition i < row.length {
+            true -> step_bg(row, color, i),
+            false -> {}
+        }
+        machine step_bg(row: @mutable [u32], color: u32, i: u64) reaches none
+        requires row.length <= MAX_ROW_LEN && i < row.length
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+        {
+            row[i] = color;
+            fill_bg(row, color, i + 1u64)
+        }
+    }
+    machine paint_cursor(pointers: @|router|::Router, clients: @[|scene|::Client; 3], cursor: |geometry|::Rect, x: u64, y: u64, row: @mutable [u32]) reaches none
+    requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+    {
+        transition cursor.w != 0u64 && cursor.h != 0u64
+            && cursor.x <= 0x0000ffffffffffffu64 && cursor.w <= 0x0000ffffffffffffu64
+            && y >= cursor.y && y - cursor.y < cursor.h
+        {
+            true -> span(pointers, clients, cursor, x, y, row),
+            false -> {}
+        }
+        machine span(pointers: @|router|::Router, clients: @[|scene|::Client; 3], cursor: |geometry|::Rect, x: u64, y: u64, row: @mutable [u32]) reaches none
+        requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+            && cursor.x <= 0x0000ffffffffffffu64 && cursor.w <= 0x0000ffffffffffffu64
+        {
+            let s0: u64 = max_u64(x, cursor.x);
+            let s1: u64 = min_u64(x + row.length, cursor.x + cursor.w);
+            transition s0 < s1 {
+                true -> checked_walk(pointers, clients, x, y, s0 - x, s1 - x, row),
+                false -> {}
+            }
+        }
+        machine checked_walk(pointers: @|router|::Router, clients: @[|scene|::Client; 3], x: u64, y: u64, p0: u64, p1: u64, row: @mutable [u32]) reaches none
+        requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+        {
+            transition p0 < p1 && p1 <= row.length {
+                true -> walk_px(pointers, clients, x, y, p0, p1, row),
+                false -> {}
+            }
+        }
+        machine walk_px(pointers: @|router|::Router, clients: @[|scene|::Client; 3], x: u64, y: u64, pos: u64, end_pos: u64, row: @mutable [u32]) reaches none
+        requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN && pos <= end_pos && end_pos <= row.length
+        terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+        {
+            transition pos < end_pos {
+                true -> step_px(pointers, clients, x, y, pos, end_pos, row),
+                false -> {}
+            }
+            machine step_px(pointers: @|router|::Router, clients: @[|scene|::Client; 3], x: u64, y: u64, pos: u64, end_pos: u64, row: @mutable [u32]) reaches none
+            requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN && pos < end_pos && end_pos <= row.length
+            terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+            {
+                let px_out: |scene|::PixelOutcome = |router|::router_pixel(pointers, x + pos, y, clients);
+                apply_px(px_out, pos, row);
+                walk_px(pointers, clients, x, y, pos + 1u64, end_pos, row)
+            }
+            machine apply_px(px_out: |scene|::PixelOutcome, pos: u64, row: @mutable [u32]) reaches none
+            requires pos < row.length
+            {
+                transition px_out {
+                    |scene|::PixelOutcome::Color { rgb } -> write_px(rgb, pos, row),
+                    |scene|::PixelOutcome::Transparent -> {}
+                }
+                machine write_px(rgb: u32, pos: u64, row: @mutable [u32]) reaches none
+                requires pos < row.length
+                {
+                    row[pos] = rgb;
+                }
+            }
+        }
+    }
+}
