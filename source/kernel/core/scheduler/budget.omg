@@ -1,0 +1,391 @@
+// Persistent hierarchical CPU accounts matching
+// source-rs/kernel/core/scheduler/budget/budget.rs.
+// Charges the running ancestor chain, refills idle accounts lazily, and
+// reopens exhausted gates via the indexed repayment deadline heap.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use wide.omg;
+use deadlines.omg;
+use shares.omg;
+
+public const MAX_SLOTS: u64 = |deadlines|::MAX_SLOTS; // 32
+public const PERIOD_US: u64 = |user|::CPU_REFILL_PERIOD_US; // 100_000
+
+public data CpuReport [copy] {
+    direct_us: u64;
+    subtree_us: u64;
+    throttles: u64;
+}
+
+public data BudgetAccount [copy] {
+    limit: u64;
+    credit: |wide|::I128;
+    updated: u64;
+    report: CpuReport;
+}
+
+public data Budgets [copy] {
+    limit: u64;
+    accounts: [BudgetAccount; 32];
+    repayments: |deadlines|::Deadlines;
+    has_last: bool;
+    last: u64;
+    elapsed: u64;
+}
+
+machine report_empty() -> CpuReport reaches none {
+    CpuReport { direct_us: 0u64, subtree_us: 0u64, throttles: 0u64 }
+}
+
+public machine budgets_new(limit: u64) -> Budgets
+requires limit <= MAX_SLOTS
+reaches none {
+    let accounts: [BudgetAccount; 32];
+    Budgets {
+        limit: limit,
+        accounts: accounts,
+        repayments: |deadlines|::deadlines_new(limit),
+        has_last: false,
+        last: 0u64,
+        elapsed: 0u64,
+    }
+}
+
+machine max_credit(limit_us: u64) -> |wide|::I128 reaches none {
+    |wide|::i128_pos(|wide|::u128_mul_u64(limit_us, PERIOD_US))
+}
+
+public machine budgets_configure(b: @mutable Budgets, limits: @[u64]) -> bool reaches none {
+    transition b.has_last || limits.length > MAX_SLOTS || (limits.length != 0u64 && limits.length != b.limit) || b.limit > MAX_SLOTS {
+        true -> (false),
+        _ -> check_all(b, limits, 0u64)
+    }
+    machine check_all(b: @mutable Budgets, limits: @[u64], i: u64) -> bool
+    requires i <= limits.length && limits.length <= MAX_SLOTS && b.limit <= MAX_SLOTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(limits.length) {
+        transition i < limits.length {
+            true -> check_one(b, limits, i),
+            _ -> apply_all(b, limits, 0u64)
+        }
+    }
+    machine check_one(b: @mutable Budgets, limits: @[u64], i: u64) -> bool
+    requires i < limits.length && limits.length <= MAX_SLOTS && b.limit <= MAX_SLOTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(limits.length) {
+        transition limits[i] > PERIOD_US {
+            true -> (false),
+            _ -> check_all(b, limits, i + 1u64)
+        }
+    }
+    machine apply_all(b: @mutable Budgets, limits: @[u64], i: u64) -> bool
+    requires i <= limits.length && limits.length <= MAX_SLOTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(limits.length) {
+        transition i < limits.length {
+            true -> apply_one(b, limits, i),
+            _ -> (true)
+        }
+    }
+    machine apply_one(b: @mutable Budgets, limits: @[u64], i: u64) -> bool
+    requires i < limits.length && limits.length <= MAX_SLOTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(limits.length) {
+        let lim: u64 = limits[i];
+        b.accounts[i].limit = lim;
+        b.accounts[i].credit = max_credit(lim);
+        apply_all(b, limits, i + 1u64)
+    }
+}
+
+public machine budgets_refill(b: @mutable Budgets, slot: u64, now: u64) reaches none {
+    transition slot < b.limit && b.limit <= MAX_SLOTS {
+        true -> do_refill(b, slot, now),
+        _ -> done()
+    }
+    machine do_refill(b: @mutable Budgets, slot: u64, now: u64)
+    requires slot < MAX_SLOTS
+    reaches none {
+        let lim: u64 = b.accounts[slot].limit;
+        let upd: u64 = b.accounts[slot].updated;
+        maybe_credit(b, slot, lim, upd, now);
+        b.accounts[slot].updated = now;
+    }
+    machine maybe_credit(b: @mutable Budgets, slot: u64, lim: u64, upd: u64, now: u64)
+    requires slot < MAX_SLOTS
+    reaches none {
+        transition lim != 0u64 && now >= upd {
+            true -> add_refill(b, slot, lim, now - upd),
+            _ -> done()
+        }
+    }
+    machine add_refill(b: @mutable Budgets, slot: u64, lim: u64, dt: u64)
+    requires slot < MAX_SLOTS
+    reaches none {
+        let gain: |wide|::I128 = |wide|::i128_pos(|wide|::u128_mul_u64(dt, lim));
+        let next_c: |wide|::I128 = |wide|::i128_min(|wide|::i128_add(b.accounts[slot].credit, gain), max_credit(lim));
+        b.accounts[slot].credit = next_c;
+    }
+    machine done() reaches none {}
+}
+
+machine update_gate(b: @mutable Budgets, slot: u64, s: @mutable |shares|::Shares)
+requires slot < MAX_SLOTS
+reaches none {
+    let acc: BudgetAccount = b.accounts[slot];
+    let allowed: bool = acc.limit == 0u64 || |wide|::i128_is_pos(acc.credit);
+    |shares|::shares_allow(s, slot, allowed);
+    transition allowed {
+        true -> (|deadlines|::deadlines_remove(@mutable b.repayments, slot)),
+        _ -> schedule_repayment(b, slot, acc)
+    }
+    machine schedule_repayment(b: @mutable Budgets, slot: u64, acc: BudgetAccount)
+    requires slot < MAX_SLOTS
+    reaches none {
+        transition acc.limit >= 1u64 && acc.limit <= PERIOD_US {
+            true -> compute_due(b, slot, acc),
+            _ -> done()
+        }
+    }
+    machine compute_due(b: @mutable Budgets, slot: u64, acc: BudgetAccount)
+    requires slot < MAX_SLOTS && acc.limit >= 1u64 && acc.limit <= PERIOD_US
+    reaches none {
+        // Strictly positive credit is required, even at exact repayment (`delay = (-credit) / limit + 1`).
+        let debt_mag: |wide|::U128 = debt_of(acc.credit);
+        let q: |wide|::U128 = |wide|::u128_div_small(debt_mag, acc.limit);
+        let delay: |wide|::U128 = |wide|::u128_add_u64(q, 1u64);
+        let due: |wide|::U128 = |wide|::u128_add(|wide|::u128_from_u64(b.elapsed), delay);
+        |deadlines|::deadlines_set(@mutable b.repayments, slot, due);
+    }
+    machine debt_of(c: |wide|::I128) -> |wide|::U128 reaches none {
+        transition c.neg { true -> (c.mag), _ -> |wide|::u128_zero() }
+    }
+    machine done() reaches none {}
+}
+
+public machine budgets_configured_gates(b: @mutable Budgets, s: @mutable |shares|::Shares) reaches none {
+    let lim: u64 = b.limit;
+    transition lim <= MAX_SLOTS {
+        true -> walk(b, s, 0u64, lim),
+        _ -> done()
+    }
+    machine walk(b: @mutable Budgets, s: @mutable |shares|::Shares, i: u64, lim: u64)
+    requires i <= lim && lim <= MAX_SLOTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+        transition i < lim {
+            true -> step(b, s, i, lim),
+            _ -> done()
+        }
+    }
+    machine step(b: @mutable Budgets, s: @mutable |shares|::Shares, i: u64, lim: u64)
+    requires i < lim && lim <= MAX_SLOTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+        update_gate(b, i, s);
+        walk(b, s, i + 1u64, lim)
+    }
+    machine done() reaches none {}
+}
+
+// Advance CPU accounting to monotonic `now_us`, charging `running` and its
+// ancestor chain, then reopening any accounts whose repayment deadlines arrived.
+public machine budgets_advance(
+    b: @mutable Budgets,
+    now_us: u64,
+    has_running: bool,
+    running: u64,
+    s: @mutable |shares|::Shares
+) -> bool reaches none {
+    transition b.has_last && now_us < b.last {
+        true -> (false),
+        _ -> step_time(b, now_us, has_running, running, s)
+    }
+    machine step_time(
+        b: @mutable Budgets,
+        now_us: u64,
+        has_running: bool,
+        running: u64,
+        s: @mutable |shares|::Shares
+    ) -> bool reaches none {
+        let dt: u64 = compute_dt(b.has_last, b.last, now_us);
+        b.has_last = true;
+        b.last = now_us;
+        let prev_elapsed: u64 = b.elapsed;
+        b.elapsed = |wide|::saturating_add_u64(prev_elapsed, dt);
+        charge_if_running(b, prev_elapsed, dt, has_running, running, s);
+        reopen_due(b, s, 0u64);
+        true
+    }
+    machine compute_dt(has_last: bool, last: u64, now_us: u64) -> u64 reaches none {
+        transition has_last && now_us >= last {
+            true -> (now_us - last),
+            _ -> (0u64)
+        }
+    }
+    machine charge_if_running(
+        b: @mutable Budgets,
+        prev_elapsed: u64,
+        dt: u64,
+        has_running: bool,
+        running: u64,
+        s: @mutable |shares|::Shares
+    ) reaches none {
+        transition has_running && running < b.limit && b.limit <= MAX_SLOTS {
+            true -> do_charge(b, prev_elapsed, dt, running, s),
+            _ -> done()
+        }
+    }
+    machine do_charge(
+        b: @mutable Budgets,
+        prev_elapsed: u64,
+        dt: u64,
+        running: u64,
+        s: @mutable |shares|::Shares
+    )
+    requires running < MAX_SLOTS
+    reaches none {
+        b.accounts[running].report.direct_us = |wide|::saturating_add_u64(b.accounts[running].report.direct_us, dt);
+        charge_ancestors(b, prev_elapsed, dt, running, s);
+    }
+    machine charge_ancestors(
+        b: @mutable Budgets,
+        prev_elapsed: u64,
+        dt: u64,
+        cur: u64,
+        s: @mutable |shares|::Shares
+    )
+    requires cur < MAX_SLOTS
+    reaches none
+    terminates by cur -> |nat|::Nat::Descending {
+        budgets_refill(b, cur, prev_elapsed);
+        b.accounts[cur].report.subtree_us = |wide|::saturating_add_u64(b.accounts[cur].report.subtree_us, dt);
+        apply_running_delta(b, cur, dt);
+        b.accounts[cur].updated = b.elapsed;
+        update_gate(b, cur, s);
+        let p: |shares|::SlotOutcome = |shares|::shares_parent(s, cur);
+        transition p {
+            |shares|::SlotOutcome::Some { slot } -> ascend_if_smaller(b, prev_elapsed, dt, cur, slot, s),
+            _ -> done()
+        }
+    }
+    machine ascend_if_smaller(
+        b: @mutable Budgets,
+        prev_elapsed: u64,
+        dt: u64,
+        cur: u64,
+        pslot: u64,
+        s: @mutable |shares|::Shares
+    )
+    requires cur < MAX_SLOTS
+    reaches none
+    terminates by cur -> |nat|::Nat::Descending {
+        transition pslot < cur {
+            true -> charge_ancestors(b, prev_elapsed, dt, pslot, s),
+            _ -> done()
+        }
+    }
+    machine apply_running_delta(b: @mutable Budgets, slot: u64, dt: u64)
+    requires slot < MAX_SLOTS
+    reaches none {
+        let lim: u64 = b.accounts[slot].limit;
+        transition lim >= 1u64 && lim <= PERIOD_US {
+            true -> charge_limited(b, slot, lim, dt),
+            _ -> done()
+        }
+    }
+    machine charge_limited(b: @mutable Budgets, slot: u64, lim: u64, dt: u64)
+    requires slot < MAX_SLOTS && lim >= 1u64 && lim <= PERIOD_US
+    reaches none {
+        let old_c: |wide|::I128 = b.accounts[slot].credit;
+        // Net rate while running is `(limit - PERIOD_US) <= 0`.
+        let drain_rate: u64 = PERIOD_US - lim;
+        let delta: |wide|::I128 = |wide|::i128_neg(|wide|::u128_mul_u64(dt, drain_rate));
+        let next_c: |wide|::I128 = |wide|::i128_min(|wide|::i128_add(old_c, delta), max_credit(lim));
+        b.accounts[slot].credit = next_c;
+        maybe_count_throttle(b, slot, |wide|::i128_is_pos(old_c) && !|wide|::i128_is_pos(next_c));
+    }
+    machine maybe_count_throttle(b: @mutable Budgets, slot: u64, tripped: bool)
+    requires slot < MAX_SLOTS
+    reaches none {
+        transition tripped {
+            true -> inc_throttle(b, slot),
+            _ -> done()
+        }
+    }
+    machine inc_throttle(b: @mutable Budgets, slot: u64)
+    requires slot < MAX_SLOTS
+    reaches none {
+        b.accounts[slot].report.throttles = |wide|::saturating_add_u64(b.accounts[slot].report.throttles, 1u64);
+    }
+    machine reopen_due(b: @mutable Budgets, s: @mutable |shares|::Shares, steps: u64)
+    requires steps <= MAX_SLOTS
+    reaches none
+    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_SLOTS) {
+        transition steps < MAX_SLOTS {
+            true -> try_pop(b, s, steps),
+            _ -> done()
+        }
+    }
+    machine try_pop(b: @mutable Budgets, s: @mutable |shares|::Shares, steps: u64)
+    requires steps < MAX_SLOTS
+    reaches none
+    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_SLOTS) {
+        let popped: |deadlines|::PopOutcome = |deadlines|::deadlines_pop_due(
+            @mutable b.repayments,
+            |wide|::u128_from_u64(b.elapsed)
+        );
+        transition popped {
+            |deadlines|::PopOutcome::None -> done(),
+            |deadlines|::PopOutcome::Some { slot } -> reopen_slot(b, s, slot, steps)
+        }
+    }
+    machine reopen_slot(b: @mutable Budgets, s: @mutable |shares|::Shares, slot: u64, steps: u64)
+    requires steps < MAX_SLOTS
+    reaches none
+    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_SLOTS) {
+        transition slot < MAX_SLOTS {
+            true -> do_reopen(b, s, slot, steps),
+            _ -> done()
+        }
+    }
+    machine do_reopen(b: @mutable Budgets, s: @mutable |shares|::Shares, slot: u64, steps: u64)
+    requires slot < MAX_SLOTS && steps < MAX_SLOTS
+    reaches none
+    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_SLOTS) {
+        let now: u64 = b.elapsed;
+        budgets_refill(b, slot, now);
+        update_gate(b, slot, s);
+        reopen_due(b, s, steps + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine budgets_assign(b: @mutable Budgets, slot: u64, limit_us: u64, s: @mutable |shares|::Shares) -> bool reaches none {
+    transition limit_us > PERIOD_US || slot >= b.limit || b.limit > MAX_SLOTS {
+        true -> (false),
+        _ -> do_assign(b, slot, limit_us, s)
+    }
+    machine do_assign(b: @mutable Budgets, slot: u64, limit_us: u64, s: @mutable |shares|::Shares) -> bool
+    requires slot < MAX_SLOTS && limit_us <= PERIOD_US
+    reaches none {
+        let now: u64 = b.elapsed;
+        budgets_refill(b, slot, now);
+        b.accounts[slot].limit = limit_us;
+        b.accounts[slot].credit = |wide|::i128_min(b.accounts[slot].credit, max_credit(limit_us));
+        update_gate(b, slot, s);
+        true
+    }
+}
+
+public machine budgets_report(b: @Budgets, slot: u64) -> CpuReport reaches none {
+    transition slot < b.limit && b.limit <= MAX_SLOTS {
+        true -> read_rep(b, slot),
+        _ -> report_empty()
+    }
+    machine read_rep(b: @Budgets, slot: u64) -> CpuReport
+    requires slot < MAX_SLOTS
+    reaches none {
+        b.accounts[slot].report
+    }
+}

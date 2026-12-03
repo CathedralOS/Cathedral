@@ -1,0 +1,195 @@
+// Exact 128-bit unsigned (`U128`) and signed (`I128`) arithmetic plus
+// wrap-safe 64-bit tick differences for Cathedral's kernel scheduler and
+// hierarchical CPU budget accounting.
+public const MAX_U64: u64 = 0xffffffffffffffffu64;
+public const MAX_SMALL_DIV: u64 = 1000000u64;
+
+public data U128 [copy] {
+    hi: u64;
+    lo: u64;
+}
+
+// Normalized signed 128-bit integer: `neg == true` only when `mag != 0`.
+public data I128 [copy] {
+    neg: bool;
+    mag: U128;
+}
+
+public machine u128_zero() -> U128 reaches none {
+    U128 { hi: 0u64, lo: 0u64 }
+}
+
+public machine u128_from_u64(v: u64) -> U128 reaches none {
+    U128 { hi: 0u64, lo: v }
+}
+
+public machine u128_is_zero(a: U128) -> bool reaches none {
+    a.hi == 0u64 && a.lo == 0u64
+}
+
+public machine u128_eq(a: U128, b: U128) -> bool reaches none {
+    a.hi == b.hi && a.lo == b.lo
+}
+
+public machine u128_lt(a: U128, b: U128) -> bool reaches none {
+    a.hi < b.hi || (a.hi == b.hi && a.lo < b.lo)
+}
+
+public machine u128_le(a: U128, b: U128) -> bool reaches none {
+    a.hi < b.hi || (a.hi == b.hi && a.lo <= b.lo)
+}
+
+public machine u128_gt(a: U128, b: U128) -> bool reaches none {
+    u128_lt(b, a)
+}
+
+// Saturating-on-128-bit-overflow unsigned addition (for scheduler clocks and
+// budget magnitudes well below 2^128, this is exact).
+public machine u128_add(a: U128, b: U128) -> U128 reaches none {
+    let lo: u64 = a.lo +% b.lo;
+    transition lo >= a.lo {
+        true -> no_carry(a.hi, b.hi, lo),
+        _ -> with_carry(a.hi, b.hi, lo)
+    }
+    machine no_carry(ah: u64, bh: u64, lo: u64) -> U128 reaches none {
+        transition ah <= MAX_U64 - bh {
+            true -> (U128 { hi: ah + bh, lo: lo }),
+            _ -> (U128 { hi: MAX_U64, lo: MAX_U64 })
+        }
+    }
+    machine with_carry(ah: u64, bh: u64, lo: u64) -> U128 reaches none {
+        transition ah < MAX_U64 - bh {
+            true -> (U128 { hi: ah + bh + 1u64, lo: lo }),
+            _ -> (U128 { hi: MAX_U64, lo: MAX_U64 })
+        }
+    }
+}
+
+public machine u128_add_u64(a: U128, b: u64) -> U128 reaches none {
+    u128_add(a, u128_from_u64(b))
+}
+
+// Exact subtraction `a - b` when `b <= a`, otherwise zero.
+public machine u128_sub(a: U128, b: U128) -> U128 reaches none {
+    transition u128_le(b, a) {
+        true -> sub_checked(a, b),
+        _ -> u128_zero()
+    }
+    machine sub_checked(a: U128, b: U128) -> U128 reaches none {
+        transition a.lo >= b.lo && a.hi >= b.hi {
+            true -> (U128 { hi: a.hi - b.hi, lo: a.lo - b.lo }),
+            _ -> borrow(a, b)
+        }
+    }
+    machine borrow(a: U128, b: U128) -> U128 reaches none {
+        transition a.hi > b.hi {
+            true -> (U128 { hi: (a.hi - 1u64) - b.hi, lo: a.lo -% b.lo }),
+            _ -> u128_zero()
+        }
+    }
+}
+
+// Exact 64x64 -> 128-bit unsigned product via 32-bit half-word split.
+public machine u128_mul_u64(a: u64, b: u64) -> U128 reaches none {
+    let a0: u64 = a & 0xffffffffu64;
+    let a1: u64 = a >> 32u64;
+    let b0: u64 = b & 0xffffffffu64;
+    let b1: u64 = b >> 32u64;
+    let p00: u64 = a0 * b0;
+    let p01: u64 = a0 * b1;
+    let p10: u64 = a1 * b0;
+    let p11: u64 = a1 * b1;
+
+    let mid1: U128 = U128 { hi: p01 >> 32u64, lo: (p01 & 0xffffffffu64) << 32u64 };
+    let mid2: U128 = U128 { hi: p10 >> 32u64, lo: (p10 & 0xffffffffu64) << 32u64 };
+    let base: U128 = U128 { hi: p11, lo: p00 };
+    u128_add(u128_add(base, mid1), mid2)
+}
+
+// Exact 128-bit / small-u64 quotient for `1 <= d <= MAX_SMALL_DIV` (O(1), 3 divisions).
+public machine u128_div_small(a: U128, d: u64) -> U128
+requires d >= 1u64 && d <= MAX_SMALL_DIV
+reaches none {
+    let q_hi: u64 = a.hi / d;
+    let r_hi: u64 = a.hi % d;
+    let lo_hi: u64 = a.lo >> 32u64;
+    let lo_lo: u64 = a.lo & 0xffffffffu64;
+    let mid: u64 = (r_hi << 32u64) | lo_hi;
+    let q_mid: u64 = (mid / d) & 0xffffffffu64;
+    let r_mid: u64 = mid % d;
+    let bot: u64 = (r_mid << 32u64) | lo_lo;
+    let q_bot: u64 = bot / d;
+    U128 { hi: q_hi, lo: (q_mid << 32u64) | q_bot }
+}
+
+public machine i128_zero() -> I128 reaches none {
+    I128 { neg: false, mag: u128_zero() }
+}
+
+public machine i128_pos(mag: U128) -> I128 reaches none {
+    I128 { neg: false, mag: mag }
+}
+
+public machine i128_neg(mag: U128) -> I128 reaches none {
+    transition u128_is_zero(mag) {
+        true -> i128_zero(),
+        _ -> (I128 { neg: true, mag: mag })
+    }
+}
+
+public machine i128_eq(a: I128, b: I128) -> bool reaches none {
+    a.neg == b.neg && u128_eq(a.mag, b.mag)
+}
+
+public machine i128_is_pos(a: I128) -> bool reaches none {
+    !a.neg && !u128_is_zero(a.mag)
+}
+
+public machine i128_is_neg(a: I128) -> bool reaches none {
+    a.neg && !u128_is_zero(a.mag)
+}
+
+public machine i128_lt(a: I128, b: I128) -> bool reaches none {
+    transition {
+        a.neg && !b.neg -> (true),
+        !a.neg && b.neg -> (false),
+        a.neg && b.neg -> u128_lt(b.mag, a.mag),
+        _ -> u128_lt(a.mag, b.mag)
+    }
+}
+
+public machine i128_min(a: I128, b: I128) -> I128 reaches none {
+    transition i128_lt(a, b) { true -> (a), _ -> (b) }
+}
+
+public machine i128_add(a: I128, b: I128) -> I128 reaches none {
+    transition a.neg == b.neg {
+        true -> same_sign(a.neg, u128_add(a.mag, b.mag)),
+        _ -> diff_sign(a, b)
+    }
+    machine same_sign(neg: bool, mag: U128) -> I128 reaches none {
+        transition neg { true -> i128_neg(mag), _ -> i128_pos(mag) }
+    }
+    machine diff_sign(a: I128, b: I128) -> I128 reaches none {
+        transition {
+            u128_eq(a.mag, b.mag) -> i128_zero(),
+            u128_gt(a.mag, b.mag) -> same_sign(a.neg, u128_sub(a.mag, b.mag)),
+            _ -> same_sign(b.neg, u128_sub(b.mag, a.mag))
+        }
+    }
+}
+
+public machine wrapping_sub_u64(a: u64, b: u64) -> u64 reaches none {
+    a -% b
+}
+
+public machine wrapping_add_u64(a: u64, b: u64) -> u64 reaches none {
+    a +% b
+}
+
+public machine saturating_add_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a <= MAX_U64 - b {
+        true -> (a + b),
+        _ -> (MAX_U64)
+    }
+}
