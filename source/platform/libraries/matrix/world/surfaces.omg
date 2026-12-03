@@ -1,3 +1,4 @@
+use {omega}/language/core/nat.omg;
 // Owned surface names, conserving allowances and one-level clipping and
 // translation. Each child draws on ranks inside an owner-chosen range of the
 // world's allowance; the upstream name behind a rank and any stacking offset
@@ -46,13 +47,13 @@ public machine capacity(world: @mutable |level|::World, allowance: u64) {
         true -> changed(world, bounded, 0u64),
         _ -> done()
     }
-    machine changed(world: @mutable |level|::World, bounded: u64, slot: u64) requires bounded <= 64u64 && slot <= 5u64 {
+    machine changed(world: @mutable |level|::World, bounded: u64, slot: u64) requires bounded <= 64u64 && slot <= 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
         transition slot < 5u64 {
             true -> cleared(world, bounded, slot),
             _ -> adopted(world, bounded)
         }
     }
-    machine cleared(world: @mutable |level|::World, bounded: u64, slot: u64) requires bounded <= 64u64 && slot < 5u64 {
+    machine cleared(world: @mutable |level|::World, bounded: u64, slot: u64) requires bounded <= 64u64 && slot < 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
         retire(world, slot);
         |children|::clear_surface_limit(@mutable world.children[slot]);
         world.children[slot].frame_ticket = 0u64;
@@ -78,13 +79,13 @@ public machine limit(world: @mutable |level|::World, slot: u64, count: u64) -> u
             _ -> searching(world, slot, count, 0u64)
         }
     }
-    machine searching(world: @mutable |level|::World, slot: u64, count: u64, base: u64) -> u64 requires slot < 5u64 && count <= 64u64 && base <= 64u64 {
+    machine searching(world: @mutable |level|::World, slot: u64, count: u64, base: u64) -> u64 requires slot < 5u64 && count <= 64u64 && base <= 64u64 terminates by base -> |nat|::Nat::IncreasingTo(64u64) {
         transition base < 64u64 && base + count <= world.allowance {
             true -> candidate(world, slot, count, base),
             _ -> (|main|::NO_MEMORY)
         }
     }
-    machine candidate(world: @mutable |level|::World, slot: u64, count: u64, base: u64) -> u64 requires slot < 5u64 && count <= 64u64 && base < 64u64 {
+    machine candidate(world: @mutable |level|::World, slot: u64, count: u64, base: u64) -> u64 requires slot < 5u64 && count <= 64u64 && base < 64u64 terminates by base -> |nat|::Nat::IncreasingTo(64u64) {
         transition overlaps(world, slot, base, count, 0u64) {
             true -> searching(world, slot, count, base + 1u64),
             _ -> range(world, slot, base, count)
@@ -92,14 +93,14 @@ public machine limit(world: @mutable |level|::World, slot: u64, count: u64) -> u
     }
 }
 // Does [base, base + count) cross another slot's live range?
-machine overlaps(world: @|level|::World, slot: u64, base: u64, count: u64, other: u64) -> bool requires other <= 5u64 && base <= 64u64 && count <= 64u64 {
+machine overlaps(world: @|level|::World, slot: u64, base: u64, count: u64, other: u64) -> bool requires other <= 5u64 && base <= 64u64 && count <= 64u64 terminates by other -> |nat|::Nat::IncreasingTo(5u64) {
     transition other < 5u64 {
         true -> compared(world, slot, base, count, other),
         _ -> (false)
     }
-    machine compared(world: @|level|::World, slot: u64, base: u64, count: u64, other: u64) -> bool requires other < 5u64 && base <= 64u64 && count <= 64u64 {
-        let limit: u64 = (world.children[other].surface_limit as - |children|::SurfaceCount);
-        let start: u64 = (world.children[other].surface_base as - |children|::SurfaceCount);
+    machine compared(world: @|level|::World, slot: u64, base: u64, count: u64, other: u64) -> bool requires other < 5u64 && base <= 64u64 && count <= 64u64 terminates by other -> |nat|::Nat::IncreasingTo(5u64) {
+        let limit: u64 = |children|::surface_count(world.children[other].surface_limit);
+        let start: u64 = |children|::surface_count(world.children[other].surface_base);
         transition other != slot && count != 0u64 && limit != 0u64 && base < start + limit && base + count > start {
             true -> (true),
             _ -> overlaps(world, slot, base, count, other + 1u64)
@@ -140,12 +141,12 @@ public machine range(world: @mutable |level|::World, slot: u64, base: u64, count
         0u64
     }
 }
-public machine live_count(child: @|children|::Child, rank: u64, count: u64) -> u64 requires rank <= 64u64 && count <= rank {
+public machine live_count(child: @|children|::Child, rank: u64, count: u64) -> u64 requires rank <= 64u64 && count <= rank terminates by rank -> |nat|::Nat::IncreasingTo(64u64) {
     transition rank < 64u64 {
         true -> counted(child, rank, count),
         _ -> (count)
     }
-    machine counted(child: @|children|::Child, rank: u64, count: u64) -> u64 requires rank < 64u64 && count <= rank {
+    machine counted(child: @|children|::Child, rank: u64, count: u64) -> u64 requires rank < 64u64 && count <= rank terminates by rank -> |nat|::Nat::IncreasingTo(64u64) {
         transition child.surfaces[rank].live {
             true -> live_count(child, rank + 1u64, count + 1u64),
             _ -> live_count(child, rank + 1u64, count)
@@ -166,12 +167,13 @@ public machine prepare(world: @mutable |level|::World, slot: u64, incarnation: u
         }
     }
     machine ranked(world: @|level|::World, slot: u64, rank: u64) -> Prepared requires slot < 5u64 && rank < 64u64 {
+        let base: u64 = |children|::surface_count(world.children[slot].surface_base);
         transition {
-            live_count(@world.children[slot], 0u64, 0u64) == (world.children[slot].surface_limit as - |children|::SurfaceCount) -> (Prepared::Refused { code: |main|::NO_MEMORY }),
-            rank >= (world.children[slot].surface_limit as - |children|::SurfaceCount) -> (Prepared::Refused { code: |main|::DENIED }),
+            live_count(@world.children[slot], 0u64, 0u64) == |children|::surface_count(world.children[slot].surface_limit) -> (Prepared::Refused { code: |main|::NO_MEMORY }),
+            rank >= |children|::surface_count(world.children[slot].surface_limit) -> (Prepared::Refused { code: |main|::DENIED }),
             world.children[slot].surfaces[rank].live -> (Prepared::Refused { code: |main|::BUSY }),
             world.children[slot].next_surface == 0xffffffffffffffffu64 -> (Prepared::Refused { code: |main|::NO_MEMORY }),
-            _ -> (Prepared::Rank { upstream: rank + (world.children[slot].surface_base as - |children|::SurfaceCount) })
+            _ -> (Prepared::Rank { upstream: rank + base })
         }
     }
 }
@@ -267,12 +269,12 @@ machine retained(surface: Surface, epoch: u64) -> [u64; 8] {
     words
 }
 // Rank holding the child-local name, or 16 when none does.
-machine rank_of(child: @|children|::Child, name: u64, rank: u64) -> u64 requires rank <= 64u64 {
+machine rank_of(child: @|children|::Child, name: u64, rank: u64) -> u64 requires rank <= 64u64 terminates by rank -> |nat|::Nat::IncreasingTo(64u64) {
     transition rank < 64u64 {
         true -> compared(child, name, rank),
         _ -> (64u64)
     }
-    machine compared(child: @|children|::Child, name: u64, rank: u64) -> u64 requires rank < 64u64 {
+    machine compared(child: @|children|::Child, name: u64, rank: u64) -> u64 requires rank < 64u64 terminates by rank -> |nat|::Nat::IncreasingTo(64u64) {
         transition child.surfaces[rank].live && child.surfaces[rank].name == name {
             true -> (rank),
             _ -> rank_of(child, name, rank + 1u64)
@@ -415,42 +417,42 @@ public machine retire(world: @mutable |level|::World, slot: u64) {
         true -> retiring(world, slot, 0u64),
         _ -> done()
     }
-    machine retiring(world: @mutable |level|::World, slot: u64, rank: u64) requires slot < 5u64 && rank <= 64u64 {
+    machine retiring(world: @mutable |level|::World, slot: u64, rank: u64) requires slot < 5u64 && rank <= 64u64 terminates by rank -> |nat|::Nat::IncreasingTo(64u64) {
         transition rank < 64u64 {
             true -> examined(world, slot, rank),
             _ -> done()
         }
     }
-    machine examined(world: @mutable |level|::World, slot: u64, rank: u64) requires slot < 5u64 && rank < 64u64 {
+    machine examined(world: @mutable |level|::World, slot: u64, rank: u64) requires slot < 5u64 && rank < 64u64 terminates by rank -> |nat|::Nat::IncreasingTo(64u64) {
         let entry: u64 = free_owed(world, 0u64);
         transition world.children[slot].surfaces[rank].live {
             true -> queued(world, slot, rank, entry),
             _ -> retiring(world, slot, rank + 1u64)
         }
     }
-    machine queued(world: @mutable |level|::World, slot: u64, rank: u64, entry: u64) requires slot < 5u64 && rank < 64u64 {
+    machine queued(world: @mutable |level|::World, slot: u64, rank: u64, entry: u64) requires slot < 5u64 && rank < 64u64 terminates by rank -> |nat|::Nat::IncreasingTo(64u64) {
         transition entry < 64u64 {
             true -> recorded(world, slot, rank, entry),
             _ -> forgotten(world, slot, rank)
         }
     }
-    machine recorded(world: @mutable |level|::World, slot: u64, rank: u64, entry: u64) requires slot < 5u64 && rank < 64u64 && entry < 64u64 {
+    machine recorded(world: @mutable |level|::World, slot: u64, rank: u64, entry: u64) requires slot < 5u64 && rank < 64u64 && entry < 64u64 terminates by rank -> |nat|::Nat::IncreasingTo(64u64) {
         world.owed_live[entry] = true;
         world.owed[entry] = world.children[slot].surfaces[rank].upstream;
         transition { _ -> forgotten(world, slot, rank) }
     }
-    machine forgotten(world: @mutable |level|::World, slot: u64, rank: u64) requires slot < 5u64 && rank < 64u64 {
+    machine forgotten(world: @mutable |level|::World, slot: u64, rank: u64) requires slot < 5u64 && rank < 64u64 terminates by rank -> |nat|::Nat::IncreasingTo(64u64) {
         let empty: Surface;
         world.children[slot].surfaces[rank] = empty;
         transition { _ -> retiring(world, slot, rank + 1u64) }
     }
 }
-machine free_owed(world: @|level|::World, entry: u64) -> u64 requires entry <= 64u64 {
+machine free_owed(world: @|level|::World, entry: u64) -> u64 requires entry <= 64u64 terminates by entry -> |nat|::Nat::IncreasingTo(64u64) {
     transition entry < 64u64 {
         true -> checked(world, entry),
         _ -> (64u64)
     }
-    machine checked(world: @|level|::World, entry: u64) -> u64 requires entry < 64u64 {
+    machine checked(world: @|level|::World, entry: u64) -> u64 requires entry < 64u64 terminates by entry -> |nat|::Nat::IncreasingTo(64u64) {
         transition world.owed_live[entry] {
             true -> free_owed(world, entry + 1u64),
             _ -> (entry)
@@ -459,19 +461,19 @@ machine free_owed(world: @|level|::World, entry: u64) -> u64 requires entry <= 6
 }
 public machine take_owed(world: @mutable |level|::World) -> Retained {
     transition { _ -> scan(world, 0u64) }
-    machine scan(world: @mutable |level|::World, entry: u64) -> Retained requires entry <= 64u64 {
+    machine scan(world: @mutable |level|::World, entry: u64) -> Retained requires entry <= 64u64 terminates by entry -> |nat|::Nat::IncreasingTo(64u64) {
         transition entry < 64u64 {
             true -> checked(world, entry),
             _ -> (Retained::Nothing)
         }
     }
-    machine checked(world: @mutable |level|::World, entry: u64) -> Retained requires entry < 64u64 {
+    machine checked(world: @mutable |level|::World, entry: u64) -> Retained requires entry < 64u64 terminates by entry -> |nat|::Nat::IncreasingTo(64u64) {
         transition world.owed_live[entry] {
             true -> taken(world, entry),
             _ -> scan(world, entry + 1u64)
         }
     }
-    machine taken(world: @mutable |level|::World, entry: u64) -> Retained requires entry < 64u64 {
+    machine taken(world: @mutable |level|::World, entry: u64) -> Retained requires entry < 64u64 terminates by entry -> |nat|::Nat::IncreasingTo(64u64) {
         world.owed_live[entry] = false;
         let mutable packet: [u64; 8];
         packet[0] = |matrix|::MATRIX_ERASE;
