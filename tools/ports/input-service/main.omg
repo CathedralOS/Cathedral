@@ -3,11 +3,18 @@
 // mirroring every Rust unit test in source-rs/platform/contracts/input/
 // and source-rs/platform/services/input/decoder/.
 use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
 use {input}/input.omg;
 use {input}/description.omg;
+use {cathedral_display_contracts}/pointer.omg as pwire;
+use {cathedral_display_contracts}/interaction.omg as sess;
+use {cathedral_matrix_contracts}/matrix.omg as mwire;
 use {dec}/keyboard.omg;
 use {dec}/mouse.omg;
 use {dec}/absolute.omg;
+use {dec}/readiness.omg;
+use {dec}/pointer_source.omg;
+use {dec}/matrix_source.omg;
 
 machine is_event_valid(o: |input|::DecodeEventOutcome, exp_k: u8, exp_s: u8) -> bool reaches none {
     transition o {
@@ -269,8 +276,136 @@ machine check_mouse_and_absolute() -> bool reaches none {
     }
 }
 
+machine check_readiness() -> bool reaches none {
+    let b_health: [u8; 1] = [|input|::HEALTH];
+    let b_next: [u8; 1] = [|input|::NEXT];
+    let b_other: [u8; 2] = [|input|::HEALTH, 0u8];
+    let r_ok: [u8; 2] = |readiness|::readiness_reply(@b_health[..], false);
+    let r_mem: [u8; 2] = |readiness|::readiness_reply(@b_health[..], true);
+    let r_bad: [u8; 2] = |readiness|::readiness_reply(@b_other[..], false);
+
+    let k_health: |readiness|::KeyRequestKind = |readiness|::classify_key_request(true, @b_health[..]);
+    let k_nonctrl_health: |readiness|::KeyRequestKind = |readiness|::classify_key_request(false, @b_health[..]);
+    let k_next: |readiness|::KeyRequestKind = |readiness|::classify_key_request(false, @b_next[..]);
+
+    let mutable d: |keyboard|::Decoder = |keyboard|::init_default();
+    let p_enter: |keyboard|::FeedOutcome = |readiness|::key_poll_step(@mutable d, 0x1cu64);
+    let p_lost: |keyboard|::FeedOutcome = |readiness|::key_poll_step(@mutable d, |user|::KEYBOARD_LOST);
+    let p_aux: |keyboard|::FeedOutcome = |readiness|::key_poll_step(@mutable d, |user|::KEYBOARD_AUX | 8u64);
+
+    r_ok[0u64] == |input|::IDLE && r_ok[1u64] == |input|::RELEASE
+        && r_mem[0u64] == 0xffu8 && r_bad[0u64] == 0xffu8
+        && is_kr_health(k_health) && is_kr_invalid(k_nonctrl_health) && is_kr_wait(k_next)
+        && is_feed_ev(p_enter, |input|::ENTER, |input|::PRESS)
+        && is_feed_ev(p_lost, |input|::RESET, |input|::RELEASE)
+        && is_feed_none(p_aux)
+
+    machine is_kr_health(k: |readiness|::KeyRequestKind) -> bool reaches none {
+        transition k { |readiness|::KeyRequestKind::HealthReply { bytes } -> (bytes[0u64] == |input|::IDLE), _ -> (false) }
+    }
+    machine is_kr_wait(k: |readiness|::KeyRequestKind) -> bool reaches none {
+        transition k { |readiness|::KeyRequestKind::WaitNext -> (true), _ -> (false) }
+    }
+    machine is_kr_invalid(k: |readiness|::KeyRequestKind) -> bool reaches none {
+        transition k { |readiness|::KeyRequestKind::InvalidReply { bytes } -> (bytes[0u64] == 0xffu8), _ -> (false) }
+    }
+    machine is_feed_ev(o: |keyboard|::FeedOutcome, k: u8, s: u8) -> bool reaches none {
+        transition o { |keyboard|::FeedOutcome::Event { event } -> (event.key == k && event.state == s), _ -> (false) }
+    }
+    machine is_feed_none(o: |keyboard|::FeedOutcome) -> bool reaches none {
+        transition o { |keyboard|::FeedOutcome::None -> (true), _ -> (false) }
+    }
+}
+
+machine check_pointer_source() -> bool reaches none {
+    let mutable src: |pointer_source|::PointerSource = |pointer_source|::pointer_source_new();
+    let aux: u64 = |user|::KEYBOARD_AUX;
+
+    // Feed 3-byte PS/2 mouse packet (+4, -2, left button) -> buffered in SourceBatch, 0 emitted yet.
+    let s1: |pointer_source|::SourceStep = |pointer_source|::pointer_source_feed(@mutable src, aux | 0x09u64);
+    let s2: |pointer_source|::SourceStep = |pointer_source|::pointer_source_feed(@mutable src, aux | 0x04u64);
+    let s3: |pointer_source|::SourceStep = |pointer_source|::pointer_source_feed(@mutable src, aux | 0x02u64);
+    // Feed ENTER press (0x1c) -> flushes pending mouse batch first, then emits KEY_SOURCE ENTER PRESS.
+    let s4: |pointer_source|::SourceStep = |pointer_source|::pointer_source_feed(@mutable src, 0x1cu64);
+    // Feed F4/F6/F7 session controls -> SESSION_CONTROL 1/2/3.
+    let sf4: |pointer_source|::SourceStep = |pointer_source|::pointer_source_feed(@mutable src, |pointer_source|::SCANCODE_F4);
+    let sf6: |pointer_source|::SourceStep = |pointer_source|::pointer_source_feed(@mutable src, |pointer_source|::SCANCODE_F6);
+    let sf7: |pointer_source|::SourceStep = |pointer_source|::pointer_source_feed(@mutable src, |pointer_source|::SCANCODE_F7);
+
+    // Reconnect control while ENTER (key 5) is held -> seed has DEVICE reset, KEY_SOURCE ENTER PRESS, KEY_SOURCE RESET.
+    let recon_req: [u8; 1] = [|pointer_source|::RECONNECT_REQUEST];
+    let cr: |pointer_source|::ControlResult = |pointer_source|::pointer_source_control(@mutable src, @recon_req[..]);
+
+    // Buffer a reset report (`1`), then F5 -> flushes pending batch and requests exit.
+    let s_rst: |pointer_source|::SourceStep = |pointer_source|::pointer_source_feed(@mutable src, |pointer_source|::RAW_RESET_BYTE);
+    let sf5: |pointer_source|::SourceStep = |pointer_source|::pointer_source_feed(@mutable src, |pointer_source|::SCANCODE_F5);
+
+    s1.emit_count == 0u64 && s2.emit_count == 0u64 && s3.emit_count == 0u64
+        && s4.emit_count == 2u64
+        && s4.emit[0u64][0u64] == |pwire|::DEVICE_BATCH
+        && s4.emit[1u64][0u64] == |sess|::KEY_SOURCE && s4.emit[1u64][1u64] == |input|::ENTER as u64 && s4.emit[1u64][2u64] == |input|::PRESS as u64
+        && sf4.emit_count == 1u64 && sf4.emit[0u64][0u64] == |sess|::SESSION_CONTROL && sf4.emit[0u64][1u64] == 1u64
+        && sf6.emit_count == 1u64 && sf6.emit[0u64][1u64] == 2u64
+        && sf7.emit_count == 1u64 && sf7.emit[0u64][1u64] == 3u64
+        && cr.reconnect && cr.online && cr.seed.count == 3u64
+        && cr.seed.packets[0u64][0u64] == |pwire|::DEVICE && cr.seed.packets[0u64][4u64] == 1u64
+        && cr.seed.packets[1u64][0u64] == |sess|::KEY_SOURCE && cr.seed.packets[1u64][1u64] == |input|::ENTER as u64
+        && cr.seed.packets[2u64][0u64] == |sess|::KEY_SOURCE && cr.seed.packets[2u64][1u64] == |input|::RESET as u64
+        && s_rst.emit_count == 0u64
+        && sf5.exit_requested && sf5.emit_count == 1u64 && sf5.emit[0u64][0u64] == |pwire|::DEVICE_BATCH
+}
+
+machine check_matrix_source() -> bool reaches none {
+    let mutable src: |matrix_source|::MatrixSource = |matrix_source|::matrix_source_new(1024u64, 768u64, true);
+    let init_pkt: [u64; 8] = |matrix_source|::matrix_source_initial_packet(@src);
+    let probes: [[u64; 8]; 3] = |matrix_source|::matrix_source_attenuation_probes();
+    let aux: u64 = |user|::KEYBOARD_AUX;
+
+    // Absolute sample updates (x, y) and emits POINTER_SOURCE; relative AUX bytes are suppressed while absolute enabled.
+    let a1: |matrix_source|::MatrixStep = |matrix_source|::matrix_source_feed_absolute(@mutable src, 0x20u32, 32768u32, 32768u32);
+    let suppressed: |matrix_source|::MatrixStep = |matrix_source|::matrix_source_feed_raw(@mutable src, aux | 0x08u64);
+
+    // Absolute error disables absolute mode and emits KEY_SOURCE RESET.
+    let err_st: |matrix_source|::MatrixStep = |matrix_source|::matrix_source_absolute_error(@mutable src);
+
+    // Now relative PS/2 mouse works: move (+10, -5, left button).
+    let prev_x: u64 = src.x;
+    let prev_y: u64 = src.y;
+    let m1: |matrix_source|::MatrixStep = |matrix_source|::matrix_source_feed_raw(@mutable src, aux | 0x09u64);
+    let m2: |matrix_source|::MatrixStep = |matrix_source|::matrix_source_feed_raw(@mutable src, aux | 10u64);
+    let m3: |matrix_source|::MatrixStep = |matrix_source|::matrix_source_feed_raw(@mutable src, aux | 5u64);
+
+    // Overflow PS/2 mouse packet emits 2 packets: KEY_SOURCE RESET + POINTER_SOURCE.
+    _ = |matrix_source|::matrix_source_feed_raw(@mutable src, aux | 0x48u64);
+    _ = |matrix_source|::matrix_source_feed_raw(@mutable src, aux | 0u64);
+    let ov: |matrix_source|::MatrixStep = |matrix_source|::matrix_source_feed_raw(@mutable src, aux | 0u64);
+
+    // KEYBOARD_LOST emits KEY_SOURCE RESET; ENTER scancode emits KEY_SOURCE ENTER PRESS.
+    let lost: |matrix_source|::MatrixStep = |matrix_source|::matrix_source_feed_raw(@mutable src, |user|::KEYBOARD_LOST);
+    let k1: |matrix_source|::MatrixStep = |matrix_source|::matrix_source_feed_raw(@mutable src, 0x1cu64);
+
+    init_pkt[0u64] == |mwire|::POINTER_SOURCE && init_pkt[1u64] == 40u64 && init_pkt[2u64] == 40u64
+        && probes[0u64][0u64] == |mwire|::SPAWN && probes[1u64][0u64] == |mwire|::READ_PIXEL && probes[2u64][0u64] == |mwire|::BIND
+        && a1.count == 1u64 && a1.packets[0u64][0u64] == |mwire|::POINTER_SOURCE && a1.packets[0u64][3u64] == 1u64
+        && suppressed.count == 0u64
+        && !src.absolute_enabled && err_st.count == 1u64 && err_st.packets[0u64][0u64] == |mwire|::KEY_SOURCE && err_st.packets[0u64][1u64] == |input|::RESET as u64
+        && m1.count == 0u64 && m2.count == 0u64 && m3.count == 1u64
+        && m3.packets[0u64][0u64] == |mwire|::POINTER_SOURCE
+        && prev_x <= 1024u64 && prev_y >= 5u64
+        && m3.packets[0u64][1u64] == prev_x + 10u64 && m3.packets[0u64][2u64] == prev_y - 5u64 && m3.packets[0u64][3u64] == 1u64
+        && ov.count == 2u64 && ov.packets[0u64][0u64] == |mwire|::KEY_SOURCE && ov.packets[1u64][0u64] == |mwire|::POINTER_SOURCE
+        && lost.count == 1u64 && lost.packets[0u64][0u64] == |mwire|::KEY_SOURCE && lost.packets[0u64][1u64] == |input|::RESET as u64
+        && k1.count == 1u64 && k1.packets[0u64][0u64] == |mwire|::KEY_SOURCE && k1.packets[0u64][1u64] == |input|::ENTER as u64
+}
+
 public machine entry() reaches none crashes? Trap {
-    transition check_input_wire() && check_description() && check_keyboard_decoder() && check_mouse_and_absolute() {
+    transition check_input_wire()
+        && check_description()
+        && check_keyboard_decoder()
+        && check_mouse_and_absolute()
+        && check_readiness()
+        && check_pointer_source()
+        && check_matrix_source() {
         true -> ok(),
         _ -> fail()
     }
