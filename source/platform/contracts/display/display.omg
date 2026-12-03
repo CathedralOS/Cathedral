@@ -1,0 +1,262 @@
+// Display service six-word request and bounded text packet codecs matching
+// source-rs/platform/contracts/display/display.rs.
+use {omega}/language/core/nat.omg;
+
+public const INFO: u64 = 0u64;
+public const CLEAR: u64 = 1u64;
+public const RECT: u64 = 2u64;
+public const TEXT: u64 = 3u64;
+public const BLIT: u64 = 4u64;
+public const REQUEST_BYTES: u64 = 48u64;
+public const TEXT_BYTES: u64 = 64u64;
+
+public data WordsOutcome [copy] {
+    case Valid(words: [u64; 6]);
+    case Invalid;
+}
+
+public data Text [copy] {
+    x: u64;
+    y: u64;
+    scale: u64;
+    color: u64;
+    bytes: [u8; 16];
+    len: u64;
+}
+
+public data TextPacketOutcome [copy] {
+    case Valid(packet: [u8; 64]);
+    case Invalid;
+}
+
+public data DecodeTextOutcome [copy] {
+    case Valid(text: Text);
+    case Invalid;
+}
+
+public machine encode_words(words: @[u64; 6]) -> [u8; 48] reaches none {
+    let mutable out: [u8; 48];
+    loop_put(@mutable out, words, 0u64);
+    out
+    machine loop_put(out: @mutable [u8; 48], words: @[u64; 6], idx: u64)
+    requires idx <= 6u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(6u64) {
+        transition idx < 6u64 { true -> step(out, words, idx), _ -> done() }
+    }
+    machine step(out: @mutable [u8; 48], words: @[u64; 6], idx: u64)
+    requires idx < 6u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(6u64) {
+        let v: u64 = words[idx];
+        let base: u64 = idx * 8u64;
+        out[base] = (v & 0xffu64) as u8;
+        out[base + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+        out[base + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+        out[base + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+        out[base + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+        out[base + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+        out[base + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+        out[base + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
+        loop_put(out, words, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine decode_words(bytes: @[u8]) -> WordsOutcome reaches none {
+    transition bytes.length != REQUEST_BYTES {
+        true -> (WordsOutcome::Invalid),
+        _ -> decode_exact(bytes)
+    }
+    machine decode_exact(bytes: @[u8]) -> WordsOutcome
+    requires bytes.length == 48u64
+    reaches none {
+        let mutable words: [u64; 6];
+        loop_get(@mutable words, bytes, 0u64);
+        WordsOutcome::Valid { words: words }
+    }
+    machine loop_get(words: @mutable [u64; 6], bytes: @[u8], idx: u64)
+    requires idx <= 6u64 && bytes.length == 48u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(6u64) {
+        transition idx < 6u64 { true -> step(words, bytes, idx), _ -> done() }
+    }
+    machine step(words: @mutable [u64; 6], bytes: @[u8], idx: u64)
+    requires idx < 6u64 && bytes.length == 48u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(6u64) {
+        let base: u64 = idx * 8u64;
+        let b0: u64 = bytes[base] as u64;
+        let b1: u64 = bytes[base + 1u64] as u64;
+        let b2: u64 = bytes[base + 2u64] as u64;
+        let b3: u64 = bytes[base + 3u64] as u64;
+        let b4: u64 = bytes[base + 4u64] as u64;
+        let b5: u64 = bytes[base + 5u64] as u64;
+        let b6: u64 = bytes[base + 6u64] as u64;
+        let b7: u64 = bytes[base + 7u64] as u64;
+        words[idx] = b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+            | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64);
+        loop_get(words, bytes, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine valid_rect(width: u64, height: u64, x: u64, y: u64, w: u64, h: u64) -> bool reaches none {
+    w != 0u64 && h != 0u64
+        && x <= 0xffffffffffffffffu64 - w && x + w <= width
+        && y <= 0xffffffffffffffffu64 - h && y + h <= height
+}
+
+machine all_printable_ascii(bytes: @[u8], len: u64) -> bool
+requires len <= bytes.length && len <= 16u64
+reaches none {
+    scan(bytes, 0u64, len)
+    machine scan(bytes: @[u8], idx: u64, len: u64) -> bool
+    requires idx <= len && len <= bytes.length && len <= 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(len) {
+        transition idx < len { true -> step(bytes, idx, len), _ -> (true) }
+    }
+    machine step(bytes: @[u8], idx: u64, len: u64) -> bool
+    requires idx < len && len <= bytes.length && len <= 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(len) {
+        let b: u8 = bytes[idx];
+        transition b >= 32u8 && b <= 126u8 {
+            true -> scan(bytes, idx + 1u64, len),
+            _ -> (false)
+        }
+    }
+}
+
+public machine encode_text(x: u64, y: u64, scale: u64, color: u64, text: @[u8]) -> TextPacketOutcome reaches none {
+    let len: u64 = text.length;
+    transition len == 0u64 || len > 16u64 {
+        true -> (TextPacketOutcome::Invalid),
+        _ -> check_chars(x, y, scale, color, text, len)
+    }
+    machine check_chars(x: u64, y: u64, scale: u64, color: u64, text: @[u8], len: u64) -> TextPacketOutcome
+    requires len >= 1u64 && len <= 16u64 && len == text.length
+    reaches none {
+        transition all_printable_ascii(text, len) {
+            true -> build_packet(x, y, scale, color, text, len),
+            _ -> (TextPacketOutcome::Invalid)
+        }
+    }
+    machine build_packet(x: u64, y: u64, scale: u64, color: u64, text: @[u8], len: u64) -> TextPacketOutcome
+    requires len >= 1u64 && len <= 16u64 && len == text.length
+    reaches none {
+        let mutable out: [u8; 64];
+        let hdr_words: [u64; 6] = [TEXT, x, y, scale, color, len];
+        let hdr: [u8; 48] = encode_words(@hdr_words);
+        copy_hdr(@mutable out, @hdr, 0u64);
+        copy_txt(@mutable out, text, 0u64, len);
+        TextPacketOutcome::Valid { packet: out }
+    }
+    machine copy_hdr(out: @mutable [u8; 64], hdr: @[u8; 48], idx: u64)
+    requires idx <= 48u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(48u64) {
+        transition idx < 48u64 { true -> step_h(out, hdr, idx), _ -> done() }
+    }
+    machine step_h(out: @mutable [u8; 64], hdr: @[u8; 48], idx: u64)
+    requires idx < 48u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(48u64) {
+        out[idx] = hdr[idx];
+        copy_hdr(out, hdr, idx + 1u64)
+    }
+    machine copy_txt(out: @mutable [u8; 64], text: @[u8], idx: u64, len: u64)
+    requires idx <= len && len <= 16u64 && len == text.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(len) {
+        transition idx < len { true -> step_t(out, text, idx, len), _ -> done() }
+    }
+    machine step_t(out: @mutable [u8; 64], text: @[u8], idx: u64, len: u64)
+    requires idx < len && len <= 16u64 && len == text.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(len) {
+        out[48u64 + idx] = text[idx];
+        copy_txt(out, text, idx + 1u64, len)
+    }
+    machine done() reaches none {}
+}
+
+public machine decode_text(bytes: @[u8], width: u64, height: u64) -> DecodeTextOutcome reaches none {
+    transition bytes.length != TEXT_BYTES {
+        true -> (DecodeTextOutcome::Invalid),
+        _ -> decode_hdr(bytes, width, height)
+    }
+    machine decode_hdr(bytes: @[u8], width: u64, height: u64) -> DecodeTextOutcome
+    requires bytes.length == 64u64
+    reaches none {
+        let decoded: WordsOutcome = decode_words(@bytes[0..48]);
+        transition decoded {
+            WordsOutcome::Invalid -> (DecodeTextOutcome::Invalid),
+            WordsOutcome::Valid { words } -> validate(bytes, @words, width, height)
+        }
+    }
+    machine validate(bytes: @[u8], words: @[u64; 6], width: u64, height: u64) -> DecodeTextOutcome
+    requires bytes.length == 64u64
+    reaches none {
+        let op: u64 = words[0];
+        let x: u64 = words[1];
+        let y: u64 = words[2];
+        let scale: u64 = words[3];
+        let color: u64 = words[4];
+        let length: u64 = words[5];
+        transition op != TEXT || scale < 1u64 || scale > 4u64 || length < 1u64 || length > 16u64 || color > 0xffffffu64 {
+            true -> (DecodeTextOutcome::Invalid),
+            _ -> check_rect_and_chars(bytes, x, y, scale, color, length, width, height)
+        }
+    }
+    machine check_rect_and_chars(bytes: @[u8], x: u64, y: u64, scale: u64, color: u64, length: u64, width: u64, height: u64) -> DecodeTextOutcome
+    requires bytes.length == 64u64 && scale >= 1u64 && scale <= 4u64 && length >= 1u64 && length <= 16u64
+    reaches none {
+        let rect_w: u64 = length * 6u64 * scale;
+        let rect_h: u64 = 7u64 * scale;
+        transition !valid_rect(width, height, x, y, rect_w, rect_h) {
+            true -> (DecodeTextOutcome::Invalid),
+            _ -> extract_text(bytes, x, y, scale, color, length)
+        }
+    }
+    machine extract_text(bytes: @[u8], x: u64, y: u64, scale: u64, color: u64, length: u64) -> DecodeTextOutcome
+    requires bytes.length == 64u64 && length >= 1u64 && length <= 16u64
+    reaches none {
+        let slice_end: u64 = 48u64 + length;
+        transition all_printable_ascii(@bytes[48..slice_end], length) {
+            true -> build_text(bytes, x, y, scale, color, length),
+            _ -> (DecodeTextOutcome::Invalid)
+        }
+    }
+    machine build_text(bytes: @[u8], x: u64, y: u64, scale: u64, color: u64, length: u64) -> DecodeTextOutcome
+    requires bytes.length == 64u64 && length >= 1u64 && length <= 16u64
+    reaches none {
+        let mutable out: [u8; 16];
+        copy_out(@mutable out, bytes, 0u64, length);
+        DecodeTextOutcome::Valid {
+            text: Text {
+                x: x,
+                y: y,
+                scale: scale,
+                color: color,
+                bytes: out,
+                len: length,
+            }
+        }
+    }
+    machine copy_out(out: @mutable [u8; 16], bytes: @[u8], idx: u64, length: u64)
+    requires idx <= length && length <= 16u64 && bytes.length == 64u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(length) {
+        transition idx < length { true -> step(out, bytes, idx, length), _ -> done() }
+    }
+    machine step(out: @mutable [u8; 16], bytes: @[u8], idx: u64, length: u64)
+    requires idx < length && length <= 16u64 && bytes.length == 64u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(length) {
+        out[idx] = bytes[48u64 + idx];
+        copy_out(out, bytes, idx + 1u64, length)
+    }
+    machine done() reaches none {}
+}

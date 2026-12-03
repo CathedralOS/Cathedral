@@ -1,0 +1,126 @@
+// Framebuffer aperture validation, DISPLAY_INFO codec, and RGB/BGR pixel
+// conversion matching source-rs/kernel/contracts/framebuffer.rs.
+use {omega}/language/core/nat.omg;
+
+public const USER_ADDRESS: u64 = 0x0000008010000000u64;
+public const MAX_BYTES: u64 = 16777216u64; // 16 MiB
+public const INFO_BYTES: u64 = 48u64;
+public const RGB: u64 = 0u64;
+public const BGR: u64 = 1u64;
+
+public data Framebuffer [copy] {
+    physical: u64;
+    bytes: u64;
+    width: u64;
+    height: u64;
+    stride: u64;
+    format: u64;
+}
+
+public data DecodeWordsOutcome [copy] {
+    case Valid(words: [u64; 6]);
+    case Invalid;
+}
+
+public machine is_valid(fb: @Framebuffer) -> bool reaches none {
+    let phys_limit: u64 = 0x0001000000000000u64; // 1 << 48
+    transition {
+        fb.physical == 0u64 || (fb.physical & 4095u64) != 0u64 -> (false),
+        fb.bytes == 0u64 || fb.bytes > MAX_BYTES || (fb.bytes & 4095u64) != 0u64 -> (false),
+        fb.physical > 0xffffffffffffffffu64 - fb.bytes -> (false),
+        fb.physical + fb.bytes > phys_limit -> (false),
+        fb.width == 0u64 || fb.height == 0u64 || fb.width > fb.stride -> (false),
+        fb.format != RGB && fb.format != BGR -> (false),
+        _ -> check_size(fb.stride, fb.height, fb.bytes)
+    }
+    machine check_size(stride: u64, height: u64, bytes: u64) -> bool
+    requires stride >= 1u64 && height >= 1u64 && bytes <= MAX_BYTES
+    reaches none {
+        // Max pixels in MAX_BYTES (16 MiB) is 4,194,304.
+        let max_pixels: u64 = bytes / 4u64;
+        transition stride > max_pixels || height > max_pixels / stride {
+            true -> (false),
+            _ -> (true)
+        }
+    }
+}
+
+public machine encode_words(words: @[u64; 6]) -> [u8; 48] reaches none {
+    let mutable out: [u8; 48];
+    loop_put(@mutable out, words, 0u64);
+    out
+    machine loop_put(out: @mutable [u8; 48], words: @[u64; 6], idx: u64)
+    requires idx <= 6u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(6u64) {
+        transition idx < 6u64 { true -> step(out, words, idx), _ -> done() }
+    }
+    machine step(out: @mutable [u8; 48], words: @[u64; 6], idx: u64)
+    requires idx < 6u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(6u64) {
+        let v: u64 = words[idx];
+        let base: u64 = idx * 8u64;
+        out[base] = (v & 0xffu64) as u8;
+        out[base + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+        out[base + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+        out[base + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+        out[base + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+        out[base + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+        out[base + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+        out[base + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
+        loop_put(out, words, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine decode_words(bytes: @[u8]) -> DecodeWordsOutcome reaches none {
+    transition bytes.length != INFO_BYTES {
+        true -> (DecodeWordsOutcome::Invalid),
+        _ -> decode_exact(bytes)
+    }
+    machine decode_exact(bytes: @[u8]) -> DecodeWordsOutcome
+    requires bytes.length == 48u64
+    reaches none {
+        let mutable words: [u64; 6];
+        loop_get(@mutable words, bytes, 0u64);
+        DecodeWordsOutcome::Valid { words: words }
+    }
+    machine loop_get(words: @mutable [u64; 6], bytes: @[u8], idx: u64)
+    requires idx <= 6u64 && bytes.length == 48u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(6u64) {
+        transition idx < 6u64 { true -> step(words, bytes, idx), _ -> done() }
+    }
+    machine step(words: @mutable [u64; 6], bytes: @[u8], idx: u64)
+    requires idx < 6u64 && bytes.length == 48u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(6u64) {
+        let base: u64 = idx * 8u64;
+        let b0: u64 = bytes[base] as u64;
+        let b1: u64 = bytes[base + 1u64] as u64;
+        let b2: u64 = bytes[base + 2u64] as u64;
+        let b3: u64 = bytes[base + 3u64] as u64;
+        let b4: u64 = bytes[base + 4u64] as u64;
+        let b5: u64 = bytes[base + 5u64] as u64;
+        let b6: u64 = bytes[base + 6u64] as u64;
+        let b7: u64 = bytes[base + 7u64] as u64;
+        words[idx] = b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+            | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64);
+        loop_get(words, bytes, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine user_info(fb: @Framebuffer) -> [u8; 48] reaches none {
+    let words: [u64; 6] = [USER_ADDRESS, fb.bytes, fb.width, fb.height, fb.stride, fb.format];
+    encode_words(@words)
+}
+
+public machine pixel(format: u64, rgb: u64) -> u32 reaches none {
+    let c: u32 = (rgb & 0x00ffffffu64) as u32;
+    transition format == RGB {
+        true -> ((c & 0xff00u32) | ((c & 0xffu32) <<% 16u32) | (c >> 16u32)),
+        _ -> (c)
+    }
+}
