@@ -1,0 +1,362 @@
+// Bounded hierarchy metadata codec matching source-rs/platform/contracts/storage_metadata.rs.
+// Empty fields represent legacy/unknown metadata. Names are exact UTF-8 bytes;
+// no slash, control character, dot, or parent component is a valid name.
+use {omega}/language/core/nat.omg;
+
+public const FIELD: u64 = 32u64;
+public const BYTES: u64 = 64u64;
+public const PATH_BYTES: u64 = 256u64;
+
+public data Metadata [copy] {
+    name: [u8; 32];
+    media_type: [u8; 32];
+}
+
+public data FieldOutcome [copy] {
+    case Valid(value: [u8; 32]);
+    case Invalid;
+}
+
+public data MetadataOutcome [copy] {
+    case Valid(value: Metadata);
+    case Invalid;
+}
+
+public machine default_metadata() -> Metadata reaches none {
+    let zero_name: [u8; 32];
+    let zero_media: [u8; 32];
+    Metadata { name: zero_name, media_type: zero_media }
+}
+
+public machine field_is_empty(f: @[u8; 32]) -> bool reaches none {
+    loop_zero(f, 0u64)
+    machine loop_zero(f: @[u8; 32], idx: u64) -> bool
+    requires idx <= 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 { true -> step(f, idx), _ -> (true) }
+    }
+    machine step(f: @[u8; 32], idx: u64) -> bool
+    requires idx < 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition f[idx] == 0u8 { true -> loop_zero(f, idx + 1u64), _ -> (false) }
+    }
+}
+
+public machine field_equal(a: @[u8; 32], b: @[u8; 32]) -> bool reaches none {
+    loop_eq(a, b, 0u64)
+    machine loop_eq(a: @[u8; 32], b: @[u8; 32], idx: u64) -> bool
+    requires idx <= 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 { true -> step(a, b, idx), _ -> (true) }
+    }
+    machine step(a: @[u8; 32], b: @[u8; 32], idx: u64) -> bool
+    requires idx < 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition a[idx] == b[idx] { true -> loop_eq(a, b, idx + 1u64), _ -> (false) }
+    }
+}
+
+public machine metadata_equal(a: @Metadata, b: @Metadata) -> bool reaches none {
+    field_equal(@a.name, @b.name) && field_equal(@a.media_type, @b.media_type)
+}
+
+// Strict RFC 3629 UTF-8 validation over any bounded byte slice.
+public machine is_valid_utf8(bytes: @[u8]) -> bool reaches none {
+    let total: u64 = bytes.length;
+    transition total <= 0x0000ffffffffffffu64 {
+        true -> scan(bytes, 0u64, total),
+        _ -> (false)
+    }
+
+    machine is_cont(b: u8) -> bool reaches none {
+        (b & 0xc0u8) == 0x80u8
+    }
+    machine scan(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires idx <= total && total == bytes.length && total <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition idx < total {
+            true -> lead(bytes, idx, total),
+            _ -> (true)
+        }
+    }
+    machine lead(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires idx < total && total == bytes.length && total <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        let b0: u8 = bytes[idx];
+        transition {
+            b0 < 0x80u8 -> scan(bytes, idx + 1u64, total),
+            b0 >= 0xc2u8 && b0 <= 0xdfu8 -> two_byte(bytes, idx, total),
+            b0 >= 0xe0u8 && b0 <= 0xefu8 -> three_byte(bytes, b0, idx, total),
+            b0 >= 0xf0u8 && b0 <= 0xf4u8 -> four_byte(bytes, b0, idx, total),
+            _ -> (false)
+        }
+    }
+    machine two_byte(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires idx < total && total == bytes.length && total <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition total >= 2u64 && idx <= total - 2u64 {
+            true -> check_two(bytes, idx, total),
+            _ -> (false)
+        }
+    }
+    machine check_two(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires total >= 2u64 && idx <= total - 2u64 && total == bytes.length && total <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition is_cont(bytes[idx + 1u64]) {
+            true -> scan(bytes, idx + 2u64, total),
+            _ -> (false)
+        }
+    }
+    machine three_byte(bytes: @[u8], b0: u8, idx: u64, total: u64) -> bool
+    requires idx < total && total == bytes.length && total <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition total >= 3u64 && idx <= total - 3u64 {
+            true -> check_three(bytes, b0, idx, total),
+            _ -> (false)
+        }
+    }
+    machine check_three(bytes: @[u8], b0: u8, idx: u64, total: u64) -> bool
+    requires total >= 3u64 && idx <= total - 3u64 && total == bytes.length && total <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        let b1: u8 = bytes[idx + 1u64];
+        let b2: u8 = bytes[idx + 2u64];
+        let b1_ok: bool = three_second_ok(b0, b1);
+        transition b1_ok && is_cont(b2) {
+            true -> scan(bytes, idx + 3u64, total),
+            _ -> (false)
+        }
+    }
+    machine three_second_ok(b0: u8, b1: u8) -> bool reaches none {
+        transition {
+            b0 == 0xe0u8 -> (b1 >= 0xa0u8 && b1 <= 0xbfu8),
+            b0 == 0xedu8 -> (b1 >= 0x80u8 && b1 <= 0x9fu8),
+            _ -> (b1 >= 0x80u8 && b1 <= 0xbfu8)
+        }
+    }
+    machine four_byte(bytes: @[u8], b0: u8, idx: u64, total: u64) -> bool
+    requires idx < total && total == bytes.length && total <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition total >= 4u64 && idx <= total - 4u64 {
+            true -> check_four(bytes, b0, idx, total),
+            _ -> (false)
+        }
+    }
+    machine check_four(bytes: @[u8], b0: u8, idx: u64, total: u64) -> bool
+    requires total >= 4u64 && idx <= total - 4u64 && total == bytes.length && total <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        let b1: u8 = bytes[idx + 1u64];
+        let b2: u8 = bytes[idx + 2u64];
+        let b3: u8 = bytes[idx + 3u64];
+        let b1_ok: bool = four_second_ok(b0, b1);
+        transition b1_ok && is_cont(b2) && is_cont(b3) {
+            true -> scan(bytes, idx + 4u64, total),
+            _ -> (false)
+        }
+    }
+    machine four_second_ok(b0: u8, b1: u8) -> bool reaches none {
+        transition {
+            b0 == 0xf0u8 -> (b1 >= 0x90u8 && b1 <= 0xbfu8),
+            b0 == 0xf4u8 -> (b1 >= 0x80u8 && b1 <= 0x8fu8),
+            _ -> (b1 >= 0x80u8 && b1 <= 0xbfu8)
+        }
+    }
+}
+
+machine no_control_chars(bytes: @[u8]) -> bool reaches none {
+    let total: u64 = bytes.length;
+    scan(bytes, 0u64, total)
+    machine scan(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires idx <= total && total == bytes.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition idx < total { true -> step(bytes, idx, total), _ -> (true) }
+    }
+    machine step(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires idx < total && total == bytes.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        let b: u8 = bytes[idx];
+        transition b < 32u8 || b == 127u8 {
+            true -> (false),
+            _ -> scan(bytes, idx + 1u64, total)
+        }
+    }
+}
+
+machine contains_slash(bytes: @[u8]) -> bool reaches none {
+    let total: u64 = bytes.length;
+    scan(bytes, 0u64, total)
+    machine scan(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires idx <= total && total == bytes.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition idx < total { true -> step(bytes, idx, total), _ -> (false) }
+    }
+    machine step(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires idx < total && total == bytes.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition bytes[idx] == 47u8 {
+            true -> (true),
+            _ -> scan(bytes, idx + 1u64, total)
+        }
+    }
+}
+
+machine is_dot_or_dotdot(bytes: @[u8]) -> bool reaches none {
+    let n: u64 = bytes.length;
+    transition {
+        n == 1u64 -> (bytes[0] == 46u8),
+        n == 2u64 -> (bytes[0] == 46u8 && bytes[1] == 46u8),
+        _ -> (false)
+    }
+}
+
+public machine parse_field(bytes: @[u8]) -> FieldOutcome reaches none {
+    let len: u64 = bytes.length;
+    transition len > FIELD || !no_control_chars(bytes) || !is_valid_utf8(bytes) {
+        true -> (FieldOutcome::Invalid),
+        _ -> copy_into(bytes, len)
+    }
+    machine copy_into(bytes: @[u8], len: u64) -> FieldOutcome
+    requires len <= FIELD && len == bytes.length
+    reaches none {
+        let mutable out: [u8; 32];
+        loop_copy(@mutable out, bytes, 0u64, len);
+        FieldOutcome::Valid { value: out }
+    }
+    machine loop_copy(out: @mutable [u8; 32], bytes: @[u8], idx: u64, len: u64)
+    requires idx <= len && len <= FIELD && len == bytes.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(len) {
+        transition idx < len { true -> copy_one(out, bytes, idx, len), _ -> done() }
+    }
+    machine copy_one(out: @mutable [u8; 32], bytes: @[u8], idx: u64, len: u64)
+    requires idx < len && len <= FIELD && len == bytes.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(len) {
+        out[idx] = bytes[idx];
+        loop_copy(out, bytes, idx + 1u64, len)
+    }
+    machine done() reaches none {}
+}
+
+public machine text_len(f: @[u8; 32]) -> u64
+ensures result <= 32u64
+reaches none {
+    scan(f, 0u64)
+    machine scan(f: @[u8; 32], idx: u64) -> u64
+    requires idx <= 32u64
+    ensures result <= 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 { true -> check_nul(f, idx), _ -> (32u64) }
+    }
+    machine check_nul(f: @[u8; 32], idx: u64) -> u64
+    requires idx < 32u64
+    ensures result <= 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition f[idx] == 0u8 { true -> (idx), _ -> scan(f, idx + 1u64) }
+    }
+}
+
+public machine new_metadata(name: @[u8], media_type: @[u8]) -> MetadataOutcome reaches none {
+    transition contains_slash(name) || is_dot_or_dotdot(name) {
+        true -> (MetadataOutcome::Invalid),
+        _ -> check_name(name, media_type)
+    }
+    machine check_name(name: @[u8], media_type: @[u8]) -> MetadataOutcome reaches none {
+        let parsed_name: FieldOutcome = parse_field(name);
+        transition parsed_name {
+            FieldOutcome::Invalid -> (MetadataOutcome::Invalid),
+            FieldOutcome::Valid { value } -> check_media(value, media_type)
+        }
+    }
+    machine check_media(name_val: [u8; 32], media_type: @[u8]) -> MetadataOutcome reaches none {
+        let parsed_media: FieldOutcome = parse_field(media_type);
+        transition parsed_media {
+            FieldOutcome::Invalid -> (MetadataOutcome::Invalid),
+            FieldOutcome::Valid { value } -> (MetadataOutcome::Valid {
+                value: Metadata { name: name_val, media_type: value }
+            })
+        }
+    }
+}
+
+public machine encode(meta: @Metadata) -> [u8; 64] reaches none {
+    let mutable out: [u8; 64];
+    copy_both(@mutable out, meta, 0u64);
+    out
+    machine copy_both(out: @mutable [u8; 64], meta: @Metadata, idx: u64)
+    requires idx <= 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 { true -> step(out, meta, idx), _ -> done() }
+    }
+    machine step(out: @mutable [u8; 64], meta: @Metadata, idx: u64)
+    requires idx < 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        out[idx] = meta.name[idx];
+        out[32u64 + idx] = meta.media_type[idx];
+        copy_both(out, meta, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine decode(bytes: @[u8]) -> MetadataOutcome reaches none {
+    let n: u64 = bytes.length;
+    transition {
+        n == 0u64 -> (MetadataOutcome::Valid { value: default_metadata() }),
+        n != BYTES -> (MetadataOutcome::Invalid),
+        _ -> decode_64(bytes)
+    }
+    machine decode_64(bytes: @[u8]) -> MetadataOutcome
+    requires bytes.length == 64u64
+    reaches none {
+        let mutable name: [u8; 32];
+        let mutable media: [u8; 32];
+        split_fields(@mutable name, @mutable media, bytes, 0u64);
+        let name_len: u64 = text_len(@name);
+        let media_len: u64 = text_len(@media);
+        let parsed: MetadataOutcome = new_metadata(@name[0..name_len], @media[0..media_len]);
+        transition parsed {
+            MetadataOutcome::Invalid -> (MetadataOutcome::Invalid),
+            MetadataOutcome::Valid { value } -> verify_canonical(value, @name, @media)
+        }
+    }
+    machine verify_canonical(value: Metadata, raw_name: @[u8; 32], raw_media: @[u8; 32]) -> MetadataOutcome reaches none {
+        transition field_equal(@value.name, raw_name) && field_equal(@value.media_type, raw_media) {
+            true -> (MetadataOutcome::Valid { value: value }),
+            _ -> (MetadataOutcome::Invalid)
+        }
+    }
+    machine split_fields(name: @mutable [u8; 32], media: @mutable [u8; 32], bytes: @[u8], idx: u64)
+    requires idx <= 32u64 && bytes.length == 64u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 { true -> step(name, media, bytes, idx), _ -> done() }
+    }
+    machine step(name: @mutable [u8; 32], media: @mutable [u8; 32], bytes: @[u8], idx: u64)
+    requires idx < 32u64 && bytes.length == 64u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        name[idx] = bytes[idx];
+        media[idx] = bytes[32u64 + idx];
+        split_fields(name, media, bytes, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
