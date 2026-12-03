@@ -1,0 +1,850 @@
+// Retained scene snapshot validator, clip-bounded hit/pixel queries, damage
+// diffing, and span rasterizer matching
+// source-rs/platform/services/display/composition/scene/{scene.rs,snapshot.rs,raster.rs}.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_display_contracts}/composition.omg;
+use {cathedral_bitmap_font}/font.omg;
+use geometry.omg;
+
+const MAX_U64: u64 = 0xffffffffffffffffu64;
+const MAX_ROW_LEN: u64 = 65536u64;
+const NODE_BASE: u64 = 16u64;
+const NODE_STRIDE: u64 = 56u64;
+const PIXEL_OFFSET: u64 = 912u64; // 16 + 16 * 56
+
+public data Draw [copy] {
+    kind: u64;
+    rect: |geometry|::Rect;
+    clip: |geometry|::Rect;
+    value: u64;
+}
+
+public data Scene [copy] {
+    draws: [Draw; 16];
+    count: u64;
+    pixels: [u32; 256];
+}
+
+public data Client [copy] {
+    incarnation: u64;
+    revision: u64;
+    scope: |geometry|::Rect;
+    scene: Scene;
+    visible: bool;
+}
+
+public data PixelOutcome [copy] {
+    case Color(rgb: u32);
+    case Transparent;
+}
+
+public data StatusOutcome [copy] {
+    case Ok;
+    case Err(code: u64);
+}
+
+public machine scene_empty() -> Scene reaches none {
+    let mutable draws: [Draw; 16];
+    let mutable pixels: [u32; 256];
+    (Scene { draws: draws, count: 0u64, pixels: pixels })
+}
+
+public machine client_empty() -> Client reaches none {
+    (Client {
+        incarnation: 0u64,
+        revision: 0u64,
+        scope: |geometry|::rect_empty(),
+        scene: scene_empty(),
+        visible: false
+    })
+}
+
+machine draw_equal(a: Draw, b: Draw) -> bool reaches none {
+    (a.kind == b.kind
+        && |geometry|::rect_equal(a.rect, b.rect)
+        && |geometry|::rect_equal(a.clip, b.clip)
+        && a.value == b.value)
+}
+
+machine read_u64_le(bytes: @[u8], offset: u64) -> u64 reaches none
+requires bytes.length >= |composition|::SNAPSHOT_BYTES && offset <= 1928u64
+{
+    let b0: u64 = bytes[offset] as u64;
+    let b1: u64 = bytes[offset + 1u64] as u64;
+    let b2: u64 = bytes[offset + 2u64] as u64;
+    let b3: u64 = bytes[offset + 3u64] as u64;
+    let b4: u64 = bytes[offset + 4u64] as u64;
+    let b5: u64 = bytes[offset + 5u64] as u64;
+    let b6: u64 = bytes[offset + 6u64] as u64;
+    let b7: u64 = bytes[offset + 7u64] as u64;
+    (b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64))
+}
+
+machine read_u32_le(bytes: @[u8], offset: u64) -> u32 reaches none
+requires bytes.length >= |composition|::SNAPSHOT_BYTES && offset <= 1932u64
+{
+    let b0: u32 = bytes[offset] as u32;
+    let b1: u32 = bytes[offset + 1u64] as u32;
+    let b2: u32 = bytes[offset + 2u64] as u32;
+    let b3: u32 = bytes[offset + 3u64] as u32;
+    (b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32))
+}
+
+machine text_byte(value: u64, idx: u64) -> u8 reaches none
+requires idx < 8u64
+{
+    ((value >> (idx * 8u64)) & 255u64) as u8
+}
+
+machine valid_text_node(w: u64, h: u64, value: u64) -> bool reaches none {
+    transition h >= 7u64 && h <= 28u64 && (h % 7u64) == 0u64 {
+        true -> check_bytes(w, h / 7u64, value, 0u64, 0u64, false),
+        false -> (false)
+    }
+    machine check_bytes(w: u64, scale: u64, value: u64, i: u64, len: u64, saw_zero: bool) -> bool reaches none
+    requires scale >= 1u64 && scale <= 4u64 && i <= 8u64 && len <= i
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition i < 8u64 {
+            true -> step(w, scale, value, i, len, saw_zero),
+            false -> (len >= 1u64 && w == len * 6u64 * scale)
+        }
+        machine step(w: u64, scale: u64, value: u64, i: u64, len: u64, saw_zero: bool) -> bool reaches none
+        requires scale >= 1u64 && scale <= 4u64 && i < 8u64 && len <= i
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        {
+            let b: u8 = text_byte(value, i);
+            transition saw_zero {
+                true -> check_pad(w, scale, value, i, len, b),
+                false -> check_char(w, scale, value, i, len, b)
+            }
+        }
+        machine check_pad(w: u64, scale: u64, value: u64, i: u64, len: u64, b: u8) -> bool reaches none
+        requires scale >= 1u64 && scale <= 4u64 && i < 8u64 && len <= i
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        {
+            transition b == 0u8 {
+                true -> check_bytes(w, scale, value, i + 1u64, len, true),
+                false -> (false)
+            }
+        }
+        machine check_char(w: u64, scale: u64, value: u64, i: u64, len: u64, b: u8) -> bool reaches none
+        requires scale >= 1u64 && scale <= 4u64 && i < 8u64 && len <= i
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        {
+            transition b == 0u8 {
+                true -> check_bytes(w, scale, value, i + 1u64, len, true),
+                false -> check_printable(w, scale, value, i, len, b)
+            }
+        }
+        machine check_printable(w: u64, scale: u64, value: u64, i: u64, len: u64, b: u8) -> bool reaches none
+        requires scale >= 1u64 && scale <= 4u64 && i < 8u64 && len <= i
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        {
+            transition b >= 32u8 && b <= 126u8 {
+                true -> check_bytes(w, scale, value, i + 1u64, len + 1u64, false),
+                false -> (false)
+            }
+        }
+    }
+}
+
+public machine scene_decode(scene: @mutable Scene, bytes: @[u8]) -> StatusOutcome reaches none {
+    transition bytes.length >= |composition|::SNAPSHOT_BYTES {
+        true -> check_header(scene, bytes),
+        false -> (StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+    }
+    machine check_header(scene: @mutable Scene, bytes: @[u8]) -> StatusOutcome reaches none
+    requires bytes.length >= |composition|::SNAPSHOT_BYTES
+    {
+        let magic: u64 = read_u64_le(bytes, 0u64);
+        let count: u64 = read_u64_le(bytes, 8u64);
+        transition magic == |composition|::MAGIC && count <= |composition|::MAX_NODES {
+            true -> start_nodes(scene, bytes, count),
+            false -> (StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+        }
+    }
+    machine start_nodes(scene: @mutable Scene, bytes: @[u8], count: u64) -> StatusOutcome reaches none
+    requires bytes.length >= |composition|::SNAPSHOT_BYTES && count <= 16u64
+    {
+        scene.count = count;
+        decode_nodes(scene, bytes, count, 0u64)
+    }
+    machine decode_nodes(scene: @mutable Scene, bytes: @[u8], count: u64, idx: u64) -> StatusOutcome reaches none
+    requires bytes.length >= |composition|::SNAPSHOT_BYTES && count <= 16u64 && idx <= count
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+    {
+        transition idx < count {
+            true -> one_node(scene, bytes, count, idx),
+            false -> check_trailing(scene, bytes, NODE_BASE + count * NODE_STRIDE)
+        }
+        machine one_node(scene: @mutable Scene, bytes: @[u8], count: u64, idx: u64) -> StatusOutcome reaches none
+        requires bytes.length >= |composition|::SNAPSHOT_BYTES && count <= 16u64 && idx < count
+        terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            let base: u64 = NODE_BASE + idx * NODE_STRIDE;
+            let parent: u64 = read_u64_le(bytes, base);
+            let kind: u64 = read_u64_le(bytes, base + 8u64);
+            let x: u64 = read_u64_le(bytes, base + 16u64);
+            let y: u64 = read_u64_le(bytes, base + 24u64);
+            let w: u64 = read_u64_le(bytes, base + 32u64);
+            let h: u64 = read_u64_le(bytes, base + 40u64);
+            let value: u64 = read_u64_le(bytes, base + 48u64);
+            transition parent == |composition|::ROOT {
+                true -> finish_node(scene, bytes, count, idx, kind, 0u64, 0u64, |geometry|::Rect { x: 0u64, y: 0u64, w: 256u64, h: 256u64 }, x, y, w, h, value),
+                false -> resolve_parent(scene, bytes, count, idx, parent, kind, x, y, w, h, value)
+            }
+        }
+        machine resolve_parent(scene: @mutable Scene, bytes: @[u8], count: u64, idx: u64, parent: u64, kind: u64, x: u64, y: u64, w: u64, h: u64, value: u64) -> StatusOutcome reaches none
+        requires bytes.length >= |composition|::SNAPSHOT_BYTES && count <= 16u64 && idx < count
+        terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            transition parent < idx {
+                true -> check_parent_group(scene, bytes, count, idx, parent, kind, x, y, w, h, value),
+                false -> (StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+            }
+        }
+        machine check_parent_group(scene: @mutable Scene, bytes: @[u8], count: u64, idx: u64, parent: u64, kind: u64, x: u64, y: u64, w: u64, h: u64, value: u64) -> StatusOutcome reaches none
+        requires bytes.length >= |composition|::SNAPSHOT_BYTES && count <= 16u64 && idx < count && parent < idx
+        terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            let anc: Draw = scene.draws[parent];
+            transition anc.kind == |composition|::GROUP {
+                true -> finish_node(scene, bytes, count, idx, kind, anc.rect.x, anc.rect.y, anc.clip, x, y, w, h, value),
+                false -> (StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+            }
+        }
+        machine finish_node(scene: @mutable Scene, bytes: @[u8], count: u64, idx: u64, kind: u64, ox: u64, oy: u64, clip: |geometry|::Rect, x: u64, y: u64, w: u64, h: u64, value: u64) -> StatusOutcome reaches none
+        requires bytes.length >= |composition|::SNAPSHOT_BYTES && count <= 16u64 && idx < count
+        terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            transition x <= MAX_U64 - ox && y <= MAX_U64 - oy {
+                true -> validate_kind(scene, bytes, count, idx, kind, |geometry|::Rect { x: ox + x, y: oy + y, w: w, h: h }, clip, value),
+                false -> (StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+            }
+        }
+        machine validate_kind(scene: @mutable Scene, bytes: @[u8], count: u64, idx: u64, kind: u64, rect: |geometry|::Rect, clip: |geometry|::Rect, value: u64) -> StatusOutcome reaches none
+        requires bytes.length >= |composition|::SNAPSHOT_BYTES && count <= 16u64 && idx < count
+        terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            let kind_ok: bool = check_kind(kind, rect.w, rect.h, value);
+            transition |geometry|::rect_valid(rect) && kind_ok {
+                true -> store_node(scene, bytes, count, idx, kind, rect, clip, value),
+                false -> (StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+            }
+        }
+        machine check_kind(kind: u64, w: u64, h: u64, value: u64) -> bool reaches none {
+            transition kind {
+                0u64 -> (value == 0u64),
+                4u64 -> (value == 0u64),
+                1u64 -> (value <= 0xffffffu64),
+                2u64 -> valid_text_node(w, h, value),
+                3u64 -> (w == 16u64 && h == 16u64 && value == 0u64),
+                _ -> (false)
+            }
+        }
+        machine store_node(scene: @mutable Scene, bytes: @[u8], count: u64, idx: u64, kind: u64, rect: |geometry|::Rect, clip: |geometry|::Rect, value: u64) -> StatusOutcome reaches none
+        requires bytes.length >= |composition|::SNAPSHOT_BYTES && count <= 16u64 && idx < count
+        terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            scene.draws[idx] = Draw {
+                kind: kind,
+                rect: rect,
+                clip: |geometry|::rect_intersect(rect, clip),
+                value: value
+            };
+            decode_nodes(scene, bytes, count, idx + 1u64)
+        }
+    }
+    machine check_trailing(scene: @mutable Scene, bytes: @[u8], pos: u64) -> StatusOutcome reaches none
+    requires bytes.length >= |composition|::SNAPSHOT_BYTES && pos <= PIXEL_OFFSET
+    terminates by pos -> |nat|::Nat::IncreasingTo(PIXEL_OFFSET)
+    {
+        transition pos < PIXEL_OFFSET {
+            true -> check_zero(scene, bytes, pos),
+            false -> decode_pixels(scene, bytes, 0u64)
+        }
+        machine check_zero(scene: @mutable Scene, bytes: @[u8], pos: u64) -> StatusOutcome reaches none
+        requires bytes.length >= |composition|::SNAPSHOT_BYTES && pos < PIXEL_OFFSET
+        terminates by pos -> |nat|::Nat::IncreasingTo(PIXEL_OFFSET)
+        {
+            transition bytes[pos] == 0u8 {
+                true -> check_trailing(scene, bytes, pos + 1u64),
+                false -> (StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+            }
+        }
+    }
+    machine decode_pixels(scene: @mutable Scene, bytes: @[u8], idx: u64) -> StatusOutcome reaches none
+    requires bytes.length >= |composition|::SNAPSHOT_BYTES && idx <= 256u64
+    terminates by idx -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        transition idx < 256u64 {
+            true -> one_pixel(scene, bytes, idx),
+            false -> (StatusOutcome::Ok)
+        }
+        machine one_pixel(scene: @mutable Scene, bytes: @[u8], idx: u64) -> StatusOutcome reaches none
+        requires bytes.length >= |composition|::SNAPSHOT_BYTES && idx < 256u64
+        terminates by idx -> |nat|::Nat::IncreasingTo(256u64)
+        {
+            let px: u32 = read_u32_le(bytes, PIXEL_OFFSET + idx * 4u64);
+            transition px <= 0xffffffu32 {
+                true -> store_pixel(scene, bytes, idx, px),
+                false -> (StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+            }
+        }
+        machine store_pixel(scene: @mutable Scene, bytes: @[u8], idx: u64, px: u32) -> StatusOutcome reaches none
+        requires bytes.length >= |composition|::SNAPSHOT_BYTES && idx < 256u64
+        terminates by idx -> |nat|::Nat::IncreasingTo(256u64)
+        {
+            scene.pixels[idx] = px;
+            decode_pixels(scene, bytes, idx + 1u64)
+        }
+    }
+}
+
+public machine scene_pixel(scene: @Scene, x: u64, y: u64) -> PixelOutcome reaches none {
+    transition scene.count <= 16u64 {
+        true -> walk(scene, x, y, 0u64, PixelOutcome::Transparent),
+        false -> (PixelOutcome::Transparent)
+    }
+    machine walk(scene: @Scene, x: u64, y: u64, i: u64, acc: PixelOutcome) -> PixelOutcome reaches none
+    requires scene.count <= 16u64 && i <= scene.count
+    terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+    {
+        transition i < scene.count {
+            true -> step(scene, x, y, i, acc),
+            false -> (acc)
+        }
+        machine step(scene: @Scene, x: u64, y: u64, i: u64, acc: PixelOutcome) -> PixelOutcome reaches none
+        requires scene.count <= 16u64 && i < scene.count
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            let d: Draw = scene.draws[i];
+            transition |geometry|::rect_contains(d.clip, x, y) && x >= d.rect.x && y >= d.rect.y {
+                true -> sample(scene, x, y, i, acc, d, x - d.rect.x, y - d.rect.y),
+                false -> walk(scene, x, y, i + 1u64, acc)
+            }
+        }
+        machine sample(scene: @Scene, x: u64, y: u64, i: u64, acc: PixelOutcome, d: Draw, dx: u64, dy: u64) -> PixelOutcome reaches none
+        requires scene.count <= 16u64 && i < scene.count
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            transition d.kind {
+                1u64 -> walk(scene, x, y, i + 1u64, PixelOutcome::Color { rgb: (d.value & 0xffffffu64) as u32 }),
+                3u64 -> sample_image(scene, x, y, i, acc, dx, dy),
+                2u64 -> sample_text(scene, x, y, i, acc, d, dx, dy),
+                _ -> walk(scene, x, y, i + 1u64, acc)
+            }
+        }
+        machine sample_image(scene: @Scene, x: u64, y: u64, i: u64, acc: PixelOutcome, dx: u64, dy: u64) -> PixelOutcome reaches none
+        requires scene.count <= 16u64 && i < scene.count
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            transition dx < 16u64 && dy < 16u64 {
+                true -> walk(scene, x, y, i + 1u64, PixelOutcome::Color { rgb: scene.pixels[dy * 16u64 + dx] }),
+                false -> walk(scene, x, y, i + 1u64, acc)
+            }
+        }
+        machine sample_text(scene: @Scene, x: u64, y: u64, i: u64, acc: PixelOutcome, d: Draw, dx: u64, dy: u64) -> PixelOutcome reaches none
+        requires scene.count <= 16u64 && i < scene.count
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            transition d.rect.h >= 7u64 && d.rect.h <= 28u64 && (d.rect.h % 7u64) == 0u64 {
+                true -> check_glyph(scene, x, y, i, acc, d, dx, dy, d.rect.h / 7u64),
+                false -> walk(scene, x, y, i + 1u64, acc)
+            }
+        }
+        machine check_glyph(scene: @Scene, x: u64, y: u64, i: u64, acc: PixelOutcome, d: Draw, dx: u64, dy: u64, scale: u64) -> PixelOutcome reaches none
+        requires scene.count <= 16u64 && i < scene.count && scale >= 1u64 && scale <= 4u64
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            let gx: u64 = dx / scale;
+            let gy: u64 = dy / scale;
+            let ch_idx: u64 = gx / 6u64;
+            let col: u64 = gx % 6u64;
+            transition gy < 7u64 && ch_idx < 8u64 && col < 5u64 {
+                true -> test_bit(scene, x, y, i, acc, d, ch_idx, col, gy),
+                false -> walk(scene, x, y, i + 1u64, acc)
+            }
+        }
+        machine test_bit(scene: @Scene, x: u64, y: u64, i: u64, acc: PixelOutcome, d: Draw, ch_idx: u64, col: u64, gy: u64) -> PixelOutcome reaches none
+        requires scene.count <= 16u64 && i < scene.count && ch_idx < 8u64 && col < 5u64 && gy < 7u64
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            let g: [u8; 7] = |font|::glyph(text_byte(d.value, ch_idx));
+            transition |font|::pixel(@g, col, gy) {
+                true -> walk(scene, x, y, i + 1u64, PixelOutcome::Color { rgb: 0xffffffu32 }),
+                false -> walk(scene, x, y, i + 1u64, acc)
+            }
+        }
+    }
+}
+
+public machine scene_hit(scene: @Scene, x: u64, y: u64) -> bool reaches none {
+    transition scene.count <= 16u64 {
+        true -> scan_inputs(scene, x, y, 0u64, false, false),
+        false -> (false)
+    }
+    machine scan_inputs(scene: @Scene, x: u64, y: u64, i: u64, any_input: bool, hit_input: bool) -> bool reaches none
+    requires scene.count <= 16u64 && i <= scene.count
+    terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+    {
+        transition i < scene.count {
+            true -> step(scene, x, y, i, any_input, hit_input),
+            false -> finish(scene, x, y, any_input, hit_input)
+        }
+        machine step(scene: @Scene, x: u64, y: u64, i: u64, any_input: bool, hit_input: bool) -> bool reaches none
+        requires scene.count <= 16u64 && i < scene.count
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            let d: Draw = scene.draws[i];
+            transition d.kind == |composition|::INPUT {
+                true -> scan_inputs(scene, x, y, i + 1u64, true, hit_input || |geometry|::rect_contains(d.clip, x, y)),
+                false -> scan_inputs(scene, x, y, i + 1u64, any_input, hit_input)
+            }
+        }
+        machine finish(scene: @Scene, x: u64, y: u64, any_input: bool, hit_input: bool) -> bool reaches none {
+            transition any_input {
+                true -> (hit_input),
+                false -> has_pixel(scene_pixel(scene, x, y))
+            }
+        }
+        machine has_pixel(p: PixelOutcome) -> bool reaches none {
+            transition p {
+                PixelOutcome::Color { rgb } -> (true),
+                PixelOutcome::Transparent -> (false)
+            }
+        }
+    }
+}
+
+machine pixels_differ(a: @[u32; 256], b: @[u32; 256], i: u64) -> bool reaches none
+requires i <= 256u64
+terminates by i -> |nat|::Nat::IncreasingTo(256u64)
+{
+    transition i < 256u64 {
+        true -> step(a, b, i),
+        false -> (false)
+    }
+    machine step(a: @[u32; 256], b: @[u32; 256], i: u64) -> bool reaches none
+    requires i < 256u64
+    terminates by i -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        transition a[i] != b[i] {
+            true -> (true),
+            false -> pixels_differ(a, b, i + 1u64)
+        }
+    }
+}
+
+machine is_visible_kind(kind: u64) -> bool reaches none {
+    (kind == |composition|::RECT || kind == |composition|::TEXT || kind == |composition|::IMAGE)
+}
+
+machine max_u64(a: u64, b: u64) -> u64 reaches none
+ensures result >= a && result >= b
+{
+    transition a >= b { true -> (a), false -> (b) }
+}
+
+machine min_u64(a: u64, b: u64) -> u64 reaches none
+ensures result <= a && result <= b
+{
+    transition a <= b { true -> (a), false -> (b) }
+}
+
+public machine scene_damage(scene: @Scene, old: @Scene) -> |geometry|::Rect reaches none {
+    transition scene.count <= 16u64 && old.count <= 16u64 {
+        true -> walk(scene, old, pixels_differ(@scene.pixels, @old.pixels, 0u64), max_u64(scene.count, old.count), 0u64, |geometry|::rect_empty()),
+        false -> |geometry|::rect_empty()
+    }
+    machine walk(scene: @Scene, old: @Scene, img_changed: bool, limit: u64, i: u64, acc: |geometry|::Rect) -> |geometry|::Rect reaches none
+    requires scene.count <= 16u64 && old.count <= 16u64 && limit <= 16u64 && i <= limit
+    terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+    {
+        transition i < limit {
+            true -> step(scene, old, img_changed, limit, i, acc),
+            false -> (acc)
+        }
+        machine step(scene: @Scene, old: @Scene, img_changed: bool, limit: u64, i: u64, acc: |geometry|::Rect) -> |geometry|::Rect reaches none
+        requires scene.count <= 16u64 && old.count <= 16u64 && limit <= 16u64 && i < limit
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            let has_a: bool = i < scene.count;
+            let has_b: bool = i < old.count;
+            let da: Draw = scene.draws[i];
+            let db: Draw = old.draws[i];
+            let differs: bool = (has_a != has_b)
+                || (has_a && has_b && !draw_equal(da, db))
+                || (img_changed && has_a && da.kind == |composition|::IMAGE);
+            transition differs {
+                true -> merge(scene, old, img_changed, limit, i, acc, has_a, has_b, da, db),
+                false -> walk(scene, old, img_changed, limit, i + 1u64, acc)
+            }
+        }
+        machine merge(scene: @Scene, old: @Scene, img_changed: bool, limit: u64, i: u64, acc: |geometry|::Rect, has_a: bool, has_b: bool, da: Draw, db: Draw) -> |geometry|::Rect reaches none
+        requires scene.count <= 16u64 && old.count <= 16u64 && limit <= 16u64 && i < limit
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            let acc1: |geometry|::Rect = add_if(acc, has_a, da);
+            let acc2: |geometry|::Rect = add_if(acc1, has_b, db);
+            walk(scene, old, img_changed, limit, i + 1u64, acc2)
+        }
+        machine add_if(acc: |geometry|::Rect, present: bool, d: Draw) -> |geometry|::Rect reaches none {
+            transition present && is_visible_kind(d.kind) {
+                true -> |geometry|::rect_union(acc, d.clip),
+                false -> (acc)
+            }
+        }
+    }
+}
+
+public machine scene_paint_row(scene: @Scene, x: u64, y: u64, row: @mutable [u32]) reaches none
+requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+{
+    transition scene.count <= 16u64 {
+        true -> walk(scene, x, y, row, 0u64),
+        false -> {}
+    }
+    machine walk(scene: @Scene, x: u64, y: u64, row: @mutable [u32], i: u64) reaches none
+    requires scene.count <= 16u64 && i <= scene.count && x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+    terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+    {
+        transition i < scene.count {
+            true -> step_draw(scene, x, y, row, i),
+            false -> {}
+        }
+        machine step_draw(scene: @Scene, x: u64, y: u64, row: @mutable [u32], i: u64) reaches none
+        requires scene.count <= 16u64 && i < scene.count && x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+        {
+            paint_one_draw(scene, x, y, row, scene.draws[i]);
+            walk(scene, x, y, row, i + 1u64)
+        }
+    }
+    machine paint_one_draw(scene: @Scene, x: u64, y: u64, row: @mutable [u32], d: Draw) reaches none
+    requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+    {
+        transition d.clip.w != 0u64 && d.clip.h != 0u64
+            && d.clip.x <= 0x0000ffffffffffffu64
+            && d.clip.w <= 0x0000ffffffffffffu64
+            && d.clip.y <= MAX_U64 - d.clip.h
+            && y >= d.clip.y && y - d.clip.y < d.clip.h
+            && y >= d.rect.y && d.clip.x >= d.rect.x
+        {
+            true -> span_check(scene, x, y, row, d),
+            false -> {}
+        }
+        machine span_check(scene: @Scene, x: u64, y: u64, row: @mutable [u32], d: Draw) reaches none
+        requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+            && d.clip.x <= 0x0000ffffffffffffu64 && d.clip.w <= 0x0000ffffffffffffu64
+            && y >= d.rect.y && d.clip.x >= d.rect.x
+        {
+            let start: u64 = max_u64(x, d.clip.x);
+            let end: u64 = min_u64(x + row.length, d.clip.x + d.clip.w);
+            transition start < end {
+                true -> paint_kind(scene, x, y, row, d, start, end),
+                false -> {}
+            }
+        }
+        machine paint_kind(scene: @Scene, x: u64, y: u64, row: @mutable [u32], d: Draw, start: u64, end: u64) reaches none
+        requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+            && y >= d.rect.y && start >= x && start >= d.rect.x && start < end && end <= x + row.length
+        {
+            let pos0: u64 = start - x;
+            let end_pos: u64 = end - x;
+            let rel_start: u64 = start - d.rect.x;
+            let rel_end: u64 = end - d.rect.x;
+            transition pos0 < end_pos && end_pos <= row.length && rel_start < rel_end {
+                true -> check_rel(scene, row, d, y - d.rect.y, rel_start, rel_end, pos0, end_pos),
+                false -> {}
+            }
+            machine check_rel(scene: @Scene, row: @mutable [u32], d: Draw, dy: u64, rel_start: u64, rel_end: u64, pos0: u64, end_pos: u64) reaches none
+            requires row.length <= MAX_ROW_LEN && pos0 < end_pos && end_pos <= row.length && rel_start < rel_end
+            {
+                transition rel_end - rel_start <= row.length - pos0 {
+                    true -> run_kind(scene, row, d, dy, rel_start, rel_end, pos0, end_pos),
+                    false -> {}
+                }
+            }
+            machine run_kind(scene: @Scene, row: @mutable [u32], d: Draw, dy: u64, rel_start: u64, rel_end: u64, pos0: u64, end_pos: u64) reaches none
+            requires row.length <= MAX_ROW_LEN && pos0 < end_pos && end_pos <= row.length
+                && rel_start < rel_end && rel_end - rel_start <= row.length - pos0
+            {
+                transition d.kind {
+                    1u64 -> fill_solid(row, (d.value & 0xffffffu64) as u32, pos0, end_pos),
+                    3u64 -> do_image(scene, row, dy, rel_start, pos0, end_pos),
+                    2u64 -> do_text(row, d, dy, rel_start, rel_end, pos0),
+                    _ -> {}
+                }
+            }
+        }
+        machine fill_solid(row: @mutable [u32], color: u32, pos: u64, end_pos: u64) reaches none
+        requires row.length <= MAX_ROW_LEN && pos <= end_pos && end_pos <= row.length
+        terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+        {
+            transition pos < end_pos {
+                true -> step_f(row, color, pos, end_pos),
+                false -> {}
+            }
+            machine step_f(row: @mutable [u32], color: u32, pos: u64, end_pos: u64) reaches none
+            requires row.length <= MAX_ROW_LEN && pos < end_pos && end_pos <= row.length
+            terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+            {
+                row[pos] = color;
+                fill_solid(row, color, pos + 1u64, end_pos)
+            }
+        }
+        machine do_image(scene: @Scene, row: @mutable [u32], dy: u64, dx0: u64, pos0: u64, end_pos: u64) reaches none
+        requires row.length <= MAX_ROW_LEN && pos0 <= end_pos && end_pos <= row.length
+        {
+            transition dy < 16u64 && dx0 < 16u64 {
+                true -> copy_img(@scene.pixels, row, dy * 16u64 + dx0, pos0, pos0, end_pos),
+                false -> {}
+            }
+        }
+        machine copy_img(pixels: @[u32; 256], row: @mutable [u32], at0: u64, pos0: u64, pos: u64, end_pos: u64) reaches none
+        requires row.length <= MAX_ROW_LEN && pos0 <= pos && pos <= end_pos && end_pos <= row.length && at0 < 256u64
+        terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+        {
+            transition pos < end_pos {
+                true -> check_at(pixels, row, at0, pos0, pos, end_pos),
+                false -> {}
+            }
+            machine check_at(pixels: @[u32; 256], row: @mutable [u32], at0: u64, pos0: u64, pos: u64, end_pos: u64) reaches none
+            requires row.length <= MAX_ROW_LEN && pos0 <= pos && pos < end_pos && end_pos <= row.length && at0 < 256u64
+            terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+            {
+                let at: u64 = at0 + (pos - pos0);
+                transition at < 256u64 {
+                    true -> step_c(pixels, row, at0, at, pos0, pos, end_pos),
+                    false -> {}
+                }
+            }
+            machine step_c(pixels: @[u32; 256], row: @mutable [u32], at0: u64, at: u64, pos0: u64, pos: u64, end_pos: u64) reaches none
+            requires row.length <= MAX_ROW_LEN && pos0 <= pos && pos < end_pos && end_pos <= row.length && at0 < 256u64 && at < 256u64
+            terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+            {
+                row[pos] = pixels[at];
+                copy_img(pixels, row, at0, pos0, pos + 1u64, end_pos)
+            }
+        }
+        machine do_text(row: @mutable [u32], d: Draw, dy: u64, rel_start: u64, rel_end: u64, target_offset: u64) reaches none
+        requires row.length <= MAX_ROW_LEN && rel_start < rel_end && target_offset <= row.length
+            && rel_end - rel_start <= row.length - target_offset
+        {
+            transition d.rect.h >= 7u64 && d.rect.h <= 28u64 && (d.rect.h % 7u64) == 0u64 {
+                true -> run_text(row, d.value, dy, rel_start, rel_end, target_offset, d.rect.h / 7u64),
+                false -> {}
+            }
+            machine run_text(row: @mutable [u32], value: u64, dy: u64, rel_start: u64, rel_end: u64, target_offset: u64, scale: u64) reaches none
+            requires row.length <= MAX_ROW_LEN && rel_start < rel_end && target_offset <= row.length
+                && rel_end - rel_start <= row.length - target_offset && scale >= 1u64 && scale <= 4u64
+            {
+                let gy: u64 = dy / scale;
+                transition gy < 7u64 {
+                    true -> paint_text_chars(row, value, gy, scale, rel_start, rel_end, target_offset, 0u64),
+                    false -> {}
+                }
+            }
+            machine paint_text_chars(row: @mutable [u32], value: u64, gy: u64, scale: u64, rel_start: u64, rel_end: u64, target_offset: u64, ch_i: u64) reaches none
+            requires row.length <= MAX_ROW_LEN && rel_start < rel_end && target_offset <= row.length
+                && rel_end - rel_start <= row.length - target_offset
+                && scale >= 1u64 && scale <= 4u64 && gy < 7u64 && ch_i <= 8u64
+            terminates by ch_i -> |nat|::Nat::IncreasingTo(8u64)
+            {
+                transition ch_i < 8u64 {
+                    true -> one_ch(row, value, gy, scale, rel_start, rel_end, target_offset, ch_i),
+                    false -> {}
+                }
+                machine one_ch(row: @mutable [u32], value: u64, gy: u64, scale: u64, rel_start: u64, rel_end: u64, target_offset: u64, ch_i: u64) reaches none
+                requires row.length <= MAX_ROW_LEN && rel_start < rel_end && target_offset <= row.length
+                    && rel_end - rel_start <= row.length - target_offset
+                    && scale >= 1u64 && scale <= 4u64 && gy < 7u64 && ch_i < 8u64
+                terminates by ch_i -> |nat|::Nat::IncreasingTo(8u64)
+                {
+                    let b: u8 = text_byte(value, ch_i);
+                    transition b != 0u8 {
+                        true -> draw_ch(row, value, b, gy, scale, rel_start, rel_end, target_offset, ch_i),
+                        false -> {}
+                    }
+                }
+                machine draw_ch(row: @mutable [u32], value: u64, b: u8, gy: u64, scale: u64, rel_start: u64, rel_end: u64, target_offset: u64, ch_i: u64) reaches none
+                requires row.length <= MAX_ROW_LEN && rel_start < rel_end && target_offset <= row.length
+                    && rel_end - rel_start <= row.length - target_offset
+                    && scale >= 1u64 && scale <= 4u64 && gy < 7u64 && ch_i < 8u64
+                terminates by ch_i -> |nat|::Nat::IncreasingTo(8u64)
+                {
+                    let g: [u8; 7] = |font|::glyph(b);
+                    paint_cols(row, @g, gy, scale, ch_i * 6u64 * scale, rel_start, rel_end, target_offset, 0u64);
+                    paint_text_chars(row, value, gy, scale, rel_start, rel_end, target_offset, ch_i + 1u64)
+                }
+            }
+            machine paint_cols(row: @mutable [u32], g: @[u8; 7], gy: u64, scale: u64, cell_x: u64, rel_start: u64, rel_end: u64, target_offset: u64, col: u64) reaches none
+            requires row.length <= MAX_ROW_LEN && rel_start < rel_end && target_offset <= row.length
+                && rel_end - rel_start <= row.length - target_offset
+                && scale >= 1u64 && scale <= 4u64 && gy < 7u64 && cell_x <= 192u64 && col <= 5u64
+            terminates by col -> |nat|::Nat::IncreasingTo(5u64)
+            {
+                transition col < 5u64 {
+                    true -> one_col(row, g, gy, scale, cell_x, rel_start, rel_end, target_offset, col),
+                    false -> {}
+                }
+                machine one_col(row: @mutable [u32], g: @[u8; 7], gy: u64, scale: u64, cell_x: u64, rel_start: u64, rel_end: u64, target_offset: u64, col: u64) reaches none
+                requires row.length <= MAX_ROW_LEN && rel_start < rel_end && target_offset <= row.length
+                    && rel_end - rel_start <= row.length - target_offset
+                    && scale >= 1u64 && scale <= 4u64 && gy < 7u64 && cell_x <= 192u64 && col < 5u64
+                terminates by col -> |nat|::Nat::IncreasingTo(5u64)
+                {
+                    transition |font|::pixel(g, col, gy) {
+                        true -> span_col(row, g, gy, scale, cell_x, rel_start, rel_end, target_offset, col),
+                        false -> paint_cols(row, g, gy, scale, cell_x, rel_start, rel_end, target_offset, col + 1u64)
+                    }
+                }
+                machine span_col(row: @mutable [u32], g: @[u8; 7], gy: u64, scale: u64, cell_x: u64, rel_start: u64, rel_end: u64, target_offset: u64, col: u64) reaches none
+                requires row.length <= MAX_ROW_LEN && rel_start < rel_end && target_offset <= row.length
+                    && rel_end - rel_start <= row.length - target_offset
+                    && scale >= 1u64 && scale <= 4u64 && gy < 7u64 && cell_x <= 192u64 && col < 5u64
+                terminates by col -> |nat|::Nat::IncreasingTo(5u64)
+                {
+                    let r0: u64 = max_u64(cell_x + col * scale, rel_start);
+                    let r1: u64 = min_u64(cell_x + (col + 1u64) * scale, rel_end);
+                    maybe_fill_span(row, rel_start, rel_end, target_offset, r0, r1);
+                    paint_cols(row, g, gy, scale, cell_x, rel_start, rel_end, target_offset, col + 1u64)
+                }
+                machine maybe_fill_span(row: @mutable [u32], rel_start: u64, rel_end: u64, target_offset: u64, r0: u64, r1: u64) reaches none
+                requires row.length <= MAX_ROW_LEN && rel_start < rel_end && target_offset <= row.length
+                    && rel_end - rel_start <= row.length - target_offset
+                    && r0 >= rel_start && r1 <= rel_end
+                {
+                    transition r0 < r1 {
+                        true -> check_d(row, target_offset, r0 - rel_start, r1 - rel_start),
+                        false -> {}
+                    }
+                    machine check_d(row: @mutable [u32], target_offset: u64, d0: u64, d1: u64) reaches none
+                    requires row.length <= MAX_ROW_LEN && target_offset <= row.length
+                    {
+                        transition d0 < d1 && d1 <= row.length - target_offset {
+                            true -> fill_solid(row, 0xffffffu32, target_offset + d0, target_offset + d1),
+                            false -> {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+public machine client_bind(client: @mutable Client, incarnation: u64) reaches none {
+    transition client.incarnation != incarnation {
+        true -> reset(client, incarnation),
+        false -> {}
+    }
+    machine reset(client: @mutable Client, incarnation: u64) reaches none {
+        client.visible = false;
+        client.revision = 0u64;
+        client.incarnation = incarnation;
+    }
+}
+
+public machine client_disconnect(client: @mutable Client, incarnation: u64) reaches none {
+    transition client.incarnation == incarnation {
+        true -> clear(client),
+        false -> {}
+    }
+    machine clear(client: @mutable Client) reaches none {
+        client.visible = false;
+        client.revision = 0u64;
+        client.incarnation = 0u64;
+    }
+}
+
+public machine client_submit(client: @mutable Client, incarnation: u64, revision: u64, bytes: @[u8], scratch: @mutable Scene) -> StatusOutcome reaches none {
+    client_bind(client, incarnation);
+    transition revision != 0u64 && revision > client.revision {
+        true -> decode_and_swap(client, revision, bytes, scratch),
+        false -> (StatusOutcome::Err { code: |user|::BAD_HANDLE })
+    }
+    machine decode_and_swap(client: @mutable Client, revision: u64, bytes: @[u8], scratch: @mutable Scene) -> StatusOutcome reaches none {
+        transition scene_decode(scratch, bytes) {
+            StatusOutcome::Ok -> swap_in(client, revision, scratch),
+            StatusOutcome::Err { code } -> (StatusOutcome::Err { code: code })
+        }
+    }
+    machine swap_in(client: @mutable Client, revision: u64, scratch: @mutable Scene) -> StatusOutcome reaches none {
+        let old: Scene = client.scene;
+        let next_scene: Scene = Scene {
+            draws: scratch.draws,
+            count: scratch.count,
+            pixels: scratch.pixels
+        };
+        client.scene = next_scene;
+        scratch.draws = old.draws;
+        scratch.count = old.count;
+        scratch.pixels = old.pixels;
+        client.visible = true;
+        client.revision = revision;
+        (StatusOutcome::Ok)
+    }
+}
+
+public machine client_hit(client: @Client, x: u64, y: u64) -> bool reaches none {
+    transition client.visible && x >= client.scope.x && y >= client.scope.y && x - client.scope.x < client.scope.w && y - client.scope.y < client.scope.h {
+        true -> do_hit(client, x, y),
+        false -> (false)
+    }
+    machine do_hit(client: @Client, x: u64, y: u64) -> bool reaches none
+    requires x >= client.scope.x && y >= client.scope.y
+    {
+        scene_hit(@client.scene, x - client.scope.x, y - client.scope.y)
+    }
+}
+
+public machine client_pixel(client: @Client, x: u64, y: u64) -> PixelOutcome reaches none {
+    transition client.visible && x >= client.scope.x && y >= client.scope.y && x - client.scope.x < client.scope.w && y - client.scope.y < client.scope.h {
+        true -> do_px(client, x, y),
+        false -> (PixelOutcome::Transparent)
+    }
+    machine do_px(client: @Client, x: u64, y: u64) -> PixelOutcome reaches none
+    requires x >= client.scope.x && y >= client.scope.y
+    {
+        scene_pixel(@client.scene, x - client.scope.x, y - client.scope.y)
+    }
+}
+
+public machine client_paint_row(client: @Client, x: u64, y: u64, row: @mutable [u32]) reaches none
+requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+{
+    transition client.visible
+        && client.scope.w != 0u64 && client.scope.h != 0u64
+        && client.scope.x <= 0x0000ffffffffffffu64
+        && client.scope.w <= 0x0000ffffffffffffu64
+        && client.scope.y <= MAX_U64 - client.scope.h
+        && y >= client.scope.y
+        && y - client.scope.y < client.scope.h
+    {
+        true -> check_span(client, x, y, row),
+        false -> {}
+    }
+    machine check_span(client: @Client, x: u64, y: u64, row: @mutable [u32]) reaches none
+    requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+        && client.scope.x <= 0x0000ffffffffffffu64 && client.scope.w <= 0x0000ffffffffffffu64
+        && y >= client.scope.y && y - client.scope.y < client.scope.h
+    {
+        let start: u64 = max_u64(x, client.scope.x);
+        let end: u64 = min_u64(x + row.length, client.scope.x + client.scope.w);
+        transition start < end {
+            true -> check_slice(client, start - client.scope.x, y - client.scope.y, start - x, end - x, row),
+            false -> {}
+        }
+    }
+    machine check_slice(client: @Client, sx: u64, sy: u64, p0: u64, p1: u64, row: @mutable [u32]) reaches none
+    requires row.length <= MAX_ROW_LEN
+    {
+        transition p0 < p1 && p1 <= row.length && sx <= 0x0000ffffffffffffu64 {
+            true -> scene_paint_row(@client.scene, sx, sy, @mutable row[p0..p1]),
+            false -> {}
+        }
+    }
+}

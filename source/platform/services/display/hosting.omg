@@ -1,0 +1,322 @@
+// Scene ownership across process boundaries matching
+// source-rs/platform/services/display/composition/scene/hosting.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use geometry.omg;
+use scene.omg;
+
+const MAX_U64: u64 = 0xffffffffffffffffu64;
+public const MAX_CLIENTS: u64 = 3u64;
+
+public data Grant [copy] {
+    active: bool;
+    token: u64;
+    host: u64;
+    host_inc: u64;
+    child_inc: u64;
+    placed: bool;
+}
+
+public data Tree [copy] {
+    has_parent: [bool; 3];
+    parent_idx: [u64; 3];
+    grants: [Grant; 3];
+    local: [|geometry|::Rect; 3];
+    epoch: u64;
+}
+
+public data ParentOutcome [copy] {
+    case Some(parent: u64);
+    case None;
+}
+
+public data IndexOutcome [copy] {
+    case Ok(index: u64);
+    case Err(code: u64);
+}
+
+public data TokenOutcome [copy] {
+    case Ok(token: u64);
+    case Err(code: u64);
+}
+
+public machine tree_empty() -> Tree reaches none {
+    let mutable has_parent: [bool; 3];
+    let mutable parent_idx: [u64; 3];
+    let mutable grants: [Grant; 3];
+    let mutable local: [|geometry|::Rect; 3];
+    (Tree {
+        has_parent: has_parent,
+        parent_idx: parent_idx,
+        grants: grants,
+        local: local,
+        epoch: 0u64
+    })
+}
+
+public machine tree_parent(tree: @Tree, child: u64) -> ParentOutcome reaches none
+requires child < MAX_CLIENTS
+{
+    transition tree.has_parent[child] && tree.parent_idx[child] < MAX_CLIENTS {
+        true -> (ParentOutcome::Some { parent: tree.parent_idx[child] }),
+        false -> (ParentOutcome::None)
+    }
+}
+
+public machine tree_within(tree: @Tree, ancestor: u64, child: u64) -> bool reaches none {
+    walk(tree, ancestor, child, 0u64)
+    machine walk(tree: @Tree, ancestor: u64, cur: u64, step: u64) -> bool reaches none
+    requires step <= MAX_CLIENTS
+    terminates by step -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+    {
+        transition step < MAX_CLIENTS && cur < MAX_CLIENTS {
+            true -> check(tree, ancestor, cur, step),
+            false -> (false)
+        }
+        machine check(tree: @Tree, ancestor: u64, cur: u64, step: u64) -> bool reaches none
+        requires step < MAX_CLIENTS && cur < MAX_CLIENTS
+        terminates by step -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            transition cur == ancestor {
+                true -> (true),
+                false -> ascend(tree, ancestor, cur, step)
+            }
+        }
+        machine ascend(tree: @Tree, ancestor: u64, cur: u64, step: u64) -> bool reaches none
+        requires step < MAX_CLIENTS && cur < MAX_CLIENTS
+        terminates by step -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            let has_p: bool = tree.has_parent[cur];
+            transition has_p {
+                true -> walk(tree, ancestor, tree.parent_idx[cur], step + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+}
+
+public machine tree_place_root(tree: @mutable Tree, client: u64, rect: |geometry|::Rect) -> |scene|::StatusOutcome reaches none
+requires client < MAX_CLIENTS
+{
+    transition !tree.has_parent[client] {
+        true -> set_root(tree, client, rect),
+        false -> (|scene|::StatusOutcome::Err { code: |user|::DENIED })
+    }
+    machine set_root(tree: @mutable Tree, client: u64, rect: |geometry|::Rect) -> |scene|::StatusOutcome reaches none
+    requires client < MAX_CLIENTS
+    {
+        tree.local[client] = rect;
+        (|scene|::StatusOutcome::Ok)
+    }
+}
+
+public machine tree_grant(tree: @mutable Tree, host: u64, child: u64, clients: @[|scene|::Client; 3]) -> TokenOutcome reaches none {
+    transition host < child && child < MAX_CLIENTS {
+        true -> check_visible(tree, host, child, clients),
+        false -> (TokenOutcome::Err { code: |user|::DENIED })
+    }
+    machine check_visible(tree: @mutable Tree, host: u64, child: u64, clients: @[|scene|::Client; 3]) -> TokenOutcome reaches none
+    requires host < child && child < MAX_CLIENTS
+    {
+        let existing_other: bool = tree.has_parent[child] && tree.parent_idx[child] != host;
+        let ep: u64 = tree.epoch;
+        transition clients[host].visible && clients[child].visible && !existing_other {
+            true -> check_epoch(tree, host, child, clients, ep),
+            false -> (TokenOutcome::Err { code: |user|::DENIED })
+        }
+    }
+    machine check_epoch(tree: @mutable Tree, host: u64, child: u64, clients: @[|scene|::Client; 3], ep: u64) -> TokenOutcome reaches none
+    requires host < child && child < MAX_CLIENTS
+    {
+        transition ep < MAX_U64 {
+            true -> mint(tree, host, child, clients, ep),
+            false -> (TokenOutcome::Err { code: |user|::DENIED })
+        }
+    }
+    machine mint(tree: @mutable Tree, host: u64, child: u64, clients: @[|scene|::Client; 3], ep: u64) -> TokenOutcome reaches none
+    requires host < child && child < MAX_CLIENTS && ep < MAX_U64
+    {
+        let next_epoch: u64 = ep + 1u64;
+        tree.epoch = next_epoch;
+        tree.has_parent[child] = true;
+        tree.parent_idx[child] = host;
+        tree.grants[child] = Grant {
+            active: true,
+            token: next_epoch,
+            host: host,
+            host_inc: clients[host].incarnation,
+            child_inc: clients[child].incarnation,
+            placed: false
+        };
+        (TokenOutcome::Ok { token: next_epoch })
+    }
+}
+
+machine tree_owned(tree: @Tree, host: u64, token: u64, clients: @[|scene|::Client; 3]) -> IndexOutcome reaches none {
+    transition host < MAX_CLIENTS {
+        true -> scan(tree, host, token, clients, 0u64),
+        false -> (IndexOutcome::Err { code: |user|::DENIED })
+    }
+    machine scan(tree: @Tree, host: u64, token: u64, clients: @[|scene|::Client; 3], i: u64) -> IndexOutcome reaches none
+    requires host < MAX_CLIENTS && i <= MAX_CLIENTS
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+    {
+        transition i < MAX_CLIENTS {
+            true -> check(tree, host, token, clients, i),
+            false -> (IndexOutcome::Err { code: |user|::DENIED })
+        }
+        machine check(tree: @Tree, host: u64, token: u64, clients: @[|scene|::Client; 3], i: u64) -> IndexOutcome reaches none
+        requires host < MAX_CLIENTS && i < MAX_CLIENTS
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            let g: Grant = tree.grants[i];
+            transition g.active
+                && g.host == host
+                && g.token == token
+                && g.host_inc == clients[host].incarnation
+                && g.child_inc == clients[i].incarnation
+            {
+                true -> (IndexOutcome::Ok { index: i }),
+                false -> scan(tree, host, token, clients, i + 1u64)
+            }
+        }
+    }
+}
+
+public machine tree_place(tree: @mutable Tree, host: u64, token: u64, rect: |geometry|::Rect, clients: @[|scene|::Client; 3]) -> IndexOutcome reaches none {
+    transition tree_owned(tree, host, token, clients) {
+        IndexOutcome::Ok { index } -> validate_rect(tree, index, rect),
+        IndexOutcome::Err { code } -> (IndexOutcome::Err { code: code })
+    }
+    machine validate_rect(tree: @mutable Tree, child: u64, rect: |geometry|::Rect) -> IndexOutcome reaches none {
+        transition child < MAX_CLIENTS && |geometry|::rect_valid(rect) && rect.x < 256u64 && rect.y < 256u64 && rect.w <= 256u64 && rect.h <= 256u64 {
+            true -> commit(tree, child, rect),
+            false -> (IndexOutcome::Err { code: |user|::INVALID_ARGUMENT })
+        }
+    }
+    machine commit(tree: @mutable Tree, child: u64, rect: |geometry|::Rect) -> IndexOutcome reaches none
+    requires child < MAX_CLIENTS
+    {
+        tree.local[child] = rect;
+        let mutable g: Grant = tree.grants[child];
+        g.placed = true;
+        tree.grants[child] = g;
+        (IndexOutcome::Ok { index: child })
+    }
+}
+
+public machine tree_lost(tree: @mutable Tree, client: u64) reaches none {
+    walk(tree, client, 0u64)
+    machine walk(tree: @mutable Tree, client: u64, i: u64) reaches none
+    requires i <= MAX_CLIENTS
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+    {
+        transition i < MAX_CLIENTS {
+            true -> step(tree, client, i),
+            false -> {}
+        }
+        machine step(tree: @mutable Tree, client: u64, i: u64) reaches none
+        requires i < MAX_CLIENTS
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            transition tree_within(tree, client, i) {
+                true -> clear_slot(tree, client, i),
+                false -> walk(tree, client, i + 1u64)
+            }
+        }
+        machine clear_slot(tree: @mutable Tree, client: u64, i: u64) reaches none
+        requires i < MAX_CLIENTS
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            let mutable empty_g: Grant;
+            tree.grants[i] = empty_g;
+            walk(tree, client, i + 1u64)
+        }
+    }
+}
+
+public machine tree_revoke(tree: @mutable Tree, host: u64, token: u64, clients: @[|scene|::Client; 3]) -> IndexOutcome reaches none {
+    transition tree_owned(tree, host, token, clients) {
+        IndexOutcome::Ok { index } -> do_revoke(tree, index),
+        IndexOutcome::Err { code } -> (IndexOutcome::Err { code: code })
+    }
+    machine do_revoke(tree: @mutable Tree, child: u64) -> IndexOutcome reaches none {
+        tree_lost(tree, child);
+        (IndexOutcome::Ok { index: child })
+    }
+}
+
+machine min_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a <= b { true -> (a), false -> (b) }
+}
+
+machine sat_sub(a: u64, b: u64) -> u64 reaches none {
+    transition a >= b { true -> (a - b), false -> (0u64) }
+}
+
+public machine tree_resolve(tree: @Tree, clients: @mutable [|scene|::Client; 3]) reaches none {
+    walk(tree, clients, 0u64)
+    machine walk(tree: @Tree, clients: @mutable [|scene|::Client; 3], child: u64) reaches none
+    requires child <= MAX_CLIENTS
+    terminates by child -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+    {
+        transition child < MAX_CLIENTS {
+            true -> step(tree, clients, child),
+            false -> {}
+        }
+        machine step(tree: @Tree, clients: @mutable [|scene|::Client; 3], child: u64) reaches none
+        requires child < MAX_CLIENTS
+        terminates by child -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            let local: |geometry|::Rect = tree.local[child];
+            let has_p: bool = tree.has_parent[child];
+            let p: u64 = tree.parent_idx[child];
+            transition has_p {
+                true -> check_parent(tree, clients, child, p, local),
+                false -> set_scope(tree, clients, child, local)
+            }
+        }
+        machine check_parent(tree: @Tree, clients: @mutable [|scene|::Client; 3], child: u64, p: u64, local: |geometry|::Rect) reaches none
+        requires child < MAX_CLIENTS
+        terminates by child -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            transition p < MAX_CLIENTS {
+                true -> resolve_child(tree, clients, child, p, local),
+                false -> set_scope(tree, clients, child, local)
+            }
+        }
+        machine resolve_child(tree: @Tree, clients: @mutable [|scene|::Client; 3], child: u64, parent: u64, local: |geometry|::Rect) reaches none
+        requires child < MAX_CLIENTS && parent < MAX_CLIENTS
+        terminates by child -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            let pr: |geometry|::Rect = clients[parent].scope;
+            let p_vis: bool = clients[parent].visible;
+            let p_inc: u64 = clients[parent].incarnation;
+            let c_inc: u64 = clients[child].incarnation;
+            let g: Grant = tree.grants[child];
+            transition p_vis
+                && g.active
+                && g.placed
+                && g.host_inc == p_inc
+                && g.child_inc == c_inc
+                && local.x <= MAX_U64 - pr.x
+                && local.y <= MAX_U64 - pr.y
+            {
+                true -> set_scope(tree, clients, child, |geometry|::Rect {
+                    x: pr.x + local.x,
+                    y: pr.y + local.y,
+                    w: min_u64(local.w, sat_sub(pr.w, local.x)),
+                    h: min_u64(local.h, sat_sub(pr.h, local.y))
+                }),
+                false -> set_scope(tree, clients, child, |geometry|::rect_empty())
+            }
+        }
+        machine set_scope(tree: @Tree, clients: @mutable [|scene|::Client; 3], child: u64, scope: |geometry|::Rect) reaches none
+        requires child < MAX_CLIENTS
+        terminates by child -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        {
+            clients[child].scope = scope;
+            walk(tree, clients, child + 1u64)
+        }
+    }
+}

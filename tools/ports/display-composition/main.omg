@@ -1,0 +1,691 @@
+// Hosted Psi + native Linux x86-64 verification suite for
+// cathedral_display_composition (geometry, labels, tiles, scene, hosting).
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_display_contracts}/display.omg;
+use {cathedral_display_contracts}/composition.omg;
+use {cathedral_display_composition}/geometry.omg;
+use {cathedral_display_composition}/labels.omg;
+use {cathedral_display_composition}/tiles.omg;
+use {cathedral_display_composition}/scene.omg;
+use {cathedral_display_composition}/hosting.omg;
+
+public machine entry() reaches none crashes? Trap {
+    transition run_all() {
+        0u64 -> ok(),
+        _ -> fail()
+    }
+    machine ok() reaches none {}
+    machine fail() reaches none crashes Trap { crash Trap; }
+}
+
+machine run_all() -> u64 reaches none {
+    let r1: u64 = test_geometry_and_damage();
+    transition r1 == 0u64 {
+        true -> step2(),
+        false -> (r1)
+    }
+    machine step2() -> u64 reaches none {
+        let r2: u64 = test_labels();
+        transition r2 == 0u64 {
+            true -> step3(),
+            false -> (r2)
+        }
+    }
+    machine step3() -> u64 reaches none {
+        let r3: u64 = test_tiles();
+        transition r3 == 0u64 {
+            true -> step4(),
+            false -> (r3)
+        }
+    }
+    machine step4() -> u64 reaches none {
+        let r4: u64 = test_scene_and_raster();
+        transition r4 == 0u64 {
+            true -> test_hosting_and_explicit_regions(),
+            false -> (r4)
+        }
+    }
+}
+
+machine fill_pixels(val: u32) -> [u32; 256] reaches none {
+    let mutable out: [u32; 256];
+    loop_f(@mutable out, val, 0u64);
+    (out)
+    machine loop_f(out: @mutable [u32; 256], val: u32, i: u64) reaches none
+    requires i <= 256u64
+    terminates by i -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        transition i < 256u64 {
+            true -> step(out, val, i),
+            false -> {}
+        }
+        machine step(out: @mutable [u32; 256], val: u32, i: u64) reaches none
+        requires i < 256u64
+        terminates by i -> |nat|::Nat::IncreasingTo(256u64)
+        {
+            out[i] = val;
+            loop_f(out, val, i + 1u64)
+        }
+    }
+}
+
+machine make_node(w0: u64, w1: u64, w2: u64, w3: u64, w4: u64, w5: u64, w6: u64) -> |composition|::Node reaches none {
+    (|composition|::Node { words: [w0, w1, w2, w3, w4, w5, w6] })
+}
+
+machine is_status_ok(s: |scene|::StatusOutcome) -> bool reaches none {
+    transition s { |scene|::StatusOutcome::Ok -> (true), _ -> (false) }
+}
+
+machine is_status_err(s: |scene|::StatusOutcome, expected: u64) -> bool reaches none {
+    transition s { |scene|::StatusOutcome::Err { code } -> (code == expected), _ -> (false) }
+}
+
+machine is_color(p: |scene|::PixelOutcome, expected: u32) -> bool reaches none {
+    transition p { |scene|::PixelOutcome::Color { rgb } -> (rgb == expected), _ -> (false) }
+}
+
+machine is_transparent(p: |scene|::PixelOutcome) -> bool reaches none {
+    transition p { |scene|::PixelOutcome::Transparent -> (true), _ -> (false) }
+}
+
+machine pixel_or(p: |scene|::PixelOutcome, fallback: u32) -> u32 reaches none {
+    transition p {
+        |scene|::PixelOutcome::Color { rgb } -> (rgb),
+        |scene|::PixelOutcome::Transparent -> (fallback)
+    }
+}
+
+// =========================================================================
+// 1. geometry.rs: damage_tests (2 tests)
+// =========================================================================
+machine test_geometry_and_damage() -> u64 reaches none {
+    let mutable list: |geometry|::DamageList = |geometry|::damage_empty();
+    let tl: |geometry|::Rect = |geometry|::Rect { x: 0u64, y: 0u64, w: 64u64, h: 24u64 };
+    let br: |geometry|::Rect = |geometry|::Rect { x: 3776u64, y: 2136u64, w: 64u64, h: 24u64 };
+    |geometry|::damage_push(@mutable list, tl);
+    |geometry|::damage_push(@mutable list, br);
+    let ok1: bool = list.count == 2u64
+        && |geometry|::rect_equal(list.rects[0u64], tl)
+        && |geometry|::rect_equal(list.rects[1u64], br);
+    |geometry|::damage_push(@mutable list, |geometry|::Rect { x: 32u64, y: 0u64, w: 48u64, h: 24u64 });
+    let merged0: |geometry|::Rect = |geometry|::Rect { x: 0u64, y: 0u64, w: 80u64, h: 24u64 };
+    let ok2: bool = list.count == 2u64 && |geometry|::rect_equal(list.rects[0u64], merged0);
+
+    // overflow_falls_back_to_exact_bounding_union
+    let mutable ov: |geometry|::DamageList = |geometry|::damage_empty();
+    push_many(@mutable ov, 0u64);
+    let expected_ov: |geometry|::Rect = |geometry|::Rect { x: 0u64, y: 0u64, w: 1610u64, h: 10u64 };
+    let ok3: bool = ov.count == 1u64 && |geometry|::rect_equal(ov.rects[0u64], expected_ov);
+    transition ok1 && ok2 && ok3 {
+        true -> (0u64),
+        false -> (10u64)
+    }
+    machine push_many(ov: @mutable |geometry|::DamageList, i: u64) reaches none
+    requires ov.count <= 16u64 && i <= 17u64
+    ensures ov.count <= 16u64
+    terminates by i -> |nat|::Nat::IncreasingTo(17u64)
+    {
+        transition i <= 16u64 {
+            true -> step(ov, i),
+            false -> {}
+        }
+        machine step(ov: @mutable |geometry|::DamageList, i: u64) reaches none
+        requires ov.count <= 16u64 && i <= 16u64
+        ensures ov.count <= 16u64
+        terminates by i -> |nat|::Nat::IncreasingTo(17u64)
+        {
+            |geometry|::damage_push(ov, |geometry|::Rect { x: i * 100u64, y: 0u64, w: 10u64, h: 10u64 });
+            push_many(ov, i + 1u64)
+        }
+    }
+}
+
+// =========================================================================
+// 2. labels.rs: replacement_damages_old_extent_and_capacity_never_evicts
+// =========================================================================
+machine test_labels() -> u64 reaches none {
+    let mutable lbls: |labels|::Labels = |labels|::labels_empty();
+    let aaaa: [u8; 4] = [65u8, 65u8, 65u8, 65u8];
+    let a1: [u8; 1] = [65u8];
+    let b1: [u8; 1] = [66u8];
+    let p_aaaa: [u8; 64] = must_text(10u64, 10u64, @aaaa[0u64..4u64]);
+    let p_a1: [u8; 64] = must_text(10u64, 10u64, @a1[0u64..1u64]);
+    let p_b_over: [u8; 64] = must_text(400u64, 10u64, @b1[0u64..1u64]);
+    let p_b_rep: [u8; 64] = must_text(10u64, 10u64, @b1[0u64..1u64]);
+    let p_b_oob: [u8; 64] = must_text(1020u64, 10u64, @b1[0u64..1u64]);
+
+    let r0: |labels|::LabelSetOutcome = |labels|::labels_set(@mutable lbls, @p_aaaa[0u64..64u64], 1024u64, 768u64);
+    let old_rect: |geometry|::Rect = |geometry|::Rect { x: 10u64, y: 10u64, w: 48u64, h: 14u64 };
+    let ok0: bool = is_lbl_ok(r0, old_rect);
+    let r1: |labels|::LabelSetOutcome = |labels|::labels_set(@mutable lbls, @p_a1[0u64..64u64], 1024u64, 768u64);
+    let ok1: bool = is_lbl_ok(r1, old_rect);
+
+    let mutable row: [u32; 100];
+    |labels|::labels_paint_row(@lbls, 0u64, 10u64, @mutable row[0u64..100u64]);
+    let ok_px: bool = row[12u64] == 0xabcdefu32 && row[13u64] == 0xabcdefu32
+        && row[14u64] == 0xabcdefu32 && row[15u64] == 0xabcdefu32
+        && row[16u64] == 0xabcdefu32 && row[17u64] == 0xabcdefu32
+        && all_zero(@row, 22u64);
+
+    let ok_fill: bool = fill_rest(@mutable lbls, @a1[0u64..1u64], 1u64);
+    let ok_busy: bool = is_lbl_err(|labels|::labels_set(@mutable lbls, @p_b_over[0u64..64u64], 1024u64, 768u64), |user|::BUSY);
+    let ok_rep: bool = is_lbl_any_ok(|labels|::labels_set(@mutable lbls, @p_b_rep[0u64..64u64], 1024u64, 768u64));
+    let ok_oob: bool = is_lbl_err(|labels|::labels_set(@mutable lbls, @p_b_oob[0u64..64u64], 1024u64, 768u64), |user|::INVALID_ARGUMENT);
+    transition ok0 && ok1 && ok_px && ok_fill && ok_busy && ok_rep && ok_oob {
+        true -> (0u64),
+        false -> (20u64)
+    }
+    machine must_text(x: u64, y: u64, txt: @[u8]) -> [u8; 64] reaches none {
+        transition |display|::encode_text(x, y, 2u64, 0xabcdefu64, txt) {
+            |display|::TextPacketOutcome::Valid { packet } -> (packet),
+            |display|::TextPacketOutcome::Invalid -> empty64()
+        }
+    }
+    machine empty64() -> [u8; 64] reaches none {
+        let mutable z: [u8; 64];
+        (z)
+    }
+    machine is_lbl_ok(o: |labels|::LabelSetOutcome, expected: |geometry|::Rect) -> bool reaches none {
+        transition o { |labels|::LabelSetOutcome::Ok { damage } -> |geometry|::rect_equal(damage, expected), _ -> (false) }
+    }
+    machine is_lbl_any_ok(o: |labels|::LabelSetOutcome) -> bool reaches none {
+        transition o { |labels|::LabelSetOutcome::Ok { damage } -> (true), _ -> (false) }
+    }
+    machine is_lbl_err(o: |labels|::LabelSetOutcome, expected: u64) -> bool reaches none {
+        transition o { |labels|::LabelSetOutcome::Err { code } -> (code == expected), _ -> (false) }
+    }
+    machine all_zero(row: @[u32; 100], i: u64) -> bool reaches none
+    requires i <= 100u64
+    terminates by i -> |nat|::Nat::IncreasingTo(100u64)
+    {
+        transition i < 100u64 {
+            true -> step_z(row, i),
+            false -> (true)
+        }
+        machine step_z(row: @[u32; 100], i: u64) -> bool reaches none
+        requires i < 100u64
+        terminates by i -> |nat|::Nat::IncreasingTo(100u64)
+        {
+            transition row[i] == 0u32 {
+                true -> all_zero(row, i + 1u64),
+                false -> (false)
+            }
+        }
+    }
+    machine fill_rest(lbls: @mutable |labels|::Labels, a1: @[u8], i: u64) -> bool reaches none
+    requires i <= 32u64
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        transition i < 32u64 {
+            true -> step_f(lbls, a1, i),
+            false -> (true)
+        }
+        machine step_f(lbls: @mutable |labels|::Labels, a1: @[u8], i: u64) -> bool reaches none
+        requires i < 32u64
+        terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+        {
+            let pkt: [u8; 64] = must_text(10u64, 10u64 + i * 20u64, a1);
+            transition is_lbl_any_ok(|labels|::labels_set(lbls, @pkt[0u64..64u64], 1024u64, 768u64)) {
+                true -> fill_rest(lbls, a1, i + 1u64),
+                false -> (false)
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 3. tiles.rs: all 3 tests
+// =========================================================================
+machine test_tiles() -> u64 reaches none {
+    // Test 1: cursor_transparency_clipping_damage_and_occlusion
+    let mutable t: |tiles|::Tiles = |tiles|::tiles_empty();
+    let full: |geometry|::Rect = |geometry|::Rect { x: 0u64, y: 0u64, w: 20u64, h: 20u64 };
+    let cursor: |geometry|::Rect = |geometry|::Rect { x: 2u64, y: 3u64, w: 7u64, h: 12u64 };
+    _ = |tiles|::tiles_set(@mutable t, 0u64, full, 9u32);
+    let d1: |geometry|::Rect = |tiles|::tiles_cursor(@mutable t, 1u64, cursor, 4u32);
+    let d2: |geometry|::Rect = |tiles|::tiles_cursor(@mutable t, 1u64, cursor, 4u32);
+    let mutable row12: [u32; 12];
+    |tiles|::tiles_paint_row(@t, 0u64, 3u64, @mutable row12[0u64..12u64]);
+    let ok_r3: bool = eq12(@row12, [9u32, 9u32, 4u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32]);
+    |tiles|::tiles_paint_row(@t, 0u64, 11u64, @mutable row12[0u64..12u64]);
+    let ok_r11: bool = eq12(@row12, [9u32, 9u32, 4u32, 4u32, 4u32, 4u32, 4u32, 9u32, 9u32, 9u32, 9u32, 9u32]);
+    let clipped: |geometry|::Rect = |geometry|::Rect { x: 2u64, y: 3u64, w: 2u64, h: 3u64 };
+    let d3: |geometry|::Rect = |tiles|::tiles_cursor(@mutable t, 1u64, clipped, 4u32);
+    |tiles|::tiles_paint_row(@t, 0u64, 5u64, @mutable row12[0u64..12u64]);
+    let ok_r5: bool = eq12(@row12, [9u32, 9u32, 4u32, 4u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32]);
+    |tiles|::tiles_paint_row(@t, 0u64, 6u64, @mutable row12[0u64..12u64]);
+    let ok_r6: bool = eq12(@row12, [9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32]);
+    _ = |tiles|::tiles_set(@mutable t, 2u64, clipped, 7u32);
+    |tiles|::tiles_paint_row(@t, 0u64, 3u64, @mutable row12[0u64..12u64]);
+    let ok_occ: bool = eq12(@row12, [9u32, 9u32, 7u32, 7u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32]);
+    _ = |tiles|::tiles_set(@mutable t, 2u64, |geometry|::rect_empty(), 0u32);
+    let d4: |geometry|::Rect = |tiles|::tiles_cursor(@mutable t, 1u64, |geometry|::rect_empty(), 0u32);
+    |tiles|::tiles_paint_row(@t, 0u64, 3u64, @mutable row12[0u64..12u64]);
+    let ok_clr: bool = eq12(@row12, [9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32]);
+    let ok_t1: bool = |geometry|::rect_equal(d1, cursor)
+        && |geometry|::rect_equal(d2, |geometry|::rect_empty())
+        && |geometry|::rect_equal(d3, cursor)
+        && |geometry|::rect_equal(d4, clipped)
+        && ok_r3 && ok_r11 && ok_r5 && ok_r6 && ok_occ && ok_clr;
+
+    // Test 2: image_stride_clipping_z_order_and_invalid_backing
+    let mutable ti: |tiles|::Tiles = |tiles|::tiles_empty();
+    let r2: |geometry|::Rect = |geometry|::Rect { x: 2u64, y: 3u64, w: 2u64, h: 2u64 };
+    _ = |tiles|::tiles_set(@mutable ti, 0u64, r2, 9u32);
+    _ = |tiles|::tiles_image(@mutable ti, 1u64, r2, 4u64);
+    let pixels: [u8; 24] = [
+        0u8, 0u8, 0u8, 255u8,  1u8, 0u8, 0u8, 255u8,
+        2u8, 0u8, 0u8, 255u8,  3u8, 0u8, 0u8, 255u8,
+        4u8, 0u8, 0u8, 255u8,  5u8, 0u8, 0u8, 255u8
+    ];
+    let mutable row6: [u32; 6];
+    |tiles|::tiles_paint_with_image(@ti, 0u64, 4u64, @mutable row6[0u64..6u64], 1u64, @pixels[0u64..24u64]);
+    let ok_img1: bool = eq6(@row6, [0u32, 0u32, 4u32, 5u32, 0u32, 0u32]);
+    _ = |tiles|::tiles_set(@mutable ti, 2u64, |geometry|::Rect { x: 3u64, y: 4u64, w: 1u64, h: 1u64 }, 7u32);
+    |tiles|::tiles_paint_with_image(@ti, 0u64, 4u64, @mutable row6[0u64..6u64], 1u64, @pixels[0u64..24u64]);
+    let ok_img2: bool = eq6(@row6, [0u32, 0u32, 4u32, 7u32, 0u32, 0u32]);
+    _ = |tiles|::tiles_image(@mutable ti, 1u64, r2, 0xffffffffffffffffu64);
+    |tiles|::tiles_paint_with_image(@ti, 0u64, 4u64, @mutable row6[0u64..6u64], 1u64, @pixels[0u64..24u64]);
+    let ok_img3: bool = eq6(@row6, [0u32, 0u32, 9u32, 7u32, 0u32, 0u32]);
+    _ = |tiles|::tiles_image(@mutable ti, 1u64, r2, 4u64);
+    |tiles|::tiles_paint_with_image(@ti, 0u64, 4u64, @mutable row6[0u64..6u64], 1u64, @pixels[0u64..23u64]);
+    let ok_img4: bool = eq6(@row6, [0u32, 0u32, 9u32, 7u32, 0u32, 0u32]);
+
+    // Test 3: sibling_z_order_and_removal_restore_underlying_subtree
+    let mutable ts: |tiles|::Tiles = |tiles|::tiles_empty();
+    let r3: |geometry|::Rect = |geometry|::Rect { x: 2u64, y: 3u64, w: 4u64, h: 2u64 };
+    _ = |tiles|::tiles_set(@mutable ts, 5u64, r3, 1u32);
+    _ = |tiles|::tiles_set(@mutable ts, 8u64, r3, 2u32);
+    let mutable row8: [u32; 8];
+    |tiles|::tiles_paint_row(@ts, 0u64, 3u64, @mutable row8[0u64..8u64]);
+    let ok_s1: bool = eq8(@row8, [0u32, 0u32, 2u32, 2u32, 2u32, 2u32, 0u32, 0u32]);
+    let ok_s2: bool = |geometry|::rect_equal(|tiles|::tiles_set(@mutable ts, 8u64, r3, 2u32), |geometry|::rect_empty());
+    let ok_s3: bool = |geometry|::rect_equal(|tiles|::tiles_set(@mutable ts, 8u64, |geometry|::rect_empty(), 0u32), r3);
+    |tiles|::tiles_paint_row(@ts, 0u64, 3u64, @mutable row8[0u64..8u64]);
+    let ok_s4: bool = eq8(@row8, [0u32, 0u32, 1u32, 1u32, 1u32, 1u32, 0u32, 0u32]);
+
+    transition ok_t1 && ok_img1 && ok_img2 && ok_img3 && ok_img4 && ok_s1 && ok_s2 && ok_s3 && ok_s4 {
+        true -> (0u64),
+        false -> (30u64)
+    }
+    machine eq6(a: @[u32; 6], b: [u32; 6]) -> bool reaches none {
+        (a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64] && a[3u64] == b[3u64] && a[4u64] == b[4u64] && a[5u64] == b[5u64])
+    }
+    machine eq8(a: @[u32; 8], b: [u32; 8]) -> bool reaches none {
+        (a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64] && a[3u64] == b[3u64]
+            && a[4u64] == b[4u64] && a[5u64] == b[5u64] && a[6u64] == b[6u64] && a[7u64] == b[7u64])
+    }
+    machine eq12(a: @[u32; 12], b: [u32; 12]) -> bool reaches none {
+        (a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64] && a[3u64] == b[3u64]
+            && a[4u64] == b[4u64] && a[5u64] == b[5u64] && a[6u64] == b[6u64] && a[7u64] == b[7u64]
+            && a[8u64] == b[8u64] && a[9u64] == b[9u64] && a[10u64] == b[10u64] && a[11u64] == b[11u64])
+    }
+}
+
+// =========================================================================
+// 4. scene/tests.rs: all 4 tests
+// =========================================================================
+machine test_scene_and_raster() -> u64 reaches none {
+    let r1: u64 = test_nested_clips();
+    transition r1 == 0u64 {
+        true -> step2(),
+        false -> (r1)
+    }
+    machine step2() -> u64 reaches none {
+        let r2: u64 = test_invalid_and_disconnect();
+        transition r2 == 0u64 {
+            true -> step3(),
+            false -> (r2)
+        }
+    }
+    machine step3() -> u64 reaches none {
+        let r3: u64 = test_payload_validation();
+        transition r3 == 0u64 {
+            true -> test_span_raster_and_damage(),
+            false -> (r3)
+        }
+    }
+}
+
+machine test_nested_clips() -> u64 reaches none {
+    let nodes: [|composition|::Node; 5] = [
+        make_node(|composition|::ROOT, |composition|::RECT, 0u64, 0u64, 256u64, 256u64, 0xff0000u64),
+        make_node(|composition|::ROOT, |composition|::GROUP, 10u64, 12u64, 20u64, 18u64, 0u64),
+        make_node(1u64, |composition|::GROUP, 5u64, 3u64, 30u64, 30u64, 0u64),
+        make_node(2u64, |composition|::RECT, 0u64, 0u64, 40u64, 40u64, 0x00ff00u64),
+        make_node(2u64, |composition|::IMAGE, 2u64, 2u64, 16u64, 16u64, 0u64)
+    ];
+    let pix: [u32; 256] = fill_pixels(0x123456u32);
+    let mutable buf: [u8; 1936];
+    let enc_ok: bool = |composition|::encode_snapshot(@nodes[0u64..5u64], @pix, @mutable buf);
+    let mutable client: |scene|::Client = |scene|::client_empty();
+    client.scope = |geometry|::Rect { x: 7u64, y: 9u64, w: 40u64, h: 35u64 };
+    let mutable scratch: |scene|::Scene = |scene|::scene_empty();
+    let sub_ok: bool = is_status_ok(|scene|::client_submit(@mutable client, 10u64, 1u64, @buf[0u64..1936u64], @mutable scratch));
+    transition enc_ok && sub_ok && check_grid(@client, 0u64) {
+        true -> (0u64),
+        false -> (40u64)
+    }
+    machine check_grid(c: @|scene|::Client, y: u64) -> bool reaches none
+    requires y <= 60u64
+    terminates by y -> |nat|::Nat::IncreasingTo(60u64)
+    {
+        transition y < 60u64 {
+            true -> step_y(c, y),
+            false -> (true)
+        }
+        machine step_y(c: @|scene|::Client, y: u64) -> bool reaches none
+        requires y < 60u64
+        terminates by y -> |nat|::Nat::IncreasingTo(60u64)
+        {
+            transition check_row(c, y, 0u64) {
+                true -> check_grid(c, y + 1u64),
+                false -> (false)
+            }
+        }
+        machine check_row(c: @|scene|::Client, y: u64, x: u64) -> bool reaches none
+        requires y < 60u64 && x <= 60u64
+        terminates by x -> |nat|::Nat::IncreasingTo(60u64)
+        {
+            transition x < 60u64 {
+                true -> check_cell(c, y, x),
+                false -> (true)
+            }
+        }
+        machine check_cell(c: @|scene|::Client, y: u64, x: u64) -> bool reaches none
+        requires y < 60u64 && x < 60u64
+        terminates by x -> |nat|::Nat::IncreasingTo(60u64)
+        {
+            let got: |scene|::PixelOutcome = |scene|::client_pixel(c, x, y);
+            let ok: bool = matches_expected(got, x, y);
+            transition ok {
+                true -> check_row(c, y, x + 1u64),
+                false -> (false)
+            }
+        }
+        machine matches_expected(got: |scene|::PixelOutcome, x: u64, y: u64) -> bool reaches none {
+            transition x < 7u64 || x >= 47u64 || y < 9u64 || y >= 44u64 {
+                true -> is_transparent(got),
+                false -> check_inner(got, x, y)
+            }
+        }
+        machine check_inner(got: |scene|::PixelOutcome, x: u64, y: u64) -> bool reaches none {
+            transition x >= 24u64 && x < 37u64 && y >= 26u64 && y < 39u64 {
+                true -> is_color(got, 0x123456u32),
+                false -> check_green(got, x, y)
+            }
+        }
+        machine check_green(got: |scene|::PixelOutcome, x: u64, y: u64) -> bool reaches none {
+            transition x >= 22u64 && x < 37u64 && y >= 24u64 && y < 39u64 {
+                true -> is_color(got, 0x00ff00u32),
+                false -> is_color(got, 0xff0000u32)
+            }
+        }
+    }
+}
+
+machine test_invalid_and_disconnect() -> u64 reaches none {
+    let pix: [u32; 256] = fill_pixels(0x123456u32);
+    let good_n: [|composition|::Node; 1] = [make_node(|composition|::ROOT, |composition|::RECT, 0u64, 0u64, 10u64, 10u64, 123u64)];
+    let bad0_n: [|composition|::Node; 1] = [make_node(0u64, |composition|::GROUP, 0u64, 0u64, 1u64, 1u64, 0u64)];
+    let bad1_n: [|composition|::Node; 1] = [make_node(|composition|::ROOT, |composition|::RECT, 0xffffffffffffffffu64, 0u64, 2u64, 1u64, 0u64)];
+    let bad2_n: [|composition|::Node; 1] = [make_node(|composition|::ROOT, |composition|::TEXT, 0u64, 0u64, 1u64, 7u64, 65u64)];
+    let bad3_n: [|composition|::Node; 1] = [make_node(|composition|::ROOT, |composition|::IMAGE, 0u64, 0u64, 17u64, 16u64, 0u64)];
+    let mutable good: [u8; 1936];
+    let mutable b0: [u8; 1936];
+    let mutable b1: [u8; 1936];
+    let mutable b2: [u8; 1936];
+    let mutable b3: [u8; 1936];
+    _ = |composition|::encode_snapshot(@good_n[0u64..1u64], @pix, @mutable good);
+    _ = |composition|::encode_snapshot(@bad0_n[0u64..1u64], @pix, @mutable b0);
+    _ = |composition|::encode_snapshot(@bad1_n[0u64..1u64], @pix, @mutable b1);
+    _ = |composition|::encode_snapshot(@bad2_n[0u64..1u64], @pix, @mutable b2);
+    _ = |composition|::encode_snapshot(@bad3_n[0u64..1u64], @pix, @mutable b3);
+
+    let mutable c: |scene|::Client = |scene|::client_empty();
+    c.scope = |geometry|::Rect { x: 0u64, y: 0u64, w: 10u64, h: 10u64 };
+    let mutable sc: |scene|::Scene = |scene|::scene_empty();
+    let ok0: bool = is_status_ok(|scene|::client_submit(@mutable c, 7u64, 3u64, @good[0u64..1936u64], @mutable sc));
+    let ok1: bool = is_status_err(|scene|::client_submit(@mutable c, 7u64, 3u64, @good[0u64..1936u64], @mutable sc), |user|::BAD_HANDLE);
+    let ok2: bool = is_status_err(|scene|::client_submit(@mutable c, 7u64, 4u64, @b0[0u64..1936u64], @mutable sc), |user|::INVALID_ARGUMENT)
+        && is_status_err(|scene|::client_submit(@mutable c, 7u64, 4u64, @b1[0u64..1936u64], @mutable sc), |user|::INVALID_ARGUMENT)
+        && is_status_err(|scene|::client_submit(@mutable c, 7u64, 4u64, @b2[0u64..1936u64], @mutable sc), |user|::INVALID_ARGUMENT)
+        && is_status_err(|scene|::client_submit(@mutable c, 7u64, 4u64, @b3[0u64..1936u64], @mutable sc), |user|::INVALID_ARGUMENT)
+        && c.revision == 3u64 && is_color(|scene|::client_pixel(@c, 0u64, 0u64), 123u32);
+    |scene|::client_disconnect(@mutable c, 6u64);
+    let ok3: bool = c.visible;
+    |scene|::client_disconnect(@mutable c, 7u64);
+    let ok4: bool = !c.visible;
+    let ok5: bool = is_status_ok(|scene|::client_submit(@mutable c, 8u64, 1u64, @good[0u64..1936u64], @mutable sc));
+    |scene|::client_disconnect(@mutable c, 7u64);
+    let ok6: bool = c.revision == 1u64 && c.visible;
+    transition ok0 && ok1 && ok2 && ok3 && ok4 && ok5 && ok6 {
+        true -> (0u64),
+        false -> (41u64)
+    }
+}
+
+machine test_payload_validation() -> u64 reaches none {
+    let pix: [u32; 256] = fill_pixels(0x123456u32);
+    let txt_n: [|composition|::Node; 1] = [make_node(|composition|::ROOT, |composition|::TEXT, 0u64, 0u64, 6u64, 7u64, 65u64)];
+    let mutable bytes: [u8; 1936];
+    _ = |composition|::encode_snapshot(@txt_n[0u64..1u64], @pix, @mutable bytes);
+    let mutable s: |scene|::Scene = |scene|::scene_empty();
+    let ok0: bool = is_status_ok(|scene|::scene_decode(@mutable s, @bytes[0u64..1936u64]));
+    bytes[1935u64] = 255u8;
+    let ok1: bool = is_status_err(|scene|::scene_decode(@mutable s, @bytes[0u64..1936u64]), |user|::INVALID_ARGUMENT);
+    let ok2: bool = is_status_err(|scene|::scene_decode(@mutable s, @bytes[0u64..10u64]), |user|::INVALID_ARGUMENT);
+    _ = |composition|::encode_snapshot(@txt_n[0u64..0u64], @pix, @mutable bytes);
+    bytes[8u64] = 17u8; // > MAX_NODES (16)
+    let ok3: bool = is_status_err(|scene|::scene_decode(@mutable s, @bytes[0u64..1936u64]), |user|::INVALID_ARGUMENT);
+    // Nonzero trailing byte in unused node slot must fail
+    bytes[8u64] = 0u8;
+    bytes[20u64] = 1u8;
+    let ok4: bool = is_status_err(|scene|::scene_decode(@mutable s, @bytes[0u64..1936u64]), |user|::INVALID_ARGUMENT);
+    transition ok0 && ok1 && ok2 && ok3 && ok4 {
+        true -> (0u64),
+        false -> (42u64)
+    }
+}
+
+machine test_span_raster_and_damage() -> u64 reaches none {
+    let pix: [u32; 256] = fill_pixels(0x123456u32);
+    // "ABC\0\0\0\0\0" LE = 65 | (66 << 8) | (67 << 16)
+    let abc: u64 = 65u64 | (66u64 << 8u64) | (67u64 << 16u64);
+    let nodes: [|composition|::Node; 5] = [
+        make_node(|composition|::ROOT, |composition|::RECT, 0u64, 0u64, 256u64, 256u64, 0x123456u64),
+        make_node(|composition|::ROOT, |composition|::GROUP, 10u64, 12u64, 44u64, 34u64, 0u64),
+        make_node(1u64, |composition|::TEXT, 2u64, 3u64, 36u64, 14u64, abc),
+        make_node(1u64, |composition|::IMAGE, 30u64, 23u64, 16u64, 16u64, 0u64),
+        make_node(|composition|::ROOT, |composition|::RECT, 80u64, 80u64, 12u64, 12u64, 0u64)
+    ];
+    let moved: [|composition|::Node; 5] = [
+        nodes[0u64],
+        nodes[1u64],
+        nodes[2u64],
+        nodes[3u64],
+        make_node(|composition|::ROOT, |composition|::RECT, 81u64, 80u64, 12u64, 12u64, 0u64)
+    ];
+    let mutable buf1: [u8; 1936];
+    let mutable buf2: [u8; 1936];
+    _ = |composition|::encode_snapshot(@nodes[0u64..5u64], @pix, @mutable buf1);
+    _ = |composition|::encode_snapshot(@moved[0u64..5u64], @pix, @mutable buf2);
+
+    let mutable c: |scene|::Client = |scene|::client_empty();
+    c.scope = |geometry|::Rect { x: 17u64, y: 19u64, w: 120u64, h: 100u64 };
+    let mutable old: |scene|::Scene = |scene|::scene_empty();
+    let ok0: bool = is_status_ok(|scene|::client_submit(@mutable c, 1u64, 1u64, @buf1[0u64..1936u64], @mutable old));
+    let ok_raster: bool = check_rows(@c, 0u64);
+    let ok1: bool = is_status_ok(|scene|::client_submit(@mutable c, 1u64, 2u64, @buf2[0u64..1936u64], @mutable old));
+    let dmg: |geometry|::Rect = |scene|::scene_damage(@c.scene, @old);
+    let expected_dmg: |geometry|::Rect = |geometry|::Rect { x: 80u64, y: 80u64, w: 13u64, h: 12u64 };
+    let ok_dmg: bool = |geometry|::rect_equal(dmg, expected_dmg)
+        && !|geometry|::rect_valid(|scene|::scene_damage(@c.scene, @c.scene));
+    // Verify changed pixels around [78..95, 78..95] all lie in damage
+    let ok_cov: bool = check_damage_cov(@c.scene, @old, dmg, 78u64);
+    transition ok0 && ok_raster && ok1 && ok_dmg && ok_cov {
+        true -> (0u64),
+        false -> (43u64)
+    }
+    machine check_rows(c: @|scene|::Client, y: u64) -> bool reaches none
+    requires y <= 130u64
+    terminates by y -> |nat|::Nat::IncreasingTo(130u64)
+    {
+        transition y < 130u64 {
+            true -> step_ry(c, y),
+            false -> (true)
+        }
+        machine step_ry(c: @|scene|::Client, y: u64) -> bool reaches none
+        requires y < 130u64
+        terminates by y -> |nat|::Nat::IncreasingTo(130u64)
+        {
+            transition check_x(c, y, 0u64) {
+                true -> check_rows(c, y + 1u64),
+                false -> (false)
+            }
+        }
+        machine check_x(c: @|scene|::Client, y: u64, x: u64) -> bool reaches none
+        requires y < 130u64 && x <= 163u64
+        terminates by x -> |nat|::Nat::IncreasingTo(163u64)
+        {
+            transition x < 150u64 {
+                true -> check_chunk(c, y, x),
+                false -> (true)
+            }
+        }
+        machine check_chunk(c: @|scene|::Client, y: u64, x: u64) -> bool reaches none
+        requires y < 130u64 && x < 150u64
+        terminates by x -> |nat|::Nat::IncreasingTo(163u64)
+        {
+            let mutable row: [u32; 13] = [
+                0x987654u32, 0x987654u32, 0x987654u32, 0x987654u32,
+                0x987654u32, 0x987654u32, 0x987654u32, 0x987654u32,
+                0x987654u32, 0x987654u32, 0x987654u32, 0x987654u32,
+                0x987654u32
+            ];
+            |scene|::client_paint_row(c, x, y, @mutable row[0u64..13u64]);
+            transition compare_chunk(c, x, y, @row, 0u64) {
+                true -> check_x(c, y, x + 13u64),
+                false -> (false)
+            }
+        }
+        machine compare_chunk(c: @|scene|::Client, x: u64, y: u64, row: @[u32; 13], i: u64) -> bool reaches none
+        requires x < 150u64 && i <= 13u64
+        terminates by i -> |nat|::Nat::IncreasingTo(13u64)
+        {
+            transition i < 13u64 {
+                true -> step_cmp(c, x, y, row, i),
+                false -> (true)
+            }
+            machine step_cmp(c: @|scene|::Client, x: u64, y: u64, row: @[u32; 13], i: u64) -> bool reaches none
+            requires x < 150u64 && i < 13u64
+            terminates by i -> |nat|::Nat::IncreasingTo(13u64)
+            {
+                let expected: u32 = pixel_or(|scene|::client_pixel(c, x + i, y), 0x987654u32);
+                transition row[i] == expected {
+                    true -> compare_chunk(c, x, y, row, i + 1u64),
+                    false -> (false)
+                }
+            }
+        }
+    }
+    machine check_damage_cov(cur: @|scene|::Scene, old: @|scene|::Scene, dmg: |geometry|::Rect, y: u64) -> bool reaches none
+    requires y <= 96u64
+    terminates by y -> |nat|::Nat::IncreasingTo(96u64)
+    {
+        transition y < 96u64 {
+            true -> step_dy(cur, old, dmg, y),
+            false -> (true)
+        }
+        machine step_dy(cur: @|scene|::Scene, old: @|scene|::Scene, dmg: |geometry|::Rect, y: u64) -> bool reaches none
+        requires y < 96u64
+        terminates by y -> |nat|::Nat::IncreasingTo(96u64)
+        {
+            transition check_dx(cur, old, dmg, y, 78u64) {
+                true -> check_damage_cov(cur, old, dmg, y + 1u64),
+                false -> (false)
+            }
+        }
+        machine check_dx(cur: @|scene|::Scene, old: @|scene|::Scene, dmg: |geometry|::Rect, y: u64, x: u64) -> bool reaches none
+        requires y < 96u64 && x <= 96u64
+        terminates by x -> |nat|::Nat::IncreasingTo(96u64)
+        {
+            transition x < 96u64 {
+                true -> step_dx(cur, old, dmg, y, x),
+                false -> (true)
+            }
+        }
+        machine step_dx(cur: @|scene|::Scene, old: @|scene|::Scene, dmg: |geometry|::Rect, y: u64, x: u64) -> bool reaches none
+        requires y < 96u64 && x < 96u64
+        terminates by x -> |nat|::Nat::IncreasingTo(96u64)
+        {
+            let a: u32 = pixel_or(|scene|::scene_pixel(cur, x, y), 0xff000000u32);
+            let b: u32 = pixel_or(|scene|::scene_pixel(old, x, y), 0xff000000u32);
+            transition a == b || |geometry|::rect_contains(dmg, x, y) {
+                true -> check_dx(cur, old, dmg, y, x + 1u64),
+                false -> (false)
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 5. hosting.rs + explicit input regions
+// =========================================================================
+machine test_hosting_and_explicit_regions() -> u64 reaches none {
+    // explicit_regions_target_empty_pixels_and_exclude_decoration
+    let pix: [u32; 256] = fill_pixels(0u32);
+    let nodes: [|composition|::Node; 4] = [
+        make_node(|composition|::ROOT, |composition|::RECT, 0u64, 0u64, 100u64, 100u64, 0u64),
+        make_node(|composition|::ROOT, |composition|::GROUP, 10u64, 10u64, 20u64, 20u64, 0u64),
+        make_node(1u64, |composition|::INPUT, 5u64, 5u64, 40u64, 40u64, 0u64),
+        make_node(|composition|::ROOT, |composition|::INPUT, 150u64, 150u64, 20u64, 20u64, 0u64)
+    ];
+    let mutable buf: [u8; 1936];
+    _ = |composition|::encode_snapshot(@nodes[0u64..4u64], @pix, @mutable buf);
+    let mutable s: |scene|::Scene = |scene|::scene_empty();
+    let ok_dec: bool = is_status_ok(|scene|::scene_decode(@mutable s, @buf[0u64..1936u64]));
+    let ok_reg: bool = !|scene|::scene_hit(@s, 0u64, 0u64)
+        && |scene|::scene_hit(@s, 15u64, 15u64)
+        && !|scene|::scene_hit(@s, 30u64, 30u64)
+        && |scene|::scene_hit(@s, 155u64, 155u64)
+        && is_transparent(|scene|::scene_pixel(@s, 155u64, 155u64));
+
+    // hosting tree: parent clipping, incarnation invalidation, denied wrong host, invalid rect
+    let rn: [|composition|::Node; 1] = [make_node(|composition|::ROOT, |composition|::RECT, 0u64, 0u64, 256u64, 256u64, 0u64)];
+    _ = |composition|::encode_snapshot(@rn[0u64..1u64], @pix, @mutable buf);
+    let mutable clients: [|scene|::Client; 3] = [|scene|::client_empty(), |scene|::client_empty(), |scene|::client_empty()];
+    let mutable sc: |scene|::Scene = |scene|::scene_empty();
+    _ = |scene|::client_submit(@mutable clients[0u64], 10u64, 1u64, @buf[0u64..1936u64], @mutable sc);
+    _ = |scene|::client_submit(@mutable clients[1u64], 11u64, 1u64, @buf[0u64..1936u64], @mutable sc);
+    _ = |scene|::client_submit(@mutable clients[2u64], 12u64, 1u64, @buf[0u64..1936u64], @mutable sc);
+    let mutable tree: |hosting|::Tree = |hosting|::tree_empty();
+    _ = |hosting|::tree_place_root(@mutable tree, 0u64, |geometry|::Rect { x: 0u64, y: 50u64, w: 256u64, h: 200u64 });
+    _ = |hosting|::tree_place_root(@mutable tree, 1u64, |geometry|::Rect { x: 300u64, y: 50u64, w: 256u64, h: 200u64 });
+    let g1: u64 = tok_or_zero(|hosting|::tree_grant(@mutable tree, 1u64, 2u64, @clients));
+    let p1: bool = is_idx_ok(|hosting|::tree_place(@mutable tree, 1u64, g1, |geometry|::Rect { x: 100u64, y: 80u64, w: 200u64, h: 160u64 }, @clients), 2u64);
+    |hosting|::tree_resolve(@tree, @mutable clients);
+    let ok_clip: bool = |geometry|::rect_equal(clients[2u64].scope, |geometry|::Rect { x: 400u64, y: 130u64, w: 156u64, h: 120u64 });
+    |hosting|::tree_lost(@mutable tree, 1u64);
+    clients[1u64].incarnation = 99u64;
+    |hosting|::tree_resolve(@tree, @mutable clients);
+    let ok_lost: bool = !|geometry|::rect_valid(clients[2u64].scope);
+    let g2: u64 = tok_or_zero(|hosting|::tree_grant(@mutable tree, 1u64, 2u64, @clients));
+    let ok_wrong_host: bool = is_idx_err(|hosting|::tree_place(@mutable tree, 0u64, g2, |geometry|::Rect { x: 0u64, y: 0u64, w: 20u64, h: 20u64 }, @clients), |user|::DENIED);
+    let ok_bad_rect: bool = is_idx_err(|hosting|::tree_place(@mutable tree, 1u64, g2, |geometry|::Rect { x: 0xffffffffffffffffu64, y: 0u64, w: 20u64, h: 20u64 }, @clients), |user|::INVALID_ARGUMENT);
+    transition ok_dec && ok_reg && g1 != 0u64 && p1 && ok_clip && ok_lost && g2 != 0u64 && ok_wrong_host && ok_bad_rect {
+        true -> (0u64),
+        false -> (50u64)
+    }
+    machine tok_or_zero(t: |hosting|::TokenOutcome) -> u64 reaches none {
+        transition t { |hosting|::TokenOutcome::Ok { token } -> (token), _ -> (0u64) }
+    }
+    machine is_idx_ok(o: |hosting|::IndexOutcome, expected: u64) -> bool reaches none {
+        transition o { |hosting|::IndexOutcome::Ok { index } -> (index == expected), _ -> (false) }
+    }
+    machine is_idx_err(o: |hosting|::IndexOutcome, expected: u64) -> bool reaches none {
+        transition o { |hosting|::IndexOutcome::Err { code } -> (code == expected), _ -> (false) }
+    }
+}
