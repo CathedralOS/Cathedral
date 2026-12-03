@@ -1,0 +1,207 @@
+// Bounded virtual-input channel descriptions matching
+// source-rs/platform/contracts/input/description.rs.
+// Labels are untrusted display text, never identity credentials or authority.
+use {omega}/language/core/nat.omg;
+use {storage}/metadata.omg;
+
+public const POINTER: u64 = 1u64;
+public const KEYS: u64 = 2u64;
+public const LABEL_BYTES: u64 = 16u64;
+
+public data Description [copy] {
+    controls: u64;
+    label: [u8; 16];
+}
+
+public data DescriptionOutcome [copy] {
+    case Valid(value: Description);
+    case Invalid;
+}
+
+public machine unknown() -> Description reaches none {
+    let empty: [u8; 16];
+    Description { controls: 0u64, label: empty }
+}
+
+public machine description_equal(a: @Description, b: @Description) -> bool reaches none {
+    a.controls == b.controls && label_equal(@a.label, @b.label, 0u64)
+    machine label_equal(x: @[u8; 16], y: @[u8; 16], idx: u64) -> bool
+    requires idx <= 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        transition idx < 16u64 { true -> step(x, y, idx), _ -> (true) }
+    }
+    machine step(x: @[u8; 16], y: @[u8; 16], idx: u64) -> bool
+    requires idx < 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        transition x[idx] == y[idx] { true -> label_equal(x, y, idx + 1u64), _ -> (false) }
+    }
+}
+
+// Reject ASCII C0 (0x00..=0x1F), DEL (0x7F), and UTF-8 C1 controls (U+0080..=U+009F = C2 80..9F).
+machine has_no_unicode_control(bytes: @[u8]) -> bool
+requires bytes.length <= LABEL_BYTES
+reaches none {
+    let total: u64 = bytes.length;
+    scan(bytes, 0u64, total)
+    machine scan(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires idx <= total && total == bytes.length && total <= LABEL_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition idx < total { true -> step(bytes, idx, total), _ -> (true) }
+    }
+    machine step(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires idx < total && total == bytes.length && total <= LABEL_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        let b: u8 = bytes[idx];
+        transition {
+            b < 32u8 || b == 127u8 -> (false),
+            b == 0xc2u8 && total >= 2u64 && idx <= total - 2u64 -> check_c1(bytes, idx, total),
+            _ -> scan(bytes, idx + 1u64, total)
+        }
+    }
+    machine check_c1(bytes: @[u8], idx: u64, total: u64) -> bool
+    requires total >= 2u64 && idx <= total - 2u64 && total == bytes.length && total <= LABEL_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        let next: u8 = bytes[idx + 1u64];
+        transition next >= 0x80u8 && next <= 0x9fu8 {
+            true -> (false),
+            _ -> scan(bytes, idx + 2u64, total)
+        }
+    }
+}
+
+public machine new_description(controls: u64, label: @[u8]) -> DescriptionOutcome reaches none {
+    let len: u64 = label.length;
+    transition controls < 1u64 || controls > 3u64 || len == 0u64 || len > LABEL_BYTES
+        || !|metadata|::is_valid_utf8(label) || !has_no_unicode_control(label) {
+        true -> (DescriptionOutcome::Invalid),
+        _ -> copy_label(controls, label, len)
+    }
+    machine copy_label(controls: u64, label: @[u8], len: u64) -> DescriptionOutcome
+    requires len >= 1u64 && len <= LABEL_BYTES && len == label.length
+    reaches none {
+        let mutable out: [u8; 16];
+        loop_copy(@mutable out, label, 0u64, len);
+        DescriptionOutcome::Valid {
+            value: Description { controls: controls, label: out }
+        }
+    }
+    machine loop_copy(out: @mutable [u8; 16], label: @[u8], idx: u64, len: u64)
+    requires idx <= len && len <= LABEL_BYTES && len == label.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(len) {
+        transition idx < len { true -> step(out, label, idx, len), _ -> done() }
+    }
+    machine step(out: @mutable [u8; 16], label: @[u8], idx: u64, len: u64)
+    requires idx < len && len <= LABEL_BYTES && len == label.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(len) {
+        out[idx] = label[idx];
+        loop_copy(out, label, idx + 1u64, len)
+    }
+    machine done() reaches none {}
+}
+
+public machine label_len(desc: @Description) -> u64
+ensures result <= 16u64
+reaches none {
+    scan(@desc.label, 0u64)
+    machine scan(label: @[u8; 16], idx: u64) -> u64
+    requires idx <= 16u64
+    ensures result <= 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        transition idx < 16u64 { true -> step(label, idx), _ -> (16u64) }
+    }
+    machine step(label: @[u8; 16], idx: u64) -> u64
+    requires idx < 16u64
+    ensures result <= 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        transition label[idx] == 0u8 { true -> (idx), _ -> scan(label, idx + 1u64) }
+    }
+}
+
+public machine to_words(desc: @Description) -> [u64; 3] reaches none {
+    [
+        load_le(@desc.label, 0u64),
+        load_le(@desc.label, 8u64),
+        desc.controls
+    ]
+    machine load_le(bytes: @[u8; 16], offset: u64) -> u64
+    requires offset <= 8u64
+    reaches none {
+        let b0: u64 = bytes[offset] as u64;
+        let b1: u64 = bytes[offset + 1u64] as u64;
+        let b2: u64 = bytes[offset + 2u64] as u64;
+        let b3: u64 = bytes[offset + 3u64] as u64;
+        let b4: u64 = bytes[offset + 4u64] as u64;
+        let b5: u64 = bytes[offset + 5u64] as u64;
+        let b6: u64 = bytes[offset + 6u64] as u64;
+        let b7: u64 = bytes[offset + 7u64] as u64;
+        b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+            | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
+    }
+}
+
+public machine from_words(words: @[u64; 3]) -> DescriptionOutcome reaches none {
+    let a: u64 = words[0];
+    let b: u64 = words[1];
+    let controls: u64 = words[2];
+    transition a == 0u64 && b == 0u64 && controls == 0u64 {
+        true -> (DescriptionOutcome::Valid { value: unknown() }),
+        _ -> decode_words(a, b, controls)
+    }
+    machine decode_words(a: u64, b: u64, controls: u64) -> DescriptionOutcome reaches none {
+        let mutable bytes: [u8; 16];
+        store_le(@mutable bytes, 0u64, a);
+        store_le(@mutable bytes, 8u64, b);
+        let len: u64 = find_nul(@bytes, 0u64);
+        transition trailing_zero(@bytes, len) {
+            true -> (new_description(controls, @bytes[0..len])),
+            _ -> (DescriptionOutcome::Invalid)
+        }
+    }
+    machine store_le(out: @mutable [u8; 16], offset: u64, v: u64)
+    requires offset <= 8u64
+    reaches none {
+        out[offset] = (v & 0xffu64) as u8;
+        out[offset + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+        out[offset + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+        out[offset + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+        out[offset + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+        out[offset + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+        out[offset + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+        out[offset + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
+    }
+    machine find_nul(bytes: @[u8; 16], idx: u64) -> u64
+    requires idx <= 16u64
+    ensures result <= 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        transition idx < 16u64 { true -> check_b(bytes, idx), _ -> (16u64) }
+    }
+    machine check_b(bytes: @[u8; 16], idx: u64) -> u64
+    requires idx < 16u64
+    ensures result <= 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        transition bytes[idx] == 0u8 { true -> (idx), _ -> find_nul(bytes, idx + 1u64) }
+    }
+    machine trailing_zero(bytes: @[u8; 16], idx: u64) -> bool
+    requires idx <= 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        transition idx < 16u64 { true -> check_z(bytes, idx), _ -> (true) }
+    }
+    machine check_z(bytes: @[u8; 16], idx: u64) -> bool
+    requires idx < 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        transition bytes[idx] == 0u8 { true -> trailing_zero(bytes, idx + 1u64), _ -> (false) }
+    }
+}

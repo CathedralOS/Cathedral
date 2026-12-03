@@ -1,0 +1,279 @@
+// Hosted Psi + native Linux x86-64 verification suite for
+// cathedral_input_contracts and cathedral_input_decoder,
+// mirroring every Rust unit test in source-rs/platform/contracts/input/
+// and source-rs/platform/services/input/decoder/.
+use {omega}/language/core/nat.omg;
+use {input}/input.omg;
+use {input}/description.omg;
+use {dec}/keyboard.omg;
+use {dec}/mouse.omg;
+use {dec}/absolute.omg;
+
+machine is_event_valid(o: |input|::DecodeEventOutcome, exp_k: u8, exp_s: u8) -> bool reaches none {
+    transition o {
+        |input|::DecodeEventOutcome::Valid { event } -> (event.key == exp_k && event.state == exp_s),
+        _ -> (false)
+    }
+}
+
+machine is_event_invalid(o: |input|::DecodeEventOutcome) -> bool reaches none {
+    transition o { |input|::DecodeEventOutcome::Invalid -> (true), _ -> (false) }
+}
+
+machine check_input_wire() -> bool reaches none {
+    let all_pairs_ok: bool = loop_keys(1u64);
+    let b_reset: [u8; 2] = [0u8, 0u8];
+    let b_idle: [u8; 2] = [|input|::IDLE, |input|::RELEASE];
+    let b_empty: [u8; 0] = [];
+    let b_short: [u8; 1] = [1u8];
+    let b_long: [u8; 3] = [1u8, 1u8, 0u8];
+    let b_bad_reset: [u8; 2] = [0u8, 1u8];
+    let b_bad_idle: [u8; 2] = [8u8, 1u8];
+    let b_bad_state: [u8; 2] = [1u8, 3u8];
+
+    all_pairs_ok
+        && is_event_valid(|input|::decode(@b_reset[..]), |input|::RESET, |input|::RELEASE)
+        && is_event_valid(|input|::decode(@b_idle[..]), |input|::IDLE, |input|::RELEASE)
+        && is_event_invalid(|input|::decode(@b_empty[..]))
+        && is_event_invalid(|input|::decode(@b_short[..]))
+        && is_event_invalid(|input|::decode(@b_long[..]))
+        && is_event_invalid(|input|::decode(@b_bad_reset[..]))
+        && is_event_invalid(|input|::decode(@b_bad_idle[..]))
+        && is_event_invalid(|input|::decode(@b_bad_state[..]))
+
+    machine loop_keys(k: u64) -> bool
+    requires k >= 1u64 && k <= 53u64
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(53u64) {
+        transition k <= 52u64 { true -> check_key(k), _ -> (true) }
+    }
+    machine check_key(k: u64) -> bool
+    requires k >= 1u64 && k <= 52u64
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(53u64) {
+        transition k == 8u64 {
+            true -> loop_keys(k + 1u64),
+            _ -> check_states(k as u8, k)
+        }
+    }
+    machine check_states(ku: u8, k: u64) -> bool
+    requires k >= 1u64 && k <= 52u64
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(53u64) {
+        let e0: |input|::Event = |input|::Event { key: ku, state: 0u8 };
+        let e1: |input|::Event = |input|::Event { key: ku, state: 1u8 };
+        let e2: |input|::Event = |input|::Event { key: ku, state: 2u8 };
+        let w0: [u8; 2] = |input|::encode(@e0);
+        let w1: [u8; 2] = |input|::encode(@e1);
+        let w2: [u8; 2] = |input|::encode(@e2);
+        transition is_event_valid(|input|::decode(@w0[..]), ku, 0u8)
+            && is_event_valid(|input|::decode(@w1[..]), ku, 1u8)
+            && is_event_valid(|input|::decode(@w2[..]), ku, 2u8) {
+            true -> loop_keys(k + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+machine check_description() -> bool reaches none {
+    let l_ptr: [u8; 7] = [80u8, 111u8, 105u8, 110u8, 116u8, 101u8, 114u8]; // "Pointer"
+    let l_fr: [u8; 10] = [67u8, 108u8, 97u8, 118u8, 105u8, 101u8, 114u8, 32u8, 0xc3u8, 0xa9u8]; // "Clavier é"
+    let l_16: [u8; 16] = [49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8, 48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8];
+    let l_17: [u8; 17] = [49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8, 48u8, 49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8];
+    let l_empty: [u8; 0] = [];
+    let l_nl: [u8; 6] = [104u8, 101u8, 108u8, 108u8, 111u8, 10u8];
+    let l_nul: [u8; 3] = [97u8, 0u8, 98u8];
+
+    let w_zero: [u64; 3] = [0u64, 0u64, 0u64];
+    let w_bad_utf8: [u64; 3] = [0xffu64, 0u64, |description|::POINTER];
+    let w_bad_pad: [u64; 3] = [0x610062u64, 0u64, |description|::POINTER];
+    let unk: |description|::Description = |description|::unknown();
+
+    roundtrip(|description|::POINTER | |description|::KEYS, @l_ptr[..], 7u64)
+        && roundtrip(|description|::POINTER | |description|::KEYS, @l_fr[..], 10u64)
+        && roundtrip(|description|::POINTER | |description|::KEYS, @l_16[..], 16u64)
+        && is_desc_valid(|description|::from_words(@w_zero), @unk)
+        && is_desc_invalid(|description|::new_description(|description|::POINTER, @l_empty[..]))
+        && is_desc_invalid(|description|::new_description(|description|::POINTER, @l_17[..]))
+        && is_desc_invalid(|description|::new_description(|description|::POINTER, @l_nl[..]))
+        && is_desc_invalid(|description|::new_description(|description|::POINTER, @l_nul[..]))
+        && is_desc_invalid(|description|::new_description(4u64, @l_ptr[..]))
+        && is_desc_invalid(|description|::from_words(@w_bad_utf8))
+        && is_desc_invalid(|description|::from_words(@w_bad_pad))
+
+    machine is_desc_invalid(o: |description|::DescriptionOutcome) -> bool reaches none {
+        transition o { |description|::DescriptionOutcome::Invalid -> (true), _ -> (false) }
+    }
+    machine is_desc_valid(o: |description|::DescriptionOutcome, exp: @|description|::Description) -> bool reaches none {
+        transition o {
+            |description|::DescriptionOutcome::Valid { value } -> (|description|::description_equal(@value, exp)),
+            _ -> (false)
+        }
+    }
+    machine roundtrip(controls: u64, label: @[u8], expected_len: u64) -> bool reaches none {
+        let created: |description|::DescriptionOutcome = |description|::new_description(controls, label);
+        transition created {
+            |description|::DescriptionOutcome::Invalid -> (false),
+            |description|::DescriptionOutcome::Valid { value } -> check_words(value, expected_len)
+        }
+    }
+    machine check_words(d: |description|::Description, expected_len: u64) -> bool reaches none {
+        let w: [u64; 3] = |description|::to_words(@d);
+        |description|::label_len(@d) == expected_len
+            && is_desc_valid(|description|::from_words(@w), @d)
+    }
+}
+
+machine is_feed_event(o: |keyboard|::FeedOutcome, k: u8, s: u8) -> bool reaches none {
+    transition o {
+        |keyboard|::FeedOutcome::Event { event } -> (event.key == k && event.state == s),
+        |keyboard|::FeedOutcome::None -> (false)
+    }
+}
+
+machine is_feed_none(o: |keyboard|::FeedOutcome) -> bool reaches none {
+    transition o { |keyboard|::FeedOutcome::None -> (true), _ -> (false) }
+}
+
+machine check_keyboard_decoder() -> bool reaches none {
+    // Test 1: text keys preserve high held bits and physical releases.
+    let mutable d1: |keyboard|::Decoder = |keyboard|::init_default();
+    let t1_ok: bool =
+        cycle_key(@mutable d1, 0x1eu8, |input|::A)
+        && cycle_key(@mutable d1, 0x2cu8, |input|::Z)
+        && cycle_key(@mutable d1, 0x0bu8, |input|::DIGIT_0)
+        && cycle_key(@mutable d1, 0x0au8, |input|::DIGIT_9)
+        && cycle_key(@mutable d1, 0x39u8, |input|::SPACE)
+        && cycle_key(@mutable d1, 0x0eu8, |input|::BACKSPACE)
+        && |keyboard|::held_keys(@d1) == 0u64
+        && is_feed_none(|keyboard|::feed(@mutable d1, 0xe0u8))
+        && is_feed_none(|keyboard|::feed(@mutable d1, 0x1eu8));
+
+    // Test 2: restarted source preserves unmatched key-up and reset mode.
+    let mutable d2: |keyboard|::Decoder = |keyboard|::init_source();
+    let t2_a: bool = is_feed_event(|keyboard|::feed(@mutable d2, 0x9cu8), |input|::ENTER, |input|::RELEASE);
+    _ = |keyboard|::reset(@mutable d2);
+    let t2_b: bool = is_feed_none(|keyboard|::feed(@mutable d2, 0xe0u8))
+        && is_feed_event(|keyboard|::feed(@mutable d2, 0xcdu8), |input|::RIGHT, |input|::RELEASE)
+        && is_feed_event(|keyboard|::feed(@mutable d2, 0x1cu8), |input|::ENTER, |input|::PRESS)
+        && |keyboard|::held_keys(@d2) == (1u64 << 4u64)
+        && is_feed_event(|keyboard|::feed(@mutable d2, 0x9cu8), |input|::ENTER, |input|::RELEASE)
+        && |keyboard|::held_keys(@d2) == 0u64;
+
+    // Test 3: extended press, repeat, release, and reset.
+    let mutable d3: |keyboard|::Decoder = |keyboard|::init_default();
+    let t3_a: bool = is_feed_none(|keyboard|::feed(@mutable d3, 0xe0u8))
+        && is_feed_event(|keyboard|::feed(@mutable d3, 0x4du8), |input|::RIGHT, |input|::PRESS)
+        && is_feed_none(|keyboard|::feed(@mutable d3, 0xe0u8))
+        && is_feed_event(|keyboard|::feed(@mutable d3, 0x4du8), |input|::RIGHT, |input|::REPEAT)
+        && is_feed_none(|keyboard|::feed(@mutable d3, 0xe0u8))
+        && is_feed_event(|keyboard|::feed(@mutable d3, 0xcdu8), |input|::RIGHT, |input|::RELEASE)
+        && is_feed_none(|keyboard|::feed(@mutable d3, 0xe0u8))
+        && is_feed_none(|keyboard|::feed(@mutable d3, 0xcdu8))
+        && is_feed_none(|keyboard|::feed(@mutable d3, 0xe0u8));
+    let r3: |input|::Event = |keyboard|::reset(@mutable d3);
+    let t3_b: bool = r3.key == |input|::RESET && r3.state == |input|::RELEASE
+        && is_feed_none(|keyboard|::feed(@mutable d3, 0x4du8))
+        && is_feed_event(|keyboard|::feed(@mutable d3, 0x1cu8), |input|::ENTER, |input|::PRESS);
+    _ = |keyboard|::reset(@mutable d3);
+    let t3_c: bool = is_feed_none(|keyboard|::feed(@mutable d3, 0x9cu8));
+
+    // Test 4: Pause, PrintScreen, ACK/RESEND do not generate navigation.
+    let mutable d4: |keyboard|::Decoder = |keyboard|::init_default();
+    let noise: [u8; 18] = [
+        0xe1u8, 0x1du8, 0x45u8, 0xe1u8, 0x9du8, 0xc5u8,
+        0xe0u8, 0x2au8, 0xe0u8, 0x37u8, 0xe0u8, 0xb7u8, 0xe0u8, 0xaau8,
+        0xfau8, 0xfeu8, 0x4bu8, 0xcbu8
+    ];
+    let t4_ok: bool = feed_all_none(@mutable d4, @noise, 0u64)
+        && is_feed_event(|keyboard|::feed(@mutable d4, 0x3bu8), |input|::F1, |input|::PRESS);
+
+    t1_ok && t2_a && t2_b && t3_a && t3_b && t3_c && t4_ok
+
+    machine cycle_key(dec: @mutable |keyboard|::Decoder, scan: u8, key: u8) -> bool
+    requires key >= 1u8 && key <= 52u8
+    reaches none {
+        let p: bool = is_feed_event(|keyboard|::feed(dec, scan), key, |input|::PRESS);
+        let shift: u64 = (key - 1u8) as u64;
+        let held_ok: bool = (|keyboard|::held_keys(dec) & (1u64 << shift)) != 0u64;
+        let rep: bool = is_feed_event(|keyboard|::feed(dec, scan), key, |input|::REPEAT);
+        let rel: bool = is_feed_event(|keyboard|::feed(dec, scan | 0x80u8), key, |input|::RELEASE);
+        p && held_ok && rep && rel
+    }
+    machine feed_all_none(dec: @mutable |keyboard|::Decoder, seq: @[u8; 18], idx: u64) -> bool
+    requires idx <= 18u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(18u64) {
+        transition idx < 18u64 { true -> step(dec, seq, idx), _ -> (true) }
+    }
+    machine step(dec: @mutable |keyboard|::Decoder, seq: @[u8; 18], idx: u64) -> bool
+    requires idx < 18u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(18u64) {
+        transition is_feed_none(|keyboard|::feed(dec, seq[idx])) {
+            true -> feed_all_none(dec, seq, idx + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+machine check_mouse_and_absolute() -> bool reaches none {
+    let mutable m: |mouse|::Mouse = |mouse|::init();
+    let m1: bool = is_mouse_none(|mouse|::feed(@mutable m, 0u8))
+        && is_mouse_none(|mouse|::feed(@mutable m, 0x39u8))
+        && is_mouse_none(|mouse|::feed(@mutable m, 0xfeu8))
+        && is_mouse_motion(|mouse|::feed(@mutable m, 0xfdu8), -2i16, 3i16, 1u8, false);
+    _ = |mouse|::feed(@mutable m, 8u8);
+    _ = |mouse|::reset(@mutable m);
+    let m2: bool = is_mouse_none(|mouse|::feed(@mutable m, 0xc8u8))
+        && is_mouse_none(|mouse|::feed(@mutable m, 0u8))
+        && is_mouse_reset(|mouse|::feed(@mutable m, 0u8))
+        && is_mouse_none(|mouse|::feed(@mutable m, 8u8))
+        && is_mouse_none(|mouse|::feed(@mutable m, 255u8))
+        && is_mouse_motion(|mouse|::feed(@mutable m, 255u8), 255i16, -255i16, 0u8, false);
+
+    // VMware virtual mouse scaling: corners, center, buttons, and error bit refusal.
+    let abs_ok: bool =
+        is_abs_sample(|absolute|::scale_vmmouse(0x20u32, 0u32, 0u32, 1024u64, 768u64), 0u64, 0u64, 1u64)
+        && is_abs_sample(|absolute|::scale_vmmouse(0x38u32, 65535u32, 65535u32, 1024u64, 768u64), 1023u64, 767u64, 7u64)
+        && is_abs_invalid(|absolute|::scale_vmmouse(0x10000u32, 0u32, 0u32, 1024u64, 768u64))
+        && is_abs_invalid(|absolute|::scale_vmmouse(0u32, 65536u32, 0u32, 1024u64, 768u64));
+
+    m1 && m2 && abs_ok
+
+    machine is_mouse_none(o: |mouse|::MouseOutcome) -> bool reaches none {
+        transition o { |mouse|::MouseOutcome::None -> (true), _ -> (false) }
+    }
+    machine is_mouse_reset(o: |mouse|::MouseOutcome) -> bool reaches none {
+        transition o {
+            |mouse|::MouseOutcome::Motion { motion } -> (motion.reset),
+            |mouse|::MouseOutcome::None -> (false)
+        }
+    }
+    machine is_mouse_motion(o: |mouse|::MouseOutcome, dx: i16, dy: i16, btn: u8, rst: bool) -> bool reaches none {
+        transition o {
+            |mouse|::MouseOutcome::Motion { motion } ->
+                (motion.dx == dx && motion.dy == dy && motion.buttons == btn && motion.reset == rst),
+            |mouse|::MouseOutcome::None -> (false)
+        }
+    }
+    machine is_abs_sample(o: |absolute|::AbsoluteOutcome, x: u64, y: u64, btn: u64) -> bool reaches none {
+        transition o {
+            |absolute|::AbsoluteOutcome::Sample { sample } ->
+                (sample.x == x && sample.y == y && sample.buttons == btn),
+            |absolute|::AbsoluteOutcome::Invalid -> (false)
+        }
+    }
+    machine is_abs_invalid(o: |absolute|::AbsoluteOutcome) -> bool reaches none {
+        transition o { |absolute|::AbsoluteOutcome::Invalid -> (true), _ -> (false) }
+    }
+}
+
+public machine entry() reaches none crashes? Trap {
+    transition check_input_wire() && check_description() && check_keyboard_decoder() && check_mouse_and_absolute() {
+        true -> ok(),
+        _ -> fail()
+    }
+    machine ok() reaches none {}
+    machine fail() reaches none crashes Trap { crash Trap; }
+}

@@ -1,0 +1,82 @@
+// Experimental physical-key event wire codec matching
+// source-rs/platform/contracts/input/input.rs.
+// Text, layout, focus, and shortcuts do not belong to this transport.
+
+public const NEXT: u8 = 1u8;
+public const HEALTH: u8 = 2u8;
+
+public const RESET: u8 = 0u8;
+public const UP: u8 = 1u8;
+public const DOWN: u8 = 2u8;
+public const LEFT: u8 = 3u8;
+public const RIGHT: u8 = 4u8;
+public const ENTER: u8 = 5u8;
+public const F1: u8 = 6u8;
+public const F2: u8 = 7u8;
+public const IDLE: u8 = 8u8;
+public const F3: u8 = 9u8;
+public const F4: u8 = 10u8;
+public const F5: u8 = 11u8;
+public const F6: u8 = 12u8;
+public const F7: u8 = 13u8;
+public const F8: u8 = 14u8;
+public const A: u8 = 15u8;
+public const Z: u8 = 40u8; // A + 25
+public const DIGIT_0: u8 = 41u8;
+public const DIGIT_9: u8 = 50u8; // DIGIT_0 + 9
+public const SPACE: u8 = 51u8;
+public const BACKSPACE: u8 = 52u8;
+public const LAST_KEY: u8 = BACKSPACE;
+
+// ((1 << 52) - 1) & !(1 << 7)
+public const KEY_MASK: u64 = 0x000fffffffffff7fu64;
+
+public const RELEASE: u8 = 0u8;
+public const PRESS: u8 = 1u8;
+public const REPEAT: u8 = 2u8;
+
+public data Event [copy] {
+    key: u8;
+    state: u8;
+}
+
+public data DecodeEventOutcome [copy] {
+    case Valid(event: Event);
+    case Invalid;
+}
+
+public machine idle() -> Event reaches none {
+    Event { key: IDLE, state: RELEASE }
+}
+
+public machine reset() -> Event reaches none {
+    Event { key: RESET, state: RELEASE }
+}
+
+public machine event_equal(a: @Event, b: @Event) -> bool reaches none {
+    a.key == b.key && a.state == b.state
+}
+
+public machine encode(event: @Event) -> [u8; 2] reaches none {
+    [event.key, event.state]
+}
+
+public machine decode(bytes: @[u8]) -> DecodeEventOutcome reaches none {
+    transition bytes.length != 2u64 {
+        true -> (DecodeEventOutcome::Invalid),
+        _ -> decode_two(bytes)
+    }
+    machine decode_two(bytes: @[u8]) -> DecodeEventOutcome
+    requires bytes.length == 2u64
+    reaches none {
+        let k: u8 = bytes[0];
+        let s: u8 = bytes[1];
+        let is_physical_key: bool = (k >= UP && k <= F2) || (k >= F3 && k <= LAST_KEY);
+        transition {
+            k == RESET && s == RELEASE -> (DecodeEventOutcome::Valid { event: reset() }),
+            k == IDLE && s == RELEASE -> (DecodeEventOutcome::Valid { event: idle() }),
+            is_physical_key && s <= REPEAT -> (DecodeEventOutcome::Valid { event: Event { key: k, state: s } }),
+            _ -> (DecodeEventOutcome::Invalid)
+        }
+    }
+}

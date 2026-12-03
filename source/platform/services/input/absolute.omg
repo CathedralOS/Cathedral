@@ -1,0 +1,46 @@
+// VMware virtual mouse packet validation and screen-coordinate scaling
+// matching source-rs/platform/services/input/absolute.rs.
+
+public const VMMOUSE_MAGIC: u32 = 0x564d5868u32;
+public const VMMOUSE_DATA_ID: u32 = 0x3442554au32;
+public const VMMOUSE_CMD_READ_ID: u32 = 0x45414552u32;
+public const VMMOUSE_CMD_DISABLE: u32 = 0xf5u32;
+public const VMMOUSE_CMD_REQUEST_ABSOLUTE: u32 = 0x53424152u32;
+
+public data AbsoluteSample [copy] {
+    x: u64;
+    y: u64;
+    buttons: u64;
+}
+
+public data AbsoluteOutcome [copy] {
+    case Sample(sample: AbsoluteSample);
+    case Invalid;
+}
+
+public machine scale_vmmouse(flags: u32, raw_x: u32, raw_y: u32, width: u64, height: u64) -> AbsoluteOutcome reaches none {
+    transition (flags & 0x10000u32) != 0u32 || raw_x > 65535u32 || raw_y > 65535u32
+        || width == 0u64 || height == 0u64 || width > 65536u64 || height > 65536u64 {
+        true -> (AbsoluteOutcome::Invalid),
+        _ -> compute(flags, raw_x as u64, raw_y as u64, width, height)
+    }
+    machine compute(flags: u32, x: u64, y: u64, width: u64, height: u64) -> AbsoluteOutcome
+    requires x <= 65535u64 && y <= 65535u64 && width >= 1u64 && width <= 65536u64 && height >= 1u64 && height <= 65536u64
+    reaches none {
+        let sx: u64 = (x * (width - 1u64) + 32767u64) / 65535u64;
+        let sy: u64 = (y * (height - 1u64) + 32767u64) / 65535u64;
+        let b0: u64 = bit((flags & 0x20u32) != 0u32);
+        let b1: u64 = bit((flags & 0x10u32) != 0u32) << 1u64;
+        let b2: u64 = bit((flags & 8u32) != 0u32) << 2u64;
+        AbsoluteOutcome::Sample {
+            sample: AbsoluteSample {
+                x: sx,
+                y: sy,
+                buttons: b0 | b1 | b2,
+            }
+        }
+    }
+    machine bit(flag: bool) -> u64 reaches none {
+        transition flag { true -> (1u64), _ -> (0u64) }
+    }
+}

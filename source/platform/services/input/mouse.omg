@@ -1,0 +1,79 @@
+// Standard three-byte PS/2 mouse packet decoder matching
+// source-rs/platform/services/input/decoder/mouse.rs.
+
+public data Mouse [copy] {
+    packet: [u8; 3];
+    used: u64;
+}
+
+public data Motion [copy] {
+    dx: i16;
+    dy: i16;
+    buttons: u8;
+    reset: bool;
+}
+
+public data MouseOutcome [copy] {
+    case Motion(motion: Motion);
+    case None;
+}
+
+public machine init() -> Mouse reaches none {
+    Mouse { packet: [0u8, 0u8, 0u8], used: 0u64 }
+}
+
+public machine reset(mouse: @mutable Mouse) -> Motion reaches none {
+    mouse.used = 0u64;
+    Motion { dx: 0i16, dy: 0i16, buttons: 0u8, reset: true }
+}
+
+machine signed_delta(value: u8, negative: bool) -> i16 reaches none {
+    let v: i16 = value as i16;
+    transition negative {
+        true -> (v - 256i16),
+        _ -> (v)
+    }
+}
+
+public machine feed(mouse: @mutable Mouse, byte: u8) -> MouseOutcome reaches none {
+    let used: u64 = mouse.used;
+    transition {
+        used == 0u64 && (byte & 8u8) == 0u8 -> (MouseOutcome::None),
+        used >= 3u64 -> (MouseOutcome::Motion { motion: reset(mouse) }),
+        _ -> accept(mouse, used, byte)
+    }
+    machine accept(mouse: @mutable Mouse, used: u64, byte: u8) -> MouseOutcome
+    requires used < 3u64
+    reaches none {
+        mouse.packet[used] = byte;
+        let next: u64 = used + 1u64;
+        mouse.used = next;
+        transition next < 3u64 {
+            true -> (MouseOutcome::None),
+            _ -> finish(mouse)
+        }
+    }
+    machine finish(mouse: @mutable Mouse) -> MouseOutcome reaches none {
+        mouse.used = 0u64;
+        let header: u8 = mouse.packet[0];
+        let x: u8 = mouse.packet[1];
+        let y: u8 = mouse.packet[2];
+        transition (header & 0xc0u8) != 0u8 {
+            true -> (MouseOutcome::Motion { motion: reset(mouse) }),
+            _ -> emit(header, x, y)
+        }
+    }
+    machine emit(header: u8, x: u8, y: u8) -> MouseOutcome reaches none {
+        let dx: i16 = signed_delta(x, (header & 0x10u8) != 0u8);
+        let raw_dy: i16 = signed_delta(y, (header & 0x20u8) != 0u8);
+        let dy: i16 = 0i16 - raw_dy;
+        MouseOutcome::Motion {
+            motion: Motion {
+                dx: dx,
+                dy: dy,
+                buttons: header & 7u8,
+                reset: false,
+            }
+        }
+    }
+}
