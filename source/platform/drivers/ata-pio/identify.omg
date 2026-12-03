@@ -1,0 +1,79 @@
+// Pure ATA IDENTIFY DEVICE (0xEC) validation matching source-rs/platform/drivers/ata-pio/lib.rs.
+// Validates LBA28 capability (word 49 bit 9), FLUSH CACHE capability (word 83 bit 12),
+// byte-swapped 20-byte serial "CATHEDRAL-LAB-DATA  ", and LBA28 sector bounds [4, 2^28).
+use {omega}/language/core/nat.omg;
+
+public const MIN_SECTORS: u64 = 4u64;
+public const MAX_LBA28_SECTORS: u64 = 268435456u64; // 1 << 28
+
+// Expected 20-byte ATA serial "CATHEDRAL-LAB-DATA  " (after ATA word byte-swap).
+const EXPECTED_SERIAL: [u8; 20] = [
+    67u8, 65u8, 84u8, 72u8, 69u8, 68u8, 82u8, 65u8, 76u8, 45u8,
+    76u8, 65u8, 66u8, 45u8, 68u8, 65u8, 84u8, 65u8, 32u8, 32u8
+];
+
+public data IdentifyOutcome [copy] {
+    case Accepted(sectors: u64);
+    case UnsupportedCapabilities;
+    case DeniedSerial;
+    case InvalidSectorCount;
+}
+
+machine word_at(identify: @[u8; 512], word_index: u64) -> u16
+requires word_index < 256u64
+reaches none {
+    let base: u64 = word_index * 2u64;
+    let lo: u16 = identify[base] as u16;
+    let hi: u16 = identify[base + 1u64] as u16;
+    lo | (hi << 8u16)
+}
+
+// Each pair of bytes in words 10..20 (bytes 20..40) is big-endian within the 16-bit word.
+machine serial_matches(identify: @[u8; 512]) -> bool reaches none {
+    check_pair(identify, 0u64)
+    machine check_pair(identify: @[u8; 512], pair: u64) -> bool
+    requires pair <= 10u64
+    reaches none
+    terminates by pair -> |nat|::Nat::IncreasingTo(10u64) {
+        transition pair < 10u64 {
+            true -> compare(identify, pair),
+            _ -> (true)
+        }
+    }
+    machine compare(identify: @[u8; 512], pair: u64) -> bool
+    requires pair < 10u64
+    reaches none
+    terminates by pair -> |nat|::Nat::IncreasingTo(10u64) {
+        let src: u64 = 20u64 + pair * 2u64;
+        let dst: u64 = pair * 2u64;
+        transition identify[src + 1u64] == EXPECTED_SERIAL[dst]
+            && identify[src] == EXPECTED_SERIAL[dst + 1u64] {
+            true -> check_pair(identify, pair + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+public machine parse_identify(identify: @[u8; 512]) -> IdentifyOutcome reaches none {
+    let capabilities: u16 = word_at(identify, 49u64);
+    let features: u16 = word_at(identify, 83u64);
+    transition (capabilities & 0x0200u16) == 0u16 || (features & 0x1000u16) == 0u16 {
+        true -> (IdentifyOutcome::UnsupportedCapabilities),
+        _ -> check_serial(identify)
+    }
+    machine check_serial(identify: @[u8; 512]) -> IdentifyOutcome reaches none {
+        transition serial_matches(identify) {
+            true -> check_sectors(identify),
+            _ -> (IdentifyOutcome::DeniedSerial)
+        }
+    }
+    machine check_sectors(identify: @[u8; 512]) -> IdentifyOutcome reaches none {
+        let lo: u64 = word_at(identify, 60u64) as u64;
+        let hi: u64 = word_at(identify, 61u64) as u64;
+        let sectors: u64 = lo | (hi << 16u64);
+        transition sectors >= MIN_SECTORS && sectors < MAX_LBA28_SECTORS {
+            true -> (IdentifyOutcome::Accepted { sectors: sectors }),
+            _ -> (IdentifyOutcome::InvalidSectorCount)
+        }
+    }
+}

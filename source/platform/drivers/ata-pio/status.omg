@@ -1,0 +1,54 @@
+// Pure bounded ATA PIO phase observation, exercised independently of guest syscalls.
+// Data readiness is short; a durable host-backed flush may take longer under load.
+// Both remain bounded below the provider's end-to-end request deadline.
+
+public const OP_READ: u8 = 0x20u8;
+public const OP_WRITE: u8 = 0x30u8;
+public const OP_FLUSH: u8 = 0xe7u8;
+public const OP_IDENTIFY: u8 = 0xecu8;
+
+public const STATUS_ERR: u8 = 0x01u8;
+public const STATUS_DRQ: u8 = 0x08u8;
+public const STATUS_DF: u8 = 0x20u8;
+public const STATUS_BSY: u8 = 0x80u8;
+public const STATUS_FAULT_MASK: u8 = 0x21u8;
+
+public data PhaseState [copy] {
+    case Ready;
+    case Wait;
+    case Failed;
+    case Timeout;
+}
+
+public machine deadline(operation: u8) -> u64 reaches none {
+    transition operation == OP_FLUSH {
+        true -> (250u64),
+        _ -> (50u64)
+    }
+}
+
+public machine classify(status: u8, data: bool, elapsed: u64, limit: u64) -> PhaseState reaches none {
+    transition status == 0u8 || status == 255u8 {
+        true -> (PhaseState::Failed),
+        _ -> check_busy(status, data, elapsed, limit)
+    }
+    machine check_busy(status: u8, data: bool, elapsed: u64, limit: u64) -> PhaseState reaches none {
+        transition (status & STATUS_BSY) == 0u8 {
+            true -> check_ready(status, data, elapsed, limit),
+            _ -> check_timeout(elapsed, limit)
+        }
+    }
+    machine check_ready(status: u8, data: bool, elapsed: u64, limit: u64) -> PhaseState reaches none {
+        transition {
+            (status & STATUS_FAULT_MASK) != 0u8 -> (PhaseState::Failed),
+            ((status & STATUS_DRQ) != 0u8) == data -> (PhaseState::Ready),
+            _ -> check_timeout(elapsed, limit)
+        }
+    }
+    machine check_timeout(elapsed: u64, limit: u64) -> PhaseState reaches none {
+        transition elapsed >= limit {
+            true -> (PhaseState::Timeout),
+            _ -> (PhaseState::Wait)
+        }
+    }
+}

@@ -1,0 +1,62 @@
+// Pure LBA28 command register validation and encoding over bounded sector ranges.
+use {block}/device.omg;
+use identify.omg;
+use status.omg;
+
+public const DISK_BATCH_SECTORS: u64 = 32u64;
+
+public data Lba28Registers [copy] {
+    drive_head: u8;
+    sector_count: u8;
+    lba_low: u8;
+    lba_mid: u8;
+    lba_high: u8;
+    command: u8;
+}
+
+public data CommandPlan [copy] {
+    case Ready(registers: Lba28Registers);
+    case InvalidArgument;
+}
+
+public machine encode_lba28(sector: u64, op: u8, count: u64, total_sectors: u64) -> CommandPlan reaches none {
+    transition count == 0u64 || count > DISK_BATCH_SECTORS || total_sectors > |identify|::MAX_LBA28_SECTORS {
+        true -> (CommandPlan::InvalidArgument),
+        _ -> check_bounds(sector, op, count, total_sectors)
+    }
+    machine check_bounds(sector: u64, op: u8, count: u64, total_sectors: u64) -> CommandPlan
+    requires count >= 1u64 && count <= DISK_BATCH_SECTORS && total_sectors <= |identify|::MAX_LBA28_SECTORS
+    reaches none {
+        let checked: |device|::RangeCheck = |device|::validate_range(sector, count, total_sectors);
+        transition checked {
+            |device|::RangeCheck::Valid { end_sector } -> build(sector, op, count),
+            |device|::RangeCheck::OutOfRange -> (CommandPlan::InvalidArgument)
+        }
+    }
+    machine build(sector: u64, op: u8, count: u64) -> CommandPlan
+    requires count >= 1u64 && count <= DISK_BATCH_SECTORS
+    reaches none {
+        let high_nibble: u8 = ((sector >> 24u64) & 15u64) as u8;
+        CommandPlan::Ready {
+            registers: Lba28Registers {
+                drive_head: 0xe0u8 | high_nibble,
+                sector_count: count as u8,
+                lba_low: (sector & 0xffu64) as u8,
+                lba_mid: ((sector >> 8u64) & 0xffu64) as u8,
+                lba_high: ((sector >> 16u64) & 0xffu64) as u8,
+                command: op,
+            }
+        }
+    }
+}
+
+public machine encode_flush() -> Lba28Registers reaches none {
+    Lba28Registers {
+        drive_head: 0xe0u8,
+        sector_count: 0u8,
+        lba_low: 0u8,
+        lba_mid: 0u8,
+        lba_high: 0u8,
+        command: |status|::OP_FLUSH,
+    }
+}
