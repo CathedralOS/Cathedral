@@ -1,0 +1,203 @@
+// Matrix physical input source coordinator matching
+// source-rs/platform/services/input/matrix.rs.
+// Translates VMware absolute pointer samples, PS/2 mouse deltas (suppressed
+// while absolute pointer is active), keyboard scancodes, and loss/error resets
+// into 8-word `cathedral_matrix_contracts` `POINTER_SOURCE` / `KEY_SOURCE` frames.
+use {cathedral_kernel_contracts}/user.omg;
+use {input}/input.omg;
+use {cathedral_matrix_contracts}/matrix.omg as wire;
+use keyboard.omg;
+use mouse.omg;
+use absolute.omg;
+
+public data MatrixSource [copy] {
+    width: u64;
+    height: u64;
+    x: u64;
+    y: u64;
+    absolute_enabled: bool;
+    mouse: |mouse|::Mouse;
+    keys: |keyboard|::Decoder;
+}
+
+public data MatrixStep [copy] {
+    count: u64;
+    packets: [[u64; 8]; 2];
+}
+
+machine zero_pkt() -> [u64; 8] reaches none {
+    [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+}
+
+machine empty_step() -> MatrixStep reaches none {
+    MatrixStep { count: 0u64, packets: [zero_pkt(), zero_pkt()] }
+}
+
+machine one_pkt(p: [u64; 8]) -> MatrixStep reaches none {
+    MatrixStep { count: 1u64, packets: [p, zero_pkt()] }
+}
+
+machine two_pkts(a: [u64; 8], b: [u64; 8]) -> MatrixStep reaches none {
+    MatrixStep { count: 2u64, packets: [a, b] }
+}
+
+machine reset_key_pkt() -> [u64; 8] reaches none {
+    [|wire|::KEY_SOURCE, |input|::RESET as u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+}
+
+machine pointer_pkt(x: u64, y: u64, buttons: u64) -> [u64; 8] reaches none {
+    [|wire|::POINTER_SOURCE, x, y, buttons, 0u64, 0u64, 0u64, 0u64]
+}
+
+machine min_u64(a: u64, b: u64) -> u64
+ensures result <= a && result <= b
+reaches none {
+    transition a <= b { true -> (a), _ -> (b) }
+}
+
+public machine matrix_source_new(width: u64, height: u64, absolute_enabled: bool) -> MatrixSource
+requires width >= 1u64 && width <= |wire|::MAX_EXTENT && height >= 1u64 && height <= |wire|::MAX_EXTENT
+ensures result.width == width && result.height == height
+reaches none {
+    MatrixSource {
+        width: width,
+        height: height,
+        x: min_u64(40u64, width - 1u64),
+        y: min_u64(40u64, height - 1u64),
+        absolute_enabled: absolute_enabled,
+        mouse: |mouse|::init(),
+        keys: |keyboard|::init_source(),
+    }
+}
+
+public machine matrix_source_initial_packet(src: @MatrixSource) -> [u64; 8] reaches none {
+    pointer_pkt(src.x, src.y, 0u64)
+}
+
+// Startup attenuation probes verified against the matrix connection before streaming.
+public machine matrix_source_attenuation_probes() -> [[u64; 8]; 3] reaches none {
+    [
+        [|wire|::SPAWN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64],
+        [|wire|::READ_PIXEL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64],
+        [|wire|::BIND, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    ]
+}
+
+// Feed one VMware virtual mouse sample when absolute pointer mode is enabled.
+public machine matrix_source_feed_absolute(
+    src: @mutable MatrixSource,
+    flags: u32,
+    raw_x: u32,
+    raw_y: u32
+) -> MatrixStep reaches none {
+    transition src.absolute_enabled {
+        true -> scale(src, flags, raw_x, raw_y),
+        _ -> empty_step()
+    }
+    machine scale(src: @mutable MatrixSource, flags: u32, raw_x: u32, raw_y: u32) -> MatrixStep reaches none {
+        let res: |absolute|::AbsoluteOutcome = |absolute|::scale_vmmouse(flags, raw_x, raw_y, src.width, src.height);
+        transition res {
+            |absolute|::AbsoluteOutcome::Invalid -> empty_step(),
+            |absolute|::AbsoluteOutcome::Sample { sample } -> apply_abs(src, sample)
+        }
+    }
+    machine apply_abs(src: @mutable MatrixSource, s: |absolute|::AbsoluteSample) -> MatrixStep reaches none {
+        src.x = s.x;
+        src.y = s.y;
+        one_pkt(pointer_pkt(s.x, s.y, s.buttons as u64))
+    }
+}
+
+// Handle an absolute-pointer device error: disable absolute mode, reset decoders, and emit KEY_SOURCE RESET.
+public machine matrix_source_absolute_error(src: @mutable MatrixSource) -> MatrixStep reaches none {
+    src.absolute_enabled = false;
+    _ = |mouse|::reset(@mutable src.mouse);
+    _ = |keyboard|::reset(@mutable src.keys);
+    one_pkt(reset_key_pkt())
+}
+
+machine clamp_coord(pos: u64, delta: i16, limit: u64) -> u64
+requires limit >= 1u64 && limit <= |wire|::MAX_EXTENT
+reaches none {
+    let cur: u64 = min_u64(pos, limit - 1u64);
+    let max_pos: i64 = (limit - 1u64) as i64;
+    let sum: i64 = (cur as i64) + (delta as i64);
+    transition {
+        sum <= 0i64 -> (0u64),
+        sum >= max_pos -> (limit - 1u64),
+        _ -> (sum as u64)
+    }
+}
+
+// Feed one raw kernel keyboard/aux word into the matrix physical input coordinator.
+public machine matrix_source_feed_raw(src: @mutable MatrixSource, raw_word: u64) -> MatrixStep reaches none {
+    transition src.width >= 1u64 && src.width <= |wire|::MAX_EXTENT
+        && src.height >= 1u64 && src.height <= |wire|::MAX_EXTENT {
+        true -> dispatch(src, raw_word),
+        _ -> empty_step()
+    }
+
+    machine dispatch(src: @mutable MatrixSource, raw_word: u64) -> MatrixStep
+    requires src.width >= 1u64 && src.width <= |wire|::MAX_EXTENT
+        && src.height >= 1u64 && src.height <= |wire|::MAX_EXTENT
+    reaches none {
+        transition {
+            raw_word == |user|::KEYBOARD_LOST -> on_lost(src),
+            (raw_word & |user|::KEYBOARD_AUX) != 0u64 -> on_aux(src, (raw_word & 0xffu64) as u8),
+            raw_word < 256u64 -> on_key(src, raw_word as u8),
+            _ -> empty_step()
+        }
+    }
+
+    machine on_lost(src: @mutable MatrixSource) -> MatrixStep reaches none {
+        _ = |mouse|::reset(@mutable src.mouse);
+        _ = |keyboard|::reset(@mutable src.keys);
+        one_pkt(reset_key_pkt())
+    }
+
+    machine on_aux(src: @mutable MatrixSource, b: u8) -> MatrixStep
+    requires src.width >= 1u64 && src.width <= |wire|::MAX_EXTENT
+        && src.height >= 1u64 && src.height <= |wire|::MAX_EXTENT
+    reaches none {
+        transition src.absolute_enabled {
+            true -> empty_step(),
+            _ -> feed_mouse(src, b)
+        }
+    }
+
+    machine feed_mouse(src: @mutable MatrixSource, b: u8) -> MatrixStep
+    requires src.width >= 1u64 && src.width <= |wire|::MAX_EXTENT
+        && src.height >= 1u64 && src.height <= |wire|::MAX_EXTENT
+    reaches none {
+        let res: |mouse|::MouseOutcome = |mouse|::feed(@mutable src.mouse, b);
+        transition res {
+            |mouse|::MouseOutcome::None -> empty_step(),
+            |mouse|::MouseOutcome::Motion { motion } -> apply_motion(src, motion)
+        }
+    }
+
+    machine apply_motion(src: @mutable MatrixSource, m: |mouse|::Motion) -> MatrixStep
+    requires src.width >= 1u64 && src.width <= |wire|::MAX_EXTENT
+        && src.height >= 1u64 && src.height <= |wire|::MAX_EXTENT
+    reaches none {
+        let nx: u64 = clamp_coord(src.x, m.dx, src.width);
+        let ny: u64 = clamp_coord(src.y, m.dy, src.height);
+        src.x = nx;
+        src.y = ny;
+        let pp: [u64; 8] = pointer_pkt(nx, ny, m.buttons as u64);
+        transition m.reset {
+            true -> two_pkts(reset_key_pkt(), pp),
+            _ -> one_pkt(pp)
+        }
+    }
+
+    machine on_key(src: @mutable MatrixSource, b: u8) -> MatrixStep reaches none {
+        let res: |keyboard|::FeedOutcome = |keyboard|::feed(@mutable src.keys, b);
+        transition res {
+            |keyboard|::FeedOutcome::None -> empty_step(),
+            |keyboard|::FeedOutcome::Event { event } -> one_pkt(
+                [|wire|::KEY_SOURCE, event.key as u64, event.state as u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+            )
+        }
+    }
+}
