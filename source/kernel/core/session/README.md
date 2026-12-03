@@ -42,3 +42,13 @@ from `source-rs/kernel/core/user_tasks/`:
   (`session_ipc_op`, `session_notify_op`), and bounded `COMPLETION_BATCH = 8`
   wait-completion waves (`session_wake_waits`), matching `syscalls/ipc/` and
   `execution/waits/waits.rs`.
+- `memory_devices.omg`: trap-side memory syscall validation & queueing
+  (`session_memory_op`), bounded diagnostic writes (`session_write_op`),
+  device/keyboard/disk/display syscall authorization & hardware effect plans
+  (`session_device_op`), and keyboard/IRQ polling (`session_keyboard_poll`,
+  `session_device_interrupts`), matching `syscalls/{memory.rs,diagnostics.rs,devices/}`.
+- `traps.omg`: canonical 93-opcode syscall family router (`classify_syscall`)
+  and trap-entry scheduler policy (`session_trap_schedule`: fault exit,
+  interrupt wake drain, deferred boot-return arbitration, preemption accounting,
+  and wait-selection telemetry), matching `syscalls/syscalls.rs` and
+  `execution/traps.rs`.

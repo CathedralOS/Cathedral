@@ -1,0 +1,402 @@
+// End-to-end verification of memory_devices.omg, traps.omg (93-opcode router
+// + trap-entry scheduler), and region_slots.omg (mirroring address_space/regions_test.rs).
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_kernel_contracts}/memory.omg as kmem;
+use {cathedral_kernel_contracts}/framebuffer.omg as kfb;
+use {cathedral_core_scheduler}/scheduler.omg as sch;
+use {cathedral_core_ipc}/table.omg as itable;
+use {cathedral_core_ipc}/link.omg as ilink;
+use {cathedral_core_user_tasks}/clock.omg;
+use {cathedral_core_user_tasks}/devices.omg;
+use {cathedral_core_user_tasks}/pending.omg as pend;
+use {cathedral_core_user_tasks}/regions.omg;
+use {cathedral_core_user_tasks}/region_slots.omg as rslots;
+use {cathedral_core_session}/session.omg as sess;
+use {cathedral_core_session}/composition.omg as comp;
+use {cathedral_core_session}/memory_devices.omg as mdev;
+use {cathedral_core_session}/traps.omg;
+
+machine empty_sup() -> |comp|::SupervisionSpec reaches none {
+    |comp|::SupervisionSpec {
+        owner: 0u64,
+        peer: 0u64,
+        frame_limit: 128u64,
+        has_device: false,
+        device_id: 0u64,
+        device_register_bytes: 0u64,
+        device_available: true,
+        disk: false,
+        keyboard: false,
+        has_framebuffer: false,
+        framebuffer_valid: true,
+    }
+}
+
+machine prep_ok(o: |comp|::PrepareOutcome, want: u64) -> bool reaches none {
+    transition o { |comp|::PrepareOutcome::Ok { count } -> (count == want), _ -> (false) }
+}
+
+machine is_block(ev: |sch|::Event) -> bool reaches none {
+    transition ev { |sch|::Event::Block -> (true), _ -> (false) }
+}
+machine is_ready(st: |sch|::TaskState) -> bool reaches none {
+    transition st { |sch|::TaskState::Ready -> (true), _ -> (false) }
+}
+
+// =========================================================================
+// 9. Memory queueing, diagnostic writes, and device/keyboard/disk/display ops
+// =========================================================================
+
+public machine test_memory_write_and_devices(s: @mutable |sess|::Session) -> bool reaches none {
+    // 1 initial (0) + 3 static children:
+    //   slot 1 = leased device 7 (16B regs)
+    //   slot 2 = keyboard + disk owner
+    //   slot 3 = framebuffer owner
+    let mutable sp: [|comp|::SupervisionSpec; 3] = [empty_sup(), empty_sup(), empty_sup()];
+    sp[0].has_device = true;
+    sp[0].device_id = 7u64;
+    sp[0].device_register_bytes = 16u64;
+    sp[1].keyboard = true;
+    sp[1].disk = true;
+    sp[2].has_framebuffer = true;
+    let ep0: [|itable|::EndpointSpec; 1];
+    let lk0: [|ilink|::LinkSpec; 1];
+    let ch0: [u64; 1];
+    let cpu0: [u64; 1];
+    let mg: [|regions|::MemoryGrant; 1] = [|regions|::MemoryGrant { task: 0u64, private_pages: 16u64, shared_pages: 16u64 }];
+    let clks: [u64; 2] = [0u64, 2u64];
+    let ok_p: bool = prep_ok(|comp|::composition_prepare(
+        s, 1u64, 0u64, 0u64, @sp[0..3], @ep0[0..0], @lk0[0..0],
+        @ch0[0..0], @cpu0[0..0], @mg[0..1], @clks[0..2], 200u64, true, true
+    ), 4u64);
+    // Mark children 1, 2, 3 active & install device handle on slot 1, keyboard owner = 2, fb info on launch 2.
+    s.tasks[0].active_space = true;
+    s.tasks[1].active_space = true;
+    s.tasks[2].active_space = true;
+    s.tasks[3].active_space = true;
+    _ = |sch|::scheduler_admit(@mutable s.scheduler, 0u64);
+    _ = |sch|::scheduler_admit(@mutable s.scheduler, 1u64);
+    _ = |sch|::scheduler_admit(@mutable s.scheduler, 2u64);
+    _ = |devices|::devices_install(@mutable s.devices, 1u64, 701u64, 16u64);
+    |clock|::clock_install(@mutable s.clock, 2u64, 123u64);
+    s.has_keyboard_owner = true;
+    s.keyboard_owner = 2u64;
+    let fb: |kfb|::Framebuffer = |kfb|::Framebuffer {
+        physical: 0x10000000u64,
+        bytes: 1920000u64,
+        width: 800u64,
+        height: 600u64,
+        stride: 800u64,
+        format: |kfb|::RGB,
+    };
+    s.launches[2].framebuffer_info = |kfb|::user_info(@fb);
+
+    // Memory syscalls: allocate a region directly, inspect MEMORY_PRIVATE_ADDRESS / ADDRESS / PAGES, then queue MEMORY_ALLOCATE.
+    let reg_idx: u64 = ri_get(|regions|::regions_allocate(@mutable s.regions, 0u64, 3u64));
+    let reg_h: u64 = h_safe(@s.regions, 0u64, reg_idx);
+    let m_priv: |sess|::SyscallOutcome = |mdev|::session_memory_op(s, 0u64, |user|::MEMORY_PRIVATE_ADDRESS, reg_h, 0u64, 0u64);
+    let m_addr: |sess|::SyscallOutcome = |mdev|::session_memory_op(s, 0u64, |user|::MEMORY_ADDRESS, reg_h, 0u64, 0u64);
+    let m_pgs: |sess|::SyscallOutcome = |mdev|::session_memory_op(s, 0u64, |user|::MEMORY_PAGES, reg_h, 0u64, 0u64);
+    let m_zero: |sess|::SyscallOutcome = |mdev|::session_memory_op(s, 0u64, |user|::MEMORY_ALLOCATE, 0u64, 0u64, 0u64);
+    let m_alloc: |sess|::SyscallOutcome = |mdev|::session_memory_op(s, 0u64, |user|::MEMORY_ALLOCATE, 4u64, 0u64, 0u64);
+    let m_busy: |sess|::SyscallOutcome = |mdev|::session_memory_op(s, 0u64, |user|::MEMORY_ALLOCATE, 2u64, 0u64, 0u64);
+    let ok_mem: bool = m_priv.ok && m_priv.value == |kmem|::slot_address(0u64)
+        && m_addr.ok && m_addr.value == |kmem|::slot_address(0u64)
+        && m_pgs.ok && m_pgs.value == 3u64
+        && !m_zero.ok && m_zero.value == |user|::INVALID_ARGUMENT
+        && m_alloc.ok && is_block(m_alloc.event) && s.tasks[0].has_memory_call
+        && |pend|::pending_has(@s.deferred, |pend|::Work::Memory)
+        && !m_busy.ok && m_busy.value == |user|::BUSY;
+
+    // Diagnostic write syscalls.
+    let w_big: |sess|::SyscallOutcome = |mdev|::session_write_op(s, 0u64, 257u64, true, true);
+    let w_addr: |sess|::SyscallOutcome = |mdev|::session_write_op(s, 0u64, 4u64, false, true);
+    let w_io: |sess|::SyscallOutcome = |mdev|::session_write_op(s, 0u64, 4u64, true, false);
+    let w_ok: |sess|::SyscallOutcome = |mdev|::session_write_op(s, 0u64, 12u64, true, true);
+    let ok_w: bool = !w_big.ok && w_big.value == |user|::INVALID_ARGUMENT
+        && !w_addr.ok && w_addr.value == |user|::BAD_ADDRESS
+        && !w_io.ok && w_io.value == |user|::IO_ERROR
+        && w_ok.ok && w_ok.value == 12u64 && s.tasks[0].report.writes == 1u64;
+
+    // Leased device syscalls + IRQ wake + release.
+    let dh: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 1u64, |user|::DEVICE_HANDLE, 0u64, 0u64, 0u64, true, true, true, 10u64);
+    let dr: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 1u64, |user|::DEVICE_READ8, dh.outcome.value, 4u64, 0u64, true, true, true, 10u64);
+    let dw: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 1u64, |user|::DEVICE_WRITE8, dh.outcome.value, 8u64, 0xabu64, true, true, true, 10u64);
+    let dw_bad: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 1u64, |user|::DEVICE_WRITE8, dh.outcome.value, 8u64, 300u64, true, true, true, 10u64);
+    let darm: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 1u64, |user|::DEVICE_IRQ_ARM, dh.outcome.value, 0u64, 0u64, true, true, true, 10u64);
+    let dwait: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 1u64, |user|::DEVICE_IRQ_WAIT, dh.outcome.value, 1u64, 0u64, true, true, true, 10u64);
+    // Park slot 1, fire hardware IRQ bit 1 -> unblocks slot 1!
+    let ok_p1: bool = park_slot(s, 1u64, 0u64);
+    |mdev|::session_device_interrupts(s, 2u32);
+    let drel: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 1u64, |user|::DEVICE_RELEASE, dh.outcome.value, 0u64, 0u64, true, true, true, 11u64);
+    let ok_dev: bool = dh.outcome.ok && dh.outcome.value == 701u64
+        && is_read_reg(dr.action, 7u64, 4u64)
+        && is_write_reg(dw.action, 7u64, 8u64, 0xabu8)
+        && !dw_bad.outcome.ok && dw_bad.outcome.value == |user|::INVALID_ARGUMENT
+        && is_arm(darm.action, 7u64)
+        && dwait.outcome.ok && is_block(dwait.outcome.event) && s.tasks[1].report.device_waits_blocked == 1u64
+        && ok_p1 && is_ready(s.scheduler.states[1]) && s.tasks[1].report.device_interrupts == 1u64
+        && is_reset(drel.action, 7u64);
+
+    // Keyboard, virtual pointer, disk, and display syscalls.
+    let vp_den: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 0u64, |user|::INPUT_VIRTUAL_POINTER, 10u64, 0u64, 0u64, true, true, true, 10u64);
+    let vp_ok: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 2u64, |user|::INPUT_VIRTUAL_POINTER, 10u64, 0u64, 0u64, true, true, true, 10u64);
+    let k_wb: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 2u64, |user|::KEYBOARD_READ, 0u64, 0u64, 0u64, true, true, true, 10u64);
+    let k_blk: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 2u64, |user|::KEYBOARD_READ_UNTIL, 50u64, 0u64, 0u64, true, true, true, 10u64);
+    let ok_p2: bool = park_slot(s, 2u64, 0u64);
+    let k_in: [u16; 1] = [0x1eu16]; // scancode 'A'
+    |mdev|::session_keyboard_poll(s, 12u64, false, @k_in[0..1]);
+    let dk_den: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 0u64, |user|::DISK_REGISTER_READ, 7u64, 0u64, 0u64, true, true, true, 12u64);
+    let dk_bad: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 2u64, |user|::DISK_TRANSFER, 0u64, 0u64, 256u64, true, true, true, 12u64);
+    let dk_ok: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 2u64, |user|::DISK_TRANSFER, 0u64, 1u64, 512u64, true, true, true, 12u64);
+    let fb_den: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 0u64, |user|::DISPLAY_INFO, 0u64, |kfb|::INFO_BYTES, 0u64, true, true, true, 12u64);
+    let fb_ok: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, 3u64, |user|::DISPLAY_INFO, 0u64, |kfb|::INFO_BYTES, 0u64, true, true, true, 12u64);
+    let ok_io: bool = !vp_den.outcome.ok && vp_den.outcome.value == |user|::DENIED
+        && is_vptr(vp_ok.action, 10u64)
+        && !k_wb.outcome.ok && k_wb.outcome.value == |user|::WOULD_BLOCK
+        && k_blk.outcome.ok && is_block(k_blk.outcome.event) && ok_p2
+        && !s.tasks[2].keyboard_wait && is_ready(s.scheduler.states[2])
+        && s.tasks[2].completion.ok && s.tasks[2].completion.value == 0x1eu64
+        && !dk_den.outcome.ok && dk_den.outcome.value == |user|::DENIED
+        && !dk_bad.outcome.ok && dk_bad.outcome.value == |user|::INVALID_ARGUMENT
+        && is_disk_tx(dk_ok.action, true)
+        && !fb_den.outcome.ok && fb_den.outcome.value == |user|::DENIED
+        && fb_ok.outcome.ok && fb_ok.outcome.copyout_len == |kfb|::INFO_BYTES
+        && fb_ok.outcome.copyout[16] == 0x20u8 && fb_ok.outcome.copyout[17] == 0x03u8; // 800 LE
+
+    ok_p && ok_mem && ok_w && ok_dev && ok_io
+
+    machine ri_get(o: |regions|::RegionIndexOutcome) -> u64 reaches none {
+        transition o { |regions|::RegionIndexOutcome::Ok { index } -> (index), _ -> (0u64) }
+    }
+    machine h_safe(r: @|regions|::Regions, caller: u64, idx: u64) -> u64 reaches none {
+        transition idx < |regions|::MAX_REGIONS { true -> |regions|::regions_handle(r, caller, idx), _ -> (0u64) }
+    }
+    machine is_read_reg(a: |mdev|::DeviceAction, id: u64, off: u64) -> bool reaches none {
+        transition a { |mdev|::DeviceAction::ReadReg { device_id, offset } -> (device_id == id && offset == off), _ -> (false) }
+    }
+    machine is_write_reg(a: |mdev|::DeviceAction, id: u64, off: u64, v: u8) -> bool reaches none {
+        transition a { |mdev|::DeviceAction::WriteReg { device_id, offset, value } -> (device_id == id && offset == off && value == v), _ -> (false) }
+    }
+    machine is_arm(a: |mdev|::DeviceAction, id: u64) -> bool reaches none {
+        transition a { |mdev|::DeviceAction::ArmIrq { device_id } -> (device_id == id), _ -> (false) }
+    }
+    machine is_reset(a: |mdev|::DeviceAction, id: u64) -> bool reaches none {
+        transition a { |mdev|::DeviceAction::ResetDevice { device_id } -> (device_id == id), _ -> (false) }
+    }
+    machine is_vptr(a: |mdev|::DeviceAction, c: u64) -> bool reaches none {
+        transition a { |mdev|::DeviceAction::VirtualPointer { command, param } -> (command == c), _ -> (false) }
+    }
+    machine is_disk_tx(a: |mdev|::DeviceAction, wr: bool) -> bool reaches none {
+        transition a { |mdev|::DeviceAction::DiskTransfer { is_write } -> (is_write == wr), _ -> (false) }
+    }
+    machine park_slot(s: @mutable |sess|::Session, target: u64, step: u64) -> bool
+    requires step <= 16u64
+    reaches none
+    terminates by step -> |nat|::Nat::IncreasingTo(16u64) {
+        transition step < 16u64 { true -> try_s(s, target, step), _ -> (false) }
+        machine try_s(s: @mutable |sess|::Session, target: u64, step: u64) -> bool
+        requires step < 16u64
+        reaches none
+        terminates by step -> |nat|::Nat::IncreasingTo(16u64) {
+            _ = |sch|::scheduler_advance(@mutable s.scheduler, |sch|::Event::Yield, 10u64, false);
+            transition s.scheduler.has_current && s.scheduler.current == target {
+                true -> do_p(s),
+                _ -> park_slot(s, target, step + 1u64)
+            }
+        }
+        machine do_p(s: @mutable |sess|::Session) -> bool reaches none {
+            _ = |sch|::scheduler_park(@mutable s.scheduler, |sch|::Event::Block, 10u64);
+            true
+        }
+    }
+}
+
+// =========================================================================
+// 10. 93-opcode router & trap-entry scheduler (`traps.omg`)
+// =========================================================================
+
+public machine test_traps_and_router(s: @mutable |sess|::Session) -> bool reaches none {
+    // Verify canonical family routing across all 9 families + Unknown.
+    let ok_cls: bool = fam_eq(|traps|::classify_syscall(|user|::TASK_RESERVE), 0u64)
+        && fam_eq(|traps|::classify_syscall(|user|::TASK_IMAGE_FROM_OBJECT), 0u64)
+        && fam_eq(|traps|::classify_syscall(|user|::RESOURCE_GROW), 1u64)
+        && fam_eq(|traps|::classify_syscall(|user|::PHYSICAL_BUDGET), 1u64)
+        && fam_eq(|traps|::classify_syscall(|user|::NOTIFY_CREATE), 2u64)
+        && fam_eq(|traps|::classify_syscall(|user|::NOTIFY_TRY_RECEIVE), 2u64)
+        && fam_eq(|traps|::classify_syscall(|user|::WRITE), 3u64)
+        && fam_eq(|traps|::classify_syscall(|user|::IPC_SEND_SHARED), 4u64)
+        && fam_eq(|traps|::classify_syscall(|user|::EVENT_WAIT), 4u64)
+        && fam_eq(|traps|::classify_syscall(|user|::DEVICE_IRQ_ARM), 5u64)
+        && fam_eq(|traps|::classify_syscall(|user|::DISPLAY_INFO), 5u64)
+        && fam_eq(|traps|::classify_syscall(|user|::CLOCK_READ), 6u64)
+        && fam_eq(|traps|::classify_syscall(|user|::TASK_SPAWN_BEGIN), 7u64)
+        && fam_eq(|traps|::classify_syscall(|user|::YIELD), 7u64)
+        && fam_eq(|traps|::classify_syscall(|user|::MEMORY_PRIVATE_ADDRESS), 8u64)
+        && fam_eq(|traps|::classify_syscall(|user|::MEMORY_ALLOCATE), 8u64)
+        && fam_eq(|traps|::classify_syscall(9999u64), 9u64);
+
+    // Prepare 2-task session and run trap scheduling transitions.
+    let sp0: [|comp|::SupervisionSpec; 1];
+    let ep0: [|itable|::EndpointSpec; 1];
+    let lk0: [|ilink|::LinkSpec; 1];
+    let ch0: [u64; 1];
+    let cpu0: [u64; 1];
+    let mg0: [|regions|::MemoryGrant; 1];
+    let clk0: [u64; 1];
+    let ok_p: bool = prep_ok(|comp|::composition_prepare(
+        s, 2u64, 0u64, 0u64, @sp0[0..0], @ep0[0..0], @lk0[0..0],
+        @ch0[0..0], @cpu0[0..0], @mg0[0..0], @clk0[0..0], 100u64, false, false
+    ), 2u64);
+    _ = |sch|::scheduler_admit(@mutable s.scheduler, 0u64);
+    _ = |sch|::scheduler_admit(@mutable s.scheduler, 1u64);
+
+    let no_k: [u16; 1];
+    // 1. Boot Yield dispatches task 0.
+    let d1: |traps|::TrapDecision = |traps|::session_trap_schedule(s, |traps|::SwitchCause::Yield, |sch|::Event::Continue, 10u64, 100u64, 0u32, false, @no_k[0..0], 0xffffffffu32);
+    // 2. Device IRQ while running task 0 does NOT preempt task 0.
+    let d2: |traps|::TrapDecision = |traps|::session_trap_schedule(s, |traps|::SwitchCause::Device, |sch|::Event::Continue, 11u64, 110u64, 0u32, false, @no_k[0..0], 0xffffffffu32);
+    let p_after_d2: u64 = s.tasks[0].report.preemptions;
+    // 3. Timer tick preempts task 0 -> task 1 and increments task 0 preemption count!
+    let d3: |traps|::TrapDecision = |traps|::session_trap_schedule(s, |traps|::SwitchCause::Timer, |sch|::Event::Continue, 12u64, 120u64, 0u32, false, @no_k[0..0], 0xffffffffu32);
+    // 4. Deferred Memory work + Syscall(Continue) returns to boot (parks task 1).
+    |pend|::pending_insert(@mutable s.deferred, |pend|::Work::Memory, 1u64);
+    let d4: |traps|::TrapDecision = |traps|::session_trap_schedule(s, |traps|::SwitchCause::Syscall, |sch|::Event::Continue, 13u64, 130u64, 0u32, false, @no_k[0..0], 0xffffffffu32);
+    // Clear deferred work and resume task 0 via boot Yield.
+    |pend|::pending_remove(@mutable s.deferred, |pend|::Work::Memory, 1u64);
+    let d5: |traps|::TrapDecision = |traps|::session_trap_schedule(s, |traps|::SwitchCause::Yield, |sch|::Event::Continue, 14u64, 140u64, 0u32, false, @no_k[0..0], 0xffffffffu32);
+    // 5. User Fault withdraws running task, records completion_order = 1, and returns to boot!
+    let faulty: u64 = d5.next;
+    let d6: |traps|::TrapDecision = |traps|::session_trap_schedule(
+        s, |traps|::SwitchCause::Fault { vector: 14u64, error: 4u64, address: 0xdeadu64, instruction: 0xbeefu64 },
+        |sch|::Event::Continue, 15u64, 150u64, 0u32, false, @no_k[0..0], 0xffffffffu32
+    );
+    let ok_sched: bool = d1.has_next && d1.next == 0u64 && !d1.return_to_boot
+        && d2.has_next && d2.next == 0u64 && p_after_d2 == 0u64
+        && d3.has_next && d3.next == 1u64 && s.tasks[0].report.preemptions == 1u64
+        && !d4.has_next && d4.return_to_boot && !d4.exited
+        && d5.has_next
+        && !d6.has_next && d6.return_to_boot && d6.exited
+        && s.completed == 1u64 && !|itable|::ipc_live(@s.ipc, faulty)
+        && check_fault_report(s, faulty);
+
+    ok_cls && ok_p && ok_sched
+
+    machine fam_eq(f: |traps|::SyscallFamily, want: u64) -> bool reaches none {
+        transition f {
+            |traps|::SyscallFamily::Admission -> (want == 0u64),
+            |traps|::SyscallFamily::Resources -> (want == 1u64),
+            |traps|::SyscallFamily::Notifications -> (want == 2u64),
+            |traps|::SyscallFamily::Diagnostics -> (want == 3u64),
+            |traps|::SyscallFamily::Ipc -> (want == 4u64),
+            |traps|::SyscallFamily::Devices -> (want == 5u64),
+            |traps|::SyscallFamily::Time -> (want == 6u64),
+            |traps|::SyscallFamily::Tasks -> (want == 7u64),
+            |traps|::SyscallFamily::Memory -> (want == 8u64),
+            |traps|::SyscallFamily::Unknown -> (want == 9u64)
+        }
+    }
+    machine check_fault_report(s: @|sess|::Session, slot: u64) -> bool reaches none {
+        transition slot < |sess|::MAX_TASKS {
+            true -> chk(s, slot),
+            _ -> (false)
+        }
+        machine chk(s: @|sess|::Session, slot: u64) -> bool
+        requires slot < |sess|::MAX_TASKS
+        reaches none {
+            let ex: |sess|::ExitOutcome = s.tasks[slot].report.exit;
+            s.tasks[slot].report.completion_order == 1u64 && is_pf(ex)
+        }
+        machine is_pf(ex: |sess|::ExitOutcome) -> bool reaches none {
+            transition ex {
+                |sess|::ExitOutcome::Fault { vector, error, address, instruction } -> (vector == 14u64 && error == 4u64 && address == 0xdeadu64 && instruction == 0xbeefu64),
+                _ -> (false)
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 11. Region-slot collision refusal, retry, sealing, and unmapping (`region_slots.omg`)
+// =========================================================================
+
+public machine test_region_slots_ledger() -> bool reaches none {
+    let mutable l: |rslots|::RegionLedger;
+    |rslots|::ledger_init(@mutable l);
+    // Keep one unrelated stack page to prove compaction preserves unrelated entries!
+    let ok_stk: bool = st_ok(|rslots|::ledger_map_single(@mutable l, 0x70000000u64, 0x200000u64, true));
+    let phys: [u64; 4] = [0x300000u64, 0x301000u64, 0x302000u64, 0x303000u64];
+    let slot: u64 = 3u64;
+    let base: u64 = |kmem|::slot_address(slot);
+    // Test every single-page collision offset 0..4, verifying atomic refusal + clean retry!
+    let ok_col: bool = test_collisions(@mutable l, slot, base, @phys[0..4], 0u64);
+    // Test malformed physical addresses (zero, unaligned, and !(PAGE - 1) above MAX_PHYS_ADDRESS).
+    let bad0: [u64; 2] = [0x300000u64, 0u64];
+    let bad1: [u64; 2] = [0x300000u64, 0x301001u64];
+    let bad2: [u64; 2] = [0x300000u64, 0xfffffffffffff000u64];
+    let ok_bad: bool = st_inv(|rslots|::ledger_map_region(@mutable l, slot, @bad0[0..2], false))
+        && st_inv(|rslots|::ledger_map_region(@mutable l, slot, @bad1[0..2], false))
+        && st_inv(|rslots|::ledger_map_region(@mutable l, slot, @bad2[0..2], false))
+        && l.pages == 1u64;
+    // Map writable, seal in place (all 4 become read-only while stack stays writable), then unmap!
+    let ok_seal: bool = st_ok(|rslots|::ledger_map_region(@mutable l, slot, @phys[0..4], true))
+        && l.pages == 5u64
+        && |rslots|::ledger_page_writable(@l, base)
+        && |rslots|::ledger_page_writable(@l, base +% 3u64 * |rslots|::PAGE_BYTES)
+        && st_ok(|rslots|::ledger_seal_region(@mutable l, slot, 4u64))
+        && !|rslots|::ledger_page_writable(@l, base)
+        && !|rslots|::ledger_page_writable(@l, base +% 3u64 * |rslots|::PAGE_BYTES)
+        && |rslots|::ledger_page_writable(@l, 0x70000000u64)
+        && st_ok(|rslots|::ledger_unmap_region(@mutable l, slot, 4u64))
+        && l.pages == 1u64
+        && |rslots|::ledger_page_writable(@l, 0x70000000u64);
+
+    ok_stk && ok_col && ok_bad && ok_seal
+
+    machine test_collisions(l: @mutable |rslots|::RegionLedger, slot: u64, base: u64, phys: @[u64], c: u64) -> bool
+    requires c <= phys.length && phys.length <= 4u64
+    reaches none
+    terminates by c -> |nat|::Nat::IncreasingTo(phys.length) {
+        transition c < phys.length { true -> step(l, slot, base, phys, c), _ -> (true) }
+        machine step(l: @mutable |rslots|::RegionLedger, slot: u64, base: u64, phys: @[u64], c: u64) -> bool
+        requires c < phys.length && phys.length <= 4u64
+        reaches none
+        terminates by c -> |nat|::Nat::IncreasingTo(phys.length) {
+            let addr: u64 = base +% (c * |rslots|::PAGE_BYTES);
+            let before: u64 = l.pages;
+            let ok1: bool = st_ok(|rslots|::ledger_map_single(l, addr, phys[0], false));
+            let ok2: bool = st_occ(|rslots|::ledger_map_region(l, slot, phys, true));
+            let ok3: bool = l.pages == before +% 1u64 && !|rslots|::ledger_page_writable(l, base);
+            let ok4: bool = st_ok(|rslots|::ledger_unmap_range(l, addr, 1u64));
+            let ok5: bool = st_ok(|rslots|::ledger_map_region(l, slot, phys, true))
+                && st_ok(|rslots|::ledger_unmap_region(l, slot, phys.length))
+                && l.pages == before;
+            transition ok1 && ok2 && ok3 && ok4 && ok5 {
+                true -> test_collisions(l, slot, base, phys, c + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+    machine st_ok(s: |rslots|::LedgerStatus) -> bool reaches none {
+        transition s { |rslots|::LedgerStatus::Ok -> (true), _ -> (false) }
+    }
+    machine st_occ(s: |rslots|::LedgerStatus) -> bool reaches none {
+        transition s {
+            |rslots|::LedgerStatus::Err { err } -> is_occ(err),
+            _ -> (false)
+        }
+        machine is_occ(e: |rslots|::LedgerError) -> bool reaches none {
+            transition e { |rslots|::LedgerError::OccupiedVirtualRange -> (true), _ -> (false) }
+        }
+    }
+    machine st_inv(s: |rslots|::LedgerStatus) -> bool reaches none {
+        transition s {
+            |rslots|::LedgerStatus::Err { err } -> is_inv(err),
+            _ -> (false)
+        }
+        machine is_inv(e: |rslots|::LedgerError) -> bool reaches none {
+            transition e { |rslots|::LedgerError::InvalidFrame -> (true), _ -> (false) }
+        }
+    }
+}

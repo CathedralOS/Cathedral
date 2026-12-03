@@ -43,3 +43,7 @@ user-task policy modules from `source-rs/kernel/core/user_tasks/`:
   (`retirement_release_step`), and `SCAN_BATCH = 32` dead-task closing
   (`retirement_closing_step`), matching
   `memory/{references,escrow,retirement,closing}.rs`.
+- `region_slots.omg`: allocation-free user address-space backing ledger and
+  guarded slot geometry (`RegionLedger`, `ledger_map_region`, `ledger_seal_region`,
+  `ledger_unmap_region`, `ledger_page_writable`), matching
+  `address_space/{regions.rs,regions_test.rs}`.
