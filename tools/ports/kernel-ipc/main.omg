@@ -1,0 +1,641 @@
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_kernel_contracts}/memory.omg as kmem;
+use {cathedral_core_notifications}/table.omg as ntable;
+use {cathedral_core_notifications}/grants.omg as ngrants;
+use {cathedral_core_notifications}/notifications.omg as notif;
+use {cathedral_core_ipc}/link.omg;
+use {cathedral_core_ipc}/table.omg;
+use {cathedral_core_ipc}/budget.omg;
+use {cathedral_core_ipc}/bootstrap.omg;
+use {cathedral_core_ipc}/channels.omg;
+use {cathedral_core_ipc}/memory.omg;
+use {cathedral_core_ipc}/notification.omg;
+use {cathedral_core_ipc}/initial.omg;
+use {cathedral_core_ipc}/lifecycle.omg;
+
+data Pair [copy] {
+    ok: bool;
+    send: u64;
+    recv: u64;
+}
+
+data Triple [copy] {
+    ok: bool;
+    w: u64;
+    s: u64;
+    c: u64;
+}
+
+machine is_ok(o: |table|::StatusOutcome) -> bool reaches none {
+    transition o { |table|::StatusOutcome::Ok -> (true), _ -> (false) }
+}
+
+machine is_err(o: |table|::StatusOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::StatusOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+
+machine is_idx_ok(o: |table|::IndexOutcome) -> bool reaches none {
+    transition o { |table|::IndexOutcome::Ok { index } -> (true), _ -> (false) }
+}
+
+machine unwrap_idx(o: |table|::IndexOutcome) -> u64 reaches none {
+    transition o { |table|::IndexOutcome::Ok { index } -> (index), _ -> (999u64) }
+}
+
+machine unwrap_handle(o: |table|::HandleOutcome) -> u64 reaches none {
+    transition o { |table|::HandleOutcome::Ok { ticket } -> (ticket), _ -> (0u64) }
+}
+
+machine is_handle_ok(o: |table|::HandleOutcome) -> bool reaches none {
+    transition o { |table|::HandleOutcome::Ok { ticket } -> (true), _ -> (false) }
+}
+
+machine create_pair(ipc: @mutable |table|::Ipc, caller: u64) -> Pair reaches none {
+    transition |channels|::ipc_create(ipc, caller) {
+        |table|::PairOutcome::Ok { send, receive } -> (Pair { ok: true, send: send, recv: receive }),
+        _ -> (Pair { ok: false, send: 0u64, recv: 0u64 })
+    }
+}
+
+machine is_pair_err(o: |table|::PairOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::PairOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+
+machine create_notif(ipc: @mutable |table|::Ipc, caller: u64) -> Triple reaches none {
+    transition |notification|::ipc_create_notification(ipc, caller) {
+        |ntable|::CreateOutcome::Ok { wait, signal, control } -> (Triple { ok: true, w: wait, s: signal, c: control }),
+        _ -> (Triple { ok: false, w: 0u64, s: 0u64, c: 0u64 })
+    }
+}
+
+machine is_recv_len(o: |table|::ReceiveOutcome, want_len: u64) -> bool reaches none {
+    transition o { |table|::ReceiveOutcome::Some { msg } -> (msg.len == want_len), _ -> (false) }
+}
+
+machine is_recv_empty(o: |table|::ReceiveOutcome) -> bool reaches none {
+    transition o { |table|::ReceiveOutcome::Empty -> (true), _ -> (false) }
+}
+
+machine is_recv_err(o: |table|::ReceiveOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::ReceiveOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+
+machine unwrap_recv_notif(o: |table|::ReceiveOutcome) -> u64 reaches none {
+    transition o {
+        |table|::ReceiveOutcome::Some { msg } -> get_n(msg),
+        _ -> (0u64)
+    }
+    machine get_n(m: |table|::Message) -> u64 reaches none {
+        transition m.has_notification { true -> (m.notification), _ -> (0u64) }
+    }
+}
+
+machine is_recv_mem(o: |table|::ReceiveOutcome, want_slot: u64) -> bool reaches none {
+    transition o {
+        |table|::ReceiveOutcome::Some { msg } -> (msg.has_memory && msg.memory == want_slot),
+        _ -> (false)
+    }
+}
+
+machine is_budget_eq(o: |table|::BudgetOutcome, l: u64, c: u64, mh: u64, h: u64) -> bool reaches none {
+    transition o {
+        |table|::BudgetOutcome::Ok { limit, charged, max_handles, handles } -> (limit == l && charged == c && max_handles == mh && handles == h),
+        _ -> (false)
+    }
+}
+
+machine is_ready_any_some(o: |table|::ReadyAnyOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::ReadyAnyOutcome::Some { index } -> (index == want), _ -> (false) }
+}
+
+machine is_ready_any_err(o: |table|::ReadyAnyOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::ReadyAnyOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+
+machine all_dyn_endpoints_free(ipc: @|table|::Ipc) -> bool reaches none {
+    scan(ipc, |table|::MAX_ENDPOINTS)
+    machine scan(ipc: @|table|::Ipc, i: u64) -> bool
+    requires i >= |table|::MAX_ENDPOINTS && i <= |table|::TOTAL_ENDPOINTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::TOTAL_ENDPOINTS) {
+        transition i < |table|::TOTAL_ENDPOINTS {
+            true -> step(ipc, i),
+            _ -> (true)
+        }
+    }
+    machine step(ipc: @|table|::Ipc, i: u64) -> bool
+    requires i >= |table|::MAX_ENDPOINTS && i < |table|::TOTAL_ENDPOINTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::TOTAL_ENDPOINTS) {
+        transition ipc.endpoints[i].active {
+            true -> (false),
+            _ -> scan(ipc, i + 1u64)
+        }
+    }
+}
+
+// =========================================================================
+// 1. Peer Link (`link.omg`)
+// =========================================================================
+
+machine test_link() -> u64 reaches none {
+    let bad: |link|::LinkOutcome = |link|::link_new(|link|::LinkSpec { client: 4u64, service: 1u64 }, 4u64, 1u64);
+    let good: |link|::LinkOutcome = |link|::link_new(|link|::LinkSpec { client: 3u64, service: 1u64 }, 4u64, 1u64);
+    transition good {
+        |link|::LinkOutcome::Ok { link } -> run_link(link, is_link_err(bad)),
+        _ -> (100u64)
+    }
+    machine is_link_err(o: |link|::LinkOutcome) -> bool reaches none {
+        transition o { |link|::LinkOutcome::Err { code } -> (code == |user|::INVALID_ARGUMENT), _ -> (false) }
+    }
+    machine port_is_err(o: |link|::PortOutcome, want: u64) -> bool reaches none {
+        transition o { |link|::PortOutcome::Err { code } -> (code == want), _ -> (false) }
+    }
+    machine unwrap_port(o: |link|::PortOutcome) -> u64 reaches none {
+        transition o { |link|::PortOutcome::Ok { port } -> (port), _ -> (0u64) }
+    }
+    machine lstat_ok(o: |link|::LinkStatus) -> bool reaches none {
+        transition o { |link|::LinkStatus::Ok -> (true), _ -> (false) }
+    }
+    machine lstat_err(o: |link|::LinkStatus, want: u64) -> bool reaches none {
+        transition o { |link|::LinkStatus::Err { code } -> (code == want), _ -> (false) }
+    }
+    machine run_link(init_ln: |link|::Link, bad_ok: bool) -> u64 reaches none {
+        let mutable ln: |link|::Link = init_ln;
+        let ok1: bool = bad_ok
+            && port_is_err(|link|::link_port(@ln, 0u64), |user|::DENIED)
+            && !|link|::link_admit(@mutable ln, 1u64, 1u64);
+        let svc: u64 = unwrap_port(|link|::link_port(@ln, 1u64));
+        let ok2: bool = svc == 1u64
+            && lstat_err(|link|::link_accept(@mutable ln, 1u64, svc), |user|::PEER_CLOSED)
+            && |link|::link_admit(@mutable ln, 3u64, 3u64);
+        let cli: u64 = unwrap_port(|link|::link_port(@ln, 3u64));
+        let ok3: bool = cli == 3u64
+            && lstat_err(|link|::link_accept(@mutable ln, 3u64, svc), |user|::BAD_HANDLE)
+            && lstat_ok(|link|::link_accept(@mutable ln, 3u64, cli))
+            && lstat_err(|link|::link_accept(@mutable ln, 3u64, cli), |user|::BUSY)
+            && lstat_ok(|link|::link_accept(@mutable ln, 1u64, svc));
+        |link|::link_close(@mutable ln, 3u64);
+        let ok4: bool = lstat_err(|link|::link_accept(@mutable ln, 1u64, svc), |user|::PEER_CLOSED)
+            && |link|::link_admit(@mutable ln, 3u64, 4u64)
+            && lstat_ok(|link|::link_accept(@mutable ln, 1u64, svc))
+            && lstat_err(|link|::link_accept(@mutable ln, 3u64, cli), |user|::BAD_HANDLE);
+        let cli2: u64 = unwrap_port(|link|::link_port(@ln, 3u64));
+        let ok5: bool = cli2 == 4u64 && lstat_ok(|link|::link_accept(@mutable ln, 3u64, cli2));
+        transition {
+            !(ok1 && ok2 && ok3 && ok4 && ok5) -> (101u64),
+            _ -> (0u64)
+        }
+    }
+}
+
+// =========================================================================
+// 2. Grants name exhaustion & graph independence (`grants.rs`)
+// =========================================================================
+
+machine test_grants(ipc: @mutable |table|::Ipc) -> u64 reaches none {
+    let specs: [|table|::EndpointSpec; 1] = [
+        |table|::EndpointSpec { sender: 0u64, receiver: 1u64, has_revoker: false, revoker: 0u64 }
+    ];
+    let ok0: bool = is_ok(|bootstrap|::ipc_init(ipc, 1u64, 2u64, @specs[0..1]));
+    let p: Pair = create_pair(ipc, 0u64);
+    ipc.dynamic_next[0] = |table|::MAX_NAME;
+    ipc.dynamic_next[1] = |table|::MAX_NAME;
+    let msg: [u8; 4] = [1u8, 2u8, 3u8, 4u8];
+    let ok1: bool = ok0 && p.ok
+        && is_pair_err(|channels|::ipc_create(ipc, 0u64), |user|::NO_MEMORY)
+        && is_err(|channels|::ipc_send_cap(ipc, 0u64, 2u64, @msg[0..4], true, p.send), |user|::NO_MEMORY)
+        && is_ok(|channels|::ipc_send(ipc, 0u64, p.send, @msg[0..4]))
+        && is_recv_len(|channels|::ipc_receive(ipc, 0u64, p.recv, 64u64), 4u64)
+        && is_recv_empty(|channels|::ipc_receive(ipc, 1u64, 2u64, 64u64));
+    |lifecycle|::ipc_close_task(ipc, 1u64);
+    let h_arr: [u64; 1] = [p.send];
+    let empty_h: [u64; 1];
+    let ok2: bool = is_err(|initial|::ipc_prepare_child_with(ipc, 1u64, 0u64, 1u64, 2u64, 0u64, @h_arr[0..1]), |user|::NO_MEMORY)
+        && is_idx_ok(|table|::ipc_check(ipc, 0u64, p.send, |table|::Right::Send))
+        && is_ok(|initial|::ipc_prepare_child_with(ipc, 1u64, 0u64, 1u64, 2u64, 0u64, @empty_h[0..0]))
+        && is_idx_ok(|bootstrap|::ipc_accept_child(ipc, 1u64, 0u64))
+        && is_handle_ok(|bootstrap|::ipc_handle(ipc, 1u64, 0u64));
+    transition {
+        !ok1 -> (201u64),
+        !ok2 -> (202u64),
+        _ -> (0u64)
+    }
+}
+
+// =========================================================================
+// 3. Budget reservations, full 256-channel arena, restart charges, escrow
+// =========================================================================
+
+machine test_budget(ipc: @mutable |table|::Ipc) -> u64 reaches none {
+    let empty_specs: [|table|::EndpointSpec; 1];
+    // Overcommit rejections.
+    let bad_len: [u64; 1] = [1u64];
+    let bad_max: [u64; 1] = [|user|::MAX_CREATED_CHANNELS + 1u64];
+    let bad_sum: [u64; 8] = [33u64, 33u64, 33u64, 33u64, 33u64, 33u64, 33u64, 33u64];
+    let ok_val: bool = is_err(|bootstrap|::ipc_init_with_reservations(ipc, 1u64, 2u64, @empty_specs[0..0], @bad_len[0..1]), |user|::INVALID_ARGUMENT)
+        && is_err(|bootstrap|::ipc_init_with_reservations(ipc, 1u64, 1u64, @empty_specs[0..0], @bad_max[0..1]), |user|::INVALID_ARGUMENT)
+        && is_err(|bootstrap|::ipc_init_with_reservations(ipc, 1u64, 8u64, @empty_specs[0..0], @bad_sum[0..8]), |user|::INVALID_ARGUMENT);
+
+    // High account MAX_TASKS - 1 does not alias lower task close.
+    let mutable hi_lims: [u64; 31];
+    hi_lims[30] = 1u64;
+    let payload: [u8; 5] = [10u8, 20u8, 30u8, 40u8, 50u8];
+    let ok_hi_init: bool = is_ok(|bootstrap|::ipc_init_with_reservations(ipc, 1u64, 31u64, @empty_specs[0..0], @hi_lims[0..31]));
+    let hi_p: Pair = create_pair(ipc, 30u64);
+    let ok_hi_send: bool = is_ok(|channels|::ipc_send(ipc, 30u64, hi_p.send, @payload[0..5]));
+    |lifecycle|::ipc_close_task(ipc, 22u64);
+    let ok_hi_recv: bool = is_recv_len(|channels|::ipc_receive(ipc, 30u64, hi_p.recv, 64u64), 5u64);
+    |lifecycle|::ipc_close_task(ipc, 30u64);
+    let ok_hi_done: bool = |budget|::ipc_charged_channels(ipc, 30u64) == 0u64
+        && is_pair_err(|channels|::ipc_create(ipc, 30u64), |user|::BAD_HANDLE);
+
+    // Fill entire 256-channel arena across 16 tasks (16 each) and verify per-account isolation.
+    let lim16: [u64; 16] = [
+        16u64, 16u64, 16u64, 16u64, 16u64, 16u64, 16u64, 16u64,
+        16u64, 16u64, 16u64, 16u64, 16u64, 16u64, 16u64, 16u64
+    ];
+    let ok_16_init: bool = is_ok(|bootstrap|::ipc_init_with_reservations(ipc, 1u64, 16u64, @empty_specs[0..0], @lim16[0..16]));
+    let first0: Pair = create_pair(ipc, 0u64);
+    let ok_fill0: bool = fill_task(ipc, 0u64, 1u64, 16u64);
+    let ok_fill_rest: bool = fill_all_tasks(ipc, 1u64, 16u64);
+    let ok_full: bool = first0.ok && ok_fill0 && ok_fill_rest
+        && is_pair_err(|channels|::ipc_create(ipc, 0u64), |user|::NO_MEMORY)
+        && is_ok(|lifecycle|::ipc_close(ipc, 0u64, first0.send))
+        && is_pair_err(|channels|::ipc_create(ipc, 0u64), |user|::NO_MEMORY)
+        && is_ok(|lifecycle|::ipc_close(ipc, 0u64, first0.recv))
+        && is_err(|lifecycle|::ipc_close(ipc, 0u64, first0.send), |user|::BAD_HANDLE)
+        && is_pair_err(|channels|::ipc_create(ipc, 1u64), |user|::NO_MEMORY);
+    let fresh0: Pair = create_pair(ipc, 0u64);
+    let ok_fresh: bool = fresh0.ok && fresh0.send != first0.send
+        && is_err(|channels|::ipc_send(ipc, 0u64, first0.send, @payload[0..5]), |user|::BAD_HANDLE);
+    close_range(ipc, 0u64, 16u64);
+    let ok_clean16: bool = all_dyn_endpoints_free(ipc);
+
+    // Escrow charges custody separately and refunds on revoke & on receiver death.
+    let ok_escrow: bool = check_escrow(ipc, false) && check_escrow(ipc, true);
+
+    transition {
+        !ok_val -> (301u64),
+        !(ok_hi_init && hi_p.ok && ok_hi_send && ok_hi_recv && ok_hi_done) -> (302u64),
+        !(ok_16_init && ok_full && ok_fresh && ok_clean16) -> (303u64),
+        !ok_escrow -> (304u64),
+        _ -> (0u64)
+    }
+
+    machine fill_task(ipc: @mutable |table|::Ipc, task: u64, i: u64, lim: u64) -> bool
+    requires i <= lim
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+        transition i < lim {
+            true -> step_ft(ipc, task, i, lim),
+            _ -> (true)
+        }
+    }
+    machine step_ft(ipc: @mutable |table|::Ipc, task: u64, i: u64, lim: u64) -> bool
+    requires i < lim
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+        let p: Pair = create_pair(ipc, task);
+        transition p.ok {
+            true -> fill_task(ipc, task, i + 1u64, lim),
+            _ -> (false)
+        }
+    }
+    machine fill_all_tasks(ipc: @mutable |table|::Ipc, t: u64, lim: u64) -> bool
+    requires t <= lim
+    reaches none
+    terminates by t -> |nat|::Nat::IncreasingTo(lim) {
+        transition t < lim {
+            true -> step_at(ipc, t, lim),
+            _ -> (true)
+        }
+    }
+    machine step_at(ipc: @mutable |table|::Ipc, t: u64, lim: u64) -> bool
+    requires t < lim
+    reaches none
+    terminates by t -> |nat|::Nat::IncreasingTo(lim) {
+        transition fill_task(ipc, t, 0u64, 16u64) {
+            true -> fill_all_tasks(ipc, t + 1u64, lim),
+            _ -> (false)
+        }
+    }
+    machine close_range(ipc: @mutable |table|::Ipc, t: u64, lim: u64)
+    requires t <= lim
+    reaches none
+    terminates by t -> |nat|::Nat::IncreasingTo(lim) {
+        transition t < lim {
+            true -> step_cr(ipc, t, lim),
+            _ -> done()
+        }
+    }
+    machine step_cr(ipc: @mutable |table|::Ipc, t: u64, lim: u64)
+    requires t < lim
+    reaches none
+    terminates by t -> |nat|::Nat::IncreasingTo(lim) {
+        |lifecycle|::ipc_close_task(ipc, t);
+        close_range(ipc, t + 1u64, lim)
+    }
+    machine check_escrow(ipc: @mutable |table|::Ipc, recv_dies: bool) -> bool reaches none {
+        let sp: [|table|::EndpointSpec; 1] = [
+            |table|::EndpointSpec { sender: 0u64, receiver: 1u64, has_revoker: true, revoker: 2u64 }
+        ];
+        _ = |bootstrap|::ipc_init(ipc, 1u64, 3u64, @sp[0..1]);
+        let p: Pair = create_pair(ipc, 0u64);
+        let h0: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 0u64, 0u64));
+        let buf: [u8; 3] = [1u8, 2u8, 3u8];
+        let ok1: bool = p.ok && h0 != 0u64
+            && is_err(|channels|::ipc_send_cap(ipc, 0u64, h0, @buf[0..3], true, 0u64), |user|::BAD_HANDLE)
+            && is_ok(|channels|::ipc_send_cap(ipc, 0u64, h0, @buf[0..3], true, p.recv))
+            && is_budget_eq(|budget|::ipc_budget(ipc, 0u64), 4u64, 1u64, |table|::MAX_DYNAMIC_HANDLES, 1u64)
+            && is_budget_eq(|budget|::ipc_budget(ipc, 1u64), 4u64, 0u64, |table|::MAX_DYNAMIC_HANDLES, 1u64)
+            && is_ok(|lifecycle|::ipc_close(ipc, 0u64, p.send));
+        |lifecycle|::ipc_close_task(ipc, 0u64);
+        let ok2: bool = |budget|::ipc_charged_channels(ipc, 0u64) == 1u64
+            && finish_escrow(ipc, recv_dies)
+            && |budget|::ipc_charged_channels(ipc, 0u64) == 0u64;
+        ok1 && ok2
+    }
+    machine finish_escrow(ipc: @mutable |table|::Ipc, recv_dies: bool) -> bool reaches none {
+        transition recv_dies {
+            true -> die_recv(ipc),
+            _ -> rev_recv(ipc)
+        }
+    }
+    machine die_recv(ipc: @mutable |table|::Ipc) -> bool reaches none {
+        |lifecycle|::ipc_close_task(ipc, 1u64);
+        true
+    }
+    machine rev_recv(ipc: @mutable |table|::Ipc) -> bool reaches none {
+        let h2: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 2u64, 0u64));
+        is_ok(|channels|::ipc_revoke(ipc, 2u64, h2))
+            && is_budget_eq(|budget|::ipc_budget(ipc, 1u64), 4u64, 0u64, |table|::MAX_DYNAMIC_HANDLES, 0u64)
+    }
+    machine done() reaches none {}
+}
+
+// =========================================================================
+// 4. Initial bundles, parent handoff, queued-receiver BUSY, 5-handle snapshot
+// =========================================================================
+
+machine test_initial(ipc: @mutable |table|::Ipc) -> u64 reaches none {
+    let empty_specs: [|table|::EndpointSpec; 1];
+    let empty_h: [u64; 1];
+    let buf: [u8; 4] = [7u8, 8u8, 9u8, 10u8];
+
+    // Collected child slot returns under another parent without old authority.
+    _ = |bootstrap|::ipc_init(ipc, 1u64, 3u64, @empty_specs[0..0]);
+    |lifecycle|::ipc_close_task(ipc, 1u64);
+    let ok1: bool = is_ok(|initial|::ipc_prepare_child_with(ipc, 0u64, 0u64, 1u64, 2u64, 0u64, @empty_h[0..0]));
+    let old_idx: u64 = unwrap_idx(|bootstrap|::ipc_accept_child(ipc, 0u64, 0u64));
+    let old_send: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 0u64, old_idx));
+    let old_recv: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 0u64, old_idx +% 1u64));
+    let child_send: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 1u64, 1u64));
+    let ok2: bool = is_ok(|channels|::ipc_send(ipc, 1u64, child_send, @buf[0..4]));
+    |lifecycle|::ipc_close_task(ipc, 1u64);
+    let ok3: bool = is_ok(|initial|::ipc_prepare_child_with(ipc, 0u64, 2u64, 1u64, 3u64, 2u64, @empty_h[0..0]))
+        && is_err(|channels|::ipc_send(ipc, 0u64, old_send, @buf[0..4]), |user|::BAD_HANDLE)
+        && is_recv_err(|channels|::ipc_receive(ipc, 0u64, old_recv, 64u64), |user|::BAD_HANDLE);
+    let new_idx: u64 = unwrap_idx(|bootstrap|::ipc_accept_child(ipc, 0u64, 2u64));
+    let new_send: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 2u64, new_idx));
+    let new_recv: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 2u64, new_idx +% 1u64));
+    let child_recv: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 1u64, 0u64));
+    let ok4: bool = is_recv_empty(|channels|::ipc_receive(ipc, 2u64, new_recv, 64u64))
+        && is_ok(|channels|::ipc_send(ipc, 2u64, new_send, @buf[0..4]))
+        && is_recv_len(|channels|::ipc_receive(ipc, 1u64, child_recv, 64u64), 4u64);
+
+    // Queued receiver rechecked before commit + full 5-handle bundle + non-resurrecting snapshot.
+    _ = |bootstrap|::ipc_init(ipc, 1u64, 3u64, @empty_specs[0..0]);
+    |lifecycle|::ipc_close_task(ipc, 1u64);
+    |lifecycle|::ipc_close_task(ipc, 2u64);
+    let a: Pair = create_pair(ipc, 0u64);
+    let b: Pair = create_pair(ipc, 0u64);
+    let c: Pair = create_pair(ipc, 0u64);
+    let one_r: [u64; 1] = [a.recv];
+    let dup: [u64; 2] = [a.send, a.send];
+    let ok_busy: bool = is_ok(|initial|::ipc_validate_initial(ipc, 0u64, 1u64, @one_r[0..1]))
+        && is_ok(|channels|::ipc_send(ipc, 0u64, a.send, @buf[0..4]))
+        && is_err(|initial|::ipc_prepare_child_with(ipc, 0u64, 0u64, 1u64, 2u64, 0u64, @one_r[0..1]), |user|::BUSY)
+        && is_err(|initial|::ipc_prepare_child_with(ipc, 0u64, 0u64, 1u64, 2u64, 0u64, @dup[0..2]), |user|::INVALID_ARGUMENT)
+        && is_recv_len(|channels|::ipc_receive(ipc, 0u64, a.recv, 64u64), 4u64);
+    let five: [u64; 5] = [a.send, a.recv, b.send, b.recv, c.send];
+    let ok_bundle: bool = is_ok(|initial|::ipc_prepare_child_with(ipc, 0u64, 0u64, 1u64, 2u64, 0u64, @five[0..5]))
+        && is_budget_eq(|budget|::ipc_budget(ipc, 0u64), 4u64, 3u64, |table|::MAX_DYNAMIC_HANDLES, 1u64)
+        && is_budget_eq(|budget|::ipc_budget(ipc, 1u64), 4u64, 0u64, |table|::MAX_DYNAMIC_HANDLES, 5u64);
+    let init_out: |table|::InitialOutcome = |initial|::ipc_initial(ipc, 1u64);
+    let ok_snap: bool = check_snap(ipc, init_out, c.recv, @buf[0..4]);
+
+    transition {
+        !(ok1 && ok2 && ok3 && ok4) -> (401u64),
+        !ok_busy -> (402u64),
+        !ok_bundle -> (403u64),
+        !ok_snap -> (404u64),
+        _ -> (0u64)
+    }
+
+    machine check_snap(ipc: @mutable |table|::Ipc, out: |table|::InitialOutcome, c_recv: u64, buf: @[u8]) -> bool reaches none {
+        transition out {
+            |table|::InitialOutcome::Ok { names, len } -> verify_snap(ipc, names, len, c_recv, buf),
+            _ -> (false)
+        }
+    }
+    machine verify_snap(ipc: @mutable |table|::Ipc, names: [u64; 5], len: u64, c_recv: u64, buf: @[u8]) -> bool reaches none {
+        let ok1: bool = len == 5u64
+            && is_ok(|channels|::ipc_send(ipc, 1u64, names[4], buf))
+            && is_recv_len(|channels|::ipc_receive(ipc, 0u64, c_recv, 64u64), 4u64);
+        |lifecycle|::ipc_close_task(ipc, 0u64);
+        let ok2: bool = |budget|::ipc_charged_channels(ipc, 0u64) == 3u64
+            && is_ok(|channels|::ipc_send(ipc, 1u64, names[0], buf))
+            && is_recv_len(|channels|::ipc_receive(ipc, 1u64, names[1], 64u64), 4u64)
+            && is_ok(|lifecycle|::ipc_close(ipc, 1u64, names[2]))
+            && is_err(|channels|::ipc_send(ipc, 1u64, names[2], buf), |user|::BAD_HANDLE);
+        |lifecycle|::ipc_close_task(ipc, 1u64);
+        let ok3: bool = |budget|::ipc_charged_channels(ipc, 0u64) == 0u64 && all_dyn_endpoints_free(ipc);
+        ok1 && ok2 && ok3
+    }
+}
+
+// =========================================================================
+// 5. Integrated notification handoff, typed receive kinds, and ready_any
+// =========================================================================
+
+machine test_notifications_and_kinds(ipc: @mutable |table|::Ipc) -> u64 reaches none {
+    let specs: [|table|::EndpointSpec; 1] = [
+        |table|::EndpointSpec { sender: 0u64, receiver: 1u64, has_revoker: true, revoker: 0u64 }
+    ];
+    let lims: [u64; 2] = [1u64, 1u64];
+    let buf: [u8; 5] = [1u8, 2u8, 3u8, 4u8, 5u8];
+    _ = |bootstrap|::ipc_init_with_reservations(ipc, 1u64, 2u64, @specs[0..1], @lims[0..2]);
+    let send: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 0u64, 0u64));
+    let recv: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 1u64, 0u64));
+    let nt: Triple = create_notif(ipc, 0u64);
+    let ok1: bool = nt.ok
+        && is_pair_err(|channels|::ipc_create(ipc, 0u64), |user|::NO_MEMORY)
+        && is_ok(|notification|::ipc_send_notification(ipc, 0u64, send, @buf[0..5], nt.s))
+        && is_recv_err(|channels|::ipc_receive(ipc, 1u64, recv, 64u64), |user|::TOO_SMALL)
+        && is_recv_err(|channels|::ipc_receive_notification(ipc, 1u64, recv, 1u64), |user|::TOO_SMALL);
+    let peer: u64 = unwrap_recv_notif(|channels|::ipc_receive_notification(ipc, 1u64, recv, 64u64));
+    let sig_ok: bool = peer != 0u64
+        && check_n_sig(|notif|::notifications_signal(@mutable ipc.notifications, 1u64, peer, false))
+        && check_n_wait(|notif|::notifications_wait(@mutable ipc.notifications, 0u64, nt.w, false, 0u64, 0u64));
+
+    // Typed memory/shared discrimination + ready_any validation.
+    let ok_mem: bool = is_ok(|memory|::ipc_send_memory_kind(ipc, 0u64, send, @buf[0..5], 7u64, true))
+        && is_recv_err(|channels|::ipc_receive_memory(ipc, 1u64, recv, 64u64), |user|::TOO_SMALL)
+        && is_recv_mem(|channels|::ipc_receive_shared(ipc, 1u64, recv, 64u64), 7u64);
+
+    let ok_esc: bool = is_ok(|notification|::ipc_send_notification(ipc, 0u64, send, @buf[0..5], nt.c))
+        && is_err(|notification|::ipc_send_notification(ipc, 0u64, send, @buf[0..5], nt.s), |user|::WOULD_BLOCK)
+        && |ngrants|::notifications_handles(@ipc.notifications, 1u64) == 2u64;
+    let wait_set_bad: [u64; 2] = [recv, 9999u64];
+    let wait_set_ok: [u64; 1] = [recv];
+    let ok_ready: bool = is_ready_any_err(|channels|::ipc_ready_any(ipc, 1u64, @wait_set_bad[0..2]), |user|::BAD_HANDLE)
+        && is_ready_any_some(|channels|::ipc_ready_any(ipc, 1u64, @wait_set_ok[0..1]), 0u64);
+    |lifecycle|::ipc_close_task(ipc, 0u64);
+    let ok_after0: bool = |budget|::ipc_charged_channels(ipc, 0u64) == 1u64;
+    |lifecycle|::ipc_close_task(ipc, 1u64);
+    let ok_after1: bool = |budget|::ipc_charged_channels(ipc, 0u64) == 0u64
+        && |ngrants|::notifications_handles(@ipc.notifications, 1u64) == 0u64;
+
+    transition {
+        !(ok1 && sig_ok) -> (501u64),
+        !ok_mem -> (502u64),
+        !(ok_esc && ok_ready) -> (503u64),
+        !(ok_after0 && ok_after1) -> (504u64),
+        _ -> (0u64)
+    }
+
+    machine check_n_sig(o: |ntable|::StatusOutcome) -> bool reaches none {
+        transition o { |ntable|::StatusOutcome::Ok -> (true), _ -> (false) }
+    }
+    machine check_n_wait(o: |ntable|::WaitOutcome) -> bool reaches none {
+        transition o { |ntable|::WaitOutcome::Immediate { outcome } -> (outcome == |user|::NOTIFY_SIGNALED), _ -> (false) }
+    }
+}
+
+// =========================================================================
+// 6. 48-deep cascading hidden receive escrow chain teardown (`withdrawal.rs`)
+// =========================================================================
+
+machine test_cascading_withdrawal(ipc: @mutable |table|::Ipc) -> u64 reaches none {
+    // Task 0 builds a 48-deep chain of hidden Receive handles escrowed to VICTIM (task 30),
+    // terminating in a memory escrow at MAX_READ_HANDLES - 1 (511).
+    let specs: [|table|::EndpointSpec; 1] = [
+        |table|::EndpointSpec { sender: 0u64, receiver: 30u64, has_revoker: true, revoker: 1u64 }
+    ];
+    let mutable lims: [u64; 31];
+    lims[0] = |table|::MAX_DYNAMIC_HANDLES; // 48
+    lims[1] = 2u64;
+    _ = |bootstrap|::ipc_init_with_reservations(ipc, 1u64, 31u64, @specs[0..1], @lims[0..31]);
+    let transport: u64 = unwrap_handle(|bootstrap|::ipc_handle(ipc, 0u64, 0u64));
+    let buf: [u8; 4] = [42u8, 43u8, 44u8, 45u8];
+
+    // Peer task 1 creates an unrelated channel that must survive intact.
+    let peer_p: Pair = create_pair(ipc, 1u64);
+    let ok_peer_s: bool = peer_p.ok && is_ok(|channels|::ipc_send(ipc, 1u64, peer_p.send, @buf[0..4]));
+
+    let tail: u64 = build_chain(ipc, transport, @buf[0..4], 0u64, false, 0u64);
+    let escrow: u64 = |kmem|::MAX_READ_HANDLES - 1u64; // 511
+    let ok_tail: bool = tail != 0u64
+        && is_ok(|memory|::ipc_send_memory(ipc, 0u64, tail, @buf[0..4], escrow))
+        && is_budget_eq(|budget|::ipc_budget(ipc, 30u64), 0u64, 0u64, |table|::MAX_DYNAMIC_HANDLES, |table|::MAX_DYNAMIC_HANDLES);
+
+    // Closing VICTIM must iteratively cascade-discard all 48 escrowed receives and retire slot 511.
+    |lifecycle|::ipc_close_task(ipc, 30u64);
+    let ok_retiring: bool = |memory|::ipc_memory_retirement_pending(ipc)
+        && |memory|::ipc_memory_retiring(ipc, escrow)
+        && !|memory|::ipc_memory_retiring(ipc, 0u64);
+    let retired: [u64; 8] = |memory|::ipc_take_retired_memory(ipc);
+    let ok_bits: bool = retired[0] == 0u64 && retired[1] == 0u64 && retired[2] == 0u64
+        && retired[3] == 0u64 && retired[4] == 0u64 && retired[5] == 0u64
+        && retired[6] == 0u64 && retired[7] == (1u64 << 63u64)
+        && !|memory|::ipc_memory_retirement_pending(ipc);
+    let ok_after: bool = |budget|::ipc_charged_channels(ipc, 0u64) == 1u64
+        && is_err(|channels|::ipc_send(ipc, 0u64, tail, @buf[0..4]), |user|::PEER_CLOSED)
+        && is_recv_len(|channels|::ipc_receive(ipc, 1u64, peer_p.recv, 64u64), 4u64);
+    |lifecycle|::ipc_close_task(ipc, 0u64);
+    |lifecycle|::ipc_close_task(ipc, 1u64);
+    let ok_final: bool = all_dyn_endpoints_free(ipc);
+
+    transition {
+        !ok_peer_s -> (601u64),
+        !ok_tail -> (602u64),
+        !(ok_retiring && ok_bits) -> (603u64),
+        !(ok_after && ok_final) -> (604u64),
+        _ -> (0u64)
+    }
+
+    machine build_chain(
+        ipc: @mutable |table|::Ipc,
+        transport: u64,
+        buf: @[u8],
+        i: u64,
+        has_prev: bool,
+        prev: u64
+    ) -> u64
+    requires i <= |table|::MAX_DYNAMIC_HANDLES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::MAX_DYNAMIC_HANDLES) {
+        transition i < |table|::MAX_DYNAMIC_HANDLES {
+            true -> step_chain(ipc, transport, buf, i, has_prev, prev),
+            _ -> (prev)
+        }
+    }
+    machine step_chain(
+        ipc: @mutable |table|::Ipc,
+        transport: u64,
+        buf: @[u8],
+        i: u64,
+        has_prev: bool,
+        prev: u64
+    ) -> u64
+    requires i < |table|::MAX_DYNAMIC_HANDLES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::MAX_DYNAMIC_HANDLES) {
+        let p: Pair = create_pair(ipc, 0u64);
+        let carrier: u64 = pick_carrier(has_prev, prev, transport);
+        let ok_send: bool = p.ok && is_ok(|channels|::ipc_send_cap(ipc, 0u64, carrier, buf, true, p.recv));
+        let ok_close: bool = close_prev(ipc, has_prev, prev);
+        transition ok_send && ok_close {
+            true -> build_chain(ipc, transport, buf, i + 1u64, true, p.send),
+            _ -> (0u64)
+        }
+    }
+    machine pick_carrier(has_prev: bool, prev: u64, transport: u64) -> u64 reaches none {
+        transition has_prev { true -> (prev), _ -> (transport) }
+    }
+    machine close_prev(ipc: @mutable |table|::Ipc, has_prev: bool, prev: u64) -> bool reaches none {
+        transition has_prev {
+            true -> is_ok(|lifecycle|::ipc_close(ipc, 0u64, prev)),
+            _ -> (true)
+        }
+    }
+}
+
+machine run_all() -> u64 reaches none {
+    let mutable ipc: |table|::Ipc;
+    let r1: u64 = test_link();
+    let r2: u64 = test_grants(@mutable ipc);
+    let r3: u64 = test_budget(@mutable ipc);
+    let r4: u64 = test_initial(@mutable ipc);
+    let r5: u64 = test_notifications_and_kinds(@mutable ipc);
+    let r6: u64 = test_cascading_withdrawal(@mutable ipc);
+    transition {
+        r1 != 0u64 -> (r1),
+        r2 != 0u64 -> (r2),
+        r3 != 0u64 -> (r3),
+        r4 != 0u64 -> (r4),
+        r5 != 0u64 -> (r5),
+        _ -> (r6)
+    }
+}
+
+public machine entry() reaches none crashes? Trap {
+    transition run_all() {
+        0u64 -> ok(),
+        _ -> fail()
+    }
+    machine ok() reaches none {}
+    machine fail() reaches none crashes Trap { crash Trap; }
+}

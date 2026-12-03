@@ -1,0 +1,123 @@
+// Notification creation, escrow handoff, and budget reporting integrated with
+// IPC channel reservations, matching source-rs/kernel/core/ipc/notification.rs.
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_core_notifications}/table.omg as ntable;
+use {cathedral_core_notifications}/grants.omg as ngrants;
+use {cathedral_core_notifications}/lifetime.omg as nlife;
+use {cathedral_core_notifications}/notifications.omg as notif;
+use table.omg;
+use budget.omg;
+use memory.omg;
+
+public machine ipc_create_notification(
+    ipc: @mutable |table|::Ipc,
+    caller: u64
+) -> |ntable|::CreateOutcome reaches none {
+    transition |table|::ipc_live(ipc, caller) && caller < |table|::MAX_TASKS {
+        true -> check_quota(ipc, caller),
+        _ -> (|ntable|::CreateOutcome::Err { code: |user|::BAD_HANDLE })
+    }
+    machine check_quota(ipc: @mutable |table|::Ipc, caller: u64) -> |ntable|::CreateOutcome
+    requires caller < |table|::MAX_TASKS
+    reaches none {
+        transition |budget|::ipc_charged_channels(ipc, caller) >= ipc.reservations[caller] {
+            true -> (|ntable|::CreateOutcome::Err { code: |user|::NO_MEMORY }),
+            _ -> |notif|::notifications_create(@mutable ipc.notifications, caller)
+        }
+    }
+}
+
+public machine ipc_send_notification(
+    ipc: @mutable |table|::Ipc,
+    caller: u64,
+    ticket: u64,
+    bytes: @[u8],
+    right: u64
+) -> |table|::StatusOutcome reaches none {
+    transition |memory|::ipc_memory_receiver(ipc, caller, ticket, bytes.length) {
+        |table|::IndexOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+        |table|::IndexOutcome::Ok { index } -> reserve_notif(ipc, caller, ticket, bytes, right, index)
+    }
+    machine reserve_notif(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        ticket: u64,
+        bytes: @[u8],
+        right: u64,
+        recipient: u64
+    ) -> |table|::StatusOutcome reaches none {
+        transition |ngrants|::notifications_reserve(@mutable ipc.notifications, caller, right, recipient) {
+            |ntable|::ReserveOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+            |ntable|::ReserveOutcome::Ok { slot } -> lookup_ep(ipc, caller, ticket, bytes, recipient, slot)
+        }
+    }
+    machine lookup_ep(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        ticket: u64,
+        bytes: @[u8],
+        recipient: u64,
+        escrow_slot: u64
+    ) -> |table|::StatusOutcome reaches none {
+        transition |table|::ipc_check(ipc, caller, ticket, |table|::Right::Send) {
+            |table|::IndexOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+            |table|::IndexOutcome::Ok { index } -> check_bounds(ipc, index, bytes, recipient, escrow_slot)
+        }
+    }
+    machine check_bounds(
+        ipc: @mutable |table|::Ipc,
+        index: u64,
+        bytes: @[u8],
+        recipient: u64,
+        escrow_slot: u64
+    ) -> |table|::StatusOutcome reaches none {
+        transition {
+            index < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE -> commit(ipc, index, bytes, recipient, escrow_slot),
+            _ -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+        }
+    }
+    machine commit(
+        ipc: @mutable |table|::Ipc,
+        index: u64,
+        bytes: @[u8],
+        recipient: u64,
+        escrow_slot: u64
+    ) -> |table|::StatusOutcome
+    requires index < |table|::TOTAL_ENDPOINTS && bytes.length <= |table|::MAX_MESSAGE
+    reaches none {
+        let payload: [u8; 64] = |table|::copy_payload(bytes);
+        ipc.endpoints[index].message = |table|::Queued {
+            active: true,
+            bytes: payload,
+            len: bytes.length,
+            has_attachment: false,
+            attach_task: 0u64,
+            attach_slot: 0u64,
+            has_memory: false,
+            memory: 0u64,
+            mutable_memory: false,
+            has_notification: true,
+            notif_task: recipient,
+            notif_slot: escrow_slot,
+        };
+        |table|::mark_changed_receiver(ipc, recipient);
+        |table|::StatusOutcome::Ok
+    }
+}
+
+public machine ipc_notification_budget(ipc: @|table|::Ipc, caller: u64) -> [u64; 4] reaches none {
+    transition caller < |table|::MAX_TASKS {
+        true -> read_b(ipc, caller),
+        _ -> ([0u64, 0u64, |user|::NOTIFY_HANDLES, 0u64])
+    }
+    machine read_b(ipc: @|table|::Ipc, caller: u64) -> [u64; 4]
+    requires caller < |table|::MAX_TASKS
+    reaches none {
+        [
+            ipc.reservations[caller],
+            |nlife|::notifications_charged(@ipc.notifications, caller),
+            |user|::NOTIFY_HANDLES,
+            |ngrants|::notifications_handles(@ipc.notifications, caller)
+        ]
+    }
+}
