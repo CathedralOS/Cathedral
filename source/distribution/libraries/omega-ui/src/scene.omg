@@ -1,3 +1,4 @@
+use {omega}/language/core/numeric_policy/numeric_policy.omg;
 use context.omg;
 use types.omg;
 
@@ -15,39 +16,39 @@ use raster.omg;
 
 public data UiPaintCommand [copy] {
     source_node: i32;
-    x: i32 in Saturating;
-    y: i32 in Saturating;
-    width: i32 in Saturating;
-    height: i32 in Saturating;
+    x: i32 in |numeric_policy|::Saturating;
+    y: i32 in |numeric_policy|::Saturating;
+    width: i32 in |numeric_policy|::Saturating;
+    height: i32 in |numeric_policy|::Saturating;
     background: i32;
     border: i32;
-    border_width: i32 in Saturating;
-    radius: i32 in Saturating;
+    border_width: i32 in |numeric_policy|::Saturating;
+    radius: i32 in |numeric_policy|::Saturating;
 }
 public data UiScene {
     commands: [UiPaintCommand; 128];
     count: i32;
-    frame: i32 in Saturating;
-    text_generation: u64 in Wrapping;
+    frame: i32 in |numeric_policy|::Saturating;
+    text_generation: u64 in |numeric_policy|::Wrapping;
 }
 
-public machine prepare(active_scene: @mutable UiScene, ui_context: @|context|::UiContext) {
+public machine prepare(active_scene: @mutable UiScene, ui_context: @|context|::UiContext) terminates? {
     active_scene.count = 0;
     active_scene.frame = ui_context.frame;
     active_scene.text_generation = ui_context.text_store.generation;
     transition { _ -> scan(active_scene, ui_context, 0) }
-    machine scan(active_scene: @mutable UiScene, ui_context: @|context|::UiContext, index: i32) {
+    machine scan(active_scene: @mutable UiScene, ui_context: @|context|::UiContext, index: i32) terminates? {
         transition index >= 0 && index < ui_context.node_count && index < 128 { true -> node(active_scene, ui_context, index), _ -> done() }
     }
-    machine node(active_scene: @mutable UiScene, ui_context: @|context|::UiContext, index: i32) requires index >= 0 && index < 128 {
+    machine node(active_scene: @mutable UiScene, ui_context: @|context|::UiContext, index: i32) requires index >= 0 && index < 128 terminates? {
         let visible: bool = ui_context.nodes[index].style.background >= 0
-            || (ui_context.nodes[index].style.border >= 0 && ui_context.nodes[index].style.border_width > 0)
+            || (ui_context.nodes[index].style.border >= 0 && (ui_context.nodes[index].style.border_width as - |numeric_policy|::Saturating) > 0)
             || ui_context.nodes[index].content_kind > 0;
         let slot: i32 = active_scene.count;
-        transition visible && slot >= 0 && slot < 128 { true -> record(active_scene, ui_context, index, slot), _ -> scan(active_scene, ui_context, index + 1) }
+        transition slot >= 0 && slot < 128 && visible { true -> record(active_scene, ui_context, index, slot), _ -> scan(active_scene, ui_context, index + 1) }
     }
     machine record(active_scene: @mutable UiScene, ui_context: @|context|::UiContext, index: i32, slot: i32)
-    requires index >= 0 && index < 128 && slot >= 0 && slot < 128 {
+    requires index >= 0 && index < 128 && slot >= 0 && slot < 128 terminates? {
         let rectangle: |types|::Rect = |context|::paint_rect(ui_context, index);
         active_scene.commands[slot] = UiPaintCommand { source_node: index,
             x: rectangle.x, y: rectangle.y, width: rectangle.w, height: rectangle.h,
@@ -56,40 +57,40 @@ public machine prepare(active_scene: @mutable UiScene, ui_context: @|context|::U
         active_scene.count = slot + 1;
         transition { _ -> scan(active_scene, ui_context, index + 1) }
     }
-    machine done() {}
+    machine done() terminates? {}
 }
 
-public machine begin_band(active_scene: @UiScene, ui_context: @|context|::UiContext, pixels: @mutable [i32; 4096], band_y: i32) {
+public machine begin_band(active_scene: @UiScene, ui_context: @|context|::UiContext, pixels: @mutable [i32; 4096], band_y: i32) terminates? {
     |raster|::configure_for_context(ui_context, pixels, band_y);
-    let height: i32 in Saturating = |raster|::band_height(pixels, band_y);
+    let height: i32 in |numeric_policy|::Saturating = |raster|::band_height(pixels, band_y);
     transition height > 0 { true -> clear(ui_context, pixels, band_y, height), _ -> done() }
-    machine clear(ui_context: @|context|::UiContext, pixels: @mutable [i32; 4096], band_y: i32, height: i32 in Saturating) requires height > 0 {
-        pixels[4093] = (((band_y as i32 +Saturating) * ui_context.height) / height) as -Saturating;
+    machine clear(ui_context: @|context|::UiContext, pixels: @mutable [i32; 4096], band_y: i32, height: i32 in |numeric_policy|::Saturating) requires height > 0 terminates? {
+        pixels[4093] = (((band_y as i32 + |numeric_policy|::Saturating) * ui_context.height) / height) as - |numeric_policy|::Saturating;
         |raster|::clear_band_buffer(pixels, band_y, ui_context.theme.background);
     }
-    machine done() {}
+    machine done() terminates? {}
 }
 
 // Paint a surface and return its foreground node; -1 means the band is complete.
-public machine next(active_scene: @UiScene, ui_context: @|context|::UiContext, pixels: @mutable [i32; 4096], band_y: i32, cursor: @mutable i32) -> i32 {
+public machine next(active_scene: @UiScene, ui_context: @|context|::UiContext, pixels: @mutable [i32; 4096], band_y: i32, cursor: @mutable i32) -> i32 terminates? {
     transition active_scene.frame == ui_context.frame && active_scene.text_generation == ui_context.text_store.generation {
         true -> scan(active_scene, ui_context, pixels, band_y, cursor),
         _ -> (-1)
     }
-    machine scan(active_scene: @UiScene, ui_context: @|context|::UiContext, pixels: @mutable [i32; 4096], band_y: i32, cursor: @mutable i32) -> i32 {
+    machine scan(active_scene: @UiScene, ui_context: @|context|::UiContext, pixels: @mutable [i32; 4096], band_y: i32, cursor: @mutable i32) -> i32 terminates? {
         let index: i32 = $cursor;
         transition index >= 0 && index < active_scene.count && index < 128 { true -> command(active_scene, ui_context, pixels, band_y, cursor, index), _ -> (-1) }
     }
     machine command(active_scene: @UiScene, ui_context: @|context|::UiContext, pixels: @mutable [i32; 4096], band_y: i32, cursor: @mutable i32, index: i32) -> i32
-    requires index >= 0 && index < 128 {
+    requires index >= 0 && index < 128 terminates? {
         $cursor = index + 1;
         let command: UiPaintCommand = active_scene.commands[index];
-        let logical_y: i32 in Saturating = pixels[4093] as i32 +Saturating;
-        let visible: bool = band_y < 0 || (command.source_node != 0 && logical_y >= command.y - (2 as i32 +Saturating)
-            && logical_y <= command.y + command.height + (16 as i32 +Saturating));
+        let logical_y: i32 in |numeric_policy|::Saturating = pixels[4093] as i32 + |numeric_policy|::Saturating;
+        let visible: bool = band_y < 0 || (command.source_node != 0 && logical_y >= command.y - (2 as i32 + |numeric_policy|::Saturating)
+            && logical_y <= command.y + command.height + (16 as i32 + |numeric_policy|::Saturating));
         transition visible { true -> paint(pixels, band_y, command), _ -> scan(active_scene, ui_context, pixels, band_y, cursor) }
     }
-    machine paint(pixels: @mutable [i32; 4096], band_y: i32, command: UiPaintCommand) -> i32 {
+    machine paint(pixels: @mutable [i32; 4096], band_y: i32, command: UiPaintCommand) -> i32 terminates? {
         |raster|::draw_box_band(pixels, band_y, |types|::Rect { x: command.x, y: command.y, w: command.width, h: command.height },
             command.background, command.border, command.border_width, command.radius);
         command.source_node
