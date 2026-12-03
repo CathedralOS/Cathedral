@@ -1,0 +1,390 @@
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_core_notifications}/table.omg;
+use {cathedral_core_notifications}/readiness.omg;
+use {cathedral_core_notifications}/grants.omg;
+use {cathedral_core_notifications}/lifetime.omg;
+use {cathedral_core_notifications}/notifications.omg;
+
+data Triple [copy] {
+    ok: bool;
+    w: u64;
+    s: u64;
+    c: u64;
+}
+
+machine create_triple(n: @mutable |table|::Notifications, task: u64) -> Triple reaches none {
+    transition |notifications|::notifications_create(n, task) {
+        |table|::CreateOutcome::Ok { wait, signal, control } -> (Triple { ok: true, w: wait, s: signal, c: control }),
+        _ -> (Triple { ok: false, w: 0u64, s: 0u64, c: 0u64 })
+    }
+}
+
+machine grant_to(n: @mutable |table|::Notifications, from: u64, handle: u64, to: u64) -> u64 reaches none {
+    transition |grants|::notifications_reserve(n, from, handle, to) {
+        |table|::ReserveOutcome::Ok { slot } -> pub_slot(n, to, slot),
+        _ -> (0u64)
+    }
+    machine pub_slot(n: @mutable |table|::Notifications, to: u64, slot: u64) -> u64 reaches none {
+        transition |grants|::notifications_publish(n, to, slot) {
+            |table|::PublishOutcome::Ok { name } -> (name),
+            _ -> (0u64)
+        }
+    }
+}
+
+machine is_status_ok(o: |table|::StatusOutcome) -> bool reaches none {
+    transition o { |table|::StatusOutcome::Ok -> (true), _ -> (false) }
+}
+
+machine is_status_err(o: |table|::StatusOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::StatusOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+
+machine is_ready_val(o: |table|::ReadyOutcome, want: bool) -> bool reaches none {
+    transition o { |table|::ReadyOutcome::Ok { pending } -> (pending == want), _ -> (false) }
+}
+
+machine is_ready_err(o: |table|::ReadyOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::ReadyOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+
+machine is_wait_imm(o: |table|::WaitOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::WaitOutcome::Immediate { outcome } -> (outcome == want), _ -> (false) }
+}
+
+machine is_wait_reg(o: |table|::WaitOutcome) -> bool reaches none {
+    transition o { |table|::WaitOutcome::Registered -> (true), _ -> (false) }
+}
+
+machine is_wait_err(o: |table|::WaitOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::WaitOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+
+machine is_comp_some(o: |table|::CompleteOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::CompleteOutcome::Some { outcome } -> (outcome == want), _ -> (false) }
+}
+
+machine is_comp_none(o: |table|::CompleteOutcome) -> bool reaches none {
+    transition o { |table|::CompleteOutcome::None -> (true), _ -> (false) }
+}
+
+machine is_res_err(o: |table|::ReserveOutcome, want: u64) -> bool reaches none {
+    transition o { |table|::ReserveOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+
+// 1. mixed_observers_do_not_consume_or_survive_slot_reuse
+machine test_mixed_observers(n: @mutable |table|::Notifications) -> u64 reaches none {
+    let init_ok: bool = |table|::notifications_init(n, 2u64);
+    let t: Triple = create_triple(n, 0u64);
+    let peer: u64 = grant_to(n, 0u64, t.w, 1u64);
+    let ok1: bool = init_ok && t.ok && peer != 0u64
+        && is_ready_err(|readiness|::notifications_ready(n, 0u64, t.s), |user|::DENIED)
+        && is_status_ok(|readiness|::notifications_observe(n, 1u64, peer))
+        && is_status_ok(|notifications|::notifications_signal(n, 0u64, t.s, false))
+        && |notifications|::notifications_take_changed(n) == 2u32
+        && is_ready_val(|readiness|::notifications_ready(n, 1u64, peer), true)
+        && is_ready_val(|readiness|::notifications_ready(n, 1u64, peer), true)
+        && is_wait_imm(|notifications|::notifications_wait(n, 1u64, peer, true, 0u64, 0u64), |user|::NOTIFY_SIGNALED);
+    |readiness|::notifications_unobserve(n, 1u64);
+    let ok2: bool = is_status_ok(|notifications|::notifications_signal(n, 0u64, t.s, false))
+        && |notifications|::notifications_take_changed(n) == 0u32
+        && is_status_ok(|readiness|::notifications_observe(n, 1u64, peer))
+        && is_status_ok(|lifetime|::notifications_control(n, 0u64, t.c, |user|::NOTIFY_CLOSE))
+        && |notifications|::notifications_take_changed(n) == 2u32
+        && is_ready_err(|readiness|::notifications_ready(n, 1u64, peer), |user|::PEER_CLOSED);
+    |lifetime|::notifications_close_task(n, 1u64);
+    let fresh: Triple = create_triple(n, 0u64);
+    let ok3: bool = fresh.ok
+        && is_status_ok(|notifications|::notifications_signal(n, 0u64, fresh.s, false))
+        && |notifications|::notifications_take_changed(n) == 0u32
+        && is_ready_err(|readiness|::notifications_ready(n, 1u64, peer), |user|::BAD_HANDLE)
+        && is_ready_val(|readiness|::notifications_ready(n, 0u64, fresh.w), true);
+    transition {
+        !ok1 -> (101u64),
+        !ok2 -> (102u64),
+        !ok3 -> (103u64),
+        _ -> (0u64)
+    }
+}
+
+// 2. registration_orders_and_coalescing_never_lose_an_early_signal
+machine test_registration_and_coalescing(n: @mutable |table|::Notifications) -> u64 reaches none {
+    let r1: u64 = check_order(n, true);
+    let r2: u64 = check_order(n, false);
+    transition {
+        r1 != 0u64 -> (r1),
+        _ -> (r2)
+    }
+    machine check_order(n: @mutable |table|::Notifications, early: bool) -> u64 reaches none {
+        _ = |table|::notifications_init(n, 2u64);
+        let t: Triple = create_triple(n, 0u64);
+        let peer: u64 = grant_to(n, 0u64, t.s, 1u64);
+        let ok_early: bool = maybe_early(n, early, peer);
+        let w_out: |table|::WaitOutcome = |notifications|::notifications_wait(n, 0u64, t.w, true, 50u64, 0u64);
+        let ok_wait: bool = check_wait_step(n, early, peer, w_out);
+        let ok_tail: bool = is_wait_imm(|notifications|::notifications_wait(n, 0u64, t.w, true, 10u64, 10u64), |user|::NOTIFY_TIMED_OUT)
+            && is_status_ok(|notifications|::notifications_signal(n, 1u64, peer, false))
+            && is_wait_imm(|notifications|::notifications_wait(n, 0u64, t.w, true, 10u64, 10u64), |user|::NOTIFY_SIGNALED);
+        transition {
+            !(t.ok && peer != 0u64 && ok_early) -> (201u64),
+            !ok_wait -> (202u64),
+            !ok_tail -> (203u64),
+            _ -> (0u64)
+        }
+    }
+    machine maybe_early(n: @mutable |table|::Notifications, early: bool, peer: u64) -> bool reaches none {
+        transition early {
+            true -> (is_status_ok(|notifications|::notifications_signal(n, 1u64, peer, false))
+                && is_status_ok(|notifications|::notifications_signal(n, 1u64, peer, true))),
+            _ -> (true)
+        }
+    }
+    machine check_wait_step(n: @mutable |table|::Notifications, early: bool, peer: u64, w_out: |table|::WaitOutcome) -> bool reaches none {
+        transition early {
+            true -> is_wait_imm(w_out, |user|::NOTIFY_SIGNALED),
+            _ -> (is_wait_reg(w_out)
+                && is_status_ok(|notifications|::notifications_signal(n, 1u64, peer, false))
+                && is_comp_some(|notifications|::notifications_complete(n, 0u64, 0u64), |user|::NOTIFY_SIGNALED))
+        }
+    }
+}
+
+// 3. wake_one_all_and_completion_races_have_one_winner
+machine test_wake_one_all_and_races(n: @mutable |table|::Notifications) -> u64 reaches none {
+    _ = |table|::notifications_init(n, 3u64);
+    let t1: Triple = create_triple(n, 0u64);
+    let w1: u64 = grant_to(n, 0u64, t1.w, 1u64);
+    let w2: u64 = grant_to(n, 0u64, t1.w, 2u64);
+    let ok1: bool = t1.ok && w1 != 0u64 && w2 != 0u64
+        && is_wait_reg(|notifications|::notifications_wait(n, 1u64, w1, true, 10u64, 0u64))
+        && is_wait_reg(|notifications|::notifications_wait(n, 2u64, w2, true, 10u64, 0u64))
+        && is_status_ok(|notifications|::notifications_signal(n, 0u64, t1.s, false))
+        && |notifications|::notifications_take_changed(n) == 2u32
+        && is_status_ok(|lifetime|::notifications_control(n, 0u64, t1.c, |user|::NOTIFY_CLOSE))
+        && is_comp_some(|notifications|::notifications_complete(n, 1u64, 10u64), |user|::NOTIFY_SIGNALED)
+        && is_comp_some(|notifications|::notifications_complete(n, 2u64, 10u64), |user|::NOTIFY_CLOSED)
+        && is_status_err(|notifications|::notifications_signal(n, 0u64, t1.s, false), |user|::PEER_CLOSED);
+
+    let t2: Triple = create_triple(n, 0u64);
+    let u1: u64 = grant_to(n, 0u64, t2.w, 1u64);
+    let u2: u64 = grant_to(n, 0u64, t2.w, 2u64);
+    let ok2: bool = t2.ok && u1 != 0u64 && u2 != 0u64
+        && is_wait_reg(|notifications|::notifications_wait(n, 1u64, u1, true, 10u64, 0u64))
+        && is_wait_reg(|notifications|::notifications_wait(n, 2u64, u2, true, 10u64, 0u64))
+        && is_status_ok(|notifications|::notifications_signal(n, 0u64, t2.s, true))
+        && is_status_ok(|lifetime|::notifications_control(n, 0u64, t2.c, |user|::NOTIFY_CANCEL_WAITS))
+        && is_comp_some(|notifications|::notifications_complete(n, 1u64, 10u64), |user|::NOTIFY_SIGNALED)
+        && is_comp_some(|notifications|::notifications_complete(n, 2u64, 10u64), |user|::NOTIFY_SIGNALED)
+        && is_wait_imm(|notifications|::notifications_wait(n, 0u64, t2.w, true, 10u64, 10u64), |user|::NOTIFY_TIMED_OUT)
+        && is_wait_reg(|notifications|::notifications_wait(n, 1u64, u1, true, 20u64, 10u64))
+        && is_comp_some(|notifications|::notifications_complete(n, 1u64, 20u64), |user|::NOTIFY_TIMED_OUT)
+        && is_status_ok(|notifications|::notifications_signal(n, 0u64, t2.s, false))
+        && is_wait_imm(|notifications|::notifications_wait(n, 1u64, u1, false, 0u64, 20u64), |user|::NOTIFY_SIGNALED);
+
+    transition {
+        !ok1 -> (301u64),
+        !ok2 -> (302u64),
+        _ -> (0u64)
+    }
+}
+
+// 4. combined_call_distinguishes_pre_signal_errors_from_wait_outcomes
+machine test_signal_and_wait(n: @mutable |table|::Notifications) -> u64 reaches none {
+    _ = |table|::notifications_init(n, 2u64);
+    let req: Triple = create_triple(n, 0u64);
+    let rep: Triple = create_triple(n, 0u64);
+    let ok1: bool = req.ok && rep.ok
+        && is_wait_err(|notifications|::notifications_signal_and_wait(n, 0u64, req.s, rep.s, true, 0u64, 0u64), |user|::DENIED)
+        && is_wait_imm(|notifications|::notifications_wait(n, 0u64, req.w, true, 0u64, 0u64), |user|::NOTIFY_TIMED_OUT)
+        && is_wait_imm(|notifications|::notifications_signal_and_wait(n, 0u64, req.s, rep.w, true, 0u64, 0u64), |user|::NOTIFY_TIMED_OUT)
+        && is_wait_imm(|notifications|::notifications_wait(n, 0u64, req.w, false, 0u64, 0u64), |user|::NOTIFY_SIGNALED)
+        && is_status_ok(|notifications|::notifications_signal(n, 0u64, rep.s, false))
+        && is_wait_imm(|notifications|::notifications_signal_and_wait(n, 0u64, req.s, rep.w, false, 0u64, 0u64), |user|::NOTIFY_SIGNALED)
+        && is_wait_imm(|notifications|::notifications_wait(n, 0u64, req.w, false, 0u64, 0u64), |user|::NOTIFY_SIGNALED);
+    let ctrl: u64 = grant_to(n, 0u64, rep.c, 1u64);
+    let ok2: bool = ctrl != 0u64
+        && is_wait_reg(|notifications|::notifications_signal_and_wait(n, 0u64, req.s, rep.w, false, 0u64, 0u64))
+        && is_status_ok(|lifetime|::notifications_control(n, 1u64, ctrl, |user|::NOTIFY_CLOSE))
+        && is_comp_some(|notifications|::notifications_complete(n, 0u64, 0u64), |user|::NOTIFY_CLOSED)
+        && is_wait_imm(|notifications|::notifications_wait(n, 0u64, req.w, false, 0u64, 0u64), |user|::NOTIFY_SIGNALED);
+    transition {
+        !ok1 -> (401u64),
+        !ok2 -> (402u64),
+        _ -> (0u64)
+    }
+}
+
+// 5. cancellation_and_withdrawal_preserve_other_rights_and_completion_pins
+machine test_cancel_withdraw_and_pins(n: @mutable |table|::Notifications) -> u64 reaches none {
+    _ = |table|::notifications_init(n, 2u64);
+    let t1: Triple = create_triple(n, 0u64);
+    let peer: u64 = grant_to(n, 0u64, t1.w, 1u64);
+    let ok1: bool = t1.ok && peer != 0u64
+        && is_wait_reg(|notifications|::notifications_wait(n, 1u64, peer, false, 0u64, 0u64))
+        && is_status_ok(|lifetime|::notifications_control(n, 0u64, t1.c, |user|::NOTIFY_CANCEL_WAITS))
+        && is_comp_some(|notifications|::notifications_complete(n, 1u64, 0u64), |user|::NOTIFY_CANCELLED)
+        && is_wait_reg(|notifications|::notifications_wait(n, 1u64, peer, false, 0u64, 0u64))
+        && is_status_ok(|lifetime|::notifications_control(n, 0u64, t1.c, |user|::NOTIFY_WITHDRAW_WAITS))
+        && is_comp_some(|notifications|::notifications_complete(n, 1u64, 0u64), |user|::NOTIFY_REVOKED)
+        && is_wait_err(|notifications|::notifications_wait(n, 1u64, peer, false, 0u64, 0u64), |user|::REVOKED)
+        && is_status_ok(|notifications|::notifications_signal(n, 0u64, t1.s, false));
+
+    let t2: Triple = create_triple(n, 0u64);
+    let ok2: bool = t2.ok
+        && is_wait_reg(|notifications|::notifications_wait(n, 0u64, t2.w, false, 0u64, 0u64))
+        && is_status_ok(|grants|::notifications_drop_handle(n, 0u64, t2.w))
+        && is_status_ok(|grants|::notifications_drop_handle(n, 0u64, t2.s))
+        && is_status_ok(|grants|::notifications_drop_handle(n, 0u64, t2.c))
+        && |lifetime|::notifications_charged(n, 0u64) == 2u64
+        && is_comp_some(|notifications|::notifications_complete(n, 0u64, 0u64), |user|::NOTIFY_REVOKED)
+        && |lifetime|::notifications_charged(n, 0u64) == 1u64;
+
+    transition {
+        !ok1 -> (501u64),
+        !ok2 -> (502u64),
+        _ -> (0u64)
+    }
+}
+
+// 6. rights_are_scoped_and_names_survive_task_and_object_reuse
+machine test_rights_scoping_and_reuse(n: @mutable |table|::Notifications) -> u64 reaches none {
+    _ = |table|::notifications_init(n, 2u64);
+    let t: Triple = create_triple(n, 0u64);
+    let ok1: bool = t.ok
+        && is_status_err(|notifications|::notifications_signal(n, 1u64, t.s, false), |user|::BAD_HANDLE)
+        && is_status_err(|notifications|::notifications_signal(n, 0u64, t.w, false), |user|::DENIED)
+        && is_status_err(|lifetime|::notifications_control(n, 0u64, t.s, 0u64), |user|::DENIED)
+        && is_status_err(|lifetime|::notifications_control(n, 0u64, t.c, 99u64), |user|::INVALID_ARGUMENT);
+    let peer: u64 = grant_to(n, 0u64, t.s, 1u64);
+    |lifetime|::notifications_close_task(n, 0u64);
+    let ok2: bool = peer != 0u64
+        && |lifetime|::notifications_charged(n, 0u64) == 1u64
+        && is_status_ok(|notifications|::notifications_signal(n, 1u64, peer, false));
+    let newer: Triple = create_triple(n, 0u64);
+    let ok3: bool = newer.ok
+        && is_status_err(|grants|::notifications_drop_handle(n, 0u64, t.w), |user|::BAD_HANDLE)
+        && is_status_err(|grants|::notifications_drop_handle(n, 0u64, t.s), |user|::BAD_HANDLE)
+        && is_status_err(|grants|::notifications_drop_handle(n, 0u64, t.c), |user|::BAD_HANDLE)
+        && newer.w > t.c && newer.s > t.c && newer.c > t.c
+        && is_status_ok(|grants|::notifications_drop_handle(n, 1u64, peer))
+        && |lifetime|::notifications_charged(n, 0u64) == 1u64;
+    |lifetime|::notifications_close_task(n, 0u64);
+    let ok4: bool = |lifetime|::notifications_charged(n, 0u64) == 0u64;
+    transition {
+        !ok1 -> (601u64),
+        !ok2 -> (602u64),
+        !ok3 -> (603u64),
+        !ok4 -> (604u64),
+        _ -> (0u64)
+    }
+}
+
+// 7. full_recipient_table_and_withdrawal_do_not_publish_new_authority + clock wrap
+machine test_escrow_full_table_and_wrap(n: @mutable |table|::Notifications) -> u64 reaches none {
+    _ = |table|::notifications_init(n, 2u64);
+    let t: Triple = create_triple(n, 0u64);
+    let res: |table|::ReserveOutcome = |grants|::notifications_reserve(n, 0u64, t.w, 1u64);
+    transition res {
+        |table|::ReserveOutcome::Ok { slot } -> verify_escrow(n, t, slot),
+        _ -> (700u64)
+    }
+    machine verify_escrow(n: @mutable |table|::Notifications, t: Triple, slot: u64) -> u64 reaches none {
+        transition slot < |table|::NOTIFY_HANDLES {
+            true -> check_escrow(n, t, slot),
+            _ -> (701u64)
+        }
+    }
+    machine check_escrow(n: @mutable |table|::Notifications, t: Triple, slot: u64) -> u64
+    requires slot < |table|::NOTIFY_HANDLES
+    reaches none {
+        let reserved_name: u64 = n.grants[1].slots[slot].name;
+        let ok1: bool = is_wait_err(|notifications|::notifications_wait(n, 1u64, reserved_name, false, 0u64, 0u64), |user|::BAD_HANDLE)
+            && is_status_ok(|lifetime|::notifications_control(n, 0u64, t.c, |user|::NOTIFY_WITHDRAW_WAITS));
+        let pub_out: |table|::PublishOutcome = |grants|::notifications_publish(n, 1u64, slot);
+        let installed: u64 = unwrap_pub(pub_out);
+        let ok2: bool = installed == reserved_name
+            && is_wait_err(|notifications|::notifications_wait(n, 1u64, installed, false, 0u64, 0u64), |user|::REVOKED)
+            && is_res_err(|grants|::notifications_reserve(n, 0u64, t.w, 1u64), |user|::REVOKED);
+        let ok_fill: bool = fill_recipient(n, t.s, 1u64);
+        let ok3: bool = ok_fill
+            && is_res_err(|grants|::notifications_reserve(n, 0u64, t.s, 1u64), |user|::NO_MEMORY)
+            && |grants|::notifications_handles(n, 0u64) == 3u64
+            && |grants|::notifications_handles(n, 1u64) == |table|::NOTIFY_HANDLES
+            && |lifetime|::notifications_charged(n, 0u64) == 1u64;
+        |lifetime|::notifications_close_task(n, 0u64);
+        let ok4: bool = |lifetime|::notifications_charged(n, 0u64) == 1u64;
+        |lifetime|::notifications_close_task(n, 1u64);
+        let ok5: bool = |lifetime|::notifications_charged(n, 0u64) == 0u64
+            && |grants|::notifications_handles(n, 1u64) == 0u64;
+
+        // Clock-wrap deadline expiry: near u64::MAX -> 1 not due -> 2 due.
+        let t_wrap: Triple = create_triple(n, 0u64);
+        let near_max: u64 = 0xfffffffffffffffdu64;
+        let ok6: bool = t_wrap.ok
+            && is_wait_reg(|notifications|::notifications_wait(n, 0u64, t_wrap.w, true, 2u64, near_max))
+            && is_comp_none(|notifications|::notifications_complete(n, 0u64, 1u64))
+            && is_comp_some(|notifications|::notifications_complete(n, 0u64, 2u64), |user|::NOTIFY_TIMED_OUT);
+
+        transition {
+            !ok1 -> (702u64),
+            !ok2 -> (703u64),
+            !ok3 -> (704u64),
+            !ok4 -> (705u64),
+            !ok5 -> (706u64),
+            !ok6 -> (707u64),
+            _ -> (0u64)
+        }
+    }
+    machine unwrap_pub(o: |table|::PublishOutcome) -> u64 reaches none {
+        transition o { |table|::PublishOutcome::Ok { name } -> (name), _ -> (0u64) }
+    }
+    machine fill_recipient(n: @mutable |table|::Notifications, sig: u64, i: u64) -> bool
+    requires i <= |table|::NOTIFY_HANDLES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+        transition i < |table|::NOTIFY_HANDLES {
+            true -> step_fill(n, sig, i),
+            _ -> (true)
+        }
+    }
+    machine step_fill(n: @mutable |table|::Notifications, sig: u64, i: u64) -> bool
+    requires i < |table|::NOTIFY_HANDLES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+        let h: u64 = grant_to(n, 0u64, sig, 1u64);
+        transition h != 0u64 {
+            true -> fill_recipient(n, sig, i + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+machine run_all() -> u64 reaches none {
+    let mutable n: |table|::Notifications;
+    let r1: u64 = test_mixed_observers(@mutable n);
+    let r2: u64 = test_registration_and_coalescing(@mutable n);
+    let r3: u64 = test_wake_one_all_and_races(@mutable n);
+    let r4: u64 = test_signal_and_wait(@mutable n);
+    let r5: u64 = test_cancel_withdraw_and_pins(@mutable n);
+    let r6: u64 = test_rights_scoping_and_reuse(@mutable n);
+    let r7: u64 = test_escrow_full_table_and_wrap(@mutable n);
+    transition {
+        r1 != 0u64 -> (r1),
+        r2 != 0u64 -> (r2),
+        r3 != 0u64 -> (r3),
+        r4 != 0u64 -> (r4),
+        r5 != 0u64 -> (r5),
+        r6 != 0u64 -> (r6),
+        _ -> (r7)
+    }
+}
+
+public machine entry() reaches none crashes? Trap {
+    transition run_all() {
+        0u64 -> ok(),
+        _ -> fail()
+    }
+    machine ok() reaches none {}
+    machine fail() reaches none crashes Trap { crash Trap; }
+}

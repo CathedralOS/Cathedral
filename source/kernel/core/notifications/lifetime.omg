@@ -1,0 +1,152 @@
+// Notification lifecycle control, grant drop, charge queries, and full task
+// teardown matching source-rs/kernel/core/notifications/lifetime.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use table.omg;
+
+public machine notifications_charged(n: @|table|::Notifications, account: u64) -> u64 reaches none {
+    transition account < |table|::MAX_TASKS {
+        true -> read_charge(n, account),
+        _ -> (0u64)
+    }
+    machine read_charge(n: @|table|::Notifications, account: u64) -> u64
+    requires account < |table|::MAX_TASKS
+    reaches none {
+        n.charges[account]
+    }
+}
+
+public machine notifications_control(
+    n: @mutable |table|::Notifications,
+    task: u64,
+    handle: u64,
+    action: u64
+) -> |table|::StatusOutcome reaches none {
+    transition action > |user|::NOTIFY_CANCEL_WAITS {
+        true -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+        _ -> check_ctrl(n, task, handle, action)
+    }
+    machine check_ctrl(
+        n: @mutable |table|::Notifications,
+        task: u64,
+        handle: u64,
+        action: u64
+    ) -> |table|::StatusOutcome reaches none {
+        transition |table|::check_right(n, task, handle, |table|::Right::Control) {
+            |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { slot, grant } -> apply_ctrl(n, grant.object, action)
+        }
+    }
+    machine apply_ctrl(
+        n: @mutable |table|::Notifications,
+        obj_idx: u64,
+        action: u64
+    ) -> |table|::StatusOutcome reaches none {
+        transition obj_idx < |table|::MAX_OBJECTS {
+            true -> mutate_obj(n, obj_idx, action),
+            _ -> (|table|::StatusOutcome::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+    machine mutate_obj(
+        n: @mutable |table|::Notifications,
+        obj_idx: u64,
+        action: u64
+    ) -> |table|::StatusOutcome
+    requires obj_idx < |table|::MAX_OBJECTS
+    reaches none {
+        let outcome: u64 = update_flags(n, obj_idx, action);
+        let obs: u32 = n.objects[obj_idx].observers;
+        let waiters: u32 = n.objects[obj_idx].waiters;
+        n.changed = n.changed | obs;
+        |table|::finish_set(n, obj_idx, waiters, outcome);
+        |table|::StatusOutcome::Ok
+    }
+    machine update_flags(n: @mutable |table|::Notifications, obj_idx: u64, action: u64) -> u64
+    requires obj_idx < |table|::MAX_OBJECTS
+    reaches none {
+        transition {
+            action == |user|::NOTIFY_CLOSE -> do_close(n, obj_idx),
+            action == |user|::NOTIFY_WITHDRAW_WAITS -> do_withdraw(n, obj_idx),
+            _ -> (|user|::NOTIFY_CANCELLED)
+        }
+    }
+    machine do_close(n: @mutable |table|::Notifications, obj_idx: u64) -> u64
+    requires obj_idx < |table|::MAX_OBJECTS
+    reaches none {
+        n.objects[obj_idx].closed = true;
+        n.objects[obj_idx].pending = false;
+        |user|::NOTIFY_CLOSED
+    }
+    machine do_withdraw(n: @mutable |table|::Notifications, obj_idx: u64) -> u64
+    requires obj_idx < |table|::MAX_OBJECTS
+    reaches none {
+        n.objects[obj_idx].withdrawn = true;
+        n.objects[obj_idx].pending = false;
+        |user|::NOTIFY_REVOKED
+    }
+}
+
+public machine notifications_drop_grant(n: @mutable |table|::Notifications, task: u64, slot: u64) reaches none {
+    |table|::drop_grant_slot(n, task, slot);
+}
+
+public machine notifications_close_task(n: @mutable |table|::Notifications, task: u64) reaches none {
+    transition task < n.tasks && n.tasks <= |table|::MAX_TASKS {
+        true -> do_close(n, task),
+        _ -> done()
+    }
+    machine do_close(n: @mutable |table|::Notifications, task: u64)
+    requires task < |table|::MAX_TASKS
+    reaches none {
+        |table|::unobserve_task(n, task);
+        clear_wait(n, task);
+        n.changed = n.changed & |table|::bit_not_u32(|table|::task_bit(task));
+        drop_all_grants(n, task, 0u64);
+    }
+    machine clear_wait(n: @mutable |table|::Notifications, task: u64)
+    requires task < |table|::MAX_TASKS
+    reaches none {
+        let w: |table|::Wait = n.waits[task];
+        transition w.active {
+            true -> drop_wait(n, task, w.object),
+            _ -> done()
+        }
+    }
+    machine drop_wait(n: @mutable |table|::Notifications, task: u64, obj_idx: u64)
+    requires task < |table|::MAX_TASKS
+    reaches none {
+        n.waits[task].active = false;
+        clear_waiter_bit(n, task, obj_idx);
+        |table|::unref_object(n, obj_idx);
+    }
+    machine clear_waiter_bit(n: @mutable |table|::Notifications, task: u64, obj_idx: u64)
+    requires task < |table|::MAX_TASKS
+    reaches none {
+        transition obj_idx < |table|::MAX_OBJECTS {
+            true -> mask_waiter(n, task, obj_idx),
+            _ -> done()
+        }
+    }
+    machine mask_waiter(n: @mutable |table|::Notifications, task: u64, obj_idx: u64)
+    requires task < |table|::MAX_TASKS && obj_idx < |table|::MAX_OBJECTS
+    reaches none {
+        n.objects[obj_idx].waiters = n.objects[obj_idx].waiters & |table|::bit_not_u32(|table|::task_bit(task));
+    }
+    machine drop_all_grants(n: @mutable |table|::Notifications, task: u64, s: u64)
+    requires task < |table|::MAX_TASKS && s <= |table|::NOTIFY_HANDLES
+    reaches none
+    terminates by s -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+        transition s < |table|::NOTIFY_HANDLES {
+            true -> step_drop(n, task, s),
+            _ -> done()
+        }
+    }
+    machine step_drop(n: @mutable |table|::Notifications, task: u64, s: u64)
+    requires task < |table|::MAX_TASKS && s < |table|::NOTIFY_HANDLES
+    reaches none
+    terminates by s -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+        |table|::drop_grant_slot(n, task, s);
+        drop_all_grants(n, task, s + 1u64)
+    }
+    machine done() reaches none {}
+}

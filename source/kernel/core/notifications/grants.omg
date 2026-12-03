@@ -1,0 +1,148 @@
+// Caller-local handle names and checked recipient escrow; source retains
+// delegated rights and funding stays with the creator's account.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_core_scheduler}/names.omg;
+use table.omg;
+
+public machine notifications_handles(n: @|table|::Notifications, task: u64) -> u64 reaches none {
+    transition task < n.tasks && n.tasks <= |table|::MAX_TASKS {
+        true -> count(n, task, 0u64, 0u64),
+        _ -> (0u64)
+    }
+    machine count(n: @|table|::Notifications, task: u64, s: u64, acc: u64) -> u64
+    requires task < |table|::MAX_TASKS && s <= |table|::NOTIFY_HANDLES && acc <= s
+    reaches none
+    terminates by s -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+        transition s < |table|::NOTIFY_HANDLES {
+            true -> step(n, task, s, acc),
+            _ -> (acc)
+        }
+    }
+    machine step(n: @|table|::Notifications, task: u64, s: u64, acc: u64) -> u64
+    requires task < |table|::MAX_TASKS && s < |table|::NOTIFY_HANDLES && acc <= s
+    reaches none
+    terminates by s -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+        transition n.grants[task].slots[s].active {
+            true -> count(n, task, s + 1u64, acc + 1u64),
+            _ -> count(n, task, s + 1u64, acc)
+        }
+    }
+}
+
+public machine notifications_reserve(
+    n: @mutable |table|::Notifications,
+    task: u64,
+    handle: u64,
+    recipient: u64
+) -> |table|::ReserveOutcome reaches none {
+    transition |table|::lookup_visible(n, task, handle) {
+        |table|::LookupOutcome::Err { code } -> (|table|::ReserveOutcome::Err { code: code }),
+        |table|::LookupOutcome::Ok { slot, grant } -> check_source(n, task, handle, grant.right, recipient)
+    }
+    machine check_source(
+        n: @mutable |table|::Notifications,
+        task: u64,
+        handle: u64,
+        right: |table|::Right,
+        recipient: u64
+    ) -> |table|::ReserveOutcome reaches none {
+        transition |table|::check_right(n, task, handle, right) {
+            |table|::LookupOutcome::Err { code } -> (|table|::ReserveOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { slot, grant } -> find_dest(n, grant, recipient)
+        }
+    }
+    machine find_dest(
+        n: @mutable |table|::Notifications,
+        src: |table|::Grant,
+        recipient: u64
+    ) -> |table|::ReserveOutcome reaches none {
+        transition |table|::vacant_one(n, recipient) {
+            |table|::VacantOneOutcome::Err { code } -> (|table|::ReserveOutcome::Err { code: code }),
+            |table|::VacantOneOutcome::Ok { slot } -> mint_dest(n, src, recipient, slot)
+        }
+    }
+    machine mint_dest(
+        n: @mutable |table|::Notifications,
+        src: |table|::Grant,
+        recipient: u64,
+        dest_slot: u64
+    ) -> |table|::ReserveOutcome reaches none {
+        transition |names|::names_mint(@mutable n.names, recipient) {
+            |names|::MintOutcome::Err { code } -> (|table|::ReserveOutcome::Err { code: code }),
+            |names|::MintOutcome::Ok { name } -> install(n, src, recipient, dest_slot, name)
+        }
+    }
+    machine install(
+        n: @mutable |table|::Notifications,
+        src: |table|::Grant,
+        recipient: u64,
+        dest_slot: u64,
+        name: u64
+    ) -> |table|::ReserveOutcome reaches none {
+        transition {
+            recipient < |table|::MAX_TASKS && dest_slot < |table|::NOTIFY_HANDLES && src.object < |table|::MAX_OBJECTS -> write_escrow(n, src, recipient, dest_slot, name),
+            _ -> (|table|::ReserveOutcome::Err { code: |user|::NO_MEMORY })
+        }
+    }
+    machine write_escrow(
+        n: @mutable |table|::Notifications,
+        src: |table|::Grant,
+        recipient: u64,
+        dest_slot: u64,
+        name: u64
+    ) -> |table|::ReserveOutcome
+    requires recipient < |table|::MAX_TASKS && dest_slot < |table|::NOTIFY_HANDLES && src.object < |table|::MAX_OBJECTS
+    reaches none {
+        n.grants[recipient].slots[dest_slot] = |table|::Grant {
+            active: true,
+            name: name,
+            object: src.object,
+            right: src.right,
+            visible: false,
+        };
+        n.objects[src.object].references = n.objects[src.object].references +% 1u64;
+        |table|::ReserveOutcome::Ok { slot: dest_slot }
+    }
+}
+
+public machine notifications_publish(
+    n: @mutable |table|::Notifications,
+    recipient: u64,
+    slot: u64
+) -> |table|::PublishOutcome reaches none {
+    transition {
+        recipient < n.tasks && n.tasks <= |table|::MAX_TASKS && slot < |table|::NOTIFY_HANDLES -> do_pub(n, recipient, slot),
+        _ -> (|table|::PublishOutcome::Err { code: |user|::BAD_HANDLE })
+    }
+    machine do_pub(n: @mutable |table|::Notifications, recipient: u64, slot: u64) -> |table|::PublishOutcome
+    requires recipient < |table|::MAX_TASKS && slot < |table|::NOTIFY_HANDLES
+    reaches none {
+        let g: |table|::Grant = n.grants[recipient].slots[slot];
+        transition g.active && !g.visible {
+            true -> make_visible(n, recipient, slot, g.name),
+            _ -> (|table|::PublishOutcome::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+    machine make_visible(n: @mutable |table|::Notifications, recipient: u64, slot: u64, name: u64) -> |table|::PublishOutcome
+    requires recipient < |table|::MAX_TASKS && slot < |table|::NOTIFY_HANDLES
+    reaches none {
+        n.grants[recipient].slots[slot].visible = true;
+        |table|::PublishOutcome::Ok { name: name }
+    }
+}
+
+public machine notifications_drop_handle(
+    n: @mutable |table|::Notifications,
+    task: u64,
+    handle: u64
+) -> |table|::StatusOutcome reaches none {
+    transition |table|::lookup_visible(n, task, handle) {
+        |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+        |table|::LookupOutcome::Ok { slot, grant } -> do_drop(n, task, slot)
+    }
+    machine do_drop(n: @mutable |table|::Notifications, task: u64, slot: u64) -> |table|::StatusOutcome reaches none {
+        |table|::drop_grant_slot(n, task, slot);
+        |table|::StatusOutcome::Ok
+    }
+}
