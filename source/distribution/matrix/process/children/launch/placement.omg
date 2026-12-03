@@ -1,12 +1,11 @@
 // After admission, place and publish the child, or describe the failure.
 // launch/completion retains refusal while lifecycle collects the failed child.
-use {protocol}/main.omg;
-use {protocol}/matrix.omg;
+use {omega}/language/core/nat.omg;
+use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
 use {runtime}/kernel.omg;
 use {runtime}/time.omg;
 use {policy}/children/launch/resources/surfaces.omg;
-use {policy}/children/launch/admission.omg;
 use {world}/level.omg;
 use {world}/surfaces.omg as world_surfaces;
 use {world}/launches.omg;
@@ -18,99 +17,102 @@ use selection.omg;
 use {connections}/presentation.omg;
 
 // The ranks the policy allotted or the slot's standing count; then the owner's placement.
-public machine place(gate: &|kernel|::Gate, context: &mut |shared_state|::State, requester: u64 [0..=4], incarnation: u64, slot: u64 [0..=4], object: u64) -> |presentation|::Submission
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine place(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, requester: u64, incarnation: u64, slot: u64, object: u64) -> |presentation|::Submission
+ reaches none requires requester <= 4u64 && slot <= 4u64 blocks? terminates? {
     let standing: u64 = context.policies[slot].surfaces;
     let allotted: u64 = context.launch.plan.surfaces;
     let allowance: u64 = context.world.allowance;
     let ranged: u64 = range_for(context, slot, standing, allotted, allowance);
     transition ranged == 0u64 {
-        true -> block located(gate, context, requester, incarnation, slot, object)
+        true -> blocks? located(gate, context, requester, incarnation, slot, object),
         _ -> failed(gate, context, slot, 9u64, ranged)
     }
 }
-machine located(gate: &|kernel|::Gate, context: &mut |shared_state|::State, requester: u64 [0..=4], incarnation: u64, slot: u64 [0..=4], object: u64) -> |presentation|::Submission
-    reaches |kernel|::Kernel {
+machine located(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, requester: u64, incarnation: u64, slot: u64, object: u64) -> |presentation|::Submission
+ reaches none requires requester <= 4u64 && slot <= 4u64 blocks? terminates? {
     let placed: bool = context.policies[slot].placed;
     let rect: |geometry|::Rect = |geometry|::Rect { x: context.policies[slot].x, y: context.policies[slot].y, width: context.policies[slot].width,
         height: context.policies[slot].height };
     let keys: u64 = context.policies[slot].keys;
     transition placed {
-        true -> block positioned(gate, context, requester, incarnation, slot, rect, keys, object)
-        _ -> block presented(gate, context, requester, incarnation, slot, object)
+        true -> blocks? positioned(gate, context, requester, incarnation, slot, rect, keys, object),
+        _ -> blocks? presented(gate, context, requester, incarnation, slot, object)
     }
 }
-machine positioned(gate: &|kernel|::Gate, context: &mut |shared_state|::State, requester: u64 [0..=4], incarnation: u64, slot: u64 [0..=4], rect: |geometry|::Rect, keys: u64,
-    object: u64) -> |presentation|::Submission reaches |kernel|::Kernel {
-    let status: u64 = |level|::place(&mut context.world, slot, rect, keys);
+machine positioned(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, requester: u64, incarnation: u64, slot: u64, rect: |geometry|::Rect, keys: u64,
+    object: u64) -> |presentation|::Submission reaches none requires requester <= 4u64 && slot <= 4u64 blocks? terminates? {
+    let status: u64 = |level|::place(@mutable context.world, slot, rect, keys);
     transition status == 0u64 {
-        true -> block presented(gate, context, requester, incarnation, slot, object)
+        true -> blocks? presented(gate, context, requester, incarnation, slot, object),
         _ -> failed(gate, context, slot, 10u64, status)
     }
 }
 // In a workspace an app joins the catalogue and becomes the active one; a
 // scene that cannot switch takes the new app back down.
-machine presented(gate: &|kernel|::Gate, context: &mut |shared_state|::State, requester: u64 [0..=4], incarnation: u64, slot: u64 [0..=4], object: u64) -> |presentation|::Submission
-    reaches |kernel|::Kernel {
+machine presented(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, requester: u64, incarnation: u64, slot: u64, object: u64) -> |presentation|::Submission
+ reaches none requires requester <= 4u64 && slot <= 4u64 blocks? terminates? {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
-    block settled_control(gate, context, slot, tick);
+    blocks? settled_control(gate, context, slot, tick);
     transition {
-        context.retire_after_present[slot] -> failed(gate, context, slot, 11u64, |kernel|::PEER_CLOSED)
-        context.desktop && slot >= 1u64 && slot <= 3u64 -> staged(gate, context, slot, object)
+        context.retire_after_present[slot] -> failed(gate, context, slot, 11u64, |kernel|::PEER_CLOSED),
+        context.desktop && slot >= 1u64 && slot <= 3u64 -> staged(gate, context, slot, object),
         _ -> (|presentation|::Submission::Answer { words: receipt(context, requester, incarnation, slot) })
     }
 }
-machine staged(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], object: u64) -> |presentation|::Submission reaches |kernel|::Kernel {
+machine staged(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, object: u64) -> |presentation|::Submission reaches none requires slot <= 4u64 {
     let status: u64 = |workspace|::prepare_launch(context, slot, object);
     transition status == 0u64 {
-        true -> switching(gate, context, slot)
+        true -> switching(gate, context, slot),
         _ -> failed(gate, context, slot, 11u64, status)
     }
 }
-machine switching(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4]) -> |presentation|::Submission reaches |kernel|::Kernel {
+machine switching(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) -> |presentation|::Submission reaches none requires slot <= 4u64 {
     let status: u64 = |selection|::begin_launch(context);
     transition status == 0u64 {
-        true -> pending(context)
+        true -> pending(context),
         _ -> failed(gate, context, slot, 11u64, status)
     }
-    machine pending(context: &mut |shared_state|::State) -> |presentation|::Submission {
+    machine pending(context: @mutable |shared_state|::State) -> |presentation|::Submission {
         context.launch.phase = 3u64;
         |presentation|::Submission::Pending
     }
 }
-machine failed(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], stage: u64, status: u64) -> |presentation|::Submission reaches |kernel|::Kernel {
+machine failed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, stage: u64, status: u64) -> |presentation|::Submission reaches none requires slot <= 4u64 {
     let words: [u64; 8] = unplaced(gate, context, slot, stage, status);
     |presentation|::Submission::Answer { words: words }
 }
 // Called only after the scene barrier releases its backing and identities.
-public machine finish(gate: &|kernel|::Gate, context: &mut |shared_state|::State, status: u64) -> [u64; 8] reaches |kernel|::Kernel invokes |kernel|::Kernel {
+public machine finish(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) -> [u64; 8] reaches none {
+    let requester: u64 = |bounds|::child_slot(context.launch.requester);
+    let incarnation: u64 = context.launch.incarnation;
+    let slot: u64 = |bounds|::child_slot(context.launch.slot);
     transition status == 0u64 {
-        true -> (receipt(context, context.launch.requester, context.launch.incarnation, context.launch.slot))
-        _ -> unplaced(gate, context, context.launch.slot, 11u64, status)
+        true -> (receipt(context, requester, incarnation, slot)),
+        _ -> unplaced(gate, context, slot, 11u64, status)
     }
 }
-machine unplaced(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], stage: u64, status: u64) -> [u64; 8] reaches |kernel|::Kernel {
+machine unplaced(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, stage: u64, status: u64) -> [u64; 8] reaches none requires slot <= 4u64 {
     |report|::launch_stage(gate, slot, stage, status);
     error(status)
 }
-machine settled_control(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], tick: |time|::Tick) reaches |kernel|::Kernel {
+machine settled_control(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, tick: |time|::Tick) reaches none requires slot <= 4u64 blocks? terminates? {
     transition tick {
-        |time|::Tick::Read { value } -> block |lifecycle|::open_control(gate, context, value, slot)
+        |time|::Tick::Read { value } -> blocks? |lifecycle|::open_control(gate, context, value, slot),
         |time|::Tick::Failed { code } -> done_now()
     }
 }
 machine done_now() {}
 // The requester's receipt names its latest launch on this connection.
-machine receipt(context: &mut |shared_state|::State, requester: u64 [0..=4], incarnation: u64, slot: u64 [0..=4]) -> [u64; 8] {
+machine receipt(context: @mutable |shared_state|::State, requester: u64, incarnation: u64, slot: u64) -> [u64; 8] requires requester <= 4u64 && slot <= 4u64 {
     let child: u64 = context.slots[slot].task;
-    let recorded: |launches|::Recorded = |launches|::record(&mut context.observations, requester, incarnation, child);
+    let recorded: |launches|::Recorded = |launches|::record(@mutable context.observations, requester, incarnation, child);
     transition recorded {
-        |launches|::Recorded::Receipt { value } -> (launched(slot, value))
+        |launches|::Recorded::Receipt { value } -> (launched(slot, value)),
         |launches|::Recorded::Refused { code } -> (error(code))
     }
 }
 machine launched(slot: u64, receipt: u64) -> [u64; 8] {
-    let mut words: [u64; 8];
+    let mutable words: [u64; 8];
     words[1] = slot;
     words[2] = receipt;
     words
@@ -124,51 +126,51 @@ machine launched(slot: u64, receipt: u64) -> [u64; 8] {
 // below the launcher's ranks. Under this matrix's own login the user takes
 // its standing count from the bottom, below the picker; elsewhere the owner's
 // standing count holds.
-machine range_for(context: &mut |shared_state|::State, slot: u64 [0..=4], standing: u64, allotted: u64, allowance: u64) -> u64 {
-    let demand: |surfaces|::Demand = |surfaces|::Demand { requested: allotted, ceiling: standing, has_descendants: context.launch.plan.descendants != 0u64,
+machine range_for(context: @mutable |shared_state|::State, slot: u64, standing: u64, allotted: u64, allowance: u64) -> u64 requires slot <= 4u64 {
+    let demand: |surfaces|::Demand = |surfaces|::Demand { requested: allotted, ceiling: standing, has_descendants: |bounds|::descendant_count(context.launch.plan.descendants) != 0u64,
         explicit_profile: context.launch.plan.profiled, backed: allowance };
     transition {
-        context.desktop && allotted != 0u64 -> preferring(context, slot, allotted, |surfaces|::preferred(&demand), allowance)
-        context.desktop -> (|kernel|::NO_MEMORY)
-        context.login -> (|world_surfaces|::range(&mut context.world, slot, 0u64, standing))
-        slot == 0u64 -> (|world_surfaces|::range(&mut context.world, slot, 0u64, standing))
-        slot == 1u64 && standing <= allowance -> (|world_surfaces|::range(&mut context.world, slot, allowance - standing, standing))
-        slot == 1u64 -> (|kernel|::NO_MEMORY)
+        context.desktop && allotted != 0u64 -> preferring(context, slot, allotted, |surfaces|::preferred(@demand), allowance),
+        context.desktop -> (|kernel|::NO_MEMORY),
+        context.login -> (|world_surfaces|::range(@mutable context.world, slot, 0u64, standing)),
+        slot == 0u64 -> (|world_surfaces|::range(@mutable context.world, slot, 0u64, standing)),
+        slot == 1u64 && standing <= allowance -> (|world_surfaces|::range(@mutable context.world, slot, allowance - standing, standing)),
+        slot == 1u64 -> (|kernel|::NO_MEMORY),
         _ -> (|kernel|::DENIED)
     }
-    machine preferring(context: &mut |shared_state|::State, slot: u64 [0..=4], minimum: u64, preference: |surfaces|::Preference, allowance: u64) -> u64 {
+    machine preferring(context: @mutable |shared_state|::State, slot: u64, minimum: u64, preference: |surfaces|::Preference, allowance: u64) -> u64 requires slot <= 4u64 {
         transition preference {
-            |surfaces|::Preference::Preferred { count } -> descending(context, slot, minimum, count, allowance)
+            |surfaces|::Preference::Preferred { count } -> descending(context, slot, minimum, count, allowance),
             |surfaces|::Preference::ExceedsCeiling -> (|kernel|::NO_MEMORY)
         }
     }
-    machine descending(context: &mut |shared_state|::State, slot: u64 [0..=4], minimum: u64, count: u64, allowance: u64) -> u64 {
+    machine descending(context: @mutable |shared_state|::State, slot: u64, minimum: u64, count: u64, allowance: u64) -> u64 requires slot <= 4u64 terminates by count -> |nat|::Nat::Descending {
         transition count >= minimum && count >= 1u64 && count <= 64u64 {
-            true -> attempting(context, slot, minimum, count, allowance)
+            true -> attempting(context, slot, minimum, count, allowance),
             _ -> (|kernel|::NO_MEMORY)
         }
     }
-    machine attempting(context: &mut |shared_state|::State, slot: u64 [0..=4], minimum: u64, count: u64, allowance: u64) -> u64 requires count <= 64u64 {
+    machine attempting(context: @mutable |shared_state|::State, slot: u64, minimum: u64, count: u64, allowance: u64) -> u64 requires slot <= 4u64 && count >= 1u64 && count <= 64u64 terminates by count -> |nat|::Nat::Descending {
         let status: u64 = lowest(context, slot, count, allowance, 1u64);
         transition { _ -> attempted(context, slot, minimum, count, allowance, status) }
     }
-    machine attempted(context: &mut |shared_state|::State, slot: u64 [0..=4], minimum: u64, count: u64, allowance: u64, status: u64) -> u64 {
+    machine attempted(context: @mutable |shared_state|::State, slot: u64, minimum: u64, count: u64, allowance: u64, status: u64) -> u64 requires slot <= 4u64 && count >= 1u64 && count <= 64u64 terminates by count -> |nat|::Nat::Descending {
         transition {
-            status == 0u64 -> (0u64)
-            count > minimum -> descending(context, slot, minimum, count - 1u64, allowance)
+            status == 0u64 -> (0u64),
+            count > minimum -> descending(context, slot, minimum, count - 1u64, allowance),
             _ -> (status)
         }
     }
-    machine lowest(context: &mut |shared_state|::State, slot: u64 [0..=4], count: u64, allowance: u64, base: u64) -> u64 requires count <= 64u64 && base <= 64u64 {
+    machine lowest(context: @mutable |shared_state|::State, slot: u64, count: u64, allowance: u64, base: u64) -> u64 requires slot <= 4u64 && count <= 64u64 && base <= 64u64 terminates by base -> |nat|::Nat::IncreasingTo(64u64) {
         transition base < 64u64 && allowance > LAUNCHER_RANKS && base < allowance - LAUNCHER_RANKS {
-            true -> tried(context, slot, count, allowance, base)
+            true -> tried(context, slot, count, allowance, base),
             _ -> (|kernel|::NO_MEMORY)
         }
     }
-    machine tried(context: &mut |shared_state|::State, slot: u64 [0..=4], count: u64, allowance: u64, base: u64) -> u64 requires count <= 64u64 && base < 64u64 {
-        let status: u64 = |world_surfaces|::range(&mut context.world, slot, base, count);
+    machine tried(context: @mutable |shared_state|::State, slot: u64, count: u64, allowance: u64, base: u64) -> u64 requires slot <= 4u64 && count <= 64u64 && base < 64u64 terminates by base -> |nat|::Nat::IncreasingTo(64u64) {
+        let status: u64 = |world_surfaces|::range(@mutable context.world, slot, base, count);
         transition status == 0u64 {
-            true -> (0u64)
+            true -> (0u64),
             _ -> lowest(context, slot, count, allowance, base + 1u64)
         }
     }
@@ -176,7 +178,7 @@ machine range_for(context: &mut |shared_state|::State, slot: u64 [0..=4], standi
 // The launcher's ranks at the top of a workspace's allowance.
 const LAUNCHER_RANKS: u64 = 8u64;
 machine error(code: u64) -> [u64; 8] {
-    let mut words: [u64; 8];
+    let mutable words: [u64; 8];
     words[0] = code;
     words
 }

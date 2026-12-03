@@ -21,6 +21,8 @@ use {runtime}/entry.omg;
 use {runtime}/kernel.omg;
 use {runtime}/time.omg;
 use {runtime}/waiting.omg;
+use {omega}/language/core/nat.omg;
+use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
 use {shared}/report.omg;
 use startup.omg;
@@ -47,128 +49,128 @@ use {connections}/storage/storage.omg;
 public const IDLE_TICKS: u64 = 1000u64;
 public const OWED_TICKS: u64 = 10u64;
 public ProgramProvider satisfies |entry|::Program {
-    machine run(gate: &|kernel|::Gate, first: u64, second: u64) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-        block start(gate, 0u64, 0u64)
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? start(gate, 0u64, 0u64)
     }
 }
 // The lab wrapper may request a short observation window. The ordinary process
 // entry always supplies zero; kernel arguments never enable test behavior.
-public machine start(gate: &|kernel|::Gate, construction_ticks: u64 [0..=100], handoff_ticks: u64 [0..=100]) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let mut context: |shared_state|::State;
-    context.construction_window = construction_ticks;
-    context.handoff_window = handoff_ticks;
-    let status: u64 = block |startup|::open(gate, &mut context);
+public machine start(gate: @|kernel|::Gate, construction_ticks: u64, handoff_ticks: u64) -> u64 reaches none requires construction_ticks <= 100u64 && handoff_ticks <= 100u64 blocks? terminates? {
+    let mutable context: |shared_state|::State;
+    context.construction_window = construction_ticks as + |bounds|::WindowTicks;
+    context.handoff_window = handoff_ticks as + |bounds|::WindowTicks;
+    let status: u64 = blocks? |startup|::open(gate, @mutable context);
     transition status == 0u64 {
-        true -> block serve(gate, &mut context)
-        _ -> block cleanup(gate, &mut context, status)
+        true -> blocks? serve(gate, @mutable context),
+        _ -> blocks? cleanup(gate, @mutable context, status)
     }
 }
-machine serve(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> u64 reaches |kernel|::Kernel {
+machine serve(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
-        |time|::Tick::Read { value } -> block turn(gate, context, value)
-        _ -> block cleanup(gate, context, 401u64)
+        |time|::Tick::Read { value } -> blocks? turn(gate, context, value),
+        _ -> blocks? cleanup(gate, context, 401u64)
     }
 }
-machine turn(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) -> u64 reaches |kernel|::Kernel {
-    block |scene|::step(gate, context, now);
-    let polled: u64 = block |upstream|::step(gate, context, now);
-    block |selection|::step(gate, context);
-    block |arrangement|::step(gate, context);
-    block |transfer|::step(gate, context);
-    block |lifecycle|::retire_pending(gate, context);
-    let retired: u64 = block |presentation|::flush_turn(gate, context);
-    let settled: u64 = block |jobs|::step(gate, context, now);
-    let commanded: u64 = block |commands|::step(gate, context, now);
-    block |lifecycle|::open_controls(gate, context, now);
-    let relayed: u64 = block |forward|::step(gate, context, now);
-    let sourced: u64 = block |source|::step(gate, context, now);
-    let erasures: u64 = block |presentation|::flush_turn(gate, context);
-    let children: u64 = block |slots|::all(gate, context, now);
-    block |selection|::step(gate, context);
-    block |arrangement|::step(gate, context);
-    block |transfer|::step(gate, context);
-    let stored: u64 = block |storage|::step(gate, context, now);
-    block |funding|::step(gate, context);
-    block |launch|::step(gate, context);
-    block |owner_launch|::step(gate, context, now);
+machine turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    blocks? |scene|::step(gate, context, now);
+    let polled: u64 = blocks? |upstream|::step(gate, context, now);
+    blocks? |selection|::step(gate, context);
+    blocks? |arrangement|::step(gate, context);
+    blocks? |transfer|::step(gate, context);
+    blocks? |lifecycle|::retire_pending(gate, context);
+    let retired: u64 = blocks? |presentation|::flush_turn(gate, context);
+    let settled: u64 = blocks? |jobs|::step(gate, context, now);
+    let commanded: u64 = blocks? |commands|::step(gate, context, now);
+    blocks? |lifecycle|::open_controls(gate, context, now);
+    let relayed: u64 = blocks? |forward|::step(gate, context, now);
+    let sourced: u64 = blocks? |source|::step(gate, context, now);
+    let erasures: u64 = blocks? |presentation|::flush_turn(gate, context);
+    let children: u64 = blocks? |slots|::all(gate, context, now);
+    blocks? |selection|::step(gate, context);
+    blocks? |arrangement|::step(gate, context);
+    blocks? |transfer|::step(gate, context);
+    let stored: u64 = blocks? |storage|::step(gate, context, now);
+    blocks? |funding|::step(gate, context);
+    blocks? |launch|::step(gate, context);
+    blocks? |owner_launch|::step(gate, context, now);
     |lifecycle|::notify(gate, context);
-    let flushed: u64 = block |presentation|::flush_turn(gate, context);
-    let pointed: u64 = block |cursors|::step(gate, context);
+    let flushed: u64 = blocks? |presentation|::flush_turn(gate, context);
+    let pointed: u64 = blocks? |cursors|::step(gate, context);
     |maintenance|::pointer(context);
-    block |transfer|::step(gate, context);
+    blocks? |transfer|::step(gate, context);
     |lifecycle|::settle(gate, context);
     transition (context.has_parent || context.has_scene) && polled == 0u64 && settled == 0u64 && commanded == 0u64 && relayed == 0u64 && sourced == 0u64 && children == 0u64 && stored == 0u64 && context.launch.failure == 0u64 && context.retirement_failure == 0u64 && flushed == 0u64 && pointed == 0u64 {
-        true -> block parked(gate, context, now)
-        _ -> block cleanup(gate, context, 403u64)
+        true -> blocks? parked(gate, context, now),
+        _ -> blocks? cleanup(gate, context, 403u64)
     }
 }
 // Park on every live interest; the wake interval only bounds the next look,
 // sooner while a parent's snapshot is still owed.
-machine parked(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) -> u64 reaches |kernel|::Kernel {
-    let mut set: |waiting|::Set;
-    |waiting|::reset(&mut set, |time|::after(now, park_ticks(context)));
-    |main|::watch(&context.owner, &mut set);
-    |main|::watch(&context.source, &mut set);
-    |upstream|::watch(context, &mut set);
-    |scene|::watch(context, &mut set);
-    |forward|::watch(context, &mut set, now);
-    |lifecycle|::watch(context, 0u64, &mut set, now);
-    |lifecycle|::watch(context, 1u64, &mut set, now);
-    |lifecycle|::watch(context, 2u64, &mut set, now);
-    |lifecycle|::watch(context, 3u64, &mut set, now);
-    |lifecycle|::watch(context, 4u64, &mut set, now);
-    |storage|::watch(context, &mut set);
-    let status: u64 = block |waiting|::wait(gate, &set);
+machine parked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    let mutable set: |waiting|::Set;
+    |waiting|::reset(@mutable set, |time|::after(now, park_ticks(context)));
+    |main|::watch(@context.owner, @mutable set);
+    |main|::watch(@context.source, @mutable set);
+    |upstream|::watch(context, @mutable set);
+    |scene|::watch(context, @mutable set);
+    |forward|::watch(context, @mutable set, now);
+    |lifecycle|::watch(context, 0u64, @mutable set, now);
+    |lifecycle|::watch(context, 1u64, @mutable set, now);
+    |lifecycle|::watch(context, 2u64, @mutable set, now);
+    |lifecycle|::watch(context, 3u64, @mutable set, now);
+    |lifecycle|::watch(context, 4u64, @mutable set, now);
+    |storage|::watch(context, @mutable set);
+    let status: u64 = blocks? |waiting|::wait(gate, @set);
     transition status < |kernel|::ERROR_BASE || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
-        true -> block serve(gate, context)
-        _ -> block cleanup(gate, context, 404u64)
+        true -> blocks? serve(gate, context),
+        _ -> blocks? cleanup(gate, context, 404u64)
     }
 }
-machine park_ticks(context: &|shared_state|::State) -> u64 {
+machine park_ticks(context: @|shared_state|::State) -> u64 {
     transition {
-        context.presentation_work.active && !context.presentation_work.submitted -> (1u64)
-        context.presentation_work.active -> (OWED_TICKS)
-        context.stopping.active || context.scene_owner.active || queued_children(context, 0u64) -> (1u64)
-        context.frame_count != 0u64 || context.configure_queued || context.launch.phase != 0u64 || context.owner_launch.phase != 0u64 || |funding|::pending(context) -> (1u64)
-        context.refresh_due || context.parent_work.poll_ready -> (OWED_TICKS)
+        context.presentation_work.active && !context.presentation_work.submitted -> (1u64),
+        context.presentation_work.active -> (OWED_TICKS),
+        context.stopping.active || context.scene_owner.active || queued_children(context, 0u64) -> (1u64),
+        |bounds|::frame_count(context.frame_count) != 0u64 || context.configure_queued || context.launch.phase != 0u64 || context.owner_launch.phase != 0u64 || |funding|::pending(context) -> (1u64),
+        context.refresh_due || context.parent_work.poll_ready -> (OWED_TICKS),
         _ -> (IDLE_TICKS)
     }
 }
-machine queued_children(context: &|shared_state|::State, slot: u64) -> bool requires slot <= 5u64 {
+machine queued_children(context: @|shared_state|::State, slot: u64) -> bool requires slot <= 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
     transition slot < 5u64 {
-        true -> checked(context, slot)
+        true -> checked(context, slot),
         _ -> (false)
     }
-    machine checked(context: &|shared_state|::State, slot: u64 [0..=4]) -> bool {
-        transition context.scene_children[slot].active { true -> (true) _ -> queued_children(context, slot + 1u64) }
+    machine checked(context: @|shared_state|::State, slot: u64) -> bool requires slot <= 4u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
+        transition context.scene_children[slot].active { true -> (true), _ -> queued_children(context, slot + 1u64) }
     }
 }
-machine cleanup(gate: &|kernel|::Gate, context: &mut |shared_state|::State, status: u64) -> u64 reaches |kernel|::Kernel {
+machine cleanup(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) -> u64 reaches none blocks? terminates? {
     |report|::control(gate, context.clock, context.trace_origin, 7u64, 5u64, status);
-    block |transfer|::discard(gate, context);
-    block |launch|::discard(gate, context);
-    block |owner_launch|::discard(gate, context);
-    block |lifecycle|::reclaim(gate, context, 0u64);
-    block |lifecycle|::reclaim(gate, context, 1u64);
-    block |lifecycle|::reclaim(gate, context, 2u64);
-    block |lifecycle|::reclaim(gate, context, 3u64);
-    block |lifecycle|::reclaim(gate, context, 4u64);
-    block |storage|::close(gate, context);
-    block |presentation|::release_images(gate, context, 0u64);
-    block |main|::close(gate, &mut context.source);
-    block |main|::close(gate, &mut context.owner);
-    block |upstream|::close(gate, context);
+    blocks? |transfer|::discard(gate, context);
+    blocks? |launch|::discard(gate, context);
+    blocks? |owner_launch|::discard(gate, context);
+    blocks? |lifecycle|::reclaim(gate, context, 0u64);
+    blocks? |lifecycle|::reclaim(gate, context, 1u64);
+    blocks? |lifecycle|::reclaim(gate, context, 2u64);
+    blocks? |lifecycle|::reclaim(gate, context, 3u64);
+    blocks? |lifecycle|::reclaim(gate, context, 4u64);
+    blocks? |storage|::close(gate, context);
+    blocks? |presentation|::release_images(gate, context, 0u64);
+    blocks? |main|::close(gate, @mutable context.source);
+    blocks? |main|::close(gate, @mutable context.owner);
+    blocks? |upstream|::close(gate, context);
     transition context.has_scene {
-        true -> block scene_closed(gate, context, status)
+        true -> blocks? scene_closed(gate, context, status),
         _ -> (status)
     }
 }
-machine scene_closed(gate: &|kernel|::Gate, context: &mut |shared_state|::State, status: u64) -> u64 reaches |kernel|::Kernel {
-    let ignored: u64 = block |connection_main|::close(gate, &mut context.scene);
+machine scene_closed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) -> u64 reaches none blocks? terminates? {
+    let ignored: u64 = blocks? |connection_main|::close(gate, @mutable context.scene);
     status
 }
-public machine component_entry() reaches |entry|::Program + |kernel|::Kernel blocks invokes |entry|::Program invokes |kernel|::Kernel {
+public machine component_entry() reaches none blocks? terminates? {
     let gate: |kernel|::Gate;
-    let status: u64 = block |entry|::Program::run(&gate, 0u64, 0u64);
+    let status: u64 = blocks? |entry|::Program::run(@gate, 0u64, 0u64);
 }

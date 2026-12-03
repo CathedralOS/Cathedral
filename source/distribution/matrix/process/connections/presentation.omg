@@ -1,3 +1,4 @@
+use {omega}/language/core/nat.omg;
 // A child's surfaces on the display, or on the parent's view. Creation
 // validates in the World and names the backing behind the rank: the
 // compositor tile at the root, a surface of this matrix's own view created
@@ -35,55 +36,55 @@ public data Submission { case Pending; case Answer(words: [u64; 8]); }
 // compositor tile and the key is the rank plus one, so zero never names a
 // tile; under a parent it is a surface created upstream behind the rank, and
 // the parent's name is the key. No surface is created inside an open batch.
-public machine create(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, words: &[u64; 8]) -> [u64; 8]
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block prune(gate, context, slot);
+public machine create(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, words: @[u64; 8]) -> [u64; 8]
+ reaches none requires slot <= 4u64 blocks? terminates? {
+    blocks? prune(gate, context, slot);
     transition context.batches[slot].active {
-        true -> (poisoned(context, slot, |kernel|::DENIED))
-        _ -> block creating(gate, context, slot, incarnation, words)
+        true -> (poisoned(context, slot, |kernel|::DENIED)),
+        _ -> blocks? creating(gate, context, slot, incarnation, words)
     }
-    machine creating(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, words: &[u64; 8]) -> [u64; 8] reaches |kernel|::Kernel {
-        let prepared: |surfaces|::Prepared = |surfaces|::prepare(&mut context.world, slot, incarnation, words[1], words[2]);
+    machine creating(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, words: @[u64; 8]) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        let prepared: |surfaces|::Prepared = |surfaces|::prepare(@mutable context.world, slot, incarnation, words[1], words[2]);
         let rank: u64 = words[2];
         transition prepared {
-            |surfaces|::Prepared::Rank { upstream } -> block ranked(gate, context, slot, rank, upstream)
+            |surfaces|::Prepared::Rank { upstream } -> blocks? ranked(gate, context, slot, rank, upstream),
             |surfaces|::Prepared::Refused { code } -> (error(code))
         }
     }
-    machine ranked(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], rank: u64, backing: u64) -> [u64; 8] reaches |kernel|::Kernel {
+    machine ranked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, rank: u64, backing: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         transition rank < 64u64 {
-            true -> block backed(gate, context, slot, rank, backing)
+            true -> blocks? backed(gate, context, slot, rank, backing),
             _ -> (error(|kernel|::NO_MEMORY))
         }
     }
-    machine backed(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], rank: u64, backing: u64) -> [u64; 8] reaches |kernel|::Kernel
-        requires rank < 64u64 {
+    machine backed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, rank: u64, backing: u64) -> [u64; 8] reaches none
+ requires slot <= 4u64 && rank < 64u64 blocks? terminates? {
         transition context.has_parent {
-            true -> block allocating(gate, context, slot, rank, backing)
+            true -> blocks? allocating(gate, context, slot, rank, backing),
             _ -> tiled(context, slot, rank, backing)
         }
     }
-    machine tiled(context: &mut |shared_state|::State, slot: u64 [0..=4], rank: u64, backing: u64) -> [u64; 8] requires rank < 64u64 {
+    machine tiled(context: @mutable |shared_state|::State, slot: u64, rank: u64, backing: u64) -> [u64; 8] requires slot <= 4u64 && rank < 64u64 {
         transition backing < |display|::MATRIX_TILES {
-            true -> named(context, slot, rank, backing + 1u64)
+            true -> named(context, slot, rank, backing + 1u64),
             _ -> (error(|kernel|::NO_MEMORY))
         }
     }
-    machine allocating(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], rank: u64, backing: u64) -> [u64; 8] reaches |kernel|::Kernel
-        requires rank < 64u64 {
-        let mut request: [u64; 8];
-        |world_main|::request[0] = |main|::SURFACE_CREATE;
-        |world_main|::request[1] = context.world.parent.epoch;
-        |world_main|::request[2] = backing;
-        let reply: [u64; 8] = block |upstream|::exchange(gate, context, |world_main|::request);
+    machine allocating(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, rank: u64, backing: u64) -> [u64; 8] reaches none
+ requires slot <= 4u64 && rank < 64u64 blocks? terminates? {
+        let mutable request: [u64; 8];
+        request[0] = |main|::SURFACE_CREATE;
+        request[1] = context.world.parent.epoch;
+        request[2] = backing;
+        let reply: [u64; 8] = blocks? |upstream|::exchange(gate, context, request);
         transition reply[0] == 0u64 {
-            true -> named(context, slot, rank, reply[1])
+            true -> named(context, slot, rank, reply[1]),
             _ -> (reply)
         }
     }
-    machine named(context: &mut |shared_state|::State, slot: u64 [0..=4], rank: u64, key: u64) -> [u64; 8] requires rank < 64u64 {
-        let name: u64 = |surfaces|::create(&mut context.world, slot, rank, key);
-        let mut reply: [u64; 8];
+    machine named(context: @mutable |shared_state|::State, slot: u64, rank: u64, key: u64) -> [u64; 8] requires slot <= 4u64 && rank < 64u64 {
+        let name: u64 = |surfaces|::create(@mutable context.world, slot, rank, key);
+        let mutable reply: [u64; 8];
         reply[1] = name;
         reply
     }
@@ -91,262 +92,255 @@ public machine create(gate: &|kernel|::Gate, context: &mut |shared_state|::State
 // A paint, erase or cursor update: staged inside an open batch, otherwise
 // sent and committed. A successful paint or an erase the compositor no longer
 // knows drops the image retained behind that tile.
-public machine update(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame) -> Submission
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let words: [u64; 8] = block prepare_update(gate, context, slot, incarnation, frame);
-    transition context.presentation_work.active { true -> (Submission::Pending) _ -> (Submission::Answer { words: words }) }
+public machine update(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> Submission
+ reaches none requires slot <= 4u64 blocks? terminates? {
+    let words: [u64; 8] = blocks? prepare_update(gate, context, slot, incarnation, frame);
+    transition context.presentation_work.active { true -> (Submission::Pending), _ -> (Submission::Answer { words: words }) }
 }
-machine prepare_update(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8]
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block prune(gate, context, slot);
-    let preview: |surfaces|::Updated = |surfaces|::update(&mut context.world, slot, incarnation, &frame.payload, false);
+machine prepare_update(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8]
+ reaches none requires slot <= 4u64 blocks? terminates? {
+    blocks? prune(gate, context, slot);
+    let preview: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, false);
     transition preview {
-        |surfaces|::Updated::Packet { words } -> block publishing(gate, context, slot, incarnation, frame, words)
+        |surfaces|::Updated::Packet { words } -> blocks? publishing(gate, context, slot, incarnation, frame, words),
         |surfaces|::Updated::Refused { code } -> (poisoned(context, slot, code))
     }
-    machine publishing(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8]) -> [u64; 8]
-        reaches |kernel|::Kernel {
+    machine publishing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8]) -> [u64; 8]
+ reaches none requires slot <= 4u64 blocks? terminates? {
         transition context.batches[slot].active {
-            true -> (staged(context, slot, frame))
-            _ -> block sent(gate, context, slot, incarnation, frame, packet)
+            true -> (staged(context, slot, frame)),
+            _ -> blocks? sent(gate, context, slot, incarnation, frame, packet)
         }
     }
-    machine staged(context: &mut |shared_state|::State, slot: u64 [0..=4], frame: |connection_main|::Frame) -> [u64; 8] {
-        let status: u64 = |batch|::stage(&mut context.batches[slot], frame.payload, 0u64);
+    machine staged(context: @mutable |shared_state|::State, slot: u64, frame: |connection_main|::Frame) -> [u64; 8] requires slot <= 4u64 {
+        let status: u64 = |batch|::stage(@mutable context.batches[slot], frame.payload, 0u64);
         error(status)
     }
-    machine sent(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8]) -> [u64; 8]
-        reaches |kernel|::Kernel {
-        let status: u64 = block |forwarded|::begin(gate, context, slot, frame, packet, 0u64);
+    machine sent(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8]) -> [u64; 8]
+ reaches none requires slot <= 4u64 blocks? terminates? {
+        let status: u64 = blocks? |forwarded|::begin(gate, context, slot, frame, packet, 0u64);
         error(status)
     }
 }
-public machine finish_update(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, key: u64, status: u64)
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine finish_update(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, key: u64, status: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     transition {
-        status == 0u64 -> block committed(gate, context, slot, incarnation, frame, key)
-        frame.payload[0] == |matrix|::MATRIX_ERASE && (status == |kernel|::DENIED || status == |kernel|::BAD_HANDLE) -> block drop_image(gate, context, key)
+        status == 0u64 -> blocks? committed(gate, context, slot, incarnation, frame, key),
+        frame.payload[0] == |matrix|::MATRIX_ERASE && (status == |kernel|::DENIED || status == |kernel|::BAD_HANDLE) -> blocks? drop_image(gate, context, key),
         _ -> done()
     }
-    machine committed(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, key: u64) reaches |kernel|::Kernel {
-        let committed: |surfaces|::Updated = |surfaces|::update(&mut context.world, slot, incarnation, &frame.payload, true);
-        block drop_image(gate, context, key);
+    machine committed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, key: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+        let committed: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, true);
+        blocks? drop_image(gate, context, key);
     }
 }
 // A sealed image for a surface: staged with its payload inside an open batch,
 // otherwise sent to the compositor, committed and retained behind its tile.
 // The compositor validates the pixels against the object's size.
-public machine image(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, object: u64) -> Submission
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let words: [u64; 8] = block prepare_image(gate, context, slot, incarnation, frame, object);
+public machine image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, object: u64) -> Submission
+ reaches none requires slot <= 4u64 blocks? terminates? {
+    let words: [u64; 8] = blocks? prepare_image(gate, context, slot, incarnation, frame, object);
     transition context.presentation_work.active {
-        true -> (Submission::Pending)
+        true -> (Submission::Pending),
         _ -> (Submission::Answer { words: words })
     }
 }
-machine prepare_image(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, object: u64) -> [u64; 8]
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block prune(gate, context, slot);
-    let preview: |surfaces|::Updated = |surfaces|::update(&mut context.world, slot, incarnation, &frame.payload, false);
+machine prepare_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, object: u64) -> [u64; 8]
+ reaches none requires slot <= 4u64 blocks? terminates? {
+    blocks? prune(gate, context, slot);
+    let preview: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, false);
     transition preview {
-        |surfaces|::Updated::Packet { words } -> block imaging(gate, context, slot, incarnation, frame, words, object)
-        |surfaces|::Updated::Refused { code } -> block refused(gate, context, slot, code, object)
+        |surfaces|::Updated::Packet { words } -> blocks? imaging(gate, context, slot, incarnation, frame, words, object),
+        |surfaces|::Updated::Refused { code } -> blocks? refused(gate, context, slot, code, object)
     }
-    machine refused(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], code: u64, object: u64) -> [u64; 8] reaches |kernel|::Kernel {
-        block release(gate, object);
+    machine refused(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, code: u64, object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        blocks? release(gate, object);
         poisoned(context, slot, code)
     }
-    machine imaging(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64)
-        -> [u64; 8] reaches |kernel|::Kernel {
+    machine imaging(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         transition context.batches[slot].active {
-            true -> block staging(gate, context, slot, frame, object)
-            _ -> block sending(gate, context, slot, incarnation, frame, packet, object)
+            true -> blocks? staging(gate, context, slot, frame, object),
+            _ -> blocks? sending(gate, context, slot, incarnation, frame, packet, object)
         }
     }
-    machine staging(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], frame: |connection_main|::Frame, object: u64) -> [u64; 8] reaches |kernel|::Kernel {
-        let status: u64 = |batch|::stage(&mut context.batches[slot], frame.payload, object);
+    machine staging(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, frame: |connection_main|::Frame, object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        let status: u64 = |batch|::stage(@mutable context.batches[slot], frame.payload, object);
         transition status == 0u64 {
-            true -> (ok())
-            _ -> block releasing(gate, object, status)
+            true -> (ok()),
+            _ -> blocks? releasing(gate, object, status)
         }
     }
-    machine sending(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64)
-        -> [u64; 8] reaches |kernel|::Kernel {
+    machine sending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         let room: bool = has_room(context, packet[2]);
         transition room {
-            true -> block shown(gate, context, slot, incarnation, frame, packet, object)
-            _ -> block releasing(gate, object, |kernel|::NO_MEMORY)
+            true -> blocks? shown(gate, context, slot, incarnation, frame, packet, object),
+            _ -> blocks? releasing(gate, object, |kernel|::NO_MEMORY)
         }
     }
-    machine shown(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64)
-        -> [u64; 8] reaches |kernel|::Kernel {
-        block deferred(gate, context, slot, frame, packet, object)
+    machine shown(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        blocks? deferred(gate, context, slot, frame, packet, object)
     }
-    machine deferred(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], frame: |connection_main|::Frame, packet: [u64; 8], object: u64)
-        -> [u64; 8] reaches |kernel|::Kernel {
-        let status: u64 = block |forwarded|::begin(gate, context, slot, frame, packet, object);
+    machine deferred(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        let status: u64 = blocks? |forwarded|::begin(gate, context, slot, frame, packet, object);
         error(status)
     }
-    machine releasing(gate: &|kernel|::Gate, object: u64, status: u64) -> [u64; 8] reaches |kernel|::Kernel {
-        block release(gate, object);
+    machine releasing(gate: @|kernel|::Gate, object: u64, status: u64) -> [u64; 8] reaches none blocks? terminates? {
+        blocks? release(gate, object);
         error(status)
     }
 }
 // The transfer checked both child and parent epochs before reaching this point.
-public machine finish_image(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame,
-    key: u64, object: u64, status: u64) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine finish_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame,
+    key: u64, object: u64, status: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     transition status == 0u64 {
-        true -> block committed(gate, context, slot, incarnation, frame, key, object)
-        _ -> block release(gate, object)
+        true -> blocks? committed(gate, context, slot, incarnation, frame, key, object),
+        _ -> blocks? release(gate, object)
     }
-    machine committed(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, key: u64, object: u64)
-        reaches |kernel|::Kernel {
-        let committed: |surfaces|::Updated = |surfaces|::update(&mut context.world, slot, incarnation, &frame.payload, true);
-        block retain(gate, context, key, object);
+    machine committed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, key: u64, object: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+        let committed: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, true);
+        blocks? retain(gate, context, key, object);
     }
 }
 // An image word that arrived without its sealed payload.
-public machine image_missing(context: &mut |shared_state|::State, slot: u64 [0..=4]) -> [u64; 8] {
+public machine image_missing(context: @mutable |shared_state|::State, slot: u64) -> [u64; 8] requires slot <= 4u64 {
     poisoned(context, slot, |kernel|::DENIED)
 }
 // The batch words: BEGIN opens a revision, ABORT forgets it, COMMIT publishes
 // the staged updates under one compositor transaction, and the compact
 // rectangles word does all three for one or two paints. Every word is bound
 // to the connection's current view.
-public machine batch_word(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame) -> Submission
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let words: [u64; 8] = block prepare_batch(gate, context, slot, incarnation, frame);
-    transition context.presentation_work.active { true -> (Submission::Pending) _ -> (Submission::Answer { words: words }) }
+public machine batch_word(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> Submission
+ reaches none requires slot <= 4u64 blocks? terminates? {
+    let words: [u64; 8] = blocks? prepare_batch(gate, context, slot, incarnation, frame);
+    transition context.presentation_work.active { true -> (Submission::Pending), _ -> (Submission::Answer { words: words }) }
 }
-machine prepare_batch(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8]
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+machine prepare_batch(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8]
+ reaches none requires slot <= 4u64 blocks? terminates? {
     let probe: [u64; 8] = view_words();
-    let view: [u64; 8] = |world_main|::request(&mut context.world, slot, incarnation, &probe);
-    block prune(gate, context, slot);
+    let view: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @probe);
+    blocks? prune(gate, context, slot);
     let compact: bool = frame.payload[0] == |main|::PRESENT_RECTS;
-    let tail: bool = |geometry|::zeros_from(&frame.payload, 3u64);
+    let tail: bool = |geometry|::zeros_from(@frame.payload, 3u64);
     transition view[0] == 0u64 && view[1] == frame.payload[1] && (compact || tail) {
-        true -> block bound(gate, context, slot, incarnation, frame, compact)
+        true -> blocks? bound(gate, context, slot, incarnation, frame, compact),
         _ -> (error(|kernel|::DENIED))
     }
-    machine bound(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame, compact: bool) -> [u64; 8] reaches |kernel|::Kernel {
-        |batch|::bind(&mut context.batches[slot], incarnation, frame.payload[1]);
+    machine bound(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, compact: bool) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        |batch|::bind(@mutable context.batches[slot], incarnation, frame.payload[1]);
         transition compact {
-            true -> block rectangles(gate, context, slot, incarnation, frame)
-            _ -> block word(gate, context, slot, incarnation, frame)
+            true -> blocks? rectangles(gate, context, slot, incarnation, frame),
+            _ -> blocks? word(gate, context, slot, incarnation, frame)
         }
     }
-    machine word(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8] reaches |kernel|::Kernel {
+    machine word(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         transition {
-            frame.payload[0] == |matrix|::PRESENT_BEGIN -> (begun(context, slot, frame.payload[2]))
-            frame.payload[0] == |matrix|::PRESENT_ABORT -> block aborting(gate, context, slot, frame.payload[2])
-            frame.payload[0] == |matrix|::PRESENT_COMMIT -> committing(gate, context, slot, incarnation, frame.payload[2])
+            frame.payload[0] == |matrix|::PRESENT_BEGIN -> (begun(context, slot, frame.payload[2])),
+            frame.payload[0] == |matrix|::PRESENT_ABORT -> blocks? aborting(gate, context, slot, frame.payload[2]),
+            frame.payload[0] == |matrix|::PRESENT_COMMIT -> committing(gate, context, slot, incarnation, frame.payload[2]),
             _ -> (error(|kernel|::DENIED))
         }
     }
-    machine begun(context: &mut |shared_state|::State, slot: u64 [0..=4], revision: u64) -> [u64; 8] {
-        let status: u64 = |batch|::begin(&mut context.batches[slot], revision);
+    machine begun(context: @mutable |shared_state|::State, slot: u64, revision: u64) -> [u64; 8] requires slot <= 4u64 {
+        let status: u64 = |batch|::begin(@mutable context.batches[slot], revision);
         error(status)
     }
-    machine aborting(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], revision: u64) -> [u64; 8] reaches |kernel|::Kernel {
+    machine aborting(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, revision: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         transition context.batches[slot].active && context.batches[slot].revision == revision {
-            true -> block aborted(gate, context, slot, revision)
+            true -> blocks? aborted(gate, context, slot, revision),
             _ -> (error(|kernel|::DENIED))
         }
     }
-    machine aborted(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], revision: u64) -> [u64; 8] reaches |kernel|::Kernel {
-        block release_payloads(gate, context, slot, 0u64);
-        let status: u64 = |batch|::abort(&mut context.batches[slot], revision);
+    machine aborted(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, revision: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        blocks? release_payloads(gate, context, slot, 0u64);
+        let status: u64 = |batch|::abort(@mutable context.batches[slot], revision);
         error(status)
     }
-    machine committing(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64) -> [u64; 8] reaches |kernel|::Kernel {
-        let prepared: |batch|::Commit = |batch|::prepare(&context.batches[slot], revision);
+    machine committing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64) -> [u64; 8] reaches none requires slot <= 4u64 {
+        let prepared: |batch|::Commit = |batch|::prepare(@context.batches[slot], revision);
         transition prepared {
-            |batch|::Commit::Publish -> publish(context, slot, incarnation, revision, false)
-            |batch|::Commit::Repeat -> (ok())
+            |batch|::Commit::Publish -> publish(context, slot, incarnation, revision, false),
+            |batch|::Commit::Repeat -> (ok()),
             |batch|::Commit::Refused { code } -> (error(code))
         }
     }
     // One or two paints under a fresh revision, with nothing staged already;
     // every paint is validated before any is staged.
-    machine rectangles(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8] reaches |kernel|::Kernel {
-        let decoded: |rects|::Rects = |rects|::decode(&frame.payload);
-        let prepared: |batch|::Commit = |batch|::prepare(&context.batches[slot], frame.payload[2]);
+    machine rectangles(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        let decoded: |rects|::Rects = |rects|::decode(@frame.payload);
+        let prepared: |batch|::Commit = |batch|::prepare(@context.batches[slot], frame.payload[2]);
         transition decoded.count != 0u64 {
-            true -> block fresh(gate, context, slot, incarnation, frame.payload[2], decoded, prepared)
+            true -> blocks? fresh(gate, context, slot, incarnation, frame.payload[2], decoded, prepared),
             _ -> (error(|kernel|::INVALID_ARGUMENT))
         }
     }
-    machine fresh(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, decoded: |rects|::Rects, prepared: |batch|::Commit)
-        -> [u64; 8] reaches |kernel|::Kernel {
+    machine fresh(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, decoded: |rects|::Rects, prepared: |batch|::Commit) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         transition prepared {
-            |batch|::Commit::Repeat -> (ok())
-            _ -> block idle(gate, context, slot, incarnation, revision, decoded)
+            |batch|::Commit::Repeat -> (ok()),
+            _ -> blocks? idle(gate, context, slot, incarnation, revision, decoded)
         }
     }
-    machine idle(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8] reaches |kernel|::Kernel {
+    machine idle(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         transition context.batches[slot].active {
-            true -> (error(|kernel|::BUSY))
-            _ -> block validated(gate, context, slot, incarnation, revision, decoded)
+            true -> (error(|kernel|::BUSY)),
+            _ -> blocks? validated(gate, context, slot, incarnation, revision, decoded)
         }
     }
-    machine validated(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
-        reaches |kernel|::Kernel {
+    machine validated(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
+ reaches none requires slot <= 4u64 blocks? terminates? {
         let first: [u64; 8] = decoded.first;
         let second: [u64; 8] = decoded.second;
-        let one: |surfaces|::Updated = |surfaces|::update(&mut context.world, slot, incarnation, &first, false);
-        let two: |surfaces|::Updated = |surfaces|::update(&mut context.world, slot, incarnation, &second, false);
+        let one: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @first, false);
+        let two: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @second, false);
         let first_status: u64 = refusal(one);
         let second_status: u64 = refusal(two);
         transition {
-            first_status != 0u64 -> (error(first_status))
-            decoded.count == 2u64 && second_status != 0u64 -> (error(second_status))
-            _ -> block staged_rects(gate, context, slot, incarnation, revision, decoded)
+            first_status != 0u64 -> (error(first_status)),
+            decoded.count == 2u64 && second_status != 0u64 -> (error(second_status)),
+            _ -> blocks? staged_rects(gate, context, slot, incarnation, revision, decoded)
         }
     }
-    machine staged_rects(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
-        reaches |kernel|::Kernel {
-        let begun: u64 = |batch|::begin(&mut context.batches[slot], revision);
-        let first: u64 = |batch|::stage(&mut context.batches[slot], decoded.first, 0u64);
+    machine staged_rects(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
+ reaches none requires slot <= 4u64 blocks? terminates? {
+        let begun: u64 = |batch|::begin(@mutable context.batches[slot], revision);
+        let first: u64 = |batch|::stage(@mutable context.batches[slot], decoded.first, 0u64);
         transition begun == 0u64 && first == 0u64 && decoded.count == 2u64 {
-            true -> block second_rect(gate, context, slot, incarnation, revision, decoded)
-            _ -> block rects_staged(gate, context, slot, incarnation, revision, begun | first)
+            true -> blocks? second_rect(gate, context, slot, incarnation, revision, decoded),
+            _ -> blocks? rects_staged(gate, context, slot, incarnation, revision, begun | first)
         }
     }
-    machine second_rect(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
-        reaches |kernel|::Kernel {
-        let second: u64 = |batch|::stage(&mut context.batches[slot], decoded.second, 0u64);
-        block rects_staged(gate, context, slot, incarnation, revision, second)
+    machine second_rect(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
+ reaches none requires slot <= 4u64 blocks? terminates? {
+        let second: u64 = |batch|::stage(@mutable context.batches[slot], decoded.second, 0u64);
+        blocks? rects_staged(gate, context, slot, incarnation, revision, second)
     }
-    machine rects_staged(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, status: u64) -> [u64; 8]
-        reaches |kernel|::Kernel {
+    machine rects_staged(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, status: u64) -> [u64; 8]
+ reaches none requires slot <= 4u64 blocks? terminates? {
         transition status == 0u64 {
-            true -> block compact_commit(gate, context, slot, incarnation, revision)
-            _ -> block compact_failed(gate, context, slot, revision, status)
+            true -> blocks? compact_commit(gate, context, slot, incarnation, revision),
+            _ -> blocks? compact_failed(gate, context, slot, revision, status)
         }
     }
-    machine compact_commit(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64) -> [u64; 8] reaches |kernel|::Kernel {
+    machine compact_commit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         let reply: [u64; 8] = publish(context, slot, incarnation, revision, true);
         transition reply[0] == 0u64 {
-            true -> (reply)
-            _ -> block compact_failed(gate, context, slot, revision, reply[0])
+            true -> (reply),
+            _ -> blocks? compact_failed(gate, context, slot, revision, reply[0])
         }
     }
     // The self-contained word leaves no staged transaction behind on rejection.
-    machine compact_failed(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], revision: u64, status: u64) -> [u64; 8] reaches |kernel|::Kernel {
-        block release_payloads(gate, context, slot, 0u64);
-        let aborted: u64 = |batch|::abort(&mut context.batches[slot], revision);
+    machine compact_failed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, revision: u64, status: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        blocks? release_payloads(gate, context, slot, 0u64);
+        let aborted: u64 = |batch|::abort(@mutable context.batches[slot], revision);
         error(status)
     }
 }
 machine refusal(updated: |surfaces|::Updated) -> u64 {
     transition updated {
-        |surfaces|::Updated::Packet { words } -> (0u64)
+        |surfaces|::Updated::Packet { words } -> (0u64),
         |surfaces|::Updated::Refused { code } -> (code)
     }
 }
 machine view_words() -> [u64; 8] {
-    let mut words: [u64; 8];
+    let mutable words: [u64; 8];
     words[0] = |main|::MATRIX_VIEW;
     words
 }
@@ -355,233 +349,231 @@ machine view_words() -> [u64; 8] {
 // refusal aborts the transaction and is the answer, leaving the batch open
 // for the child to retry or abort. A published batch commits its updates in
 // the World and retains its images.
-machine publish(context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, compact: bool) -> [u64; 8]
-    reaches |kernel|::Kernel {
+machine publish(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, compact: bool) -> [u64; 8]
+ reaches none requires slot <= 4u64 {
     let status: u64 = |transaction|::begin(context, slot, revision, compact);
     error(status)
 }
-public machine commit_batch(context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64) -> [u64; 8] {
+public machine commit_batch(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64) -> [u64; 8] requires slot <= 4u64 {
     committing(context, slot, incarnation, revision, 0u64)
-    machine committing(context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, index: u64) -> [u64; 8]
-        requires index <= 64u64 {
+    machine committing(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, index: u64) -> [u64; 8]
+ requires slot <= 4u64 && index <= 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         transition index < 64u64 {
-            true -> commit_entry(context, slot, incarnation, revision, index)
+            true -> commit_entry(context, slot, incarnation, revision, index),
             _ -> (finished(context, slot, revision))
         }
     }
-    machine commit_entry(context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, index: u64) -> [u64; 8]
-        requires index < 64u64 {
+    machine commit_entry(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, index: u64) -> [u64; 8]
+ requires slot <= 4u64 && index < 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         transition context.batches[slot].entries[index].used {
-            true -> commit_used(context, slot, incarnation, revision, index)
+            true -> commit_used(context, slot, incarnation, revision, index),
             _ -> committing(context, slot, incarnation, revision, index + 1u64)
         }
     }
-    machine commit_used(context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, index: u64) -> [u64; 8]
-        requires index < 64u64 {
-        let words: [u64; 8] = context.batches[slot].entries[index].words;
-        let payload: u64 = |batch|::take_payload(&mut context.batches[slot], index);
-        let result: |surfaces|::Updated = |surfaces|::update(&mut context.world, slot, incarnation, &words, true);
+    machine commit_used(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, index: u64) -> [u64; 8]
+ requires slot <= 4u64 && index < 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
+        let entry_words: [u64; 8] = context.batches[slot].entries[index].words;
+        let payload: u64 = |batch|::take_payload(@mutable context.batches[slot], index);
+        let result: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @entry_words, true);
         transition result {
-            |surfaces|::Updated::Packet { words } -> kept(context, slot, incarnation, revision, index, words[2], payload)
+            |surfaces|::Updated::Packet { words } -> kept(context, slot, incarnation, revision, index, words[2], payload),
             |surfaces|::Updated::Refused { code } -> unkept(context, slot, incarnation, revision, index, payload)
         }
     }
-    machine kept(context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, index: u64, key: u64, payload: u64)
-        -> [u64; 8] requires index < 64u64 {
+    machine kept(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, index: u64, key: u64, payload: u64) -> [u64; 8] requires slot <= 4u64 && index < 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         transition payload != 0u64 {
-            true -> retaining(context, slot, incarnation, revision, index, key, payload)
+            true -> retaining(context, slot, incarnation, revision, index, key, payload),
             _ -> painted(context, slot, incarnation, revision, index, key)
         }
     }
-    machine retaining(context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, index: u64, key: u64, payload: u64)
-        -> [u64; 8] requires index < 64u64 {
+    machine retaining(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, index: u64, key: u64, payload: u64) -> [u64; 8] requires slot <= 4u64 && index < 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         context.presentation_work.releases[index] = replace_image(context, key, payload);
         transition { _ -> (committing(context, slot, incarnation, revision, index + 1u64)) }
     }
-    machine painted(context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, index: u64, key: u64) -> [u64; 8]
-        requires index < 64u64 {
+    machine painted(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, index: u64, key: u64) -> [u64; 8]
+ requires slot <= 4u64 && index < 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         context.presentation_work.releases[index] = take_image(context, key);
         transition { _ -> (committing(context, slot, incarnation, revision, index + 1u64)) }
     }
-    machine unkept(context: &mut |shared_state|::State, slot: u64 [0..=4], incarnation: u64, revision: u64, index: u64, payload: u64) -> [u64; 8]
-        requires index < 64u64 {
+    machine unkept(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, index: u64, payload: u64) -> [u64; 8]
+ requires slot <= 4u64 && index < 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         context.presentation_work.releases[index] = payload;
         transition { _ -> (committing(context, slot, incarnation, revision, index + 1u64)) }
     }
-    machine finished(context: &mut |shared_state|::State, slot: u64 [0..=4], revision: u64) -> [u64; 8] {
-        |batch|::committed(&mut context.batches[slot], revision);
+    machine finished(context: @mutable |shared_state|::State, slot: u64, revision: u64) -> [u64; 8] requires slot <= 4u64 {
+        |batch|::committed(@mutable context.batches[slot], revision);
         ok()
     }
 }
 // One translated packet to the backing: upstream as the parent's own surface
 // word, with the sealed image behind an image word; at the root as the
 // compositor's tile command.
-machine send_packet(gate: &|kernel|::Gate, context: &mut |shared_state|::State, packet: [u64; 8], payload: u64) -> u64 reaches |kernel|::Kernel {
+machine send_packet(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, packet: [u64; 8], payload: u64) -> u64 reaches none blocks? terminates? {
     transition {
-        context.has_parent -> block forwarded(gate, context, packet, payload)
-        packet[0] == |main|::SURFACE_IMAGE -> block |scene|::command_object(gate, context, image_words(packet), payload)
-        _ -> block |scene|::command(gate, context, tile(packet))
+        context.has_parent -> blocks? forwarded(gate, context, packet, payload),
+        packet[0] == |main|::SURFACE_IMAGE -> blocks? |scene|::command_object(gate, context, image_words(packet), payload),
+        _ -> blocks? |scene|::command(gate, context, tile(packet))
     }
-    machine forwarded(gate: &|kernel|::Gate, context: &mut |shared_state|::State, packet: [u64; 8], payload: u64) -> u64 reaches |kernel|::Kernel {
+    machine forwarded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, packet: [u64; 8], payload: u64) -> u64 reaches none blocks? terminates? {
         transition payload != 0u64 {
-            true -> block imaged(gate, context, packet, payload)
-            _ -> block plain(gate, context, packet)
+            true -> blocks? imaged(gate, context, packet, payload),
+            _ -> blocks? plain(gate, context, packet)
         }
     }
-    machine imaged(gate: &|kernel|::Gate, context: &mut |shared_state|::State, packet: [u64; 8], payload: u64) -> u64 reaches |kernel|::Kernel {
-        let reply: [u64; 8] = block |upstream|::exchange_object(gate, context, packet, payload);
+    machine imaged(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, packet: [u64; 8], payload: u64) -> u64 reaches none blocks? terminates? {
+        let reply: [u64; 8] = blocks? |upstream|::exchange_object(gate, context, packet, payload);
         reply[0]
     }
-    machine plain(gate: &|kernel|::Gate, context: &mut |shared_state|::State, packet: [u64; 8]) -> u64 reaches |kernel|::Kernel {
-        let reply: [u64; 8] = block |upstream|::exchange(gate, context, packet);
+    machine plain(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, packet: [u64; 8]) -> u64 reaches none blocks? terminates? {
+        let reply: [u64; 8] = blocks? |upstream|::exchange(gate, context, packet);
         reply[0]
     }
 }
-public machine retained_image(context: &|shared_state|::State, words: [u64; 8]) -> u64 {
+public machine retained_image(context: @|shared_state|::State, words: [u64; 8]) -> u64 {
     let index: u64 = image_index(context, words[2], 0u64);
     transition words[0] == |main|::SURFACE_IMAGE && index < 64u64 {
-        true -> (context.images[index].object)
+        true -> (context.images[index].object),
         _ -> (0u64)
     }
 }
 // A batch bound to a departed occupant or an older epoch is forgotten, with
 // the payloads it held.
-machine prune(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4]) reaches |kernel|::Kernel {
+machine prune(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     let incarnation: u64 = context.batches[slot].incarnation;
     let epoch: u64 = context.batches[slot].epoch;
-    let matches: bool = |level|::binding_matches(&context.world, slot, incarnation, epoch);
+    let matches: bool = |level|::binding_matches(@context.world, slot, incarnation, epoch);
     transition matches || (incarnation == 0u64 && epoch == 0u64) {
-        true -> done()
-        _ -> block forgotten(gate, context, slot)
+        true -> done(),
+        _ -> blocks? forgotten(gate, context, slot)
     }
-    machine forgotten(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4]) reaches |kernel|::Kernel {
-        block release_payloads(gate, context, slot, 0u64);
-        |batch|::reset(&mut context.batches[slot]);
+    machine forgotten(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+        blocks? release_payloads(gate, context, slot, 0u64);
+        |batch|::reset(@mutable context.batches[slot]);
     }
 }
-machine release_payloads(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], index: u64) reaches |kernel|::Kernel requires index <= 64u64 {
+machine release_payloads(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, index: u64) reaches none requires slot <= 4u64 && index <= 64u64 blocks? terminates? {
     transition index < 64u64 {
-        true -> block releasing(gate, context, slot, index)
+        true -> blocks? releasing(gate, context, slot, index),
         _ -> done()
     }
-    machine releasing(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], index: u64) reaches |kernel|::Kernel requires index < 64u64 {
-        let payload: u64 = |batch|::take_payload(&mut context.batches[slot], index);
-        block release(gate, payload);
-        transition { _ -> block release_payloads(gate, context, slot, index + 1u64) }
+    machine releasing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, index: u64) reaches none requires slot <= 4u64 && index < 64u64 blocks? terminates? {
+        let payload: u64 = |batch|::take_payload(@mutable context.batches[slot], index);
+        blocks? release(gate, payload);
+        transition { _ -> blocks? release_payloads(gate, context, slot, index + 1u64) }
     }
 }
 // The slot's occupant is gone: its staged batch goes with it.
-public machine release_slot(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4]) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block release_payloads(gate, context, slot, 0u64);
-    |batch|::reset(&mut context.batches[slot]);
+public machine release_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+    blocks? release_payloads(gate, context, slot, 0u64);
+    |batch|::reset(@mutable context.batches[slot]);
 }
-machine poisoned(context: &mut |shared_state|::State, slot: u64 [0..=4], code: u64) -> [u64; 8] {
-    |batch|::poison(&mut context.batches[slot], code);
+machine poisoned(context: @mutable |shared_state|::State, slot: u64, code: u64) -> [u64; 8] requires slot <= 4u64 {
+    |batch|::poison(@mutable context.batches[slot], code);
     error(code)
 }
 // Retained images, one behind each tile that shows one.
-machine image_index(context: &|shared_state|::State, key: u64, index: u64) -> u64 requires index <= 64u64 {
+machine image_index(context: @|shared_state|::State, key: u64, index: u64) -> u64 requires index <= 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
     transition index < 64u64 {
-        true -> compared(context, key, index)
+        true -> compared(context, key, index),
         _ -> (64u64)
     }
-    machine compared(context: &|shared_state|::State, key: u64, index: u64) -> u64 requires index < 64u64 {
+    machine compared(context: @|shared_state|::State, key: u64, index: u64) -> u64 requires index < 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         transition context.images[index].object != 0u64 && context.images[index].key == key {
-            true -> (index)
+            true -> (index),
             _ -> image_index(context, key, index + 1u64)
         }
     }
 }
-machine free_image(context: &|shared_state|::State, index: u64) -> u64 requires index <= 64u64 {
+machine free_image(context: @|shared_state|::State, index: u64) -> u64 requires index <= 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
     transition index < 64u64 {
-        true -> checked(context, index)
+        true -> checked(context, index),
         _ -> (64u64)
     }
-    machine checked(context: &|shared_state|::State, index: u64) -> u64 requires index < 64u64 {
+    machine checked(context: @|shared_state|::State, index: u64) -> u64 requires index < 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         transition context.images[index].object == 0u64 {
-            true -> (index)
+            true -> (index),
             _ -> free_image(context, index + 1u64)
         }
     }
 }
-machine has_room(context: &|shared_state|::State, key: u64) -> bool {
+machine has_room(context: @|shared_state|::State, key: u64) -> bool {
     image_index(context, key, 0u64) < 64u64 || free_image(context, 0u64) < 64u64
 }
 // Move a tile's backing without releasing its predecessor. A batch keeps the
 // returned handle in its retained cleanup; single-image callers release it now.
-machine replace_image(context: &mut |shared_state|::State, key: u64, object: u64) -> u64 {
+machine replace_image(context: @mutable |shared_state|::State, key: u64, object: u64) -> u64 {
     let existing: u64 = image_index(context, key, 0u64);
     let empty: u64 = free_image(context, 0u64);
     transition {
-        existing < 64u64 -> replaced(context, existing, key, object)
-        empty < 64u64 -> stored(context, empty, key, object)
+        existing < 64u64 -> replaced(context, existing, key, object),
+        empty < 64u64 -> stored(context, empty, key, object),
         _ -> (object)
     }
-    machine replaced(context: &mut |shared_state|::State, index: u64, key: u64, object: u64) -> u64 requires index < 64u64 {
+    machine replaced(context: @mutable |shared_state|::State, index: u64, key: u64, object: u64) -> u64 requires index < 64u64 {
         let previous: u64 = context.images[index].object;
         context.images[index] = |shared_state|::Image { key: key, object: object };
         previous
     }
-    machine stored(context: &mut |shared_state|::State, index: u64, key: u64, object: u64) -> u64 requires index < 64u64 {
+    machine stored(context: @mutable |shared_state|::State, index: u64, key: u64, object: u64) -> u64 requires index < 64u64 {
         context.images[index] = |shared_state|::Image { key: key, object: object };
         0u64
     }
 }
-machine take_image(context: &mut |shared_state|::State, key: u64) -> u64 {
+machine take_image(context: @mutable |shared_state|::State, key: u64) -> u64 {
     let existing: u64 = image_index(context, key, 0u64);
     transition existing < 64u64 {
-        true -> cleared(context, existing)
+        true -> cleared(context, existing),
         _ -> (0u64)
     }
-    machine cleared(context: &mut |shared_state|::State, index: u64) -> u64 requires index < 64u64 {
+    machine cleared(context: @mutable |shared_state|::State, index: u64) -> u64 requires index < 64u64 {
         let previous: u64 = context.images[index].object;
         let empty: |shared_state|::Image;
         context.images[index] = empty;
         previous
     }
 }
-machine retain(gate: &|kernel|::Gate, context: &mut |shared_state|::State, key: u64, object: u64) reaches |kernel|::Kernel {
+machine retain(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64, object: u64) reaches none blocks? terminates? {
     let previous: u64 = replace_image(context, key, object);
-    block release(gate, previous);
+    blocks? release(gate, previous);
 }
-public machine drop_image(gate: &|kernel|::Gate, context: &mut |shared_state|::State, key: u64) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine drop_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64) reaches none blocks? terminates? {
     let previous: u64 = take_image(context, key);
-    block release(gate, previous);
+    blocks? release(gate, previous);
 }
-public machine release_images(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel requires index <= 64u64 {
+public machine release_images(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64) reaches none requires index <= 64u64 blocks? terminates? {
     transition index < 64u64 {
-        true -> block releasing(gate, context, index)
+        true -> blocks? releasing(gate, context, index),
         _ -> done()
     }
-    machine releasing(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64) reaches |kernel|::Kernel requires index < 64u64 {
+    machine releasing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64) reaches none requires index < 64u64 blocks? terminates? {
         let previous: u64 = context.images[index].object;
         let empty: |shared_state|::Image;
         context.images[index] = empty;
-        block release(gate, previous);
-        transition { _ -> block release_images(gate, context, index + 1u64) }
+        blocks? release(gate, previous);
+        transition { _ -> blocks? release_images(gate, context, index + 1u64) }
     }
 }
-public machine release(gate: &|kernel|::Gate, handle: u64) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine release(gate: @|kernel|::Gate, handle: u64) reaches none blocks? terminates? {
     transition handle != 0u64 {
-        true -> block releasing(gate, handle)
+        true -> blocks? releasing(gate, handle),
         _ -> done()
     }
-    machine releasing(gate: &|kernel|::Gate, handle: u64) reaches |kernel|::Kernel {
-        let ignored: u64 = block |kernel|::Kernel::memory_release(gate, handle);
+    machine releasing(gate: @|kernel|::Gate, handle: u64) reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
     }
 }
 // The compositor's six words for a translated packet: tile in the high bits of
 // the word, then the rectangle and colour; an erase removes the tile.
 public machine tile(packet: [u64; 8]) -> [u64; 6] {
-    let mut words: [u64; 6];
-    let index: u64 = ((packet[2] as u64 in Wrapping) - 1u64) as u64;
-    words[0] = selected(packet[0]) | (((index as u64 in Wrapping) << 16u64) as u64);
+    let mutable words: [u64; 6];
+    let index: u64 = (packet[2] -% 1u64);
+    words[0] = selected(packet[0]) | ((index <<% 16u64));
     transition packet[0] == |matrix|::MATRIX_ERASE {
-        true -> (words)
+        true -> (words),
         _ -> (drawn(words, packet))
     }
     machine drawn(words: [u64; 6], packet: [u64; 8]) -> [u64; 6] {
-        let mut filled: [u64; 6] = words;
+        let mutable filled: [u64; 6] = words;
         filled[1] = packet[3];
         filled[2] = packet[4];
         filled[3] = packet[5];
@@ -591,9 +583,9 @@ public machine tile(packet: [u64; 8]) -> [u64; 6] {
     }
 }
 public machine image_words(packet: [u64; 8]) -> [u64; 6] {
-    let mut words: [u64; 6];
-    let index: u64 = ((packet[2] as u64 in Wrapping) - 1u64) as u64;
-    words[0] = |display|::MATRIX_IMAGE | (((index as u64 in Wrapping) << 16u64) as u64);
+    let mutable words: [u64; 6];
+    let index: u64 = (packet[2] -% 1u64);
+    words[0] = |display|::MATRIX_IMAGE | ((index <<% 16u64));
     words[1] = packet[3];
     words[2] = packet[4];
     words[3] = packet[5];
@@ -603,56 +595,56 @@ public machine image_words(packet: [u64; 8]) -> [u64; 6] {
 }
 machine selected(op: u64) -> u64 {
     transition op == |matrix|::SURFACE_CURSOR {
-        true -> (|display|::MATRIX_CURSOR)
+        true -> (|display|::MATRIX_CURSOR),
         _ -> (|display|::MATRIX_RECT)
     }
 }
 // Erasures owed since the last flush: the display or the parent may already
 // have removed that backing, and the image behind it goes either way.
-public machine flush_turn(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine flush_turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
     transition context.presentation_work.active {
-        true -> (0u64)
+        true -> (0u64),
         _ -> idle_flush(gate, context)
     }
 }
-machine idle_flush(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let owed: |surfaces|::Retained = |surfaces|::take_owed(&mut context.world);
+machine idle_flush(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none {
+    let owed: |surfaces|::Retained = |surfaces|::take_owed(@mutable context.world);
     transition owed {
-        |surfaces|::Retained::Packet { words } -> owed_one(context, words)
+        |surfaces|::Retained::Packet { words } -> owed_one(context, words),
         |surfaces|::Retained::Nothing -> (0u64)
     }
-    machine owed_one(context: &mut |shared_state|::State, words: [u64; 8]) -> u64 {
+    machine owed_one(context: @mutable |shared_state|::State, words: [u64; 8]) -> u64 {
         |maintenance|::erase(context, words);
         0u64
     }
 }
 // Lifecycle callers still drain all erasures before reusing backing ranks.
-public machine flush(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine flush(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
     transition context.presentation_work.active {
-        true -> (0u64)
-        _ -> block blocking_flush(gate, context)
+        true -> (0u64),
+        _ -> blocks? blocking_flush(gate, context)
     }
 }
-machine blocking_flush(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let owed: |surfaces|::Retained = |surfaces|::take_owed(&mut context.world);
+machine blocking_flush(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
+    let owed: |surfaces|::Retained = |surfaces|::take_owed(@mutable context.world);
     transition owed {
-        |surfaces|::Retained::Packet { words } -> block owed_one(gate, context, words)
+        |surfaces|::Retained::Packet { words } -> blocks? owed_one(gate, context, words),
         |surfaces|::Retained::Nothing -> (0u64)
     }
-    machine owed_one(gate: &|kernel|::Gate, context: &mut |shared_state|::State, words: [u64; 8]) -> u64 reaches |kernel|::Kernel {
-        let status: u64 = block send_packet(gate, context, words, 0u64);
+    machine owed_one(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8]) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? send_packet(gate, context, words, 0u64);
         transition status == 0u64 || status == |kernel|::DENIED || status == |kernel|::BAD_HANDLE || status == |kernel|::INVALID_ARGUMENT {
-            true -> block erased(gate, context, words[2])
+            true -> blocks? erased(gate, context, words[2]),
             _ -> (status)
         }
     }
-    machine erased(gate: &|kernel|::Gate, context: &mut |shared_state|::State, key: u64) -> u64 reaches |kernel|::Kernel {
-        block drop_image(gate, context, key);
-        transition { _ -> (block flush(gate, context)) }
+    machine erased(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64) -> u64 reaches none blocks? terminates? {
+        blocks? drop_image(gate, context, key);
+        transition { _ -> (blocks? flush(gate, context)) }
     }
 }
 public machine error(code: u64) -> [u64; 8] {
-    let mut words: [u64; 8];
+    let mutable words: [u64; 8];
     words[0] = code;
     words
 }

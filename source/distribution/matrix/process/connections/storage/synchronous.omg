@@ -11,85 +11,85 @@ use storage/exchange.omg;
 use storage/children.omg;
 use storage/reads.omg;
 
-public machine request(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64, source: u64, words: [u64; 8], object: u64) -> |storage|::Outcome
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block begin(gate, context, source, words, object, false)
+public machine request(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, source: u64, words: [u64; 8], object: u64) -> |storage|::Outcome
+ reaches none blocks? terminates? {
+    blocks? begin(gate, context, source, words, object, false)
 }
-public machine inform(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine inform(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     let words: [u64; 8];
-    let outcome: |storage|::Outcome = block begin(gate, context, 0u64, words, 0u64, true);
-    block |exchange|::release(gate, outcome.attachment);
+    let outcome: |storage|::Outcome = blocks? begin(gate, context, 0u64, words, 0u64, true);
+    blocks? |exchange|::release(gate, outcome.attachment);
     outcome.words[0]
 }
-machine begin(gate: &|kernel|::Gate, context: &mut |shared_state|::State, source: u64, words: [u64; 8], object: u64, info: bool) -> |storage|::Outcome reaches |kernel|::Kernel {
+machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, source: u64, words: [u64; 8], object: u64, info: bool) -> |storage|::Outcome reaches none blocks? terminates? {
     let index: u64 = |exchange|::link_of(context, source);
     transition index <= 2u64 && source < 2u64 {
-        true -> block drained(gate, context, source, index, words, object, info)
+        true -> blocks? drained(gate, context, source, index, words, object, info),
         _ -> (|exchange|::failed(|kernel|::DENIED))
     }
-    machine drained(gate: &|kernel|::Gate, context: &mut |shared_state|::State, source: u64, index: u64 [0..=2], words: [u64; 8], object: u64, info: bool) -> |storage|::Outcome reaches |kernel|::Kernel {
-        block drain(gate, context, index);
+    machine drained(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, source: u64, index: u64, words: [u64; 8], object: u64, info: bool) -> |storage|::Outcome reaches none requires index <= 2u64 blocks? terminates? {
+        blocks? drain(gate, context, index);
         let tick: |time|::Tick = |time|::read(gate, context.clock);
         transition tick {
-            |time|::Tick::Read { value } -> block started(gate, context, source, index, words, object, info, value)
+            |time|::Tick::Read { value } -> blocks? started(gate, context, source, index, words, object, info, value),
             |time|::Tick::Failed { code } -> (|exchange|::failed(code))
         }
     }
-    machine started(gate: &|kernel|::Gate, context: &mut |shared_state|::State, source: u64, index: u64 [0..=2], words: [u64; 8], object: u64, info: bool, now: u64) -> |storage|::Outcome reaches |kernel|::Kernel {
-        let status: u64 = block |exchange|::start(gate, context, now, source, words, object, |exchange|::LOCAL, 0u64, 0u64, info);
-        transition status == 0u64 { true -> block await(gate, context, index) _ -> (|exchange|::failed(status)) }
+    machine started(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, source: u64, index: u64, words: [u64; 8], object: u64, info: bool, now: u64) -> |storage|::Outcome reaches none requires index <= 2u64 blocks? terminates? {
+        let status: u64 = blocks? |exchange|::start(gate, context, now, source, words, object, |exchange|::LOCAL, 0u64, 0u64, info);
+        transition status == 0u64 { true -> blocks? await(gate, context, index), _ -> (|exchange|::failed(status)) }
     }
 }
-public machine drain(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    transition index <= 2u64 { true -> block bounded_drain(gate, context, index) _ -> done() }
+public machine drain(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64) reaches none blocks? terminates? {
+    transition index <= 2u64 { true -> blocks? bounded_drain(gate, context, index), _ -> done() }
 }
-machine bounded_drain(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64 [0..=2]) reaches |kernel|::Kernel {
+machine bounded_drain(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64) reaches none requires index <= 2u64 blocks? terminates? {
     transition |exchange|::idle(context, index) {
-        true -> done()
-        _ -> block draining(gate, context, index)
+        true -> done(),
+        _ -> blocks? draining(gate, context, index)
     }
-    machine draining(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64 [0..=2]) reaches |kernel|::Kernel {
+    machine draining(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64) reaches none requires index <= 2u64 blocks? terminates? {
         let tick: |time|::Tick = |time|::read(gate, context.clock);
         transition tick {
-            |time|::Tick::Read { value } -> block progress(gate, context, index, value)
+            |time|::Tick::Read { value } -> blocks? progress(gate, context, index, value),
             |time|::Tick::Failed { code } -> done()
         }
     }
-    machine progress(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64 [0..=2], now: u64) reaches |kernel|::Kernel {
-        block |children|::advance(gate, context, now);
-        block |reads|::step(gate, context, now);
+    machine progress(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64) reaches none requires index <= 2u64 blocks? terminates? {
+        blocks? |children|::advance(gate, context, now);
+        blocks? |reads|::step(gate, context, now);
         transition |exchange|::idle(context, index) {
-            true -> done()
-            _ -> block parked(gate, context, index, now)
+            true -> done(),
+            _ -> blocks? parked(gate, context, index, now)
         }
     }
-    machine parked(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64 [0..=2], now: u64) reaches |kernel|::Kernel {
-        block pause(gate, context, now);
-        transition { _ -> block drain(gate, context, index) }
+    machine parked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64) reaches none requires index <= 2u64 blocks? terminates? {
+        blocks? pause(gate, context, now);
+        transition { _ -> blocks? drain(gate, context, index) }
     }
 }
-machine await(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64 [0..=2]) -> |storage|::Outcome reaches |kernel|::Kernel {
+machine await(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64) -> |storage|::Outcome reaches none requires index <= 2u64 blocks? terminates? {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
-        |time|::Tick::Read { value } -> block progress(gate, context, index, value)
-        |time|::Tick::Failed { code } -> block |exchange|::abort(gate, context, index, code)
+        |time|::Tick::Read { value } -> blocks? progress(gate, context, index, value),
+        |time|::Tick::Failed { code } -> blocks? |exchange|::abort(gate, context, index, code)
     }
-    machine progress(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64 [0..=2], now: u64) -> |storage|::Outcome reaches |kernel|::Kernel {
-        block |children|::advance(gate, context, now);
-        block |reads|::step(gate, context, now);
+    machine progress(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64) -> |storage|::Outcome reaches none requires index <= 2u64 blocks? terminates? {
+        blocks? |children|::advance(gate, context, now);
+        blocks? |reads|::step(gate, context, now);
         transition |exchange|::ready(context, index, |exchange|::LOCAL) {
-            true -> (|exchange|::take(context, index))
-            _ -> block parked(gate, context, index, now)
+            true -> (|exchange|::take(context, index)),
+            _ -> blocks? parked(gate, context, index, now)
         }
     }
-    machine parked(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64 [0..=2], now: u64) -> |storage|::Outcome reaches |kernel|::Kernel {
-        block pause(gate, context, now);
-        block await(gate, context, index)
+    machine parked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64) -> |storage|::Outcome reaches none requires index <= 2u64 blocks? terminates? {
+        blocks? pause(gate, context, now);
+        blocks? await(gate, context, index)
     }
 }
-machine pause(gate: &|kernel|::Gate, context: &|shared_state|::State, now: u64) reaches |kernel|::Kernel {
-    let mut set: |waiting|::Set; |children|::waiting::reset(&mut set, |time|::after(now, 1u64));
-    |exchange|::watch(context, &mut set, 0u64); |exchange|::watch(context, &mut set, 1u64); |exchange|::watch(context, &mut set, 2u64);
-    let ignored: u64 = block |children|::waiting::wait(gate, &set);
+machine pause(gate: @|kernel|::Gate, context: @|shared_state|::State, now: u64) reaches none blocks? terminates? {
+    let mutable set: |waiting|::Set; |waiting|::reset(@mutable set, |time|::after(now, 1u64));
+    |exchange|::watch(context, @mutable set, 0u64); |exchange|::watch(context, @mutable set, 1u64); |exchange|::watch(context, @mutable set, 2u64);
+    let ignored: u64 = blocks? |waiting|::wait(gate, @set);
 }
 machine done() {}

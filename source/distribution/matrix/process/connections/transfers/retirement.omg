@@ -2,57 +2,59 @@
 // rejected batch atomically; then release at most one handle per continuation.
 // Shutdown alone drains this custody synchronously. Individual memory-release
 // syscalls still park the caller; this bounds their batch, not each syscall.
+use {omega}/language/core/nat.omg;
+use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
 use {runtime}/kernel.omg;
 use {world}/batch.omg;
 use presentation.omg;
 
-public machine discard_batch(context: &mut |shared_state|::State, slot: u64 [0..=4], revision: u64, stale: bool) {
+public machine discard_batch(context: @mutable |shared_state|::State, slot: u64, revision: u64, stale: bool) requires slot <= 4u64 {
     detach(context, slot, 0u64);
     transition stale {
-        true -> reset(context, slot)
+        true -> reset(context, slot),
         _ -> abort(context, slot, revision)
     }
-    machine detach(context: &mut |shared_state|::State, slot: u64 [0..=4], index: u64 [0..=64]) {
-        transition index < 64u64 { true -> taken(context, slot, index) _ -> done() }
+    machine detach(context: @mutable |shared_state|::State, slot: u64, index: u64) requires slot <= 4u64 && index <= 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
+        transition index < 64u64 { true -> taken(context, slot, index), _ -> done() }
     }
-    machine taken(context: &mut |shared_state|::State, slot: u64 [0..=4], index: u64 [0..=63]) {
-        context.presentation_work.releases[index] = |batch|::take_payload(&mut context.batches[slot], index);
+    machine taken(context: @mutable |shared_state|::State, slot: u64, index: u64) requires slot <= 4u64 && index <= 63u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
+        context.presentation_work.releases[index] = |batch|::take_payload(@mutable context.batches[slot], index);
         transition { _ -> detach(context, slot, index + 1u64) }
     }
-    machine reset(context: &mut |shared_state|::State, slot: u64 [0..=4]) { |batch|::reset(&mut context.batches[slot]); }
-    machine abort(context: &mut |shared_state|::State, slot: u64 [0..=4], revision: u64) {
-        let ignored: u64 = |batch|::abort(&mut context.batches[slot], revision);
+    machine reset(context: @mutable |shared_state|::State, slot: u64) requires slot <= 4u64 { |batch|::reset(@mutable context.batches[slot]); }
+    machine abort(context: @mutable |shared_state|::State, slot: u64, revision: u64) requires slot <= 4u64 {
+        let ignored: u64 = |batch|::abort(@mutable context.batches[slot], revision);
     }
 }
-public machine step(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> bool reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let index: u64 [0..=64] = next(context, context.presentation_work.release_index);
+public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none blocks? terminates? {
+    let index: u64 = next(context, |bounds|::transfer_index(context.presentation_work.release_index));
     transition index < 64u64 {
-        true -> block released(gate, context, index)
+        true -> blocks? released(gate, context, index),
         _ -> (true)
     }
-    machine released(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64 [0..=63]) -> bool reaches |kernel|::Kernel {
+    machine released(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64) -> bool reaches none requires index <= 63u64 blocks? terminates? {
         let handle: u64 = context.presentation_work.releases[index];
         context.presentation_work.releases[index] = 0u64;
-        context.presentation_work.release_index = index + 1u64;
-        block |presentation|::release(gate, handle);
-        next(context, context.presentation_work.release_index) == 64u64
+        context.presentation_work.release_index = (index + 1u64) as + |bounds|::TransferIndex;
+        blocks? |presentation|::release(gate, handle);
+        next(context, |bounds|::transfer_index(context.presentation_work.release_index)) == 64u64
     }
 }
-machine next(context: &|shared_state|::State, index: u64 [0..=64]) -> u64 [0..=64] {
+machine next(context: @|shared_state|::State, index: u64) -> u64 requires index <= 64u64 ensures result <= 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
     transition index < 64u64 {
-        true -> checked(context, index)
+        true -> checked(context, index),
         _ -> (64u64)
     }
-    machine checked(context: &|shared_state|::State, index: u64 [0..=63]) -> u64 [0..=64] {
+    machine checked(context: @|shared_state|::State, index: u64) -> u64 requires index <= 63u64 ensures result <= 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         transition context.presentation_work.releases[index] != 0u64 {
-            true -> (index)
+            true -> (index),
             _ -> next(context, index + 1u64)
         }
     }
 }
-public machine drain(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let complete: bool = block step(gate, context);
-    transition complete { true -> done() _ -> block drain(gate, context) }
+public machine drain(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    let complete: bool = blocks? step(gate, context);
+    transition complete { true -> done(), _ -> blocks? drain(gate, context) }
 }
 machine done() {}
