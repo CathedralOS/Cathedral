@@ -5,13 +5,13 @@ use addresses.omg;
 use page_entries.omg;
 use {facts}/x86_page_table_entry.omg;
 
-pub data Translation {
+public data Translation [copy] {
     case NotMapped;
     case InvalidVirtual;
     case InvalidRootHugePage;
     case Mapped(frame: u64, size: u64, offset: u64, flags: u64);
 }
-pub data CapturedWalk {
+public data CapturedWalk [copy] {
     case MismatchedTable(level: u8, expected_address: u64, supplied_address: u64);
     case Result(value: Translation);
 }
@@ -19,9 +19,9 @@ pub data CapturedWalk {
 // Read only initialized borrowed snapshots. Supplied identities must match the
 // parent link where traversal actually needs that table. Numeric equality is
 // not proof that a snapshot came from physical memory at that address.
-pub machine walk_captured(va: u64,
-    p4: &[|x86_page_table_entry|::X86PageTableEntry; 512], p3: &[|x86_page_table_entry|::X86PageTableEntry; 512],
-    p2: &[|x86_page_table_entry|::X86PageTableEntry; 512], p1: &[|x86_page_table_entry|::X86PageTableEntry; 512],
+public machine walk_captured(va: u64,
+    p4: @[|x86_page_table_entry|::X86PageTableEntry; 512], p3: @[|x86_page_table_entry|::X86PageTableEntry; 512],
+    p2: @[|x86_page_table_entry|::X86PageTableEntry; 512], p1: @[|x86_page_table_entry|::X86PageTableEntry; 512],
     p3_address: u64, p2_address: u64, p1_address: u64) -> CapturedWalk {
     let a: u64 = (va >> 39) & 511;
     let b: u64 = (va >> 30) & 511;
@@ -32,38 +32,34 @@ pub machine walk_captured(va: u64,
     let w2: u64 = captured_word(p2, c);
     let w1: u64 = captured_word(p1, d);
     let valid: bool = |addresses|::virtual_valid(va);
-    transition valid { true -> root_link(va, w4, w3, w2, w1, p3_address, p2_address, p1_address)
+    transition valid { true -> root_link(va, w4, w3, w2, w1, p3_address, p2_address, p1_address),
         _ -> (CapturedWalk::Result { value: Translation::InvalidVirtual }) }
-    state root_link(va: u64, w4: u64, w3: u64, w2: u64, w1: u64, p3: u64, p2: u64, p1: u64) -> CapturedWalk {
+    machine root_link(va: u64, w4: u64, w3: u64, w2: u64, w1: u64, p3: u64, p2: u64, p1: u64) -> CapturedWalk {
         let need: bool = (w4 & 129) == 1;
         let expected: u64 = |page_entries|::address(w4);
         transition need && expected != p3 {
-            true -> (CapturedWalk::MismatchedTable { level: 3, expected_address: expected, supplied_address: p3 })
+            true -> (CapturedWalk::MismatchedTable { level: 3, expected_address: expected, supplied_address: p3 }),
             _ -> third_link(va, w4, w3, w2, w1, p2, p1, need) }
     }
-    state third_link(va: u64, w4: u64, w3: u64, w2: u64, w1: u64, p2: u64, p1: u64, needed: bool) -> CapturedWalk {
+    machine third_link(va: u64, w4: u64, w3: u64, w2: u64, w1: u64, p2: u64, p1: u64, needed: bool) -> CapturedWalk {
         let need: bool = needed && (w3 & 129) == 1;
         let expected: u64 = |page_entries|::address(w3);
         transition need && expected != p2 {
-            true -> (CapturedWalk::MismatchedTable { level: 2, expected_address: expected, supplied_address: p2 })
+            true -> (CapturedWalk::MismatchedTable { level: 2, expected_address: expected, supplied_address: p2 }),
             _ -> second_link(va, w4, w3, w2, w1, p1, need) }
     }
-    state second_link(va: u64, w4: u64, w3: u64, w2: u64, w1: u64, p1: u64, needed: bool) -> CapturedWalk {
+    machine second_link(va: u64, w4: u64, w3: u64, w2: u64, w1: u64, p1: u64, needed: bool) -> CapturedWalk {
         let need: bool = needed && (w2 & 129) == 1;
         let expected: u64 = |page_entries|::address(w2);
         transition need && expected != p1 {
-            true -> (CapturedWalk::MismatchedTable { level: 1, expected_address: expected, supplied_address: p1 })
-            _ -> finish(va, w4, w3, w2, w1) }
-    }
-    state finish(va: u64, w4: u64, w3: u64, w2: u64, w1: u64) -> CapturedWalk {
-        let value: Translation = translate_words(va, w4, w3, w2, w1);
-        CapturedWalk::Result { value: value }
+            true -> (CapturedWalk::MismatchedTable { level: 1, expected_address: expected, supplied_address: p1 }),
+            _ -> (CapturedWalk::Result { value: translate_words(va, w4, w3, w2, w1) }) }
     }
 }
-machine captured_word(table: &[|x86_page_table_entry|::X86PageTableEntry; 512], index: u64) -> u64 {
-    transition index < 512 { true -> read(table, index) _ -> (0) }
-    state read(table: &[|x86_page_table_entry|::X86PageTableEntry; 512], index: u64) -> u64 {
-        let word: u64 = |page_entries|::encode(&table[index]);
+machine captured_word(table: @[|x86_page_table_entry|::X86PageTableEntry; 512], index: u64) -> u64 {
+    transition index < 512 { true -> read(table, index), _ -> (0) }
+    machine read(table: @[|x86_page_table_entry|::X86PageTableEntry; 512], index: u64) -> u64 {
+        let word: u64 = |page_entries|::encode(@table[index]);
         word
     }
 }
@@ -72,34 +68,34 @@ machine captured_word(table: &[|x86_page_table_entry|::X86PageTableEntry; 512], 
 // preserves the pin's numeric semantics, not hardware admission. In particular
 // a nonzero non-present PT word still produces its numeric mapping, huge-page
 // low address bits are truncated, and returned flags belong only to the leaf.
-pub machine translate_words(virtual_address: u64, p4: u64, p3: u64, p2: u64, p1: u64) -> Translation {
+public machine translate_words(virtual_address: u64, p4: u64, p3: u64, p2: u64, p1: u64) -> Translation {
     let valid: bool = |addresses|::virtual_valid(virtual_address);
-    transition valid { true -> level4(virtual_address, p4, p3, p2, p1) _ -> (Translation::InvalidVirtual) }
-    state level4(va: u64, p4: u64, p3: u64, p2: u64, p1: u64) -> Translation {
+    transition valid { true -> level4(virtual_address, p4, p3, p2, p1), _ -> (Translation::InvalidVirtual) }
+    machine level4(va: u64, p4: u64, p3: u64, p2: u64, p1: u64) -> Translation {
         let present: bool = (p4 & 1) != 0;
         let huge: bool = (p4 & 128) != 0;
-        transition { !present -> (Translation::NotMapped)
-            huge -> (Translation::InvalidRootHugePage)
+        transition { !present -> (Translation::NotMapped),
+            huge -> (Translation::InvalidRootHugePage),
             _ -> level3(va, p3, p2, p1) }
     }
-    state level3(va: u64, p3: u64, p2: u64, p1: u64) -> Translation {
+    machine level3(va: u64, p3: u64, p2: u64, p1: u64) -> Translation {
         let present: bool = (p3 & 1) != 0;
         let huge: bool = (p3 & 128) != 0;
-        transition { !present -> (Translation::NotMapped)
-            huge -> leaf(va, p3, 1073741824, 1073741823)
+        transition { !present -> (Translation::NotMapped),
+            huge -> leaf(va, p3, 1073741824, 1073741823),
             _ -> level2(va, p2, p1) }
     }
-    state level2(va: u64, p2: u64, p1: u64) -> Translation {
+    machine level2(va: u64, p2: u64, p1: u64) -> Translation {
         let present: bool = (p2 & 1) != 0;
         let huge: bool = (p2 & 128) != 0;
-        transition { !present -> (Translation::NotMapped)
-            huge -> leaf(va, p2, 2097152, 2097151)
+        transition { !present -> (Translation::NotMapped),
+            huge -> leaf(va, p2, 2097152, 2097151),
             _ -> level1(va, p1) }
     }
-    state level1(va: u64, p1: u64) -> Translation {
-        transition p1 == 0 { true -> (Translation::NotMapped) _ -> leaf(va, p1, 4096, 4095) }
+    machine level1(va: u64, p1: u64) -> Translation {
+        transition p1 == 0 { true -> (Translation::NotMapped), _ -> leaf(va, p1, 4096, 4095) }
     }
-    state leaf(va: u64, word: u64, size: u64, mask: u64) -> Translation {
+    machine leaf(va: u64, word: u64, size: u64, mask: u64) -> Translation {
         let address: u64 = |page_entries|::address(word);
         let flags: u64 = |page_entries|::flags(word);
         Translation::Mapped { frame: address & ~mask, size: size, offset: va & mask, flags: flags }
@@ -107,22 +103,22 @@ pub machine translate_words(virtual_address: u64, p4: u64, p3: u64, p2: u64, p1:
 }
 // Numeric convenience corresponding to Translate::translate_addr. No returned
 // value proves the mapping exists, that PRESENT was set, or that access is allowed.
-pub machine translated_address(value: Translation) -> |addresses|::NumberResult {
+public machine translated_address(value: Translation) -> |addresses|::NumberResult {
     transition value {
-        Translation::Mapped { frame, size, offset, flags } -> shape(frame, size, offset)
-        _ -> (|addresses|::NumberResult::Rejected)
+        Translation::Mapped { frame, size, offset, flags } -> shape(frame, size, offset),
+        _ -> (|addresses|::NumberResult::Rejected),
     }
-    state shape(frame: u64, size: u64, offset: u64) -> |addresses|::NumberResult {
+    machine shape(frame: u64, size: u64, offset: u64) -> |addresses|::NumberResult {
         transition size > 0 && (size == 4096 || size == 2097152 || size == 1073741824) && offset < size {
-            true -> aligned(frame, size, offset) _ -> (|addresses|::NumberResult::Rejected)
+            true -> aligned(frame, size, offset), _ -> (|addresses|::NumberResult::Rejected),
         }
     }
-    state aligned(frame: u64, size: u64, offset: u64) -> |addresses|::NumberResult {
+    machine aligned(frame: u64, size: u64, offset: u64) -> |addresses|::NumberResult {
         transition size > 0 && frame % size == 0 {
-            true -> add(frame, offset) _ -> (|addresses|::NumberResult::Rejected)
+            true -> add(frame, offset), _ -> (|addresses|::NumberResult::Rejected),
         }
     }
-    state add(frame: u64, offset: u64) -> |addresses|::NumberResult {
+    machine add(frame: u64, offset: u64) -> |addresses|::NumberResult {
         let result: |addresses|::NumberResult = |addresses|::physical_add(frame, offset, 0);
         result
     }

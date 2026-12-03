@@ -10,33 +10,33 @@ use cleanup_branch.omg;
 
 use memory_encryption.omg;
 use cleanup_ranges.omg;
-pub machine begin(first: u64, last: u64, budget: u64) -> |cleanup_ranges|::Cursor { |cleanup_ranges|::begin(first, last, budget) }
-pub machine resume(cursor: |cleanup_ranges|::Cursor, budget: u64) -> |cleanup_ranges|::Cursor { |cleanup_ranges|::resume(cursor, budget) }
-pub machine step(profile: |memory_encryption|::State, cursor: |cleanup_ranges|::Cursor, words: &[u64; 4], table_ids: &[u64; 4], other_nonzero: &[bool; 4]) -> |cleanup_ranges|::RangeStep {
+public machine begin(first: u64, last: u64, budget: u64) -> |cleanup_ranges|::Cursor { |cleanup_ranges|::begin(first, last, budget) }
+public machine resume(cursor: |cleanup_ranges|::Cursor, budget: u64) -> |cleanup_ranges|::Cursor { |cleanup_ranges|::resume(cursor, budget) }
+public machine step(profile: |memory_encryption|::State, cursor: |cleanup_ranges|::Cursor, words: @[u64; 4], table_ids: @[u64; 4], other_nonzero: @[bool; 4]) -> |cleanup_ranges|::RangeStep {
     transition cursor.status {
-        |cleanup_ranges|::RangeStatus::Active -> validate(profile, cursor, words, table_ids, other_nonzero)
-        _ -> (|cleanup_ranges|::RangeStep { cursor: cursor })
+        |cleanup_ranges|::RangeStatus::Active -> validate(profile, cursor, words, table_ids, other_nonzero),
+        _ -> (|cleanup_ranges|::RangeStep { cursor: cursor, has_plan: false, branch: |cleanup_branch|::CleanupPlan { words: [0, 0, 0, 0], frames_to_retire: [0, 0, 0], retire_count: 0, write_mask: 0, visited: 0, outcome: |cleanup_branch|::CleanupOutcome::InvalidPage } }),
     }
-    state validate(profile: |memory_encryption|::State, cursor: |cleanup_ranges|::Cursor, words: &[u64; 4], table_ids: &[u64; 4], other_nonzero: &[bool; 4]) -> |cleanup_ranges|::RangeStep {
+    machine validate(profile: |memory_encryption|::State, cursor: |cleanup_ranges|::Cursor, words: @[u64; 4], table_ids: @[u64; 4], other_nonzero: @[bool; 4]) -> |cleanup_ranges|::RangeStep {
         let checked: |cleanup_ranges|::Cursor = begin(cursor.next_page, cursor.last_page, cursor.budget);
         transition checked.status {
-            |cleanup_ranges|::RangeStatus::Active -> inspect(profile, checked, words, table_ids, other_nonzero)
-            _ -> (|cleanup_ranges|::RangeStep { cursor: checked })
+            |cleanup_ranges|::RangeStatus::Active -> inspect(profile, checked, words, table_ids, other_nonzero),
+            _ -> (|cleanup_ranges|::RangeStep { cursor: checked, has_plan: false, branch: |cleanup_branch|::CleanupPlan { words: [0, 0, 0, 0], frames_to_retire: [0, 0, 0], retire_count: 0, write_mask: 0, visited: 0, outcome: |cleanup_branch|::CleanupOutcome::InvalidPage } }),
         }
     }
-    state inspect(profile: |memory_encryption|::State, cursor: |cleanup_ranges|::Cursor, words: &[u64; 4], table_ids: &[u64; 4], other_nonzero: &[bool; 4]) -> |cleanup_ranges|::RangeStep {
+    machine inspect(profile: |memory_encryption|::State, cursor: |cleanup_ranges|::Cursor, words: @[u64; 4], table_ids: @[u64; 4], other_nonzero: @[bool; 4]) -> |cleanup_ranges|::RangeStep {
         let branch: |cleanup_branch|::CleanupPlan = |encrypted_cleanup_branch|::plan(profile, words, table_ids, other_nonzero, cursor.next_page);
         transition branch.outcome {
-            |cleanup_branch|::CleanupOutcome::Ready -> complete(cursor, branch, other_nonzero[0])
+            |cleanup_branch|::CleanupOutcome::Ready -> complete(cursor, branch, other_nonzero[0]),
             |cleanup_branch|::CleanupOutcome::CaptureMismatch { expected, supplied } -> (|cleanup_ranges|::RangeStep {
                 cursor: |cleanup_ranges|::Cursor { next_page: cursor.next_page, last_page: cursor.last_page, budget: cursor.budget,
                     status: |cleanup_ranges|::RangeStatus::CaptureMismatch { expected: expected, supplied: supplied } },
-                has_plan: true, branch: branch })
-            _ -> (|cleanup_ranges|::RangeStep { cursor: |cleanup_ranges|::Cursor {}, has_plan: true, branch: branch })
+                has_plan: true, branch: branch }),
+            _ -> (|cleanup_ranges|::RangeStep { cursor: |cleanup_ranges|::Cursor { next_page: 0, last_page: 0, budget: 0, status: |cleanup_ranges|::RangeStatus::InvalidRange }, has_plan: true, branch: branch }),
         }
     }
-    state complete(cursor: |cleanup_ranges|::Cursor, branch: |cleanup_branch|::CleanupPlan, root_has_other: bool) -> |cleanup_ranges|::RangeStep {
-        let span: u64 = covered_span(&branch.words, root_has_other);
+    machine complete(cursor: |cleanup_ranges|::Cursor, branch: |cleanup_branch|::CleanupPlan, root_has_other: bool) -> |cleanup_ranges|::RangeStep {
+        let span: u64 = covered_span(@branch.words, root_has_other);
         let next: |cleanup_ranges|::Cursor = advance(cursor, span);
         |cleanup_ranges|::RangeStep { cursor: next, has_plan: true, branch: branch }
     }
@@ -44,11 +44,11 @@ pub machine step(profile: |memory_encryption|::State, cursor: |cleanup_ranges|::
 // Once a selected link is absent or huge, no finer table can be reclaimed in
 // that entry's coverage. A reached P1 table is already examined in full and
 // cleanup never unmaps its leaves, so its entire 2MiB coverage can be skipped.
-machine covered_span(words: &[u64; 4], root_has_other: bool) -> u64 {
+machine covered_span(words: @[u64; 4], root_has_other: bool) -> u64 {
     let p4: bool = (words[0] & 129) == 1;
     let p3: bool = (words[1] & 129) == 1;
     let root_empty: bool = words[0] == 0 && !root_has_other;
-    transition { root_empty -> (281474976710656) !p4 -> (549755813888) !p3 -> (1073741824) _ -> (2097152) }
+    transition { root_empty -> (281474976710656), !p4 -> (549755813888), !p3 -> (1073741824), _ -> (2097152) }
 }
 machine advance(cursor: |cleanup_ranges|::Cursor, span: u64) -> |cleanup_ranges|::Cursor {
     let current: u64 = cursor.next_page & 281474976710655;
@@ -57,28 +57,28 @@ machine advance(cursor: |cleanup_ranges|::Cursor, span: u64) -> |cleanup_ranges|
     // misclassifies a direct record-field comparison at the top-bit boundary.
     let budget: u64 = cursor.budget;
     transition budget > 0 && span >= 4096 && span <= 281474976710656 {
-        true -> interval(cursor, current, last, span, budget)
-        _ -> (|cleanup_ranges|::Cursor {})
+        true -> interval(cursor, current, last, span, budget),
+        _ -> (|cleanup_ranges|::Cursor { next_page: 0, last_page: 0, budget: 0, status: |cleanup_ranges|::RangeStatus::InvalidRange }),
     }
-    state interval(cursor: |cleanup_ranges|::Cursor, current: u64, last: u64, span: u64, budget: u64) -> |cleanup_ranges|::Cursor {
+    machine interval(cursor: |cleanup_ranges|::Cursor, current: u64, last: u64, span: u64, budget: u64) -> |cleanup_ranges|::Cursor {
         let end: u64 = (current | (span - 1)) & 18446744073709547520;
         let remaining: u64 = budget - 1;
         transition last <= end {
-            true -> (|cleanup_ranges|::Cursor { next_page: cursor.next_page, last_page: cursor.last_page, budget: remaining, status: |cleanup_ranges|::RangeStatus::Done })
-            _ -> next(cursor.last_page, end, remaining)
+            true -> (|cleanup_ranges|::Cursor { next_page: cursor.next_page, last_page: cursor.last_page, budget: remaining, status: |cleanup_ranges|::RangeStatus::Done }),
+            _ -> next(cursor.last_page, end, remaining),
         }
     }
-    state next(last: u64, end: u64, remaining: u64) -> |cleanup_ranges|::Cursor {
+    machine next(last: u64, end: u64, remaining: u64) -> |cleanup_ranges|::Cursor {
         transition end <= 281474976706560 {
-            true -> canonical(last, end + 4096, remaining)
-            _ -> (|cleanup_ranges|::Cursor {})
+            true -> canonical(last, end + 4096, remaining),
+            _ -> (|cleanup_ranges|::Cursor { next_page: 0, last_page: 0, budget: 0, status: |cleanup_ranges|::RangeStatus::InvalidRange }),
         }
     }
-    state canonical(last: u64, dense: u64, remaining: u64) -> |cleanup_ranges|::Cursor {
+    machine canonical(last: u64, dense: u64, remaining: u64) -> |cleanup_ranges|::Cursor {
         let address: u64 = |addresses|::virtual_truncate(dense);
         transition remaining == 0 {
-            true -> (|cleanup_ranges|::Cursor { next_page: address, last_page: last, status: |cleanup_ranges|::RangeStatus::Exhausted })
-            _ -> (|cleanup_ranges|::Cursor { next_page: address, last_page: last, budget: remaining, status: |cleanup_ranges|::RangeStatus::Active })
+            true -> (|cleanup_ranges|::Cursor { next_page: address, last_page: last, budget: 0, status: |cleanup_ranges|::RangeStatus::Exhausted }),
+            _ -> (|cleanup_ranges|::Cursor { next_page: address, last_page: last, budget: remaining, status: |cleanup_ranges|::RangeStatus::Active }),
         }
     }
 }
