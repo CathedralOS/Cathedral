@@ -1,0 +1,1301 @@
+// Packed lexicographically sorted leaf pages (KIND_LEAF = 1).
+// Structural values up to 256 bytes live inline; larger values store a 16-byte
+// (total_len, overflow_page) descriptor pointing to an overflow page chain.
+use {omega}/language/core/nat.omg;
+use error.omg;
+use page.omg;
+
+public const LEAF_HEADER_BYTES: u64 = 32u64;
+public const LEAF_PAYLOAD_LIMIT: u64 = 4032u64; // 4064 - 32
+public const MAX_LEAF_ENTRIES: u64 = 128u64;
+public const ENTRY_HEADER_BYTES: u64 = 4u64;
+public const ENTRY_FLAG_INLINE: u8 = 0u8;
+public const ENTRY_FLAG_OVERFLOW: u8 = 1u8;
+public const OVERFLOW_DESC_BYTES: u64 = 16u64;
+
+public data ValueDesc [copy] {
+    is_overflow: bool;
+    total_len: u64;
+    overflow_page: u64;
+}
+
+public data LeafEntry [copy] {
+    offset: u64;
+    entry_size: u64;
+    key_len: u64;
+    is_overflow: bool;
+    val_offset: u64;
+    val_len: u64;
+    overflow_page: u64;
+}
+
+public data LeafValidateOutcome [copy] {
+    case Valid(entry_count: u64, used_bytes: u64);
+    case Err(error: |error|::EngineError);
+}
+
+public data LeafLookupOutcome [copy] {
+    case Found(entry: LeafEntry);
+    case NotFound(insert_offset: u64);
+}
+
+public data LeafScanOutcome [copy] {
+    case Entry(key: |page|::KeyBuf, entry: LeafEntry);
+    case Exhausted;
+}
+
+public data LeafUpsertOutcome [copy] {
+    case Done(replaced: bool, old_overflow_page: u64);
+    case NeedsSplit;
+}
+
+public data LeafSplitOutcome [copy] {
+    case Split(sep_key: |page|::KeyBuf, replaced: bool, old_overflow_page: u64);
+}
+
+public data LeafRemoveOutcome [copy] {
+    case Removed(empty: bool, old_overflow_page: u64);
+    case NotFound;
+}
+
+public machine entry_inline_bytes(desc: ValueDesc) -> u64
+requires desc.is_overflow || desc.total_len <= |page|::INLINE_VALUE_LIMIT
+ensures result <= |page|::INLINE_VALUE_LIMIT
+reaches none {
+    transition desc.is_overflow {
+        true -> (OVERFLOW_DESC_BYTES),
+        _ -> (desc.total_len)
+    }
+}
+
+public machine entry_encoded_size(key_len: u64, desc: ValueDesc) -> u64
+requires key_len <= |page|::MAX_KEY_BYTES
+    && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || desc.total_len <= |page|::INLINE_VALUE_LIMIT)
+ensures result >= 4u64 && result <= 324u64
+reaches none {
+    ENTRY_HEADER_BYTES + key_len + entry_inline_bytes(desc)
+}
+
+machine parse_entry(page: @[u8; 4096], off: u64, used_bytes: u64) -> LeafEntry
+requires used_bytes <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used_bytes && used_bytes - off >= 4u64
+reaches none {
+    let klen: u64 = page[off] as u64;
+    let flags: u8 = page[off + 1u64];
+    let ilen: u64 = |page|::get_u16_le(page, off + 2u64) as u64;
+    let klen_safe: u64 = |page|::min_u64(klen, |page|::MAX_KEY_BYTES);
+    let ilen_safe: u64 = |page|::min_u64(ilen, |page|::INLINE_VALUE_LIMIT);
+    let size: u64 = ENTRY_HEADER_BYTES + klen_safe + ilen_safe;
+    let voff: u64 = off + ENTRY_HEADER_BYTES + klen_safe;
+    transition flags == ENTRY_FLAG_OVERFLOW && ilen_safe == OVERFLOW_DESC_BYTES && voff <= 4048u64 {
+        true -> make_overflow(page, off, size, klen_safe, voff),
+        _ -> (LeafEntry {
+            offset: off,
+            entry_size: size,
+            key_len: klen_safe,
+            is_overflow: false,
+            val_offset: voff,
+            val_len: ilen_safe,
+            overflow_page: 0u64,
+        })
+    }
+    machine make_overflow(page: @[u8; 4096], off: u64, size: u64, klen: u64, voff: u64) -> LeafEntry
+    requires voff <= 4048u64
+    reaches none {
+        LeafEntry {
+            offset: off,
+            entry_size: size,
+            key_len: klen,
+            is_overflow: true,
+            val_offset: voff,
+            val_len: |page|::get_u64_le(page, voff),
+            overflow_page: |page|::get_u64_le(page, voff + 8u64),
+        }
+    }
+}
+
+machine extract_key(page: @[u8; 4096], off: u64, klen: u64) -> |page|::KeyBuf
+requires klen <= |page|::MAX_KEY_BYTES && off <= 4096u64
+ensures result.len == klen && result.len <= |page|::MAX_KEY_BYTES
+reaches none {
+    let mutable out: |page|::KeyBuf = |page|::key_empty();
+    out.len = klen;
+    copy_k(@mutable out.bytes, page, off, 0u64, klen);
+    out
+    machine copy_k(dst: @mutable [u8; 64], page: @[u8; 4096], src_off: u64, i: u64, klen: u64)
+    requires i <= klen && klen <= 64u64 && src_off <= 4096u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(klen) {
+        transition i < klen { true -> step(dst, page, src_off, i, klen), _ -> done() }
+    }
+    machine step(dst: @mutable [u8; 64], page: @[u8; 4096], src_off: u64, i: u64, klen: u64)
+    requires i < klen && klen <= 64u64 && src_off <= 4096u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(klen) {
+        let pos: u64 = src_off + i;
+        transition pos < 4096u64 {
+            true -> copy_one(dst, page, src_off, i, klen, pos),
+            _ -> done()
+        }
+    }
+    machine copy_one(dst: @mutable [u8; 64], page: @[u8; 4096], src_off: u64, i: u64, klen: u64, pos: u64)
+    requires i < klen && klen <= 64u64 && src_off <= 4096u64 && pos < 4096u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(klen) {
+        dst[i] = page[pos];
+        copy_k(dst, page, src_off, i + 1u64, klen)
+    }
+    machine done() reaches none {}
+}
+
+machine write_entry(
+    dst: @mutable [u8; 4096],
+    off: u64,
+    key: @[u8],
+    desc: ValueDesc,
+    inline_val: @[u8],
+    entry_sz: u64
+) -> u64
+requires key.length <= |page|::MAX_KEY_BYTES
+    && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+    && entry_sz >= 4u64 && entry_sz <= 324u64
+    && off >= LEAF_HEADER_BYTES
+    && off <= |page|::PAGE_USABLE
+ensures result <= |page|::PAGE_USABLE
+reaches none {
+    let next_off: u64 = off + entry_sz;
+    transition off <= 4060u64 && next_off <= |page|::PAGE_USABLE {
+        true -> do_write(dst, off, key, desc, inline_val, next_off),
+        _ -> (|page|::PAGE_USABLE)
+    }
+    machine do_write(
+        dst: @mutable [u8; 4096],
+        off: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        next_off: u64
+    ) -> u64
+    requires key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && off >= LEAF_HEADER_BYTES && off <= 4060u64 && next_off <= |page|::PAGE_USABLE
+    ensures result == next_off
+    reaches none {
+        let ilen: u64 = entry_inline_bytes(desc);
+        dst[off] = key.length as u8;
+        let flag: u8 = entry_flag(desc.is_overflow);
+        dst[off + 1u64] = flag;
+        |page|::put_u16_le(dst, off + 2u64, ilen as u16);
+        let koff: u64 = off + ENTRY_HEADER_BYTES;
+        |page|::copy_slice_to_page(dst, koff, key, key.length);
+        let voff: u64 = koff + key.length;
+        transition desc.is_overflow {
+            true -> check_ov(dst, voff, desc.total_len, desc.overflow_page, next_off),
+            _ -> check_in(dst, voff, inline_val, ilen, next_off)
+        }
+    }
+    machine entry_flag(is_ov: bool) -> u8 reaches none {
+        transition is_ov { true -> (ENTRY_FLAG_OVERFLOW), _ -> (ENTRY_FLAG_INLINE) }
+    }
+    machine check_ov(dst: @mutable [u8; 4096], voff: u64, total: u64, ov_page: u64, next_off: u64) -> u64
+    requires next_off <= |page|::PAGE_USABLE
+    ensures result == next_off
+    reaches none {
+        transition voff <= 4048u64 {
+            true -> write_ov(dst, voff, total, ov_page, next_off),
+            _ -> (next_off)
+        }
+    }
+    machine write_ov(dst: @mutable [u8; 4096], voff: u64, total: u64, ov_page: u64, next_off: u64) -> u64
+    requires voff <= 4048u64 && next_off <= |page|::PAGE_USABLE
+    ensures result == next_off
+    reaches none {
+        |page|::put_u64_le(dst, voff, total);
+        |page|::put_u64_le(dst, voff + 8u64, ov_page);
+        next_off
+    }
+    machine check_in(dst: @mutable [u8; 4096], voff: u64, val: @[u8], ilen: u64, next_off: u64) -> u64
+    requires ilen <= |page|::INLINE_VALUE_LIMIT && next_off <= |page|::PAGE_USABLE
+    ensures result == next_off
+    reaches none {
+        transition ilen <= val.length && voff <= |page|::PAGE_USABLE {
+            true -> write_in(dst, voff, val, ilen, next_off),
+            _ -> (next_off)
+        }
+    }
+    machine write_in(dst: @mutable [u8; 4096], voff: u64, val: @[u8], ilen: u64, next_off: u64) -> u64
+    requires ilen <= |page|::INLINE_VALUE_LIMIT && ilen <= val.length && voff <= |page|::PAGE_USABLE
+        && next_off <= |page|::PAGE_USABLE
+    ensures result == next_off
+    reaches none {
+        |page|::copy_slice_to_page(dst, voff, val, ilen);
+        next_off
+    }
+}
+
+public machine leaf_init_single(
+    key: @[u8],
+    desc: ValueDesc,
+    inline_val: @[u8],
+    out: @mutable [u8; 4096]
+)
+requires key.length <= |page|::MAX_KEY_BYTES
+    && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+reaches none {
+    let sz: u64 = entry_encoded_size(key.length, desc);
+    |page|::zero_page(out);
+    |page|::put_u64_le(out, 0u64, |page|::KIND_LEAF);
+    |page|::put_u64_le(out, 8u64, 1u64);
+    let end_off: u64 = write_entry(out, LEAF_HEADER_BYTES, key, desc, inline_val, sz);
+    |page|::put_u64_le(out, 16u64, end_off);
+    |page|::seal_data_page(out);
+}
+
+public machine leaf_validate(page: @[u8; 4096], page_count: u64) -> LeafValidateOutcome reaches none {
+    transition |page|::verify_data_page(page) {
+        true -> check_header(page, page_count),
+        _ -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt })
+    }
+    machine check_header(page: @[u8; 4096], page_count: u64) -> LeafValidateOutcome reaches none {
+        let kind: u64 = |page|::get_u64_le(page, 0u64);
+        let count: u64 = |page|::get_u64_le(page, 8u64);
+        let used: u64 = |page|::get_u64_le(page, 16u64);
+        transition kind != |page|::KIND_LEAF || count == 0u64 || count > MAX_LEAF_ENTRIES
+            || used < LEAF_HEADER_BYTES || used > |page|::PAGE_USABLE {
+            true -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
+            _ -> walk(page, LEAF_HEADER_BYTES, 0u64, count, used, page_count)
+        }
+    }
+    machine walk(page: @[u8; 4096], off: u64, idx: u64, count: u64, used: u64, page_count: u64) -> LeafValidateOutcome
+    requires idx <= count && count <= MAX_LEAF_ENTRIES && off >= LEAF_HEADER_BYTES && off <= used && used <= |page|::PAGE_USABLE
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition idx < count {
+            true -> check_one(page, off, idx, count, used, page_count),
+            _ -> finish(off, count, used)
+        }
+    }
+    machine finish(off: u64, count: u64, used: u64) -> LeafValidateOutcome reaches none {
+        transition off == used {
+            true -> (LeafValidateOutcome::Valid { entry_count: count, used_bytes: used }),
+            _ -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt })
+        }
+    }
+    machine check_one(page: @[u8; 4096], off: u64, idx: u64, count: u64, used: u64, page_count: u64) -> LeafValidateOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && off >= LEAF_HEADER_BYTES && off <= used && used <= |page|::PAGE_USABLE
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition used - off < ENTRY_HEADER_BYTES {
+            true -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
+            _ -> check_body(page, off, idx, count, used, page_count)
+        }
+    }
+    machine check_body(page: @[u8; 4096], off: u64, idx: u64, count: u64, used: u64, page_count: u64) -> LeafValidateOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && used - off >= 4u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let klen: u64 = page[off] as u64;
+        let flags: u8 = page[off + 1u64];
+        let ilen: u64 = |page|::get_u16_le(page, off + 2u64) as u64;
+        transition klen <= |page|::MAX_KEY_BYTES && ilen <= |page|::INLINE_VALUE_LIMIT {
+            true -> check_flags(page, off, idx, count, used, page_count, klen, flags, ilen),
+            _ -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt })
+        }
+    }
+    machine check_flags(
+        page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        page_count: u64,
+        klen: u64,
+        flags: u8,
+        ilen: u64
+    ) -> LeafValidateOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES
+        && off <= used && used - off >= 4u64 && klen <= |page|::MAX_KEY_BYTES && ilen <= |page|::INLINE_VALUE_LIMIT
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let ok: bool = flags == ENTRY_FLAG_INLINE || (flags == ENTRY_FLAG_OVERFLOW && ilen == OVERFLOW_DESC_BYTES);
+        transition ok {
+            true -> check_span(page, off, idx, count, used, page_count, klen, flags, ilen),
+            _ -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt })
+        }
+    }
+    machine check_span(
+        page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        page_count: u64,
+        klen: u64,
+        flags: u8,
+        ilen: u64
+    ) -> LeafValidateOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && used - off >= 4u64
+        && used <= |page|::PAGE_USABLE && klen <= |page|::MAX_KEY_BYTES && ilen <= |page|::INLINE_VALUE_LIMIT
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let sz: u64 = ENTRY_HEADER_BYTES + klen + ilen;
+        transition sz > used - off {
+            true -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
+            _ -> check_ov_ptr(page, off, idx, count, used, page_count, klen, flags, sz)
+        }
+    }
+    machine check_ov_ptr(
+        page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        page_count: u64,
+        klen: u64,
+        flags: u8,
+        sz: u64
+    ) -> LeafValidateOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && sz <= used - off
+        && used <= |page|::PAGE_USABLE && klen <= |page|::MAX_KEY_BYTES && sz >= 4u64 && sz <= 324u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition flags == ENTRY_FLAG_OVERFLOW {
+            true -> verify_ov(page, off, idx, count, used, page_count, klen, sz),
+            _ -> walk(page, off + sz, idx + 1u64, count, used, page_count)
+        }
+    }
+    machine verify_ov(
+        page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        page_count: u64,
+        klen: u64,
+        sz: u64
+    ) -> LeafValidateOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && sz <= used - off
+        && klen <= |page|::MAX_KEY_BYTES && sz >= 4u64 && sz <= 324u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let voff: u64 = off + ENTRY_HEADER_BYTES + klen;
+        transition voff <= used && voff + 16u64 <= used {
+            true -> check_ov_values(page, off, idx, count, used, page_count, voff, sz),
+            _ -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt })
+        }
+    }
+    machine check_ov_values(
+        page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        page_count: u64,
+        voff: u64,
+        sz: u64
+    ) -> LeafValidateOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && sz <= used - off
+        && voff <= used && voff + 16u64 <= used
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let total: u64 = |page|::get_u64_le(page, voff);
+        let ov_page: u64 = |page|::get_u64_le(page, voff + 8u64);
+        transition total <= |page|::INLINE_VALUE_LIMIT || total > |page|::MAX_VALUE_BYTES
+            || ov_page < 2u64 || ov_page >= page_count {
+            true -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
+            _ -> walk(page, off + sz, idx + 1u64, count, used, page_count)
+        }
+    }
+}
+
+public machine leaf_find(page: @[u8; 4096], count: u64, used: u64, key: @[u8]) -> LeafLookupOutcome
+requires count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+    && key.length <= |page|::MAX_KEY_BYTES
+reaches none {
+    scan(page, LEAF_HEADER_BYTES, 0u64, count, used, key)
+    machine scan(page: @[u8; 4096], off: u64, idx: u64, count: u64, used: u64, key: @[u8]) -> LeafLookupOutcome
+    requires idx <= count && count <= MAX_LEAF_ENTRIES && off >= LEAF_HEADER_BYTES && off <= used
+        && used <= |page|::PAGE_USABLE && key.length <= |page|::MAX_KEY_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition idx < count && used - off >= ENTRY_HEADER_BYTES {
+            true -> check_entry(page, off, idx, count, used, key),
+            _ -> (LeafLookupOutcome::NotFound { insert_offset: off })
+        }
+    }
+    machine check_entry(page: @[u8; 4096], off: u64, idx: u64, count: u64, used: u64, key: @[u8]) -> LeafLookupOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && used - off >= 4u64
+        && used <= |page|::PAGE_USABLE && key.length <= |page|::MAX_KEY_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let e: LeafEntry = parse_entry(page, off, used);
+        transition e.entry_size > used - off || e.key_len > |page|::MAX_KEY_BYTES
+            || off + ENTRY_HEADER_BYTES + e.key_len > used {
+            true -> (LeafLookupOutcome::NotFound { insert_offset: off }),
+            _ -> cmp_entry(page, off, idx, count, used, key, e)
+        }
+    }
+    machine cmp_entry(
+        page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        key: @[u8],
+        e: LeafEntry
+    ) -> LeafLookupOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && e.entry_size <= used - off
+        && used <= |page|::PAGE_USABLE && key.length <= |page|::MAX_KEY_BYTES
+        && e.key_len <= |page|::MAX_KEY_BYTES && off + ENTRY_HEADER_BYTES + e.key_len <= used
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let ord: |page|::Ordering = |page|::compare_page_slice_with_key(page, off + ENTRY_HEADER_BYTES, e.key_len, key);
+        transition ord {
+            |page|::Ordering::Equal -> (LeafLookupOutcome::Found { entry: e }),
+            |page|::Ordering::Greater -> (LeafLookupOutcome::NotFound { insert_offset: off }),
+            |page|::Ordering::Less -> scan(page, off + e.entry_size, idx + 1u64, count, used, key)
+        }
+    }
+}
+
+public machine leaf_first_gte(page: @[u8; 4096], count: u64, used: u64, start_key: @[u8]) -> LeafScanOutcome
+requires count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+    && start_key.length <= |page|::MAX_KEY_BYTES
+reaches none {
+    scan(page, LEAF_HEADER_BYTES, 0u64, count, used, start_key)
+    machine scan(page: @[u8; 4096], off: u64, idx: u64, count: u64, used: u64, start_key: @[u8]) -> LeafScanOutcome
+    requires idx <= count && count <= MAX_LEAF_ENTRIES && off >= LEAF_HEADER_BYTES && off <= used
+        && used <= |page|::PAGE_USABLE && start_key.length <= |page|::MAX_KEY_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition idx < count && used - off >= ENTRY_HEADER_BYTES {
+            true -> check_entry(page, off, idx, count, used, start_key),
+            _ -> (LeafScanOutcome::Exhausted)
+        }
+    }
+    machine check_entry(page: @[u8; 4096], off: u64, idx: u64, count: u64, used: u64, start_key: @[u8]) -> LeafScanOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && used - off >= 4u64
+        && used <= |page|::PAGE_USABLE && start_key.length <= |page|::MAX_KEY_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let e: LeafEntry = parse_entry(page, off, used);
+        transition e.entry_size > used - off || e.key_len > |page|::MAX_KEY_BYTES
+            || off + ENTRY_HEADER_BYTES + e.key_len > used {
+            true -> (LeafScanOutcome::Exhausted),
+            _ -> cmp_entry(page, off, idx, count, used, start_key, e)
+        }
+    }
+    machine cmp_entry(
+        page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        start_key: @[u8],
+        e: LeafEntry
+    ) -> LeafScanOutcome
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && e.entry_size <= used - off
+        && used <= |page|::PAGE_USABLE && start_key.length <= |page|::MAX_KEY_BYTES
+        && e.key_len <= |page|::MAX_KEY_BYTES && off + ENTRY_HEADER_BYTES + e.key_len <= used
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let ord: |page|::Ordering = |page|::compare_page_slice_with_key(page, off + ENTRY_HEADER_BYTES, e.key_len, start_key);
+        transition ord {
+            |page|::Ordering::Less -> scan(page, off + e.entry_size, idx + 1u64, count, used, start_key),
+            _ -> (LeafScanOutcome::Entry {
+                key: extract_key(page, off + ENTRY_HEADER_BYTES, e.key_len),
+                entry: e,
+            })
+        }
+    }
+}
+
+public machine leaf_upsert(
+    old_page: @[u8; 4096],
+    count: u64,
+    used: u64,
+    key: @[u8],
+    desc: ValueDesc,
+    inline_val: @[u8],
+    out: @mutable [u8; 4096]
+) -> LeafUpsertOutcome
+requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+    && key.length <= |page|::MAX_KEY_BYTES
+    && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+reaches none {
+    let new_sz: u64 = entry_encoded_size(key.length, desc);
+    let found: LeafLookupOutcome = leaf_find(old_page, count, used, key);
+    transition found {
+        LeafLookupOutcome::Found { entry } -> replace_existing(old_page, count, used, key, desc, inline_val, new_sz, entry, out),
+        LeafLookupOutcome::NotFound { insert_offset } -> insert_new(old_page, count, used, key, desc, inline_val, new_sz, insert_offset, out)
+    }
+    machine replace_existing(
+        old_page: @[u8; 4096],
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        e: LeafEntry,
+        out: @mutable [u8; 4096]
+    ) -> LeafUpsertOutcome
+    requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+        && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+    reaches none {
+        transition e.offset < LEAF_HEADER_BYTES || e.offset > used || e.entry_size > used - e.offset {
+            true -> (LeafUpsertOutcome::NeedsSplit),
+            _ -> check_replace_fit(old_page, count, used, key, desc, inline_val, new_sz, e, out)
+        }
+    }
+    machine check_replace_fit(
+        old_page: @[u8; 4096],
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        e: LeafEntry,
+        out: @mutable [u8; 4096]
+    ) -> LeafUpsertOutcome
+    requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+        && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+        && e.offset >= LEAF_HEADER_BYTES && e.offset <= used && e.entry_size <= used - e.offset
+    reaches none {
+        let base_used: u64 = used - e.entry_size;
+        transition base_used + new_sz <= |page|::PAGE_USABLE {
+            true -> do_replace(old_page, count, used, key, desc, inline_val, new_sz, e, out),
+            _ -> (LeafUpsertOutcome::NeedsSplit)
+        }
+    }
+    machine do_replace(
+        old_page: @[u8; 4096],
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        e: LeafEntry,
+        out: @mutable [u8; 4096]
+    ) -> LeafUpsertOutcome
+    requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+        && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+        && e.offset >= LEAF_HEADER_BYTES && e.offset <= used && e.entry_size <= used - e.offset
+        && (used - e.entry_size) + new_sz <= |page|::PAGE_USABLE
+    reaches none {
+        let prefix_len: u64 = e.offset - LEAF_HEADER_BYTES;
+        let tail_src: u64 = e.offset + e.entry_size;
+        let tail_len: u64 = used - tail_src;
+        |page|::zero_page(out);
+        |page|::put_u64_le(out, 0u64, |page|::KIND_LEAF);
+        |page|::put_u64_le(out, 8u64, count);
+        |page|::copy_page_bytes(out, LEAF_HEADER_BYTES, old_page, LEAF_HEADER_BYTES, prefix_len);
+        let after_new: u64 = write_entry(out, e.offset, key, desc, inline_val, new_sz);
+        |page|::copy_page_bytes(out, after_new, old_page, tail_src, tail_len);
+        |page|::put_u64_le(out, 16u64, after_new + tail_len);
+        |page|::seal_data_page(out);
+        LeafUpsertOutcome::Done { replaced: true, old_overflow_page: e.overflow_page }
+    }
+    machine insert_new(
+        old_page: @[u8; 4096],
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        ins_off: u64,
+        out: @mutable [u8; 4096]
+    ) -> LeafUpsertOutcome
+    requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+        && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+    reaches none {
+        transition count >= MAX_LEAF_ENTRIES || used + new_sz > |page|::PAGE_USABLE
+            || ins_off < LEAF_HEADER_BYTES || ins_off > used {
+            true -> (LeafUpsertOutcome::NeedsSplit),
+            _ -> do_insert(old_page, count, used, key, desc, inline_val, new_sz, ins_off, out)
+        }
+    }
+    machine do_insert(
+        old_page: @[u8; 4096],
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        ins_off: u64,
+        out: @mutable [u8; 4096]
+    ) -> LeafUpsertOutcome
+    requires count >= 1u64 && count < MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+        && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+        && used + new_sz <= |page|::PAGE_USABLE
+        && ins_off >= LEAF_HEADER_BYTES && ins_off <= used
+    reaches none {
+        let prefix_len: u64 = ins_off - LEAF_HEADER_BYTES;
+        let tail_len: u64 = used - ins_off;
+        |page|::zero_page(out);
+        |page|::put_u64_le(out, 0u64, |page|::KIND_LEAF);
+        |page|::put_u64_le(out, 8u64, count + 1u64);
+        |page|::copy_page_bytes(out, LEAF_HEADER_BYTES, old_page, LEAF_HEADER_BYTES, prefix_len);
+        let after_new: u64 = write_entry(out, ins_off, key, desc, inline_val, new_sz);
+        |page|::copy_page_bytes(out, after_new, old_page, ins_off, tail_len);
+        |page|::put_u64_le(out, 16u64, after_new + tail_len);
+        |page|::seal_data_page(out);
+        LeafUpsertOutcome::Done { replaced: false, old_overflow_page: 0u64 }
+    }
+}
+
+data SplitState [copy] {
+    left_count: u64;
+    left_off: u64;
+    right_count: u64;
+    right_off: u64;
+    sep_key: |page|::KeyBuf;
+    in_right: bool;
+    wrote_new: bool;
+}
+
+// Split an overflowing leaf while inserting/replacing `(key, desc, inline_val)`.
+// Uses a byte-midpoint split so both halves are guaranteed <= 2502 payload bytes and <= 128 entries.
+public machine leaf_split_upsert(
+    old_page: @[u8; 4096],
+    count: u64,
+    used: u64,
+    key: @[u8],
+    desc: ValueDesc,
+    inline_val: @[u8],
+    left_out: @mutable [u8; 4096],
+    right_out: @mutable [u8; 4096]
+) -> LeafSplitOutcome
+requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+    && key.length <= |page|::MAX_KEY_BYTES
+    && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+reaches none {
+    let new_sz: u64 = entry_encoded_size(key.length, desc);
+    let found: LeafLookupOutcome = leaf_find(old_page, count, used, key);
+    |page|::zero_page(left_out);
+    |page|::zero_page(right_out);
+    |page|::put_u64_le(left_out, 0u64, |page|::KIND_LEAF);
+    |page|::put_u64_le(right_out, 0u64, |page|::KIND_LEAF);
+
+    transition found {
+        LeafLookupOutcome::Found { entry } -> split_with(
+            old_page, count, used, key, desc, inline_val, new_sz,
+            true, entry.offset, entry.entry_size, entry.overflow_page, left_out, right_out
+        ),
+        LeafLookupOutcome::NotFound { insert_offset } -> split_with(
+            old_page, count, used, key, desc, inline_val, new_sz,
+            false, insert_offset, 0u64, 0u64, left_out, right_out
+        )
+    }
+
+    machine split_with(
+        old_page: @[u8; 4096],
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        replaced: bool,
+        target_off: u64,
+        skip_sz: u64,
+        old_ov: u64,
+        left_out: @mutable [u8; 4096],
+        right_out: @mutable [u8; 4096]
+    ) -> LeafSplitOutcome
+    requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+        && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+    reaches none {
+        let old_payload: u64 = used - LEAF_HEADER_BYTES;
+        let trimmed: u64 = sub_clamped(old_payload, skip_sz);
+        let total_bytes: u64 = trimmed + new_sz;
+        let half_bytes: u64 = total_bytes / 2u64;
+        let total_entries: u64 = calc_total_entries(count, replaced);
+        let mutable st: SplitState = SplitState {
+            left_count: 0u64,
+            left_off: LEAF_HEADER_BYTES,
+            right_count: 0u64,
+            right_off: LEAF_HEADER_BYTES,
+            sep_key: |page|::key_empty(),
+            in_right: false,
+            wrote_new: false,
+        };
+        walk_old(
+            old_page, LEAF_HEADER_BYTES, 0u64, count, used,
+            key, desc, inline_val, new_sz, replaced, target_off, half_bytes, total_entries,
+            left_out, right_out, @mutable st
+        );
+        // If new key belongs at the very end (after all existing entries).
+        transition !st.wrote_new {
+            true -> append_tail(key, desc, inline_val, new_sz, half_bytes, total_entries, left_out, right_out, @mutable st, replaced, old_ov),
+            _ -> finalize_split(left_out, right_out, @st, replaced, old_ov)
+        }
+    }
+
+    machine sub_clamped(a: u64, b: u64) -> u64
+    ensures result <= a
+    reaches none {
+        transition a >= b { true -> (a - b), _ -> (0u64) }
+    }
+
+    machine calc_total_entries(count: u64, replaced: bool) -> u64
+    requires count >= 1u64 && count <= MAX_LEAF_ENTRIES
+    ensures result >= 1u64 && result <= 129u64
+    reaches none {
+        transition replaced { true -> (count), _ -> (count + 1u64) }
+    }
+
+    machine append_tail(
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        half_bytes: u64,
+        total_entries: u64,
+        left_out: @mutable [u8; 4096],
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState,
+        replaced: bool,
+        old_ov: u64
+    ) -> LeafSplitOutcome
+    requires key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+    reaches none {
+        emit_new_entry(key, desc, inline_val, new_sz, half_bytes, total_entries, left_out, right_out, st);
+        finalize_split(left_out, right_out, st, replaced, old_ov)
+    }
+
+    machine finalize_split(
+        left_out: @mutable [u8; 4096],
+        right_out: @mutable [u8; 4096],
+        st: @SplitState,
+        replaced: bool,
+        old_ov: u64
+    ) -> LeafSplitOutcome reaches none {
+        |page|::put_u64_le(left_out, 8u64, st.left_count);
+        |page|::put_u64_le(left_out, 16u64, st.left_off);
+        |page|::seal_data_page(left_out);
+        |page|::put_u64_le(right_out, 8u64, st.right_count);
+        |page|::put_u64_le(right_out, 16u64, st.right_off);
+        |page|::seal_data_page(right_out);
+        LeafSplitOutcome::Split {
+            sep_key: st.sep_key,
+            replaced: replaced,
+            old_overflow_page: old_ov,
+        }
+    }
+
+    machine should_switch_right(st: @SplitState, next_sz: u64, half_bytes: u64, total_entries: u64) -> bool reaches none {
+        transition st.in_right {
+            true -> (true),
+            _ -> check_left_full(st, next_sz, half_bytes, total_entries)
+        }
+    }
+    machine check_left_full(st: @SplitState, next_sz: u64, half_bytes: u64, total_entries: u64) -> bool reaches none {
+        let left_payload: u64 = sub_clamped(st.left_off, LEAF_HEADER_BYTES);
+        let would_overflow: bool = st.left_off > |page|::PAGE_USABLE || next_sz > |page|::PAGE_USABLE - st.left_off;
+        let hit_half: bool = st.left_count >= 1u64 && left_payload >= half_bytes;
+        let hit_cap: bool = st.left_count >= MAX_LEAF_ENTRIES;
+        let last_entry: bool = st.left_count < 256u64 && st.left_count + 1u64 >= total_entries && st.left_count >= 1u64;
+        would_overflow || hit_half || hit_cap || last_entry
+    }
+
+    machine inc_u64_capped(v: u64) -> u64 reaches none {
+        transition v < 256u64 { true -> (v + 1u64), _ -> (v) }
+    }
+
+    machine emit_new_entry(
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        half_bytes: u64,
+        total_entries: u64,
+        left_out: @mutable [u8; 4096],
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+    reaches none {
+        let go_right: bool = should_switch_right(st, new_sz, half_bytes, total_entries);
+        st.wrote_new = true;
+        transition go_right {
+            true -> put_new_right(key, desc, inline_val, new_sz, right_out, st),
+            _ -> put_new_left(key, desc, inline_val, new_sz, left_out, st)
+        }
+    }
+    machine put_new_left(
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        left_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+    reaches none {
+        let loff: u64 = st.left_off;
+        transition loff >= LEAF_HEADER_BYTES && loff <= |page|::PAGE_USABLE {
+            true -> do_new_left(key, desc, inline_val, new_sz, loff, left_out, st),
+            _ -> done()
+        }
+    }
+    machine do_new_left(
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        loff: u64,
+        left_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+        && loff >= LEAF_HEADER_BYTES && loff <= |page|::PAGE_USABLE
+    reaches none {
+        st.left_off = write_entry(left_out, loff, key, desc, inline_val, new_sz);
+        st.left_count = inc_u64_capped(st.left_count);
+    }
+    machine put_new_right(
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+    reaches none {
+        maybe_set_sep_new(key, st);
+        let roff: u64 = st.right_off;
+        transition roff >= LEAF_HEADER_BYTES && roff <= |page|::PAGE_USABLE {
+            true -> do_new_right(key, desc, inline_val, new_sz, roff, right_out, st),
+            _ -> done()
+        }
+    }
+    machine maybe_set_sep_new(key: @[u8], st: @mutable SplitState)
+    requires key.length <= |page|::MAX_KEY_BYTES
+    reaches none {
+        transition !st.in_right {
+            true -> set_sep_new(key, st),
+            _ -> done()
+        }
+    }
+    machine set_sep_new(key: @[u8], st: @mutable SplitState)
+    requires key.length <= |page|::MAX_KEY_BYTES
+    reaches none {
+        st.in_right = true;
+        st.sep_key = |page|::key_from_slice(key);
+    }
+    machine do_new_right(
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        roff: u64,
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+        && roff >= LEAF_HEADER_BYTES && roff <= |page|::PAGE_USABLE
+    reaches none {
+        st.right_off = write_entry(right_out, roff, key, desc, inline_val, new_sz);
+        st.right_count = inc_u64_capped(st.right_count);
+    }
+
+    machine emit_old_entry(
+        old_page: @[u8; 4096],
+        off: u64,
+        e: LeafEntry,
+        half_bytes: u64,
+        total_entries: u64,
+        left_out: @mutable [u8; 4096],
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires off >= LEAF_HEADER_BYTES && off <= |page|::PAGE_USABLE && e.entry_size <= 324u64
+        && e.key_len <= |page|::MAX_KEY_BYTES
+    reaches none {
+        let go_right: bool = should_switch_right(st, e.entry_size, half_bytes, total_entries);
+        transition go_right {
+            true -> put_old_right(old_page, off, e, right_out, st),
+            _ -> put_old_left(old_page, off, e, left_out, st)
+        }
+    }
+    machine put_old_left(
+        old_page: @[u8; 4096],
+        off: u64,
+        e: LeafEntry,
+        left_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires off >= LEAF_HEADER_BYTES && off <= |page|::PAGE_USABLE && e.entry_size <= 324u64
+    reaches none {
+        let loff: u64 = st.left_off;
+        transition loff >= LEAF_HEADER_BYTES && loff <= |page|::PAGE_USABLE && loff + e.entry_size <= |page|::PAGE_USABLE {
+            true -> do_old_left(old_page, off, e.entry_size, loff, left_out, st),
+            _ -> done()
+        }
+    }
+    machine do_old_left(
+        old_page: @[u8; 4096],
+        off: u64,
+        sz: u64,
+        loff: u64,
+        left_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires off >= LEAF_HEADER_BYTES && off <= |page|::PAGE_USABLE && sz <= 324u64
+        && loff >= LEAF_HEADER_BYTES && loff <= |page|::PAGE_USABLE && loff + sz <= |page|::PAGE_USABLE
+    reaches none {
+        |page|::copy_page_bytes(left_out, loff, old_page, off, sz);
+        st.left_off = loff + sz;
+        st.left_count = inc_u64_capped(st.left_count);
+    }
+    machine put_old_right(
+        old_page: @[u8; 4096],
+        off: u64,
+        e: LeafEntry,
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires off >= LEAF_HEADER_BYTES && off <= |page|::PAGE_USABLE && e.entry_size <= 324u64
+        && e.key_len <= |page|::MAX_KEY_BYTES
+    reaches none {
+        maybe_set_sep_old(old_page, off + ENTRY_HEADER_BYTES, e.key_len, st);
+        let roff: u64 = st.right_off;
+        transition roff >= LEAF_HEADER_BYTES && roff <= |page|::PAGE_USABLE && roff + e.entry_size <= |page|::PAGE_USABLE {
+            true -> do_old_right(old_page, off, e.entry_size, roff, right_out, st),
+            _ -> done()
+        }
+    }
+    machine maybe_set_sep_old(old_page: @[u8; 4096], koff: u64, klen: u64, st: @mutable SplitState)
+    requires klen <= |page|::MAX_KEY_BYTES && koff <= 4096u64
+    reaches none {
+        transition !st.in_right {
+            true -> set_sep_old(old_page, koff, klen, st),
+            _ -> done()
+        }
+    }
+    machine set_sep_old(old_page: @[u8; 4096], koff: u64, klen: u64, st: @mutable SplitState)
+    requires klen <= |page|::MAX_KEY_BYTES && koff <= 4096u64
+    reaches none {
+        st.in_right = true;
+        st.sep_key = extract_key(old_page, koff, klen);
+    }
+    machine do_old_right(
+        old_page: @[u8; 4096],
+        off: u64,
+        sz: u64,
+        roff: u64,
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires off >= LEAF_HEADER_BYTES && off <= |page|::PAGE_USABLE && sz <= 324u64
+        && roff >= LEAF_HEADER_BYTES && roff <= |page|::PAGE_USABLE && roff + sz <= |page|::PAGE_USABLE
+    reaches none {
+        |page|::copy_page_bytes(right_out, roff, old_page, off, sz);
+        st.right_off = roff + sz;
+        st.right_count = inc_u64_capped(st.right_count);
+    }
+
+    machine walk_old(
+        old_page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        replaced: bool,
+        target_off: u64,
+        half_bytes: u64,
+        total_entries: u64,
+        left_out: @mutable [u8; 4096],
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires idx <= count && count <= MAX_LEAF_ENTRIES && off >= LEAF_HEADER_BYTES && off <= used
+        && used <= |page|::PAGE_USABLE && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition idx < count && used - off >= ENTRY_HEADER_BYTES {
+            true -> step_old(
+                old_page, off, idx, count, used,
+                key, desc, inline_val, new_sz, replaced, target_off, half_bytes, total_entries,
+                left_out, right_out, st
+            ),
+            _ -> done()
+        }
+    }
+    machine step_old(
+        old_page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        replaced: bool,
+        target_off: u64,
+        half_bytes: u64,
+        total_entries: u64,
+        left_out: @mutable [u8; 4096],
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState
+    )
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && used - off >= 4u64
+        && used <= |page|::PAGE_USABLE && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let e: LeafEntry = parse_entry(old_page, off, used);
+        transition e.entry_size > used - off || e.entry_size > 324u64 || e.key_len > |page|::MAX_KEY_BYTES
+            || off + ENTRY_HEADER_BYTES + e.key_len > used {
+            true -> done(),
+            _ -> handle_old(
+                old_page, off, idx, count, used,
+                key, desc, inline_val, new_sz, replaced, target_off, half_bytes, total_entries,
+                left_out, right_out, st, e
+            )
+        }
+    }
+    machine handle_old(
+        old_page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        replaced: bool,
+        target_off: u64,
+        half_bytes: u64,
+        total_entries: u64,
+        left_out: @mutable [u8; 4096],
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState,
+        e: LeafEntry
+    )
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && e.entry_size <= used - off
+        && used <= |page|::PAGE_USABLE && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+        && e.entry_size <= 324u64 && e.key_len <= |page|::MAX_KEY_BYTES
+        && off + ENTRY_HEADER_BYTES + e.key_len <= used
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition off == target_off && !st.wrote_new {
+            true -> at_target(
+                old_page, off, idx, count, used,
+                key, desc, inline_val, new_sz, replaced, target_off, half_bytes, total_entries,
+                left_out, right_out, st, e
+            ),
+            _ -> normal_old(
+                old_page, off, idx, count, used,
+                key, desc, inline_val, new_sz, replaced, target_off, half_bytes, total_entries,
+                left_out, right_out, st, e
+            )
+        }
+    }
+    machine at_target(
+        old_page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        replaced: bool,
+        target_off: u64,
+        half_bytes: u64,
+        total_entries: u64,
+        left_out: @mutable [u8; 4096],
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState,
+        e: LeafEntry
+    )
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && e.entry_size <= used - off
+        && used <= |page|::PAGE_USABLE && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+        && e.entry_size <= 324u64 && e.key_len <= |page|::MAX_KEY_BYTES
+        && off + ENTRY_HEADER_BYTES + e.key_len <= used
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        emit_new_entry(key, desc, inline_val, new_sz, half_bytes, total_entries, left_out, right_out, st);
+        transition replaced {
+            true -> walk_old(
+                old_page, off + e.entry_size, idx + 1u64, count, used,
+                key, desc, inline_val, new_sz, replaced, target_off, half_bytes, total_entries,
+                left_out, right_out, st
+            ),
+            _ -> normal_old(
+                old_page, off, idx, count, used,
+                key, desc, inline_val, new_sz, replaced, target_off, half_bytes, total_entries,
+                left_out, right_out, st, e
+            )
+        }
+    }
+    machine normal_old(
+        old_page: @[u8; 4096],
+        off: u64,
+        idx: u64,
+        count: u64,
+        used: u64,
+        key: @[u8],
+        desc: ValueDesc,
+        inline_val: @[u8],
+        new_sz: u64,
+        replaced: bool,
+        target_off: u64,
+        half_bytes: u64,
+        total_entries: u64,
+        left_out: @mutable [u8; 4096],
+        right_out: @mutable [u8; 4096],
+        st: @mutable SplitState,
+        e: LeafEntry
+    )
+    requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && e.entry_size <= used - off
+        && used <= |page|::PAGE_USABLE && key.length <= |page|::MAX_KEY_BYTES
+        && desc.total_len <= |page|::MAX_VALUE_BYTES
+    && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
+        && new_sz >= 4u64 && new_sz <= 324u64
+        && e.entry_size <= 324u64 && e.key_len <= |page|::MAX_KEY_BYTES
+        && off + ENTRY_HEADER_BYTES + e.key_len <= used
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        emit_old_entry(old_page, off, e, half_bytes, total_entries, left_out, right_out, st);
+        walk_old(
+            old_page, off + e.entry_size, idx + 1u64, count, used,
+            key, desc, inline_val, new_sz, replaced, target_off, half_bytes, total_entries,
+            left_out, right_out, st
+        )
+    }
+    machine done() reaches none {}
+}
+
+public machine leaf_remove(
+    old_page: @[u8; 4096],
+    count: u64,
+    used: u64,
+    key: @[u8],
+    out: @mutable [u8; 4096]
+) -> LeafRemoveOutcome
+requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+    && key.length <= |page|::MAX_KEY_BYTES
+reaches none {
+    let found: LeafLookupOutcome = leaf_find(old_page, count, used, key);
+    transition found {
+        LeafLookupOutcome::NotFound { insert_offset } -> (LeafRemoveOutcome::NotFound),
+        LeafLookupOutcome::Found { entry } -> remove_found(old_page, count, used, entry, out)
+    }
+    machine remove_found(
+        old_page: @[u8; 4096],
+        count: u64,
+        used: u64,
+        e: LeafEntry,
+        out: @mutable [u8; 4096]
+    ) -> LeafRemoveOutcome
+    requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+    reaches none {
+        transition count == 1u64 {
+            true -> (LeafRemoveOutcome::Removed { empty: true, old_overflow_page: e.overflow_page }),
+            _ -> check_bounds(old_page, count, used, e, out)
+        }
+    }
+    machine check_bounds(
+        old_page: @[u8; 4096],
+        count: u64,
+        used: u64,
+        e: LeafEntry,
+        out: @mutable [u8; 4096]
+    ) -> LeafRemoveOutcome
+    requires count >= 2u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+    reaches none {
+        transition e.offset < LEAF_HEADER_BYTES || e.offset > used || e.entry_size > used - e.offset {
+            true -> (LeafRemoveOutcome::NotFound),
+            _ -> copy_without(old_page, count, used, e, out)
+        }
+    }
+    machine copy_without(
+        old_page: @[u8; 4096],
+        count: u64,
+        used: u64,
+        e: LeafEntry,
+        out: @mutable [u8; 4096]
+    ) -> LeafRemoveOutcome
+    requires count >= 2u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+        && e.offset >= LEAF_HEADER_BYTES && e.offset <= used && e.entry_size <= used - e.offset
+    reaches none {
+        let prefix_len: u64 = e.offset - LEAF_HEADER_BYTES;
+        let tail_src: u64 = e.offset + e.entry_size;
+        let tail_len: u64 = used - tail_src;
+        |page|::zero_page(out);
+        |page|::put_u64_le(out, 0u64, |page|::KIND_LEAF);
+        |page|::put_u64_le(out, 8u64, count - 1u64);
+        |page|::copy_page_bytes(out, LEAF_HEADER_BYTES, old_page, LEAF_HEADER_BYTES, prefix_len);
+        |page|::copy_page_bytes(out, e.offset, old_page, tail_src, tail_len);
+        |page|::put_u64_le(out, 16u64, e.offset + tail_len);
+        |page|::seal_data_page(out);
+        LeafRemoveOutcome::Removed { empty: false, old_overflow_page: e.overflow_page }
+    }
+}
