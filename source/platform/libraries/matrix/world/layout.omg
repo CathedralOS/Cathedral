@@ -1,3 +1,4 @@
+use {omega}/language/core/nat.omg;
 use children.omg;
 // An explicit controller grant permits geometry changes inside this world only.
 // All geometry is validated before any child changes; key masks, revoked views,
@@ -46,10 +47,10 @@ public machine prepare(world: @|level|::World, slot: u64, incarnation: u64, epoc
         Proposed::Ready { proposal: proposal }
     }
 }
-machine capture_proposal(world: @|level|::World, proposal: @mutable Proposal, rects: @[|geometry|::Rect; 5], index: u64) requires index <= 5u64 {
+machine capture_proposal(world: @|level|::World, proposal: @mutable Proposal, rects: @[|geometry|::Rect; 5], index: u64) requires index <= 5u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
     transition index < 5u64 { true -> captured(world, proposal, rects, index), _ -> done() }
     machine captured(world: @|level|::World, proposal: @mutable Proposal, rects: @[|geometry|::Rect; 5], index: u64)
-        requires index <= 4u64 {
+        requires index <= 4u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
         proposal.rects[index] = rects[index];
         proposal.before[index] = world.children[index].rect;
         proposal.grants[index] = world.children[index].grant;
@@ -60,7 +61,7 @@ machine capture_proposal(world: @|level|::World, proposal: @mutable Proposal, re
         transition { _ -> capture_proposal(world, proposal, rects, index + 1u64) }
     }
     machine changed(proposal: @mutable Proposal, index: u64, next: |geometry|::Grant)
-        requires index <= 4u64 {
+        requires index <= 4u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
         let old: |geometry|::Grant = proposal.grants[index];
         transition proposal.placed[index] && (next.width != old.width || next.height != old.height || next.keys != old.keys) {
             true -> marked(proposal, index),
@@ -68,17 +69,17 @@ machine capture_proposal(world: @|level|::World, proposal: @mutable Proposal, re
         }
     }
     machine marked(proposal: @mutable Proposal, index: u64)
-        requires index <= 4u64 { proposal.changed = proposal.changed | (1u64 << index); }
+        requires index <= 4u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) { proposal.changed = proposal.changed | (1u64 << index); }
 }
 public machine current(world: @|level|::World, proposal: @Proposal) -> bool {
     |geometry|::same_grant(world.parent, proposal.parent) && world.authority == proposal.authority
         && allowed(world, proposal.controller, proposal.incarnation, proposal.epoch)
         && bindings_match(world, proposal, 0u64)
 }
-machine bindings_match(world: @|level|::World, proposal: @Proposal, index: u64) -> bool requires index <= 5u64 {
+machine bindings_match(world: @|level|::World, proposal: @Proposal, index: u64) -> bool requires index <= 5u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
     transition index < 5u64 { true -> compared(world, proposal, index), _ -> (true) }
     machine compared(world: @|level|::World, proposal: @Proposal, index: u64) -> bool
-        requires index <= 4u64 {
+        requires index <= 4u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
         let before: |geometry|::Rect = proposal.before[index];
         let now: |geometry|::Rect = world.children[index].rect;
         let matches: bool = world.children[index].incarnation == proposal.occupants[index]
@@ -169,17 +170,25 @@ public machine allowed(world: @|level|::World, slot: u64, incarnation: u64, epoc
 // Owner-held snapshot of the controller's current view; nothing when the slot
 // is not the live controller or has no placed, backed view.
 public machine placement(world: @|level|::World, slot: u64, incarnation: u64) -> Placement {
-    transition slot < 5u64 && |geometry|::plus(slot, 1u64) == world.controller && world.controller_incarnation == incarnation
-        && |geometry|::valid_grant(world.children[slot].grant) && (world.children[slot].surface_limit as - |children|::SurfaceCount) != 0u64
-        && world.children[slot].placed {
-        true -> (captured(world, slot)),
+    transition slot < 5u64 {
+        true -> checked(world, slot, incarnation),
         _ -> (none())
+    }
+    machine checked(world: @|level|::World, slot: u64, incarnation: u64) -> Placement requires slot < 5u64 {
+        transition |geometry|::plus(slot, 1u64) == world.controller && world.controller_incarnation == incarnation
+            && |geometry|::valid_grant(world.children[slot].grant) && |children|::surface_count(world.children[slot].surface_limit) != 0u64
+            && world.children[slot].placed {
+            true -> (captured(world, slot)),
+            _ -> (none())
+        }
     }
 }
 machine captured(world: @|level|::World, slot: u64) -> Placement requires slot < 5u64 {
+    let surfaces: u64 = |children|::surface_count(world.children[slot].surface_limit);
+    let surface_base: u64 = |children|::surface_count(world.children[slot].surface_base);
     Placement { captured: true, slot: slot, parent: world.parent, authority: world.authority,
         rect: world.children[slot].rect, keys: world.children[slot].keys,
-        surfaces: (world.children[slot].surface_limit as - |children|::SurfaceCount), surface_base: (world.children[slot].surface_base as - |children|::SurfaceCount) }
+        surfaces: surfaces, surface_base: surface_base }
 }
 machine none() -> Placement { let saved: Placement; saved }
 public machine parent_matches(world: @|level|::World, saved: Placement) -> bool {
@@ -219,13 +228,13 @@ public machine layout(world: @mutable |level|::World, slot: u64, incarnation: u6
         !valid -> (|main|::INVALID_ARGUMENT),
         _ -> applying(world, rects, 0u64)
     }
-    machine applying(world: @mutable |level|::World, rects: @[|geometry|::Rect; 5], index: u64) -> u64 requires index <= 5u64 {
+    machine applying(world: @mutable |level|::World, rects: @[|geometry|::Rect; 5], index: u64) -> u64 requires index <= 5u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
         transition index < world.slots && index < 5u64 {
             true -> moved(world, rects, index),
             _ -> (0u64)
         }
     }
-    machine moved(world: @mutable |level|::World, rects: @[|geometry|::Rect; 5], index: u64) -> u64 requires index < 5u64 {
+    machine moved(world: @mutable |level|::World, rects: @[|geometry|::Rect; 5], index: u64) -> u64 requires index < 5u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
         let keys: u64 = world.children[index].keys & world.parent.keys;
         let status: u64 = moving(world, rects[index], index, keys);
         transition { _ -> applying(world, rects, index + 1u64) }
@@ -237,12 +246,12 @@ machine moving(world: @mutable |level|::World, rect: |geometry|::Rect, index: u6
         _ -> (0u64)
     }
 }
-machine all_fit(world: @|level|::World, rects: @[|geometry|::Rect; 5], index: u64) -> bool requires index <= 5u64 {
+machine all_fit(world: @|level|::World, rects: @[|geometry|::Rect; 5], index: u64) -> bool requires index <= 5u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
     transition index < world.slots && index < 5u64 {
         true -> checked(world, rects, index),
         _ -> (true)
     }
-    machine checked(world: @|level|::World, rects: @[|geometry|::Rect; 5], index: u64) -> bool requires index < 5u64 {
+    machine checked(world: @|level|::World, rects: @[|geometry|::Rect; 5], index: u64) -> bool requires index < 5u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
         transition fits(world, rects[index]) {
             true -> all_fit(world, rects, index + 1u64),
             _ -> (false)

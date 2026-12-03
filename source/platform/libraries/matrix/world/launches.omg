@@ -1,3 +1,4 @@
+use {omega}/language/core/nat.omg;
 // Bounded launch observations. Receipt sequences and results are local to the
 // requesting endpoint and follow an exact child handle rather than its slot. No
 // PID, fault address, other caller's activity or later occupant is exposed.
@@ -51,10 +52,16 @@ public machine record(ledger: @mutable Launches, slot: u64, incarnation: u64, ch
 }
 // [0, state] for the caller's own receipt on its own endpoint incarnation.
 public machine query(ledger: @Launches, slot: u64, incarnation: u64, receipt: u64) -> [u64; 8] {
-    transition slot < 5u64 && ledger.entries[slot].live && ledger.entries[slot].incarnation == incarnation
-        && ledger.entries[slot].receipt == receipt {
-        true -> (status_of(ledger, slot)),
+    transition slot < 5u64 {
+        true -> checked(ledger, slot, incarnation, receipt),
         _ -> (error(|main|::DENIED))
+    }
+    machine checked(ledger: @Launches, slot: u64, incarnation: u64, receipt: u64) -> [u64; 8] requires slot < 5u64 {
+        transition ledger.entries[slot].live && ledger.entries[slot].incarnation == incarnation
+            && ledger.entries[slot].receipt == receipt {
+            true -> (status_of(ledger, slot)),
+            _ -> (error(|main|::DENIED))
+        }
     }
 }
 machine status_of(ledger: @Launches, slot: u64) -> [u64; 8] requires slot < 5u64 {
@@ -68,19 +75,19 @@ public machine finished(ledger: @mutable Launches, child: u64, state: u64) -> u6
         true -> finding(ledger, child, state, 0u64),
         _ -> (0u64)
     }
-    machine finding(ledger: @mutable Launches, child: u64, state: u64, slot: u64) -> u64 requires slot <= 5u64 {
+    machine finding(ledger: @mutable Launches, child: u64, state: u64, slot: u64) -> u64 requires slot <= 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
         transition slot < 5u64 {
             true -> checked(ledger, child, state, slot),
             _ -> (0u64)
         }
     }
-    machine checked(ledger: @mutable Launches, child: u64, state: u64, slot: u64) -> u64 requires slot < 5u64 {
+    machine checked(ledger: @mutable Launches, child: u64, state: u64, slot: u64) -> u64 requires slot < 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
         transition ledger.entries[slot].live && ledger.entries[slot].child == child && ledger.entries[slot].state == |main|::LAUNCH_RUNNING {
             true -> ended(ledger, state, slot),
             _ -> finding(ledger, child, state, slot + 1u64)
         }
     }
-    machine ended(ledger: @mutable Launches, state: u64, slot: u64) -> u64 requires slot < 5u64 {
+    machine ended(ledger: @mutable Launches, state: u64, slot: u64) -> u64 requires slot < 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
         ledger.entries[slot].state = state;
         slot + 1u64
     }

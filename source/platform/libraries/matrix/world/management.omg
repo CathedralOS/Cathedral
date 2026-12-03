@@ -1,3 +1,4 @@
+use {omega}/language/core/nat.omg;
 // Owner-delegated management of one sibling slot. A query mints a local ticket
 // for the exact task; revocation, regrant and task replacement invalidate it.
 // The program authenticates the manager's connection; the slot is owner policy.
@@ -62,18 +63,18 @@ public machine disconnected(managers: @mutable Management, slot: u64) {
         forget_target(managers, slot, 0u64);
     }
 }
-machine forget_target(managers: @mutable Management, slot: u64, index: u64) requires slot < 5u64 && index <= 5u64 {
+machine forget_target(managers: @mutable Management, slot: u64, index: u64) requires slot < 5u64 && index <= 5u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
     transition index < 5u64 {
         true -> checked(managers, slot, index),
         _ -> done()
     }
-    machine checked(managers: @mutable Management, slot: u64, index: u64) requires slot < 5u64 && index < 5u64 {
+    machine checked(managers: @mutable Management, slot: u64, index: u64) requires slot < 5u64 && index < 5u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
         transition managers.grants[index].live && managers.grants[index].target == slot {
             true -> forgotten(managers, slot, index),
             _ -> forget_target(managers, slot, index + 1u64)
         }
     }
-    machine forgotten(managers: @mutable Management, slot: u64, index: u64) requires slot < 5u64 && index < 5u64 {
+    machine forgotten(managers: @mutable Management, slot: u64, index: u64) requires slot < 5u64 && index < 5u64 terminates by index -> |nat|::Nat::IncreasingTo(5u64) {
         managers.grants[index].observed = false;
         transition { _ -> forget_target(managers, slot, index + 1u64) }
     }
@@ -93,9 +94,15 @@ public machine target(managers: @Management, manager: u64, incarnation: u64) -> 
 // [0, ticket] for the task now in the target slot: a new task gets a new
 // ticket, the same task keeps its ticket, an empty slot clears it.
 public machine query(managers: @mutable Management, manager: u64, incarnation: u64, has_task: bool, task: u64) -> [u64; 8] {
-    transition manager < 5u64 && managers.grants[manager].live && managers.grants[manager].incarnation == incarnation {
-        true -> granted(managers, manager, has_task, task),
+    transition manager < 5u64 {
+        true -> checked(managers, manager, incarnation, has_task, task),
         _ -> (error(|main|::DENIED))
+    }
+    machine checked(managers: @mutable Management, manager: u64, incarnation: u64, has_task: bool, task: u64) -> [u64; 8] requires manager < 5u64 {
+        transition managers.grants[manager].live && managers.grants[manager].incarnation == incarnation {
+            true -> granted(managers, manager, has_task, task),
+            _ -> (error(|main|::DENIED))
+        }
     }
     machine granted(managers: @mutable Management, manager: u64, has_task: bool, task: u64) -> [u64; 8] requires manager < 5u64 {
         let serial: u64 = managers.next[manager];
@@ -120,11 +127,17 @@ public machine query(managers: @mutable Management, manager: u64, incarnation: u
 }
 // The target slot, only for the exact task the ticket was minted for.
 public machine authorize(managers: @Management, manager: u64, incarnation: u64, ticket: u64, has_current: bool, current: u64) -> Target {
-    transition manager < 5u64 && managers.grants[manager].live && managers.grants[manager].incarnation == incarnation
-        && managers.grants[manager].observed && managers.grants[manager].ticket == ticket && has_current
-        && managers.grants[manager].task == current {
-        true -> (slot_of(managers, manager)),
+    transition manager < 5u64 {
+        true -> checked(managers, manager, incarnation, ticket, has_current, current),
         _ -> (Target::Refused { code: |main|::DENIED })
+    }
+    machine checked(managers: @Management, manager: u64, incarnation: u64, ticket: u64, has_current: bool, current: u64) -> Target requires manager < 5u64 {
+        transition managers.grants[manager].live && managers.grants[manager].incarnation == incarnation
+            && managers.grants[manager].observed && managers.grants[manager].ticket == ticket && has_current
+            && managers.grants[manager].task == current {
+            true -> (slot_of(managers, manager)),
+            _ -> (Target::Refused { code: |main|::DENIED })
+        }
     }
 }
 machine slot_of(managers: @Management, manager: u64) -> Target requires manager < 5u64 {
