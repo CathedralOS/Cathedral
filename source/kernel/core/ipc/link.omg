@@ -1,0 +1,145 @@
+// Boot-approved peer graph. Ports grant connection acceptance, never task
+// control. Exact port of source-rs/kernel/core/ipc/link.rs.
+use {cathedral_kernel_contracts}/user.omg;
+
+public const MAX_TASKS: u64 = |user|::MAX_TASKS; // 31
+
+public data LinkSpec [copy] {
+    client: u64;
+    service: u64;
+}
+
+public data Link [copy] {
+    spec: LinkSpec;
+    names: [u64; 2];
+    alive: [bool; 2];
+    accepted: [bool; 2];
+}
+
+public data LinkOutcome [copy] {
+    case Ok(link: Link);
+    case Err(code: u64);
+}
+
+public data PortOutcome [copy] {
+    case Ok(port: u64);
+    case Err(code: u64);
+}
+
+public data LinkStatus [copy] {
+    case Ok;
+    case Err(code: u64);
+}
+
+data SideOutcome [copy] {
+    case Client;
+    case Service;
+    case Denied;
+}
+
+machine link_side(link: @Link, caller: u64) -> SideOutcome reaches none {
+    transition {
+        caller == link.spec.client -> (SideOutcome::Client),
+        caller == link.spec.service -> (SideOutcome::Service),
+        _ -> (SideOutcome::Denied)
+    }
+}
+
+public machine link_new(spec: LinkSpec, tasks: u64, initial: u64) -> LinkOutcome reaches none {
+    transition {
+        tasks > MAX_TASKS || initial > tasks || spec.client >= tasks || spec.service >= tasks || spec.client == spec.service -> (LinkOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+        _ -> (LinkOutcome::Ok {
+            link: Link {
+                spec: spec,
+                names: [0u64, 0u64],
+                alive: [spec.client < initial, spec.service < initial],
+                accepted: [false, false],
+            }
+        })
+    }
+}
+
+public machine link_port(link: @Link, caller: u64) -> PortOutcome reaches none {
+    transition link_side(link, caller) {
+        SideOutcome::Client -> read_side(link, 0u64),
+        SideOutcome::Service -> read_side(link, 1u64),
+        SideOutcome::Denied -> (PortOutcome::Err { code: |user|::DENIED })
+    }
+    machine read_side(link: @Link, side: u64) -> PortOutcome
+    requires side < 2u64
+    reaches none {
+        transition {
+            !link.alive[side] -> (PortOutcome::Err { code: |user|::DENIED }),
+            link.names[side] == 0u64 -> (PortOutcome::Err { code: |user|::DENIED }),
+            _ -> (PortOutcome::Ok { port: link.names[side] })
+        }
+    }
+}
+
+public machine link_admit(link: @mutable Link, slot: u64, name: u64) -> bool reaches none {
+    transition link_side(link, slot) {
+        SideOutcome::Client -> set_side(link, 0u64, name),
+        SideOutcome::Service -> set_side(link, 1u64, name),
+        SideOutcome::Denied -> (false)
+    }
+    machine set_side(link: @mutable Link, side: u64, name: u64) -> bool
+    requires side < 2u64
+    reaches none {
+        link.names[side] = name;
+        link.alive[side] = true;
+        link.accepted[0] = false;
+        link.accepted[1] = false;
+        link.alive[0] && link.alive[1]
+    }
+}
+
+public machine link_close(link: @mutable Link, slot: u64) reaches none {
+    transition link_side(link, slot) {
+        SideOutcome::Client -> clear_side(link, 0u64),
+        SideOutcome::Service -> clear_side(link, 1u64),
+        SideOutcome::Denied -> done()
+    }
+    machine clear_side(link: @mutable Link, side: u64)
+    requires side < 2u64
+    reaches none {
+        link.alive[side] = false;
+        link.accepted[0] = false;
+        link.accepted[1] = false;
+    }
+    machine done() reaches none {}
+}
+
+public machine link_accept(link: @mutable Link, caller: u64, req_port: u64) -> LinkStatus reaches none {
+    transition link_port(link, caller) {
+        PortOutcome::Ok { port } -> check_port(link, caller, req_port, port),
+        PortOutcome::Err { code } -> (LinkStatus::Err { code: |user|::BAD_HANDLE })
+    }
+    machine check_port(link: @mutable Link, caller: u64, port: u64, expected: u64) -> LinkStatus reaches none {
+        transition {
+            port != expected -> (LinkStatus::Err { code: |user|::BAD_HANDLE }),
+            !(link.alive[0] && link.alive[1]) -> (LinkStatus::Err { code: |user|::PEER_CLOSED }),
+            _ -> mark_side(link, caller)
+        }
+    }
+    machine mark_side(link: @mutable Link, caller: u64) -> LinkStatus reaches none {
+        transition link_side(link, caller) {
+            SideOutcome::Client -> take_side(link, 0u64),
+            SideOutcome::Service -> take_side(link, 1u64),
+            SideOutcome::Denied -> (LinkStatus::Err { code: |user|::DENIED })
+        }
+    }
+    machine take_side(link: @mutable Link, side: u64) -> LinkStatus
+    requires side < 2u64
+    reaches none {
+        transition link.accepted[side] {
+            true -> (LinkStatus::Err { code: |user|::BUSY }),
+            _ -> commit(link, side)
+        }
+    }
+    machine commit(link: @mutable Link, side: u64) -> LinkStatus
+    requires side < 2u64
+    reaches none {
+        link.accepted[side] = true;
+        LinkStatus::Ok
+    }
+}

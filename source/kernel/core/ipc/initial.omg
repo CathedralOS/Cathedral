@@ -1,0 +1,298 @@
+// Startup endpoint bundles: validate the whole set atomically before
+// committing the child's boot pair and publishing all initial handles.
+// Matches source-rs/kernel/core/ipc/initial/initial.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use table.omg;
+use bootstrap.omg;
+
+data PlanOutcome [copy] {
+    case Ok(moves: [|table|::Transfer; 5], count: u64);
+    case Err(code: u64);
+}
+
+public machine ipc_initial(ipc: @|table|::Ipc, caller: u64) -> |table|::InitialOutcome reaches none {
+    transition |table|::ipc_live(ipc, caller) && caller < |table|::MAX_TASKS {
+        true -> read_init(ipc, caller),
+        _ -> (|table|::InitialOutcome::Err { code: |user|::BAD_HANDLE })
+    }
+    machine read_init(ipc: @|table|::Ipc, caller: u64) -> |table|::InitialOutcome
+    requires caller < |table|::MAX_TASKS
+    reaches none {
+        let names: [u64; 5] = ipc.initial[caller].names;
+        let len: u64 = count_nonzero(@names, 0u64);
+        |table|::InitialOutcome::Ok { names: names, len: len }
+    }
+    machine count_nonzero(names: @[u64; 5], i: u64) -> u64
+    requires i <= |table|::MAX_INITIAL_ENDPOINTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::MAX_INITIAL_ENDPOINTS) {
+        transition i < |table|::MAX_INITIAL_ENDPOINTS {
+            true -> step(names, i),
+            _ -> (i)
+        }
+    }
+    machine step(names: @[u64; 5], i: u64) -> u64
+    requires i < |table|::MAX_INITIAL_ENDPOINTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::MAX_INITIAL_ENDPOINTS) {
+        transition names[i] == 0u64 {
+            true -> (i),
+            _ -> count_nonzero(names, i + 1u64)
+        }
+    }
+}
+
+machine plan_initial(
+    ipc: @|table|::Ipc,
+    owner: u64,
+    child: u64,
+    handles: @[u64]
+) -> PlanOutcome reaches none {
+    transition {
+        !|table|::ipc_live(ipc, owner) || child >= ipc.tasks || |table|::ipc_live(ipc, child) -> (PlanOutcome::Err { code: |user|::BAD_HANDLE }),
+        handles.length > |table|::MAX_INITIAL_ENDPOINTS -> (PlanOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+        _ -> alloc_targets(ipc, owner, child, handles)
+    }
+    machine alloc_targets(ipc: @|table|::Ipc, owner: u64, child: u64, handles: @[u64]) -> PlanOutcome
+    requires handles.length <= |table|::MAX_INITIAL_ENDPOINTS
+    reaches none {
+        transition |table|::grant_vacant(ipc, child, handles.length) {
+            |table|::VacantSlotsOutcome::Err { code } -> (PlanOutcome::Err { code: code }),
+            |table|::VacantSlotsOutcome::Ok { slots } -> check_mint(ipc, owner, child, handles, slots)
+        }
+    }
+    machine check_mint(ipc: @|table|::Ipc, owner: u64, child: u64, handles: @[u64], targets: [u64; 5]) -> PlanOutcome
+    requires handles.length <= |table|::MAX_INITIAL_ENDPOINTS
+    reaches none {
+        transition |table|::grant_can_mint(ipc, child, handles.length) {
+            |table|::StatusOutcome::Err { code } -> (PlanOutcome::Err { code: code }),
+            |table|::StatusOutcome::Ok -> build_moves(ipc, owner, handles, targets)
+        }
+    }
+    machine build_moves(ipc: @|table|::Ipc, owner: u64, handles: @[u64], targets: [u64; 5]) -> PlanOutcome
+    requires handles.length <= |table|::MAX_INITIAL_ENDPOINTS
+    reaches none {
+        let mutable moves: [|table|::Transfer; 5];
+        walk(ipc, owner, handles, targets, @mutable moves, 0u64)
+    }
+    machine walk(
+        ipc: @|table|::Ipc,
+        owner: u64,
+        handles: @[u64],
+        targets: [u64; 5],
+        moves: @mutable [|table|::Transfer; 5],
+        i: u64
+    ) -> PlanOutcome
+    requires handles.length <= |table|::MAX_INITIAL_ENDPOINTS && i <= handles.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(handles.length) {
+        transition i < handles.length {
+            true -> step_one(ipc, owner, handles, targets, moves, i),
+            _ -> (PlanOutcome::Ok { moves: copy_moves(moves), count: handles.length })
+        }
+    }
+    machine step_one(
+        ipc: @|table|::Ipc,
+        owner: u64,
+        handles: @[u64],
+        targets: [u64; 5],
+        moves: @mutable [|table|::Transfer; 5],
+        i: u64
+    ) -> PlanOutcome
+    requires handles.length <= |table|::MAX_INITIAL_ENDPOINTS && i < handles.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(handles.length) {
+        transition |table|::ipc_movable(ipc, owner, handles[i]) {
+            |table|::LookupOutcome::Err { code } -> (PlanOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { loc, grant } -> check_dup(ipc, owner, handles, targets, moves, i, loc.slot, grant)
+        }
+    }
+    machine check_dup(
+        ipc: @|table|::Ipc,
+        owner: u64,
+        handles: @[u64],
+        targets: [u64; 5],
+        moves: @mutable [|table|::Transfer; 5],
+        i: u64,
+        src_slot: u64,
+        grant: |table|::Grant
+    ) -> PlanOutcome
+    requires handles.length <= |table|::MAX_INITIAL_ENDPOINTS && i < handles.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(handles.length) {
+        transition has_source(moves, src_slot, 0u64, i) {
+            true -> (PlanOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+            _ -> record(ipc, owner, handles, targets, moves, i, src_slot, grant)
+        }
+    }
+    machine has_source(moves: @[|table|::Transfer; 5], src_slot: u64, j: u64, lim: u64) -> bool
+    requires j <= lim && lim <= |table|::MAX_INITIAL_ENDPOINTS
+    reaches none
+    terminates by j -> |nat|::Nat::IncreasingTo(lim) {
+        transition j < lim {
+            true -> cmp_j(moves, src_slot, j, lim),
+            _ -> (false)
+        }
+    }
+    machine cmp_j(moves: @[|table|::Transfer; 5], src_slot: u64, j: u64, lim: u64) -> bool
+    requires j < lim && lim <= |table|::MAX_INITIAL_ENDPOINTS
+    reaches none
+    terminates by j -> |nat|::Nat::IncreasingTo(lim) {
+        transition moves[j].source_slot == src_slot {
+            true -> (true),
+            _ -> has_source(moves, src_slot, j + 1u64, lim)
+        }
+    }
+    machine record(
+        ipc: @|table|::Ipc,
+        owner: u64,
+        handles: @[u64],
+        targets: [u64; 5],
+        moves: @mutable [|table|::Transfer; 5],
+        i: u64,
+        src_slot: u64,
+        grant: |table|::Grant
+    ) -> PlanOutcome
+    requires handles.length <= |table|::MAX_INITIAL_ENDPOINTS && i < handles.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(handles.length) {
+        moves[i] = |table|::Transfer {
+            source_slot: src_slot,
+            target_slot: targets[i],
+            endpoint: grant.endpoint,
+            right: grant.right,
+        };
+        walk(ipc, owner, handles, targets, moves, i + 1u64)
+    }
+    machine copy_moves(m: @[|table|::Transfer; 5]) -> [|table|::Transfer; 5] reaches none {
+        [m[0], m[1], m[2], m[3], m[4]]
+    }
+}
+
+public machine ipc_validate_initial(
+    ipc: @|table|::Ipc,
+    owner: u64,
+    child: u64,
+    handles: @[u64]
+) -> |table|::StatusOutcome reaches none {
+    transition plan_initial(ipc, owner, child, handles) {
+        PlanOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+        PlanOutcome::Ok { moves, count } -> (|table|::StatusOutcome::Ok)
+    }
+}
+
+public machine ipc_prepare_child_with(
+    ipc: @mutable |table|::Ipc,
+    first: u64,
+    peer: u64,
+    child: u64,
+    epoch: u64,
+    owner: u64,
+    handles: @[u64]
+) -> |table|::StatusOutcome reaches none {
+    transition plan_initial(ipc, owner, child, handles) {
+        PlanOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+        PlanOutcome::Ok { moves, count } -> prep_and_commit(ipc, first, peer, child, epoch, owner, moves, count)
+    }
+    machine prep_and_commit(
+        ipc: @mutable |table|::Ipc,
+        first: u64,
+        peer: u64,
+        child: u64,
+        epoch: u64,
+        owner: u64,
+        moves: [|table|::Transfer; 5],
+        count: u64
+    ) -> |table|::StatusOutcome reaches none {
+        transition |bootstrap|::ipc_prepare_child(ipc, first, peer, child, epoch) {
+            |table|::StatusOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+            |table|::StatusOutcome::Ok -> check_commit(ipc, owner, child, moves, count)
+        }
+    }
+    machine check_commit(
+        ipc: @mutable |table|::Ipc,
+        owner: u64,
+        child: u64,
+        moves: [|table|::Transfer; 5],
+        count: u64
+    ) -> |table|::StatusOutcome reaches none {
+        transition {
+            owner < |table|::MAX_TASKS && child < |table|::MAX_TASKS && count <= |table|::MAX_INITIAL_ENDPOINTS -> commit_loop(ipc, owner, child, moves, 0u64, count),
+            _ -> (|table|::StatusOutcome::Ok)
+        }
+    }
+    machine commit_loop(
+        ipc: @mutable |table|::Ipc,
+        owner: u64,
+        child: u64,
+        moves: [|table|::Transfer; 5],
+        i: u64,
+        count: u64
+    ) -> |table|::StatusOutcome
+    requires owner < |table|::MAX_TASKS && child < |table|::MAX_TASKS && i <= count && count <= |table|::MAX_INITIAL_ENDPOINTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        transition i < count {
+            true -> commit_one(ipc, owner, child, moves, i, count),
+            _ -> (|table|::StatusOutcome::Ok)
+        }
+    }
+    machine commit_one(
+        ipc: @mutable |table|::Ipc,
+        owner: u64,
+        child: u64,
+        moves: [|table|::Transfer; 5],
+        i: u64,
+        count: u64
+    ) -> |table|::StatusOutcome
+    requires owner < |table|::MAX_TASKS && child < |table|::MAX_TASKS && i < count && count <= |table|::MAX_INITIAL_ENDPOINTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        let tr: |table|::Transfer = moves[i];
+        apply_one(ipc, owner, child, tr, i);
+        commit_loop(ipc, owner, child, moves, i + 1u64, count)
+    }
+    machine apply_one(
+        ipc: @mutable |table|::Ipc,
+        owner: u64,
+        child: u64,
+        tr: |table|::Transfer,
+        i: u64
+    )
+    requires owner < |table|::MAX_TASKS && child < |table|::MAX_TASKS && i < |table|::MAX_INITIAL_ENDPOINTS
+    reaches none {
+        transition {
+            tr.source_slot < |table|::MAX_DYNAMIC_HANDLES && tr.target_slot < |table|::MAX_DYNAMIC_HANDLES && tr.endpoint < |table|::TOTAL_ENDPOINTS -> do_move(ipc, owner, child, tr, i),
+            _ -> done()
+        }
+    }
+    machine do_move(
+        ipc: @mutable |table|::Ipc,
+        owner: u64,
+        child: u64,
+        tr: |table|::Transfer,
+        i: u64
+    )
+    requires owner < |table|::MAX_TASKS && child < |table|::MAX_TASKS && i < |table|::MAX_INITIAL_ENDPOINTS
+        && tr.source_slot < |table|::MAX_DYNAMIC_HANDLES && tr.target_slot < |table|::MAX_DYNAMIC_HANDLES
+        && tr.endpoint < |table|::TOTAL_ENDPOINTS
+    reaches none {
+        let slot: u64 = |table|::ipc_commit_transfer(ipc, owner, child, tr);
+        pub_if_valid(ipc, child, slot, i);
+    }
+    machine pub_if_valid(ipc: @mutable |table|::Ipc, child: u64, slot: u64, i: u64)
+    requires child < |table|::MAX_TASKS && i < |table|::MAX_INITIAL_ENDPOINTS
+    reaches none {
+        transition slot < |table|::MAX_DYNAMIC_HANDLES {
+            true -> do_pub(ipc, child, slot, i),
+            _ -> done()
+        }
+    }
+    machine do_pub(ipc: @mutable |table|::Ipc, child: u64, slot: u64, i: u64)
+    requires child < |table|::MAX_TASKS && slot < |table|::MAX_DYNAMIC_HANDLES && i < |table|::MAX_INITIAL_ENDPOINTS
+    reaches none {
+        ipc.initial[child].names[i] = |table|::grant_publish_dyn(ipc, child, slot);
+    }
+    machine done() reaches none {}
+}

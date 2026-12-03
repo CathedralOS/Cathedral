@@ -1,0 +1,453 @@
+// Boot-only graph admission, handle enumeration, and child/pair rebinding
+// matching source-rs/kernel/core/ipc/bootstrap.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_core_notifications}/table.omg as ntable;
+use table.omg;
+use budget.omg;
+
+public machine ipc_init(
+    ipc: @mutable |table|::Ipc,
+    epoch: u64,
+    tasks: u64,
+    specs: @[|table|::EndpointSpec]
+) -> |table|::StatusOutcome reaches none {
+    let empty: [u64; 1];
+    ipc_init_with_reservations(ipc, epoch, tasks, specs, @empty[0..0])
+}
+
+public machine ipc_init_with_reservations(
+    ipc: @mutable |table|::Ipc,
+    epoch: u64,
+    tasks: u64,
+    specs: @[|table|::EndpointSpec],
+    limits: @[u64]
+) -> |table|::StatusOutcome reaches none {
+    transition {
+        epoch == 0u64 || epoch > |table|::MAX_EPOCH || tasks > |table|::MAX_TASKS || specs.length > |table|::MAX_ENDPOINTS -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+        _ -> check_res(ipc, epoch, tasks, specs, limits)
+    }
+    machine check_res(
+        ipc: @mutable |table|::Ipc,
+        epoch: u64,
+        tasks: u64,
+        specs: @[|table|::EndpointSpec],
+        req_limits: @[u64]
+    ) -> |table|::StatusOutcome
+    requires tasks <= |table|::MAX_TASKS && specs.length <= |table|::MAX_ENDPOINTS
+    reaches none {
+        transition |budget|::ipc_compute_reservations(tasks, req_limits) {
+            |table|::ReservationsOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+            |table|::ReservationsOutcome::Ok { limits } -> validate_specs(ipc, epoch, tasks, specs, limits, 0u64)
+        }
+    }
+    machine validate_specs(
+        ipc: @mutable |table|::Ipc,
+        epoch: u64,
+        tasks: u64,
+        specs: @[|table|::EndpointSpec],
+        res: [u64; 31],
+        i: u64
+    ) -> |table|::StatusOutcome
+    requires tasks <= |table|::MAX_TASKS && specs.length <= |table|::MAX_ENDPOINTS && i <= specs.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(specs.length) {
+        transition i < specs.length {
+            true -> check_spec(ipc, epoch, tasks, specs, res, i),
+            _ -> commit_init(ipc, epoch, tasks, specs, res)
+        }
+    }
+    machine check_spec(
+        ipc: @mutable |table|::Ipc,
+        epoch: u64,
+        tasks: u64,
+        specs: @[|table|::EndpointSpec],
+        res: [u64; 31],
+        i: u64
+    ) -> |table|::StatusOutcome
+    requires tasks <= |table|::MAX_TASKS && specs.length <= |table|::MAX_ENDPOINTS && i < specs.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(specs.length) {
+        let sp: |table|::EndpointSpec = specs[i];
+        let bad: bool = sp.sender >= tasks
+            || sp.receiver >= tasks
+            || sp.sender == sp.receiver
+            || (sp.has_revoker && sp.revoker >= tasks);
+        transition bad {
+            true -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+            _ -> validate_specs(ipc, epoch, tasks, specs, res, i + 1u64)
+        }
+    }
+    machine commit_init(
+        ipc: @mutable |table|::Ipc,
+        epoch: u64,
+        tasks: u64,
+        specs: @[|table|::EndpointSpec],
+        res: [u64; 31]
+    ) -> |table|::StatusOutcome
+    requires tasks <= |table|::MAX_TASKS && specs.length <= |table|::MAX_ENDPOINTS
+    reaches none {
+        _ = |ntable|::notifications_init(@mutable ipc.notifications, tasks);
+        ipc.epoch = epoch;
+        ipc.tasks = tasks;
+        ipc.alive = alive_mask(tasks);
+        ipc.changed_receivers = 0u32;
+        ipc.retired_memory_pending = false;
+        clear_retired(ipc, 0u64);
+        clear_endpoints(ipc, 0u64);
+        clear_boot_grants(ipc, 0u64);
+        init_tasks(ipc, res, 0u64);
+        install_all_specs(ipc, epoch, specs, 0u64);
+        |table|::StatusOutcome::Ok
+    }
+    machine alive_mask(tasks: u64) -> u32
+    requires tasks <= |table|::MAX_TASKS
+    reaches none {
+        ((1u32 << (tasks as u32)) - 1u32)
+    }
+    machine clear_retired(ipc: @mutable |table|::Ipc, i: u64)
+    requires i <= |table|::RETIRED_WORDS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::RETIRED_WORDS) {
+        transition i < |table|::RETIRED_WORDS {
+            true -> step_ret(ipc, i),
+            _ -> done()
+        }
+    }
+    machine step_ret(ipc: @mutable |table|::Ipc, i: u64)
+    requires i < |table|::RETIRED_WORDS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::RETIRED_WORDS) {
+        ipc.retired_memory[i] = 0u64;
+        clear_retired(ipc, i + 1u64)
+    }
+    machine clear_endpoints(ipc: @mutable |table|::Ipc, i: u64)
+    requires i <= |table|::TOTAL_ENDPOINTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::TOTAL_ENDPOINTS) {
+        transition i < |table|::TOTAL_ENDPOINTS {
+            true -> step_ep(ipc, i),
+            _ -> done()
+        }
+    }
+    machine step_ep(ipc: @mutable |table|::Ipc, i: u64)
+    requires i < |table|::TOTAL_ENDPOINTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::TOTAL_ENDPOINTS) {
+        ipc.endpoints[i] = |table|::empty_endpoint();
+        clear_endpoints(ipc, i + 1u64)
+    }
+    machine clear_boot_grants(ipc: @mutable |table|::Ipc, i: u64)
+    requires i <= |table|::BOOT_GRANTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS) {
+        transition i < |table|::BOOT_GRANTS {
+            true -> step_bg(ipc, i),
+            _ -> done()
+        }
+    }
+    machine step_bg(ipc: @mutable |table|::Ipc, i: u64)
+    requires i < |table|::BOOT_GRANTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS) {
+        ipc.boot_grants[i] = |table|::empty_grant();
+        clear_boot_grants(ipc, i + 1u64)
+    }
+    machine init_tasks(ipc: @mutable |table|::Ipc, res: [u64; 31], t: u64)
+    requires t <= |table|::MAX_TASKS
+    reaches none
+    terminates by t -> |nat|::Nat::IncreasingTo(|table|::MAX_TASKS) {
+        transition t < |table|::MAX_TASKS {
+            true -> step_task(ipc, res, t),
+            _ -> done()
+        }
+    }
+    machine step_task(ipc: @mutable |table|::Ipc, res: [u64; 31], t: u64)
+    requires t < |table|::MAX_TASKS
+    reaches none
+    terminates by t -> |nat|::Nat::IncreasingTo(|table|::MAX_TASKS) {
+        ipc.boot_next[t] = 2u64;
+        ipc.dynamic_next[t] = 1u64;
+        ipc.reservations[t] = res[t];
+        ipc.initial[t] = |table|::InitialList { names: [0u64, 0u64, 0u64, 0u64, 0u64] };
+        clear_dyn_slots(ipc, t, 0u64);
+        init_tasks(ipc, res, t + 1u64)
+    }
+    machine clear_dyn_slots(ipc: @mutable |table|::Ipc, t: u64, s: u64)
+    requires t < |table|::MAX_TASKS && s <= |table|::MAX_DYNAMIC_HANDLES
+    reaches none
+    terminates by s -> |nat|::Nat::IncreasingTo(|table|::MAX_DYNAMIC_HANDLES) {
+        transition s < |table|::MAX_DYNAMIC_HANDLES {
+            true -> step_ds(ipc, t, s),
+            _ -> done()
+        }
+    }
+    machine step_ds(ipc: @mutable |table|::Ipc, t: u64, s: u64)
+    requires t < |table|::MAX_TASKS && s < |table|::MAX_DYNAMIC_HANDLES
+    reaches none
+    terminates by s -> |nat|::Nat::IncreasingTo(|table|::MAX_DYNAMIC_HANDLES) {
+        ipc.dyn_grants[t].slots[s] = |table|::empty_grant();
+        clear_dyn_slots(ipc, t, s + 1u64)
+    }
+    machine install_all_specs(ipc: @mutable |table|::Ipc, epoch: u64, specs: @[|table|::EndpointSpec], i: u64)
+    requires i <= specs.length && specs.length <= |table|::MAX_ENDPOINTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(specs.length) {
+        transition i < specs.length {
+            true -> step_spec(ipc, epoch, specs, i),
+            _ -> done()
+        }
+    }
+    machine step_spec(ipc: @mutable |table|::Ipc, epoch: u64, specs: @[|table|::EndpointSpec], i: u64)
+    requires i < specs.length && specs.length <= |table|::MAX_ENDPOINTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(specs.length) {
+        install_boot_endpoint(ipc, i, specs[i], epoch, true);
+        install_all_specs(ipc, epoch, specs, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine install_boot_endpoint(
+    ipc: @mutable |table|::Ipc,
+    index: u64,
+    spec: |table|::EndpointSpec,
+    epoch: u64,
+    visible: bool
+)
+requires index < |table|::MAX_ENDPOINTS
+reaches none {
+    maybe_discard_old(ipc, index);
+    |table|::grant_clear_boot(ipc, index);
+    ipc.endpoints[index] = |table|::Endpoint {
+        active: true,
+        epoch: epoch,
+        spec: spec,
+        message: |table|::empty_queued(),
+        sender_alive: true,
+        receiver_alive: true,
+        revoked: false,
+        has_account: false,
+        account: 0u64,
+    };
+    install_if_valid(ipc, spec.sender, index, |table|::Right::Send, visible);
+    install_if_valid(ipc, spec.receiver, index, |table|::Right::Receive, visible);
+    maybe_install_revoker(ipc, spec.has_revoker, spec.revoker, index, visible);
+    machine maybe_discard_old(ipc: @mutable |table|::Ipc, index: u64)
+    requires index < |table|::MAX_ENDPOINTS
+    reaches none {
+        let old: |table|::Endpoint = ipc.endpoints[index];
+        transition old.active {
+            true -> do_disc(ipc, index, old.spec.receiver),
+            _ -> done()
+        }
+    }
+    machine do_disc(ipc: @mutable |table|::Ipc, index: u64, old_recv: u64)
+    requires index < |table|::MAX_ENDPOINTS
+    reaches none {
+        |table|::mark_changed_receiver(ipc, old_recv);
+        |table|::ipc_discard(ipc, index);
+    }
+    machine install_if_valid(ipc: @mutable |table|::Ipc, owner: u64, index: u64, right: |table|::Right, visible: bool)
+    requires index < |table|::MAX_ENDPOINTS
+    reaches none {
+        transition owner < |table|::MAX_TASKS {
+            true -> do_inst(ipc, owner, index, right, visible),
+            _ -> done()
+        }
+    }
+    machine do_inst(ipc: @mutable |table|::Ipc, owner: u64, index: u64, right: |table|::Right, visible: bool)
+    requires owner < |table|::MAX_TASKS && index < |table|::MAX_ENDPOINTS
+    reaches none {
+        |table|::grant_install_boot(ipc, owner, index, right, visible);
+    }
+    machine maybe_install_revoker(ipc: @mutable |table|::Ipc, has_rev: bool, rev: u64, index: u64, visible: bool)
+    requires index < |table|::MAX_ENDPOINTS
+    reaches none {
+        transition has_rev {
+            true -> install_if_valid(ipc, rev, index, |table|::Right::Revoke, visible),
+            _ -> done()
+        }
+    }
+    machine done() reaches none {}
+}
+
+public machine ipc_handle(ipc: @|table|::Ipc, caller: u64, index: u64) -> |table|::HandleOutcome reaches none {
+    transition |table|::ipc_live(ipc, caller) {
+        true -> scan(ipc, caller, index, 0u64, 0u64),
+        _ -> (|table|::HandleOutcome::Err { code: |user|::BAD_HANDLE })
+    }
+    machine scan(ipc: @|table|::Ipc, caller: u64, target: u64, i: u64, seen: u64) -> |table|::HandleOutcome
+    requires i <= |table|::BOOT_GRANTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS) {
+        transition i < |table|::BOOT_GRANTS {
+            true -> step(ipc, caller, target, i, seen),
+            _ -> (|table|::HandleOutcome::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+    machine step(ipc: @|table|::Ipc, caller: u64, target: u64, i: u64, seen: u64) -> |table|::HandleOutcome
+    requires i < |table|::BOOT_GRANTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS) {
+        let g: |table|::Grant = ipc.boot_grants[i];
+        transition {
+            g.active && g.owner == caller && g.visible && seen == target -> (|table|::HandleOutcome::Ok { ticket: g.ticket }),
+            g.active && g.owner == caller && g.visible -> scan(ipc, caller, target, i + 1u64, seen +% 1u64),
+            _ -> scan(ipc, caller, target, i + 1u64, seen)
+        }
+    }
+}
+
+machine install_pair(ipc: @mutable |table|::Ipc, first: u64, peer: u64, child: u64, epoch: u64)
+requires first < 63u64
+reaches none {
+    install_boot_endpoint(
+        ipc,
+        first,
+        |table|::EndpointSpec { sender: peer, receiver: child, has_revoker: false, revoker: 0u64 },
+        epoch,
+        false
+    );
+    install_boot_endpoint(
+        ipc,
+        first + 1u64,
+        |table|::EndpointSpec { sender: child, receiver: peer, has_revoker: false, revoker: 0u64 },
+        epoch,
+        false
+    );
+}
+
+public machine ipc_accept_child(ipc: @mutable |table|::Ipc, first: u64, peer: u64) -> |table|::IndexOutcome reaches none {
+    transition {
+        |table|::ipc_live(ipc, peer) && first < 63u64 -> publish_and_find(ipc, first, peer),
+        _ -> (|table|::IndexOutcome::Err { code: |user|::BAD_HANDLE })
+    }
+    machine publish_and_find(ipc: @mutable |table|::Ipc, first: u64, peer: u64) -> |table|::IndexOutcome
+    requires first < 63u64
+    reaches none {
+        publish_range(ipc, first, peer, first * 3u64, (first + 2u64) * 3u64);
+        find_pos(ipc, first, peer, 0u64, 0u64)
+    }
+    machine publish_range(ipc: @mutable |table|::Ipc, first: u64, peer: u64, i: u64, end_i: u64)
+    requires first < 63u64 && i <= end_i && end_i <= |table|::BOOT_GRANTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(end_i) {
+        transition i < end_i {
+            true -> step_pub(ipc, first, peer, i, end_i),
+            _ -> done()
+        }
+    }
+    machine step_pub(ipc: @mutable |table|::Ipc, first: u64, peer: u64, i: u64, end_i: u64)
+    requires first < 63u64 && i < end_i && end_i <= |table|::BOOT_GRANTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(end_i) {
+        let g: |table|::Grant = ipc.boot_grants[i];
+        transition g.active && g.owner == peer && (g.endpoint == first || g.endpoint == first + 1u64) {
+            true -> set_vis(ipc, first, peer, i, end_i),
+            _ -> publish_range(ipc, first, peer, i + 1u64, end_i)
+        }
+    }
+    machine set_vis(ipc: @mutable |table|::Ipc, first: u64, peer: u64, i: u64, end_i: u64)
+    requires first < 63u64 && i < end_i && end_i <= |table|::BOOT_GRANTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(end_i) {
+        ipc.boot_grants[i].visible = true;
+        publish_range(ipc, first, peer, i + 1u64, end_i)
+    }
+    machine find_pos(ipc: @|table|::Ipc, first: u64, peer: u64, i: u64, seen: u64) -> |table|::IndexOutcome
+    requires i <= |table|::BOOT_GRANTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS) {
+        transition i < |table|::BOOT_GRANTS {
+            true -> step_find(ipc, first, peer, i, seen),
+            _ -> (|table|::IndexOutcome::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+    machine step_find(ipc: @|table|::Ipc, first: u64, peer: u64, i: u64, seen: u64) -> |table|::IndexOutcome
+    requires i < |table|::BOOT_GRANTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS) {
+        let g: |table|::Grant = ipc.boot_grants[i];
+        transition {
+            g.active && g.owner == peer && g.visible && g.endpoint == first -> (|table|::IndexOutcome::Ok { index: seen }),
+            g.active && g.owner == peer && g.visible -> find_pos(ipc, first, peer, i + 1u64, seen +% 1u64),
+            _ -> find_pos(ipc, first, peer, i + 1u64, seen)
+        }
+    }
+    machine done() reaches none {}
+}
+
+public machine ipc_prepare_child(
+    ipc: @mutable |table|::Ipc,
+    first: u64,
+    peer: u64,
+    child: u64,
+    epoch: u64
+) -> |table|::StatusOutcome reaches none {
+    transition {
+        first < 63u64 && |table|::ipc_live(ipc, peer) && !|table|::ipc_live(ipc, child) && child < ipc.tasks && ipc.tasks <= |table|::MAX_TASKS && child != peer && epoch > ipc.epoch && epoch <= |table|::MAX_EPOCH -> check_old(ipc, first, peer, child, epoch),
+        _ -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+    }
+    machine check_old(ipc: @mutable |table|::Ipc, first: u64, peer: u64, child: u64, epoch: u64) -> |table|::StatusOutcome
+    requires first < 63u64 && child < |table|::MAX_TASKS
+    reaches none {
+        let ok0: bool = valid_old_child(ipc.endpoints[first], child, epoch);
+        let ok1: bool = valid_old_child(ipc.endpoints[first + 1u64], child, epoch);
+        transition ok0 && ok1 {
+            true -> commit(ipc, first, peer, child, epoch),
+            _ -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+        }
+    }
+    machine valid_old_child(old: |table|::Endpoint, child: u64, epoch: u64) -> bool reaches none {
+        transition !old.active {
+            true -> (true),
+            _ -> (!old.has_account && old.epoch < epoch && ((old.spec.sender == child && !old.sender_alive) || (old.spec.receiver == child && !old.receiver_alive)))
+        }
+    }
+    machine commit(ipc: @mutable |table|::Ipc, first: u64, peer: u64, child: u64, epoch: u64) -> |table|::StatusOutcome
+    requires first < 63u64 && child < |table|::MAX_TASKS
+    reaches none {
+        let bit: u32 = |table|::task_bit(child);
+        ipc.alive = ipc.alive | bit;
+        ipc.changed_receivers = ipc.changed_receivers & |table|::bit_not_u32(bit);
+        install_pair(ipc, first, peer, child, epoch);
+        _ = ipc_accept_child(ipc, first, child);
+        |table|::StatusOutcome::Ok
+    }
+}
+
+public machine ipc_prepare_pair(
+    ipc: @mutable |table|::Ipc,
+    first: u64,
+    peer: u64,
+    child: u64,
+    epoch: u64
+) -> |table|::StatusOutcome reaches none {
+    transition {
+        first < 63u64 && |table|::ipc_live(ipc, peer) && |table|::ipc_live(ipc, child) && child != peer && epoch > ipc.epoch && epoch <= |table|::MAX_EPOCH -> check_old(ipc, first, peer, child, epoch),
+        _ -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+    }
+    machine check_old(ipc: @mutable |table|::Ipc, first: u64, peer: u64, child: u64, epoch: u64) -> |table|::StatusOutcome
+    requires first < 63u64
+    reaches none {
+        let ok0: bool = valid_old_pair(ipc.endpoints[first], peer, child, epoch);
+        let ok1: bool = valid_old_pair(ipc.endpoints[first + 1u64], peer, child, epoch);
+        transition ok0 && ok1 {
+            true -> commit(ipc, first, peer, child, epoch),
+            _ -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
+        }
+    }
+    machine valid_old_pair(old: |table|::Endpoint, peer: u64, child: u64, epoch: u64) -> bool reaches none {
+        transition !old.active {
+            true -> (true),
+            _ -> (old.epoch < epoch && (!old.sender_alive || !old.receiver_alive) && ((old.spec.sender == child && old.spec.receiver == peer) || (old.spec.receiver == child && old.spec.sender == peer)))
+        }
+    }
+    machine commit(ipc: @mutable |table|::Ipc, first: u64, peer: u64, child: u64, epoch: u64) -> |table|::StatusOutcome
+    requires first < 63u64
+    reaches none {
+        install_pair(ipc, first, peer, child, epoch);
+        |table|::StatusOutcome::Ok
+    }
+}
