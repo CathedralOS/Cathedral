@@ -32,7 +32,7 @@ public data Admitted {
     // Interaction wake: the wait right is offered once; signal/control stay here.
     bell: |notification_main|::Bell;
     // Provider ends before the listener takes them, child ends before they move.
-    data: |main|::Channel;
+    transport: |main|::Channel;
     handoff: [u64; 2];
 }
 
@@ -41,167 +41,166 @@ public data Admitted {
 // `window` ticks on `clock`, counted once the child exists, bound its service
 // handshake, so loading a large image does not eat into it; `objects` admits
 // sealed requests.
-public machine admit(gate: &|kernel|::Gate, child: &mut Admitted, launch: u64, argument: u64,
-    loans: &[u64; 14], loan_count: u64 [0..=14], granted: u64, clock: u64, window: u64 [0..=9223372036854775807], objects: bool) -> u64
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let status: u64 = block prepare_bundle(gate, child, granted);
+public machine admit(gate: @|kernel|::Gate, child: @mutable Admitted, launch: u64, argument: u64,
+    loans: @[u64; 14], loan_count: u64, granted: u64, clock: u64, window: u64, objects: bool) -> u64 requires loan_count <= 14u64 && window <= 9223372036854775807u64 reaches none blocks? terminates? {
+    let status: u64 = blocks? prepare_bundle(gate, child, granted);
     transition status == 0u64 {
-        true -> block spawn(gate, child, launch, argument, loans, loan_count, clock, window, objects)
+        true -> blocks? spawn(gate, child, launch, argument, loans, loan_count, clock, window, objects),
         _ -> (status)
     }
 }
 // Shared bundle preparation for blocking admission and pending::begin.
-public machine prepare_bundle(gate: &|kernel|::Gate, child: &mut Admitted, granted: u64) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine prepare_bundle(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64) -> u64 reaches none blocks? terminates? {
     transition !child.live && child.pending == 0u64
         && child.listener.peer.sender == 0u64 && child.listener.peer.receiver == 0u64
         && (granted == |services|::INTERACTION || granted == (|services|::INTERACTION | |services|::STORAGE)) {
-        true -> block allocate(gate, child, granted)
+        true -> blocks? allocate(gate, child, granted),
         _ -> (|kernel|::INVALID_ARGUMENT)
     }
 }
-machine allocate(gate: &|kernel|::Gate, child: &mut Admitted, granted: u64) -> u64 reaches |kernel|::Kernel {
+machine allocate(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64) -> u64 reaches none blocks? terminates? {
     child.granted = granted;
     let status: u64 = bundle(gate, child, granted);
     transition status == 0u64 {
-        true -> (0u64)
-        _ -> block failed(gate, child, status)
+        true -> (0u64),
+        _ -> blocks? failed(gate, child, status)
     }
 }
 // Requests flow child -> provider on the first channel, replies back on the second.
-machine bundle(gate: &|kernel|::Gate, child: &mut Admitted, granted: u64) -> u64 reaches |kernel|::Kernel {
+machine bundle(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64) -> u64 reaches none {
     let requests: |main|::Opened = |main|::open(gate);
     transition requests {
-        |main|::Opened::Ready { channel } -> replies(gate, child, granted, channel)
+        |main|::Opened::Ready { channel } -> replies(gate, child, granted, channel),
         |main|::Opened::Failed { code } -> (code)
     }
-    machine replies(gate: &|kernel|::Gate, child: &mut Admitted, granted: u64, requests: |main|::Channel) -> u64 reaches |kernel|::Kernel {
+    machine replies(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64, requests: |main|::Channel) -> u64 reaches none {
         child.handoff[0] = requests.sender;
-        child.data.receiver = requests.receiver;
+        child.transport.receiver = requests.receiver;
         let replies: |main|::Opened = |main|::open(gate);
         transition replies {
-            |main|::Opened::Ready { channel } -> stored(gate, child, granted, channel)
+            |main|::Opened::Ready { channel } -> stored(gate, child, granted, channel),
             |main|::Opened::Failed { code } -> (code)
         }
     }
-    machine stored(gate: &|kernel|::Gate, child: &mut Admitted, granted: u64, replies: |main|::Channel) -> u64 reaches |kernel|::Kernel {
+    machine stored(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64, replies: |main|::Channel) -> u64 reaches none {
         child.handoff[1] = replies.receiver;
-        child.data.sender = replies.sender;
+        child.transport.sender = replies.sender;
         transition (granted & |services|::STORAGE) != 0u64 {
-            true -> storage_sender(gate, child)
+            true -> storage_sender(gate, child),
             _ -> bell(gate, child)
         }
     }
-    machine storage_sender(gate: &|kernel|::Gate, child: &mut Admitted) -> u64 reaches |kernel|::Kernel {
+    machine storage_sender(gate: @|kernel|::Gate, child: @mutable Admitted) -> u64 reaches none {
         let opened: |main|::Opened = |main|::open(gate);
         transition opened {
-            |main|::Opened::Ready { channel } -> storage_receiver(gate, child, channel)
+            |main|::Opened::Ready { channel } -> storage_receiver(gate, child, channel),
             |main|::Opened::Failed { code } -> (code)
         }
     }
-    machine storage_receiver(gate: &|kernel|::Gate, child: &mut Admitted, outbound: |main|::Channel) -> u64 reaches |kernel|::Kernel {
+    machine storage_receiver(gate: @|kernel|::Gate, child: @mutable Admitted, outbound: |main|::Channel) -> u64 reaches none {
         child.offers[0] = outbound.sender;
         child.storage.receiver = outbound.receiver;
         let opened: |main|::Opened = |main|::open(gate);
         transition opened {
-            |main|::Opened::Ready { channel } -> storage_retained(gate, child, channel)
+            |main|::Opened::Ready { channel } -> storage_retained(gate, child, channel),
             |main|::Opened::Failed { code } -> (code)
         }
     }
-    machine storage_retained(gate: &|kernel|::Gate, child: &mut Admitted, inbound: |main|::Channel) -> u64 reaches |kernel|::Kernel {
+    machine storage_retained(gate: @|kernel|::Gate, child: @mutable Admitted, inbound: |main|::Channel) -> u64 reaches none {
         child.offers[1] = inbound.receiver;
         child.storage.sender = inbound.sender;
         transition { _ -> bell(gate, child) }
     }
-    machine bell(gate: &|kernel|::Gate, child: &mut Admitted) -> u64 reaches |kernel|::Kernel {
+    machine bell(gate: @|kernel|::Gate, child: @mutable Admitted) -> u64 reaches none {
         let created: |notification_main|::Creation = |notification_main|::create(gate);
         transition created {
-            |notification_main|::Creation::Ready { bell } -> installed(child, bell)
+            |notification_main|::Creation::Ready { bell } -> installed(child, bell),
             |notification_main|::Creation::Failed { code } -> (code)
         }
     }
-    machine installed(child: &mut Admitted, bell: |notification_main|::Bell) -> u64 {
+    machine installed(child: @mutable Admitted, bell: |notification_main|::Bell) -> u64 {
         child.bell = bell;
         0u64
     }
 }
-machine spawn(gate: &|kernel|::Gate, child: &mut Admitted, launch: u64, argument: u64,
-    loans: &[u64; 14], loan_count: u64 [0..=14], clock: u64, window: u64 [0..=9223372036854775807], objects: bool) -> u64 reaches |kernel|::Kernel {
-    let mut endpoints: [u64; 5];
+machine spawn(gate: @|kernel|::Gate, child: @mutable Admitted, launch: u64, argument: u64,
+    loans: @[u64; 14], loan_count: u64, clock: u64, window: u64, objects: bool) -> u64 requires loan_count <= 14u64 && window <= 9223372036854775807u64 reaches none blocks? terminates? {
+    let mutable endpoints: [u64; 5];
     endpoints[0] = child.handoff[0];
     endpoints[1] = child.handoff[1];
-    let ticket: u64 = block |task_main|::spawn(gate, launch, argument, &endpoints, 2u64, loans, loan_count);
+    let ticket: u64 = blocks? |task_main|::spawn(gate, launch, argument, @endpoints, 2u64, loans, loan_count);
     transition ticket < |kernel|::ERROR_BASE {
-        true -> block published(gate, child, launch, ticket, clock, window, objects)
-        _ -> block failed(gate, child, ticket)
+        true -> blocks? published(gate, child, launch, ticket, clock, window, objects),
+        _ -> blocks? failed(gate, child, ticket)
     }
 }
-machine published(gate: &|kernel|::Gate, child: &mut Admitted, launch: u64, ticket: u64, clock: u64,
-    window: u64 [0..=9223372036854775807], objects: bool) -> u64 reaches |kernel|::Kernel {
+machine published(gate: @|kernel|::Gate, child: @mutable Admitted, launch: u64, ticket: u64, clock: u64,
+    window: u64, objects: bool) -> u64 requires window <= 9223372036854775807u64 reaches none blocks? terminates? {
     let status: u64 = |publication|::finish(gate, child, launch, ticket, clock, window, objects);
-    transition status == 0u64 { true -> (0u64) _ -> block undo(gate, child, status) }
+    transition status == 0u64 { true -> (0u64), _ -> blocks? undo(gate, child, status) }
 }
 // The child exists but a later phase failed: stop it, then release everything.
-machine undo(gate: &|kernel|::Gate, child: &mut Admitted, code: u64) -> u64 reaches |kernel|::Kernel {
-    let exit: |task_main|::Exit = block stop(gate, child);
+machine undo(gate: @|kernel|::Gate, child: @mutable Admitted, code: u64) -> u64 reaches none blocks? terminates? {
+    let exit: |task_main|::Exit = blocks? stop(gate, child);
     code
 }
-machine failed(gate: &|kernel|::Gate, child: &mut Admitted, code: u64) -> u64 reaches |kernel|::Kernel {
-    block release(gate, child);
+machine failed(gate: @|kernel|::Gate, child: @mutable Admitted, code: u64) -> u64 reaches none blocks? terminates? {
+    blocks? release(gate, child);
     code
 }
 
 // Stop and collect the child, then release every retained right. A child that
 // already exited keeps its original outcome.
-public machine stop(gate: &|kernel|::Gate, child: &mut Admitted) -> |task_main|::Exit reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine stop(gate: @|kernel|::Gate, child: @mutable Admitted) -> |task_main|::Exit reaches none blocks? terminates? {
     transition child.live {
-        true -> block cancelling(gate, child)
+        true -> blocks? cancelling(gate, child),
         _ -> (|task_main|::Exit::Failed { code: |kernel|::PEER_CLOSED })
     }
-    machine cancelling(gate: &|kernel|::Gate, child: &mut Admitted) -> |task_main|::Exit reaches |kernel|::Kernel {
-        let result: |retirement|::Retirement = block |retirement|::wait(gate, child);
+    machine cancelling(gate: @|kernel|::Gate, child: @mutable Admitted) -> |task_main|::Exit reaches none blocks? terminates? {
+        let result: |retirement|::Retirement = blocks? |retirement|::wait(gate, child);
         transition result {
-            |retirement|::Retirement::Ready { outcome } -> block collected(gate, child, outcome)
-            |retirement|::Retirement::Failed { code } -> (|task_main|::Exit::Failed { code: code })
+            |retirement|::Retirement::Ready { outcome } -> blocks? collected(gate, child, outcome),
+            |retirement|::Retirement::Failed { code } -> (|task_main|::Exit::Failed { code: code }),
             |retirement|::Retirement::Pending -> (|task_main|::Exit::Failed { code: |kernel|::WOULD_BLOCK })
         }
     }
-    machine collected(gate: &|kernel|::Gate, child: &mut Admitted, outcome: |retirement|::Outcome) -> |task_main|::Exit reaches |kernel|::Kernel {
-        block release(gate, child);
+    machine collected(gate: @|kernel|::Gate, child: @mutable Admitted, outcome: |retirement|::Outcome) -> |task_main|::Exit reaches none blocks? terminates? {
+        blocks? release(gate, child);
         transition outcome {
-            |retirement|::Outcome::Collected { exit } -> (exit)
-            |retirement|::Outcome::Aborted { code } -> (|task_main|::Exit::Failed { code: code })
+            |retirement|::Outcome::Collected { exit } -> (exit),
+            |retirement|::Outcome::Aborted { code } -> (|task_main|::Exit::Failed { code: code }),
             |retirement|::Outcome::Empty -> (|task_main|::Exit::Failed { code: |kernel|::PEER_CLOSED })
         }
     }
 }
 // Close whatever this task still names. Names already moved to the child fail
 // harmlessly; no release is skipped because an earlier one failed.
-public machine release(gate: &|kernel|::Gate, child: &mut Admitted) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block |pending|::drain(gate, child);
+public machine release(gate: @|kernel|::Gate, child: @mutable Admitted) reaches none blocks? terminates? {
+    blocks? |pending|::drain(gate, child);
     // A rejected receipt observation did not settle construction. Retain the
     // bundle rather than dropping names that a still-private child may need.
     transition child.pending == 0u64 && !child.live {
-        true -> block release_bundle(gate, child)
+        true -> blocks? release_bundle(gate, child),
         _ -> done()
     }
 }
-machine release_bundle(gate: &|kernel|::Gate, child: &mut Admitted) reaches |kernel|::Kernel {
-    block |server_main|::close(gate, &mut child.listener);
+machine release_bundle(gate: @|kernel|::Gate, child: @mutable Admitted) reaches none blocks? terminates? {
+    blocks? |server_main|::close(gate, @mutable child.listener);
     close_endpoint(gate, child.control.sender);
     close_endpoint(gate, child.control.receiver);
-    close_endpoint(gate, child.data.sender);
-    close_endpoint(gate, child.data.receiver);
+    close_endpoint(gate, child.transport.sender);
+    close_endpoint(gate, child.transport.receiver);
     close_endpoint(gate, child.storage.sender);
     close_endpoint(gate, child.storage.receiver);
     close_endpoint(gate, child.handoff[0]);
     close_endpoint(gate, child.handoff[1]);
     close_endpoint(gate, child.offers[0]);
     close_endpoint(gate, child.offers[1]);
-    let bell: u64 = |notification_main|::close(gate, &mut child.bell);
+    let bell: u64 = |notification_main|::close(gate, @mutable child.bell);
     child.control.sender = 0u64;
     child.control.receiver = 0u64;
-    child.data.sender = 0u64;
-    child.data.receiver = 0u64;
+    child.transport.sender = 0u64;
+    child.transport.receiver = 0u64;
     child.storage.sender = 0u64;
     child.storage.receiver = 0u64;
     child.handoff[0] = 0u64;
@@ -213,12 +212,12 @@ machine release_bundle(gate: &|kernel|::Gate, child: &mut Admitted) reaches |ker
     child.granted = 0u64;
     child.live = false;
 }
-machine close_endpoint(gate: &|kernel|::Gate, handle: u64) reaches |kernel|::Kernel {
+machine close_endpoint(gate: @|kernel|::Gate, handle: u64) reaches none {
     transition handle != 0u64 {
-        true -> close(gate, handle)
+        true -> close(gate, handle),
         _ -> done()
     }
-    machine close(gate: &|kernel|::Gate, handle: u64) reaches |kernel|::Kernel {
+    machine close(gate: @|kernel|::Gate, handle: u64) reaches none {
         let ignored: u64 = |kernel|::Kernel::close(gate, handle);
     }
 }

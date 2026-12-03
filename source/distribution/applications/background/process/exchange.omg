@@ -9,104 +9,104 @@ use {runtime}/server/main.omg as server_main;
 use {app}/model.omg;
 use waiting.omg;
 
-public machine request(gate: &|kernel|::Gate, context: &mut |main|::Context, words: &[u64; 8]) -> |services_main|::Reply
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let status: u64 = block |connection_main|::begin(gate, &mut context.services.broker, words);
+public machine request(gate: @|kernel|::Gate, context: @mutable |main|::Context, words: @[u64; 8]) -> |services_main|::Reply reaches none blocks? terminates? {
+    let status: u64 = blocks? |connection_main|::begin(gate, @mutable context.services.broker, words);
     transition status == 0u64 {
-        true -> block poll(gate, context)
+        true -> blocks? poll(gate, context),
         _ -> (|services_main|::Reply::Failed { code: status })
     }
 }
-machine poll(gate: &|kernel|::Gate, context: &mut |main|::Context) -> |services_main|::Reply reaches |kernel|::Kernel {
+machine poll(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> |services_main|::Reply reaches none blocks? terminates? {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
-        |time|::Tick::Read { value } -> block owner(gate, context, value)
-        |time|::Tick::Failed { code } -> block failed(gate, context, code)
+        |time|::Tick::Read { value } -> blocks? owner(gate, context, value),
+        |time|::Tick::Failed { code } -> blocks? failed(gate, context, code)
     }
 }
-machine owner(gate: &|kernel|::Gate, context: &mut |main|::Context, now: u64) -> |services_main|::Reply reaches |kernel|::Kernel {
+machine owner(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64) -> |services_main|::Reply reaches none blocks? terminates? {
     transition context.owner.peer.fault == 0u64 {
-        true -> block query(gate, context, now)
-        _ -> block broker(gate, context, now)
+        true -> blocks? query(gate, context, now),
+        _ -> blocks? broker(gate, context, now)
     }
-    machine query(gate: &|kernel|::Gate, context: &mut |main|::Context, now: u64) -> |services_main|::Reply reaches |kernel|::Kernel {
-        let event: |server_main|::Event = block |server_main|::poll(gate, &mut context.owner, now);
+    machine query(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64) -> |services_main|::Reply reaches none blocks? terminates? {
+        let event: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable context.owner, now);
         transition event {
-            |server_main|::Event::Request { frame } -> block observed(gate, context, now, frame.bytes, frame.payload)
-            _ -> block broker(gate, context, now)
+            |server_main|::Event::Request { frame } -> blocks? observed(gate, context, now, frame.bytes, frame.payload),
+            _ -> blocks? broker(gate, context, now)
         }
     }
-    machine observed(gate: &|kernel|::Gate, context: &mut |main|::Context, now: u64, bytes: u64, words: [u64; 8]) -> |services_main|::Reply reaches |kernel|::Kernel {
+    machine observed(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64, bytes: u64, words: [u64; 8]) -> |services_main|::Reply reaches none blocks? terminates? {
         let accepted: bool = |waiting|::observe(gate, context, bytes, words);
-        transition { _ -> block answer(gate, context, now, accepted) }
+        transition { _ -> blocks? answer(gate, context, now, accepted) }
     }
-    machine answer(gate: &|kernel|::Gate, context: &mut |main|::Context, now: u64, accepted: bool) -> |services_main|::Reply reaches |kernel|::Kernel {
-        let event: |model|::Event = block |waiting|::reply(gate, context, accepted);
+    machine answer(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64, accepted: bool) -> |services_main|::Reply reaches none blocks? terminates? {
+        let event: |model|::Event = blocks? |waiting|::reply(gate, context, accepted);
         transition event {
-            |model|::Event::Complete -> block broker(gate, context, now)
-            _ -> block retire_owner(gate, context, now)
+            |model|::Event::Complete -> blocks? broker(gate, context, now),
+            _ -> blocks? retire_owner(gate, context, now)
         }
     }
 }
-machine retire_owner(gate: &|kernel|::Gate, context: &mut |main|::Context, now: u64) -> |services_main|::Reply reaches |kernel|::Kernel {
-    block |server_main|::close(gate, &mut context.owner);
-    transition { _ -> (block broker(gate, context, now)) }
+machine retire_owner(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64) -> |services_main|::Reply reaches none blocks? terminates? {
+    blocks? |server_main|::close(gate, @mutable context.owner);
+    transition { _ -> (blocks? broker(gate, context, now)) }
 }
-machine broker(gate: &|kernel|::Gate, context: &mut |main|::Context, now: u64) -> |services_main|::Reply reaches |kernel|::Kernel {
-    let reply: |connection_main|::Reply = block |connection_main|::poll(gate, &mut context.services.broker, now);
+machine broker(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64) -> |services_main|::Reply reaches none blocks? terminates? {
+    let reply: |connection_main|::Reply = blocks? |connection_main|::poll(gate, @mutable context.services.broker, now);
     transition reply {
         |connection_main|::Reply::Object { frame, object } ->
-            block |services_main|::unexpected_object(gate, &mut context.services, object)
+            blocks? |services_main|::unexpected_object(gate, @mutable context.services, object),
         |connection_main|::Reply::Endpoint { frame, endpoint } ->
-            block |services_main|::unexpected_endpoint(gate, &mut context.services, endpoint)
+            blocks? |services_main|::unexpected_endpoint(gate, @mutable context.services, endpoint),
         |connection_main|::Reply::Complete { frame, notification } ->
-            block |services_main|::received(gate, &mut context.services, frame, notification)
-        |connection_main|::Reply::Failed { code } -> (|services_main|::Reply::Failed { code: code })
-        |connection_main|::Reply::Pending -> block park(gate, context, now)
+            blocks? |services_main|::received(gate, @mutable context.services, frame, notification),
+        |connection_main|::Reply::Failed { code } -> (|services_main|::Reply::Failed { code: code }),
+        |connection_main|::Reply::Pending -> blocks? park(gate, context, now)
     }
 }
-machine park(gate: &|kernel|::Gate, context: &mut |main|::Context, now: u64) -> |services_main|::Reply reaches |kernel|::Kernel {
+machine park(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64) -> |services_main|::Reply reaches none blocks? terminates? {
     let deadline: u64 = |time|::after(now, 300u64);
-    transition context.services.broker.partial && |time|::reached(deadline, context.services.broker.partial_deadline) {
-        true -> block interests(gate, context, context.services.broker.partial_deadline)
-        _ -> block interests(gate, context, deadline)
+    let partial_deadline: u64 = context.services.broker.partial_deadline;
+    transition context.services.broker.partial && |time|::reached(deadline, partial_deadline) {
+        true -> blocks? interests(gate, context, partial_deadline),
+        _ -> blocks? interests(gate, context, deadline)
     }
 }
-machine interests(gate: &|kernel|::Gate, context: &mut |main|::Context, deadline: u64) -> |services_main|::Reply reaches |kernel|::Kernel {
-    let mut interests: [u64; 8];
+machine interests(gate: @|kernel|::Gate, context: @mutable |main|::Context, deadline: u64) -> |services_main|::Reply reaches none blocks? terminates? {
+    let mutable interests: [u64; 8];
     interests[0] = 2u64; interests[1] = context.services.broker.bell.wait;
     interests[3] = context.services.broker.receiver;
     transition context.owner.peer.fault == 0u64 {
-        true -> block combined(gate, context, &mut interests, deadline)
-        _ -> block wait(gate, context, &interests, 2u64, deadline)
+        true -> blocks? combined(gate, context, interests, deadline),
+        _ -> blocks? wait(gate, context, interests, 2u64, deadline)
     }
-    machine combined(gate: &|kernel|::Gate, context: &mut |main|::Context, interests: &mut [u64; 8], deadline: u64) -> |services_main|::Reply reaches |kernel|::Kernel {
+    machine combined(gate: @|kernel|::Gate, context: @mutable |main|::Context, mutable interests: [u64; 8], deadline: u64) -> |services_main|::Reply reaches none blocks? terminates? {
         interests[4] = 2u64; interests[5] = context.owner.peer.bell.wait;
         interests[7] = context.owner.peer.receiver;
-        transition { _ -> (block wait(gate, context, interests, 4u64, deadline)) }
+        blocks? wait(gate, context, interests, 4u64, deadline)
     }
 }
-machine wait(gate: &|kernel|::Gate, context: &mut |main|::Context, interests: &[u64; 8], count: u64 [0..=4], deadline: u64) -> |services_main|::Reply reaches |kernel|::Kernel {
-    let status: u64 = block |kernel|::Kernel::wait(gate, interests, count, deadline);
+machine wait(gate: @|kernel|::Gate, context: @mutable |main|::Context, interests: [u64; 8], count: u64, deadline: u64) -> |services_main|::Reply requires count <= 4u64 reaches none blocks? terminates? {
+    let status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, count, deadline);
     // Recheck both streams after peer closure; a final complete reply may exist.
     transition status < count || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
-        true -> (block poll(gate, context))
-        _ -> block interrupted(gate, context, status)
+        true -> (blocks? poll(gate, context)),
+        _ -> blocks? interrupted(gate, context, status)
     }
 }
-machine interrupted(gate: &|kernel|::Gate, context: &mut |main|::Context, code: u64) -> |services_main|::Reply reaches |kernel|::Kernel {
+machine interrupted(gate: @|kernel|::Gate, context: @mutable |main|::Context, code: u64) -> |services_main|::Reply reaches none blocks? terminates? {
     // An owner grant can be revoked between polling and parking. Retire that
     // stream and let the broker's own poll decide its independent validity.
     transition context.owner.peer.fault == 0u64 {
-        true -> block detached(gate, context)
-        _ -> block failed(gate, context, code)
+        true -> blocks? detached(gate, context),
+        _ -> blocks? failed(gate, context, code)
     }
-    machine detached(gate: &|kernel|::Gate, context: &mut |main|::Context) -> |services_main|::Reply reaches |kernel|::Kernel {
-        block |server_main|::close(gate, &mut context.owner);
-        transition { _ -> (block poll(gate, context)) }
+    machine detached(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> |services_main|::Reply reaches none blocks? terminates? {
+        blocks? |server_main|::close(gate, @mutable context.owner);
+        transition { _ -> (blocks? poll(gate, context)) }
     }
 }
-machine failed(gate: &|kernel|::Gate, context: &mut |main|::Context, code: u64) -> |services_main|::Reply reaches |kernel|::Kernel {
-    block |services_main|::close(gate, &mut context.services);
+machine failed(gate: @|kernel|::Gate, context: @mutable |main|::Context, code: u64) -> |services_main|::Reply reaches none blocks? terminates? {
+    blocks? |services_main|::close(gate, @mutable context.services);
     |services_main|::Reply::Failed { code: code }
 }

@@ -11,61 +11,57 @@ public data CallReply {
     case Object(frame: |main|::Frame, object: u64);
     case Failed(code: u64);
 }
-public machine exchange(gate: &|kernel|::Gate, peer: &mut |main|::Peer, clock: u64, words: &[u64; 8]) -> CallReply
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block exchange_object(gate, peer, clock, words, 0u64)
+public machine exchange(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, words: @[u64; 8]) -> CallReply reaches none blocks? terminates? {
+    blocks? exchange_object(gate, peer, clock, words, 0u64)
 }
-public machine exchange_object(gate: &|kernel|::Gate, peer: &mut |main|::Peer, clock: u64, words: &[u64; 8], object: u64) -> CallReply
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let status: u64 = block |main|::begin_object(gate, peer, words, object);
+public machine exchange_object(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, words: @[u64; 8], object: u64) -> CallReply reaches none blocks? terminates? {
+    let status: u64 = blocks? |main|::begin_object(gate, peer, words, object);
     transition status == 0u64 {
-        true -> block poll(gate, peer, clock)
+        true -> blocks? poll(gate, peer, clock),
         _ -> (CallReply::Failed { code: status })
     }
 }
 // A request of `bytes` payload bytes, for peers with another fixed frame size.
-public machine exchange_bytes(gate: &|kernel|::Gate, peer: &mut |main|::Peer, clock: u64, words: &[u64; 8], bytes: u64 [0..=64]) -> CallReply
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let status: u64 = block |main|::begin_bytes(gate, peer, words, bytes);
+public machine exchange_bytes(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, words: @[u64; 8], bytes: u64) -> CallReply requires bytes <= 64u64 reaches none blocks? terminates? {
+    let status: u64 = blocks? |main|::begin_bytes(gate, peer, words, bytes);
     transition status == 0u64 {
-        true -> block poll(gate, peer, clock)
+        true -> blocks? poll(gate, peer, clock),
         _ -> (CallReply::Failed { code: status })
     }
 }
 // A sealed source behind a request of `bytes` payload bytes.
-public machine exchange_object_bytes(gate: &|kernel|::Gate, peer: &mut |main|::Peer, clock: u64, words: &[u64; 8], object: u64, bytes: u64 [0..=64]) -> CallReply
-    reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let status: u64 = block |main|::begin_object_bytes(gate, peer, words, object, bytes);
+public machine exchange_object_bytes(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, words: @[u64; 8], object: u64, bytes: u64) -> CallReply requires bytes <= 64u64 reaches none blocks? terminates? {
+    let status: u64 = blocks? |main|::begin_object_bytes(gate, peer, words, object, bytes);
     transition status == 0u64 {
-        true -> block poll(gate, peer, clock)
+        true -> blocks? poll(gate, peer, clock),
         _ -> (CallReply::Failed { code: status })
     }
 }
-machine poll(gate: &|kernel|::Gate, peer: &mut |main|::Peer, clock: u64) -> CallReply reaches |kernel|::Kernel {
+machine poll(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64) -> CallReply reaches none blocks? terminates? {
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition tick {
-        |time|::Tick::Read { value } -> block receive(gate, peer, clock, value)
-        |time|::Tick::Failed { code } -> block failed(gate, peer, code)
+        |time|::Tick::Read { value } -> blocks? receive(gate, peer, clock, value),
+        |time|::Tick::Failed { code } -> blocks? failed(gate, peer, code)
     }
 }
-machine receive(gate: &|kernel|::Gate, peer: &mut |main|::Peer, clock: u64, now: u64) -> CallReply reaches |kernel|::Kernel {
-    let reply: |main|::Reply = block |main|::poll(gate, peer, now);
+machine receive(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, now: u64) -> CallReply reaches none blocks? terminates? {
+    let reply: |main|::Reply = blocks? |main|::poll(gate, peer, now);
     transition reply {
-        |main|::Reply::Complete { frame, notification } -> (CallReply::Received { frame: frame, notification: notification })
-        |main|::Reply::Object { frame, object } -> (CallReply::Object { frame: frame, object: object })
-        |main|::Reply::Endpoint { frame, endpoint } -> (CallReply::Endpoint { frame: frame, endpoint: endpoint })
-        |main|::Reply::Failed { code } -> (CallReply::Failed { code: code })
-        |main|::Reply::Pending -> block wait(gate, peer, clock, now)
+        |main|::Reply::Complete { frame, notification } -> (CallReply::Received { frame: frame, notification: notification }),
+        |main|::Reply::Object { frame, object } -> (CallReply::Object { frame: frame, object: object }),
+        |main|::Reply::Endpoint { frame, endpoint } -> (CallReply::Endpoint { frame: frame, endpoint: endpoint }),
+        |main|::Reply::Failed { code } -> (CallReply::Failed { code: code }),
+        |main|::Reply::Pending -> blocks? wait(gate, peer, clock, now)
     }
 }
-machine wait(gate: &|kernel|::Gate, peer: &mut |main|::Peer, clock: u64, now: u64) -> CallReply reaches |kernel|::Kernel {
-    let status: u64 = block |main|::wait(gate, peer, |time|::after(now, 300u64));
+machine wait(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, clock: u64, now: u64) -> CallReply reaches none blocks? terminates? {
+    let status: u64 = blocks? |main|::wait(gate, peer, |time|::after(now, 300u64));
     transition status == 0u64 || status == 1u64 || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
-        true -> (block poll(gate, peer, clock))
-        _ -> block failed(gate, peer, status)
+        true -> (blocks? poll(gate, peer, clock)),
+        _ -> blocks? failed(gate, peer, status)
     }
 }
-machine failed(gate: &|kernel|::Gate, peer: &mut |main|::Peer, code: u64) -> CallReply reaches |kernel|::Kernel {
-    let ignored: u64 = block |main|::close(gate, peer);
+machine failed(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, code: u64) -> CallReply reaches none blocks? terminates? {
+    let ignored: u64 = blocks? |main|::close(gate, peer);
     CallReply::Failed { code: code }
 }
