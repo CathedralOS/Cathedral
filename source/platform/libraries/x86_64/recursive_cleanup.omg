@@ -6,56 +6,56 @@ use addresses.omg;
 use cleanup_ranges.omg;
 use cleanup_branch.omg;
 
-pub data RecursiveCursor [copy] { range: |cleanup_ranges|::Cursor; recursive_index: u16; }
-pub data RecursiveStep [copy] { cursor: RecursiveCursor; has_plan: bool; branch: |cleanup_branch|::CleanupPlan; }
-pub machine begin(first: u64, last: u64, budget: u64, recursive_index: u16) -> RecursiveCursor {
+public data RecursiveCursor [copy] { range: |cleanup_ranges|::Cursor; recursive_index: u16; }
+public data RecursiveStep [copy] { cursor: RecursiveCursor; has_plan: bool; branch: |cleanup_branch|::CleanupPlan; }
+public machine begin(first: u64, last: u64, budget: u64, recursive_index: u16) -> RecursiveCursor {
     let range: |cleanup_ranges|::Cursor = |cleanup_ranges|::begin(first, last, budget);
     transition recursive_index < 512 {
-        true -> (RecursiveCursor { range: range, recursive_index: recursive_index })
-        _ -> (RecursiveCursor {})
+        true -> (RecursiveCursor { range: range, recursive_index: recursive_index }),
+        _ -> (RecursiveCursor { range: |cleanup_ranges|::Cursor { next_page: 0, last_page: 0, budget: 0, status: |cleanup_ranges|::RangeStatus::InvalidRange }, recursive_index: 0 }),
     }
 }
-pub machine resume(cursor: RecursiveCursor, budget: u64) -> RecursiveCursor {
+public machine resume(cursor: RecursiveCursor, budget: u64) -> RecursiveCursor {
     transition cursor.recursive_index < 512 {
-        true -> resumed(cursor, budget)
-        _ -> (RecursiveCursor {})
+        true -> resumed(cursor, budget),
+        _ -> (RecursiveCursor { range: |cleanup_ranges|::Cursor { next_page: 0, last_page: 0, budget: 0, status: |cleanup_ranges|::RangeStatus::InvalidRange }, recursive_index: 0 }),
     }
-    state resumed(cursor: RecursiveCursor, budget: u64) {
+    machine resumed(cursor: RecursiveCursor, budget: u64) -> RecursiveCursor {
         let range: |cleanup_ranges|::Cursor = |cleanup_ranges|::resume(cursor.range, budget);
         RecursiveCursor { range: range, recursive_index: cursor.recursive_index }
     }
 }
-pub machine step(cursor: RecursiveCursor, words: &[u64; 4], table_ids: &[u64; 4], other_nonzero: &[bool; 4]) -> RecursiveStep {
+public machine step(cursor: RecursiveCursor, words: @[u64; 4], table_ids: @[u64; 4], other_nonzero: @[bool; 4]) -> RecursiveStep {
     transition cursor.recursive_index < 512 {
-        true -> status(cursor, words, table_ids, other_nonzero)
-        _ -> (RecursiveStep {})
+        true -> status(cursor, words, table_ids, other_nonzero),
+        _ -> (RecursiveStep { cursor: RecursiveCursor { range: |cleanup_ranges|::Cursor { next_page: 0, last_page: 0, budget: 0, status: |cleanup_ranges|::RangeStatus::InvalidRange }, recursive_index: 0 }, has_plan: false, branch: |cleanup_branch|::CleanupPlan { words: [0, 0, 0, 0], frames_to_retire: [0, 0, 0], retire_count: 0, write_mask: 0, visited: 0, outcome: |cleanup_branch|::CleanupOutcome::InvalidPage } }),
     }
-    state status(cursor: RecursiveCursor, words: &[u64; 4], table_ids: &[u64; 4], other_nonzero: &[bool; 4]) {
+    machine status(cursor: RecursiveCursor, words: @[u64; 4], table_ids: @[u64; 4], other_nonzero: @[bool; 4]) -> RecursiveStep {
         transition cursor.range.status {
-            |cleanup_ranges|::RangeStatus::Active -> checked(cursor, words, table_ids, other_nonzero)
-            _ -> (RecursiveStep { cursor: cursor })
+            |cleanup_ranges|::RangeStatus::Active -> checked(cursor, words, table_ids, other_nonzero),
+            _ -> (RecursiveStep { cursor: cursor, has_plan: false, branch: |cleanup_branch|::CleanupPlan { words: [0, 0, 0, 0], frames_to_retire: [0, 0, 0], retire_count: 0, write_mask: 0, visited: 0, outcome: |cleanup_branch|::CleanupOutcome::InvalidPage } }),
         }
     }
-    state checked(cursor: RecursiveCursor, words: &[u64; 4], table_ids: &[u64; 4], other_nonzero: &[bool; 4]) {
+    machine checked(cursor: RecursiveCursor, words: @[u64; 4], table_ids: @[u64; 4], other_nonzero: @[bool; 4]) -> RecursiveStep {
         let checked: |cleanup_ranges|::Cursor = |cleanup_ranges|::begin(cursor.range.next_page, cursor.range.last_page, cursor.range.budget);
         let next: RecursiveCursor = RecursiveCursor { range: checked, recursive_index: cursor.recursive_index };
         transition checked.status {
-            |cleanup_ranges|::RangeStatus::Active -> selected(next, words, table_ids, other_nonzero)
-            _ -> (RecursiveStep { cursor: next })
+            |cleanup_ranges|::RangeStatus::Active -> selected(next, words, table_ids, other_nonzero),
+            _ -> (RecursiveStep { cursor: next, has_plan: false, branch: |cleanup_branch|::CleanupPlan { words: [0, 0, 0, 0], frames_to_retire: [0, 0, 0], retire_count: 0, write_mask: 0, visited: 0, outcome: |cleanup_branch|::CleanupOutcome::InvalidPage } }),
         }
     }
-    state selected(cursor: RecursiveCursor, words: &[u64; 4], table_ids: &[u64; 4], other_nonzero: &[bool; 4]) {
+    machine selected(cursor: RecursiveCursor, words: @[u64; 4], table_ids: @[u64; 4], other_nonzero: @[bool; 4]) -> RecursiveStep {
         let index: u16 = ((cursor.range.next_page >> 39) & 511) as u16;
         transition index == cursor.recursive_index {
-            true -> excluded(cursor)
-            _ -> ordinary(cursor, words, table_ids, other_nonzero)
+            true -> excluded(cursor),
+            _ -> ordinary(cursor, words, table_ids, other_nonzero),
         }
     }
-    state excluded(cursor: RecursiveCursor) {
+    machine excluded(cursor: RecursiveCursor) -> RecursiveStep {
         let next: |cleanup_ranges|::Cursor = skip_root_slot(cursor.range);
-        RecursiveStep { cursor: RecursiveCursor { range: next, recursive_index: cursor.recursive_index } }
+        RecursiveStep { cursor: RecursiveCursor { range: next, recursive_index: cursor.recursive_index }, has_plan: false, branch: |cleanup_branch|::CleanupPlan { words: [0, 0, 0, 0], frames_to_retire: [0, 0, 0], retire_count: 0, write_mask: 0, visited: 0, outcome: |cleanup_branch|::CleanupOutcome::InvalidPage } }
     }
-    state ordinary(cursor: RecursiveCursor, words: &[u64; 4], table_ids: &[u64; 4], other_nonzero: &[bool; 4]) {
+    machine ordinary(cursor: RecursiveCursor, words: @[u64; 4], table_ids: @[u64; 4], other_nonzero: @[bool; 4]) -> RecursiveStep {
         let result: |cleanup_ranges|::RangeStep = |cleanup_ranges|::step(cursor.range, words, table_ids, other_nonzero);
         RecursiveStep { cursor: RecursiveCursor { range: result.cursor, recursive_index: cursor.recursive_index },
             has_plan: result.has_plan, branch: result.branch }
@@ -73,27 +73,27 @@ machine skip_with_budget(cursor: |cleanup_ranges|::Cursor, budget: u64) -> |clea
     let last: u64 = cursor.last_page & 281474976710655;
     let end: u64 = (dense | 549755813887) & 18446744073709547520;
     transition budget > 0 {
-        true -> interval(cursor, last, end, budget)
-        _ -> (|cleanup_ranges|::Cursor {})
+        true -> interval(cursor, last, end, budget),
+        _ -> (|cleanup_ranges|::Cursor { next_page: 0, last_page: 0, budget: 0, status: |cleanup_ranges|::RangeStatus::InvalidRange }),
     }
-    state interval(cursor: |cleanup_ranges|::Cursor, last: u64, end: u64, budget: u64) {
+    machine interval(cursor: |cleanup_ranges|::Cursor, last: u64, end: u64, budget: u64) -> |cleanup_ranges|::Cursor {
         let remaining: u64 = budget - 1;
         transition last <= end {
-            true -> (|cleanup_ranges|::Cursor { next_page: cursor.next_page, last_page: cursor.last_page, budget: remaining, status: |cleanup_ranges|::RangeStatus::Done })
-            _ -> next(cursor.last_page, end, remaining)
+            true -> (|cleanup_ranges|::Cursor { next_page: cursor.next_page, last_page: cursor.last_page, budget: remaining, status: |cleanup_ranges|::RangeStatus::Done }),
+            _ -> next(cursor.last_page, end, remaining),
         }
     }
-    state next(last: u64, end: u64, remaining: u64) {
+    machine next(last: u64, end: u64, remaining: u64) -> |cleanup_ranges|::Cursor {
         transition end <= 281474976706560 {
-            true -> canonical(last, end + 4096, remaining)
-            _ -> (|cleanup_ranges|::Cursor {})
+            true -> canonical(last, end + 4096, remaining),
+            _ -> (|cleanup_ranges|::Cursor { next_page: 0, last_page: 0, budget: 0, status: |cleanup_ranges|::RangeStatus::InvalidRange }),
         }
     }
-    state canonical(last: u64, dense: u64, remaining: u64) {
+    machine canonical(last: u64, dense: u64, remaining: u64) -> |cleanup_ranges|::Cursor {
         let address: u64 = |addresses|::virtual_truncate(dense);
         transition remaining == 0 {
-            true -> (|cleanup_ranges|::Cursor { next_page: address, last_page: last, status: |cleanup_ranges|::RangeStatus::Exhausted })
-            _ -> (|cleanup_ranges|::Cursor { next_page: address, last_page: last, budget: remaining, status: |cleanup_ranges|::RangeStatus::Active })
+            true -> (|cleanup_ranges|::Cursor { next_page: address, last_page: last, budget: 0, status: |cleanup_ranges|::RangeStatus::Exhausted }),
+            _ -> (|cleanup_ranges|::Cursor { next_page: address, last_page: last, budget: remaining, status: |cleanup_ranges|::RangeStatus::Active }),
         }
     }
 }

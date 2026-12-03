@@ -12,45 +12,45 @@ machine frame_valid_kernel(address_mask: u64, physical_mask: u64, address: u64, 
     physical && |mapping_plans|::supported_size(size) && size > 0 && address % size == 0
 }
 machine forced_flags(recursive: bool) -> u64 {
-    transition recursive { true -> (3) _ -> (0) }
+    transition recursive { true -> (3), _ -> (0) }
 }
 
 // Pure create_next_table branch: a failure may retain a preceding flag write.
 machine prepare_child_kernel(address_mask: u64, physical_mask: u64, recursive: bool, word: u64, insert_flags: u64, supply: |mapping_plans|::FrameSupply) -> |mapping_plans|::ChildPlan {
-    transition word == 0 { true -> allocate(address_mask, physical_mask, recursive, insert_flags, supply) _ -> existing(address_mask, physical_mask, recursive, word, insert_flags) }
-    state allocate(address_mask: u64, physical_mask: u64, recursive: bool, flags: u64, supply: |mapping_plans|::FrameSupply) -> |mapping_plans|::ChildPlan {
+    transition word == 0 { true -> allocate(address_mask, physical_mask, recursive, insert_flags, supply), _ -> existing(address_mask, physical_mask, recursive, word, insert_flags) }
+    machine allocate(address_mask: u64, physical_mask: u64, recursive: bool, flags: u64, supply: |mapping_plans|::FrameSupply) -> |mapping_plans|::ChildPlan {
         transition supply {
-            |mapping_plans|::FrameSupply::Unavailable -> (|mapping_plans|::ChildPlan::AllocationFailed { word: 0, write: false })
-            |mapping_plans|::FrameSupply::Supplied { address } -> frame(address_mask, physical_mask, recursive, address, flags)
+            |mapping_plans|::FrameSupply::Unavailable -> (|mapping_plans|::ChildPlan { word: 0, write: false, outcome: |mapping_plans|::ChildOutcome::AllocationFailed }),
+            |mapping_plans|::FrameSupply::Supplied { address } -> frame(address_mask, physical_mask, recursive, address, flags),
         }
     }
-    state frame(address_mask: u64, physical_mask: u64, recursive: bool, address: u64, flags: u64) -> |mapping_plans|::ChildPlan {
+    machine frame(address_mask: u64, physical_mask: u64, recursive: bool, address: u64, flags: u64) -> |mapping_plans|::ChildPlan {
         transition frame_valid_kernel(address_mask, physical_mask, address, 4096) {
-            true -> input_flags(address_mask, physical_mask, recursive, address, flags)
-            _ -> (|mapping_plans|::ChildPlan::InvalidSuppliedFrame { word: 0, write: false })
+            true -> input_flags(address_mask, physical_mask, recursive, address, flags),
+            _ -> (|mapping_plans|::ChildPlan { word: 0, write: false, outcome: |mapping_plans|::ChildOutcome::InvalidSuppliedFrame }),
         }
     }
-    state input_flags(address_mask: u64, physical_mask: u64, recursive: bool, address: u64, flags: u64) -> |mapping_plans|::ChildPlan {
+    machine input_flags(address_mask: u64, physical_mask: u64, recursive: bool, address: u64, flags: u64) -> |mapping_plans|::ChildPlan {
         let huge: bool = (flags & 128) != 0;
         let forced: u64 = forced_flags(recursive);
         transition huge {
-            true -> (|mapping_plans|::ChildPlan::InvalidHugeInput { word: 0, write: false })
-            _ -> classify(address_mask, physical_mask, recursive, address | flags | forced, true, true)
+            true -> (|mapping_plans|::ChildPlan { word: 0, write: false, outcome: |mapping_plans|::ChildOutcome::InvalidHugeInput }),
+            _ -> classify(address_mask, physical_mask, recursive, address | flags | forced, true, true),
         }
     }
-    state existing(address_mask: u64, physical_mask: u64, recursive: bool, word: u64, flags: u64) -> |mapping_plans|::ChildPlan {
+    machine existing(address_mask: u64, physical_mask: u64, recursive: bool, word: u64, flags: u64) -> |mapping_plans|::ChildPlan {
         let old_flags: u64 = word & ~address_mask;
         let write: bool = flags != 0 && (old_flags & flags) != flags;
-        transition write { true -> classify(address_mask, physical_mask, recursive, word | flags, true, false) _ -> classify(address_mask, physical_mask, recursive, word, false, false) }
+        transition write { true -> classify(address_mask, physical_mask, recursive, word | flags, true, false), _ -> classify(address_mask, physical_mask, recursive, word, false, false) }
     }
-    state classify(address_mask: u64, physical_mask: u64, recursive: bool, word: u64, write: bool, created: bool) -> |mapping_plans|::ChildPlan {
+    machine classify(address_mask: u64, physical_mask: u64, recursive: bool, word: u64, write: bool, created: bool) -> |mapping_plans|::ChildPlan {
         let present: bool = (word & 1) != 0;
         let huge: bool = (word & 128) != 0;
         let address: u64 = word & address_mask;
         transition {
-            !recursive && !present -> (|mapping_plans|::ChildPlan::MissingPresent { word: word, write: write })
-            huge -> (|mapping_plans|::ChildPlan::HugeParent { word: word, write: write })
-            _ -> (|mapping_plans|::ChildPlan::Ready { word: word, write: write, address: address, zero_child: created })
+            !recursive && !present -> (|mapping_plans|::ChildPlan { word: word, write: write, outcome: |mapping_plans|::ChildOutcome::MissingPresent }),
+            huge -> (|mapping_plans|::ChildPlan { word: word, write: write, outcome: |mapping_plans|::ChildOutcome::HugeParent }),
+            _ -> (|mapping_plans|::ChildPlan { word: word, write: write, outcome: |mapping_plans|::ChildOutcome::Ready { address: address, zero_child: created } }),
         }
     }
 }
@@ -59,97 +59,97 @@ machine prepare_child_kernel(address_mask: u64, physical_mask: u64, recursive: b
 // word. Their results are detached edits; Ready does not settle invalidation.
 machine map_leaf_kernel(address_mask: u64, physical_mask: u64, word: u64, frame: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
     transition size > 0 && |mapping_plans|::supported_size(size) && frame_valid_kernel(address_mask, physical_mask, frame, size) {
-        true -> geometry(address_mask, physical_mask, word, frame, size, flags) _ -> (|mapping_plans|::LeafPlan::InvalidGeometry { word: word, write: false })
+        true -> geometry(address_mask, physical_mask, word, frame, size, flags), _ -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::InvalidGeometry }),
     }
-    state geometry(address_mask: u64, physical_mask: u64, word: u64, frame: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
+    machine geometry(address_mask: u64, physical_mask: u64, word: u64, frame: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
         transition size > 0 && frame % size == 0 {
-            true -> unused(address_mask, physical_mask, word, frame, size, flags) _ -> (|mapping_plans|::LeafPlan::InvalidGeometry { word: word, write: false })
+            true -> unused(address_mask, physical_mask, word, frame, size, flags), _ -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::InvalidGeometry }),
         }
     }
-    state unused(address_mask: u64, physical_mask: u64, word: u64, frame: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
+    machine unused(address_mask: u64, physical_mask: u64, word: u64, frame: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
         transition word != 0 {
-            true -> (|mapping_plans|::LeafPlan::AlreadyMapped { word: word, write: false, requested_frame: frame })
-            _ -> compose(address_mask, physical_mask, frame, size, flags)
+            true -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::AlreadyMapped { requested_frame: frame } }),
+            _ -> compose(address_mask, physical_mask, frame, size, flags),
         }
     }
-    state compose(address_mask: u64, physical_mask: u64, frame: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
+    machine compose(address_mask: u64, physical_mask: u64, frame: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
         let huge: bool = (flags & 128) != 0;
-        transition { size == 4096 && huge -> (|mapping_plans|::LeafPlan::InvalidHugeInput { word: 0, write: false })
-            size == 4096 -> (|mapping_plans|::LeafPlan::Ready { word: frame | flags, write: true, frame: frame })
-            _ -> (|mapping_plans|::LeafPlan::Ready { word: frame | flags | 128, write: true, frame: frame }) }
+        transition { size == 4096 && huge -> (|mapping_plans|::LeafPlan { word: 0, write: false, outcome: |mapping_plans|::LeafOutcome::InvalidHugeInput }),
+            size == 4096 -> (|mapping_plans|::LeafPlan { word: frame | flags, write: true, outcome: |mapping_plans|::LeafOutcome::Ready { frame: frame } }),
+            _ -> (|mapping_plans|::LeafPlan { word: frame | flags | 128, write: true, outcome: |mapping_plans|::LeafOutcome::Ready { frame: frame } }) }
     }
 }
 machine unmap_leaf_kernel(address_mask: u64, physical_mask: u64, word: u64, size: u64) -> |mapping_plans|::LeafPlan {
     transition size > 0 && |mapping_plans|::supported_size(size) {
-        true -> present(address_mask, physical_mask, word, size) _ -> (|mapping_plans|::LeafPlan::InvalidGeometry { word: word, write: false })
+        true -> present(address_mask, physical_mask, word, size), _ -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::InvalidGeometry }),
     }
-    state present(address_mask: u64, physical_mask: u64, word: u64, size: u64) -> |mapping_plans|::LeafPlan {
+    machine present(address_mask: u64, physical_mask: u64, word: u64, size: u64) -> |mapping_plans|::LeafPlan {
         let present: bool = (word & 1) != 0;
         let huge: bool = (word & 128) != 0;
         let wrong_role: bool = (size == 4096 && huge) || (size != 4096 && !huge);
-        transition { !present -> (|mapping_plans|::LeafPlan::PageNotMapped { word: word, write: false })
-            wrong_role -> (|mapping_plans|::LeafPlan::ParentHugePage { word: word, write: false })
+        transition { !present -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::PageNotMapped }),
+            wrong_role -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::ParentHugePage }),
             _ -> aligned(address_mask, physical_mask, word, size) }
     }
-    state aligned(address_mask: u64, physical_mask: u64, word: u64, size: u64) -> |mapping_plans|::LeafPlan {
+    machine aligned(address_mask: u64, physical_mask: u64, word: u64, size: u64) -> |mapping_plans|::LeafPlan {
         let frame: u64 = word & address_mask;
         transition size > 0 && frame % size == 0 {
-            true -> (|mapping_plans|::LeafPlan::Ready { word: 0, write: true, frame: frame })
-            _ -> (|mapping_plans|::LeafPlan::InvalidFrameAddress { word: word, write: false, address: frame }) }
+            true -> (|mapping_plans|::LeafPlan { word: 0, write: true, outcome: |mapping_plans|::LeafOutcome::Ready { frame: frame } }),
+            _ -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::InvalidFrameAddress { address: frame } }) }
     }
 }
 machine update_leaf_flags_kernel(address_mask: u64, physical_mask: u64, word: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
     let frame: u64 = word & address_mask;
     let valid: bool = |mapping_plans|::supported_size(size);
-    transition { !valid -> (|mapping_plans|::LeafPlan::InvalidGeometry { word: word, write: false })
-        word == 0 -> (|mapping_plans|::LeafPlan::PageNotMapped { word: word, write: false })
-        size == 4096 -> (|mapping_plans|::LeafPlan::Ready { word: frame | flags, write: true, frame: frame })
-        _ -> (|mapping_plans|::LeafPlan::Ready { word: frame | flags | 128, write: true, frame: frame }) }
+    transition { !valid -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::InvalidGeometry }),
+        word == 0 -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::PageNotMapped }),
+        size == 4096 -> (|mapping_plans|::LeafPlan { word: frame | flags, write: true, outcome: |mapping_plans|::LeafOutcome::Ready { frame: frame } }),
+        _ -> (|mapping_plans|::LeafPlan { word: frame | flags | 128, write: true, outcome: |mapping_plans|::LeafOutcome::Ready { frame: frame } }) }
 }
 machine translate_leaf_kernel(address_mask: u64, physical_mask: u64, word: u64, size: u64) -> |mapping_plans|::LeafPlan {
     let frame: u64 = word & address_mask;
     let valid: bool = |mapping_plans|::supported_size(size);
-    transition { !valid -> (|mapping_plans|::LeafPlan::InvalidGeometry { word: word, write: false })
-        word == 0 -> (|mapping_plans|::LeafPlan::PageNotMapped { word: word, write: false })
+    transition { !valid -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::InvalidGeometry }),
+        word == 0 -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::PageNotMapped }),
         _ -> alignment(address_mask, physical_mask, word, size, frame) }
-    state alignment(address_mask: u64, physical_mask: u64, word: u64, size: u64, frame: u64) -> |mapping_plans|::LeafPlan {
+    machine alignment(address_mask: u64, physical_mask: u64, word: u64, size: u64, frame: u64) -> |mapping_plans|::LeafPlan {
         transition size > 0 && frame % size == 0 {
-            true -> (|mapping_plans|::LeafPlan::Ready { word: word, write: false, frame: frame })
-            _ -> (|mapping_plans|::LeafPlan::InvalidFrameAddress { word: word, write: false, address: frame }) }
+            true -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::Ready { frame: frame } }),
+            _ -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::InvalidFrameAddress { address: frame } }) }
     }
 }
 
-pub machine frame_valid(profile: |memory_encryption|::State, address: u64, size: u64) -> bool {
+public machine frame_valid(profile: |memory_encryption|::State, address: u64, size: u64) -> bool {
     let address_mask: u64 = profile.address_mask;
     let physical_mask: u64 = profile.bit_mask;
     let result: bool = frame_valid_kernel(address_mask, physical_mask, address, size); result
 }
 
-pub machine prepare_child(profile: |memory_encryption|::State, recursive: bool, word: u64, insert_flags: u64, supply: |mapping_plans|::FrameSupply) -> |mapping_plans|::ChildPlan {
+public machine prepare_child(profile: |memory_encryption|::State, recursive: bool, word: u64, insert_flags: u64, supply: |mapping_plans|::FrameSupply) -> |mapping_plans|::ChildPlan {
     let address_mask: u64 = profile.address_mask;
     let physical_mask: u64 = profile.bit_mask;
     let result: |mapping_plans|::ChildPlan = prepare_child_kernel(address_mask, physical_mask, recursive, word, insert_flags, supply); result
 }
 
-pub machine map_leaf(profile: |memory_encryption|::State, word: u64, frame: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
+public machine map_leaf(profile: |memory_encryption|::State, word: u64, frame: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
     let address_mask: u64 = profile.address_mask;
     let physical_mask: u64 = profile.bit_mask;
     let result: |mapping_plans|::LeafPlan = map_leaf_kernel(address_mask, physical_mask, word, frame, size, flags); result
 }
 
-pub machine unmap_leaf(profile: |memory_encryption|::State, word: u64, size: u64) -> |mapping_plans|::LeafPlan {
+public machine unmap_leaf(profile: |memory_encryption|::State, word: u64, size: u64) -> |mapping_plans|::LeafPlan {
     let address_mask: u64 = profile.address_mask;
     let physical_mask: u64 = profile.bit_mask;
     let result: |mapping_plans|::LeafPlan = unmap_leaf_kernel(address_mask, physical_mask, word, size); result
 }
 
-pub machine update_leaf_flags(profile: |memory_encryption|::State, word: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
+public machine update_leaf_flags(profile: |memory_encryption|::State, word: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
     let address_mask: u64 = profile.address_mask;
     let physical_mask: u64 = profile.bit_mask;
     let result: |mapping_plans|::LeafPlan = update_leaf_flags_kernel(address_mask, physical_mask, word, size, flags); result
 }
 
-pub machine translate_leaf(profile: |memory_encryption|::State, word: u64, size: u64) -> |mapping_plans|::LeafPlan {
+public machine translate_leaf(profile: |memory_encryption|::State, word: u64, size: u64) -> |mapping_plans|::LeafPlan {
     let address_mask: u64 = profile.address_mask;
     let physical_mask: u64 = profile.bit_mask;
     let result: |mapping_plans|::LeafPlan = translate_leaf_kernel(address_mask, physical_mask, word, size); result

@@ -8,102 +8,102 @@ use mapping_routes.omg;
 use translation.omg;
 
 // Size alternatives are semantic views, not another frame/backing authority.
-pub data MappedFrame [copy] {
+public data MappedFrame [copy] {
     case Size4KiB(address: u64);
     case Size2MiB(address: u64);
     case Size1GiB(address: u64);
 }
-pub data MappedFrameCheck [copy] { case Rejected; case Value(frame: MappedFrame); }
-pub machine mapped_frame(address: u64, size: u64) -> MappedFrameCheck {
+public data MappedFrameCheck [copy] { case Rejected; case Value(frame: MappedFrame); }
+public machine mapped_frame(address: u64, size: u64) -> MappedFrameCheck {
     let valid: bool = |pages|::start_valid(address, size, true);
-    transition valid { true -> sized(address, size) _ -> (MappedFrameCheck::Rejected) }
-    state sized(address: u64, size: u64) {
+    transition valid { true -> sized(address, size), _ -> (MappedFrameCheck::Rejected) }
+    machine sized(address: u64, size: u64) -> MappedFrameCheck {
         transition size {
-            4096 -> (MappedFrameCheck::Value { frame: MappedFrame::Size4KiB { address: address } })
-            2097152 -> (MappedFrameCheck::Value { frame: MappedFrame::Size2MiB { address: address } })
-            1073741824 -> (MappedFrameCheck::Value { frame: MappedFrame::Size1GiB { address: address } })
-            _ -> (MappedFrameCheck::Rejected)
+            4096 -> (MappedFrameCheck::Value { frame: MappedFrame::Size4KiB { address: address } }),
+            2097152 -> (MappedFrameCheck::Value { frame: MappedFrame::Size2MiB { address: address } }),
+            1073741824 -> (MappedFrameCheck::Value { frame: MappedFrame::Size1GiB { address: address } }),
+            _ -> (MappedFrameCheck::Rejected),
         }
     }
 }
-pub machine frame_start(value: MappedFrame) -> u64 {
+public machine frame_start(value: MappedFrame) -> u64 {
     transition value {
-        MappedFrame::Size4KiB { address } -> (address)
-        MappedFrame::Size2MiB { address } -> (address)
-        MappedFrame::Size1GiB { address } -> (address)
+        MappedFrame::Size4KiB { address } -> (address),
+        MappedFrame::Size2MiB { address } -> (address),
+        MappedFrame::Size1GiB { address } -> (address),
     }
 }
-pub machine frame_size(value: MappedFrame) -> u64 {
+public machine frame_size(value: MappedFrame) -> u64 {
     transition value {
-        MappedFrame::Size4KiB { address } -> (4096)
-        MappedFrame::Size2MiB { address } -> (2097152)
-        MappedFrame::Size1GiB { address } -> (1073741824)
+        MappedFrame::Size4KiB { address } -> (4096),
+        MappedFrame::Size2MiB { address } -> (2097152),
+        MappedFrame::Size1GiB { address } -> (1073741824),
     }
 }
-pub machine frame_from_translation(value: |translation|::Translation) -> MappedFrameCheck {
+public machine frame_from_translation(value: |translation|::Translation) -> MappedFrameCheck {
     transition value {
-        |translation|::Translation::Mapped { frame, size, offset, flags } -> shape(frame, size)
-        _ -> (MappedFrameCheck::Rejected)
+        |translation|::Translation::Mapped { frame, size, offset, flags } -> shape(frame, size),
+        _ -> (MappedFrameCheck::Rejected),
     }
-    state shape(frame: u64, size: u64) {
+    machine shape(frame: u64, size: u64) -> MappedFrameCheck {
         let result: MappedFrameCheck = mapped_frame(frame, size);
         result
     }
 }
-pub machine default_map_request(frame: u64, flags: u64) -> |mapping_routes|::Request {
+public machine default_map_request(frame: u64, flags: u64) -> |mapping_routes|::Request {
     let parent: u64 = |mapping_plans|::default_parent_flags(flags);
     |mapping_routes|::Request::Map { frame: frame, flags: flags, parent_flags: parent }
 }
-pub machine default_map(path: &|mapping_routes|::CapturedPath, allocations: &|mapping_routes|::AllocationInputs, page: u64, size: u64, frame: u64, flags: u64) -> |mapping_routes|::RoutePlan {
+public machine default_map(path: @|mapping_routes|::CapturedPath, allocations: @|mapping_routes|::AllocationInputs, page: u64, size: u64, frame: u64, flags: u64) -> |mapping_routes|::RoutePlan {
     let request: |mapping_routes|::Request = default_map_request(frame, flags);
     let result: |mapping_routes|::RoutePlan = |mapping_routes|::plan(path, allocations, page, size, request);
     result
 }
 // This pin's VirtAddr::new is strict. A zero-extended bit47 physical frame fails
 // before delegation, despite an obsolete upstream error comment suggesting otherwise.
-pub machine identity_page(frame: u64, size: u64) -> |addresses|::NumberResult {
+public machine identity_page(frame: u64, size: u64) -> |addresses|::NumberResult {
     let frame_valid: bool = |pages|::start_valid(frame, size, true);
     let canonical: bool = |addresses|::virtual_valid(frame);
     transition frame_valid && canonical {
-        true -> (|addresses|::NumberResult::Value { value: frame })
-        _ -> (|addresses|::NumberResult::Rejected)
+        true -> (|addresses|::NumberResult::Value { value: frame }),
+        _ -> (|addresses|::NumberResult::Rejected),
     }
 }
-pub machine identity_map(path: &|mapping_routes|::CapturedPath, allocations: &|mapping_routes|::AllocationInputs, frame: u64, size: u64, flags: u64) -> |mapping_routes|::RoutePlan {
+public machine identity_map(path: @|mapping_routes|::CapturedPath, allocations: @|mapping_routes|::AllocationInputs, frame: u64, size: u64, flags: u64) -> |mapping_routes|::RoutePlan {
     let page: |addresses|::NumberResult = identity_page(frame, size);
     transition page {
-        |addresses|::NumberResult::Value { value } -> mapped(path, allocations, value, size, frame, flags)
-        _ -> (|mapping_routes|::RoutePlan {})
+        |addresses|::NumberResult::Value { value } -> mapped(path, allocations, value, size, frame, flags),
+        _ -> (|mapping_routes|::RoutePlan { edits: |mapping_routes|::Edits { table_ids: [0, 0, 0, 0], words: [0, 0, 0, 0], indices: [0, 0, 0, 0], write_mask: 0, zero_mask: 0, allocation_calls: 0, visited: 0 }, outcome: |mapping_routes|::Outcome::InvalidInput }),
     }
-    state mapped(path: &|mapping_routes|::CapturedPath, allocations: &|mapping_routes|::AllocationInputs, page: u64, size: u64, frame: u64, flags: u64) {
+    machine mapped(path: @|mapping_routes|::CapturedPath, allocations: @|mapping_routes|::AllocationInputs, page: u64, size: u64, frame: u64, flags: u64) -> |mapping_routes|::RoutePlan {
         let result: |mapping_routes|::RoutePlan = default_map(path, allocations, page, size, frame, flags);
         result
     }
 }
-pub machine translate_page(path: &|mapping_routes|::CapturedPath, page: u64, size: u64) -> |mapping_routes|::RoutePlan {
+public machine translate_page(path: @|mapping_routes|::CapturedPath, page: u64, size: u64) -> |mapping_routes|::RoutePlan {
     let allocations: |mapping_routes|::AllocationInputs;
-    let result: |mapping_routes|::RoutePlan = |mapping_routes|::plan(path, &allocations, page, size, |mapping_routes|::Request::Translate);
+    let result: |mapping_routes|::RoutePlan = |mapping_routes|::plan(path, @allocations, page, size, |mapping_routes|::Request::Translate);
     result
 }
 // The public Rust TranslateResult allows offsets outside the frame. Its default
 // translate_addr adds them without a size check; physical overflow panics there.
-pub machine translated_address_pinned(value: |translation|::Translation) -> |addresses|::NumberResult {
+public machine translated_address_pinned(value: |translation|::Translation) -> |addresses|::NumberResult {
     transition value {
-        |translation|::Translation::Mapped { frame, size, offset, flags } -> shape(frame, size, offset)
-        _ -> (|addresses|::NumberResult::Rejected)
+        |translation|::Translation::Mapped { frame, size, offset, flags } -> shape(frame, size, offset),
+        _ -> (|addresses|::NumberResult::Rejected),
     }
-    state shape(frame: u64, size: u64, offset: u64) {
+    machine shape(frame: u64, size: u64, offset: u64) -> |addresses|::NumberResult {
         let valid: bool = |pages|::start_valid(frame, size, true);
-        transition valid { true -> add(frame, offset) _ -> (|addresses|::NumberResult::Rejected) }
+        transition valid { true -> add(frame, offset), _ -> (|addresses|::NumberResult::Rejected) }
     }
-    state add(frame: u64, offset: u64) {
+    machine add(frame: u64, offset: u64) -> |addresses|::NumberResult {
         let result: |addresses|::NumberResult = |addresses|::physical_add(frame, offset, 0);
         result
     }
 }
 // Captured translation always computes an offset inside the frame; reuse its
 // existing stronger result validator without changing arbitrary-result semantics.
-pub machine translate_address_from_words(va: u64, p4: u64, p3: u64, p2: u64, p1: u64) -> |addresses|::NumberResult {
+public machine translate_address_from_words(va: u64, p4: u64, p3: u64, p2: u64, p1: u64) -> |addresses|::NumberResult {
     let value: |translation|::Translation = |translation|::translate_words(va, p4, p3, p2, p1);
     let result: |addresses|::NumberResult = |translation|::translated_address(value);
     result
