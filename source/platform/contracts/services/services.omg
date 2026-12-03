@@ -1,0 +1,107 @@
+// Scoped service acquisition matching source-rs/platform/contracts/services/services.rs.
+use {cathedral_service_imports}/types.omg;
+
+public const ACQUIRE: u64 = 0x53525601u64;
+public const VERSION: u64 = 2u64;
+public const UNAVAILABLE: u64 = 0x53520001u64;
+public const INCOMPATIBLE: u64 = 0x53520002u64;
+public const INVALID: u64 = 0x53520003u64;
+public const TAKEN: u64 = 0x53520004u64;
+
+public const ALL_ORDINARY: u64 = |types|::INTERACTION | |types|::STORAGE;
+
+public data SelectOutcome [copy] {
+    case Right(index: u64);
+    case Denied(code: u64);
+}
+
+public machine request(contract: u64, minimum: u64, maximum: u64, part: u64) -> [u64; 8] reaches none {
+    ([ACQUIRE, VERSION, contract, minimum, maximum, part, 0u64, 0u64])
+}
+
+// Select a preallocated right: interaction wait (0), storage send/receive (1/2),
+// input-producer send/receive (3/4), capture send/receive (5/6).
+public machine select(granted: u64, words: [u64; 8]) -> SelectOutcome reaches none {
+    let op: u64 = words[0u64];
+    let version: u64 = words[1u64];
+    let contract: u64 = words[2u64];
+    let minimum: u64 = words[3u64];
+    let maximum: u64 = words[4u64];
+    let part: u64 = words[5u64];
+    let pad0: u64 = words[6u64];
+    let pad1: u64 = words[7u64];
+    transition op == ACQUIRE && pad0 == 0u64 && pad1 == 0u64 && minimum != 0u64 && minimum <= maximum {
+        true -> check_version(granted, version, contract, minimum, maximum, part),
+        false -> (SelectOutcome::Denied { code: INVALID })
+    }
+    machine check_version(granted: u64, version: u64, contract: u64, minimum: u64, maximum: u64, part: u64) -> SelectOutcome reaches none
+    requires minimum != 0u64 && minimum <= maximum
+    {
+        transition version == VERSION {
+            true -> check_grant(granted, contract, minimum, maximum, part),
+            false -> (SelectOutcome::Denied { code: INCOMPATIBLE })
+        }
+    }
+    machine check_grant(granted: u64, contract: u64, minimum: u64, maximum: u64, part: u64) -> SelectOutcome reaches none
+    requires minimum != 0u64 && minimum <= maximum
+    {
+        let known: bool = contract == |types|::INTERACTION
+            || contract == |types|::STORAGE
+            || contract == |types|::INPUT_PRODUCER
+            || contract == |types|::CAPTURE;
+        transition known && (granted & contract) != 0u64 {
+            true -> check_range(contract, minimum, maximum, part),
+            false -> (SelectOutcome::Denied { code: UNAVAILABLE })
+        }
+    }
+    machine check_range(contract: u64, minimum: u64, maximum: u64, part: u64) -> SelectOutcome reaches none
+    requires minimum != 0u64 && minimum <= maximum
+    {
+        transition minimum <= 1u64 && maximum >= 1u64 {
+            true -> pick_part(contract, part),
+            false -> (SelectOutcome::Denied { code: INCOMPATIBLE })
+        }
+    }
+    machine pick_part(contract: u64, part: u64) -> SelectOutcome reaches none {
+        transition contract == |types|::INTERACTION && part == 0u64 {
+            true -> (SelectOutcome::Right { index: 0u64 }),
+            false -> check_storage(contract, part)
+        }
+    }
+    machine check_storage(contract: u64, part: u64) -> SelectOutcome reaches none {
+        transition contract == |types|::STORAGE && part == 0u64 {
+            true -> (SelectOutcome::Right { index: 1u64 }),
+            false -> check_storage_recv(contract, part)
+        }
+    }
+    machine check_storage_recv(contract: u64, part: u64) -> SelectOutcome reaches none {
+        transition contract == |types|::STORAGE && part == 1u64 {
+            true -> (SelectOutcome::Right { index: 2u64 }),
+            false -> check_producer_send(contract, part)
+        }
+    }
+    machine check_producer_send(contract: u64, part: u64) -> SelectOutcome reaches none {
+        transition contract == |types|::INPUT_PRODUCER && part == 0u64 {
+            true -> (SelectOutcome::Right { index: 3u64 }),
+            false -> check_producer_recv(contract, part)
+        }
+    }
+    machine check_producer_recv(contract: u64, part: u64) -> SelectOutcome reaches none {
+        transition contract == |types|::INPUT_PRODUCER && part == 1u64 {
+            true -> (SelectOutcome::Right { index: 4u64 }),
+            false -> check_capture_send(contract, part)
+        }
+    }
+    machine check_capture_send(contract: u64, part: u64) -> SelectOutcome reaches none {
+        transition contract == |types|::CAPTURE && part == 0u64 {
+            true -> (SelectOutcome::Right { index: 5u64 }),
+            false -> check_capture_recv(contract, part)
+        }
+    }
+    machine check_capture_recv(contract: u64, part: u64) -> SelectOutcome reaches none {
+        transition contract == |types|::CAPTURE && part == 1u64 {
+            true -> (SelectOutcome::Right { index: 6u64 }),
+            false -> (SelectOutcome::Denied { code: INVALID })
+        }
+    }
+}
