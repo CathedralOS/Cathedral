@@ -3,18 +3,18 @@
 // No CPU state transition, interrupt programming or mapped address authority.
 use madt.omg;
 use fixed_types.omg;
-pub data ObservedBootApic [copy] { known: bool; id: u32; }
-pub data Processor [copy] {
+public data ObservedBootApic [copy] { known: bool; id: u32; }
+public data Processor [copy] {
     processor_uid: u32; local_apic_id: u32; x2apic: bool;
     enabled: bool; online_capable: bool; boot_identity_known: bool; is_boot_processor: bool;
 }
-pub data IoApic [copy] { id: u8; address: u32; global_system_interrupt_base: u32; }
-pub data InterruptSourceOverride [copy] { isa_source: u8; global_system_interrupt: u32; polarity: |madt|::Polarity; trigger_mode: |madt|::TriggerMode; }
-pub data NmiSource [copy] { global_system_interrupt: u32; polarity: |madt|::Polarity; trigger_mode: |madt|::TriggerMode; }
-pub data NmiProcessor [copy] { case All; case ProcessorUid(uid: u32); }
-pub data LocalInterruptLine [copy] { case Lint0; case Lint1; }
-pub data NmiLine [copy] { processor: NmiProcessor; line: LocalInterruptLine; polarity: |madt|::Polarity; trigger_mode: |madt|::TriggerMode; }
-pub data TopologyFact [copy] {
+public data IoApic [copy] { id: u8; address: u32; global_system_interrupt_base: u32; }
+public data InterruptSourceOverride [copy] { isa_source: u8; global_system_interrupt: u32; polarity: |madt|::Polarity; trigger_mode: |madt|::TriggerMode; }
+public data NmiSource [copy] { global_system_interrupt: u32; polarity: |madt|::Polarity; trigger_mode: |madt|::TriggerMode; }
+public data NmiProcessor [copy] { case All; case ProcessorUid(uid: u32); }
+public data LocalInterruptLine [copy] { case Lint0; case Lint1; }
+public data NmiLine [copy] { processor: NmiProcessor; line: LocalInterruptLine; polarity: |madt|::Polarity; trigger_mode: |madt|::TriggerMode; }
+public data TopologyFact [copy] {
     case End;
     case Cpu(cpu: Processor);
     case IoController(controller: IoApic);
@@ -31,81 +31,81 @@ pub data TopologyFact [copy] {
     // SAPIC and unknown records retain the complete typed/raw entry description.
     case Other(other_entry: |madt|::MadtEntry);
 }
-pub data TopologyStep [copy] { error: u8; done: bool; source_offset: u64; next_offset: u64; fact: TopologyFact; }
-pub machine processor(uid: u32, apic: u32, flags: u32, x2apic: bool, boot: ObservedBootApic) -> Processor {
+public data TopologyStep [copy] { error: u8; done: bool; source_offset: u64; next_offset: u64; fact: TopologyFact; }
+public machine processor(uid: u32, apic: u32, flags: u32, x2apic: bool, boot: ObservedBootApic) -> Processor {
     Processor { processor_uid: uid, local_apic_id: apic, x2apic: x2apic,
         enabled: (flags & 1) != 0, online_capable: (flags & 2) != 0,
         boot_identity_known: boot.known, is_boot_processor: boot.known && boot.id == apic }
 }
-pub machine topology_next(input: &[u8; 4096], length: u64, cursor: u64, boot: ObservedBootApic) -> TopologyStep {
+public machine topology_next(input: @[u8; 4096], length: u64, cursor: u64, boot: ObservedBootApic) -> TopologyStep {
     let raw: |madt|::MadtStep = |madt|::madt_next(input, length, cursor);
-    transition { raw.error != 0 -> (TopologyStep { error: raw.error })
-        raw.done -> (TopologyStep { done: true, source_offset: raw.offset, next_offset: raw.next_offset })
+    transition { raw.error != 0 -> (TopologyStep { error: raw.error, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::End }),
+        raw.done -> (TopologyStep { error: 0, done: true, source_offset: raw.offset, next_offset: raw.next_offset, fact: TopologyFact::End }),
         _ -> dispatch(raw, boot) }
-    state dispatch(raw: |madt|::MadtStep, boot: ObservedBootApic) -> TopologyStep {
+    machine dispatch(raw: |madt|::MadtStep, boot: ObservedBootApic) -> TopologyStep {
         let decoded: TopologyStep = topology_fact(raw.entry, boot);
-        TopologyStep { error: decoded.error, source_offset: raw.offset, next_offset: raw.next_offset, fact: decoded.fact }
+        TopologyStep { error: decoded.error, done: false, source_offset: raw.offset, next_offset: raw.next_offset, fact: decoded.fact }
     }
 }
-pub machine topology_fact(entry: |madt|::MadtEntry, boot: ObservedBootApic) -> TopologyStep {
+public machine topology_fact(entry: |madt|::MadtEntry, boot: ObservedBootApic) -> TopologyStep {
     transition entry {
-        |madt|::MadtEntry::LocalApic { decoded_local_apic_entry } -> lapic(decoded_local_apic_entry, boot)
-        |madt|::MadtEntry::LocalX2Apic { decoded_local_x2_apic_entry } -> x2apic(decoded_local_x2_apic_entry, boot)
-        |madt|::MadtEntry::IoApic { decoded_io_apic_entry } -> (TopologyStep { fact: TopologyFact::IoController { controller: IoApic { id: decoded_io_apic_entry.io_apic_id, address: decoded_io_apic_entry.io_apic_address, global_system_interrupt_base: decoded_io_apic_entry.global_system_interrupt_base } } })
-        |madt|::MadtEntry::InterruptSourceOverride { decoded_interrupt_source_override_entry } -> interrupt_override(decoded_interrupt_source_override_entry)
-        |madt|::MadtEntry::NmiSource { decoded_nmi_source_entry } -> nmi(decoded_nmi_source_entry)
-        |madt|::MadtEntry::LocalApicNmi { decoded_local_apic_nmi_entry } -> local_nmi(decoded_local_apic_nmi_entry)
-        |madt|::MadtEntry::X2ApicNmi { decoded_x2_apic_nmi_entry } -> x2_nmi(decoded_x2_apic_nmi_entry)
-        |madt|::MadtEntry::LocalApicAddressOverride { decoded_local_apic_address_override_entry } -> (TopologyStep { fact: TopologyFact::LocalApicAddress { local_apic_address: decoded_local_apic_address_override_entry.local_apic_address } })
-        |madt|::MadtEntry::MultiprocessorWakeup { decoded_multiprocessor_wakeup_entry } -> (TopologyStep { fact: TopologyFact::WakeMailbox { mailbox_address: decoded_multiprocessor_wakeup_entry.mailbox_address, mailbox_version: decoded_multiprocessor_wakeup_entry.mailbox_version } })
-        |madt|::MadtEntry::Gicc { decoded_gicc_entry } -> (TopologyStep { fact: TopologyFact::GicCpu { gic_cpu: decoded_gicc_entry } })
-        |madt|::MadtEntry::Gicd { decoded_gicd_entry } -> (TopologyStep { fact: TopologyFact::GicDistributor { gic_distributor: decoded_gicd_entry } })
-        |madt|::MadtEntry::GicMsiFrame { decoded_gic_msi_frame_entry } -> (TopologyStep { fact: TopologyFact::GicMsi { gic_msi: decoded_gic_msi_frame_entry } })
-        |madt|::MadtEntry::GicRedistributor { decoded_gic_redistributor_entry } -> (TopologyStep { fact: TopologyFact::GicRedistributor { gic_redistributor: decoded_gic_redistributor_entry } })
-        |madt|::MadtEntry::GicInterruptTranslationService { decoded_gic_interrupt_translation_service_entry } -> (TopologyStep { fact: TopologyFact::GicTranslation { gic_translation: decoded_gic_interrupt_translation_service_entry } })
-        |madt|::MadtEntry::End -> (TopologyStep { done: true })
-        _ -> (TopologyStep { fact: TopologyFact::Other { other_entry: entry } })
+        |madt|::MadtEntry::LocalApic { decoded_local_apic_entry } -> lapic(decoded_local_apic_entry, boot),
+        |madt|::MadtEntry::LocalX2Apic { decoded_local_x2_apic_entry } -> x2apic(decoded_local_x2_apic_entry, boot),
+        |madt|::MadtEntry::IoApic { decoded_io_apic_entry } -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::IoController { controller: IoApic { id: decoded_io_apic_entry.io_apic_id, address: decoded_io_apic_entry.io_apic_address, global_system_interrupt_base: decoded_io_apic_entry.global_system_interrupt_base } } }),
+        |madt|::MadtEntry::InterruptSourceOverride { decoded_interrupt_source_override_entry } -> interrupt_override(decoded_interrupt_source_override_entry),
+        |madt|::MadtEntry::NmiSource { decoded_nmi_source_entry } -> nmi(decoded_nmi_source_entry),
+        |madt|::MadtEntry::LocalApicNmi { decoded_local_apic_nmi_entry } -> local_nmi(decoded_local_apic_nmi_entry),
+        |madt|::MadtEntry::X2ApicNmi { decoded_x2_apic_nmi_entry } -> x2_nmi(decoded_x2_apic_nmi_entry),
+        |madt|::MadtEntry::LocalApicAddressOverride { decoded_local_apic_address_override_entry } -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::LocalApicAddress { local_apic_address: decoded_local_apic_address_override_entry.local_apic_address } }),
+        |madt|::MadtEntry::MultiprocessorWakeup { decoded_multiprocessor_wakeup_entry } -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::WakeMailbox { mailbox_address: decoded_multiprocessor_wakeup_entry.mailbox_address, mailbox_version: decoded_multiprocessor_wakeup_entry.mailbox_version } }),
+        |madt|::MadtEntry::Gicc { decoded_gicc_entry } -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::GicCpu { gic_cpu: decoded_gicc_entry } }),
+        |madt|::MadtEntry::Gicd { decoded_gicd_entry } -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::GicDistributor { gic_distributor: decoded_gicd_entry } }),
+        |madt|::MadtEntry::GicMsiFrame { decoded_gic_msi_frame_entry } -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::GicMsi { gic_msi: decoded_gic_msi_frame_entry } }),
+        |madt|::MadtEntry::GicRedistributor { decoded_gic_redistributor_entry } -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::GicRedistributor { gic_redistributor: decoded_gic_redistributor_entry } }),
+        |madt|::MadtEntry::GicInterruptTranslationService { decoded_gic_interrupt_translation_service_entry } -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::GicTranslation { gic_translation: decoded_gic_interrupt_translation_service_entry } }),
+        |madt|::MadtEntry::End -> (TopologyStep { error: 0, done: true, source_offset: 0, next_offset: 0, fact: TopologyFact::End }),
+        _ -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::Other { other_entry: entry } })
     }
-    state lapic(value: |fixed_types|::LocalApicEntry, boot: ObservedBootApic) -> TopologyStep {
+    machine lapic(value: |fixed_types|::LocalApicEntry, boot: ObservedBootApic) -> TopologyStep {
         let cpu: Processor = processor(value.processor_id as u32, value.apic_id as u32, value.flags, false, boot);
-        TopologyStep { fact: TopologyFact::Cpu { cpu: cpu } }
+        TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::Cpu { cpu: cpu } }
     }
-    state x2apic(value: |fixed_types|::LocalX2ApicEntry, boot: ObservedBootApic) -> TopologyStep {
+    machine x2apic(value: |fixed_types|::LocalX2ApicEntry, boot: ObservedBootApic) -> TopologyStep {
         let cpu: Processor = processor(value.processor_uid, value.x2apic_id, value.flags, true, boot);
-        TopologyStep { fact: TopologyFact::Cpu { cpu: cpu } }
+        TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::Cpu { cpu: cpu } }
     }
-    state interrupt_override(value: |fixed_types|::InterruptSourceOverrideEntry) -> TopologyStep {
+    machine interrupt_override(value: |fixed_types|::InterruptSourceOverrideEntry) -> TopologyStep {
         let flags: |madt|::IntiResult = |madt|::parse_mps_inti_flags(value.flags);
-        transition { value.bus != 0 -> (TopologyStep { error: 32 }) flags.error != 0 -> (TopologyStep { error: flags.error })
-            _ -> (TopologyStep { fact: TopologyFact::Override { interrupt_override: InterruptSourceOverride { isa_source: value.irq, global_system_interrupt: value.global_system_interrupt, polarity: flags.polarity, trigger_mode: flags.trigger_mode } } }) }
+        transition { value.bus != 0 -> (TopologyStep { error: 32, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::End }), flags.error != 0 -> (TopologyStep { error: flags.error, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::End }),
+            _ -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::Override { interrupt_override: InterruptSourceOverride { isa_source: value.irq, global_system_interrupt: value.global_system_interrupt, polarity: flags.polarity, trigger_mode: flags.trigger_mode } } }) }
     }
-    state nmi(value: |fixed_types|::NmiSourceEntry) -> TopologyStep {
+    machine nmi(value: |fixed_types|::NmiSourceEntry) -> TopologyStep {
         let flags: |madt|::IntiResult = |madt|::parse_mps_inti_flags(value.flags);
-        TopologyStep { error: flags.error, fact: TopologyFact::GlobalNmi { global_nmi: NmiSource { global_system_interrupt: value.global_system_interrupt, polarity: flags.polarity, trigger_mode: flags.trigger_mode } } }
+        TopologyStep { error: flags.error, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::GlobalNmi { global_nmi: NmiSource { global_system_interrupt: value.global_system_interrupt, polarity: flags.polarity, trigger_mode: flags.trigger_mode } } }
     }
-    state local_nmi(value: |fixed_types|::LocalApicNmiEntry) -> TopologyStep {
+    machine local_nmi(value: |fixed_types|::LocalApicNmiEntry) -> TopologyStep {
         let result: TopologyStep = nmi_line(value.processor_id == 255, value.processor_id as u32, value.nmi_line, value.flags);
         result
     }
-    state x2_nmi(value: |fixed_types|::X2ApicNmiEntry) -> TopologyStep {
+    machine x2_nmi(value: |fixed_types|::X2ApicNmiEntry) -> TopologyStep {
         let result: TopologyStep = nmi_line(value.processor_uid == 4294967295, value.processor_uid, value.nmi_line, value.flags);
         result
     }
 }
 machine nmi_line(all: bool, uid: u32, line: u8, raw_flags: u16) -> TopologyStep {
     let flags: |madt|::IntiResult = |madt|::parse_mps_inti_flags(raw_flags);
-    transition { line > 1 -> (TopologyStep { error: 33 }) flags.error != 0 -> (TopologyStep { error: flags.error })
-        all -> target(NmiProcessor::All, line, flags) _ -> target(NmiProcessor::ProcessorUid { uid: uid }, line, flags) }
-    state target(processor: NmiProcessor, line: u8, flags: |madt|::IntiResult) -> TopologyStep {
-        transition line { 0 -> (TopologyStep { fact: TopologyFact::LocalNmi { local_nmi: NmiLine { processor: processor, line: LocalInterruptLine::Lint0, polarity: flags.polarity, trigger_mode: flags.trigger_mode } } })
-            _ -> (TopologyStep { fact: TopologyFact::LocalNmi { local_nmi: NmiLine { processor: processor, line: LocalInterruptLine::Lint1, polarity: flags.polarity, trigger_mode: flags.trigger_mode } } }) }
+    transition { line > 1 -> (TopologyStep { error: 33, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::End }), flags.error != 0 -> (TopologyStep { error: flags.error, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::End }),
+        all -> target(NmiProcessor::All, line, flags), _ -> target(NmiProcessor::ProcessorUid { uid: uid }, line, flags) }
+    machine target(processor: NmiProcessor, line: u8, flags: |madt|::IntiResult) -> TopologyStep {
+        transition line { 0 -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::LocalNmi { local_nmi: NmiLine { processor: processor, line: LocalInterruptLine::Lint0, polarity: flags.polarity, trigger_mode: flags.trigger_mode } } }),
+            _ -> (TopologyStep { error: 0, done: false, source_offset: 0, next_offset: 0, fact: TopologyFact::LocalNmi { local_nmi: NmiLine { processor: processor, line: LocalInterruptLine::Lint1, polarity: flags.polarity, trigger_mode: flags.trigger_mode } } }) }
     }
 }
 
 // Table header facts precede the ordered entry stream. Later LocalApicAddress
 // facts are explicit overrides; this field is deliberately named initial.
-pub data TopologyHeader [copy] { error: u8; initial_local_apic_address: u64; also_has_legacy_pics: bool; revision: u8; }
-pub machine topology_header(input: &[u8; 4096], length: u64) -> TopologyHeader {
+public data TopologyHeader [copy] { error: u8; initial_local_apic_address: u64; also_has_legacy_pics: bool; revision: u8; }
+public machine topology_header(input: @[u8; 4096], length: u64) -> TopologyHeader {
     let table: |fixed_types|::MadtResult = |madt|::parse_madt(input, length);
     TopologyHeader { error: table.error, initial_local_apic_address: table.value.local_apic_address as u64,
         also_has_legacy_pics: (table.value.flags & 1) != 0, revision: table.value.header.revision }
