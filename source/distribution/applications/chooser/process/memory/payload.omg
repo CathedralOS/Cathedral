@@ -1,50 +1,51 @@
+use {omega}/language/core/nat.omg;
 use {app}/operations.omg;
 use {runtime}/kernel.omg;
 use {runtime}/memory/staging.omg;
 use {runtime}/memory/object.omg;
-public machine create(gate: &|kernel|::Gate, exchange: &|operations|::Exchange) -> |object|::Creation reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine create(gate: @|kernel|::Gate, exchange: @|operations|::Exchange) -> |object|::Creation reaches none blocks? terminates? {
     transition exchange.payload_bytes > 0u64 && exchange.payload_bytes <= 4080u64 {
-        true -> block allocate(gate, exchange)
+        true -> blocks? allocate(gate, exchange),
         _ -> (|object|::Creation::Failed { code: |kernel|::INVALID_ARGUMENT })
     }
-    machine allocate(gate: &|kernel|::Gate, exchange: &|operations|::Exchange) -> |object|::Creation reaches |kernel|::Kernel requires exchange.payload_bytes > 0u64 && exchange.payload_bytes <= 4080u64 {
-        let result: |staging|::Allocation = block |staging|::allocate(gate, exchange.payload_bytes);
+    machine allocate(gate: @|kernel|::Gate, exchange: @|operations|::Exchange) -> |object|::Creation reaches none requires exchange.payload_bytes > 0u64 && exchange.payload_bytes <= 4080u64 blocks? terminates? {
+        let result: |staging|::Allocation = blocks? |staging|::allocate(gate, exchange.payload_bytes);
         transition result {
-            |staging|::Allocation::Ready { buffer } -> block fill(gate, exchange, buffer)
+            |staging|::Allocation::Ready { buffer } -> blocks? fill(gate, exchange, buffer),
             |staging|::Allocation::Failed { code } -> (|object|::Creation::Failed { code: code })
         }
     }
-    machine fill(gate: &|kernel|::Gate, exchange: &|operations|::Exchange, buffer: |staging|::Buffer) -> |object|::Creation reaches |kernel|::Kernel {
-        let mut backing: |staging|::Buffer = buffer;
-        let status: u64 = block write(gate, &backing, 0u64, exchange);
+    machine fill(gate: @|kernel|::Gate, exchange: @|operations|::Exchange, buffer: |staging|::Buffer) -> |object|::Creation reaches none blocks? terminates? {
+        let mutable backing: |staging|::Buffer = buffer;
+        let status: u64 = blocks? write(gate, @backing, 0u64, exchange);
         transition status == 0u64 {
-            true -> block |staging|::seal(gate, &mut backing)
-            _ -> block failed(gate, &mut backing, status)
+            true -> blocks? |staging|::seal(gate, @mutable backing),
+            _ -> blocks? failed(gate, @mutable backing, status)
         }
     }
-    machine failed(gate: &|kernel|::Gate, buffer: &mut |staging|::Buffer, code: u64) -> |object|::Creation reaches |kernel|::Kernel {
-        let ignored: u64 = block |staging|::release(gate, buffer);
+    machine failed(gate: @|kernel|::Gate, buffer: @mutable |staging|::Buffer, code: u64) -> |object|::Creation reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |staging|::release(gate, buffer);
         |object|::Creation::Failed { code: code }
     }
 }
 // This scratch frame ends before a service wait can dispatch owner control.
-public machine write(gate: &|kernel|::Gate, buffer: &|staging|::Buffer, offset: u64, exchange: &|operations|::Exchange) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine write(gate: @|kernel|::Gate, buffer: @|staging|::Buffer, offset: u64, exchange: @|operations|::Exchange) -> u64 reaches none blocks? terminates? {
     transition exchange.payload_bytes > 0u64 && exchange.payload_bytes <= 4080u64 {
-        true -> block bounded(gate, buffer, offset, exchange)
+        true -> blocks? bounded(gate, buffer, offset, exchange),
         _ -> (|kernel|::INVALID_ARGUMENT)
     }
-    machine bounded(gate: &|kernel|::Gate, buffer: &|staging|::Buffer, offset: u64, exchange: &|operations|::Exchange) -> u64 reaches |kernel|::Kernel requires exchange.payload_bytes > 0u64 && exchange.payload_bytes <= 4080u64 {
-        let mut words: [u64; 1024];
-        pack(&mut words, exchange, 0u64);
-        block |staging|::write(gate, buffer, offset, &words, exchange.payload_bytes)
+    machine bounded(gate: @|kernel|::Gate, buffer: @|staging|::Buffer, offset: u64, exchange: @|operations|::Exchange) -> u64 reaches none requires exchange.payload_bytes > 0u64 && exchange.payload_bytes <= 4080u64 blocks? terminates? {
+        let mutable words: [u64; 1024];
+        pack(@mutable words, exchange, 0u64);
+        blocks? |staging|::write(gate, buffer, offset, @words, exchange.payload_bytes)
     }
 }
-machine pack(words: &mut [u64; 1024], exchange: &|operations|::Exchange, i: u64) {
+machine pack(words: @mutable [u64; 1024], exchange: @|operations|::Exchange, i: u64) requires i <= 510u64 terminates by i -> |nat|::Nat::IncreasingTo(510u64) {
     transition i < 510u64 && i * 8u64 < exchange.payload_bytes {
-        true -> word(words, exchange, i)
+        true -> word(words, exchange, i),
         _ -> done()
     }
-    machine word(words: &mut [u64; 1024], exchange: &|operations|::Exchange, i: u64) requires i < 510u64 {
+    machine word(words: @mutable [u64; 1024], exchange: @|operations|::Exchange, i: u64) requires i < 510u64 terminates by i -> |nat|::Nat::IncreasingTo(510u64) {
         words[i] = exchange.payload[i];
         transition { _ -> pack(words, exchange, i + 1u64) }
     }
