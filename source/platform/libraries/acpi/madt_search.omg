@@ -4,36 +4,35 @@ use {omega}/language/core/nat.omg;
 use madt.omg;
 use fixed_bytes.omg;
 data SearchState [copy] { done: bool; error: u8; address: u64; cursor: u64; }
-pub machine get_mpwk_mailbox_addr(input: &[u8; 4096], length: u64) -> |fixed_bytes|::U64Result {
-    transition length <= 4096 { true -> bounded(input, length) _ -> (|fixed_bytes|::U64Result { error: 1 }) }
-    state bounded(input: &[u8; 4096], length: u64) -> |fixed_bytes|::U64Result {
+public machine get_mpwk_mailbox_addr(input: @[u8; 4096], length: u64) -> |fixed_bytes|::U64Result {
+    transition length <= 4096 { true -> bounded(input, length), _ -> (|fixed_bytes|::U64Result { error: 1, value: 0 }) }
+    machine bounded(input: @[u8; 4096], length: u64) -> |fixed_bytes|::U64Result {
         let limit: u64 = length / 2 + 1;
-        let result: |fixed_bytes|::U64Result = scan(input, length, SearchState { cursor: 44 }, 0, limit);
+        let result: |fixed_bytes|::U64Result = scan(input, length, SearchState { done: false, error: 0, address: 0, cursor: 44 }, 0, limit);
         result
     }
 }
 // Each valid entry consumes at least2 bytes. After success/error, later bounded
 // iterations preserve the result without parsing or advancing again.
-machine scan(input: &[u8; 4096], length: u64, value: SearchState, index: u64, limit: u64)
-terminates by (index, limit) -> |nat|::Nat::BoundedDistance;
--> |fixed_bytes|::U64Result {
+machine scan(input: @[u8; 4096], length: u64, value: SearchState, index: u64, limit: u64) -> |fixed_bytes|::U64Result 
+terminates by (index, limit) -> |nat|::Nat::BoundedDistance {
     let next: SearchState = step(input, length, value);
     transition index < limit {
-        true -> scan(input, length, next, index + 1, limit)
+        true -> scan(input, length, next, index + 1, limit),
         _ -> (|fixed_bytes|::U64Result { error: value.error, value: value.address })
     }
 }
-machine step(input: &[u8; 4096], length: u64, value: SearchState) -> SearchState {
-    transition value.done { true -> (value) _ -> decode(input, length, value.cursor) }
-    state decode(input: &[u8; 4096], length: u64, cursor: u64) -> SearchState {
+machine step(input: @[u8; 4096], length: u64, value: SearchState) -> SearchState {
+    transition value.done { true -> (value), _ -> decode(input, length, value.cursor) }
+    machine decode(input: @[u8; 4096], length: u64, cursor: u64) -> SearchState {
         let next: |madt|::MadtStep = |madt|::madt_next(input, length, cursor);
-        transition { next.error != 0 -> (SearchState { done: true, error: next.error })
-            next.done -> (SearchState { done: true, error: 18 }) _ -> inspect(next) }
+        transition { next.error != 0 -> (SearchState { done: true, error: next.error, address: 0, cursor: 0 }),
+            next.done -> (SearchState { done: true, error: 18, address: 0, cursor: 0 }), _ -> inspect(next) }
     }
-    state inspect(value: |madt|::MadtStep) -> SearchState {
+    machine inspect(value: |madt|::MadtStep) -> SearchState {
         transition value.entry {
-            |madt|::MadtEntry::MultiprocessorWakeup { decoded_multiprocessor_wakeup_entry } -> (SearchState { done: true, address: decoded_multiprocessor_wakeup_entry.mailbox_address })
-            _ -> (SearchState { cursor: value.next_offset })
+            |madt|::MadtEntry::MultiprocessorWakeup { decoded_multiprocessor_wakeup_entry } -> (SearchState { done: true, error: 0, address: decoded_multiprocessor_wakeup_entry.mailbox_address, cursor: 0 }),
+            _ -> (SearchState { done: false, error: 0, address: 0, cursor: value.next_offset })
         }
     }
 }

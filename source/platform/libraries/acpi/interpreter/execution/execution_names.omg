@@ -7,125 +7,123 @@ use {aml}/names.omg;
 use {aml}/namespace.omg;
 use {aml}/bytes.omg;
 use execution_model.omg;
-pub data NamedResult [copy] { outcome: |execution_model|::ExecutionOutcome; object_id: u64; entry_index: u64; path: |model|::Path; next: u64; }
-pub machine decode_outcome(value: |model|::Outcome) -> |execution_model|::ExecutionOutcome {
-    transition value { |model|::Outcome::Success -> (|execution_model|::ExecutionOutcome::Success)
-        |model|::Outcome::Truncated -> (|execution_model|::ExecutionOutcome::Truncated)
-        |model|::Outcome::Capacity -> (|execution_model|::ExecutionOutcome::Capacity)
-        |model|::Outcome::MissingObject -> (|execution_model|::ExecutionOutcome::MissingObject)
+public data NamedResult [copy] { outcome: |execution_model|::ExecutionOutcome; object_id: u64; entry_index: u64; path: |model|::Path; next: u64; }
+public machine decode_outcome(value: |model|::Outcome) -> |execution_model|::ExecutionOutcome {
+    transition value { |model|::Outcome::Success -> (|execution_model|::ExecutionOutcome::Success),
+        |model|::Outcome::Truncated -> (|execution_model|::ExecutionOutcome::Truncated),
+        |model|::Outcome::Capacity -> (|execution_model|::ExecutionOutcome::Capacity),
+        |model|::Outcome::MissingObject -> (|execution_model|::ExecutionOutcome::MissingObject),
         _ -> (|execution_model|::ExecutionOutcome::BadEncoding) }
 }
-pub machine find_named(input: &[u8; 1024], space: &|model|::Namespace, scope: |model|::Path, end: u64, at: u64) -> NamedResult {
+public machine find_named(input: @[u8; 1024], space: @|model|::Namespace, scope: |model|::Path, end: u64, at: u64) -> NamedResult {
     let name: |model|::PathResult = |names|::namestring(input, end, at);
     let outcome: |execution_model|::ExecutionOutcome = decode_outcome(name.outcome);
-    transition outcome == |execution_model|::ExecutionOutcome::Success { true -> search(space, scope, name) _ -> (NamedResult { outcome: outcome }) }
-    state search(space: &|model|::Namespace, scope: |model|::Path, name: |model|::PathResult) -> NamedResult {
+    transition outcome == |execution_model|::ExecutionOutcome::Success { true -> search(space, scope, name), _ -> (NamedResult { outcome: outcome, object_id: 0, entry_index: 0, path: |model|::Path { absolute: false, parents: 0, count: 0, segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, next: 0 }) }
+    machine search(space: @|model|::Namespace, scope: |model|::Path, name: |model|::PathResult) -> NamedResult {
         let found: |model|::Lookup = execution_lookup(space, name.value, scope);
         let outcome: |execution_model|::ExecutionOutcome = decode_outcome(found.outcome);
         transition outcome == |execution_model|::ExecutionOutcome::Success && space.object_count <= 64 && found.object < space.object_count && found.object < 64 {
-            true -> (NamedResult { object_id: found.object, entry_index: found.index, path: found.path, next: name.next })
-            _ -> (NamedResult { outcome: |execution_model|::ExecutionOutcome::MissingObject })
+            true -> (NamedResult { outcome: |execution_model|::ExecutionOutcome::Success, object_id: found.object, entry_index: found.index, path: found.path, next: name.next }),
+            _ -> (NamedResult { outcome: |execution_model|::ExecutionOutcome::MissingObject, object_id: 0, entry_index: 0, path: |model|::Path { absolute: false, parents: 0, count: 0, segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, next: 0 })
         }
     }
 }
-pub machine execution_lookup(space: &|model|::Namespace, name: |model|::Path, scope: |model|::Path) -> |model|::Lookup {
+public machine execution_lookup(space: @|model|::Namespace, name: |model|::Path, scope: |model|::Path) -> |model|::Lookup {
     let full: |model|::PathResult = |names|::resolve(name, scope);
     transition full.outcome == |model|::Outcome::Success {
-        true -> choose(space, name, scope, full.value) _ -> (|model|::Lookup { outcome: full.outcome })
+        true -> choose(space, name, scope, full.value), _ -> (|model|::Lookup { outcome: full.outcome, path: |model|::Path { absolute: false, parents: 0, count: 0, segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, index: 0, object: 0 })
     }
-    state choose(space: &|model|::Namespace, name: |model|::Path, scope: |model|::Path, full: |model|::Path) -> |model|::Lookup {
+    machine choose(space: @|model|::Namespace, name: |model|::Path, scope: |model|::Path, full: |model|::Path) -> |model|::Lookup {
         transition !name.absolute && name.parents == 0 && name.count == 1 {
-            true -> ancestors(space, name, scope) _ -> exact(space, full)
+            true -> ancestors(space, name, scope), _ -> exact(space, full)
         }
     }
-    state ancestors(space: &|model|::Namespace, name: |model|::Path, scope: |model|::Path) -> |model|::Lookup {
-        let result: |model|::Lookup = execution_name_scan(space, name, scope, 0, 17, |model|::Lookup { outcome: |model|::Outcome::MissingObject }); result
+    machine ancestors(space: @|model|::Namespace, name: |model|::Path, scope: |model|::Path) -> |model|::Lookup {
+        let result: |model|::Lookup = execution_name_scan(space, name, scope, 0, 17, |model|::Lookup { outcome: |model|::Outcome::MissingObject, path: |model|::Path { absolute: false, parents: 0, count: 0, segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, index: 0, object: 0 }); result
     }
-    state exact(space: &|model|::Namespace, full: |model|::Path) -> |model|::Lookup { let copied: |model|::Namespace = namespace_snapshot(space); let result: |model|::Lookup = |namespace|::get(copied, full); result }
+    machine exact(space: @|model|::Namespace, full: |model|::Path) -> |model|::Lookup { let copied: |model|::Namespace = namespace_snapshot(space); let result: |model|::Lookup = |namespace|::get(copied, full); result }
 }
-machine execution_name_scan(space: &|model|::Namespace, name: |model|::Path, scope: |model|::Path, index: u64, limit: u64, found: |model|::Lookup)
-terminates by (index, limit) -> |nat|::Nat::BoundedDistance;
--> |model|::Lookup {
+machine execution_name_scan(space: @|model|::Namespace, name: |model|::Path, scope: |model|::Path, index: u64, limit: u64, found: |model|::Lookup) -> |model|::Lookup 
+terminates by (index, limit) -> |nat|::Nat::BoundedDistance {
     let next: |model|::Lookup = execution_name_step(space, name, scope, found);
     let upper: |model|::PathResult = |names|::parent(scope);
     let next_scope: |model|::Path = execution_parent(scope, upper);
-    transition { next.outcome == |model|::Outcome::Success || scope.count == 0 -> (next)
-        index < limit -> execution_name_scan(space, name, next_scope, index + 1, limit, next) _ -> (next) }
+    transition { next.outcome == |model|::Outcome::Success || scope.count == 0 -> (next),
+        index < limit -> execution_name_scan(space, name, next_scope, index + 1, limit, next), _ -> (next) }
 }
-machine execution_name_step(space: &|model|::Namespace, name: |model|::Path, scope: |model|::Path, found: |model|::Lookup) -> |model|::Lookup {
-    transition found.outcome == |model|::Outcome::Success { true -> (found) _ -> seek(space, name, scope) }
-    state seek(space: &|model|::Namespace, name: |model|::Path, scope: |model|::Path) -> |model|::Lookup {
+machine execution_name_step(space: @|model|::Namespace, name: |model|::Path, scope: |model|::Path, found: |model|::Lookup) -> |model|::Lookup {
+    transition found.outcome == |model|::Outcome::Success { true -> (found), _ -> seek(space, name, scope) }
+    machine seek(space: @|model|::Namespace, name: |model|::Path, scope: |model|::Path) -> |model|::Lookup {
         let path: |model|::PathResult = |names|::resolve(name, scope);
-        transition path.outcome == |model|::Outcome::Success { true -> exact(space, path.value) _ -> (|model|::Lookup { outcome: path.outcome }) }
+        transition path.outcome == |model|::Outcome::Success { true -> exact(space, path.value), _ -> (|model|::Lookup { outcome: path.outcome, path: |model|::Path { absolute: false, parents: 0, count: 0, segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, index: 0, object: 0 }) }
     }
-    state exact(space: &|model|::Namespace, path: |model|::Path) -> |model|::Lookup { let copied: |model|::Namespace = namespace_snapshot(space); let result: |model|::Lookup = |namespace|::get(copied, path); result }
+    machine exact(space: @|model|::Namespace, path: |model|::Path) -> |model|::Lookup { let copied: |model|::Namespace = namespace_snapshot(space); let result: |model|::Lookup = |namespace|::get(copied, path); result }
 }
 machine execution_parent(scope: |model|::Path, upper: |model|::PathResult) -> |model|::Path {
-    transition upper.outcome == |model|::Outcome::Success { true -> (upper.value) _ -> (scope) }
+    transition upper.outcome == |model|::Outcome::Success { true -> (upper.value), _ -> (scope) }
 }
-pub machine parse_target(input: &[u8; 1024], space: &|model|::Namespace, frame: &mut |execution_model|::Frame) -> |execution_model|::TargetResult {
+public machine parse_target(input: @[u8; 1024], space: @|model|::Namespace, frame: @mutable |execution_model|::Frame) -> |execution_model|::TargetResult {
     let token: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
     let outcome: |execution_model|::ExecutionOutcome = decode_outcome(token.outcome);
-    transition outcome == |execution_model|::ExecutionOutcome::Success { true -> token(input, space, frame, token) _ -> (|execution_model|::TargetResult { outcome: outcome }) }
-    state token(input: &[u8; 1024], space: &|model|::Namespace, frame: &mut |execution_model|::Frame, token: |model|::Read) -> |execution_model|::TargetResult {
-        transition { token.value == 0 -> (|execution_model|::TargetResult { target: |execution_model|::Target::Null, next: token.next })
-            token.value >= 0x60 && token.value <= 0x67 -> (|execution_model|::TargetResult { target: |execution_model|::Target::Local { local_index: token.value - 0x60 }, next: token.next })
-            token.value >= 0x68 && token.value <= 0x6e -> (|execution_model|::TargetResult { target: |execution_model|::Target::Argument { argument_index: token.value - 0x68 }, next: token.next })
-            token.value == 0x5b31 -> (|execution_model|::TargetResult { target: |execution_model|::Target::Debug, next: token.next })
+    transition outcome == |execution_model|::ExecutionOutcome::Success { true -> dispatch_token(input, space, frame, token), _ -> (|execution_model|::TargetResult { outcome: outcome, target: |execution_model|::Target::Null, next: 0 }) }
+    machine dispatch_token(input: @[u8; 1024], space: @|model|::Namespace, frame: @mutable |execution_model|::Frame, token: |model|::Read) -> |execution_model|::TargetResult {
+        transition { token.value == 0 -> (|execution_model|::TargetResult { outcome: |execution_model|::ExecutionOutcome::Success, target: |execution_model|::Target::Null, next: token.next }),
+            token.value >= 0x60 && token.value <= 0x67 -> (|execution_model|::TargetResult { outcome: |execution_model|::ExecutionOutcome::Success, target: |execution_model|::Target::Local { local_index: token.value - 0x60 }, next: token.next }),
+            token.value >= 0x68 && token.value <= 0x6e -> (|execution_model|::TargetResult { outcome: |execution_model|::ExecutionOutcome::Success, target: |execution_model|::Target::Argument { argument_index: token.value - 0x68 }, next: token.next }),
+            token.value == 0x5b31 -> (|execution_model|::TargetResult { outcome: |execution_model|::ExecutionOutcome::Success, target: |execution_model|::Target::Debug, next: token.next }),
             _ -> named(input, space, frame) }
     }
-    state named(input: &[u8; 1024], space: &|model|::Namespace, frame: &mut |execution_model|::Frame) -> |execution_model|::TargetResult {
+    machine named(input: @[u8; 1024], space: @|model|::Namespace, frame: @mutable |execution_model|::Frame) -> |execution_model|::TargetResult {
         let found: NamedResult = cached_named(input, space, frame);
         |execution_model|::TargetResult { outcome: found.outcome, target: |execution_model|::Target::Named { object_id: found.object_id }, next: found.next }
     }
 }
 
-machine namespace_snapshot(space: &|model|::Namespace) -> |model|::Namespace {
+machine namespace_snapshot(space: @|model|::Namespace) -> |model|::Namespace {
     |model|::Namespace { count: space.count, object_count: space.object_count, entries: space.entries, objects: space.objects }
 }
 
 // Entries and aliases are immutable for this execution profile. Cache only the
 // resolved identity, never an object's value; Store still reads/writes live slots.
 data CacheHit [copy] { found: bool; value: |execution_model|::NameCache; }
-pub machine cached_named(input: &[u8; 1024], space: &|model|::Namespace, frame: &mut |execution_model|::Frame) -> NamedResult {
+public machine cached_named(input: @[u8; 1024], space: @|model|::Namespace, frame: @mutable |execution_model|::Frame) -> NamedResult {
     transition frame.cache_count <= 16 {
-        true -> seek(input, space, frame) _ -> (NamedResult { outcome: |execution_model|::ExecutionOutcome::InvalidState })
+        true -> seek(input, space, frame), _ -> (NamedResult { outcome: |execution_model|::ExecutionOutcome::InvalidState, object_id: 0, entry_index: 0, path: |model|::Path { absolute: false, parents: 0, count: 0, segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, next: 0 })
     }
-    state seek(input: &[u8; 1024], space: &|model|::Namespace, frame: &mut |execution_model|::Frame) -> NamedResult {
+    machine seek(input: @[u8; 1024], space: @|model|::Namespace, frame: @mutable |execution_model|::Frame) -> NamedResult {
         let hit: CacheHit = name_cache_scan(frame, frame.pc, 0, frame.cache_count);
-        transition hit.found { true -> cached(space, frame, hit.value) _ -> uncached(input, space, frame) }
+        transition hit.found { true -> cached(space, frame, hit.value), _ -> uncached(input, space, frame) }
     }
-    state cached(space: &|model|::Namespace, frame: &mut |execution_model|::Frame, value: |execution_model|::NameCache) -> NamedResult {
+    machine cached(space: @|model|::Namespace, frame: @mutable |execution_model|::Frame, value: |execution_model|::NameCache) -> NamedResult {
         let object: u64 = value.object_id; let entry: u64 = value.entry_index;
         transition value.next > frame.pc && value.next <= frame.end && object < space.object_count && space.object_count <= 64 && object < 64 && entry < space.count && space.count <= 32 && entry < 32 {
-            true -> identity(space, value, object, entry) _ -> (NamedResult { outcome: |execution_model|::ExecutionOutcome::InvalidState })
+            true -> identity(space, value, object, entry), _ -> (NamedResult { outcome: |execution_model|::ExecutionOutcome::InvalidState, object_id: 0, entry_index: 0, path: |model|::Path { absolute: false, parents: 0, count: 0, segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, next: 0 })
         }
     }
-    state identity(space: &|model|::Namespace, value: |execution_model|::NameCache, object: u64, entry: u64) -> NamedResult {
+    machine identity(space: @|model|::Namespace, value: |execution_model|::NameCache, object: u64, entry: u64) -> NamedResult {
         transition space.entries[entry].has_object && space.entries[entry].object == object {
-            true -> (NamedResult { object_id: object, entry_index: entry, path: space.entries[entry].path, next: value.next })
-            _ -> (NamedResult { outcome: |execution_model|::ExecutionOutcome::InvalidState })
+            true -> (NamedResult { outcome: |execution_model|::ExecutionOutcome::Success, object_id: object, entry_index: entry, path: space.entries[entry].path, next: value.next }),
+            _ -> (NamedResult { outcome: |execution_model|::ExecutionOutcome::InvalidState, object_id: 0, entry_index: 0, path: |model|::Path { absolute: false, parents: 0, count: 0, segments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, next: 0 })
         }
     }
-    state uncached(input: &[u8; 1024], space: &|model|::Namespace, frame: &mut |execution_model|::Frame) -> NamedResult {
+    machine uncached(input: @[u8; 1024], space: @|model|::Namespace, frame: @mutable |execution_model|::Frame) -> NamedResult {
         let value: NamedResult = find_named(input, space, frame.scope, frame.end, frame.pc);
         let index: u64 = frame.cache_count;
         transition value.outcome == |execution_model|::ExecutionOutcome::Success && index < 16 {
-            true -> remember(frame, index, value) _ -> (value)
+            true -> remember(frame, index, value), _ -> (value)
         }
     }
-    state remember(frame: &mut |execution_model|::Frame, index: u64, value: NamedResult) -> NamedResult {
+    machine remember(frame: @mutable |execution_model|::Frame, index: u64, value: NamedResult) -> NamedResult {
         frame.lookup_cache[index] = |execution_model|::NameCache { at: frame.pc, next: value.next, object_id: value.object_id, entry_index: value.entry_index };
         frame.cache_count = index + 1; value
     }
 }
-machine name_cache_scan(frame: &|execution_model|::Frame, at: u64, index: u64, limit: u64)
-terminates by (index, limit) -> |nat|::Nat::BoundedDistance;
--> CacheHit {
+machine name_cache_scan(frame: @|execution_model|::Frame, at: u64, index: u64, limit: u64) -> CacheHit 
+terminates by (index, limit) -> |nat|::Nat::BoundedDistance {
     let hit: CacheHit = name_cache_step(frame, at, index, limit);
-    transition { hit.found -> (hit) index < limit -> name_cache_scan(frame, at, index + 1, limit) _ -> (CacheHit {}) }
+    transition { hit.found -> (hit), index < limit -> name_cache_scan(frame, at, index + 1, limit), _ -> (CacheHit { found: false, value: |execution_model|::NameCache { at: 0, next: 0, object_id: 0, entry_index: 0 } }) }
 }
-machine name_cache_step(frame: &|execution_model|::Frame, at: u64, index: u64, limit: u64) -> CacheHit {
-    transition index < limit && index < 16 { true -> inspect(frame.lookup_cache[index], at) _ -> (CacheHit {}) }
-    state inspect(value: |execution_model|::NameCache, at: u64) -> CacheHit { transition value.at == at { true -> (CacheHit { found: true, value: value }) _ -> (CacheHit {}) } }
+machine name_cache_step(frame: @|execution_model|::Frame, at: u64, index: u64, limit: u64) -> CacheHit {
+    transition index < limit && index < 16 { true -> inspect(frame.lookup_cache[index], at), _ -> (CacheHit { found: false, value: |execution_model|::NameCache { at: 0, next: 0, object_id: 0, entry_index: 0 } }) }
+    machine inspect(value: |execution_model|::NameCache, at: u64) -> CacheHit { transition value.at == at { true -> (CacheHit { found: true, value: value }), _ -> (CacheHit { found: false, value: |execution_model|::NameCache { at: 0, next: 0, object_id: 0, entry_index: 0 } }) } }
 }

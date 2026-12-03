@@ -3,81 +3,79 @@
 // in one retained method span, not executable machine addresses.
 use {omega}/language/core/nat.omg;
 use execution_model.omg;
-use {aml}/model.omg;
-use {integer_helpers}/integers.omg;
-pub machine return_operand(frame:&mut |execution_model|::Frame,value:|execution_model|::Operand)->|execution_model|::ExecutionOutcome {
+public machine return_operand(frame:@mutable |execution_model|::Frame,value:|execution_model|::Operand)->|execution_model|::ExecutionOutcome {
     frame.returned=true;frame.has_return_value=true;frame.return_value=value;
     frame.operation_count=0;frame.block_count=0;|execution_model|::ExecutionOutcome::Success
 }
-pub machine enter_block(frame: &mut |execution_model|::Frame, start: u64, end: u64, after: u64, looping: bool, predicate: u64) -> |execution_model|::ExecutionOutcome {
-    transition frame.block_count < 8 { true -> bounds(frame, start, end, after, looping, predicate) _ -> (|execution_model|::ExecutionOutcome::Depth) }
-    state bounds(frame: &mut |execution_model|::Frame, start: u64, end: u64, after: u64, looping: bool, predicate: u64) -> |execution_model|::ExecutionOutcome {
+public machine enter_block(frame: @mutable |execution_model|::Frame, start: u64, end: u64, after: u64, looping: bool, predicate: u64) -> |execution_model|::ExecutionOutcome {
+    transition frame.block_count < 8 { true -> bounds(frame, start, end, after, looping, predicate), _ -> (|execution_model|::ExecutionOutcome::Depth) }
+    machine bounds(frame: @mutable |execution_model|::Frame, start: u64, end: u64, after: u64, looping: bool, predicate: u64) -> |execution_model|::ExecutionOutcome {
     transition frame.body.start <= start && start <= end && end <= after && after <= frame.end && frame.end <= frame.body.end && frame.body.end <= 1024 {
-        true -> loop_bounds(frame, start, end, after, looping, predicate)
+        true -> loop_bounds(frame, start, end, after, looping, predicate),
         _ -> (|execution_model|::ExecutionOutcome::InvalidState)
     }
     }
-    state loop_bounds(frame: &mut |execution_model|::Frame, start: u64, end: u64, after: u64, looping: bool, predicate: u64) -> |execution_model|::ExecutionOutcome {
+    machine loop_bounds(frame: @mutable |execution_model|::Frame, start: u64, end: u64, after: u64, looping: bool, predicate: u64) -> |execution_model|::ExecutionOutcome {
         transition !looping || (predicate >= frame.body.start && predicate < start) {
-            true -> push(frame, start, end, after, looping, predicate) _ -> (|execution_model|::ExecutionOutcome::InvalidState)
+            true -> push(frame, start, end, after, looping, predicate), _ -> (|execution_model|::ExecutionOutcome::InvalidState)
         }
     }
-    state push(frame: &mut |execution_model|::Frame, start: u64, end: u64, after: u64, looping: bool, predicate: u64) -> |execution_model|::ExecutionOutcome {
+    machine push(frame: @mutable |execution_model|::Frame, start: u64, end: u64, after: u64, looping: bool, predicate: u64) -> |execution_model|::ExecutionOutcome {
         let index: u64 = frame.block_count;
-        transition index < 8 { true -> store(frame, index, start, end, after, looping, predicate) _ -> (|execution_model|::ExecutionOutcome::Depth) }
+        transition index < 8 { true -> store(frame, index, start, end, after, looping, predicate), _ -> (|execution_model|::ExecutionOutcome::Depth) }
     }
-    state store(frame: &mut |execution_model|::Frame, index: u64, start: u64, end: u64, after: u64, looping: bool, predicate: u64) -> |execution_model|::ExecutionOutcome {
+    machine store(frame: @mutable |execution_model|::Frame, index: u64, start: u64, end: u64, after: u64, looping: bool, predicate: u64) -> |execution_model|::ExecutionOutcome {
         frame.blocks[index] = |execution_model|::Block { looping: looping, parent_end: frame.end, after: after, predicate: predicate, end: end };
         frame.block_count = index + 1; frame.pc = start; frame.end = end;
         |execution_model|::ExecutionOutcome::Success
     }
 }
-pub machine finish_block(frame: &mut |execution_model|::Frame) -> |execution_model|::ExecutionOutcome {
-    transition { frame.operation_count != 0 -> (|execution_model|::ExecutionOutcome::Truncated)
-        frame.pc != frame.end -> (|execution_model|::ExecutionOutcome::InvalidState)
-        frame.block_count == 0 -> finish_method(frame)
-        frame.block_count <= 8 -> pop(frame, frame.block_count - 1)
+public machine finish_block(frame: @mutable |execution_model|::Frame) -> |execution_model|::ExecutionOutcome {
+    let count: u64 = frame.block_count;
+    transition { frame.operation_count != 0 -> (|execution_model|::ExecutionOutcome::Truncated),
+        frame.pc != frame.end -> (|execution_model|::ExecutionOutcome::InvalidState),
+        count == 0 -> finish_method(frame),
+        count <= 8 -> pop(frame, count - 1),
         _ -> (|execution_model|::ExecutionOutcome::InvalidState) }
-    state finish_method(frame: &mut |execution_model|::Frame) -> |execution_model|::ExecutionOutcome {
+    machine finish_method(frame: @mutable |execution_model|::Frame) -> |execution_model|::ExecutionOutcome {
         frame.returned = true; frame.has_return_value=false;frame.return_value = |execution_model|::Operand::Uninitialized; |execution_model|::ExecutionOutcome::Success
     }
-    state pop(frame: &mut |execution_model|::Frame, index: u64) -> |execution_model|::ExecutionOutcome {
-        transition index < 8 { true -> selected(frame, index) _ -> (|execution_model|::ExecutionOutcome::InvalidState) }
+    machine pop(frame: @mutable |execution_model|::Frame, index: u64) -> |execution_model|::ExecutionOutcome {
+        transition index < 8 { true -> selected(frame, index), _ -> (|execution_model|::ExecutionOutcome::InvalidState) }
     }
-    state selected(frame: &mut |execution_model|::Frame, index: u64) -> |execution_model|::ExecutionOutcome {
+    machine selected(frame: @mutable |execution_model|::Frame, index: u64) -> |execution_model|::ExecutionOutcome {
         let saved: |execution_model|::Block = frame.blocks[index];
-        transition saved.looping { true -> repeat(frame, index, saved) _ -> resume(frame, index, saved) }
+        transition saved.looping { true -> repeat(frame, index, saved), _ -> resume(frame, index, saved) }
     }
-    state repeat(frame: &mut |execution_model|::Frame, index: u64, saved: |execution_model|::Block) -> |execution_model|::ExecutionOutcome {
+    machine repeat(frame: @mutable |execution_model|::Frame, index: u64, saved: |execution_model|::Block) -> |execution_model|::ExecutionOutcome {
         frame.block_count = index; frame.pc = saved.predicate; frame.end = saved.parent_end; |execution_model|::ExecutionOutcome::Success
     }
-    state resume(frame: &mut |execution_model|::Frame, index: u64, saved: |execution_model|::Block) -> |execution_model|::ExecutionOutcome {
+    machine resume(frame: @mutable |execution_model|::Frame, index: u64, saved: |execution_model|::Block) -> |execution_model|::ExecutionOutcome {
         frame.block_count = index; frame.pc = saved.after; frame.end = saved.parent_end; |execution_model|::ExecutionOutcome::Success
     }
 }
-pub machine leave_loop(frame: &mut |execution_model|::Frame, again: bool) -> |execution_model|::ExecutionOutcome {
+public machine leave_loop(frame: @mutable |execution_model|::Frame, again: bool) -> |execution_model|::ExecutionOutcome {
     transition frame.operation_count == 0 && frame.block_count <= 8 {
-        true -> search(frame, again) _ -> (|execution_model|::ExecutionOutcome::InvalidState)
+        true -> search(frame, again), _ -> (|execution_model|::ExecutionOutcome::InvalidState)
     }
-    state search(frame: &mut |execution_model|::Frame, again: bool) -> |execution_model|::ExecutionOutcome {
+    machine search(frame: @mutable |execution_model|::Frame, again: bool) -> |execution_model|::ExecutionOutcome {
         let found: u64 = loop_index(frame, 0, frame.block_count, 8);
-        transition found < 8 { true -> selected(frame, again, found) _ -> (|execution_model|::ExecutionOutcome::ControlOutsideLoop) }
+        transition found < 8 { true -> selected(frame, again, found), _ -> (|execution_model|::ExecutionOutcome::ControlOutsideLoop) }
     }
-    state selected(frame: &mut |execution_model|::Frame, again: bool, index: u64) -> |execution_model|::ExecutionOutcome {
+    machine selected(frame: @mutable |execution_model|::Frame, again: bool, index: u64) -> |execution_model|::ExecutionOutcome {
         let saved: |execution_model|::Block = frame.blocks[index];
         frame.block_count = index; frame.end = saved.parent_end;
-        transition again { true -> repeat(frame, saved) _ -> resume(frame, saved) }
+        transition again { true -> repeat(frame, saved), _ -> resume(frame, saved) }
     }
-    state repeat(frame: &mut |execution_model|::Frame, saved: |execution_model|::Block) -> |execution_model|::ExecutionOutcome { frame.pc = saved.predicate; |execution_model|::ExecutionOutcome::Success }
-    state resume(frame: &mut |execution_model|::Frame, saved: |execution_model|::Block) -> |execution_model|::ExecutionOutcome { frame.pc = saved.after; |execution_model|::ExecutionOutcome::Success }
+    machine repeat(frame: @mutable |execution_model|::Frame, saved: |execution_model|::Block) -> |execution_model|::ExecutionOutcome { frame.pc = saved.predicate; |execution_model|::ExecutionOutcome::Success }
+    machine resume(frame: @mutable |execution_model|::Frame, saved: |execution_model|::Block) -> |execution_model|::ExecutionOutcome { frame.pc = saved.after; |execution_model|::ExecutionOutcome::Success }
 }
-machine loop_index(frame: &|execution_model|::Frame, index: u64, limit: u64, found: u64)
-terminates by (index, limit) -> |nat|::Nat::BoundedDistance;
--> u64 {
+machine loop_index(frame: @|execution_model|::Frame, index: u64, limit: u64, found: u64) -> u64 
+terminates by (index, limit) -> |nat|::Nat::BoundedDistance {
     let next: u64 = loop_step(frame, index, limit, found);
-    transition index < limit { true -> loop_index(frame, index + 1, limit, next) _ -> (found) }
+    transition index < limit { true -> loop_index(frame, index + 1, limit, next), _ -> (found) }
 }
-machine loop_step(frame: &|execution_model|::Frame, index: u64, limit: u64, found: u64) -> u64 {
-    transition index < limit && index < 8 { true -> inspect(frame.blocks[index], index, found) _ -> (found) }
-    state inspect(saved: |execution_model|::Block, index: u64, found: u64) -> u64 { transition saved.looping { true -> (index) _ -> (found) } }
+machine loop_step(frame: @|execution_model|::Frame, index: u64, limit: u64, found: u64) -> u64 {
+    transition index < limit && index < 8 { true -> inspect(frame.blocks[index], index, found), _ -> (found) }
+    machine inspect(saved: |execution_model|::Block, index: u64, found: u64) -> u64 { transition saved.looping { true -> (index), _ -> (found) } }
 }

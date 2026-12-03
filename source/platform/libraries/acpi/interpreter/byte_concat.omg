@@ -6,71 +6,71 @@ use {omega}/language/core/nat.omg;
 use integers.omg;
 use conversions.omg;
 // Returns output length in value; remainder stays zero. Failure changes no bytes.
-pub machine concat_integers(size:|integers|::IntegerSize,left:u64,right:u64,output:&mut [u8;256],capacity:u64)->|integers|::IntegerResult {
+public machine concat_integers(size:|integers|::IntegerSize,left:u64,right:u64,output:@mutable [u8;256],capacity:u64)->|integers|::IntegerResult {
  let bits:u64=|integers|::integer_bits(size);
- transition capacity<=256 && bits<=64 {true -> room(size,left,right,output,capacity,bits/8) _ -> (|integers|::IntegerResult{error:4})}
- state room(size:|integers|::IntegerSize,left:u64,right:u64,output:&mut [u8;256],capacity:u64,width:u64) {
-  transition width<=8 && capacity>=width*2 {true -> convert(size,left,right,output,capacity,width) _ -> (|integers|::IntegerResult{error:4})}
+ transition capacity<=256 && bits<=64 {true -> room(size,left,right,output,capacity,bits/8), _ -> (|integers|::IntegerResult { error: 4, value: 0, remainder: 0 })}
+ machine room(size:|integers|::IntegerSize,left:u64,right:u64,output:@mutable [u8;256],capacity:u64,width:u64) -> |integers|::IntegerResult {
+  transition width<=8 && capacity>=width*2 {true -> convert(size,left,right,output,capacity,width), _ -> (|integers|::IntegerResult { error: 4, value: 0, remainder: 0 })}
  }
- state convert(size:|integers|::IntegerSize,left:u64,right:u64,output:&mut [u8;256],capacity:u64,width:u64) {
-  let mut a:[u8;256];let mut b:[u8;256];
-  let first:|integers|::IntegerResult=|conversions|::integer_to_buffer(size,left,&mut a);
-  let second:|integers|::IntegerResult=|conversions|::integer_to_buffer(size,right,&mut b);
-  let result:|integers|::IntegerResult=concat_buffers(&a,width,&b,width,output,capacity);result
+ machine convert(size:|integers|::IntegerSize,left:u64,right:u64,output:@mutable [u8;256],capacity:u64,width:u64) -> |integers|::IntegerResult {
+  let mutable a:[u8;256];let mutable b:[u8;256];
+  let first:|integers|::IntegerResult=|conversions|::integer_to_buffer(size,left,@mutable a);
+  let second:|integers|::IntegerResult=|conversions|::integer_to_buffer(size,right,@mutable b);
+  let result:|integers|::IntegerResult=concat_buffers(@a,width,@b,width,output,capacity);result
  }
 }
 // Source/destination are distinct borrows; no overlapping in-place copy API.
-pub machine concat_buffers(left:&[u8;256],a:u64,right:&[u8;256],b:u64,output:&mut [u8;256],capacity:u64)->|integers|::IntegerResult {
- transition a<=256 && b<=256 && capacity<=256 {true -> left_room(left,a,right,b,output,capacity) _ -> (|integers|::IntegerResult{error:4})}
- state left_room(left:&[u8;256],a:u64,right:&[u8;256],b:u64,output:&mut [u8;256],capacity:u64) {
-  transition a<=capacity {true -> right_room(left,a,right,b,output,capacity) _ -> (|integers|::IntegerResult{error:4})}
+public machine concat_buffers(left:@[u8;256],a:u64,right:@[u8;256],b:u64,output:@mutable [u8;256],capacity:u64)->|integers|::IntegerResult {
+ transition a<=256 && b<=256 && capacity<=256 {true -> left_room(left,a,right,b,output,capacity), _ -> (|integers|::IntegerResult { error: 4, value: 0, remainder: 0 })}
+ machine left_room(left:@[u8;256],a:u64,right:@[u8;256],b:u64,output:@mutable [u8;256],capacity:u64) -> |integers|::IntegerResult {
+  transition a<=capacity {true -> right_room(left,a,right,b,output,capacity), _ -> (|integers|::IntegerResult { error: 4, value: 0, remainder: 0 })}
  }
- state right_room(left:&[u8;256],a:u64,right:&[u8;256],b:u64,output:&mut [u8;256],capacity:u64) {
-  transition b<=capacity-a {true -> copy(left,a,right,b,output) _ -> (|integers|::IntegerResult{error:4})}
+ machine right_room(left:@[u8;256],a:u64,right:@[u8;256],b:u64,output:@mutable [u8;256],capacity:u64) -> |integers|::IntegerResult {
+  transition b<=capacity-a {true -> copy(left,a,right,b,output), _ -> (|integers|::IntegerResult { error: 4, value: 0, remainder: 0 })}
  }
- state copy(left:&[u8;256],a:u64,right:&[u8;256],b:u64,output:&mut [u8;256]) {
-  transition a<=256 && b<=256 {true -> append(left,a,right,b,output) _ -> (|integers|::IntegerResult{error:4})}
+ machine copy(left:@[u8;256],a:u64,right:@[u8;256],b:u64,output:@mutable [u8;256]) -> |integers|::IntegerResult {
+  transition a<=256 && b<=256 {true -> append(left,a,right,b,output), _ -> (|integers|::IntegerResult { error: 4, value: 0, remainder: 0 })}
  }
- state append(left:&[u8;256],a:u64,right:&[u8;256],b:u64,output:&mut [u8;256]) {
+ machine append(left:@[u8;256],a:u64,right:@[u8;256],b:u64,output:@mutable [u8;256]) -> |integers|::IntegerResult {
   _ = concat_copy_scan(left,output,0,0,a);
   _ = concat_copy_scan(right,output,a,0,b);
-  |integers|::IntegerResult{value:a+b}
+  |integers|::IntegerResult { error: 0, value: a+b, remainder: 0 }
  }
 }
 // Order: logical extents/capacity domain, both entire ASCII extents, combined fit.
 // Logical strings exclude NUL; no output terminator is appended.
-pub machine concat_strings(left:&[u8;256],a:u64,right:&[u8;256],b:u64,output:&mut [u8;256],capacity:u64)->|integers|::IntegerResult {
- transition a<=256 && b<=256 && capacity<=256 {true -> validate(left,a,right,b,output,capacity) _ -> (|integers|::IntegerResult{error:4})}
- state validate(left:&[u8;256],a:u64,right:&[u8;256],b:u64,output:&mut [u8;256],capacity:u64) {
+public machine concat_strings(left:@[u8;256],a:u64,right:@[u8;256],b:u64,output:@mutable [u8;256],capacity:u64)->|integers|::IntegerResult {
+ transition a<=256 && b<=256 && capacity<=256 {true -> validate(left,a,right,b,output,capacity), _ -> (|integers|::IntegerResult { error: 4, value: 0, remainder: 0 })}
+ machine validate(left:@[u8;256],a:u64,right:@[u8;256],b:u64,output:@mutable [u8;256],capacity:u64) -> |integers|::IntegerResult {
   let first:bool=concat_ascii_scan(left,0,a,true);let second:bool=concat_ascii_scan(right,0,b,true);
-  transition first && second {true -> append(left,a,right,b,output,capacity) _ -> (|integers|::IntegerResult{error:7})}
+  transition first && second {true -> append(left,a,right,b,output,capacity), _ -> (|integers|::IntegerResult { error: 7, value: 0, remainder: 0 })}
  }
- state append(left:&[u8;256],a:u64,right:&[u8;256],b:u64,output:&mut [u8;256],capacity:u64) {
+ machine append(left:@[u8;256],a:u64,right:@[u8;256],b:u64,output:@mutable [u8;256],capacity:u64) -> |integers|::IntegerResult {
   let result:|integers|::IntegerResult=concat_buffers(left,a,right,b,output,capacity);result
  }
 }
-machine concat_ascii_scan(input:&[u8;256],index:u64,limit:u64,prior:bool)
-terminates by (index,limit)->|nat|::Nat::BoundedDistance;
-->bool {
+machine concat_ascii_scan(input:@[u8;256],index:u64,limit:u64,prior:bool) ->bool 
+terminates by (index,limit)->|nat|::Nat::BoundedDistance {
  let current:bool=concat_ascii_byte(input,index,limit);
- transition index<limit {true -> concat_ascii_scan(input,index+1,limit,prior && current) _ -> (prior)}
+ transition index<limit {true -> concat_ascii_scan(input,index+1,limit,prior && current), _ -> (prior)}
 }
-machine concat_ascii_byte(input:&[u8;256],index:u64,limit:u64)->bool {
- transition index<limit && index<256 {true -> (input[index]!=0 && input[index]<128) _ -> (true)}
+machine concat_ascii_byte(input:@[u8;256],index:u64,limit:u64)->bool {
+ transition index<limit && index<256 {true -> (input[index]!=0 && input[index]<128), _ -> (true)}
 }
-machine concat_copy_scan(input:&[u8;256],output:&mut [u8;256],start:u64,index:u64,limit:u64)
-terminates by (index,limit)->|nat|::Nat::BoundedDistance;
-->u8 {
+machine concat_copy_scan(input:@[u8;256],output:@mutable [u8;256],start:u64,index:u64,limit:u64) ->u8 
+terminates by (index,limit)->|nat|::Nat::BoundedDistance {
  _ = concat_copy_byte(input,output,start,index,limit);
- transition index<limit {true -> concat_copy_scan(input,output,start,index+1,limit) _ -> (0)}
+ transition index<limit {true -> concat_copy_scan(input,output,start,index+1,limit), _ -> (0)}
 }
-machine concat_copy_byte(input:&[u8;256],output:&mut [u8;256],start:u64,index:u64,limit:u64)->u8 {
- transition start<=256 && index<limit && index<256 {true -> extent(input,output,start,index) _ -> (0)}
- state extent(input:&[u8;256],output:&mut [u8;256],start:u64,index:u64) {
-  transition index<256-start {true -> store(input,output,start+index,index) _ -> (0)}
+machine concat_copy_byte(input:@[u8;256],output:@mutable [u8;256],start:u64,index:u64,limit:u64)->u8 {
+ transition start<=256 && index<limit && index<256 {true -> extent(input,output,start,index), _ -> (0)}
+ machine extent(input:@[u8;256],output:@mutable [u8;256],start:u64,index:u64) -> u8
+  requires start<=256 && index<256
+ {
+  let destination:u64=start+index;
+  transition { destination<256 && index<256 -> write(input,output,destination,index), _ -> (0) }
  }
- state store(input:&[u8;256],output:&mut [u8;256],destination:u64,index:u64) {
-  transition destination<256 && index<256 {true -> write(input,output,destination,index) _ -> (0)}
- }
- state write(input:&[u8;256],output:&mut [u8;256],destination:u64,index:u64) {output[destination]=input[index];0}
+ machine write(input:@[u8;256],output:@mutable [u8;256],destination:u64,index:u64) -> u8
+  requires destination<256 && index<256
+ {output[destination]=input[index];0}
 }
