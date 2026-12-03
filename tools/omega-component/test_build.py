@@ -99,6 +99,47 @@ class BuildTests(unittest.TestCase):
                     process.kill()
                     process.communicate()
 
+    def test_build_manifest_packages_a_single_shared_library_without_omega_program(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            app = root / 'source/distribution/app'
+            app.mkdir(parents=True)
+            (app / 'build.omg').write_text('shared')
+            (app / 'main.omg').write_text('export')
+            compiler = root / 'omega'
+            compiler.write_bytes(b'compiler')
+            output = root / 'build/omega-component/distribution/app'
+            missing = subprocess.CalledProcessError(
+                2, ['omega', '--build-profile'], stderr='unrecognized option `--build-profile`')
+
+            def emit(files):
+                def run(args, **_kwargs):
+                    native = output / 'native'
+                    native.mkdir(exist_ok=True)
+                    for name, data in files.items():
+                        (native / name).write_bytes(data)
+                    return subprocess.CompletedProcess(args, 0)
+                return run
+
+            with patch.object(build, 'ROOT', root), \
+                    patch.object(build.subprocess, 'check_output', side_effect=[
+                        missing, 'omega packages update [args]\nomega build <root.omg>', 'omega 0.1.0-dev\n']), \
+                    patch.object(build.process, 'run', side_effect=emit({'libapp.so': b'shared'})) as invoke, \
+                    patch.object(build, 'component', return_value=(b'checked code', ('omega_app_step', 0))):
+                actual, _ = build.prepare(app, compiler)
+                self.assertEqual(actual, output)
+                self.assertEqual(invoke.call_count, 1)
+                self.assertEqual(invoke.call_args.args[0][1], 'build')
+                self.assertEqual((output / 'app.bin').read_bytes(), b'checked code')
+
+            with patch.object(build, 'ROOT', root), \
+                    patch.object(build.subprocess, 'check_output', side_effect=[
+                        missing, 'omega packages update [args]\nomega build <root.omg>', 'omega 0.1.0-dev\n']), \
+                    patch.object(build.process, 'run', side_effect=emit({'a.so': b'1', 'b.so': b'2'})):
+                (output / 'receipt.json').unlink()
+                with self.assertRaisesRegex(ValueError, 'exactly one local .so'):
+                    build.prepare(app, compiler)
+
 
 if __name__ == '__main__':
     unittest.main()

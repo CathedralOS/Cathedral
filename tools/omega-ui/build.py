@@ -88,10 +88,15 @@ def prepare(compiler=None):
     for name in ('layout', 'frame'):
         project = library / 'tests/native_component' / name
         directory = OUTPUT / name
-        for step, arguments in (
-            ('review', [*cli.update, '--project', str(project), '--target', 'linux_x86_64']),
-            ('compile', cli.compile(project, directory, target='linux_x86_64')),
-        ):
+        steps = (
+            (('compile', cli.compile(project, directory, target='linux_x86_64')),)
+            if cli.build_manifest
+            else (
+                ('review', [*cli.update, '--project', str(project), '--target', 'linux_x86_64']),
+                ('compile', cli.compile(project, directory, target='linux_x86_64')),
+            )
+        )
+        for step, arguments in steps:
             with (OUTPUT / f'{name}-{step}.log').open('w', encoding='utf-8') as log:
                 result = process.run([str(compiler), *arguments], cwd=project, stdout=log, stderr=subprocess.STDOUT)
             if result.returncode:

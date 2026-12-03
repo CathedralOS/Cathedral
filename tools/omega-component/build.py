@@ -55,21 +55,36 @@ def prepare_locked(source, compiler, output):
         if saved['inputs'] == before and all((output / name).is_file() and digest(output / name) == value for name, value in saved['outputs'].items()):
             return output, roots | paths
     output.mkdir(parents=True, exist_ok=True)
-    for step, args in (
-        ('review', [*cli.update, '--project', str(source), '--target', 'linux_x86_64', '--offline']),
-        ('compile', cli.compile(source, output / 'native', target='linux_x86_64')),
-    ):
+    native = output / 'native'
+    if native.exists():
+        shutil.rmtree(native)
+    steps = (
+        (('compile', cli.compile(source, native, target='linux_x86_64')),)
+        if cli.build_manifest
+        else (
+            ('review', [*cli.update, '--project', str(source), '--target', 'linux_x86_64', '--offline']),
+            ('compile', cli.compile(source, native, target='linux_x86_64')),
+        )
+    )
+    for step, args in steps:
         log = output / (step + '.log')
         with log.open('w', encoding='utf-8') as stream:
             result = process.run([str(compiler), *args], cwd=source, stdout=stream, stderr=subprocess.STDOUT)
         if result.returncode:
             raise RuntimeError(f'{step} failed: {log}')
-    needed = Elf((output / 'native/omega-program').read_bytes(), 2).needed()
-    dependency = needed[0].decode() if len(needed) == 1 else ''
-    filename = dependency.removeprefix('$ORIGIN/')
-    if not filename or Path(filename).name != filename or dependency != '$ORIGIN/' + filename:
-        raise ValueError('app must select exactly one local component')
-    binary = output / 'native' / filename
+    program = native / 'omega-program'
+    if program.is_file():
+        needed = Elf(program.read_bytes(), 2).needed()
+        dependency = needed[0].decode() if len(needed) == 1 else ''
+        filename = dependency.removeprefix('$ORIGIN/')
+        if not filename or Path(filename).name != filename or dependency != '$ORIGIN/' + filename:
+            raise ValueError('app must select exactly one local component')
+        binary = native / filename
+    else:
+        libraries = sorted(native.glob('*.so'))
+        if len(libraries) != 1:
+            raise ValueError('shared-library consumer must emit exactly one local .so component')
+        binary = libraries[0]
     body, (symbol, entry) = component(binary.read_bytes())
     blob = output / 'app.bin'
     blob.write_bytes(body)
