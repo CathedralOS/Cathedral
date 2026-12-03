@@ -1,0 +1,45 @@
+// Mixed waits observe pending state without consuming it. Subscriptions carry
+// no authority and disappear before task-slot reuse. Held grants pin objects.
+use {cathedral_kernel_contracts}/user.omg;
+use table.omg;
+
+public machine notifications_ready(n: @|table|::Notifications, task: u64, handle: u64) -> |table|::ReadyOutcome reaches none {
+    transition |table|::check_right(n, task, handle, |table|::Right::Wait) {
+        |table|::LookupOutcome::Err { code } -> (|table|::ReadyOutcome::Err { code: code }),
+        |table|::LookupOutcome::Ok { slot, grant } -> read_pending(n, grant.object)
+    }
+    machine read_pending(n: @|table|::Notifications, obj_idx: u64) -> |table|::ReadyOutcome reaches none {
+        transition obj_idx < |table|::MAX_OBJECTS {
+            true -> get_p(n, obj_idx),
+            _ -> (|table|::ReadyOutcome::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+    machine get_p(n: @|table|::Notifications, obj_idx: u64) -> |table|::ReadyOutcome
+    requires obj_idx < |table|::MAX_OBJECTS
+    reaches none {
+        |table|::ReadyOutcome::Ok { pending: n.objects[obj_idx].pending }
+    }
+}
+
+public machine notifications_observe(n: @mutable |table|::Notifications, task: u64, handle: u64) -> |table|::StatusOutcome reaches none {
+    transition |table|::check_right(n, task, handle, |table|::Right::Wait) {
+        |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+        |table|::LookupOutcome::Ok { slot, grant } -> set_obs(n, task, grant.object)
+    }
+    machine set_obs(n: @mutable |table|::Notifications, task: u64, obj_idx: u64) -> |table|::StatusOutcome reaches none {
+        transition {
+            task < |table|::MAX_TASKS && obj_idx < |table|::MAX_OBJECTS -> write_obs(n, task, obj_idx),
+            _ -> (|table|::StatusOutcome::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+    machine write_obs(n: @mutable |table|::Notifications, task: u64, obj_idx: u64) -> |table|::StatusOutcome
+    requires task < |table|::MAX_TASKS && obj_idx < |table|::MAX_OBJECTS
+    reaches none {
+        n.objects[obj_idx].observers = n.objects[obj_idx].observers | |table|::task_bit(task);
+        |table|::StatusOutcome::Ok
+    }
+}
+
+public machine notifications_unobserve(n: @mutable |table|::Notifications, task: u64) reaches none {
+    |table|::unobserve_task(n, task);
+}
