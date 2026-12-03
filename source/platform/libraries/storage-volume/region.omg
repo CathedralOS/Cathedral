@@ -1,0 +1,124 @@
+// Bounded byte/sector translation state matching source-rs/platform/libraries/storage-volume/region.rs.
+// Validates the whole range before any IO; aligned multi-sector spans dispatch as batches,
+// partial-sector writes preserve neighboring bytes via read-modify-write, and any write or
+// flush failure latches `failed = true` until device recovery and reopen.
+use {block}/device.omg;
+use error.omg;
+
+public data BlockRegion [copy] {
+    start: u64;
+    bytes: u64;
+    failed: bool;
+}
+
+public data OpenOutcome [copy] {
+    case Opened(region: BlockRegion);
+    case Err(error: |error|::VolumeError);
+}
+
+public data IoCheck [copy] {
+    case Allowed;
+    case Err(error: |error|::VolumeError);
+}
+
+public data StepPlan [copy] {
+    case AlignedBatch(start_sector: u64, sector_count: u64, byte_count: u64);
+    case PartialSector(sector: u64, within: u64, byte_count: u64, needs_rmw: bool);
+}
+
+public machine open(device_sectors: u64, start: u64, bytes: u64) -> OpenOutcome reaches none {
+    // Reject device sector count that overflows u64 when multiplied by 512.
+    let max_sectors: u64 = 0xffffffffffffffffu64 / |device|::SECTOR;
+    transition bytes == 0u64
+        || (start & 511u64) != 0u64
+        || (bytes & 511u64) != 0u64
+        || device_sectors > max_sectors {
+        true -> invalid(),
+        _ -> check_end(device_sectors, start, bytes)
+    }
+    machine check_end(device_sectors: u64, start: u64, bytes: u64) -> OpenOutcome
+    requires device_sectors <= 0xffffffffffffffffu64 / 512u64
+    reaches none {
+        let extent: u64 = device_sectors * |device|::SECTOR;
+        transition start > extent {
+            true -> invalid(),
+            _ -> check_fits(start, bytes, extent)
+        }
+    }
+    machine check_fits(start: u64, bytes: u64, extent: u64) -> OpenOutcome
+    requires start <= extent
+    reaches none {
+        transition bytes > extent - start {
+            true -> invalid(),
+            _ -> (OpenOutcome::Opened {
+                region: BlockRegion { start: start, bytes: bytes, failed: false }
+            })
+        }
+    }
+    machine invalid() -> OpenOutcome reaches none {
+        OpenOutcome::Err { error: |error|::VolumeError::Invalid { reason: |error|::InvalidReason::UnalignedOrOutOfDevice } }
+    }
+}
+
+public machine check_io(region: @BlockRegion, offset: u64, count: u64) -> IoCheck reaches none {
+    transition {
+        region.failed -> (IoCheck::Err { error: |error|::VolumeError::Failed }),
+        offset > region.bytes -> invalid(),
+        _ -> check_len(region.bytes, offset, count)
+    }
+    machine check_len(limit: u64, offset: u64, count: u64) -> IoCheck
+    requires offset <= limit
+    reaches none {
+        transition count > limit - offset {
+            true -> invalid(),
+            _ -> (IoCheck::Allowed)
+        }
+    }
+    machine invalid() -> IoCheck reaches none {
+        IoCheck::Err { error: |error|::VolumeError::Invalid { reason: |error|::InvalidReason::IoExceedsRegion } }
+    }
+}
+
+public machine mark_failed(region: @mutable BlockRegion) reaches none {
+    region.failed = true;
+}
+
+public machine plan_step(region: @BlockRegion, offset: u64, remaining: u64) -> StepPlan
+requires remaining >= 1u64 && offset <= region.bytes && remaining <= region.bytes - offset
+    && region.start <= 0xffffffffffffffffu64 - region.bytes
+    && offset <= 0xffffffffffffffffu64 - region.start
+reaches none {
+    let physical: u64 = region.start + offset;
+    let within: u64 = physical & 511u64;
+    let sector: u64 = physical / |device|::SECTOR;
+    transition within == 0u64 && remaining >= |device|::SECTOR {
+        true -> aligned(sector, remaining),
+        _ -> partial(sector, within, remaining)
+    }
+    machine aligned(sector: u64, remaining: u64) -> StepPlan
+    requires remaining >= 512u64
+    reaches none {
+        let sector_count: u64 = remaining / |device|::SECTOR;
+        StepPlan::AlignedBatch {
+            start_sector: sector,
+            sector_count: sector_count,
+            byte_count: sector_count * |device|::SECTOR,
+        }
+    }
+    machine partial(sector: u64, within: u64, remaining: u64) -> StepPlan
+    requires within < 512u64 && remaining >= 1u64
+    reaches none {
+        let room: u64 = |device|::SECTOR - within;
+        let count: u64 = min_u64(remaining, room);
+        let needs_rmw: bool = within != 0u64 || count != |device|::SECTOR;
+        StepPlan::PartialSector {
+            sector: sector,
+            within: within,
+            byte_count: count,
+            needs_rmw: needs_rmw,
+        }
+    }
+    machine min_u64(a: u64, b: u64) -> u64 reaches none {
+        transition a <= b { true -> (a), _ -> (b) }
+    }
+}
