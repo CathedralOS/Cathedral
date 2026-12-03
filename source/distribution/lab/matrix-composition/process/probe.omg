@@ -9,87 +9,94 @@ use {runtime}/kernel.omg;
 use {runtime}/server/main.omg as server_main;
 use {runtime}/waiting.omg;
 
+public domain u64::ProbeSlot requires self <= 2u64;
+machine probe_slot(value: u64 in ProbeSlot) -> u64 ensures result <= 2u64 { value as - ProbeSlot }
+
 public data Probe {
     active: bool;
     ticket: |server_main|::Ticket;
-    slot: u64 [0..=2];
+    slot: u64 in ProbeSlot;
     deadline: u64;
 }
-public machine start(gate: &|kernel|::Gate, context: &mut |main|::State, now: u64, issued: |server_main|::Ticket, words: [u64; 8]) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine start(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64, issued: |server_main|::Ticket, words: [u64; 8]) -> u64 reaches none blocks? terminates? {
     let target: u64 = words[0] >> 32u64;
-    transition !context.probe.active && target >= 1u64 && target <= 3u64 {
-        true -> addressed(gate, context, now, issued, words, target - 1u64)
+    transition {
+        context.probe.active -> (|kernel|::BUSY),
+        target == 1u64 -> addressed(gate, context, now, issued, words, 0u64),
+        target == 2u64 -> addressed(gate, context, now, issued, words, 1u64),
+        target == 3u64 -> addressed(gate, context, now, issued, words, 2u64),
         _ -> (|kernel|::BUSY)
     }
-    machine addressed(gate: &|kernel|::Gate, context: &mut |main|::State, now: u64, issued: |server_main|::Ticket, words: [u64; 8], slot: u64) -> u64 reaches |kernel|::Kernel requires slot < 3u64 {
+    machine addressed(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64, issued: |server_main|::Ticket, words: [u64; 8], slot: u64) -> u64 reaches none requires slot < 3u64 {
         transition context.slots[slot].live {
-            true -> sending(gate, context, now, issued, words, slot)
+            true -> sending(gate, context, now, issued, words, slot),
             _ -> (|kernel|::PEER_CLOSED)
         }
     }
-    machine sending(gate: &|kernel|::Gate, context: &mut |main|::State, now: u64, issued: |server_main|::Ticket, words: [u64; 8], slot: u64) -> u64 reaches |kernel|::Kernel requires slot < 3u64 {
-        let mut relayed: [u64; 8] = words;
+    machine sending(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64, issued: |server_main|::Ticket, words: [u64; 8], slot: u64) -> u64 reaches none requires slot < 3u64 {
+        let mutable relayed: [u64; 8] = words;
         relayed[0] = words[0] & 0xffffffffu64;
-        let status: u64 = |kernel|::Kernel::send(gate, context.slots[slot].control.sender, &relayed, length(relayed[0]));
+        let status: u64 = |kernel|::Kernel::send(gate, context.slots[slot].control.sender, @relayed, length(relayed[0]));
         transition status < |kernel|::ERROR_BASE {
-            true -> armed(context, now, issued, slot)
+            true -> armed(context, now, issued, slot),
             _ -> (status)
         }
     }
-    machine armed(context: &mut |main|::State, now: u64, issued: |server_main|::Ticket, slot: u64) -> u64 requires slot < 3u64 {
+    machine armed(context: @mutable |main|::State, now: u64, issued: |server_main|::Ticket, slot: u64) -> u64 requires slot < 3u64 {
         context.probe.active = true;
         context.probe.ticket = issued;
-        context.probe.slot = slot;
+        context.probe.slot = slot as + ProbeSlot;
         context.probe.deadline = |time|::after(now, 300u64);
         0u64
     }
 }
 machine length(first: u64) -> u64 {
-    transition first == 0xffffffffu64 { true -> (7u64) _ -> (64u64) }
+    transition first == 0xffffffffu64 { true -> (7u64), _ -> (64u64) }
 }
-public machine progress(gate: &|kernel|::Gate, context: &mut |main|::State, now: u64) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine progress(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    let slot: u64 = probe_slot(context.probe.slot);
     transition context.probe.active {
-        true -> block live(gate, context, now, context.probe.slot)
+        true -> blocks? live(gate, context, now, slot),
         _ -> (0u64)
     }
-    machine live(gate: &|kernel|::Gate, context: &mut |main|::State, now: u64, slot: u64 [0..=2]) -> u64 reaches |kernel|::Kernel {
+    machine live(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64, slot: u64) -> u64 reaches none requires slot <= 2u64 blocks? terminates? {
         transition context.slots[slot].live {
-            true -> block ready(gate, context, now, slot)
+            true -> blocks? ready(gate, context, now, slot),
             _ -> (|kernel|::PEER_CLOSED)
         }
     }
-    machine ready(gate: &|kernel|::Gate, context: &mut |main|::State, now: u64, slot: u64 [0..=2]) -> u64 reaches |kernel|::Kernel {
-        let mut interests: [u64; 8];
+    machine ready(gate: @|kernel|::Gate, context: @mutable |main|::State, now: u64, slot: u64) -> u64 reaches none requires slot <= 2u64 blocks? terminates? {
+        let mutable interests: [u64; 8];
         interests[1] = context.slots[slot].control.receiver;
-        let status: u64 = block |kernel|::Kernel::wait(gate, &interests, 1u64, now);
+        let status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
         transition {
-            status == 0u64 -> block answered(gate, context, slot)
-            status == |kernel|::TIMED_OUT && !|time|::reached(now, context.probe.deadline) -> (0u64)
-            status == |kernel|::TIMED_OUT -> (|kernel|::TIMED_OUT)
+            status == 0u64 -> blocks? answered(gate, context, slot),
+            status == |kernel|::TIMED_OUT && !|time|::reached(now, context.probe.deadline) -> (0u64),
+            status == |kernel|::TIMED_OUT -> (|kernel|::TIMED_OUT),
             _ -> (status)
         }
     }
-    machine answered(gate: &|kernel|::Gate, context: &mut |main|::State, slot: u64 [0..=2]) -> u64 reaches |kernel|::Kernel {
-        let mut words: [u64; 8];
-        let received: u64 = block |kernel|::Kernel::receive(gate, context.slots[slot].control.receiver, &mut words);
+    machine answered(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64) -> u64 reaches none requires slot <= 2u64 blocks? terminates? {
+        let mutable words: [u64; 8];
+        let received: u64 = blocks? |kernel|::Kernel::receive(gate, context.slots[slot].control.receiver, @mutable words);
         transition received == 64u64 {
-            true -> block replied(gate, context, words)
+            true -> blocks? replied(gate, context, words),
             _ -> (|kernel|::IO_ERROR)
         }
     }
-    machine replied(gate: &|kernel|::Gate, context: &mut |main|::State, words: [u64; 8]) -> u64 reaches |kernel|::Kernel {
+    machine replied(gate: @|kernel|::Gate, context: @mutable |main|::State, words: [u64; 8]) -> u64 reaches none blocks? terminates? {
         context.probe.active = false;
         let issued: |server_main|::Ticket = context.probe.ticket;
-        block |server_main|::reply_to(gate, &mut context.owner, issued, &words)
+        blocks? |server_main|::reply_to(gate, @mutable context.owner, issued, @words)
     }
 }
-public machine watch(context: &|main|::State, set: &mut |waiting|::Set) {
+public machine watch(context: @|main|::State, set: @mutable |waiting|::Set) {
     transition context.probe.active {
-        true -> watched(context, set)
+        true -> watched(context, set),
         _ -> done()
     }
-    machine watched(context: &|main|::State, set: &mut |waiting|::Set) {
-        |waiting|::add(set, |waiting|::IPC, context.slots[context.probe.slot].control.receiver);
+    machine watched(context: @|main|::State, set: @mutable |waiting|::Set) {
+        |waiting|::add(set, |waiting|::IPC, context.slots[probe_slot(context.probe.slot)].control.receiver);
         |waiting|::expire_by(set, context.probe.deadline);
     }
 }
