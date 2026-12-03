@@ -25,97 +25,97 @@ public data State {
     handled: u64;
     stored: u64;
 }
-public machine check(gate: &|kernel|::Gate) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let status: u64 = block |retirement|::check(gate);
+public machine check(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    let status: u64 = blocks? |retirement|::check(gate);
     transition status == 0u64 {
-        true -> block checked(gate)
+        true -> blocks? checked(gate),
         _ -> (status)
     }
 }
-machine checked(gate: &|kernel|::Gate) -> u64 reaches |kernel|::Kernel {
-    let mut context: State;
-    let status: u64 = startup(gate, &mut context);
+machine checked(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    let mutable context: State;
+    let status: u64 = startup(gate, @mutable context);
     transition status == 0u64 {
-        true -> block run(gate, &mut context)
-        _ -> block cleanup(gate, &mut context, status)
+        true -> blocks? run(gate, @mutable context),
+        _ -> blocks? cleanup(gate, @mutable context, status)
     }
 }
-machine startup(gate: &|kernel|::Gate, context: &mut State) -> u64 reaches |kernel|::Kernel {
+machine startup(gate: @|kernel|::Gate, context: @mutable State) -> u64 reaches none {
     context.clock = |kernel|::Kernel::clock(gate);
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
-        |time|::Tick::Read { value } -> installed(gate, context, value)
+        |time|::Tick::Read { value } -> installed(gate, context, value),
         _ -> (305u64)
     }
 }
 // The owner connects through the kernel-installed control pair. No environment
 // endpoint is expected: this process owns only lent launches.
-machine installed(gate: &|kernel|::Gate, context: &mut State, now: u64) -> u64 reaches |kernel|::Kernel {
-    let mut env: [u64; 8];
-    let status: u64 = |kernel|::Kernel::environment(gate, &mut env);
+machine installed(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches none {
+    let mutable env: [u64; 8];
+    let status: u64 = |kernel|::Kernel::environment(gate, @mutable env);
     transition status == 0u64 && env[0] == 0u64 {
-        true -> control(gate, context, now)
+        true -> control(gate, context, now),
         _ -> (306u64)
     }
 }
-machine control(gate: &|kernel|::Gate, context: &mut State, now: u64) -> u64 reaches |kernel|::Kernel {
+machine control(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches none {
     let receiver: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let sender: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
     context.deadline = |time|::after(now, 6000u64);
-    |main|::begin(&mut context.owner, sender, receiver, |time|::after(now, 300u64), false)
+    |main|::begin(@mutable context.owner, sender, receiver, |time|::after(now, 300u64), false)
 }
-machine run(gate: &|kernel|::Gate, context: &mut State) -> u64 reaches |kernel|::Kernel {
+machine run(gate: @|kernel|::Gate, context: @mutable State) -> u64 reaches none blocks? terminates? {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
-        |time|::Tick::Read { value } -> block turn(gate, context, value)
-        _ -> block cleanup(gate, context, 301u64)
+        |time|::Tick::Read { value } -> blocks? turn(gate, context, value),
+        _ -> blocks? cleanup(gate, context, 301u64)
     }
 }
-machine turn(gate: &|kernel|::Gate, context: &mut State, now: u64) -> u64 reaches |kernel|::Kernel {
+machine turn(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches none blocks? terminates? {
     transition |time|::reached(now, context.deadline) {
-        true -> block cleanup(gate, context, 302u64)
-        _ -> block served(gate, context, now)
+        true -> blocks? cleanup(gate, context, 302u64),
+        _ -> blocks? served(gate, context, now)
     }
 }
-machine served(gate: &|kernel|::Gate, context: &mut State, now: u64) -> u64 reaches |kernel|::Kernel {
-    let commanded: u64 = block |owner|::step(gate, context, now);
-    let first: u64 = block |slots|::step(gate, context, 0u64, now);
-    let second: u64 = block |slots|::step(gate, context, 1u64, now);
+machine served(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches none blocks? terminates? {
+    let commanded: u64 = blocks? |owner|::step(gate, context, now);
+    let first: u64 = blocks? |slots|::step(gate, context, 0u64, now);
+    let second: u64 = blocks? |slots|::step(gate, context, 1u64, now);
     transition commanded == 0u64 && first == 0u64 && second == 0u64 {
-        true -> block wait(gate, context, now)
-        _ -> block cleanup(gate, context, 303u64)
+        true -> blocks? wait(gate, context, now),
+        _ -> blocks? cleanup(gate, context, 303u64)
     }
 }
-machine wait(gate: &|kernel|::Gate, context: &mut State, now: u64) -> u64 reaches |kernel|::Kernel {
+machine wait(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches none blocks? terminates? {
     transition context.stopped {
-        true -> block cleanup(gate, context, 0u64)
-        _ -> block parked(gate, context, now)
+        true -> blocks? cleanup(gate, context, 0u64),
+        _ -> blocks? parked(gate, context, now)
     }
-    machine parked(gate: &|kernel|::Gate, context: &mut State, now: u64) -> u64 reaches |kernel|::Kernel {
-        let mut set: |waiting|::Set;
-        |waiting|::reset(&mut set, context.deadline);
-        pending_wake(context, &mut set, now);
-        |main|::watch(&context.owner, &mut set);
-        |slots|::watch(context, 0u64, &mut set);
-        |slots|::watch(context, 1u64, &mut set);
-        let status: u64 = block |waiting|::wait(gate, &set);
+    machine parked(gate: @|kernel|::Gate, context: @mutable State, now: u64) -> u64 reaches none blocks? terminates? {
+        let mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, context.deadline);
+        pending_wake(context, @mutable set, now);
+        |main|::watch(@context.owner, @mutable set);
+        |slots|::watch(context, 0u64, @mutable set);
+        |slots|::watch(context, 1u64, @mutable set);
+        let status: u64 = blocks? |waiting|::wait(gate, @set);
         transition status < |kernel|::ERROR_BASE || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
-            true -> block run(gate, context)
-            _ -> block cleanup(gate, context, 304u64)
+            true -> blocks? run(gate, context),
+            _ -> blocks? cleanup(gate, context, 304u64)
         }
     }
 }
-machine pending_wake(context: &State, set: &mut |waiting|::Set, now: u64) {
+machine pending_wake(context: @State, set: @mutable |waiting|::Set, now: u64) {
     transition context.slots[0].pending != 0u64 || context.slots[1].pending != 0u64
         || context.stopping[0] || context.stopping[1] {
-        true -> |waiting|::expire_by(set, |time|::after(now, 1u64))
+        true -> |waiting|::expire_by(set, |time|::after(now, 1u64)),
         _ -> done()
     }
     machine done() {}
 }
-machine cleanup(gate: &|kernel|::Gate, context: &mut State, status: u64) -> u64 reaches |kernel|::Kernel {
-    block |slots|::reclaim(gate, context, 0u64);
-    block |slots|::reclaim(gate, context, 1u64);
-    block |main|::close(gate, &mut context.owner);
+machine cleanup(gate: @|kernel|::Gate, context: @mutable State, status: u64) -> u64 reaches none blocks? terminates? {
+ blocks? |slots|::reclaim(gate, context, 0u64);
+ blocks? |slots|::reclaim(gate, context, 1u64);
+ blocks? |main|::close(gate, @mutable context.owner);
     status
 }

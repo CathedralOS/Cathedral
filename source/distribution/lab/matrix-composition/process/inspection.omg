@@ -21,82 +21,83 @@ public const RELEASE_FRAME: u64 = 904u64;
 public const VISIBLE: u64 = 905u64;
 public const CURSOR: u64 = 906u64;
 
-public machine answer(gate: &|kernel|::Gate, context: &mut |main|::State, frame: |connection_main|::Frame) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine answer(gate: @|kernel|::Gate, context: @mutable |main|::State, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+    let presented: [u64; 8] = context.last_presented;
     transition {
-        frame.payload[0] == LAST_PRESENTED -> block reply(gate, context, context.last_presented)
-        frame.payload[0] == ERASED -> block counted(gate, context)
-        frame.payload[0] == CURSOR -> block resolved(gate, context, frame.payload[1])
-        frame.payload[1] < 3u64 -> block slotted(gate, context, frame, frame.payload[1])
-        _ -> block refused(gate, context, |kernel|::DENIED)
+        frame.payload[0] == LAST_PRESENTED -> blocks? reply(gate, context, presented),
+        frame.payload[0] == ERASED -> blocks? counted(gate, context),
+        frame.payload[0] == CURSOR -> blocks? resolved(gate, context, frame.payload[1]),
+        frame.payload[1] < 3u64 -> blocks? slotted(gate, context, frame, frame.payload[1]),
+        _ -> blocks? refused(gate, context, |kernel|::DENIED)
     }
-    machine counted(gate: &|kernel|::Gate, context: &mut |main|::State) -> u64 reaches |kernel|::Kernel {
-        let mut words: [u64; 8];
+    machine counted(gate: @|kernel|::Gate, context: @mutable |main|::State) -> u64 reaches none blocks? terminates? {
+        let mutable words: [u64; 8];
         words[1] = context.erased;
-        block reply(gate, context, words)
+        blocks? reply(gate, context, words)
     }
     // The cursor behind a local stream name: found, channel, inherited, cycle, mode.
-    machine resolved(gate: &|kernel|::Gate, context: &mut |main|::State, channel: u64) -> u64 reaches |kernel|::Kernel {
-        let index: u64 = |input_main|::stream_of(&context.world.input, |names|::local(channel));
-        let found: |cursor|::Found = |cursor|::cursor::cursor(&context.world, index);
+    machine resolved(gate: @|kernel|::Gate, context: @mutable |main|::State, channel: u64) -> u64 reaches none blocks? terminates? {
+        let index: u64 = |input_main|::stream_of(@context.world.input, |names|::local(channel));
+        let found: |cursor|::Found = |cursor|::cursor(@context.world, index);
         transition found {
-            |cursor|::Found::Observed { seen } -> block observed(gate, context, seen)
-            |cursor|::Found::Nothing -> block refused(gate, context, 0u64)
+            |cursor|::Found::Observed { seen } -> blocks? observed(gate, context, seen),
+            |cursor|::Found::Nothing -> blocks? refused(gate, context, 0u64)
         }
     }
-    machine observed(gate: &|kernel|::Gate, context: &mut |main|::State, seen: |cursor|::Cursor) -> u64 reaches |kernel|::Kernel {
-        let mut words: [u64; 8];
+    machine observed(gate: @|kernel|::Gate, context: @mutable |main|::State, seen: |cursor|::Cursor) -> u64 reaches none blocks? terminates? {
+        let mutable words: [u64; 8];
         words[1] = 1u64;
         words[2] = seen.channel;
         words[3] = flag(seen.inherited);
         words[4] = seen.cycle;
         words[5] = seen.mode;
-        block reply(gate, context, words)
+ blocks? reply(gate, context, words)
     }
-    machine slotted(gate: &|kernel|::Gate, context: &mut |main|::State, frame: |connection_main|::Frame, slot: u64 [0..=2]) -> u64 reaches |kernel|::Kernel {
+    machine slotted(gate: @|kernel|::Gate, context: @mutable |main|::State, frame: |connection_main|::Frame, slot: u64) -> u64 reaches none requires slot <= 2u64 blocks? terminates? {
         let incarnation: u64 = context.world.children[slot].incarnation;
         let epoch: u64 = context.world.children[slot].grant.epoch;
         transition {
-            frame.payload[0] == REQUEST_FRAME -> block requested(gate, context, slot, incarnation, epoch)
-            frame.payload[0] == FRAME_READY -> block ready(gate, context, slot, incarnation, epoch, frame.payload[2])
-            frame.payload[0] == RELEASE_FRAME -> block released(gate, context, slot, incarnation, epoch, frame.payload[2])
-            frame.payload[0] == VISIBLE -> block shown(gate, context, slot, frame.payload[2] != 0u64)
-            _ -> block refused(gate, context, |kernel|::DENIED)
+            frame.payload[0] == REQUEST_FRAME -> blocks? requested(gate, context, slot, incarnation, epoch),
+            frame.payload[0] == FRAME_READY -> blocks? ready(gate, context, slot, incarnation, epoch, frame.payload[2]),
+            frame.payload[0] == RELEASE_FRAME -> blocks? released(gate, context, slot, incarnation, epoch, frame.payload[2]),
+            frame.payload[0] == VISIBLE -> blocks? shown(gate, context, slot, frame.payload[2] != 0u64),
+            _ -> blocks? refused(gate, context, |kernel|::DENIED)
         }
     }
-    machine requested(gate: &|kernel|::Gate, context: &mut |main|::State, slot: u64 [0..=2], incarnation: u64, epoch: u64) -> u64 reaches |kernel|::Kernel {
-        let requested: |demand|::Requested = |demand|::request_frame(&mut context.world, slot, incarnation, epoch);
+    machine requested(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, incarnation: u64, epoch: u64) -> u64 reaches none requires slot <= 2u64 blocks? terminates? {
+        let requested: |demand|::Requested = |demand|::request_frame(@mutable context.world, slot, incarnation, epoch);
         transition requested {
-            |demand|::Requested::Ticket { ticket } -> block ticketed(gate, context, ticket)
-            |demand|::Requested::Refused { code } -> block refused(gate, context, code)
+            |demand|::Requested::Ticket { ticket } -> blocks? ticketed(gate, context, ticket),
+            |demand|::Requested::Refused { code } -> blocks? refused(gate, context, code)
         }
     }
-    machine ticketed(gate: &|kernel|::Gate, context: &mut |main|::State, ticket: u64) -> u64 reaches |kernel|::Kernel {
-        let mut words: [u64; 8];
+    machine ticketed(gate: @|kernel|::Gate, context: @mutable |main|::State, ticket: u64) -> u64 reaches none blocks? terminates? {
+        let mutable words: [u64; 8];
         words[1] = ticket;
-        block reply(gate, context, words)
+ blocks? reply(gate, context, words)
     }
-    machine ready(gate: &|kernel|::Gate, context: &mut |main|::State, slot: u64 [0..=2], incarnation: u64, epoch: u64, ticket: u64) -> u64 reaches |kernel|::Kernel {
-        let mut words: [u64; 8];
-        words[1] = flag(|demand|::frame_ready(&context.world, slot, incarnation, epoch, ticket));
-        block reply(gate, context, words)
+    machine ready(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, incarnation: u64, epoch: u64, ticket: u64) -> u64 reaches none requires slot <= 2u64 blocks? terminates? {
+        let mutable words: [u64; 8];
+        words[1] = flag(|demand|::frame_ready(@context.world, slot, incarnation, epoch, ticket));
+ blocks? reply(gate, context, words)
     }
-    machine released(gate: &|kernel|::Gate, context: &mut |main|::State, slot: u64 [0..=2], incarnation: u64, epoch: u64, ticket: u64) -> u64 reaches |kernel|::Kernel {
-        let status: u64 = |demand|::release_frame(&mut context.world, slot, incarnation, epoch, ticket);
-        block refused(gate, context, status)
+    machine released(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, incarnation: u64, epoch: u64, ticket: u64) -> u64 reaches none requires slot <= 2u64 blocks? terminates? {
+        let status: u64 = |demand|::release_frame(@mutable context.world, slot, incarnation, epoch, ticket);
+ blocks? refused(gate, context, status)
     }
-    machine shown(gate: &|kernel|::Gate, context: &mut |main|::State, slot: u64 [0..=2], visible: bool) -> u64 reaches |kernel|::Kernel {
-        let status: u64 = |demand|::visible(&mut context.world, slot, visible);
-        block refused(gate, context, status)
+    machine shown(gate: @|kernel|::Gate, context: @mutable |main|::State, slot: u64, visible: bool) -> u64 reaches none requires slot <= 2u64 blocks? terminates? {
+        let status: u64 = |demand|::visible(@mutable context.world, slot, visible);
+ blocks? refused(gate, context, status)
     }
 }
 machine flag(value: bool) -> u64 {
-    transition value { true -> (1u64) _ -> (0u64) }
+    transition value { true -> (1u64), _ -> (0u64) }
 }
-machine refused(gate: &|kernel|::Gate, context: &mut |main|::State, code: u64) -> u64 reaches |kernel|::Kernel {
-    let mut words: [u64; 8];
+machine refused(gate: @|kernel|::Gate, context: @mutable |main|::State, code: u64) -> u64 reaches none blocks? terminates? {
+    let mutable words: [u64; 8];
     words[0] = code;
-    block reply(gate, context, words)
+ blocks? reply(gate, context, words)
 }
-machine reply(gate: &|kernel|::Gate, context: &mut |main|::State, words: [u64; 8]) -> u64 reaches |kernel|::Kernel {
-    block |server_main|::reply(gate, &mut context.owner, &words)
+machine reply(gate: @|kernel|::Gate, context: @mutable |main|::State, words: [u64; 8]) -> u64 reaches none blocks? terminates? {
+ blocks? |server_main|::reply(gate, @mutable context.owner, @words)
 }
