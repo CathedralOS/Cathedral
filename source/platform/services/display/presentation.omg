@@ -1,0 +1,351 @@
+// Atomic staged matrix presentation batches matching
+// source-rs/platform/services/display/compositor/presentation.rs.
+// Holds validated tile updates until commit, poisoning the active batch on
+// any control failure so partial scenes are never rasterized.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_display_contracts}/composition.omg as wire;
+use geometry.omg;
+use tiles.omg;
+
+public const PRESENT_LIMIT: u64 = |wire|::MATRIX_TILES; // 64
+
+public const UPDATE_SOLID: u64 = 0u64;
+public const UPDATE_CURSOR: u64 = 1u64;
+public const UPDATE_IMAGE: u64 = 2u64;
+
+public data TileUpdate [copy] {
+    active: bool;
+    index: u64;
+    rect: |geometry|::Rect;
+    value: u64;
+    kind: u64;
+    image_token: u64;
+}
+
+public data Presentation [copy] {
+    has_revision: bool;
+    revision: u64;
+    last: u64;
+    has_failed: bool;
+    failed: u64;
+    updates: [TileUpdate; 64];
+}
+
+public data StageOutcome [copy] {
+    case Staged;
+    case Installed(damage: |geometry|::Rect);
+    case Err(status: u64);
+}
+
+public data BatchOutcome [copy] {
+    case Ok(damage: |geometry|::DamageList);
+    case Err(status: u64);
+}
+
+public machine tile_update_empty() -> TileUpdate reaches none {
+    TileUpdate {
+        active: false,
+        index: 0u64,
+        rect: |geometry|::rect_empty(),
+        value: 0u64,
+        kind: UPDATE_SOLID,
+        image_token: 0u64,
+    }
+}
+
+public machine presentation_empty() -> Presentation reaches none {
+    let empty_list: [TileUpdate; 64];
+    Presentation {
+        has_revision: false,
+        revision: 0u64,
+        last: 0u64,
+        has_failed: false,
+        failed: 0u64,
+        updates: empty_list,
+    }
+}
+
+public machine presentation_poison(batch: @mutable Presentation, status: u64) reaches none {
+    transition batch.has_revision && !batch.has_failed {
+        true -> mark_failed(batch, status),
+        _ -> done()
+    }
+    machine mark_failed(batch: @mutable Presentation, status: u64) reaches none {
+        batch.has_failed = true;
+        batch.failed = status;
+    }
+    machine done() reaches none {}
+}
+
+public machine install_tile_update(
+    tile_set: @mutable |tiles|::Tiles,
+    image_tokens: @mutable [u64; 64],
+    update: TileUpdate
+) -> |geometry|::Rect reaches none {
+    transition update.index < PRESENT_LIMIT {
+        true -> apply(tile_set, image_tokens, update),
+        _ -> (|geometry|::rect_empty())
+    }
+    machine apply(
+        tile_set: @mutable |tiles|::Tiles,
+        image_tokens: @mutable [u64; 64],
+        u: TileUpdate
+    ) -> |geometry|::Rect
+    requires u.index < PRESENT_LIMIT
+    reaches none {
+        transition {
+            u.kind == UPDATE_IMAGE -> apply_image(tile_set, image_tokens, u),
+            u.kind == UPDATE_CURSOR -> apply_cursor(tile_set, image_tokens, u),
+            _ -> apply_solid(tile_set, image_tokens, u)
+        }
+    }
+    machine apply_image(
+        tile_set: @mutable |tiles|::Tiles,
+        image_tokens: @mutable [u64; 64],
+        u: TileUpdate
+    ) -> |geometry|::Rect
+    requires u.index < PRESENT_LIMIT
+    reaches none {
+        image_tokens[u.index] = u.image_token;
+        |tiles|::tiles_image(tile_set, u.index, u.rect, u.value)
+    }
+    machine apply_cursor(
+        tile_set: @mutable |tiles|::Tiles,
+        image_tokens: @mutable [u64; 64],
+        u: TileUpdate
+    ) -> |geometry|::Rect
+    requires u.index < PRESENT_LIMIT
+    reaches none {
+        image_tokens[u.index] = 0u64;
+        |tiles|::tiles_cursor(tile_set, u.index, u.rect, (u.value & 0xffffffu64) as u32)
+    }
+    machine apply_solid(
+        tile_set: @mutable |tiles|::Tiles,
+        image_tokens: @mutable [u64; 64],
+        u: TileUpdate
+    ) -> |geometry|::Rect
+    requires u.index < PRESENT_LIMIT
+    reaches none {
+        image_tokens[u.index] = 0u64;
+        |tiles|::tiles_set(tile_set, u.index, u.rect, (u.value & 0xffffffu64) as u32)
+    }
+}
+
+public machine presentation_publish_or_stage(
+    batch: @mutable Presentation,
+    tile_set: @mutable |tiles|::Tiles,
+    image_tokens: @mutable [u64; 64],
+    update: TileUpdate
+) -> StageOutcome reaches none {
+    transition batch.has_revision {
+        true -> stage_in_batch(batch, update),
+        _ -> (StageOutcome::Installed { damage: install_tile_update(tile_set, image_tokens, update) })
+    }
+    machine stage_in_batch(batch: @mutable Presentation, update: TileUpdate) -> StageOutcome reaches none {
+        transition batch.has_failed {
+            true -> (StageOutcome::Err { status: batch.failed }),
+            _ -> scan_slots(batch, update, 0u64, false, 0u64)
+        }
+    }
+    machine scan_slots(
+        batch: @mutable Presentation,
+        update: TileUpdate,
+        idx: u64,
+        has_empty: bool,
+        empty_slot: u64
+    ) -> StageOutcome
+    requires idx <= PRESENT_LIMIT && empty_slot < PRESENT_LIMIT
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(PRESENT_LIMIT) {
+        transition idx < PRESENT_LIMIT {
+            true -> check_slot(batch, update, idx, has_empty, empty_slot),
+            _ -> finish_scan(batch, update, has_empty, empty_slot)
+        }
+    }
+    machine check_slot(
+        batch: @mutable Presentation,
+        update: TileUpdate,
+        idx: u64,
+        has_empty: bool,
+        empty_slot: u64
+    ) -> StageOutcome
+    requires idx < PRESENT_LIMIT && empty_slot < PRESENT_LIMIT
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(PRESENT_LIMIT) {
+        let cur: TileUpdate = batch.updates[idx];
+        transition {
+            cur.active && cur.index == update.index -> poison_and_err(batch, |user|::INVALID_ARGUMENT),
+            !cur.active && !has_empty -> scan_slots(batch, update, idx + 1u64, true, idx),
+            _ -> scan_slots(batch, update, idx + 1u64, has_empty, empty_slot)
+        }
+    }
+    machine finish_scan(
+        batch: @mutable Presentation,
+        update: TileUpdate,
+        has_empty: bool,
+        empty_slot: u64
+    ) -> StageOutcome
+    requires empty_slot < PRESENT_LIMIT
+    reaches none {
+        transition has_empty {
+            true -> store_slot(batch, update, empty_slot),
+            _ -> poison_and_err(batch, |user|::NO_MEMORY)
+        }
+    }
+    machine store_slot(batch: @mutable Presentation, update: TileUpdate, slot: u64) -> StageOutcome
+    requires slot < PRESENT_LIMIT
+    reaches none {
+        batch.updates[slot] = TileUpdate {
+            active: true,
+            index: update.index,
+            rect: update.rect,
+            value: update.value,
+            kind: update.kind,
+            image_token: update.image_token,
+        };
+        StageOutcome::Staged
+    }
+    machine poison_and_err(batch: @mutable Presentation, status: u64) -> StageOutcome reaches none {
+        presentation_poison(batch, status);
+        StageOutcome::Err { status: status }
+    }
+}
+
+public machine presentation_request(
+    batch: @mutable Presentation,
+    tile_set: @mutable |tiles|::Tiles,
+    image_tokens: @mutable [u64; 64],
+    words: [u64; 6]
+) -> BatchOutcome reaches none {
+    let op: u64 = words[0u64];
+    let rev: u64 = words[1u64];
+    transition rev == 0u64 || words[2u64] != 0u64 || words[3u64] != 0u64 || words[4u64] != 0u64 || words[5u64] != 0u64 {
+        true -> (BatchOutcome::Err { status: |user|::INVALID_ARGUMENT }),
+        _ -> route(batch, tile_set, image_tokens, op, rev)
+    }
+    machine route(
+        batch: @mutable Presentation,
+        tile_set: @mutable |tiles|::Tiles,
+        image_tokens: @mutable [u64; 64],
+        op: u64,
+        rev: u64
+    ) -> BatchOutcome reaches none {
+        transition {
+            op == |wire|::MATRIX_BEGIN -> do_begin(batch, rev),
+            op == |wire|::MATRIX_ABORT && batch.has_revision && batch.revision == rev -> do_abort(batch),
+            op == |wire|::MATRIX_COMMIT -> do_commit(batch, tile_set, image_tokens, rev),
+            _ -> (BatchOutcome::Err { status: |user|::DENIED })
+        }
+    }
+    machine do_begin(batch: @mutable Presentation, rev: u64) -> BatchOutcome reaches none {
+        transition {
+            batch.has_revision && batch.revision == rev -> (BatchOutcome::Ok { damage: |geometry|::damage_empty() }),
+            batch.has_revision -> (BatchOutcome::Err { status: |user|::BUSY }),
+            rev <= batch.last -> (BatchOutcome::Err { status: |user|::DENIED }),
+            _ -> start_rev(batch, rev)
+        }
+    }
+    machine start_rev(batch: @mutable Presentation, rev: u64) -> BatchOutcome reaches none {
+        batch.has_revision = true;
+        batch.revision = rev;
+        BatchOutcome::Ok { damage: |geometry|::damage_empty() }
+    }
+    machine do_abort(batch: @mutable Presentation) -> BatchOutcome reaches none {
+        batch.has_revision = false;
+        batch.revision = 0u64;
+        batch.has_failed = false;
+        batch.failed = 0u64;
+        clear_updates(batch, 0u64);
+        BatchOutcome::Ok { damage: |geometry|::damage_empty() }
+    }
+    machine clear_updates(batch: @mutable Presentation, idx: u64)
+    requires idx <= PRESENT_LIMIT
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(PRESENT_LIMIT) {
+        transition idx < PRESENT_LIMIT {
+            true -> clear_one(batch, idx),
+            _ -> done()
+        }
+    }
+    machine clear_one(batch: @mutable Presentation, idx: u64)
+    requires idx < PRESENT_LIMIT
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(PRESENT_LIMIT) {
+        batch.updates[idx] = tile_update_empty();
+        clear_updates(batch, idx + 1u64)
+    }
+    machine do_commit(
+        batch: @mutable Presentation,
+        tile_set: @mutable |tiles|::Tiles,
+        image_tokens: @mutable [u64; 64],
+        rev: u64
+    ) -> BatchOutcome reaches none {
+        transition {
+            !batch.has_revision && batch.last == rev -> (BatchOutcome::Ok { damage: |geometry|::damage_empty() }),
+            !batch.has_revision || batch.revision != rev -> (BatchOutcome::Err { status: |user|::DENIED }),
+            batch.has_failed -> (BatchOutcome::Err { status: batch.failed }),
+            _ -> apply_commit(batch, tile_set, image_tokens, rev)
+        }
+    }
+    machine apply_commit(
+        batch: @mutable Presentation,
+        tile_set: @mutable |tiles|::Tiles,
+        image_tokens: @mutable [u64; 64],
+        rev: u64
+    ) -> BatchOutcome reaches none {
+        let mutable dmg: |geometry|::DamageList = |geometry|::damage_empty();
+        install_all(batch, tile_set, image_tokens, @mutable dmg, 0u64);
+        batch.last = rev;
+        batch.has_revision = false;
+        batch.revision = 0u64;
+        BatchOutcome::Ok { damage: dmg }
+    }
+    machine install_all(
+        batch: @mutable Presentation,
+        tile_set: @mutable |tiles|::Tiles,
+        image_tokens: @mutable [u64; 64],
+        dmg: @mutable |geometry|::DamageList,
+        idx: u64
+    )
+    requires idx <= PRESENT_LIMIT && dmg.count <= |geometry|::MAX_DAMAGE_RECTS
+    ensures dmg.count <= |geometry|::MAX_DAMAGE_RECTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(PRESENT_LIMIT) {
+        transition idx < PRESENT_LIMIT {
+            true -> install_one(batch, tile_set, image_tokens, dmg, idx),
+            _ -> done()
+        }
+    }
+    machine install_one(
+        batch: @mutable Presentation,
+        tile_set: @mutable |tiles|::Tiles,
+        image_tokens: @mutable [u64; 64],
+        dmg: @mutable |geometry|::DamageList,
+        idx: u64
+    )
+    requires idx < PRESENT_LIMIT && dmg.count <= |geometry|::MAX_DAMAGE_RECTS
+    ensures dmg.count <= |geometry|::MAX_DAMAGE_RECTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(PRESENT_LIMIT) {
+        let u: TileUpdate = batch.updates[idx];
+        batch.updates[idx] = tile_update_empty();
+        maybe_install(tile_set, image_tokens, dmg, u);
+        install_all(batch, tile_set, image_tokens, dmg, idx + 1u64)
+    }
+    machine maybe_install(
+        tile_set: @mutable |tiles|::Tiles,
+        image_tokens: @mutable [u64; 64],
+        dmg: @mutable |geometry|::DamageList,
+        u: TileUpdate
+    )
+    requires dmg.count <= |geometry|::MAX_DAMAGE_RECTS
+    ensures dmg.count <= |geometry|::MAX_DAMAGE_RECTS
+    reaches none {
+        transition u.active {
+            true -> (|geometry|::damage_push(dmg, install_tile_update(tile_set, image_tokens, u))),
+            _ -> done()
+        }
+    }
+    machine done() reaches none {}
+}

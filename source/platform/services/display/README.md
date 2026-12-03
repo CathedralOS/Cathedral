@@ -11,3 +11,5 @@ Pure-Omega port of the complete pure composition engine in
 - `router.omg`: physical + revocable synthetic pointer authority, motion-coalescing queues, capture, occlusion, and cursor rendering.
 - `focus.omg`: attenuated keyboard routing grants, delegation, subtree focus selection, held-key suppression, and cancellation barriers.
 - `composition.omg`: top-level row scanout composition (`background -> labels -> tiles -> clients -> cursors`).
+- `presentation.omg`: atomic staged matrix presentation batches (`MATRIX_BEGIN`/`MATRIX_COMMIT`/`MATRIX_ABORT`), duplicate-slot refusal, and sticky control-failure poisoning.
+- `compositor.omg`: connection-authorized control, bootstrap, physical source, and 3-client request dispatcher (`INFO`, `BACKGROUND`, `ENABLE`, labels, presentation batches, matrix tiles/images/pointer, hosting, focus, pointer devices/batches/leases/capture, `PLACE`/`SUBMIT`/`STATUS`/`PIXEL`, and disconnect cleanup).
