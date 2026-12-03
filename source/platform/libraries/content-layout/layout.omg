@@ -1,0 +1,224 @@
+// Experimental layout-lab encoding matching source-rs/platform/libraries/content-layout/lib.rs.
+// Hashes authenticate records; they are never application authority or object IDs.
+// Packed manifest layout:
+//   mode: u8 (0 = Inline, 1 = Chunks, 2 = Tree)
+//   length: u64 LE
+//   chunk_bytes: u32 LE
+//   count: u32 LE (0 for Inline; div_ceil(length, chunk_bytes) for Chunks/Tree)
+//   payload: inline bytes | count * 32-byte digests | (fanout: u32 LE + root: [u8; 32])
+use {omega}/language/core/nat.omg;
+use {blake3}/blake3.omg;
+
+public const HEADER_BYTES: u64 = 17u64;
+public const TREE_MANIFEST_BYTES: u64 = 53u64;
+public const MAX_CHUNK_PARTS: u64 = 0x07ffffffu64;
+
+public const MODE_INLINE: u8 = 0u8;
+public const MODE_CHUNKS: u8 = 1u8;
+public const MODE_TREE: u8 = 2u8;
+
+// "cathedral.layout-lab.chunk.v1\0" (30 bytes)
+public const CHUNK_DOMAIN: [u8; 30] = [
+    99u8, 97u8, 116u8, 104u8, 101u8, 100u8, 114u8, 97u8, 108u8, 46u8,
+    108u8, 97u8, 121u8, 111u8, 117u8, 116u8, 45u8, 108u8, 97u8, 98u8,
+    46u8, 99u8, 104u8, 117u8, 110u8, 107u8, 46u8, 118u8, 49u8, 0u8
+];
+
+// "cathedral.layout-lab.manifest.v1\0" (33 bytes)
+public const MANIFEST_DOMAIN: [u8; 33] = [
+    99u8, 97u8, 116u8, 104u8, 101u8, 100u8, 114u8, 97u8, 108u8, 46u8,
+    108u8, 97u8, 121u8, 111u8, 117u8, 116u8, 45u8, 108u8, 97u8, 98u8,
+    46u8, 109u8, 97u8, 110u8, 105u8, 102u8, 101u8, 115u8, 116u8, 46u8,
+    118u8, 49u8, 0u8
+];
+
+public machine digest(domain: @[u8], bytes: @[u8]) -> [u8; 32] reaches none {
+    let mutable hasher: |blake3|::Hasher = |blake3|::init();
+    |blake3|::update_slice(@mutable hasher, domain);
+    transition hasher.block_len <= 64u64 && hasher.blocks_compressed < 16u64
+        && hasher.stack_len < 33u64 && hasher.chunk_counter < 0xffffffffu64 {
+        true -> feed_body(@mutable hasher, bytes),
+        _ -> zero_digest()
+    }
+    machine feed_body(hasher: @mutable |blake3|::Hasher, bytes: @[u8]) -> [u8; 32]
+    requires hasher.block_len <= 64u64 && hasher.blocks_compressed < 16u64
+        && hasher.stack_len < 33u64 && hasher.chunk_counter < 0xffffffffu64
+    reaches none {
+        |blake3|::update_slice(hasher, bytes);
+        transition hasher.block_len <= 64u64 && hasher.stack_len <= 33u64 {
+            true -> (|blake3|::finalize(hasher)),
+            _ -> zero_digest()
+        }
+    }
+    machine zero_digest() -> [u8; 32] reaches none {
+        let zero: [u8; 32];
+        zero
+    }
+}
+
+public machine chunk_count(len: u64, chunk_bytes: u32) -> u64
+requires chunk_bytes >= 1u32
+reaches none {
+    transition len == 0u64 {
+        true -> (0u64),
+        _ -> nonzero(len, chunk_bytes as u64)
+    }
+    machine nonzero(len: u64, chunk: u64) -> u64
+    requires len >= 1u64 && chunk >= 1u64
+    reaches none {
+        let q: u64 = (len - 1u64) / chunk;
+        q + 1u64
+    }
+}
+
+machine write_u32_le(out: @mutable [u8], offset: u64, value: u32)
+requires out.length >= 4u64 && offset <= out.length - 4u64 && offset <= 0xfffffffffffffffbu64
+reaches none {
+    out[offset] = (value & 0xffu32) as u8;
+    out[offset + 1u64] = ((value >> 8u32) & 0xffu32) as u8;
+    out[offset + 2u64] = ((value >> 16u32) & 0xffu32) as u8;
+    out[offset + 3u64] = ((value >> 24u32) & 0xffu32) as u8;
+}
+
+machine write_u64_le(out: @mutable [u8], offset: u64, value: u64)
+requires out.length >= 8u64 && offset <= out.length - 8u64 && offset <= 0xfffffffffffffff7u64
+reaches none {
+    out[offset] = (value & 0xffu64) as u8;
+    out[offset + 1u64] = ((value >> 8u64) & 0xffu64) as u8;
+    out[offset + 2u64] = ((value >> 16u64) & 0xffu64) as u8;
+    out[offset + 3u64] = ((value >> 24u64) & 0xffu64) as u8;
+    out[offset + 4u64] = ((value >> 32u64) & 0xffu64) as u8;
+    out[offset + 5u64] = ((value >> 40u64) & 0xffu64) as u8;
+    out[offset + 6u64] = ((value >> 48u64) & 0xffu64) as u8;
+    out[offset + 7u64] = ((value >> 56u64) & 0xffu64) as u8;
+}
+
+machine write_header(out: @mutable [u8], mode: u8, len: u64, chunk_bytes: u32, count: u32)
+requires out.length >= HEADER_BYTES
+reaches none {
+    out[0] = mode;
+    write_u64_le(out, 1u64, len);
+    write_u32_le(out, 9u64, chunk_bytes);
+    write_u32_le(out, 13u64, count);
+}
+
+public machine encode_inline(chunk_bytes: u32, data: @[u8], out: @mutable [u8]) -> u64
+requires chunk_bytes >= 1u32
+    && out.length >= HEADER_BYTES
+    && data.length <= out.length - HEADER_BYTES
+    && data.length <= 0x0000ffffffffffffu64
+reaches none {
+    let data_len: u64 = data.length;
+    write_header(out, MODE_INLINE, data_len, chunk_bytes, 0u32);
+    copy_bytes(out, data, 0u64, data_len);
+    HEADER_BYTES + data_len
+    machine copy_bytes(out: @mutable [u8], data: @[u8], idx: u64, total: u64)
+    requires idx <= total && total == data.length && total <= 0x0000ffffffffffffu64
+        && out.length >= HEADER_BYTES && total <= out.length - HEADER_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition idx < total {
+            true -> step(out, data, idx, total),
+            _ -> done()
+        }
+    }
+    machine step(out: @mutable [u8], data: @[u8], idx: u64, total: u64)
+    requires idx < total && total == data.length && total <= 0x0000ffffffffffffu64
+        && out.length >= HEADER_BYTES && total <= out.length - HEADER_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        out[HEADER_BYTES + idx] = data[idx];
+        copy_bytes(out, data, idx + 1u64, total)
+    }
+    machine done() reaches none {}
+}
+
+public machine encode_chunks(len: u64, chunk_bytes: u32, parts: @[[u8; 32]], out: @mutable [u8]) -> u64
+requires chunk_bytes >= 1u32
+    && parts.length <= MAX_CHUNK_PARTS
+    && out.length >= HEADER_BYTES
+    && parts.length * 32u64 <= out.length - HEADER_BYTES
+reaches none {
+    let count: u64 = parts.length;
+    write_header(out, MODE_CHUNKS, len, chunk_bytes, count as u32);
+    copy_digests(out, parts, 0u64, count);
+    HEADER_BYTES + count * 32u64
+    machine copy_digests(out: @mutable [u8], parts: @[[u8; 32]], idx: u64, total: u64)
+    requires idx <= total && total == parts.length && total <= MAX_CHUNK_PARTS
+        && out.length >= HEADER_BYTES
+        && total * 32u64 <= out.length - HEADER_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition idx < total {
+            true -> copy_one(out, parts, idx, total),
+            _ -> done()
+        }
+    }
+    machine copy_one(out: @mutable [u8], parts: @[[u8; 32]], idx: u64, total: u64)
+    requires idx < total && total == parts.length && total <= MAX_CHUNK_PARTS
+        && out.length >= HEADER_BYTES
+        && total * 32u64 <= out.length - HEADER_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        let base: u64 = HEADER_BYTES + idx * 32u64;
+        transition out.length >= 32u64 && base <= out.length - 32u64 {
+            true -> write_and_next(out, parts, idx, total, base),
+            _ -> done()
+        }
+    }
+    machine write_and_next(out: @mutable [u8], parts: @[[u8; 32]], idx: u64, total: u64, base: u64)
+    requires idx < total && total == parts.length && total <= MAX_CHUNK_PARTS
+        && out.length >= HEADER_BYTES
+        && total * 32u64 <= out.length - HEADER_BYTES
+        && out.length >= 32u64 && base <= out.length - 32u64 && base <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        copy_digest_bytes(out, @parts[idx], base, 0u64);
+        copy_digests(out, parts, idx + 1u64, total)
+    }
+    machine copy_digest_bytes(out: @mutable [u8], d: @[u8; 32], base: u64, b: u64)
+    requires b <= 32u64 && out.length >= 32u64 && base <= out.length - 32u64 && base <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by b -> |nat|::Nat::IncreasingTo(32u64) {
+        transition b < 32u64 {
+            true -> copy_byte(out, d, base, b),
+            _ -> done()
+        }
+    }
+    machine copy_byte(out: @mutable [u8], d: @[u8; 32], base: u64, b: u64)
+    requires b < 32u64 && out.length >= 32u64 && base <= out.length - 32u64 && base <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by b -> |nat|::Nat::IncreasingTo(32u64) {
+        out[base + b] = d[b];
+        copy_digest_bytes(out, d, base, b + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine encode_tree(len: u64, chunk_bytes: u32, fanout: u32, root: @[u8; 32], out: @mutable [u8]) -> u64
+requires chunk_bytes >= 1u32
+    && out.length >= TREE_MANIFEST_BYTES
+reaches none {
+    let count: u64 = chunk_count(len, chunk_bytes);
+    write_header(out, MODE_TREE, len, chunk_bytes, (count & 0xffffffffu64) as u32);
+    write_u32_le(out, 17u64, fanout);
+    copy_root(out, root, 0u64);
+    TREE_MANIFEST_BYTES
+    machine copy_root(out: @mutable [u8], root: @[u8; 32], idx: u64)
+    requires idx <= 32u64 && out.length >= TREE_MANIFEST_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 {
+            true -> copy_root_byte(out, root, idx),
+            _ -> done()
+        }
+    }
+    machine copy_root_byte(out: @mutable [u8], root: @[u8; 32], idx: u64)
+    requires idx < 32u64 && out.length >= TREE_MANIFEST_BYTES
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        out[21u64 + idx] = root[idx];
+        copy_root(out, root, idx + 1u64)
+    }
+    machine done() reaches none {}
+}

@@ -1,0 +1,404 @@
+// Hosted Psi + native Linux x86-64 verification suite for:
+//   - cathedral_blake3 (official BLAKE3 vectors across 0, 3, 1024, 1025, 2049 bytes + streaming)
+//   - cathedral_storage_volume (4096-byte dual-copy header codec + BlockRegion geometry/step planning/failure latching)
+//   - cathedral_content_layout (domain-separated chunk/manifest digests + inline/chunks/tree manifest encoding)
+use {omega}/language/core/nat.omg;
+use {blake3}/blake3.omg;
+use {sv}/error.omg;
+use {sv}/header.omg;
+use {sv}/region.omg;
+use {layout}/layout.omg;
+
+machine digest_eq(a: @[u8; 32], b: @[u8; 32]) -> bool reaches none {
+    loop_cmp(a, b, 0u64)
+    machine loop_cmp(a: @[u8; 32], b: @[u8; 32], idx: u64) -> bool
+    requires idx <= 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 { true -> step(a, b, idx), _ -> (true) }
+    }
+    machine step(a: @[u8; 32], b: @[u8; 32], idx: u64) -> bool
+    requires idx < 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition a[idx] == b[idx] { true -> loop_cmp(a, b, idx + 1u64), _ -> (false) }
+    }
+}
+
+machine fill_seq251(out: @mutable [u8], idx: u64, total: u64)
+requires idx <= total && total == out.length
+reaches none
+terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+    transition idx < total { true -> step(out, idx, total), _ -> done() }
+    machine step(out: @mutable [u8], idx: u64, total: u64)
+    requires idx < total && total == out.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        out[idx] = (idx % 251u64) as u8;
+        fill_seq251(out, idx + 1u64, total)
+    }
+    machine done() reaches none {}
+}
+
+machine check_blake3() -> bool reaches none {
+    let empty_buf: [u8; 0] = [];
+    let d_empty: [u8; 32] = |blake3|::hash_slice(@empty_buf[..]);
+    let exp_empty: [u8; 32] = [
+        175u8, 19u8, 73u8, 185u8, 245u8, 249u8, 161u8, 166u8,
+        160u8, 64u8, 77u8, 234u8, 54u8, 220u8, 201u8, 73u8,
+        155u8, 203u8, 37u8, 201u8, 173u8, 193u8, 18u8, 183u8,
+        204u8, 154u8, 147u8, 202u8, 228u8, 31u8, 50u8, 98u8
+    ];
+
+    let abc: [u8; 3] = [97u8, 98u8, 99u8];
+    let d_abc: [u8; 32] = |blake3|::hash_slice(@abc[..]);
+    let exp_abc: [u8; 32] = [
+        100u8, 55u8, 179u8, 172u8, 56u8, 70u8, 81u8, 51u8,
+        255u8, 182u8, 59u8, 117u8, 39u8, 58u8, 141u8, 181u8,
+        72u8, 197u8, 88u8, 70u8, 93u8, 121u8, 219u8, 3u8,
+        253u8, 53u8, 156u8, 108u8, 213u8, 189u8, 157u8, 133u8
+    ];
+
+    let mutable buf: [u8; 2049];
+    fill_seq251(@mutable buf[..], 0u64, 2049u64);
+
+    let d1024: [u8; 32] = |blake3|::hash_slice(@buf[0..1024]);
+    let d1025: [u8; 32] = |blake3|::hash_slice(@buf[0..1025]);
+    let d2049: [u8; 32] = |blake3|::hash_slice(@buf[0..2049]);
+
+    // Streaming split across arbitrary chunk boundaries must match one-shot hash_slice.
+    let mutable st: |blake3|::Hasher = |blake3|::init();
+    |blake3|::update_slice(@mutable st, @buf[0..700]);
+    let stream_ok: bool = check_stream(@mutable st, @buf, @d2049);
+
+    digest_eq(@d_empty, @exp_empty)
+        && digest_eq(@d_abc, @exp_abc)
+        && d1024[0] == 66u8 && d1024[1] == 33u8 && d1024[2] == 71u8 && d1024[31] == 247u8
+        && d1025[0] == 208u8 && d1025[1] == 2u8 && d1025[2] == 120u8 && d1025[31] == 68u8
+        && d2049[0] == 95u8 && d2049[1] == 77u8 && d2049[2] == 114u8 && d2049[31] == 48u8
+        && stream_ok
+
+    machine check_stream(st: @mutable |blake3|::Hasher, buf: @[u8; 2049], expected: @[u8; 32]) -> bool reaches none {
+        transition st.block_len <= 64u64 && st.blocks_compressed < 16u64
+            && st.stack_len < 33u64 && st.chunk_counter < 0xffffffffu64 {
+            true -> feed_rest(st, buf, expected),
+            _ -> (false)
+        }
+    }
+    machine feed_rest(st: @mutable |blake3|::Hasher, buf: @[u8; 2049], expected: @[u8; 32]) -> bool
+    requires st.block_len <= 64u64 && st.blocks_compressed < 16u64
+        && st.stack_len < 33u64 && st.chunk_counter < 0xffffffffu64
+    reaches none {
+        |blake3|::update_slice(st, @buf[700..2049]);
+        transition st.block_len <= 64u64 && st.stack_len <= 33u64 {
+            true -> compare_final(st, expected),
+            _ -> (false)
+        }
+    }
+    machine compare_final(st: @|blake3|::Hasher, expected: @[u8; 32]) -> bool
+    requires st.block_len <= 64u64 && st.stack_len <= 33u64
+    reaches none {
+        let got: [u8; 32] = |blake3|::finalize(st);
+        digest_eq(@got, expected)
+    }
+}
+
+machine is_decode_valid(outcome: |header|::DecodeOutcome, expected: @|header|::Header) -> bool reaches none {
+    transition outcome {
+        |header|::DecodeOutcome::Valid { header } -> (|header|::header_equal(@header, expected)),
+        _ -> (false)
+    }
+}
+
+machine is_decode_blank(outcome: |header|::DecodeOutcome) -> bool reaches none {
+    transition outcome {
+        |header|::DecodeOutcome::BlankOrDamaged -> (true),
+        _ -> (false)
+    }
+}
+
+machine is_decode_err(outcome: |header|::DecodeOutcome, expected: |error|::InvalidReason) -> bool reaches none {
+    transition outcome {
+        |header|::DecodeOutcome::Err { error } -> is_invalid_reason(error, expected),
+        _ -> (false)
+    }
+    machine is_invalid_reason(err: |error|::VolumeError, expected: |error|::InvalidReason) -> bool reaches none {
+        transition err {
+            |error|::VolumeError::Invalid { reason } -> (reason_code(reason) == reason_code(expected)),
+            _ -> (false)
+        }
+    }
+}
+
+machine reason_code(r: |error|::InvalidReason) -> u64 reaches none {
+    transition r {
+        |error|::InvalidReason::BadGeometry -> (1u64),
+        |error|::InvalidReason::UnknownMagic -> (2u64),
+        |error|::InvalidReason::UnsupportedVersionOrEngine -> (3u64),
+        |error|::InvalidReason::UnknownFields -> (4u64),
+        |error|::InvalidReason::InvalidDataRegionGeometry -> (5u64),
+        |error|::InvalidReason::UnknownFormattingState -> (6u64),
+        |error|::InvalidReason::InvalidIdentityOrLength -> (7u64),
+        |error|::InvalidReason::NoValidHeader -> (8u64),
+        |error|::InvalidReason::ConflictingHeaders -> (9u64),
+        |error|::InvalidReason::UnalignedOrOutOfDevice -> (10u64),
+        |error|::InvalidReason::IoExceedsRegion -> (11u64),
+        |error|::InvalidReason::EnvelopeRegionMismatch -> (12u64)
+    }
+}
+
+machine is_select_expected(outcome: |header|::SelectOutcome, expected: @|header|::Header) -> bool reaches none {
+    transition outcome {
+        |header|::SelectOutcome::Selected { header } -> (|header|::header_equal(@header, expected)),
+        _ -> (false)
+    }
+}
+
+machine is_select_err(outcome: |header|::SelectOutcome, expected: |error|::InvalidReason) -> bool reaches none {
+    transition outcome {
+        |header|::SelectOutcome::Err { error } -> check_err(error, expected),
+        _ -> (false)
+    }
+    machine check_err(err: |error|::VolumeError, expected: |error|::InvalidReason) -> bool reaches none {
+        transition err {
+            |error|::VolumeError::Invalid { reason } -> (reason_code(reason) == reason_code(expected)),
+            _ -> (false)
+        }
+    }
+}
+
+machine check_storage_header() -> bool reaches none {
+    let id1: [u8; 16] = [1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8, 1u8];
+    let id2: [u8; 16] = [2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8, 2u8];
+    let h: |header|::Header = |header|::Header {
+        id: id1,
+        generation: 1u64,
+        region_bytes: 4194304u64,
+        length: 0u64,
+        ready: false,
+    };
+    let mutable block: [u8; 4096];
+    |header|::encode(@h, @mutable block);
+
+    // Exact 32-byte BLAKE3 digest matching source-rs/platform/libraries/storage-volume/header.rs.
+    let exp_hdr_digest: [u8; 32] = [
+        33u8, 43u8, 255u8, 11u8, 115u8, 62u8, 173u8, 86u8,
+        189u8, 217u8, 34u8, 119u8, 254u8, 43u8, 104u8, 167u8,
+        59u8, 93u8, 195u8, 89u8, 210u8, 104u8, 222u8, 83u8,
+        89u8, 146u8, 8u8, 135u8, 250u8, 156u8, 236u8, 217u8
+    ];
+    let got_hdr_digest: [u8; 32] = |header|::envelope_digest(@block);
+    let ok_digest: bool = digest_eq(@got_hdr_digest, @exp_hdr_digest);
+    let ok_roundtrip: bool = is_decode_valid(|header|::decode(@block), @h);
+
+    // Damaged byte -> BlankOrDamaged.
+    block[100] = block[100] ^ 1u8;
+    let ok_damaged: bool = is_decode_blank(|header|::decode(@block));
+    block[100] = block[100] ^ 1u8;
+
+    // Intact future version -> Err(UnsupportedVersionOrEngine), never BlankOrDamaged.
+    |header|::put_u64(@mutable block, 16u64, 2u64);
+    |header|::seal(@mutable block);
+    let ok_future: bool = is_decode_err(|header|::decode(@block), |error|::InvalidReason::UnsupportedVersionOrEngine);
+
+    // Intact unknown reserved field -> Err(UnknownFields).
+    |header|::encode(@h, @mutable block);
+    block[100] = 7u8;
+    |header|::seal(@mutable block);
+    let ok_reserved: bool = is_decode_err(|header|::decode(@block), |error|::InvalidReason::UnknownFields);
+
+    // Oversized length -> Err(InvalidIdentityOrLength).
+    let bad_len: |header|::Header = |header|::Header {
+        id: id1,
+        generation: 1u64,
+        region_bytes: 4194304u64,
+        length: 0xffffffffffffffffu64,
+        ready: false,
+    };
+    |header|::encode(@bad_len, @mutable block);
+    let ok_bad_len: bool = is_decode_err(|header|::decode(@block), |error|::InvalidReason::InvalidIdentityOrLength);
+
+    // Ready header with zero length -> Err(InvalidIdentityOrLength).
+    let bad_ready: |header|::Header = |header|::Header {
+        id: id1,
+        generation: 1u64,
+        region_bytes: 4194304u64,
+        length: 0u64,
+        ready: true,
+    };
+    |header|::encode(@bad_ready, @mutable block);
+    let ok_bad_ready: bool = is_decode_err(|header|::decode(@block), |error|::InvalidReason::InvalidIdentityOrLength);
+
+    // Dual-copy selection: fallback, conflict, and higher-generation winner.
+    let h_newer: |header|::Header = |header|::Header {
+        id: id1,
+        generation: 4u64,
+        region_bytes: 4194304u64,
+        length: 8192u64,
+        ready: true,
+    };
+    let h_conflict: |header|::Header = |header|::Header {
+        id: id2,
+        generation: 1u64,
+        region_bytes: 4194304u64,
+        length: 0u64,
+        ready: false,
+    };
+    let sel_none: |header|::SelectOutcome = |header|::select(|header|::OptionalHeader::Absent, |header|::OptionalHeader::Absent);
+    let sel_first: |header|::SelectOutcome = |header|::select(|header|::OptionalHeader::Present { header: h }, |header|::OptionalHeader::Absent);
+    let sel_second: |header|::SelectOutcome = |header|::select(|header|::OptionalHeader::Absent, |header|::OptionalHeader::Present { header: h_newer });
+    let sel_both: |header|::SelectOutcome = |header|::select(|header|::OptionalHeader::Present { header: h }, |header|::OptionalHeader::Present { header: h_newer });
+    let sel_conflict: |header|::SelectOutcome = |header|::select(|header|::OptionalHeader::Present { header: h }, |header|::OptionalHeader::Present { header: h_conflict });
+    let ok_select: bool =
+        is_select_err(sel_none, |error|::InvalidReason::NoValidHeader)
+        && is_select_expected(sel_first, @h)
+        && is_select_expected(sel_second, @h_newer)
+        && is_select_expected(sel_both, @h_newer)
+        && is_select_err(sel_conflict, |error|::InvalidReason::ConflictingHeaders);
+
+    ok_digest && ok_roundtrip && ok_damaged && ok_future && ok_reserved
+        && ok_bad_len && ok_bad_ready && ok_select
+}
+
+machine is_open_err(outcome: |region|::OpenOutcome) -> bool reaches none {
+    transition outcome {
+        |region|::OpenOutcome::Opened { region } -> (false),
+        _ -> (true)
+    }
+}
+
+machine is_io_allowed(check: |region|::IoCheck) -> bool reaches none {
+    transition check { |region|::IoCheck::Allowed -> (true), _ -> (false) }
+}
+
+machine is_io_failed(check: |region|::IoCheck) -> bool reaches none {
+    transition check {
+        |region|::IoCheck::Err { error } -> is_failed(error),
+        _ -> (false)
+    }
+    machine is_failed(err: |error|::VolumeError) -> bool reaches none {
+        transition err { |error|::VolumeError::Failed -> (true), _ -> (false) }
+    }
+}
+
+machine is_aligned_plan(plan: |region|::StepPlan, s: u64, c: u64, b: u64) -> bool reaches none {
+    transition plan {
+        |region|::StepPlan::AlignedBatch { start_sector, sector_count, byte_count } ->
+            (start_sector == s && sector_count == c && byte_count == b),
+        _ -> (false)
+    }
+}
+
+machine is_partial_plan(plan: |region|::StepPlan, s: u64, w: u64, b: u64, rmw: bool) -> bool reaches none {
+    transition plan {
+        |region|::StepPlan::PartialSector { sector, within, byte_count, needs_rmw } ->
+            (sector == s && within == w && byte_count == b && needs_rmw == rmw),
+        _ -> (false)
+    }
+}
+
+machine check_storage_region() -> bool reaches none {
+    let invalid_opens: bool =
+        is_open_err(|region|::open(16u64, 1u64, 512u64))
+        && is_open_err(|region|::open(16u64, 0u64, 513u64))
+        && is_open_err(|region|::open(16u64, 0u64, 0u64))
+        && is_open_err(|region|::open(16u64, 8192u64, 512u64))
+        && is_open_err(|region|::open(16u64, 0xfffffffffffffe00u64, 512u64));
+
+    let opened: |region|::OpenOutcome = |region|::open(16u64, 512u64, 4096u64);
+    transition opened {
+        |region|::OpenOutcome::Opened { region } -> check_opened(invalid_opens, region),
+        _ -> (false)
+    }
+
+    machine check_opened(invalid_opens: bool, reg_in: |region|::BlockRegion) -> bool reaches none {
+        let mutable reg: |region|::BlockRegion = reg_in;
+        let io_bounds: bool =
+            !is_io_allowed(|region|::check_io(@reg, 4095u64, 2u64))
+            && !is_io_allowed(|region|::check_io(@reg, 4096u64, 1u64))
+            && !is_io_allowed(|region|::check_io(@reg, 0xffffffffffffffffu64, 2u64))
+            && !is_io_allowed(|region|::check_io(@reg, 4097u64, 0u64))
+            && is_io_allowed(|region|::check_io(@reg, 4096u64, 0u64))
+            && is_io_allowed(|region|::check_io(@reg, 509u64, 1031u64));
+
+        // Verify step plans for both aligned batch (512, 1536) and unaligned (509, 1031).
+        let steps_ok: bool = check_steps(@reg);
+
+        // Sticky failure retirement: once failed, every subsequent IO returns VolumeError::Failed.
+        |region|::mark_failed(@mutable reg);
+        let retired_ok: bool =
+            is_io_failed(|region|::check_io(@reg, 0u64, 1u64))
+            && is_io_failed(|region|::check_io(@reg, 0u64, 0u64));
+
+        invalid_opens && io_bounds && steps_ok && retired_ok
+    }
+
+    machine check_steps(reg: @|region|::BlockRegion) -> bool reaches none {
+        transition reg.start == 512u64 && reg.bytes == 4096u64 {
+            true -> run_plans(reg),
+            _ -> (false)
+        }
+    }
+
+    machine run_plans(reg: @|region|::BlockRegion) -> bool
+    requires reg.start == 512u64 && reg.bytes == 4096u64
+    reaches none {
+        let p_batch: |region|::StepPlan = |region|::plan_step(reg, 512u64, 1536u64);
+        let p_head: |region|::StepPlan = |region|::plan_step(reg, 509u64, 1031u64);
+        let p_mid: |region|::StepPlan = |region|::plan_step(reg, 512u64, 1028u64);
+        let p_tail: |region|::StepPlan = |region|::plan_step(reg, 1536u64, 4u64);
+        is_aligned_plan(p_batch, 2u64, 3u64, 1536u64)
+            && is_partial_plan(p_head, 1u64, 509u64, 3u64, true)
+            && is_aligned_plan(p_mid, 2u64, 2u64, 1024u64)
+            && is_partial_plan(p_tail, 4u64, 0u64, 4u64, true)
+    }
+}
+
+machine check_content_layout() -> bool reaches none {
+    let hello: [u8; 5] = [104u8, 101u8, 108u8, 108u8, 111u8];
+    let d_chunk: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @hello[..]);
+    let exp_chunk: [u8; 32] = [
+        70u8, 101u8, 254u8, 76u8, 153u8, 73u8, 135u8, 192u8,
+        238u8, 187u8, 200u8, 168u8, 150u8, 28u8, 56u8, 95u8,
+        239u8, 76u8, 229u8, 198u8, 27u8, 232u8, 58u8, 48u8,
+        129u8, 144u8, 206u8, 40u8, 184u8, 175u8, 202u8, 250u8
+    ];
+
+    let counts_ok: bool =
+        |layout|::chunk_count(0u64, 4096u32) == 0u64
+        && |layout|::chunk_count(1u64, 4096u32) == 1u64
+        && |layout|::chunk_count(4096u64, 4096u32) == 1u64
+        && |layout|::chunk_count(4097u64, 4096u32) == 2u64;
+
+    let mutable inline_buf: [u8; 32];
+    let inline_len: u64 = |layout|::encode_inline(4096u32, @hello[..], @mutable inline_buf[..]);
+    let inline_ok: bool = inline_len == 22u64
+        && inline_buf[0] == |layout|::MODE_INLINE
+        && inline_buf[1] == 5u8 && inline_buf[9] == 0u8 && inline_buf[10] == 16u8
+        && inline_buf[13] == 0u8 && inline_buf[17] == 104u8 && inline_buf[21] == 111u8;
+
+    let parts: [[u8; 32]; 2] = [d_chunk, exp_chunk];
+    let mutable chunks_buf: [u8; 96];
+    let chunks_len: u64 = |layout|::encode_chunks(4097u64, 4096u32, @parts[..], @mutable chunks_buf[..]);
+    let chunks_ok: bool = chunks_len == 81u64
+        && chunks_buf[0] == |layout|::MODE_CHUNKS
+        && chunks_buf[1] == 1u8 && chunks_buf[2] == 16u8
+        && chunks_buf[13] == 2u8 && chunks_buf[17] == 70u8 && chunks_buf[48] == 250u8;
+
+    let mutable tree_buf: [u8; 64];
+    let tree_len: u64 = |layout|::encode_tree(8192u64, 4096u32, 16u32, @d_chunk, @mutable tree_buf[..]);
+    let tree_ok: bool = tree_len == 53u64
+        && tree_buf[0] == |layout|::MODE_TREE
+        && tree_buf[13] == 2u8 && tree_buf[17] == 16u8 && tree_buf[21] == 70u8 && tree_buf[52] == 250u8;
+
+    digest_eq(@d_chunk, @exp_chunk) && counts_ok && inline_ok && chunks_ok && tree_ok
+}
+
+public machine entry() reaches none crashes? Trap {
+    transition check_blake3() && check_storage_header() && check_storage_region() && check_content_layout() {
+        true -> ok(),
+        _ -> fail()
+    }
+    machine ok() reaches none {}
+    machine fail() reaches none crashes Trap { crash Trap; }
+}
