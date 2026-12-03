@@ -1,0 +1,221 @@
+// Hosted Psi + native Linux x86-64 verification suite for:
+//   - cathedral_bitmap_font (5x7 diagnostic glyphs across all 256 byte values)
+//   - cathedral_block_device (overflow-checked contiguous sector range validation)
+//   - cathedral_ata_pio (ATA status classification, IDENTIFY validation, LBA28 command encoding)
+use {omega}/language/core/nat.omg;
+use {font}/font.omg;
+use {block}/device.omg;
+use {ata}/status.omg;
+use {ata}/identify.omg;
+use {ata}/command.omg;
+
+machine check_glyph_rows_fit(rows: @[u8; 7]) -> bool reaches none {
+    rows[0] < 32u8 && rows[1] < 32u8 && rows[2] < 32u8 && rows[3] < 32u8
+        && rows[4] < 32u8 && rows[5] < 32u8 && rows[6] < 32u8
+}
+
+machine check_all_256_glyphs(byte: u64) -> bool
+requires byte <= 256u64
+reaches none
+terminates by byte -> |nat|::Nat::IncreasingTo(256u64) {
+    transition byte < 256u64 {
+        true -> step(byte),
+        _ -> (true)
+    }
+    machine step(byte: u64) -> bool
+    requires byte < 256u64
+    reaches none
+    terminates by byte -> |nat|::Nat::IncreasingTo(256u64) {
+        let g: [u8; 7] = |font|::glyph(byte as u8);
+        transition check_glyph_rows_fit(@g) {
+            true -> check_all_256_glyphs(byte + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+machine check_bitmap_font() -> bool reaches none {
+    let space: [u8; 7] = |font|::glyph(32u8);
+    let nul: [u8; 7] = |font|::glyph(0u8);
+    let qmark: [u8; 7] = |font|::glyph(63u8);
+    let upper_a: [u8; 7] = |font|::glyph(65u8);
+    let lower_a: [u8; 7] = |font|::glyph(97u8);
+    let del: [u8; 7] = |font|::glyph(127u8);
+
+    check_all_256_glyphs(0u64)
+        && |font|::WIDTH == 5u64 && |font|::HEIGHT == 7u64 && |font|::ADVANCE == 6u64
+        && space[0] == 0u8 && space[1] == 0u8 && space[2] == 0u8 && space[3] == 0u8
+        && space[4] == 0u8 && space[5] == 0u8 && space[6] == 0u8
+        && nul[0] == qmark[0] && nul[1] == qmark[1] && nul[6] == qmark[6]
+        && del[0] == qmark[0] && del[6] == qmark[6]
+        && upper_a[0] == 14u8 && upper_a[1] == 17u8 && upper_a[2] == 17u8 && upper_a[3] == 31u8
+        && upper_a[4] == 17u8 && upper_a[5] == 17u8 && upper_a[6] == 17u8
+        && lower_a[0] == upper_a[0] && lower_a[3] == upper_a[3] && lower_a[6] == upper_a[6]
+        && !|font|::pixel(@upper_a, 0u64, 0u64)
+        && |font|::pixel(@upper_a, 1u64, 0u64)
+        && |font|::pixel(@upper_a, 0u64, 3u64)
+        && |font|::pixel(@upper_a, 4u64, 3u64)
+}
+
+machine is_range_valid(check: |device|::RangeCheck, expected_end: u64) -> bool reaches none {
+    transition check {
+        |device|::RangeCheck::Valid { end_sector } -> (end_sector == expected_end),
+        |device|::RangeCheck::OutOfRange -> (false)
+    }
+}
+
+machine is_range_oor(check: |device|::RangeCheck) -> bool reaches none {
+    transition check {
+        |device|::RangeCheck::Valid { end_sector } -> (false),
+        |device|::RangeCheck::OutOfRange -> (true)
+    }
+}
+
+machine check_block_device() -> bool reaches none {
+    |device|::SECTOR == 512u64
+        && is_range_valid(|device|::validate_range(14u64, 2u64, 16u64), 16u64)
+        && is_range_valid(|device|::validate_range(16u64, 0u64, 16u64), 16u64)
+        && is_range_oor(|device|::validate_range(15u64, 2u64, 16u64))
+        && is_range_oor(|device|::validate_range(17u64, 0u64, 16u64))
+        && is_range_oor(|device|::validate_range(|device|::OUT_OF_RANGE, 2u64, 16u64))
+        && is_range_oor(|device|::validate_range(1u64, |device|::OUT_OF_RANGE, |device|::OUT_OF_RANGE))
+}
+
+machine state_eq(a: |status|::PhaseState, b: |status|::PhaseState) -> bool reaches none {
+    transition a {
+        |status|::PhaseState::Ready -> match_ready(b),
+        |status|::PhaseState::Wait -> match_wait(b),
+        |status|::PhaseState::Failed -> match_failed(b),
+        |status|::PhaseState::Timeout -> match_timeout(b)
+    }
+    machine match_ready(b: |status|::PhaseState) -> bool reaches none {
+        transition b { |status|::PhaseState::Ready -> (true), _ -> (false) }
+    }
+    machine match_wait(b: |status|::PhaseState) -> bool reaches none {
+        transition b { |status|::PhaseState::Wait -> (true), _ -> (false) }
+    }
+    machine match_failed(b: |status|::PhaseState) -> bool reaches none {
+        transition b { |status|::PhaseState::Failed -> (true), _ -> (false) }
+    }
+    machine match_timeout(b: |status|::PhaseState) -> bool reaches none {
+        transition b { |status|::PhaseState::Timeout -> (true), _ -> (false) }
+    }
+}
+
+machine check_ata_status() -> bool reaches none {
+    state_eq(|status|::classify(0xa1u8, false, 49u64, 50u64), |status|::PhaseState::Wait)
+        && state_eq(|status|::classify(0xc0u8, false, 50u64, 50u64), |status|::PhaseState::Timeout)
+        && state_eq(|status|::classify(0x48u8, false, 49u64, 50u64), |status|::PhaseState::Wait)
+        && state_eq(|status|::classify(0x40u8, true, 50u64, 50u64), |status|::PhaseState::Timeout)
+        && state_eq(|status|::classify(0x48u8, true, 50u64, 50u64), |status|::PhaseState::Ready)
+        && state_eq(|status|::classify(0x40u8, false, 500u64, 50u64), |status|::PhaseState::Ready)
+        && state_eq(|status|::classify(0xc0u8, false, 50u64, |status|::deadline(|status|::OP_FLUSH)), |status|::PhaseState::Wait)
+        && state_eq(|status|::classify(0xc0u8, false, 250u64, |status|::deadline(|status|::OP_FLUSH)), |status|::PhaseState::Timeout)
+        && state_eq(|status|::classify(0x41u8, false, 50u64, |status|::deadline(|status|::OP_FLUSH)), |status|::PhaseState::Failed)
+        && state_eq(|status|::classify(0u8, false, 0u64, 50u64), |status|::PhaseState::Failed)
+        && state_eq(|status|::classify(255u8, false, 0u64, 50u64), |status|::PhaseState::Failed)
+        && state_eq(|status|::classify(0x60u8, false, 0u64, 50u64), |status|::PhaseState::Failed)
+}
+
+machine build_valid_identify(buf: @mutable [u8; 512], sectors: u32) reaches none {
+    // Word 49 bit 9 (0x0200): LBA28 supported
+    buf[98] = 0x00u8;
+    buf[99] = 0x02u8;
+    // Word 83 bit 12 (0x1000): FLUSH CACHE supported
+    buf[166] = 0x00u8;
+    buf[167] = 0x10u8;
+    // Bytes 20..40: byte-swapped "CATHEDRAL-LAB-DATA  "
+    buf[20] = 65u8; buf[21] = 67u8; // "CA"
+    buf[22] = 72u8; buf[23] = 84u8; // "TH"
+    buf[24] = 68u8; buf[25] = 69u8; // "ED"
+    buf[26] = 65u8; buf[27] = 82u8; // "RA"
+    buf[28] = 45u8; buf[29] = 76u8; // "L-"
+    buf[30] = 65u8; buf[31] = 76u8; // "LA"
+    buf[32] = 45u8; buf[33] = 66u8; // "B-"
+    buf[34] = 65u8; buf[35] = 68u8; // "DA"
+    buf[36] = 65u8; buf[37] = 84u8; // "TA"
+    buf[38] = 32u8; buf[39] = 32u8; // "  "
+    // Words 60..61 (bytes 120..124): little-endian LBA28 sector count
+    buf[120] = (sectors & 0xffu32) as u8;
+    buf[121] = ((sectors >> 8u32) & 0xffu32) as u8;
+    buf[122] = ((sectors >> 16u32) & 0xffu32) as u8;
+    buf[123] = ((sectors >> 24u32) & 0xffu32) as u8;
+}
+
+machine check_ata_identify() -> bool reaches none {
+    let mutable good: [u8; 512];
+    build_valid_identify(@mutable good, 65536u32);
+    let ok_good: bool = is_accepted(|identify|::parse_identify(@good), 65536u64);
+
+    // Missing LBA28 capability bit -> UnsupportedCapabilities
+    let mutable no_lba: [u8; 512];
+    build_valid_identify(@mutable no_lba, 65536u32);
+    no_lba[99] = 0u8;
+    let ok_no_lba: bool = is_unsupported(|identify|::parse_identify(@no_lba));
+
+    // Wrong serial byte -> DeniedSerial
+    let mutable bad_serial: [u8; 512];
+    build_valid_identify(@mutable bad_serial, 65536u32);
+    bad_serial[21] = 88u8;
+    let ok_bad_serial: bool = is_denied(|identify|::parse_identify(@bad_serial));
+
+    // Too few sectors (3 < 4) -> InvalidSectorCount
+    let mutable too_small: [u8; 512];
+    build_valid_identify(@mutable too_small, 3u32);
+    let ok_too_small: bool = is_bad_sectors(|identify|::parse_identify(@too_small));
+
+    // Too many sectors (2^28) -> InvalidSectorCount
+    let mutable too_large: [u8; 512];
+    build_valid_identify(@mutable too_large, 268435456u32);
+    let ok_too_large: bool = is_bad_sectors(|identify|::parse_identify(@too_large));
+
+    ok_good && ok_no_lba && ok_bad_serial && ok_too_small && ok_too_large
+    machine is_accepted(o: |identify|::IdentifyOutcome, expected: u64) -> bool reaches none {
+        transition o { |identify|::IdentifyOutcome::Accepted { sectors } -> (sectors == expected), _ -> (false) }
+    }
+    machine is_unsupported(o: |identify|::IdentifyOutcome) -> bool reaches none {
+        transition o { |identify|::IdentifyOutcome::UnsupportedCapabilities -> (true), _ -> (false) }
+    }
+    machine is_denied(o: |identify|::IdentifyOutcome) -> bool reaches none {
+        transition o { |identify|::IdentifyOutcome::DeniedSerial -> (true), _ -> (false) }
+    }
+    machine is_bad_sectors(o: |identify|::IdentifyOutcome) -> bool reaches none {
+        transition o { |identify|::IdentifyOutcome::InvalidSectorCount -> (true), _ -> (false) }
+    }
+}
+
+machine check_ata_command() -> bool reaches none {
+    let plan: |command|::CommandPlan = |command|::encode_lba28(0x01234567u64, |status|::OP_READ, 8u64, 0x02000000u64);
+    let ok_plan: bool = check_regs(plan);
+    let ok_zero: bool = is_invalid(|command|::encode_lba28(0u64, |status|::OP_READ, 0u64, 1024u64));
+    let ok_batch: bool = is_invalid(|command|::encode_lba28(0u64, |status|::OP_READ, 33u64, 1024u64));
+    let ok_oob: bool = is_invalid(|command|::encode_lba28(1020u64, |status|::OP_WRITE, 5u64, 1024u64));
+    let flush: |command|::Lba28Registers = |command|::encode_flush();
+    ok_plan && ok_zero && ok_batch && ok_oob && flush.command == |status|::OP_FLUSH && flush.drive_head == 0xe0u8
+    machine check_regs(p: |command|::CommandPlan) -> bool reaches none {
+        transition p {
+            |command|::CommandPlan::Ready { registers } -> (
+                registers.drive_head == 0xe1u8
+                    && registers.sector_count == 8u8
+                    && registers.lba_low == 0x67u8
+                    && registers.lba_mid == 0x45u8
+                    && registers.lba_high == 0x23u8
+                    && registers.command == |status|::OP_READ
+            ),
+            |command|::CommandPlan::InvalidArgument -> (false)
+        }
+    }
+    machine is_invalid(p: |command|::CommandPlan) -> bool reaches none {
+        transition p { |command|::CommandPlan::InvalidArgument -> (true), _ -> (false) }
+    }
+}
+
+public machine entry() reaches none crashes? Trap {
+    transition check_bitmap_font() && check_block_device() && check_ata_status()
+        && check_ata_identify() && check_ata_command() {
+        true -> ok(),
+        _ -> fail()
+    }
+    machine ok() reaches none {}
+    machine fail() reaches none crashes Trap { crash Trap; }
+}

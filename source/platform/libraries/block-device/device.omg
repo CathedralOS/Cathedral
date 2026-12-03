@@ -1,0 +1,50 @@
+// Synchronous bounded block backend boundary shared by storage drivers and volumes.
+// Successful flush persists all preceding writes; errors never promise durability.
+// Read/write completion alone promises no persistence or sector atomicity. A failed
+// write or flush may have persisted some or all bytes; callers must treat its
+// outcome as uncertain, recover the device, and reopen durable state.
+
+public const SECTOR: u64 = 512u64;
+
+// Invalid contiguous range, rejected before issuing any device operation.
+public const OUT_OF_RANGE: u64 = 0xffffffffffffffffu64;
+
+public data BlockOutcome [copy] {
+    case Ok;
+    case Error(code: u64);
+}
+
+public data RangeCheck [copy] {
+    case Valid(end_sector: u64);
+    case OutOfRange;
+}
+
+// Validate a contiguous sector range [start_sector, start_sector + count) against
+// total_sectors without overflow, rejecting invalid ranges before issuing IO.
+public machine validate_range(start_sector: u64, count: u64, total_sectors: u64) -> RangeCheck reaches none {
+    transition start_sector > total_sectors {
+        true -> (RangeCheck::OutOfRange),
+        _ -> check_count(start_sector, count, total_sectors)
+    }
+    machine check_count(start_sector: u64, count: u64, total_sectors: u64) -> RangeCheck
+    requires start_sector <= total_sectors
+    reaches none {
+        let remaining: u64 = total_sectors - start_sector;
+        transition count > remaining {
+            true -> (RangeCheck::OutOfRange),
+            _ -> valid(start_sector, count, total_sectors)
+        }
+    }
+    machine valid(start_sector: u64, count: u64, total_sectors: u64) -> RangeCheck
+    requires start_sector <= total_sectors && count <= total_sectors - start_sector
+    reaches none {
+        RangeCheck::Valid { end_sector: start_sector + count }
+    }
+}
+
+public trait Device {
+    machine sectors() -> u64;
+    machine read(sector: u64, out: @mutable [u8; 512]) -> BlockOutcome;
+    machine write(sector: u64, bytes: @[u8; 512]) -> BlockOutcome;
+    machine flush() -> BlockOutcome;
+}
