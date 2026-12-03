@@ -1,0 +1,181 @@
+// Local shared request/reply transport wire codec matching
+// source-rs/platform/contracts/connection.rs.
+use {omega}/language/core/nat.omg;
+
+public const MAX_IN_FLIGHT: u64 = 4u64;
+public const MAX_PAYLOAD: u64 = 64u64;
+public const FRAME_BYTES: u64 = 80u64; // 16 + MAX_PAYLOAD
+
+public const ATTACHMENT_NONE: u64 = 0u64;
+public const ATTACHMENT_MEMORY: u64 = 1u64;
+public const ATTACHMENT_ENDPOINT: u64 = 2u64;
+public const ATTACHMENT_NOTIFICATION: u64 = 3u64;
+
+public const OPEN: [u8; 19] = [
+    99u8, 97u8, 116u8, 104u8, 101u8, 100u8, 114u8, 97u8, 108u8, 46u8,
+    115u8, 104u8, 97u8, 114u8, 101u8, 100u8, 46u8, 118u8, 52u8
+]; // "cathedral.shared.v4"
+
+public const OPEN_PIPELINE: [u8; 28] = [
+    99u8, 97u8, 116u8, 104u8, 101u8, 100u8, 114u8, 97u8, 108u8, 46u8,
+    115u8, 104u8, 97u8, 114u8, 101u8, 100u8, 46u8, 112u8, 105u8, 112u8,
+    101u8, 108u8, 105u8, 110u8, 101u8, 46u8, 118u8, 52u8
+]; // "cathedral.shared.pipeline.v4"
+
+public const ACK: [u8; 15] = [
+    115u8, 104u8, 97u8, 114u8, 101u8, 100u8, 46u8, 114u8, 101u8, 97u8,
+    100u8, 121u8, 46u8, 118u8, 52u8
+]; // "shared.ready.v4"
+
+public const COMMIT: [u8; 16] = [
+    115u8, 104u8, 97u8, 114u8, 101u8, 100u8, 46u8, 99u8, 111u8, 109u8,
+    109u8, 105u8, 116u8, 46u8, 118u8, 52u8
+]; // "shared.commit.v4"
+
+public data EncodedFrame [copy] {
+    bytes: [u8; 80];
+    len: u64;
+}
+
+public data DecodedFrame [copy] {
+    id: u64;
+    payload: [u8; 64];
+    payload_len: u64;
+    attachment: u64;
+}
+
+public data GrantIdResult [copy] {
+    case Valid(id: u64);
+    case Invalid;
+}
+
+public data EncodeResult [copy] {
+    case Valid(frame: EncodedFrame);
+    case Invalid;
+}
+
+public data DecodeResult [copy] {
+    case Valid(frame: DecodedFrame);
+    case Invalid;
+}
+
+machine read_u64_le(bytes: @[u8], offset: u64) -> u64 reaches none
+requires bytes.length >= 8u64 && offset <= bytes.length - 8u64 && offset <= 0x0000ffffffffffffu64
+{
+    let b0: u64 = bytes[offset] as u64;
+    let b1: u64 = bytes[offset + 1u64] as u64;
+    let b2: u64 = bytes[offset + 2u64] as u64;
+    let b3: u64 = bytes[offset + 3u64] as u64;
+    let b4: u64 = bytes[offset + 4u64] as u64;
+    let b5: u64 = bytes[offset + 5u64] as u64;
+    let b6: u64 = bytes[offset + 6u64] as u64;
+    let b7: u64 = bytes[offset + 7u64] as u64;
+    (b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64))
+}
+
+machine write_u64_le(out: @mutable [u8; 80], offset: u64, value: u64) reaches none
+requires offset <= 72u64
+{
+    out[offset] = (value & 255u64) as u8;
+    out[offset + 1u64] = ((value >> 8u64) & 255u64) as u8;
+    out[offset + 2u64] = ((value >> 16u64) & 255u64) as u8;
+    out[offset + 3u64] = ((value >> 24u64) & 255u64) as u8;
+    out[offset + 4u64] = ((value >> 32u64) & 255u64) as u8;
+    out[offset + 5u64] = ((value >> 40u64) & 255u64) as u8;
+    out[offset + 6u64] = ((value >> 48u64) & 255u64) as u8;
+    out[offset + 7u64] = ((value >> 56u64) & 255u64) as u8;
+}
+
+public machine grant_id(bytes: @[u8]) -> GrantIdResult reaches none {
+    transition bytes.length == 8u64 {
+        true -> decode_id(bytes),
+        false -> (GrantIdResult::Invalid)
+    }
+    machine decode_id(bytes: @[u8]) -> GrantIdResult reaches none
+    requires bytes.length == 8u64
+    {
+        let id: u64 = read_u64_le(bytes, 0u64);
+        transition id != 0u64 {
+            true -> (GrantIdResult::Valid { id: id }),
+            false -> (GrantIdResult::Invalid)
+        }
+    }
+}
+
+public machine encode(id: u64, payload: @[u8], attachment: u64) -> EncodeResult reaches none {
+    transition id != 0u64 && payload.length <= MAX_PAYLOAD && attachment <= ATTACHMENT_NOTIFICATION {
+        true -> build(id, payload, attachment),
+        false -> (EncodeResult::Invalid)
+    }
+    machine build(id: u64, payload: @[u8], attachment: u64) -> EncodeResult reaches none
+    requires id != 0u64 && payload.length <= MAX_PAYLOAD && attachment <= ATTACHMENT_NOTIFICATION
+    {
+        let mutable frame: [u8; 80];
+        write_u64_le(@mutable frame, 0u64, id);
+        write_u64_le(@mutable frame, 8u64, attachment);
+        copy_payload(@mutable frame, payload, 0u64);
+        (EncodeResult::Valid { frame: EncodedFrame { bytes: frame, len: 16u64 + payload.length } })
+    }
+    machine copy_payload(frame: @mutable [u8; 80], payload: @[u8], i: u64) reaches none
+    requires payload.length <= MAX_PAYLOAD && i <= payload.length
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_PAYLOAD)
+    {
+        transition i < payload.length {
+            true -> step(frame, payload, i),
+            false -> {}
+        }
+        machine step(frame: @mutable [u8; 80], payload: @[u8], i: u64) reaches none
+        requires payload.length <= MAX_PAYLOAD && i < payload.length
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_PAYLOAD)
+        {
+            frame[16u64 + i] = payload[i];
+            copy_payload(frame, payload, i + 1u64)
+        }
+    }
+}
+
+public machine decode(frame: @[u8]) -> DecodeResult reaches none {
+    transition frame.length >= 16u64 && frame.length <= FRAME_BYTES {
+        true -> parse(frame),
+        false -> (DecodeResult::Invalid)
+    }
+    machine parse(frame: @[u8]) -> DecodeResult reaches none
+    requires frame.length >= 16u64 && frame.length <= FRAME_BYTES
+    {
+        let id: u64 = read_u64_le(frame, 0u64);
+        let attachment: u64 = read_u64_le(frame, 8u64);
+        transition id != 0u64 && attachment <= ATTACHMENT_NOTIFICATION {
+            true -> extract(frame, id, attachment),
+            false -> (DecodeResult::Invalid)
+        }
+    }
+    machine extract(frame: @[u8], id: u64, attachment: u64) -> DecodeResult reaches none
+    requires frame.length >= 16u64 && frame.length <= FRAME_BYTES && id != 0u64 && attachment <= ATTACHMENT_NOTIFICATION
+    {
+        let payload_len: u64 = frame.length - 16u64;
+        let mutable payload: [u8; 64];
+        copy_out(@mutable payload, frame, payload_len, 0u64);
+        (DecodeResult::Valid { frame: DecodedFrame {
+            id: id,
+            payload: payload,
+            payload_len: payload_len,
+            attachment: attachment
+        } })
+    }
+    machine copy_out(out: @mutable [u8; 64], frame: @[u8], payload_len: u64, i: u64) reaches none
+    requires frame.length >= 16u64 && frame.length <= FRAME_BYTES && payload_len == frame.length - 16u64 && i <= payload_len
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_PAYLOAD)
+    {
+        transition i < payload_len {
+            true -> step(out, frame, payload_len, i),
+            false -> {}
+        }
+        machine step(out: @mutable [u8; 64], frame: @[u8], payload_len: u64, i: u64) reaches none
+        requires frame.length >= 16u64 && frame.length <= FRAME_BYTES && payload_len == frame.length - 16u64 && i < payload_len
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_PAYLOAD)
+        {
+            out[i] = frame[16u64 + i];
+            copy_out(out, frame, payload_len, i + 1u64)
+        }
+    }
+}

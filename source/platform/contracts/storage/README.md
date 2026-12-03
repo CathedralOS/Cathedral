@@ -1,8 +1,11 @@
 # Storage Contracts
 
-Pure-Omega port of `source-rs/platform/contracts/storage_metadata.rs` and
-storage entry wire definitions from `source-rs/platform/contracts/storage.rs`.
+Pure-Omega mirror of `source-rs/platform/contracts/storage.rs` and
+`storage_metadata.rs`:
 
-Defines the bounded 64-byte `Metadata` codec (exact RFC 3629 UTF-8, no control
-characters, no `/`, `.`, or `..` names) and the 80-byte `Entry` row codec
-shared across storage clients and providers. Imports no implementations.
+- `metadata.omg`: strict RFC 3629 UTF-8 validator and 64-byte `Metadata` codec.
+- `entry.omg`: 80-byte `Entry` row codec for `ENTRIES` pages.
+- `storage.omg`: opcodes, `Request`/`Reply` 64-byte packet codecs, scope
+  stamping, subject derivation, and monotonic wrap-safe `deadline` calculation.
+
+This package describes wire boundaries only and imports no implementations.

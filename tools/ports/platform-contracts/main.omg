@@ -1,0 +1,538 @@
+// Hosted Psi + native verification suite mirroring all unit tests from
+// source-rs/platform/contracts/{connection.rs,matrix.rs,storage.rs,services/tests.rs}.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_service_imports}/types.omg;
+use {cathedral_service_imports}/main.omg as imports_main;
+use {cathedral_connection_contracts}/connection.omg;
+use {cathedral_capture_contracts}/capture.omg;
+use {cathedral_matrix_contracts}/matrix.omg;
+use {cathedral_services_contracts}/services.omg;
+use {cathedral_storage_contracts}/storage.omg;
+
+public machine entry() reaches none crashes? Trap {
+    transition run_all() {
+        0u64 -> ok(),
+        _ -> fail()
+    }
+    machine ok() reaches none {}
+    machine fail() reaches none crashes Trap { crash Trap; }
+}
+
+machine fill_u8_64(val: u8) -> [u8; 64] reaches none {
+    let mutable out: [u8; 64];
+    fill(@mutable out, val, 0u64);
+    (out)
+    machine fill(out: @mutable [u8; 64], val: u8, i: u64) reaches none
+    requires i <= 64u64
+    terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition i < 64u64 {
+            true -> step(out, val, i),
+            false -> {}
+        }
+        machine step(out: @mutable [u8; 64], val: u8, i: u64) reaches none
+        requires i < 64u64
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+        {
+            out[i] = val;
+            fill(out, val, i + 1u64)
+        }
+    }
+}
+
+machine fill_u8_81(val: u8) -> [u8; 81] reaches none {
+    let mutable out: [u8; 81];
+    fill(@mutable out, val, 0u64);
+    (out)
+    machine fill(out: @mutable [u8; 81], val: u8, i: u64) reaches none
+    requires i <= 81u64
+    terminates by i -> |nat|::Nat::IncreasingTo(81u64)
+    {
+        transition i < 81u64 {
+            true -> step(out, val, i),
+            false -> {}
+        }
+        machine step(out: @mutable [u8; 81], val: u8, i: u64) reaches none
+        requires i < 81u64
+        terminates by i -> |nat|::Nat::IncreasingTo(81u64)
+        {
+            out[i] = val;
+            fill(out, val, i + 1u64)
+        }
+    }
+}
+
+machine run_all() -> u64 reaches none {
+    let r1: u64 = test_connection();
+    transition r1 == 0u64 {
+        true -> step2(),
+        false -> (r1)
+    }
+    machine step2() -> u64 reaches none {
+        let r2: u64 = test_services();
+        transition r2 == 0u64 {
+            true -> step3(),
+            false -> (r2)
+        }
+    }
+    machine step3() -> u64 reaches none {
+        let r3: u64 = test_matrix();
+        transition r3 == 0u64 {
+            true -> step4(),
+            false -> (r3)
+        }
+    }
+    machine step4() -> u64 reaches none {
+        let r4: u64 = test_storage();
+        transition r4 == 0u64 {
+            true -> test_capture(),
+            false -> (r4)
+        }
+    }
+}
+
+// =========================================================================
+// 1. connection.rs: frames_bind_exact_id_extent_and_attachment_kind
+// =========================================================================
+machine test_connection() -> u64 reaches none {
+    let r: u64 = check_attachments(0u64);
+    transition r == 0u64 {
+        true -> check_rejections(),
+        false -> (r)
+    }
+    machine check_attachments(att: u64) -> u64 reaches none
+    requires att <= 4u64
+    terminates by att -> |nat|::Nat::IncreasingTo(4u64)
+    {
+        transition att < 4u64 {
+            true -> check_one_att(att),
+            false -> (0u64)
+        }
+        machine check_one_att(att: u64) -> u64 reaches none
+        requires att < 4u64
+        terminates by att -> |nat|::Nat::IncreasingTo(4u64)
+        {
+            let r: u64 = check_lengths(att, 0u64);
+            transition r == 0u64 {
+                true -> check_attachments(att + 1u64),
+                false -> (r)
+            }
+        }
+    }
+    machine check_lengths(att: u64, n: u64) -> u64 reaches none
+    requires att < 4u64 && n <= 65u64
+    terminates by n -> |nat|::Nat::IncreasingTo(65u64)
+    {
+        transition n <= 64u64 {
+            true -> check_one_len(att, n),
+            false -> (0u64)
+        }
+        machine check_one_len(att: u64, n: u64) -> u64 reaches none
+        requires att < 4u64 && n <= 64u64
+        terminates by n -> |nat|::Nat::IncreasingTo(65u64)
+        {
+            let payload: [u8; 64] = fill_u8_64(7u8);
+            transition |connection|::encode(0xffffffffffffffffu64, @payload[0u64..n], att) {
+                |connection|::EncodeResult::Valid { frame } -> verify_decode(att, n, frame),
+                |connection|::EncodeResult::Invalid -> (10u64)
+            }
+        }
+        machine verify_decode(att: u64, n: u64, enc: |connection|::EncodedFrame) -> u64 reaches none
+        requires att < 4u64 && n <= 64u64
+        terminates by n -> |nat|::Nat::IncreasingTo(65u64)
+        {
+            transition enc.len == 16u64 + n && enc.len <= 80u64 {
+                true -> do_decode(att, n, enc),
+                false -> (11u64)
+            }
+        }
+        machine do_decode(att: u64, n: u64, enc: |connection|::EncodedFrame) -> u64 reaches none
+        requires att < 4u64 && n <= 64u64 && enc.len <= 80u64
+        terminates by n -> |nat|::Nat::IncreasingTo(65u64)
+        {
+            transition |connection|::decode(@enc.bytes[0u64..enc.len]) {
+                |connection|::DecodeResult::Valid { frame } -> check_fields(att, n, frame),
+                |connection|::DecodeResult::Invalid -> (12u64)
+            }
+        }
+        machine check_fields(att: u64, n: u64, dec: |connection|::DecodedFrame) -> u64 reaches none
+        requires att < 4u64 && n <= 64u64
+        terminates by n -> |nat|::Nat::IncreasingTo(65u64)
+        {
+            transition dec.id == 0xffffffffffffffffu64
+                && dec.payload_len == n
+                && dec.attachment == att
+                && all_seven(@dec.payload, n, 0u64)
+            {
+                true -> check_lengths(att, n + 1u64),
+                false -> (13u64)
+            }
+        }
+    }
+    machine all_seven(buf: @[u8; 64], n: u64, i: u64) -> bool reaches none
+    requires n <= 64u64 && i <= n
+    terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition i < n {
+            true -> check_byte(buf, n, i),
+            false -> (true)
+        }
+        machine check_byte(buf: @[u8; 64], n: u64, i: u64) -> bool reaches none
+        requires n <= 64u64 && i < n
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+        {
+            transition buf[i] == 7u8 {
+                true -> all_seven(buf, n, i + 1u64),
+                false -> (false)
+            }
+        }
+    }
+    machine check_rejections() -> u64 reaches none {
+        let x: [u8; 1] = [120u8];
+        let big: [u8; 65];
+        let z16: [u8; 16];
+        let ones81: [u8; 81] = fill_u8_81(1u8);
+        let ok0: bool = is_inv_enc(|connection|::encode(0u64, @x[0u64..1u64], |connection|::ATTACHMENT_NONE));
+        let ok1: bool = is_inv_enc(|connection|::encode(1u64, @big[0u64..65u64], |connection|::ATTACHMENT_NONE));
+        let ok2: bool = is_inv_dec(|connection|::decode(@z16[0u64..16u64]));
+        let ok3: bool = is_inv_dec(|connection|::decode(@ones81[0u64..15u64]));
+        let ok4: bool = is_inv_dec(|connection|::decode(@ones81[0u64..81u64]));
+        transition ok0 && ok1 && ok2 && ok3 && ok4 {
+            true -> check_bad_att_and_grant(ones81),
+            false -> (14u64)
+        }
+    }
+    machine check_bad_att_and_grant(ones81: [u8; 81]) -> u64 reaches none {
+        let x: [u8; 1] = [120u8];
+        transition |connection|::encode(1u64, @x[0u64..1u64], |connection|::ATTACHMENT_NONE) {
+            |connection|::EncodeResult::Valid { frame } -> mutate_and_check(frame, ones81),
+            |connection|::EncodeResult::Invalid -> (15u64)
+        }
+        machine mutate_and_check(enc: |connection|::EncodedFrame, ones81: [u8; 81]) -> u64 reaches none {
+            transition enc.len == 17u64 {
+                true -> check_corrupt(enc, ones81),
+                false -> (16u64)
+            }
+        }
+        machine check_corrupt(enc: |connection|::EncodedFrame, ones81: [u8; 81]) -> u64 reaches none
+        requires enc.len == 17u64
+        {
+            let mutable f: [u8; 80] = enc.bytes;
+            f[8u64] = 4u8;
+            let bad_att_rejected: bool = is_inv_dec(|connection|::decode(@f[0u64..17u64]));
+            let g1: [u8; 8] = [1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+            let g0: [u8; 8];
+            let ok_g1: bool = is_valid_gid(|connection|::grant_id(@g1[0u64..8u64]), 1u64);
+            let ok_g0: bool = is_inv_gid(|connection|::grant_id(@g0[0u64..8u64]));
+            let ok_g9: bool = is_inv_gid(|connection|::grant_id(@ones81[0u64..9u64]));
+            transition bad_att_rejected && ok_g1 && ok_g0 && ok_g9 {
+                true -> (0u64),
+                false -> (17u64)
+            }
+        }
+    }
+    machine is_inv_enc(v: |connection|::EncodeResult) -> bool reaches none {
+        transition v { |connection|::EncodeResult::Invalid -> (true), _ -> (false) }
+    }
+    machine is_inv_dec(v: |connection|::DecodeResult) -> bool reaches none {
+        transition v { |connection|::DecodeResult::Invalid -> (true), _ -> (false) }
+    }
+    machine is_inv_gid(v: |connection|::GrantIdResult) -> bool reaches none {
+        transition v { |connection|::GrantIdResult::Invalid -> (true), _ -> (false) }
+    }
+    machine is_valid_gid(v: |connection|::GrantIdResult, expected: u64) -> bool reaches none {
+        transition v { |connection|::GrantIdResult::Valid { id } -> (id == expected), _ -> (false) }
+    }
+}
+
+// =========================================================================
+// 2. services/tests.rs: all 4 tests
+// =========================================================================
+machine test_services() -> u64 reaches none {
+    let all: u64 = |services|::ALL_ORDINARY;
+    let supported: u64 = |types|::SUPPORTED;
+    let p0: [u64; 8] = |services|::request(|types|::INPUT_PRODUCER, 1u64, 1u64, 0u64);
+    let p1: [u64; 8] = |services|::request(|types|::INPUT_PRODUCER, 1u64, 1u64, 1u64);
+    let p2: [u64; 8] = |services|::request(|types|::INPUT_PRODUCER, 1u64, 1u64, 2u64);
+    let pv2: [u64; 8] = |services|::request(|types|::INPUT_PRODUCER, 2u64, 2u64, 0u64);
+    let ok_prod: bool = is_denied(|services|::select(all, p0), |services|::UNAVAILABLE)
+        && is_right(|services|::select(supported, p0), 3u64)
+        && is_denied(|services|::select(all, p1), |services|::UNAVAILABLE)
+        && is_right(|services|::select(supported, p1), 4u64)
+        && is_denied(|services|::select(supported, p2), |services|::INVALID)
+        && is_denied(|services|::select(supported, pv2), |services|::INCOMPATIBLE);
+    transition ok_prod {
+        true -> check_manifest_binding(all, supported),
+        false -> (20u64)
+    }
+    machine check_manifest_binding(all: u64, supported: u64) -> u64 reaches none {
+        let imp_inter: |types|::Import = |types|::Import { contract: |types|::INTERACTION, minimum: 1u64, maximum: 1u64, required: true };
+        let imp_stor_opt: |types|::Import = |types|::Import { contract: |types|::STORAGE, minimum: 1u64, maximum: 1u64, required: false };
+        let imp_stor_req: |types|::Import = |types|::Import { contract: |types|::STORAGE, minimum: 1u64, maximum: 1u64, required: true };
+        let imp_cap_req: |types|::Import = |types|::Import { contract: |types|::CAPTURE, minimum: 1u64, maximum: 1u64, required: true };
+        let zero: |types|::Import = |types|::Import { contract: 0u64, minimum: 0u64, maximum: 0u64, required: false };
+
+        let e1: [|types|::Import; 4] = [imp_inter, zero, zero, zero];
+        let b1: |types|::Binding = |imports_main|::bind(@e1, 1u64, all);
+        let e2: [|types|::Import; 4] = [imp_inter, imp_stor_opt, zero, zero];
+        let b2: |types|::Binding = |imports_main|::bind(@e2, 2u64, |types|::INTERACTION);
+        let e3: [|types|::Import; 4] = [imp_cap_req, zero, zero, zero];
+        let b3: |types|::Binding = |imports_main|::bind(@e3, 1u64, all);
+        let e4: [|types|::Import; 4] = [imp_inter, imp_stor_req, zero, zero];
+        let b4: |types|::Binding = |imports_main|::bind(@e4, 2u64, supported);
+
+        let ok_b: bool = b1.status == 0u64
+            && is_denied(|services|::select(b1.mask, |services|::request(|types|::STORAGE, 1u64, 1u64, 0u64)), |services|::UNAVAILABLE)
+            && b2.status == 0u64
+            && is_denied(|services|::select(b2.mask, |services|::request(|types|::STORAGE, 1u64, 1u64, 1u64)), |services|::UNAVAILABLE)
+            && is_denied(|services|::select(b2.mask, |services|::request(99u64, 1u64, 1u64, 0u64)), |services|::UNAVAILABLE)
+            && is_right(|services|::select(b2.mask, |services|::request(|types|::INTERACTION, 1u64, 1u64, 0u64)), 0u64)
+            && b3.status == |types|::MISSING && b3.contract == |types|::CAPTURE
+            && b4.status == 0u64 && b4.mask == all;
+        transition ok_b {
+            true -> check_version_and_capture(all, supported),
+            false -> (21u64)
+        }
+    }
+    machine check_version_and_capture(all: u64, supported: u64) -> u64 reaches none {
+        let mutable obsolete: [u64; 8] = |services|::request(|types|::INTERACTION, 1u64, 1u64, 0u64);
+        obsolete[1u64] = 1u64;
+        let mutable forged: [u64; 8] = |services|::request(|types|::INTERACTION, 1u64, 1u64, 0u64);
+        forged[6u64] = 123u64;
+
+        let ok_v: bool = is_denied(|services|::select(all, obsolete), |services|::INCOMPATIBLE)
+            && is_right(|services|::select(all, |services|::request(|types|::STORAGE, 1u64, 2u64, 0u64)), 1u64)
+            && is_right(|services|::select(all, |services|::request(|types|::STORAGE, 1u64, 1u64, 1u64)), 2u64)
+            && is_denied(|services|::select(all, |services|::request(|types|::STORAGE, 2u64, 2u64, 0u64)), |services|::INCOMPATIBLE)
+            && is_denied(|services|::select(all, |services|::request(|types|::STORAGE, 0u64, 1u64, 0u64)), |services|::INVALID)
+            && is_denied(|services|::select(all, forged), |services|::INVALID)
+            && is_denied(|services|::select(all, |services|::request(|types|::STORAGE, 1u64, 1u64, 2u64)), |services|::INVALID);
+
+        let c0: [u64; 8] = |services|::request(|types|::CAPTURE, 1u64, 1u64, 0u64);
+        let c1: [u64; 8] = |services|::request(|types|::CAPTURE, 1u64, 1u64, 1u64);
+        let c2: [u64; 8] = |services|::request(|types|::CAPTURE, 1u64, 1u64, 2u64);
+        let ok_c: bool = is_denied(|services|::select(all | |types|::INPUT_PRODUCER, c0), |services|::UNAVAILABLE)
+            && is_right(|services|::select(supported, c0), 5u64)
+            && is_denied(|services|::select(all | |types|::INPUT_PRODUCER, c1), |services|::UNAVAILABLE)
+            && is_right(|services|::select(supported, c1), 6u64)
+            && is_denied(|services|::select(supported, c2), |services|::INVALID);
+
+        transition ok_v && ok_c {
+            true -> (0u64),
+            false -> (22u64)
+        }
+    }
+    machine is_right(v: |services|::SelectOutcome, expected: u64) -> bool reaches none {
+        transition v { |services|::SelectOutcome::Right { index } -> (index == expected), _ -> (false) }
+    }
+    machine is_denied(v: |services|::SelectOutcome, expected: u64) -> bool reaches none {
+        transition v { |services|::SelectOutcome::Denied { code } -> (code == expected), _ -> (false) }
+    }
+}
+
+// =========================================================================
+// 3. matrix.rs: rectangle_packets + tagged poll + poll_view/event/frames
+// =========================================================================
+machine test_matrix() -> u64 reaches none {
+    let a: [u64; 8] = [|matrix|::PAINT, 7u64, 0xffffffffffffffffu64, 65535u64, 2u64, 0u64, 4096u64, 0xffffffu64];
+    let b: [u64; 8] = [|matrix|::PAINT, 7u64, 0x0123456789abcdefu64, 0u64, 1u64, 2u64, 3u64, 4u64];
+    let one: [[u64; 8]; 1] = [a];
+    let two: [[u64; 8]; 2] = [a, b];
+    let dup: [[u64; 8]; 2] = [a, a];
+    let mutable bad_x: [u64; 8] = a;
+    bad_x[3u64] = 65536u64;
+    let bad_arr: [[u64; 8]; 1] = [bad_x];
+
+    transition |matrix|::rectangles(7u64, 9u64, @one[0u64..1u64]) {
+        |matrix|::PacketResult::Valid { packet } -> check_p1(a, b, two, dup, bad_arr, packet),
+        |matrix|::PacketResult::Invalid -> (30u64)
+    }
+    machine check_p1(a: [u64; 8], b: [u64; 8], two: [[u64; 8]; 2], dup: [[u64; 8]; 2], bad_arr: [[u64; 8]; 1], p1: [u64; 8]) -> u64 reaches none {
+        transition |matrix|::rectangle_updates(p1) {
+            |matrix|::RectangleUpdatesResult::Valid { result } -> verify_p1(a, b, two, dup, bad_arr, p1, result),
+            |matrix|::RectangleUpdatesResult::Invalid -> (31u64)
+        }
+    }
+    machine verify_p1(a: [u64; 8], b: [u64; 8], two: [[u64; 8]; 2], dup: [[u64; 8]; 2], bad_arr: [[u64; 8]; 1], p1: [u64; 8], u1: |matrix|::RectangleUpdates) -> u64 reaches none {
+        transition u1.count == 1u64 && eq_pkt(u1.updates[0u64], a) {
+            true -> check_p2(a, b, two, dup, bad_arr, p1),
+            false -> (32u64)
+        }
+    }
+    machine check_p2(a: [u64; 8], b: [u64; 8], two: [[u64; 8]; 2], dup: [[u64; 8]; 2], bad_arr: [[u64; 8]; 1], p1: [u64; 8]) -> u64 reaches none {
+        transition |matrix|::rectangles(7u64, 9u64, @two[0u64..2u64]) {
+            |matrix|::PacketResult::Valid { packet } -> verify_p2(a, b, dup, bad_arr, p1, packet),
+            |matrix|::PacketResult::Invalid -> (33u64)
+        }
+    }
+    machine verify_p2(a: [u64; 8], b: [u64; 8], dup: [[u64; 8]; 2], bad_arr: [[u64; 8]; 1], p1: [u64; 8], p2: [u64; 8]) -> u64 reaches none {
+        transition |matrix|::rectangle_updates(p2) {
+            |matrix|::RectangleUpdatesResult::Valid { result } -> check_bytes_and_neg(a, b, dup, bad_arr, p1, p2, result),
+            |matrix|::RectangleUpdatesResult::Invalid -> (34u64)
+        }
+    }
+    machine check_bytes_and_neg(a: [u64; 8], b: [u64; 8], dup: [[u64; 8]; 2], bad_arr: [[u64; 8]; 1], p1: [u64; 8], p2: [u64; 8], u2: |matrix|::RectangleUpdates) -> u64 reaches none {
+        let bytes: [u8; 64] = |matrix|::encode(p2);
+        let ok_b_name: bool = bytes[44u64] == 0xefu8
+            && bytes[45u64] == 0xcdu8
+            && bytes[46u64] == 0xabu8
+            && bytes[47u64] == 0x89u8
+            && bytes[48u64] == 0x67u8
+            && bytes[49u64] == 0x45u8
+            && bytes[50u64] == 0x23u8
+            && bytes[51u64] == 0x01u8;
+        let ok_b_geom: bool = bytes[52u64] == 0u8 && bytes[53u64] == 0u8
+            && bytes[54u64] == 1u8 && bytes[55u64] == 0u8
+            && bytes[56u64] == 2u8 && bytes[57u64] == 0u8
+            && bytes[58u64] == 3u8 && bytes[59u64] == 0u8;
+        let ok_dup: bool = is_inv_pkt(|matrix|::rectangles(7u64, 9u64, @dup[0u64..2u64]));
+        let ok_bad_x: bool = is_inv_pkt(|matrix|::rectangles(7u64, 9u64, @bad_arr[0u64..1u64]));
+        let mutable bad_pad: [u64; 8] = p1;
+        bad_pad[7u64] = 1u64;
+        let ok_bad_pad: bool = is_inv_ru(|matrix|::rectangle_updates(bad_pad));
+        transition u2.count == 2u64
+            && eq_pkt(u2.updates[0u64], a)
+            && eq_pkt(u2.updates[1u64], b)
+            && ok_b_name && ok_b_geom && ok_dup && ok_bad_x && ok_bad_pad
+        {
+            true -> check_poll_helpers(p2, bytes),
+            false -> (35u64)
+        }
+    }
+    machine check_poll_helpers(p2: [u64; 8], bytes: [u8; 64]) -> u64 reaches none {
+        let dec_ok: bool = is_valid_pkt(|matrix|::decode(@bytes[0u64..64u64]), p2);
+        let neg_reply: [u64; 8] = [|user|::DENIED, 11u64, 22u64, 33u64, 0u64, 0u64, 0u64, 0u64];
+        let tagged: [u64; 8] = |matrix|::tag_poll(neg_reply, 42u32);
+        let untag_ok: bool = is_valid_pkt(|matrix|::untag_poll(tagged, 42u32), neg_reply);
+        let untag_bad_id: bool = is_inv_pkt(|matrix|::untag_poll(tagged, 43u32));
+        let untag_zero: bool = is_inv_pkt(|matrix|::untag_poll(tagged, 0u32));
+        let live: [u64; 8] = [0u64, 1u64, 800u64, 600u64, |matrix|::KEY_MASK, (3u64 << 32u64) | (5u64 << 17u64) | (2u64 << 8u64) | |matrix|::POINTER, 10u64, 20u64];
+        let paused: [u64; 8] = [0u64, 1u64, 800u64, 600u64, |matrix|::NO_FRAMES, 0u64, 0u64, 0u64];
+        let ev: [u64; 8] = |matrix|::poll_event(live);
+        let vw: [u64; 8] = |matrix|::poll_view(live);
+        let ok_helpers: bool = dec_ok && untag_ok && untag_bad_id && untag_zero
+            && |matrix|::poll_frames(live) && !|matrix|::poll_frames(paused)
+            && ev[2u64] == |matrix|::POINTER && ev[5u64] == 2u64 && ev[6u64] == 3u64 && ev[7u64] == 5u64
+            && vw[4u64] == |matrix|::KEY_MASK && vw[5u64] == 0u64
+            && |matrix|::producer_operation(|matrix|::PRODUCER_INFO)
+            && |matrix|::producer_operation(|matrix|::PRODUCER_DESCRIBE)
+            && !|matrix|::producer_operation(|matrix|::POLL);
+        transition ok_helpers {
+            true -> (0u64),
+            false -> (36u64)
+        }
+    }
+    machine eq_pkt(a: [u64; 8], b: [u64; 8]) -> bool reaches none {
+        (a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64] && a[3u64] == b[3u64]
+            && a[4u64] == b[4u64] && a[5u64] == b[5u64] && a[6u64] == b[6u64] && a[7u64] == b[7u64])
+    }
+    machine is_inv_pkt(v: |matrix|::PacketResult) -> bool reaches none {
+        transition v { |matrix|::PacketResult::Invalid -> (true), _ -> (false) }
+    }
+    machine is_valid_pkt(v: |matrix|::PacketResult, expected: [u64; 8]) -> bool reaches none {
+        transition v { |matrix|::PacketResult::Valid { packet } -> eq_pkt(packet, expected), _ -> (false) }
+    }
+    machine is_inv_ru(v: |matrix|::RectangleUpdatesResult) -> bool reaches none {
+        transition v { |matrix|::RectangleUpdatesResult::Invalid -> (true), _ -> (false) }
+    }
+}
+
+// =========================================================================
+// 4. storage.rs: requests_round_trip_with_scopes_and_name_their_subjects
+// =========================================================================
+machine test_storage() -> u64 reaches none {
+    let req: |storage|::Request = |storage|::request_new(|storage|::PUBLISH, 0u64, 0u64, 7u64, 300u64);
+    let bytes: [u8; 64] = |storage|::request_encode(req);
+    let dec_ok: bool = match_req(|storage|::request_decode(@bytes[0u64..64u64]), req);
+    let short_ok: bool = is_inv_req(|storage|::request_decode(@bytes[0u64..63u64]));
+    let s_pub: |storage|::Subjects = |storage|::request_subjects(req);
+    let mutable words: [u64; 8] = |storage|::request_words(req);
+    let st0: bool = is_stamp_ok(|storage|::stamp(@mutable words, 0u64));
+    let st4: bool = is_stamp_ok(|storage|::stamp(@mutable words, 4u64));
+    let st9: bool = is_stamp_ok(|storage|::stamp(@mutable words, 9u64));
+    let st2: bool = is_stamp_err(|storage|::stamp(@mutable words, 2u64), |user|::DENIED);
+    let stamped_bytes: [u8; 64] = |storage|::pack(words);
+    let mutable expected_stamped: |storage|::Request = req;
+    expected_stamped.scopes = [4u64, 9u64];
+    let stamped_ok: bool = match_req(|storage|::request_decode(@stamped_bytes[0u64..64u64]), expected_stamped);
+
+    let max_u64: u64 = 0xffffffffffffffffu64;
+    let ok_deadlines: bool = is_valid_dl(|storage|::deadline(10u64, 100u64, 200u64), 100u64)
+        && is_valid_dl(|storage|::deadline(10u64, 1000u64, 200u64), 210u64)
+        && is_inv_dl(|storage|::deadline(10u64, 10u64, 200u64))
+        && is_valid_dl(|storage|::deadline(max_u64 - 2u64, 1u64, 10u64), 1u64)
+        && is_valid_dl(|storage|::deadline(max_u64 - 2u64, 0u64, 3u64), max_u64);
+
+    let s_ct: |storage|::Subjects = |storage|::request_subjects(|storage|::request_new(|storage|::COPY_TREE, 3u64, 1u64, 8u64, 0u64));
+    let s_list: |storage|::Subjects = |storage|::request_subjects(|storage|::request_new(|storage|::LIST, 3u64, 0u64, 0u64, 0u64));
+    let s_col: |storage|::Subjects = |storage|::request_subjects(|storage|::request_new(|storage|::COLLECT, 0u64, 0u64, 0u64, 0u64));
+    let ok_subjects: bool = s_pub.count == 1u64 && s_pub.ids[0u64] == 7u64 && s_pub.ids[1u64] == 0u64
+        && s_ct.count == 2u64 && s_ct.ids[0u64] == 3u64 && s_ct.ids[1u64] == 8u64
+        && s_list.count == 1u64 && s_list.ids[0u64] == 3u64 && s_list.ids[1u64] == 0u64
+        && s_col.count == 0u64;
+
+    let reply: |storage|::Reply = |storage|::Reply { object: 7u64, revision: 3u64, length: 300u64, extra: 0u64 };
+    let r_bytes: [u8; 64] = |storage|::reply_encode(reply);
+    let err_bytes: [u8; 64] = |storage|::error(|storage|::MISSING);
+    let ok_reply: bool = match_reply(|storage|::reply_decode(@r_bytes[0u64..64u64]), reply)
+        && match_reply_err(|storage|::reply_decode(@err_bytes[0u64..64u64]), |storage|::MISSING)
+        && match_reply_err(|storage|::reply_decode(@r_bytes[0u64..63u64]), |user|::IO_ERROR)
+        && |storage|::word(@r_bytes[0u64..64u64], 1u64) == 7u64
+        && |storage|::word(@r_bytes[0u64..64u64], 2u64) == 3u64;
+
+    transition dec_ok && short_ok && st0 && st4 && st9 && st2 && stamped_ok && ok_deadlines && ok_subjects && ok_reply {
+        true -> (0u64),
+        false -> (40u64)
+    }
+    machine match_req(v: |storage|::RequestResult, e: |storage|::Request) -> bool reaches none {
+        transition v {
+            |storage|::RequestResult::Valid { request } -> (request.op == e.op && request.object == e.object && request.expected == e.expected
+                && request.argument == e.argument && request.len == e.len
+                && request.scopes[0u64] == e.scopes[0u64] && request.scopes[1u64] == e.scopes[1u64]
+                && request.deadline == e.deadline),
+            _ -> (false)
+        }
+    }
+    machine is_inv_req(v: |storage|::RequestResult) -> bool reaches none {
+        transition v { |storage|::RequestResult::Invalid -> (true), _ -> (false) }
+    }
+    machine is_stamp_ok(v: |storage|::StampOutcome) -> bool reaches none {
+        transition v { |storage|::StampOutcome::Ok -> (true), _ -> (false) }
+    }
+    machine is_stamp_err(v: |storage|::StampOutcome, expected: u64) -> bool reaches none {
+        transition v { |storage|::StampOutcome::Err { code } -> (code == expected), _ -> (false) }
+    }
+    machine is_inv_dl(v: |storage|::DeadlineResult) -> bool reaches none {
+        transition v { |storage|::DeadlineResult::Invalid -> (true), _ -> (false) }
+    }
+    machine is_valid_dl(v: |storage|::DeadlineResult, expected: u64) -> bool reaches none {
+        transition v { |storage|::DeadlineResult::Valid { tick } -> (tick == expected), _ -> (false) }
+    }
+    machine match_reply(v: |storage|::ReplyOutcome, e: |storage|::Reply) -> bool reaches none {
+        transition v {
+            |storage|::ReplyOutcome::Ok { reply } -> (reply.object == e.object && reply.revision == e.revision
+                && reply.length == e.length && reply.extra == e.extra),
+            _ -> (false)
+        }
+    }
+    machine match_reply_err(v: |storage|::ReplyOutcome, expected: u64) -> bool reaches none {
+        transition v { |storage|::ReplyOutcome::Err { code } -> (code == expected), _ -> (false) }
+    }
+}
+
+// =========================================================================
+// 5. capture.rs constants
+// =========================================================================
+machine test_capture() -> u64 reaches none {
+    transition |capture|::INFO == 0x43415000u64
+        && |capture|::BEGIN == 0x43415001u64
+        && |capture|::TAKE == 0x43415002u64
+        && |capture|::CANCEL == 0x43415003u64
+        && |capture|::PENDING == 0x43410001u64
+        && |capture|::EXPIRED == 0x43410002u64
+    {
+        true -> (0u64),
+        false -> (50u64)
+    }
+}
