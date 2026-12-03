@@ -1,0 +1,345 @@
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_memory}/inventory.omg;
+use {cathedral_kernel_memory}/allocator.omg;
+
+machine is_push_ok(o: |inventory|::PushOutcome) -> bool reaches none {
+    transition o { |inventory|::PushOutcome::Ok -> (true), _ -> (false) }
+}
+
+machine is_push_err_overlap(o: |inventory|::PushOutcome) -> bool reaches none {
+    transition o {
+        |inventory|::PushOutcome::Err { err } -> check(err),
+        _ -> (false)
+    }
+    machine check(e: |inventory|::MemoryMapError) -> bool reaches none {
+        transition e { |inventory|::MemoryMapError::Overlap -> (true), _ -> (false) }
+    }
+}
+
+machine is_push_err_misaligned(o: |inventory|::PushOutcome) -> bool reaches none {
+    transition o {
+        |inventory|::PushOutcome::Err { err } -> check(err),
+        _ -> (false)
+    }
+    machine check(e: |inventory|::MemoryMapError) -> bool reaches none {
+        transition e { |inventory|::MemoryMapError::Misaligned -> (true), _ -> (false) }
+    }
+}
+
+machine is_push_err_empty(o: |inventory|::PushOutcome) -> bool reaches none {
+    transition o {
+        |inventory|::PushOutcome::Err { err } -> check(err),
+        _ -> (false)
+    }
+    machine check(e: |inventory|::MemoryMapError) -> bool reaches none {
+        transition e { |inventory|::MemoryMapError::EmptyRegion -> (true), _ -> (false) }
+    }
+}
+
+machine is_push_err_overflow(o: |inventory|::PushOutcome) -> bool reaches none {
+    transition o {
+        |inventory|::PushOutcome::Err { err } -> check(err),
+        _ -> (false)
+    }
+    machine check(e: |inventory|::MemoryMapError) -> bool reaches none {
+        transition e { |inventory|::MemoryMapError::Overflow -> (true), _ -> (false) }
+    }
+}
+
+machine is_push_err_capacity(o: |inventory|::PushOutcome) -> bool reaches none {
+    transition o {
+        |inventory|::PushOutcome::Err { err } -> check(err),
+        _ -> (false)
+    }
+    machine check(e: |inventory|::MemoryMapError) -> bool reaches none {
+        transition e { |inventory|::MemoryMapError::Capacity -> (true), _ -> (false) }
+    }
+}
+
+machine alloc_is_addr(o: |allocator|::AllocOutcome, want: u64) -> bool reaches none {
+    transition o {
+        |allocator|::AllocOutcome::Some { frame } -> (frame.address == want),
+        _ -> (false)
+    }
+}
+
+machine alloc_is_none(o: |allocator|::AllocOutcome) -> bool reaches none {
+    transition o { |allocator|::AllocOutcome::None -> (true), _ -> (false) }
+}
+
+machine unwrap_addr(o: |allocator|::AllocOutcome) -> u64 reaches none {
+    transition o {
+        |allocator|::AllocOutcome::Some { frame } -> (frame.address),
+        _ -> (0u64)
+    }
+}
+
+machine is_enable_ok(o: |allocator|::EnableOutcome) -> bool reaches none {
+    transition o { |allocator|::EnableOutcome::Ok -> (true), _ -> (false) }
+}
+
+machine is_enable_already(o: |allocator|::EnableOutcome) -> bool reaches none {
+    transition o { |allocator|::EnableOutcome::AlreadyEnabled -> (true), _ -> (false) }
+}
+
+machine is_rel_ok(o: |allocator|::ReleaseOutcome) -> bool reaches none {
+    transition o { |allocator|::ReleaseOutcome::Ok -> (true), _ -> (false) }
+}
+
+machine is_rel_err_not_enabled(o: |allocator|::ReleaseOutcome) -> bool reaches none {
+    transition o {
+        |allocator|::ReleaseOutcome::Err { err } -> check(err),
+        _ -> (false)
+    }
+    machine check(e: |allocator|::ReleaseError) -> bool reaches none {
+        transition e { |allocator|::ReleaseError::NotEnabled -> (true), _ -> (false) }
+    }
+}
+
+machine is_rel_err_invalid(o: |allocator|::ReleaseOutcome) -> bool reaches none {
+    transition o {
+        |allocator|::ReleaseOutcome::Err { err } -> check(err),
+        _ -> (false)
+    }
+    machine check(e: |allocator|::ReleaseError) -> bool reaches none {
+        transition e { |allocator|::ReleaseError::InvalidFrame -> (true), _ -> (false) }
+    }
+}
+
+machine is_rel_err_permanent(o: |allocator|::ReleaseOutcome) -> bool reaches none {
+    transition o {
+        |allocator|::ReleaseOutcome::Err { err } -> check(err),
+        _ -> (false)
+    }
+    machine check(e: |allocator|::ReleaseError) -> bool reaches none {
+        transition e { |allocator|::ReleaseError::PermanentFrame -> (true), _ -> (false) }
+    }
+}
+
+machine is_rel_err_already_free(o: |allocator|::ReleaseOutcome) -> bool reaches none {
+    transition o {
+        |allocator|::ReleaseOutcome::Err { err } -> check(err),
+        _ -> (false)
+    }
+    machine check(e: |allocator|::ReleaseError) -> bool reaches none {
+        transition e { |allocator|::ReleaseError::AlreadyFree -> (true), _ -> (false) }
+    }
+}
+
+// 1. rejects_bad_geometry_and_reserved_overlap_without_changing_inventory
+machine test_bad_geometry() -> u64 reaches none {
+    let mutable map: |inventory|::BootMemory;
+    |inventory|::boot_memory_init(@mutable map);
+    let ok0: bool = is_push_ok(|inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion {
+        base: 4096u64,
+        page_count: 2u64,
+        kind: |inventory|::MemoryKind::Reserved,
+    }));
+    let ok_ovl: bool = is_push_err_overlap(|inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion {
+        base: 4096u64,
+        page_count: 2u64,
+        kind: |inventory|::MemoryKind::Usable,
+    }));
+    let ok_mis: bool = is_push_err_misaligned(|inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion {
+        base: 1u64,
+        page_count: 2u64,
+        kind: |inventory|::MemoryKind::Reserved,
+    }));
+    let ok_emp: bool = is_push_err_empty(|inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion {
+        base: 4096u64,
+        page_count: 0u64,
+        kind: |inventory|::MemoryKind::Reserved,
+    }));
+    let ok_ovf1: bool = is_push_err_overflow(|inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion {
+        base: |inventory|::MAX_U64 - 4095u64,
+        page_count: 2u64,
+        kind: |inventory|::MemoryKind::Reserved,
+    }));
+    let ok_ovf2: bool = is_push_err_overflow(|inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion {
+        base: 4096u64,
+        page_count: |inventory|::MAX_U64,
+        kind: |inventory|::MemoryKind::Reserved,
+    }));
+    transition {
+        !ok0 -> (101u64),
+        !(ok_ovl && ok_mis && ok_emp && ok_ovf1 && ok_ovf2) -> (102u64),
+        !(map.len == 1u64 && |inventory|::boot_memory_usable_bytes(@map) == 0u64) -> (103u64),
+        _ -> (0u64)
+    }
+}
+
+// 2. accepts_adjacent_unsorted_regions_and_fails_closed_at_capacity
+machine test_adjacent_and_capacity() -> u64 reaches none {
+    let mutable map: |inventory|::BootMemory;
+    |inventory|::boot_memory_init(@mutable map);
+    let ok_push: bool = push_rev(@mutable map, 0u64);
+    let ok_bytes: bool = |inventory|::boot_memory_usable_bytes(@map) == |inventory|::MAX_MEMORY_REGIONS * |inventory|::PAGE_SIZE;
+    let ok_cap: bool = is_push_err_capacity(|inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion {
+        base: |inventory|::MAX_MEMORY_REGIONS * |inventory|::PAGE_SIZE,
+        page_count: 1u64,
+        kind: |inventory|::MemoryKind::Usable,
+    }));
+    transition {
+        !ok_push -> (201u64),
+        !ok_bytes -> (202u64),
+        !ok_cap -> (203u64),
+        _ -> (0u64)
+    }
+    machine push_rev(m: @mutable |inventory|::BootMemory, k: u64) -> bool
+    requires k <= |inventory|::MAX_MEMORY_REGIONS
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(|inventory|::MAX_MEMORY_REGIONS) {
+        transition k < |inventory|::MAX_MEMORY_REGIONS {
+            true -> step_push(m, k, 255u64 - k),
+            _ -> (true)
+        }
+    }
+    machine step_push(m: @mutable |inventory|::BootMemory, k: u64, i: u64) -> bool
+    requires k < |inventory|::MAX_MEMORY_REGIONS && i < |inventory|::MAX_MEMORY_REGIONS
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(|inventory|::MAX_MEMORY_REGIONS) {
+        let ok: bool = is_push_ok(|inventory|::boot_memory_push(m, |inventory|::MemoryRegion {
+            base: i * |inventory|::PAGE_SIZE,
+            page_count: 1u64,
+            kind: |inventory|::MemoryKind::Usable,
+        }));
+        transition ok {
+            true -> push_rev(m, k + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+// 3. allocations_skip_reserved_and_null_frames_and_exhaust_without_reuse + empty_inventory
+machine test_bootstrap_and_empty(a: @mutable |allocator|::FrameAllocator) -> u64 reaches none {
+    let mutable map: |inventory|::BootMemory;
+    |inventory|::boot_memory_init(@mutable map);
+    _ = |inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion { base: 0u64, page_count: 2u64, kind: |inventory|::MemoryKind::Usable });
+    _ = |inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion { base: 8192u64, page_count: 2u64, kind: |inventory|::MemoryKind::Reserved });
+    _ = |inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion { base: 16384u64, page_count: 2u64, kind: |inventory|::MemoryKind::Usable });
+    |allocator|::frame_allocator_init(a, @map);
+    let ok_seq: bool = alloc_is_addr(|allocator|::frame_allocator_allocate(a), 4096u64)
+        && is_rel_err_not_enabled(|allocator|::frame_allocator_release_address(a, 4096u64))
+        && alloc_is_addr(|allocator|::frame_allocator_allocate(a), 16384u64)
+        && alloc_is_addr(|allocator|::frame_allocator_allocate(a), 20480u64)
+        && alloc_is_none(|allocator|::frame_allocator_allocate(a))
+        && alloc_is_none(|allocator|::frame_allocator_allocate(a));
+
+    let mutable empty: |inventory|::BootMemory;
+    |inventory|::boot_memory_init(@mutable empty);
+    |allocator|::frame_allocator_init(a, @empty);
+    let ok_empty: bool = alloc_is_none(|allocator|::frame_allocator_allocate(a));
+    transition {
+        !ok_seq -> (301u64),
+        !ok_empty -> (302u64),
+        _ -> (0u64)
+    }
+}
+
+// 4. reclaim_reuses_frames_but_rejects_boot_reserved_null_and_double_free
+machine test_reclaim(a: @mutable |allocator|::FrameAllocator) -> u64 reaches none {
+    let mutable map: |inventory|::BootMemory;
+    |inventory|::boot_memory_init(@mutable map);
+    _ = |inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion { base: 0x100000u64, page_count: 65u64, kind: |inventory|::MemoryKind::Usable });
+    _ = |inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion { base: 0u64, page_count: 3u64, kind: |inventory|::MemoryKind::Usable });
+    _ = |inventory|::boot_memory_push(@mutable map, |inventory|::MemoryRegion { base: 0x3000u64, page_count: 5u64, kind: |inventory|::MemoryKind::Reserved });
+    |allocator|::frame_allocator_init(a, @map);
+
+    let boot_addr: u64 = unwrap_addr(|allocator|::frame_allocator_allocate(a));
+    let ok_en: bool = is_enable_ok(|allocator|::frame_allocator_enable_reclamation(a))
+        && is_enable_already(|allocator|::frame_allocator_enable_reclamation(a));
+
+    let mutable frames: [u64; 66];
+    let drained: u64 = drain_frames(a, @mutable frames, 0u64);
+    let ok_exh: bool = alloc_is_none(|allocator|::frame_allocator_allocate(a));
+    let ok_perm: bool = is_rel_err_permanent(|allocator|::frame_allocator_release_address(a, boot_addr));
+    let ok_bad: bool = is_rel_err_invalid(|allocator|::frame_allocator_release_address(a, 0u64))
+        && is_rel_err_invalid(|allocator|::frame_allocator_release_address(a, 0x3000u64))
+        && is_rel_err_invalid(|allocator|::frame_allocator_release_address(a, 0x100001u64));
+
+    let last_addr: u64 = frames[65];
+    let ok_reuse: bool = is_rel_ok(|allocator|::frame_allocator_release(a, |allocator|::PhysicalFrame { address: last_addr }))
+        && is_rel_err_already_free(|allocator|::frame_allocator_release_address(a, last_addr))
+        && alloc_is_addr(|allocator|::frame_allocator_allocate(a), last_addr)
+        && alloc_is_none(|allocator|::frame_allocator_allocate(a));
+
+    let ok_free_rest: bool = release_all(a, @frames, 0u64);
+    let ok_final: bool = |allocator|::frame_allocator_allocated(a) == 2u64;
+
+    transition {
+        !(boot_addr == 0x100000u64 && ok_en) -> (401u64),
+        !(drained == 66u64 && ok_exh) -> (402u64),
+        !(ok_perm && ok_bad) -> (403u64),
+        !ok_reuse -> (404u64),
+        !(ok_free_rest && ok_final) -> (405u64),
+        _ -> (0u64)
+    }
+
+    machine drain_frames(a: @mutable |allocator|::FrameAllocator, out: @mutable [u64; 66], i: u64) -> u64
+    requires i <= 66u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(66u64) {
+        transition i < 66u64 {
+            true -> step_drain(a, out, i),
+            _ -> (i)
+        }
+    }
+    machine step_drain(a: @mutable |allocator|::FrameAllocator, out: @mutable [u64; 66], i: u64) -> u64
+    requires i < 66u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(66u64) {
+        transition |allocator|::frame_allocator_allocate(a) {
+            |allocator|::AllocOutcome::Some { frame } -> store(a, out, i, frame.address),
+            |allocator|::AllocOutcome::None -> (i)
+        }
+    }
+    machine store(a: @mutable |allocator|::FrameAllocator, out: @mutable [u64; 66], i: u64, addr: u64) -> u64
+    requires i < 66u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(66u64) {
+        out[i] = addr;
+        drain_frames(a, out, i + 1u64)
+    }
+
+    machine release_all(a: @mutable |allocator|::FrameAllocator, frames: @[u64; 66], i: u64) -> bool
+    requires i <= 65u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(65u64) {
+        transition i < 65u64 {
+            true -> step_rel(a, frames, i),
+            _ -> (true)
+        }
+    }
+    machine step_rel(a: @mutable |allocator|::FrameAllocator, frames: @[u64; 66], i: u64) -> bool
+    requires i < 65u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(65u64) {
+        transition is_rel_ok(|allocator|::frame_allocator_release_address(a, frames[i])) {
+            true -> release_all(a, frames, i + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+machine run_all() -> u64 reaches none {
+    let mutable a: |allocator|::FrameAllocator;
+    let r1: u64 = test_bad_geometry();
+    let r2: u64 = test_adjacent_and_capacity();
+    let r3: u64 = test_bootstrap_and_empty(@mutable a);
+    let r4: u64 = test_reclaim(@mutable a);
+    transition {
+        r1 != 0u64 -> (r1),
+        r2 != 0u64 -> (r2),
+        r3 != 0u64 -> (r3),
+        _ -> (r4)
+    }
+}
+
+public machine entry() reaches none crashes? Trap {
+    transition run_all() {
+        0u64 -> ok(),
+        _ -> fail()
+    }
+    machine ok() reaches none {}
+    machine fail() reaches none crashes Trap { crash Trap; }
+}

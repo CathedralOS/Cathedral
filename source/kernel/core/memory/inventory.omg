@@ -1,0 +1,200 @@
+// Core-owned physical-memory inventory supplied by a firmware adapter at handoff.
+// Mirrors source-rs/kernel/core/memory/inventory.rs with fixed storage and zero
+// heap allocation.
+use {omega}/language/core/nat.omg;
+
+public const PAGE_SIZE: u64 = 4096u64;
+public const MAX_MEMORY_REGIONS: u64 = 256u64;
+public const MAX_PAGES_PER_REGION: u64 = 0x000fffffffffffffu64; // u64::MAX / 4096
+public const MAX_U64: u64 = 0xffffffffffffffffu64;
+
+public data MemoryKind [copy] {
+    case Usable;
+    case Reserved;
+}
+
+public data MemoryRegion [copy] {
+    base: u64;
+    page_count: u64;
+    kind: MemoryKind;
+}
+
+public data EndOutcome [copy] {
+    case Some(end: u64);
+    case Overflow;
+}
+
+public data MemoryMapError [copy] {
+    case Capacity;
+    case EmptyRegion;
+    case Misaligned;
+    case Overflow;
+    case Overlap;
+}
+
+public data PushOutcome [copy] {
+    case Ok;
+    case Err(err: MemoryMapError);
+}
+
+public data BootMemory [copy] {
+    regions: [MemoryRegion; 256];
+    len: u64;
+}
+
+public machine kind_is_usable(k: MemoryKind) -> bool reaches none {
+    transition k {
+        MemoryKind::Usable -> (true),
+        MemoryKind::Reserved -> (false)
+    }
+}
+
+public machine region_end(r: MemoryRegion) -> EndOutcome reaches none {
+    transition r.page_count <= MAX_PAGES_PER_REGION {
+        true -> check_add(r.base, r.page_count),
+        _ -> (EndOutcome::Overflow)
+    }
+    machine check_add(base: u64, pages: u64) -> EndOutcome
+    requires pages <= MAX_PAGES_PER_REGION
+    reaches none {
+        let bytes: u64 = pages * PAGE_SIZE;
+        transition base <= MAX_U64 - bytes {
+            true -> (EndOutcome::Some { end: base +% bytes }),
+            _ -> (EndOutcome::Overflow)
+        }
+    }
+}
+
+public machine boot_memory_init(m: @mutable BootMemory) reaches none {
+    m.len = 0u64;
+    clear(m, 0u64);
+    machine clear(m: @mutable BootMemory, i: u64)
+    requires i <= MAX_MEMORY_REGIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_MEMORY_REGIONS) {
+        transition i < MAX_MEMORY_REGIONS {
+            true -> step(m, i),
+            _ -> done()
+        }
+    }
+    machine step(m: @mutable BootMemory, i: u64)
+    requires i < MAX_MEMORY_REGIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_MEMORY_REGIONS) {
+        m.regions[i] = MemoryRegion {
+            base: 0u64,
+            page_count: 0u64,
+            kind: MemoryKind::Reserved,
+        };
+        clear(m, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine boot_memory_push(m: @mutable BootMemory, region: MemoryRegion) -> PushOutcome reaches none {
+    let cur_len: u64 = m.len;
+    transition {
+        cur_len >= MAX_MEMORY_REGIONS -> (PushOutcome::Err { err: MemoryMapError::Capacity }),
+        region.page_count == 0u64 -> (PushOutcome::Err { err: MemoryMapError::EmptyRegion }),
+        (region.base % PAGE_SIZE) != 0u64 -> (PushOutcome::Err { err: MemoryMapError::Misaligned }),
+        _ -> check_end(m, region, cur_len)
+    }
+    machine check_end(m: @mutable BootMemory, region: MemoryRegion, cur_len: u64) -> PushOutcome
+    requires cur_len < MAX_MEMORY_REGIONS
+    reaches none {
+        transition region_end(region) {
+            EndOutcome::Overflow -> (PushOutcome::Err { err: MemoryMapError::Overflow }),
+            EndOutcome::Some { end } -> scan_overlap(m, region, end, 0u64, cur_len)
+        }
+    }
+    machine scan_overlap(m: @mutable BootMemory, region: MemoryRegion, end: u64, i: u64, cur_len: u64) -> PushOutcome
+    requires i <= cur_len && cur_len < MAX_MEMORY_REGIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(cur_len) {
+        transition i < cur_len {
+            true -> check_one(m, region, end, i, cur_len),
+            _ -> commit(m, region, cur_len)
+        }
+    }
+    machine check_one(m: @mutable BootMemory, region: MemoryRegion, req_end: u64, i: u64, cur_len: u64) -> PushOutcome
+    requires i < cur_len && cur_len < MAX_MEMORY_REGIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(cur_len) {
+        let ex: MemoryRegion = m.regions[i];
+        transition region_end(ex) {
+            EndOutcome::Some { end } -> cmp_overlap(m, region, req_end, ex.base, end, i, cur_len),
+            EndOutcome::Overflow -> (PushOutcome::Err { err: MemoryMapError::Overflow })
+        }
+    }
+    machine cmp_overlap(
+        m: @mutable BootMemory,
+        region: MemoryRegion,
+        end: u64,
+        ex_base: u64,
+        ex_end: u64,
+        i: u64,
+        cur_len: u64
+    ) -> PushOutcome
+    requires i < cur_len && cur_len < MAX_MEMORY_REGIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(cur_len) {
+        transition region.base < ex_end && ex_base < end {
+            true -> (PushOutcome::Err { err: MemoryMapError::Overlap }),
+            _ -> scan_overlap(m, region, end, i + 1u64, cur_len)
+        }
+    }
+    machine commit(m: @mutable BootMemory, region: MemoryRegion, cur_len: u64) -> PushOutcome
+    requires cur_len < MAX_MEMORY_REGIONS
+    reaches none {
+        m.regions[cur_len] = region;
+        m.len = cur_len + 1u64;
+        PushOutcome::Ok
+    }
+}
+
+public machine boot_memory_usable_bytes(m: @BootMemory) -> u64 reaches none {
+    let lim: u64 = clamp_len(m.len);
+    walk(m, 0u64, lim, 0u64)
+    machine clamp_len(v: u64) -> u64
+    ensures result <= MAX_MEMORY_REGIONS
+    reaches none {
+        transition v <= MAX_MEMORY_REGIONS {
+            true -> (v),
+            _ -> (MAX_MEMORY_REGIONS)
+        }
+    }
+    machine walk(m: @BootMemory, i: u64, lim: u64, acc: u64) -> u64
+    requires i <= lim && lim <= MAX_MEMORY_REGIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+        transition i < lim {
+            true -> step(m, i, lim, acc),
+            _ -> (acc)
+        }
+    }
+    machine step(m: @BootMemory, i: u64, lim: u64, acc: u64) -> u64
+    requires i < lim && lim <= MAX_MEMORY_REGIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+        let r: MemoryRegion = m.regions[i];
+        let add: u64 = region_usable_bytes(r);
+        walk(m, i + 1u64, lim, sat_add(acc, add))
+    }
+    machine region_usable_bytes(r: MemoryRegion) -> u64 reaches none {
+        transition {
+            kind_is_usable(r.kind) && r.page_count <= MAX_PAGES_PER_REGION -> mul_pages(r.page_count),
+            _ -> (0u64)
+        }
+    }
+    machine mul_pages(pages: u64) -> u64
+    requires pages <= MAX_PAGES_PER_REGION
+    reaches none {
+        pages * PAGE_SIZE
+    }
+    machine sat_add(a: u64, b: u64) -> u64 reaches none {
+        transition a <= MAX_U64 - b {
+            true -> (a + b),
+            _ -> (MAX_U64)
+        }
+    }
+}
