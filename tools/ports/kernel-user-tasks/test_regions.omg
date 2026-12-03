@@ -1,0 +1,335 @@
+// Verification tests for regions.omg matching
+// source-rs/kernel/core/user_tasks/memory/regions/{tests,shared_test,transfer_test}.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_core_ipc}/table.omg as itable;
+use {cathedral_core_ipc}/bootstrap.omg as iboot;
+use {cathedral_core_ipc}/channels.omg as ichan;
+use {cathedral_core_ipc}/memory.omg as imem;
+use {cathedral_core_ipc}/lifecycle.omg as ilife;
+use {cathedral_core_user_tasks}/regions.omg;
+
+machine rs_ok(o: |regions|::RegionStatus) -> bool reaches none {
+    transition o { |regions|::RegionStatus::Ok -> (true), _ -> (false) }
+}
+machine rs_err(o: |regions|::RegionStatus) -> bool reaches none {
+    transition o { |regions|::RegionStatus::Err { code } -> (true), _ -> (false) }
+}
+machine ri_ok(o: |regions|::RegionIndexOutcome) -> bool reaches none {
+    transition o { |regions|::RegionIndexOutcome::Ok { index } -> (true), _ -> (false) }
+}
+machine ri_val(o: |regions|::RegionIndexOutcome, want: u64) -> bool reaches none {
+    transition o { |regions|::RegionIndexOutcome::Ok { index } -> (index == want), _ -> (false) }
+}
+machine ri_err(o: |regions|::RegionIndexOutcome, want: u64) -> bool reaches none {
+    transition o { |regions|::RegionIndexOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+machine ri_get(o: |regions|::RegionIndexOutcome) -> u64 reaches none {
+    transition o { |regions|::RegionIndexOutcome::Ok { index } -> (index), _ -> (0u64) }
+}
+machine map_none(o: |regions|::MappedOutcome) -> bool reaches none {
+    transition o { |regions|::MappedOutcome::None -> (true), _ -> (false) }
+}
+machine map_some(o: |regions|::MappedOutcome) -> bool reaches none {
+    transition o { |regions|::MappedOutcome::Some { slot } -> (true), _ -> (false) }
+}
+machine map_slot(o: |regions|::MappedOutcome) -> u64 reaches none {
+    transition o { |regions|::MappedOutcome::Some { slot } -> (slot), _ -> (999u64) }
+}
+machine ist_ok(o: |itable|::StatusOutcome) -> bool reaches none {
+    transition o { |itable|::StatusOutcome::Ok -> (true), _ -> (false) }
+}
+machine ih_get(o: |itable|::HandleOutcome) -> u64 reaches none {
+    transition o { |itable|::HandleOutcome::Ok { ticket } -> (ticket), _ -> (0u64) }
+}
+machine irecv_err(o: |itable|::ReceiveOutcome, want: u64) -> bool reaches none {
+    transition o { |itable|::ReceiveOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+machine irecv_mem(o: |itable|::ReceiveOutcome) -> u64 reaches none {
+    transition o { |itable|::ReceiveOutcome::Some { msg } -> check(msg), _ -> (999u64) }
+    machine check(m: |itable|::Message) -> u64 reaches none {
+        transition m.has_memory { true -> (m.memory), _ -> (999u64) }
+    }
+}
+machine iidx_val(o: |itable|::IndexOutcome, want: u64) -> bool reaches none {
+    transition o { |itable|::IndexOutcome::Ok { index } -> (index == want), _ -> (false) }
+}
+machine iidx_err(o: |itable|::IndexOutcome, want: u64) -> bool reaches none {
+    transition o { |itable|::IndexOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+machine init_model(r: @mutable |regions|::Regions) -> bool reaches none {
+    let gs: [|regions|::MemoryGrant; 3] = [
+        |regions|::MemoryGrant { task: 0u64, private_pages: 4u64, shared_pages: 0u64 },
+        |regions|::MemoryGrant { task: 1u64, private_pages: 4u64, shared_pages: 4u64 },
+        |regions|::MemoryGrant { task: 2u64, private_pages: 4u64, shared_pages: 0u64 }
+    ];
+    rs_ok(|regions|::regions_init(r, 3u64, @gs[0..3]))
+}
+machine init_sym_model(r: @mutable |regions|::Regions, pages: u64) -> bool reaches none {
+    let gs: [|regions|::MemoryGrant; 3] = [
+        |regions|::MemoryGrant { task: 0u64, private_pages: pages, shared_pages: pages },
+        |regions|::MemoryGrant { task: 1u64, private_pages: pages, shared_pages: pages },
+        |regions|::MemoryGrant { task: 2u64, private_pages: pages, shared_pages: pages }
+    ];
+    rs_ok(|regions|::regions_init(r, 3u64, @gs[0..3]))
+}
+
+machine test_regions_core(r: @mutable |regions|::Regions) -> bool reaches none {
+    // 1. Retiring backing holds slot & charge without authority; reuse mints fresh handle.
+    let ok_i1: bool = init_model(r);
+    let idx: u64 = ri_get(|regions|::regions_allocate(r, 0u64, 4u64));
+    let h: u64 = handle_safe(r, 0u64, idx);
+    let ok1a: bool = ok_i1 && ri_ok(|regions|::regions_release(r, 0u64, h));
+    set_retiring(r, idx, true);
+    let ok1b: bool = !entry_live(r, idx)
+        && ri_err(|regions|::regions_access(r, 0u64, h), |user|::BAD_HANDLE)
+        && |regions|::regions_charged(r, 0u64).private_pages == 4u64
+        && ri_err(|regions|::regions_allocate(r, 0u64, 1u64), |user|::NO_MEMORY)
+        && ri_get(|regions|::regions_allocate(r, 1u64, 1u64)) != idx;
+    set_retiring(r, idx, false);
+    let idx2: u64 = ri_get(|regions|::regions_allocate(r, 0u64, 4u64));
+    let ok1c: bool = idx2 == idx && handle_safe(r, 0u64, idx2) != h;
+
+    // 2. Same numeric offer from different producers is scoped by link; budgets & owner failure.
+    let ok_i2: bool = init_model(r);
+    let a: u64 = ri_get(|regions|::regions_allocate(r, 0u64, 1u64));
+    let b: u64 = ri_get(|regions|::regions_allocate(r, 2u64, 1u64));
+    let ah: u64 = handle_safe(r, 0u64, a);
+    let bh: u64 = handle_safe(r, 2u64, b);
+    let ok2: bool = ok_i2 && ah == bh
+        && ri_ok(|regions|::regions_offer(r, 0u64, ah, 1u64))
+        && ri_err(|regions|::regions_accept(r, 1u64, 2u64, ah), |user|::BAD_HANDLE)
+        && ri_ok(|regions|::regions_offer(r, 2u64, bh, 1u64))
+        && ri_val(|regions|::regions_accept(r, 1u64, 2u64, bh), b)
+        && ri_val(|regions|::regions_accept(r, 1u64, 0u64, ah), a)
+        && handle_safe(r, 1u64, a) != handle_safe(r, 1u64, b)
+        && ri_val(|regions|::regions_access(r, 1u64, handle_safe(r, 1u64, a)), a)
+        && ri_val(|regions|::regions_access(r, 1u64, handle_safe(r, 1u64, b)), b);
+
+    // 3. Owner failure preserves only accepted readers; receiver replacement cannot reuse old offer.
+    let ok3: bool = check_owner_close(r, false) && check_owner_close(r, true);
+
+    // 4. Invalid grants, bad tokens, and single-object MAX_PAGES vs subtree budget.
+    let g_bad1: [|regions|::MemoryGrant; 1] = [|regions|::MemoryGrant { task: 2u64, private_pages: 1u64, shared_pages: 0u64 }];
+    let g_bad2: [|regions|::MemoryGrant; 1] = [|regions|::MemoryGrant { task: 0u64, private_pages: |regions|::MAX_PRIVATE_PAGES + 1u64, shared_pages: 0u64 }];
+    let g_bad3: [|regions|::MemoryGrant; 1] = [|regions|::MemoryGrant { task: 0u64, private_pages: 0u64, shared_pages: |regions|::MAX_READER_PAGES + 1u64 }];
+    let g_bad4: [|regions|::MemoryGrant; 2] = [
+        |regions|::MemoryGrant { task: 0u64, private_pages: 1u64, shared_pages: 0u64 },
+        |regions|::MemoryGrant { task: 0u64, private_pages: 1u64, shared_pages: 0u64 }
+    ];
+    let empty_g: [|regions|::MemoryGrant; 1];
+    let g_big: [|regions|::MemoryGrant; 1] = [|regions|::MemoryGrant { task: 0u64, private_pages: 2u64 * |regions|::MAX_PAGES, shared_pages: 0u64 }];
+    let ok4: bool = rs_err(|regions|::regions_init(r, 2u64, @g_bad1[0..1]))
+        && rs_err(|regions|::regions_init(r, 2u64, @g_bad2[0..1]))
+        && rs_err(|regions|::regions_init(r, 2u64, @g_bad3[0..1]))
+        && rs_err(|regions|::regions_init(r, 2u64, @g_bad4[0..2]))
+        && rs_err(|regions|::regions_init(r, |regions|::MAX_TASKS + 1u64, @empty_g[0..0]))
+        && rs_ok(|regions|::regions_init(r, 1u64, @g_big[0..1]))
+        && ri_err(|regions|::regions_allocate(r, 0u64, |regions|::MAX_PAGES + 1u64), |user|::INVALID_ARGUMENT)
+        && ri_ok(|regions|::regions_allocate(r, 0u64, |regions|::MAX_PAGES))
+        && ri_ok(|regions|::regions_allocate(r, 0u64, |regions|::MAX_PAGES))
+        && ri_err(|regions|::regions_allocate(r, 0u64, 1u64), |user|::NO_MEMORY)
+        && ri_err(|regions|::regions_access(r, 0u64, 0u64), |user|::BAD_HANDLE);
+
+    ok1a && ok1b && ok1c && ok2 && ok3 && ok4
+
+    machine handle_safe(r: @|regions|::Regions, caller: u64, idx: u64) -> u64 reaches none {
+        transition idx < |regions|::MAX_REGIONS {
+            true -> |regions|::regions_handle(r, caller, idx),
+            _ -> (0u64)
+        }
+    }
+    machine set_retiring(r: @mutable |regions|::Regions, idx: u64, v: bool) reaches none {
+        transition idx < |regions|::MAX_REGIONS { true -> write_r(r, idx, v), _ -> done() }
+        machine write_r(r: @mutable |regions|::Regions, idx: u64, v: bool)
+        requires idx < |regions|::MAX_REGIONS
+        reaches none { r.entries[idx].retiring = v; }
+    }
+    machine entry_live(r: @|regions|::Regions, idx: u64) -> bool reaches none {
+        transition idx < |regions|::MAX_REGIONS { true -> |regions|::region_live(r.entries[idx]), _ -> (false) }
+    }
+    machine check_owner_close(r: @mutable |regions|::Regions, accepted: bool) -> bool reaches none {
+        let ok_i: bool = init_model(r);
+        let idx: u64 = ri_get(|regions|::regions_allocate(r, 0u64, 3u64));
+        let h: u64 = handle_safe(r, 0u64, idx);
+        let ok_o: bool = ok_i && ri_ok(|regions|::regions_offer(r, 0u64, h, 1u64));
+        let ok_a: bool = maybe_acc(r, accepted, h);
+        let reader: u64 = handle_safe(r, 1u64, idx);
+        |regions|::regions_close(r, idx, 0u64);
+        let ok_mid: bool = entry_live(r, idx) == accepted
+            && ri_err(|regions|::regions_access(r, 0u64, h), |user|::BAD_HANDLE);
+        let ok_end: bool = check_after(r, accepted, idx, reader);
+        ok_o && ok_a && ok_mid && ok_end && !entry_live(r, idx)
+    }
+    machine maybe_acc(r: @mutable |regions|::Regions, accepted: bool, h: u64) -> bool reaches none {
+        transition accepted { true -> ri_ok(|regions|::regions_accept(r, 1u64, 0u64, h)), _ -> (true) }
+    }
+    machine check_after(r: @mutable |regions|::Regions, accepted: bool, idx: u64, reader: u64) -> bool reaches none {
+        transition accepted { true -> verify_acc(r, idx, reader), _ -> (true) }
+        machine verify_acc(r: @mutable |regions|::Regions, idx: u64, reader: u64) -> bool reaches none {
+            let other_i: u64 = ri_get(|regions|::regions_allocate(r, 2u64, 2u64));
+            let other_h: u64 = handle_safe(r, 2u64, other_i);
+            ri_val(|regions|::regions_access(r, 1u64, reader), idx)
+                && ri_ok(|regions|::regions_offer(r, 2u64, other_h, 1u64))
+                && ri_err(|regions|::regions_accept(r, 1u64, 2u64, other_h), |user|::NO_MEMORY)
+                && ri_ok(|regions|::regions_release(r, 1u64, reader))
+                && ri_ok(|regions|::regions_accept(r, 1u64, 2u64, other_h))
+        }
+    }
+    machine done() reaches none {}
+}
+
+machine test_shared_and_transfer(r: @mutable |regions|::Regions, ipc: @mutable |itable|::Ipc) -> bool reaches none {
+    // 1. share_mutable vs freeze irreversibility + private_mapping rejections.
+    let ok_i1: bool = init_sym_model(r, 4u64);
+    let obj: u64 = ri_get(|regions|::regions_allocate(r, 0u64, 1u64));
+    let own: u64 = h_safe(r, 0u64, obj);
+    let ok1a: bool = ok_i1
+        && ri_ok(|regions|::regions_private_mapping(r, 0u64, own))
+        && ri_err(|regions|::regions_private_mapping(r, 1u64, own), |user|::BAD_HANDLE)
+        && ri_err(|regions|::regions_reserve_view(r, 0u64, own, 1u64, true), |user|::DENIED)
+        && ri_ok(|regions|::regions_share_mutable(r, 0u64, own))
+        && ri_err(|regions|::regions_private_mapping(r, 0u64, own), |user|::DENIED)
+        && ri_err(|regions|::regions_freeze(r, 0u64, own), |user|::BUSY)
+        && ri_err(|regions|::regions_offer(r, 0u64, own, 1u64), |user|::BUSY)
+        && ri_err(|regions|::regions_reserve_read(r, 0u64, own, 1u64), |user|::DENIED);
+    let esc: u64 = ri_get(|regions|::regions_reserve_view(r, 0u64, own, 1u64, true));
+    let rd: u64 = ri_get(|regions|::regions_publish_read(r, 1u64, esc));
+    let fr_o: u64 = ri_get(|regions|::regions_allocate(r, 0u64, 1u64));
+    let fr_h: u64 = h_safe(r, 0u64, fr_o);
+    let ok1b: bool = ri_err(|regions|::regions_share_mutable(r, 1u64, rd), |user|::DENIED)
+        && ri_err(|regions|::regions_freeze(r, 1u64, rd), |user|::DENIED)
+        && ri_err(|regions|::regions_reserve_read(r, 1u64, rd, 2u64), |user|::DENIED)
+        && ri_err(|regions|::regions_private_mapping(r, 1u64, rd), |user|::DENIED)
+        && ri_ok(|regions|::regions_freeze(r, 0u64, fr_h))
+        && ri_err(|regions|::regions_share_mutable(r, 0u64, fr_h), |user|::BUSY)
+        && ri_err(|regions|::regions_reserve_view(r, 0u64, fr_h, 1u64, true), |user|::DENIED)
+        && ri_err(|regions|::regions_private_mapping(r, 0u64, fr_h), |user|::DENIED);
+
+    // 2. Mutable escrow via IPC: distinct receive_shared, survives creator death, forwards 0->1->2.
+    let ok_i2: bool = init_sym_model(r, 4u64);
+    let sp1: [|itable|::EndpointSpec; 1] = [
+        |itable|::EndpointSpec { sender: 0u64, receiver: 1u64, has_revoker: true, revoker: 0u64 }
+    ];
+    let ok_ipc2: bool = ist_ok(|iboot|::ipc_init(ipc, 1u64, 3u64, @sp1[0..1]));
+    let mo: u64 = ri_get(|regions|::regions_allocate(r, 0u64, 2u64));
+    let mh: u64 = h_safe(r, 0u64, mo);
+    let ok2a: bool = ok_i2 && ok_ipc2 && ri_ok(|regions|::regions_share_mutable(r, 0u64, mh));
+    let mesc: u64 = ri_get(|regions|::regions_reserve_view(r, 0u64, mh, 1u64, true));
+    let pend_n: u64 = read_name_safe(r, mesc);
+    let s0: u64 = ih_get(|iboot|::ipc_handle(ipc, 0u64, 0u64));
+    let r1: u64 = ih_get(|iboot|::ipc_handle(ipc, 1u64, 0u64));
+    let vmsg: [u8; 4] = [118u8, 105u8, 101u8, 119u8];
+    let ok2b: bool = ri_err(|regions|::regions_access(r, 1u64, pend_n), |user|::BAD_HANDLE)
+        && ist_ok(|imem|::ipc_send_memory_kind(ipc, 0u64, s0, @vmsg[0..4], mesc, true))
+        && irecv_err(|ichan|::ipc_receive_memory(ipc, 1u64, r1, 64u64), |user|::TOO_SMALL)
+        && irecv_err(|ichan|::ipc_receive(ipc, 1u64, r1, 64u64), |user|::TOO_SMALL)
+        && irecv_err(|ichan|::ipc_receive_shared(ipc, 1u64, r1, 1u64), |user|::TOO_SMALL);
+    |regions|::regions_close(r, mo, 0u64);
+    |ilife|::ipc_close_task(ipc, 0u64);
+    let offer: u64 = irecv_mem(|ichan|::ipc_receive_shared(ipc, 1u64, r1, 64u64));
+    let ok2c: bool = |regions|::regions_charged(r, 0u64).private_pages == 2u64
+        && ri_val(|regions|::regions_publish_read(r, 1u64, offer), pend_n);
+    let fwd: u64 = ri_get(|regions|::regions_reserve_view(r, 1u64, pend_n, 2u64, true));
+    let fwd_n: u64 = ri_get(|regions|::regions_publish_read(r, 2u64, fwd));
+    _ = |regions|::regions_drop_read(r, offer);
+    let ok2d: bool = ri_err(|regions|::regions_access(r, 1u64, pend_n), |user|::BAD_HANDLE)
+        && ri_val(|regions|::regions_access(r, 2u64, fwd_n), mo)
+        && |regions|::regions_charged(r, 0u64).private_pages == 2u64;
+    _ = |regions|::regions_drop_read(r, fwd);
+    let ok2e: bool = |regions|::regions_charged(r, 0u64).private_pages == 0u64
+        && !live_safe(r, mo);
+
+    // 3. Frozen transfer 0->1->2, revoke discard returns escrow & capacity, duplicate mapping slots.
+    let ok_i3: bool = init_sym_model(r, |regions|::MAX_SHARED_REGIONS);
+    let sp2: [|itable|::EndpointSpec; 2] = [
+        |itable|::EndpointSpec { sender: 0u64, receiver: 1u64, has_revoker: true, revoker: 0u64 },
+        |itable|::EndpointSpec { sender: 1u64, receiver: 2u64, has_revoker: false, revoker: 0u64 }
+    ];
+    let ok_ipc3: bool = ist_ok(|iboot|::ipc_init(ipc, 1u64, 3u64, @sp2[0..2]));
+    let big_o: u64 = ri_get(|regions|::regions_allocate(r, 0u64, |regions|::MAX_SHARED_REGIONS / 2u64 + 1u64));
+    let big_h: u64 = h_safe(r, 0u64, big_o);
+    let snd0: u64 = ih_get(|iboot|::ipc_handle(ipc, 0u64, 0u64));
+    let rev0: u64 = ih_get(|iboot|::ipc_handle(ipc, 0u64, 1u64));
+    let ok3a: bool = ok_i3 && ok_ipc3 && ri_ok(|regions|::regions_freeze(r, 0u64, big_h))
+        && iidx_val(|imem|::ipc_memory_receiver(ipc, 0u64, snd0, 1u64), 1u64);
+    let slot: u64 = ri_get(|regions|::regions_reserve_read(r, 0u64, big_h, 1u64));
+    let xmsg: [u8; 1] = [120u8];
+    let ok3b: bool = ist_ok(|imem|::ipc_send_memory(ipc, 0u64, snd0, @xmsg[0..1], slot))
+        && ri_err(|regions|::regions_reserve_read(r, 0u64, big_h, 1u64), |user|::NO_MEMORY)
+        && iidx_err(|imem|::ipc_memory_receiver(ipc, 0u64, snd0, 1u64), |user|::WOULD_BLOCK)
+        && ist_ok(|ichan|::ipc_revoke(ipc, 0u64, rev0));
+    let ret: [u64; 8] = |imem|::ipc_take_retired_memory(ipc);
+    _ = |regions|::regions_drop_read(r, slot);
+    let ok3c: bool = check_bit(ret, slot)
+        && !|imem|::ipc_memory_retirement_pending(ipc)
+        && |regions|::regions_charged(r, 1u64).shared_pages == 0u64
+        && ri_val(|regions|::regions_access(r, 0u64, big_h), big_o);
+
+    // Duplicate handles get independent mapping slots up to MAX_SHARED_REGIONS.
+    let ok_i4: bool = init_sym_model(r, |regions|::MAX_SHARED_REGIONS);
+    let dup_o: u64 = ri_get(|regions|::regions_allocate(r, 0u64, 1u64));
+    let dup_h: u64 = h_safe(r, 0u64, dup_o);
+    let ok4a: bool = ok_i4 && ri_ok(|regions|::regions_freeze(r, 0u64, dup_h));
+    let mutable gs: [u64; 48];
+    let ok4b: bool = fill_dup_grants(r, dup_h, @mutable gs, 0u64)
+        && ri_err(|regions|::regions_reserve_read(r, 0u64, dup_h, 1u64), |user|::NO_MEMORY)
+        && map_slot(|regions|::regions_mapped(r, 1u64, gs[0])) != map_slot(|regions|::regions_mapped(r, 1u64, gs[1]));
+    |regions|::regions_set_mapping(r, 1u64, gs[0], false, 0u64);
+    let ok4c: bool = ri_ok(|regions|::regions_access(r, 1u64, gs[0]))
+        && map_none(|regions|::regions_mapped(r, 1u64, gs[0]))
+        && map_some(|regions|::regions_mapped(r, 1u64, gs[1]));
+
+    ok1a && ok1b && ok2a && ok2b && ok2c && ok2d && ok2e && ok3a && ok3b && ok3c && ok4a && ok4b && ok4c
+
+    machine h_safe(r: @|regions|::Regions, caller: u64, idx: u64) -> u64 reaches none {
+        transition idx < |regions|::MAX_REGIONS { true -> |regions|::regions_handle(r, caller, idx), _ -> (0u64) }
+    }
+    machine live_safe(r: @|regions|::Regions, idx: u64) -> bool reaches none {
+        transition idx < |regions|::MAX_REGIONS { true -> |regions|::region_live(r.entries[idx]), _ -> (false) }
+    }
+    machine read_name_safe(r: @|regions|::Regions, slot: u64) -> u64 reaches none {
+        transition slot < |regions|::MAX_READ_HANDLES { true -> (r.reads[slot].name), _ -> (0u64) }
+    }
+    machine check_bit(words: [u64; 8], slot: u64) -> bool reaches none {
+        transition slot < 512u64 {
+            true -> ((words[slot / 64u64] & (1u64 << (slot % 64u64))) != 0u64),
+            _ -> (false)
+        }
+    }
+    machine fill_dup_grants(r: @mutable |regions|::Regions, owner_h: u64, gs: @mutable [u64; 48], i: u64) -> bool
+    requires i <= 48u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(48u64) {
+        transition i < 48u64 { true -> step(r, owner_h, gs, i), _ -> (true) }
+        machine step(r: @mutable |regions|::Regions, owner_h: u64, gs: @mutable [u64; 48], i: u64) -> bool
+        requires i < 48u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(48u64) {
+            let sl: u64 = ri_get(|regions|::regions_reserve_read(r, 0u64, owner_h, 1u64));
+            let nm: u64 = ri_get(|regions|::regions_publish_read(r, 1u64, sl));
+            gs[i] = nm;
+            transition |regions|::regions_prepare_mapping(r, 1u64, nm) {
+                |regions|::RegionPairOutcome::Ok { object, slot } -> set_m(r, owner_h, gs, i, nm, slot),
+                _ -> (false)
+            }
+        }
+        machine set_m(r: @mutable |regions|::Regions, owner_h: u64, gs: @mutable [u64; 48], i: u64, nm: u64, mslot: u64) -> bool
+        requires i < 48u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(48u64) {
+            |regions|::regions_set_mapping(r, 1u64, nm, true, mslot);
+            fill_dup_grants(r, owner_h, gs, i + 1u64)
+        }
+    }
+}
+
+public machine test_regions_all(r: @mutable |regions|::Regions, ipc: @mutable |itable|::Ipc) -> u64 reaches none {
+    let r1: bool = test_regions_core(r);
+    let r2: bool = test_shared_and_transfer(r, ipc);
+    transition {
+        !r1 -> (801u64),
+        !r2 -> (802u64),
+        _ -> (0u64)
+    }
+}
