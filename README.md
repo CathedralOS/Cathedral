@@ -1,4 +1,10 @@
-# Cathedral
+<p align="center">
+  <img alt="Cathedral — Capability-Based · Proof-Checked · Operating System" src="wiki/assets/readme/hero-dark.svg#gh-dark-mode-only" width="900"><img alt="Cathedral — Capability-Based · Proof-Checked · Operating System" src="wiki/assets/readme/hero-light.svg#gh-light-mode-only" width="900">
+</p>
+
+<p align="center">
+<a href="wiki/README.md#gh-dark-mode-only"><img alt="Documentation Map" src="wiki/assets/readme/nav-docs-dark.svg" width="126"></a><a href="wiki/README.md#gh-light-mode-only"><img alt="Documentation Map" src="wiki/assets/readme/nav-docs-light.svg" width="126"></a>&nbsp;<a href="wiki/spec/README.md#gh-dark-mode-only"><img alt="Specification" src="wiki/assets/readme/nav-spec-dark.svg" width="126"></a><a href="wiki/spec/README.md#gh-light-mode-only"><img alt="Specification" src="wiki/assets/readme/nav-spec-light.svg" width="126"></a>&nbsp;<a href="wiki/design/design.md#gh-dark-mode-only"><img alt="Design" src="wiki/assets/readme/nav-design-dark.svg" width="126"></a><a href="wiki/design/design.md#gh-light-mode-only"><img alt="Design" src="wiki/assets/readme/nav-design-light.svg" width="126"></a>&nbsp;<a href="wiki/boot/boot_sequence.md#gh-dark-mode-only"><img alt="Boot Walkthrough" src="wiki/assets/readme/nav-boot-dark.svg" width="126"></a><a href="wiki/boot/boot_sequence.md#gh-light-mode-only"><img alt="Boot Walkthrough" src="wiki/assets/readme/nav-boot-light.svg" width="126"></a>&nbsp;<a href="TASKS.md#gh-dark-mode-only"><img alt="Work Index" src="wiki/assets/readme/nav-tasks-dark.svg" width="126"></a><a href="TASKS.md#gh-light-mode-only"><img alt="Work Index" src="wiki/assets/readme/nav-tasks-light.svg" width="126"></a>&nbsp;<a href="TASKS_RUST.md#gh-dark-mode-only"><img alt="Rust Lab" src="wiki/assets/readme/nav-rust-dark.svg" width="126"></a><a href="TASKS_RUST.md#gh-light-mode-only"><img alt="Rust Lab" src="wiki/assets/readme/nav-rust-light.svg" width="126"></a>
+</p>
 
 Cathedral is an operating system with instant file searches, strict performance requirements, and virtually no malware by design. The user is sovereign; no software can do anything except that which it has been granted.
 
@@ -12,19 +18,17 @@ Cathedral supports update-in-place, removing the need for the vast majority of "
 
 **Pre-alpha.** Cathedral's Omega kernel has booted under controlled QEMU/OVMF, left firmware, retained its memory roots and installed a 33-entry exception/timer table. Ordinary code observed eight advancing timer wakes; a separate stopped run checked eight interrupt returns, CPU state and retained guards. The [boot frontier](source/kernel/boot/uefi/README.md) and [qualification](wiki/boot/omega_uefi_qualification.md) record the exact image and conditions. The final build from reviewed Git dependencies reproduced the qualified image and passed both fresh boot checks. Persistent kernel address-space activation, scheduling, a desktop and real-hardware support remain unfinished. The executable Rust lab is a separate implementation.
 
-[Documentation map](wiki/README.md) ·
-[Specification](wiki/spec/README.md) ·
-[Design](wiki/design/design.md) ·
-[Boot walkthrough](wiki/boot/boot_sequence.md) ·
-[Work index](TASKS.md) ·
-[Rust implementation handoff](TASKS_RUST.md)
-
 The [Omega UI component source](source/distribution/libraries/omega-ui/README.md)
 and [Rust app API](source-rs/distribution/libraries/omega-ui/lib.rs) are included
 in this checkout. See the [UI build guide](tools/omega-ui/README.md) for compiler
 setup and composing an app's own interface.
 
-## Solved problems
+<a id="capabilities-and-architecture"></a>
+<p align="center">
+  <img alt="Part I — Capabilities &amp; Architecture" src="wiki/assets/readme/part-architecture-dark.svg#gh-dark-mode-only" width="900"><img alt="Part I — Capabilities &amp; Architecture" src="wiki/assets/readme/part-architecture-light.svg#gh-light-mode-only" width="900">
+</p>
+
+### Solved problems &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
 
 | Legacy OS | Cathedral | How |
 | --- | --- | --- |
@@ -41,30 +45,19 @@ setup and composing an app's own interface.
 
 Because the desktop is itself a Matrix, malware cannot tell whether it is sandboxed. Everything is.
 
-## Architecture
+### Architecture &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
 
 Everything above follows from one rule: authority is a capability a program holds, never something it gets for free by being run. Cathedral is written in [Omega](https://github.com/CathedralOS/Omega), a language built alongside it that checks who holds what at compile time, so the rule holds by construction rather than by convention.
 
 Every part of the system is either proved or caged. The core is written in checked Omega and trusted in full. It is what builds the cages, so nothing sits above it to confine it. Everything else, drivers included, is confined by hardware and holds only the capabilities it was granted.
 
-```mermaid
-flowchart TB
-    firmware["UEFI firmware"] -->|"one root extent"| core["Proved core<br/>capabilities, memory and IOMMU, scheduling, artifact admission"]
-    core -->|"capabilities"| desktop
-    subgraph desktop["Matrix: the desktop"]
-        services["Services"]
-        drivers["Drivers<br/>user mode, behind the IOMMU"]
-        app["App<br/>holds only what it was handed"]
-        subgraph sandbox["Matrix: a sandbox"]
-            untrusted["Untrusted app"]
-        end
-    end
-    drivers -->|"DMA through the IOMMU"| device["Device"]
-```
+<p align="center">
+  <img alt="Capability and Matrix Isolation Architecture: UEFI firmware hands one root extent to the Proved core, which grants capabilities to Matrix: the desktop (Services, App, Drivers behind the IOMMU wall to Device, and a nested Matrix: a sandbox containing an Untrusted app)" src="wiki/assets/readme/plate-architecture-dark.svg#gh-dark-mode-only" width="900"><img alt="Capability and Matrix Isolation Architecture: UEFI firmware hands one root extent to the Proved core, which grants capabilities to Matrix: the desktop (Services, App, Drivers behind the IOMMU wall to Device, and a nested Matrix: a sandbox containing an Untrusted app)" src="wiki/assets/readme/plate-architecture-light.svg#gh-light-mode-only" width="900">
+</p>
 
 A Matrix is a nested Cathedral. It owns everything its children can see: their files, devices, clock, and network. The desktop is a Matrix, a sandbox is a Matrix, and a Matrix inside a sandbox is one more level of the same thing. System files are shared into each one read-only, so a new Matrix costs a set of grants rather than a guest OS. Virtual machines stay around for foreign operating systems.
 
-## The bet
+### The bet &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
 
 Every OS domain has a legacy contract, and most of them cannot answer a simple question: who can do what, why, through which path, and can I revoke it safely? Cathedral answers it by construction. Omega makes authority, effects, protocols, and state evolution visible to the compiler before a byte is emitted, so each contract is rebuilt on top of that instead of bolted on.
 
@@ -82,7 +75,12 @@ That means rebuilding every contract, not one:
 
 One technique here shares ground with [Theseus](https://www.theseus-os.com/): a single address space with language-level isolation and live component replacement, used for the proved core. It is one idea in Cathedral, not the thesis.
 
-## Repository layout
+<a id="development-and-documentation"></a>
+<p align="center">
+  <img alt="Part II — Development &amp; Documentation" src="wiki/assets/readme/part-development-dark.svg#gh-dark-mode-only" width="900"><img alt="Part II — Development &amp; Documentation" src="wiki/assets/readme/part-development-light.svg#gh-light-mode-only" width="900">
+</p>
+
+### Repository layout &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
 
 To boot the Omega kernel, select **Cathedral (Omega): Build & Boot in QEMU**
 in VS Code's Run and Debug menu and press **F5**. This opens QEMU and reports
@@ -120,11 +118,11 @@ The [discoverability guide](wiki/architecture/discoverability.md) maps executabl
 entrances and the rules for keeping each level navigable.
 Run `python tools/source-layout/check.py` to check the implemented boundaries.
 
-## Documentation
+### Documentation &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
 
 Start at the [documentation map](wiki/README.md). It separates what is promised (the specification) from why (design) and from what is still being explored (proposals, drafts, speculation). The [design index](wiki/design/design.md) has the reading path and the chapter map.
 
-## Relationship to Omega
+### Relationship to Omega &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
 
 The two repositories evolve together. Omega supplies the proof, effect, capability, and versioned-data machinery. Cathedral is the first system large enough to put real pressure on it. Where a chapter needs a language feature Omega does not have yet, it says so and links the Omega chapter.
 
@@ -136,3 +134,7 @@ The chapters Cathedral leans on most:
 - [Versioned Data](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#versioned-data)
 - [Wire Protocols](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#wire-protocols)
 - [Proof Obligations](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_9_proof_obligations.md)
+
+<p align="center">
+  <img alt="Cathedral Colonnade Footer" src="wiki/assets/readme/footer-portal-dark.svg#gh-dark-mode-only" width="900"><img alt="Cathedral Colonnade Footer" src="wiki/assets/readme/footer-portal-light.svg#gh-light-mode-only" width="900">
+</p>
