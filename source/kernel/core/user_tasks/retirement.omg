@@ -1,0 +1,914 @@
+// Rotating reference settlement, finite-wave IPC escrow retirement, frame-batch
+// reclamation, and dead-task closing policy matching
+// source-rs/kernel/core/user_tasks/memory/{references,escrow,retirement,closing}.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_kernel_contracts}/memory.omg as kmem;
+use {cathedral_core_ipc}/table.omg as itable;
+use {cathedral_core_ipc}/memory.omg as imem;
+use regions.omg;
+use funding.omg;
+
+public const MAX_TASKS: u64 = |user|::MAX_TASKS; // 31
+public const MAX_REGIONS: u64 = |kmem|::MAX_REGIONS; // 2232
+public const MAX_READ_HANDLES: u64 = |kmem|::MAX_READ_HANDLES; // 512
+public const PENDING_WORDS: u64 = 35u64; // ceil(2232 / 64)
+public const ESCROW_WORDS: u64 = 8u64; // 512 / 64
+public const FRAME_BATCH: u64 = 8u64;
+public const SCAN_BATCH: u64 = 32u64;
+
+public data ClosingCursor [copy] {
+    started: bool;
+    read: u64;
+    region: u64;
+    has_retiring: bool;
+    retiring: u64;
+}
+
+public data ReclaimStep [copy] {
+    done: bool;
+    refunded: u64;
+}
+
+public data ReleaseStep [copy] {
+    case Pending(refunded: u64);
+    case Ok(refunded: u64);
+    case Err(code: u64);
+}
+
+public data ClosingStep [copy] {
+    done: bool;
+    refunded: u64;
+    unmapped_pages: u64;
+}
+
+public data Retirement {
+    pending_unrefs: [u16; 2232];
+    pending_regions: [u64; 35];
+    reference_cursor: u64;
+    retirement_pending: bool;
+    escrow_slots: [u64; 8];
+    escrow_active: bool;
+    has_escrow_object: bool;
+    escrow_object: u64;
+    has_release: [bool; 31];
+    releases: [u64; 31];
+    backed_pages: [u64; 2232];
+    total_backed: u64;
+}
+
+machine bit_not_u64(x: u64) -> u64 reaches none {
+    x ^ 0xffffffffffffffffu64
+}
+
+machine lowest_bit_index_u64(v: u64) -> u64
+requires v != 0u64
+ensures result < 64u64
+reaches none {
+    scan(v, 0u64)
+    machine scan(v: u64, b: u64) -> u64
+    requires b <= 64u64
+    ensures result < 64u64
+    reaches none
+    terminates by b -> |nat|::Nat::IncreasingTo(64u64) {
+        transition b < 64u64 {
+            true -> check(v, b),
+            _ -> (0u64)
+        }
+    }
+    machine check(v: u64, b: u64) -> u64
+    requires b < 64u64
+    ensures result < 64u64
+    reaches none
+    terminates by b -> |nat|::Nat::IncreasingTo(64u64) {
+        transition (v & (1u64 << b)) != 0u64 {
+            true -> (b),
+            _ -> scan(v, b + 1u64)
+        }
+    }
+}
+
+public machine closing_cursor_new() -> ClosingCursor reaches none {
+    ClosingCursor {
+        started: false,
+        read: 0u64,
+        region: 0u64,
+        has_retiring: false,
+        retiring: 0u64,
+    }
+}
+
+public machine retirement_init(ret: @mutable Retirement) reaches none {
+    clear_regions(ret, 0u64);
+    clear_pwords(ret, 0u64);
+    clear_ewords(ret, 0u64);
+    clear_rel(ret, 0u64);
+    ret.reference_cursor = 0u64;
+    ret.retirement_pending = false;
+    ret.escrow_active = false;
+    ret.has_escrow_object = false;
+    ret.escrow_object = 0u64;
+    ret.total_backed = 0u64;
+    machine clear_regions(ret: @mutable Retirement, i: u64)
+    requires i <= MAX_REGIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_REGIONS) {
+        transition i < MAX_REGIONS { true -> step_r(ret, i), _ -> done() }
+    }
+    machine step_r(ret: @mutable Retirement, i: u64)
+    requires i < MAX_REGIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_REGIONS) {
+        ret.pending_unrefs[i] = 0u16;
+        ret.backed_pages[i] = 0u64;
+        clear_regions(ret, i + 1u64)
+    }
+    machine clear_pwords(ret: @mutable Retirement, i: u64)
+    requires i <= PENDING_WORDS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(PENDING_WORDS) {
+        transition i < PENDING_WORDS { true -> step_p(ret, i), _ -> done() }
+    }
+    machine step_p(ret: @mutable Retirement, i: u64)
+    requires i < PENDING_WORDS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(PENDING_WORDS) {
+        ret.pending_regions[i] = 0u64;
+        clear_pwords(ret, i + 1u64)
+    }
+    machine clear_ewords(ret: @mutable Retirement, i: u64)
+    requires i <= ESCROW_WORDS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(ESCROW_WORDS) {
+        transition i < ESCROW_WORDS { true -> step_e(ret, i), _ -> done() }
+    }
+    machine step_e(ret: @mutable Retirement, i: u64)
+    requires i < ESCROW_WORDS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(ESCROW_WORDS) {
+        ret.escrow_slots[i] = 0u64;
+        clear_ewords(ret, i + 1u64)
+    }
+    machine clear_rel(ret: @mutable Retirement, i: u64)
+    requires i <= MAX_TASKS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+        transition i < MAX_TASKS { true -> step_rl(ret, i), _ -> done() }
+    }
+    machine step_rl(ret: @mutable Retirement, i: u64)
+    requires i < MAX_TASKS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+        ret.has_release[i] = false;
+        ret.releases[i] = 0u64;
+        clear_rel(ret, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine retirement_set_backed(ret: @mutable Retirement, region: u64, pages: u64) reaches none {
+    transition region < MAX_REGIONS {
+        true -> apply(ret, region, pages),
+        _ -> done()
+    }
+    machine apply(ret: @mutable Retirement, region: u64, pages: u64)
+    requires region < MAX_REGIONS
+    reaches none {
+        let prev: u64 = ret.backed_pages[region];
+        ret.backed_pages[region] = pages;
+        ret.total_backed = (ret.total_backed -% prev) +% pages;
+    }
+    machine done() reaches none {}
+}
+
+public machine retirement_frames(ret: @Retirement) -> u64 reaches none {
+    ret.total_backed
+}
+
+public machine retirement_pending(ret: @Retirement) -> bool reaches none {
+    ret.retirement_pending || ret.escrow_active
+}
+
+// Kernel-held reference: keeps the region live regardless of user holders.
+public machine retirement_hold(reg: @mutable |regions|::Regions, region: u64) reaches none {
+    transition region < MAX_REGIONS {
+        true -> inc(reg, region),
+        _ -> done()
+    }
+    machine inc(reg: @mutable |regions|::Regions, region: u64)
+    requires region < MAX_REGIONS
+    reaches none {
+        reg.entries[region].read_refs = reg.entries[region].read_refs +% 1u64;
+    }
+    machine done() reaches none {}
+}
+
+// Coalesce surrendered kernel reference; reclamation runs on the boot stack.
+public machine retirement_unref_later(ret: @mutable Retirement, region: u64) reaches none {
+    transition region < MAX_REGIONS {
+        true -> mark(ret, region, region / 64u64, region % 64u64),
+        _ -> done()
+    }
+    machine mark(ret: @mutable Retirement, region: u64, w: u64, b: u64)
+    requires region < MAX_REGIONS && b < 64u64
+    reaches none {
+        transition w < PENDING_WORDS {
+            true -> write_m(ret, region, w, b),
+            _ -> done()
+        }
+    }
+    machine write_m(ret: @mutable Retirement, region: u64, w: u64, b: u64)
+    requires region < MAX_REGIONS && w < PENDING_WORDS && b < 64u64
+    reaches none {
+        ret.pending_unrefs[region] = ret.pending_unrefs[region] +% 1u16;
+        ret.pending_regions[w] = ret.pending_regions[w] | (1u64 << b);
+        ret.retirement_pending = true;
+    }
+    machine done() reaches none {}
+}
+
+// Reclaim up to FRAME_BATCH backed pages from an unreferenced region and refund Funding.
+public machine retirement_reclaim_step(
+    ret: @mutable Retirement,
+    reg: @mutable |regions|::Regions,
+    fund: @mutable |funding|::Funding,
+    index: u64
+) -> ReclaimStep reaches none {
+    transition index < MAX_REGIONS {
+        true -> check_live(ret, reg, fund, index),
+        _ -> (ReclaimStep { done: true, refunded: 0u64 })
+    }
+    machine check_live(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        index: u64
+    ) -> ReclaimStep
+    requires index < MAX_REGIONS
+    reaches none {
+        let entry: |regions|::Region = reg.entries[index];
+        transition |regions|::region_live(entry) {
+            true -> (ReclaimStep { done: true, refunded: 0u64 }),
+            _ -> reclaim(ret, reg, fund, index, entry.has_account, entry.account)
+        }
+    }
+    machine reclaim(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        index: u64,
+        has_acc: bool,
+        acc: u64
+    ) -> ReclaimStep
+    requires index < MAX_REGIONS
+    reaches none {
+        reg.entries[index].retiring = true;
+        let rem: u64 = ret.backed_pages[index];
+        let take: u64 = take_batch(rem);
+        let left: u64 = rem - take;
+        ret.backed_pages[index] = left;
+        ret.total_backed = ret.total_backed -% take;
+        maybe_refund(fund, has_acc, acc, take);
+        let done: bool = left == 0u64;
+        clear_if_done(reg, index, done);
+        ReclaimStep { done: done, refunded: take }
+    }
+    machine take_batch(rem: u64) -> u64
+    ensures result <= rem && result <= FRAME_BATCH
+    reaches none {
+        transition rem <= FRAME_BATCH { true -> (rem), _ -> (FRAME_BATCH) }
+    }
+    machine maybe_refund(fund: @mutable |funding|::Funding, has_acc: bool, acc: u64, take: u64) reaches none {
+        transition has_acc && take > 0u64 {
+            true -> do_ref(fund, acc, take),
+            _ -> done()
+        }
+    }
+    machine do_ref(fund: @mutable |funding|::Funding, acc: u64, take: u64) reaches none {
+        _ = |funding|::funding_refund(fund, acc, take);
+    }
+    machine clear_if_done(reg: @mutable |regions|::Regions, index: u64, is_done: bool)
+    requires index < MAX_REGIONS
+    reaches none {
+        transition is_done {
+            true -> clear_ret(reg, index),
+            _ -> done()
+        }
+    }
+    machine clear_ret(reg: @mutable |regions|::Regions, index: u64)
+    requires index < MAX_REGIONS
+    reaches none {
+        reg.entries[index].retiring = false;
+    }
+    machine done() reaches none {}
+}
+
+machine any_word(words: @[u64]) -> bool reaches none {
+    scan(words, 0u64)
+    machine scan(words: @[u64], i: u64) -> bool
+    requires i <= words.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(words.length) {
+        transition i < words.length {
+            true -> check(words, i),
+            _ -> (false)
+        }
+    }
+    machine check(words: @[u64], i: u64) -> bool
+    requires i < words.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(words.length) {
+        transition words[i] != 0u64 {
+            true -> (true),
+            _ -> scan(words, i + 1u64)
+        }
+    }
+}
+
+data FindBitOutcome [copy] {
+    case Some(index: u64);
+    case None;
+}
+
+// Rotating settlement of coalesced surrendered executable references.
+public machine retirement_settle(
+    ret: @mutable Retirement,
+    reg: @mutable |regions|::Regions,
+    fund: @mutable |funding|::Funding
+) -> ReclaimStep reaches none {
+    transition !ret.retirement_pending {
+        true -> (ReclaimStep { done: true, refunded: 0u64 }),
+        _ -> pick_next(ret, reg, fund)
+    }
+    machine pick_next(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding
+    ) -> ReclaimStep reaches none {
+        let start: u64 = clamp_cursor(ret.reference_cursor);
+        transition find_from(@ret.pending_regions, start) {
+            FindBitOutcome::Some { index } -> settle_one(ret, reg, fund, index),
+            FindBitOutcome::None -> wrap_find(ret, reg, fund)
+        }
+    }
+    machine wrap_find(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding
+    ) -> ReclaimStep reaches none {
+        transition find_from(@ret.pending_regions, 0u64) {
+            FindBitOutcome::Some { index } -> settle_one(ret, reg, fund, index),
+            FindBitOutcome::None -> clear_flag(ret)
+        }
+    }
+    machine clear_flag(ret: @mutable Retirement) -> ReclaimStep reaches none {
+        ret.retirement_pending = false;
+        ReclaimStep { done: true, refunded: 0u64 }
+    }
+    machine clamp_cursor(c: u64) -> u64
+    ensures result < MAX_REGIONS
+    reaches none {
+        transition c < MAX_REGIONS { true -> (c), _ -> (0u64) }
+    }
+    machine find_from(words: @[u64; 35], start: u64) -> FindBitOutcome
+    requires start < MAX_REGIONS
+    reaches none {
+        let sw: u64 = start / 64u64;
+        let sb: u64 = start % 64u64;
+        scan_words(words, sw, sw, sb)
+    }
+    machine scan_words(words: @[u64; 35], w: u64, sw: u64, sb: u64) -> FindBitOutcome
+    requires w <= PENDING_WORDS && sb < 64u64
+    reaches none
+    terminates by w -> |nat|::Nat::IncreasingTo(PENDING_WORDS) {
+        transition w < PENDING_WORDS {
+            true -> check_w(words, w, sw, sb),
+            _ -> (FindBitOutcome::None)
+        }
+    }
+    machine check_w(words: @[u64; 35], w: u64, sw: u64, sb: u64) -> FindBitOutcome
+    requires w < PENDING_WORDS && sb < 64u64
+    reaches none
+    terminates by w -> |nat|::Nat::IncreasingTo(PENDING_WORDS) {
+        let bits: u64 = masked(words[w], w == sw, sb);
+        transition bits != 0u64 {
+            true -> (FindBitOutcome::Some { index: w * 64u64 + lowest_bit_index_u64(bits) }),
+            _ -> scan_words(words, w + 1u64, sw, sb)
+        }
+    }
+    machine masked(v: u64, is_first: bool, sb: u64) -> u64
+    requires sb < 64u64
+    reaches none {
+        transition is_first {
+            true -> (v & (0xffffffffffffffffu64 <<% sb)),
+            _ -> (v)
+        }
+    }
+    machine settle_one(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        next: u64
+    ) -> ReclaimStep reaches none {
+        transition next < MAX_REGIONS {
+            true -> apply_settle(ret, reg, fund, next),
+            _ -> clear_flag(ret)
+        }
+    }
+    machine apply_settle(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        next: u64
+    ) -> ReclaimStep
+    requires next < MAX_REGIONS
+    reaches none {
+        ret.reference_cursor = (next + 1u64) % MAX_REGIONS;
+        let drop_n: u64 = ret.pending_unrefs[next] as u64;
+        ret.pending_unrefs[next] = 0u16;
+        sub_refs(reg, next, drop_n);
+        let step: ReclaimStep = retirement_reclaim_step(ret, reg, fund, next);
+        maybe_clear_bit(ret, next, step.done);
+        ret.retirement_pending = any_word(@ret.pending_regions[0..35]);
+        step
+    }
+    machine sub_refs(reg: @mutable |regions|::Regions, next: u64, drop_n: u64)
+    requires next < MAX_REGIONS
+    reaches none {
+        let cur: u64 = reg.entries[next].read_refs;
+        transition cur >= drop_n {
+            true -> set_r(reg, next, cur - drop_n),
+            _ -> set_r(reg, next, 0u64)
+        }
+    }
+    machine set_r(reg: @mutable |regions|::Regions, next: u64, v: u64)
+    requires next < MAX_REGIONS
+    reaches none {
+        reg.entries[next].read_refs = v;
+    }
+    machine maybe_clear_bit(ret: @mutable Retirement, next: u64, is_done: bool)
+    requires next < MAX_REGIONS
+    reaches none {
+        transition is_done {
+            true -> clear_b(ret, next / 64u64, next % 64u64),
+            _ -> done()
+        }
+    }
+    machine clear_b(ret: @mutable Retirement, w: u64, b: u64)
+    requires b < 64u64
+    reaches none {
+        transition w < PENDING_WORDS {
+            true -> do_cb(ret, w, b),
+            _ -> done()
+        }
+    }
+    machine do_cb(ret: @mutable Retirement, w: u64, b: u64)
+    requires w < PENDING_WORDS && b < 64u64
+    reaches none {
+        ret.pending_regions[w] = ret.pending_regions[w] & bit_not_u64(1u64 << b);
+    }
+    machine done() reaches none {}
+}
+
+// Finite IPC-discard snapshot retirement (`escrow.rs`).
+public machine retirement_escrow_step(
+    ret: @mutable Retirement,
+    reg: @mutable |regions|::Regions,
+    ipc: @mutable |itable|::Ipc,
+    fund: @mutable |funding|::Funding
+) -> ReclaimStep reaches none {
+    maybe_snapshot(ret, ipc);
+    maybe_pop_escrow(ret, reg);
+    let step: ReclaimStep = maybe_reclaim_escrow(ret, reg, fund);
+    ret.escrow_active = ret.has_escrow_object || any_word(@ret.escrow_slots[0..8]);
+    step
+    machine maybe_snapshot(ret: @mutable Retirement, ipc: @mutable |itable|::Ipc) reaches none {
+        transition !ret.escrow_active {
+            true -> take_snap(ret, ipc),
+            _ -> done()
+        }
+    }
+    machine take_snap(ret: @mutable Retirement, ipc: @mutable |itable|::Ipc) reaches none {
+        ret.escrow_slots = |imem|::ipc_take_retired_memory(ipc);
+        ret.escrow_active = true;
+    }
+    machine maybe_pop_escrow(ret: @mutable Retirement, reg: @mutable |regions|::Regions) reaches none {
+        transition !ret.has_escrow_object {
+            true -> find_esc(ret, reg, 0u64),
+            _ -> done()
+        }
+    }
+    machine find_esc(ret: @mutable Retirement, reg: @mutable |regions|::Regions, w: u64)
+    requires w <= ESCROW_WORDS
+    reaches none
+    terminates by w -> |nat|::Nat::IncreasingTo(ESCROW_WORDS) {
+        transition w < ESCROW_WORDS {
+            true -> check_ew(ret, reg, w),
+            _ -> done()
+        }
+    }
+    machine check_ew(ret: @mutable Retirement, reg: @mutable |regions|::Regions, w: u64)
+    requires w < ESCROW_WORDS
+    reaches none
+    terminates by w -> |nat|::Nat::IncreasingTo(ESCROW_WORDS) {
+        let bits: u64 = ret.escrow_slots[w];
+        transition bits != 0u64 {
+            true -> consume_slot(ret, reg, w, lowest_bit_index_u64(bits)),
+            _ -> find_esc(ret, reg, w + 1u64)
+        }
+    }
+    machine consume_slot(ret: @mutable Retirement, reg: @mutable |regions|::Regions, w: u64, b: u64)
+    requires w < ESCROW_WORDS && b < 64u64
+    reaches none {
+        ret.escrow_slots[w] = ret.escrow_slots[w] & bit_not_u64(1u64 << b);
+        let slot: u64 = w * 64u64 + b;
+        transition |regions|::regions_drop_read(reg, slot) {
+            |regions|::DropReadOutcome::Some { object } -> set_obj(ret, object),
+            |regions|::DropReadOutcome::None -> done()
+        }
+    }
+    machine set_obj(ret: @mutable Retirement, obj: u64) reaches none {
+        ret.has_escrow_object = true;
+        ret.escrow_object = obj;
+    }
+    machine maybe_reclaim_escrow(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding
+    ) -> ReclaimStep reaches none {
+        let eo: u64 = ret.escrow_object;
+        transition ret.has_escrow_object {
+            true -> step_obj(ret, reg, fund, eo),
+            _ -> (ReclaimStep { done: true, refunded: 0u64 })
+        }
+    }
+    machine step_obj(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        obj: u64
+    ) -> ReclaimStep reaches none {
+        let st: ReclaimStep = retirement_reclaim_step(ret, reg, fund, obj);
+        clear_if_done(ret, st.done);
+        st
+    }
+    machine clear_if_done(ret: @mutable Retirement, is_done: bool) reaches none {
+        transition is_done {
+            true -> clear_eo(ret),
+            _ -> done()
+        }
+    }
+    machine clear_eo(ret: @mutable Retirement) reaches none {
+        ret.has_escrow_object = false;
+        ret.escrow_object = 0u64;
+    }
+    machine done() reaches none {}
+}
+
+// Explicit release step (`retirement.rs`): detaches alias on first visit, then
+// reclaims at most FRAME_BATCH pages per visit across suspension.
+public machine retirement_release_step(
+    ret: @mutable Retirement,
+    reg: @mutable |regions|::Regions,
+    fund: @mutable |funding|::Funding,
+    slot: u64,
+    handle: u64
+) -> ReleaseStep reaches none {
+    transition slot < MAX_TASKS {
+        true -> run(ret, reg, fund, slot, handle),
+        _ -> (ReleaseStep::Err { code: |user|::BAD_HANDLE })
+    }
+    machine run(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        handle: u64
+    ) -> ReleaseStep
+    requires slot < MAX_TASKS
+    reaches none {
+        let cur_obj: u64 = ret.releases[slot];
+        transition ret.has_release[slot] {
+            true -> step_reclaim(ret, reg, fund, slot, cur_obj),
+            _ -> detach_first(ret, reg, fund, slot, handle)
+        }
+    }
+    machine detach_first(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        handle: u64
+    ) -> ReleaseStep
+    requires slot < MAX_TASKS
+    reaches none {
+        transition |regions|::regions_access(reg, slot, handle) {
+            |regions|::RegionIndexOutcome::Err { code } -> (ReleaseStep::Err { code: code }),
+            |regions|::RegionIndexOutcome::Ok { index } -> detach_kind(ret, reg, fund, slot, handle, index)
+        }
+    }
+    machine detach_kind(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        handle: u64,
+        obj: u64
+    ) -> ReleaseStep
+    requires slot < MAX_TASKS
+    reaches none {
+        transition |regions|::regions_read_slot(reg, slot, handle) {
+            |regions|::RegionIndexOutcome::Ok { index } -> drop_read_then_reclaim(ret, reg, fund, slot, index, obj),
+            |regions|::RegionIndexOutcome::Err { code } -> release_owner_then_reclaim(ret, reg, fund, slot, handle, obj)
+        }
+    }
+    machine drop_read_then_reclaim(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        rslot: u64,
+        obj: u64
+    ) -> ReleaseStep
+    requires slot < MAX_TASKS
+    reaches none {
+        clear_read_map(reg, rslot);
+        _ = |regions|::regions_drop_read(reg, rslot);
+        ret.has_release[slot] = true;
+        ret.releases[slot] = obj;
+        step_reclaim(ret, reg, fund, slot, obj)
+    }
+    machine clear_read_map(reg: @mutable |regions|::Regions, rslot: u64) reaches none {
+        transition rslot < MAX_READ_HANDLES { true -> do_crm(reg, rslot), _ -> done() }
+        machine do_crm(reg: @mutable |regions|::Regions, rslot: u64)
+        requires rslot < MAX_READ_HANDLES
+        reaches none {
+            reg.reads[rslot].has_mapping = false;
+        }
+    }
+    machine release_owner_then_reclaim(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        handle: u64,
+        obj: u64
+    ) -> ReleaseStep
+    requires slot < MAX_TASKS
+    reaches none {
+        transition |regions|::regions_release(reg, slot, handle) {
+            |regions|::RegionIndexOutcome::Err { code } -> (ReleaseStep::Err { code: code }),
+            |regions|::RegionIndexOutcome::Ok { index } -> record_and_reclaim(ret, reg, fund, slot, index)
+        }
+    }
+    machine record_and_reclaim(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        obj: u64
+    ) -> ReleaseStep
+    requires slot < MAX_TASKS
+    reaches none {
+        ret.has_release[slot] = true;
+        ret.releases[slot] = obj;
+        step_reclaim(ret, reg, fund, slot, obj)
+    }
+    machine step_reclaim(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        obj: u64
+    ) -> ReleaseStep
+    requires slot < MAX_TASKS
+    reaches none {
+        let st: ReclaimStep = retirement_reclaim_step(ret, reg, fund, obj);
+        transition st.done {
+            true -> finish(ret, slot, st.refunded),
+            _ -> (ReleaseStep::Pending { refunded: st.refunded })
+        }
+    }
+    machine finish(ret: @mutable Retirement, slot: u64, refunded: u64) -> ReleaseStep
+    requires slot < MAX_TASKS
+    reaches none {
+        ret.has_release[slot] = false;
+        ret.releases[slot] = 0u64;
+        ReleaseStep::Ok { refunded: refunded }
+    }
+    machine done() reaches none {}
+}
+
+// Dead-task closing step (`closing.rs`): inherits pending release, scans at most
+// SCAN_BATCH entries, preserves escrow-owned unpublished read slots, and cleans
+// at most one page object per visit.
+public machine retirement_closing_step(
+    ret: @mutable Retirement,
+    reg: @mutable |regions|::Regions,
+    ipc: @|itable|::Ipc,
+    fund: @mutable |funding|::Funding,
+    slot: u64,
+    cursor: @mutable ClosingCursor
+) -> ClosingStep reaches none {
+    transition slot < MAX_TASKS {
+        true -> dispatch(ret, reg, ipc, fund, slot, cursor),
+        _ -> (ClosingStep { done: true, refunded: 0u64, unmapped_pages: 0u64 })
+    }
+    machine dispatch(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        ipc: @|itable|::Ipc,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        cursor: @mutable ClosingCursor
+    ) -> ClosingStep
+    requires slot < MAX_TASKS
+    reaches none {
+        let cret: u64 = cursor.retiring;
+        transition {
+            cursor.has_retiring -> step_retiring(ret, reg, fund, cursor, cret),
+            ret.has_release[slot] -> step_inherited_release(ret, reg, fund, slot),
+            !cursor.started -> start_close(cursor),
+            _ -> scan_batch(ret, reg, ipc, fund, slot, cursor, 0u64)
+        }
+    }
+    machine step_retiring(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        cursor: @mutable ClosingCursor,
+        idx: u64
+    ) -> ClosingStep reaches none {
+        let st: ReclaimStep = retirement_reclaim_step(ret, reg, fund, idx);
+        clear_cursor_ret(cursor, st.done);
+        ClosingStep { done: false, refunded: st.refunded, unmapped_pages: 0u64 }
+    }
+    machine clear_cursor_ret(cursor: @mutable ClosingCursor, is_done: bool) reaches none {
+        transition is_done { true -> do_clr(cursor), _ -> done() }
+        machine do_clr(cursor: @mutable ClosingCursor) reaches none {
+            cursor.has_retiring = false;
+            cursor.retiring = 0u64;
+        }
+    }
+    machine step_inherited_release(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        slot: u64
+    ) -> ClosingStep
+    requires slot < MAX_TASKS
+    reaches none {
+        transition retirement_release_step(ret, reg, fund, slot, 0u64) {
+            ReleaseStep::Pending { refunded } -> (ClosingStep { done: false, refunded: refunded, unmapped_pages: 0u64 }),
+            ReleaseStep::Ok { refunded } -> (ClosingStep { done: false, refunded: refunded, unmapped_pages: 0u64 }),
+            ReleaseStep::Err { code } -> (ClosingStep { done: false, refunded: 0u64, unmapped_pages: 0u64 })
+        }
+    }
+    machine start_close(cursor: @mutable ClosingCursor) -> ClosingStep reaches none {
+        cursor.started = true;
+        ClosingStep { done: false, refunded: 0u64, unmapped_pages: 0u64 }
+    }
+    machine scan_batch(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        ipc: @|itable|::Ipc,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        cursor: @mutable ClosingCursor,
+        k: u64
+    ) -> ClosingStep
+    requires slot < MAX_TASKS && k <= SCAN_BATCH
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(SCAN_BATCH) {
+        transition k < SCAN_BATCH {
+            true -> scan_one(ret, reg, ipc, fund, slot, cursor, k),
+            _ -> (ClosingStep { done: false, refunded: 0u64, unmapped_pages: 0u64 })
+        }
+    }
+    machine scan_one(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        ipc: @|itable|::Ipc,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        cursor: @mutable ClosingCursor,
+        k: u64
+    ) -> ClosingStep
+    requires slot < MAX_TASKS && k < SCAN_BATCH
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(SCAN_BATCH) {
+        let r_idx: u64 = cursor.read;
+        let e_idx: u64 = cursor.region;
+        transition {
+            r_idx < MAX_READ_HANDLES -> scan_read(ret, reg, ipc, fund, slot, cursor, k, r_idx),
+            e_idx < MAX_REGIONS -> scan_region(ret, reg, ipc, fund, slot, cursor, k, e_idx),
+            _ -> (ClosingStep { done: true, refunded: 0u64, unmapped_pages: 0u64 })
+        }
+    }
+    machine scan_read(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        ipc: @|itable|::Ipc,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        cursor: @mutable ClosingCursor,
+        k: u64,
+        r_idx: u64
+    ) -> ClosingStep
+    requires slot < MAX_TASKS && k < SCAN_BATCH && r_idx < MAX_READ_HANDLES
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(SCAN_BATCH) {
+        cursor.read = r_idx + 1u64;
+        let rg: |regions|::ReadGrant = reg.reads[r_idx];
+        let in_escrow: bool = escrow_has_bit(@ret.escrow_slots, r_idx) || |imem|::ipc_memory_retiring(ipc, r_idx);
+        transition !rg.active || rg.task != slot || in_escrow {
+            true -> scan_batch(ret, reg, ipc, fund, slot, cursor, k + 1u64),
+            _ -> clean_read(ret, reg, fund, cursor, r_idx, rg.object, rg.has_mapping)
+        }
+    }
+    machine escrow_has_bit(words: @[u64; 8], slot: u64) -> bool
+    requires slot < MAX_READ_HANDLES
+    reaches none {
+        (words[slot / 64u64] & (1u64 << (slot % 64u64))) != 0u64
+    }
+    machine clean_read(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        cursor: @mutable ClosingCursor,
+        r_idx: u64,
+        obj: u64,
+        was_mapped: bool
+    ) -> ClosingStep
+    requires r_idx < MAX_READ_HANDLES
+    reaches none {
+        let unmapped: u64 = pages_if_mapped(reg, obj, was_mapped);
+        reg.reads[r_idx].has_mapping = false;
+        _ = |regions|::regions_drop_read(reg, r_idx);
+        let st: ReclaimStep = retirement_reclaim_step(ret, reg, fund, obj);
+        set_cursor_ret(cursor, obj, !st.done);
+        ClosingStep { done: false, refunded: st.refunded, unmapped_pages: unmapped }
+    }
+    machine pages_if_mapped(reg: @|regions|::Regions, obj: u64, mapped: bool) -> u64 reaches none {
+        transition {
+            mapped && obj < MAX_REGIONS -> get_pages(reg, obj),
+            _ -> (0u64)
+        }
+    }
+    machine get_pages(reg: @|regions|::Regions, obj: u64) -> u64
+    requires obj < MAX_REGIONS
+    reaches none {
+        reg.entries[obj].pages
+    }
+    machine scan_region(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        ipc: @|itable|::Ipc,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        cursor: @mutable ClosingCursor,
+        k: u64,
+        e_idx: u64
+    ) -> ClosingStep
+    requires slot < MAX_TASKS && k < SCAN_BATCH && e_idx < MAX_REGIONS
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(SCAN_BATCH) {
+        cursor.region = e_idx + 1u64;
+        let entry: |regions|::Region = reg.entries[e_idx];
+        let is_own: bool = entry.has_owner && entry.owner == slot;
+        let is_peer: bool = entry.has_peer && entry.peer == slot;
+        transition !is_own && !is_peer {
+            true -> scan_batch(ret, reg, ipc, fund, slot, cursor, k + 1u64),
+            _ -> clean_region(ret, reg, fund, cursor, slot, e_idx, (is_own && entry.owner_mapped) || (is_peer && entry.accepted), entry.pages)
+        }
+    }
+    machine clean_region(
+        ret: @mutable Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        cursor: @mutable ClosingCursor,
+        slot: u64,
+        e_idx: u64,
+        was_mapped: bool,
+        pages: u64
+    ) -> ClosingStep
+    requires e_idx < MAX_REGIONS
+    reaches none {
+        let unmapped: u64 = pick_pages(was_mapped, pages);
+        |regions|::regions_close(reg, e_idx, slot);
+        let st: ReclaimStep = retirement_reclaim_step(ret, reg, fund, e_idx);
+        set_cursor_ret(cursor, e_idx, !st.done);
+        ClosingStep { done: false, refunded: st.refunded, unmapped_pages: unmapped }
+    }
+    machine pick_pages(m: bool, p: u64) -> u64 reaches none {
+        transition m { true -> (p), _ -> (0u64) }
+    }
+    machine set_cursor_ret(cursor: @mutable ClosingCursor, obj: u64, active: bool) reaches none {
+        transition active { true -> do_set(cursor, obj), _ -> done() }
+        machine do_set(cursor: @mutable ClosingCursor, obj: u64) reaches none {
+            cursor.has_retiring = true;
+            cursor.retiring = obj;
+        }
+    }
+    machine done() reaches none {}
+}

@@ -1,0 +1,436 @@
+// Buffered kernel-phase counters and wait-to-selection latency observations
+// matching source-rs/kernel/core/user_tasks/execution/timing/{phases,timing,waits}.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_core_scheduler}/wide.omg;
+use clock.omg;
+use waits.omg;
+
+public const MAX_TASKS: u64 = |user|::MAX_TASKS; // 31
+public const PHASE_COUNT: u64 = 34u64;
+public const MAX_U64: u64 = 0xffffffffffffffffu64;
+
+public data Phase [copy] {
+    case Trap;
+    case Syscall;
+    case InterruptWork;
+    case WaitCompletion;
+    case Close;
+    case Deferred;
+    case Withdraw;
+    case Retire;
+    case Abandon;
+    case Collect;
+    case Conservation;
+    case Admission;
+    case DecodeRoot;
+    case Decode;
+    case Root;
+    case KernelMappings;
+    case ImageBatch;
+    case ImageBacking;
+    case ImageFile;
+    case ImageZero;
+    case ImagePublish;
+    case RegionTables;
+    case Framebuffer;
+    case Rollback;
+    case Escrow;
+    case References;
+    case Allocate;
+    case Seal;
+    case Map;
+    case Release;
+    case Freeze;
+    case MapObject;
+    case UnmapObject;
+    case OtherMemory;
+}
+
+public data PhaseSample [copy] {
+    count: u64;
+    total_us: u64;
+    max_us: u64;
+    over_ms: u64;
+}
+
+public data WaitSample [copy] {
+    completed: u64;
+    selected: u64;
+    cancelled: u64;
+    total_ready_us: u64;
+    max_ready_us: u64;
+    due: u64;
+    total_late_ticks: u64;
+    max_late_ticks: u64;
+}
+
+public data ReadyStamp [copy] {
+    active: bool;
+    kind: u64;
+    since_us: u64;
+}
+
+public data TaskWaitSamples [copy] {
+    by_kind: [WaitSample; 4];
+}
+
+public data WaitObservations {
+    tasks: u64;
+    ready: [ReadyStamp; 31];
+    samples: [TaskWaitSamples; 31];
+}
+
+public data Timing {
+    phases: [PhaseSample; 34];
+    waits: WaitObservations;
+}
+
+machine sat_add(a: u64, b: u64) -> u64 reaches none {
+    transition a > MAX_U64 - b {
+        true -> (MAX_U64),
+        _ -> (a +% b)
+    }
+}
+
+machine sat_sub(a: u64, b: u64) -> u64 reaches none {
+    transition a >= b {
+        true -> (a - b),
+        _ -> (0u64)
+    }
+}
+
+machine max_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a >= b { true -> (a), _ -> (b) }
+}
+
+machine kind_idx(k: |waits|::WaitKind) -> u64
+ensures result < 4u64
+reaches none {
+    transition k {
+        |waits|::WaitKind::Receive -> (0u64),
+        |waits|::WaitKind::Readiness -> (1u64),
+        |waits|::WaitKind::Child -> (2u64),
+        |waits|::WaitKind::Notification -> (3u64)
+    }
+}
+
+public machine phase_index(p: Phase) -> u64
+ensures result < PHASE_COUNT
+reaches none {
+    transition p {
+        Phase::Trap -> (0u64),
+        Phase::Syscall -> (1u64),
+        Phase::InterruptWork -> (2u64),
+        Phase::WaitCompletion -> (3u64),
+        Phase::Close -> (4u64),
+        Phase::Deferred -> (5u64),
+        Phase::Withdraw -> (6u64),
+        Phase::Retire -> (7u64),
+        Phase::Abandon -> (8u64),
+        Phase::Collect -> (9u64),
+        Phase::Conservation -> (10u64),
+        Phase::Admission -> (11u64),
+        Phase::DecodeRoot -> (12u64),
+        Phase::Decode -> (13u64),
+        Phase::Root -> (14u64),
+        Phase::KernelMappings -> (15u64),
+        Phase::ImageBatch -> (16u64),
+        Phase::ImageBacking -> (17u64),
+        Phase::ImageFile -> (18u64),
+        Phase::ImageZero -> (19u64),
+        Phase::ImagePublish -> (20u64),
+        Phase::RegionTables -> (21u64),
+        Phase::Framebuffer -> (22u64),
+        Phase::Rollback -> (23u64),
+        Phase::Escrow -> (24u64),
+        Phase::References -> (25u64),
+        Phase::Allocate -> (26u64),
+        Phase::Seal -> (27u64),
+        Phase::Map -> (28u64),
+        Phase::Release -> (29u64),
+        Phase::Freeze -> (30u64),
+        Phase::MapObject -> (31u64),
+        Phase::UnmapObject -> (32u64),
+        Phase::OtherMemory -> (33u64)
+    }
+}
+
+machine empty_wait_sample() -> WaitSample reaches none {
+    WaitSample {
+        completed: 0u64,
+        selected: 0u64,
+        cancelled: 0u64,
+        total_ready_us: 0u64,
+        max_ready_us: 0u64,
+        due: 0u64,
+        total_late_ticks: 0u64,
+        max_late_ticks: 0u64,
+    }
+}
+
+machine empty_phase_sample() -> PhaseSample reaches none {
+    PhaseSample { count: 0u64, total_us: 0u64, max_us: 0u64, over_ms: 0u64 }
+}
+
+public machine obs_init(o: @mutable WaitObservations, tasks: u64) -> bool reaches none {
+    transition tasks <= MAX_TASKS {
+        true -> commit(o, tasks),
+        _ -> (false)
+    }
+    machine commit(o: @mutable WaitObservations, tasks: u64) -> bool
+    requires tasks <= MAX_TASKS
+    reaches none {
+        o.tasks = tasks;
+        clear(o, 0u64);
+        true
+    }
+    machine clear(o: @mutable WaitObservations, i: u64)
+    requires i <= MAX_TASKS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+        transition i < MAX_TASKS { true -> step(o, i), _ -> done() }
+    }
+    machine step(o: @mutable WaitObservations, i: u64)
+    requires i < MAX_TASKS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+        o.ready[i] = ReadyStamp { active: false, kind: 0u64, since_us: 0u64 };
+        let z: WaitSample = empty_wait_sample();
+        o.samples[i] = TaskWaitSamples { by_kind: [z, z, z, z] };
+        clear(o, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine obs_complete(
+    o: @mutable WaitObservations,
+    slot: u64,
+    kind: |waits|::WaitKind,
+    has_deadline: bool,
+    deadline: u64,
+    now: u64,
+    now_us: u64
+) -> bool reaches none {
+    transition {
+        slot < o.tasks && o.tasks <= MAX_TASKS -> check(o, slot, kind_idx(kind), has_deadline, deadline, now, now_us),
+        _ -> (false)
+    }
+    machine check(
+        o: @mutable WaitObservations,
+        slot: u64,
+        k: u64,
+        has_dl: bool,
+        dl: u64,
+        now: u64,
+        now_us: u64
+    ) -> bool
+    requires slot < MAX_TASKS && k < 4u64
+    reaches none {
+        transition o.ready[slot].active {
+            true -> (false),
+            _ -> commit(o, slot, k, has_dl, dl, now, now_us)
+        }
+    }
+    machine commit(
+        o: @mutable WaitObservations,
+        slot: u64,
+        k: u64,
+        has_dl: bool,
+        dl: u64,
+        now: u64,
+        now_us: u64
+    ) -> bool
+    requires slot < MAX_TASKS && k < 4u64
+    reaches none {
+        o.ready[slot] = ReadyStamp { active: true, kind: k, since_us: now_us };
+        let cur: WaitSample = o.samples[slot].by_kind[k];
+        let is_due: bool = has_dl && |clock|::deadline_reached(now, dl);
+        let late: u64 = |wide|::wrapping_sub_u64(now, dl);
+        o.samples[slot].by_kind[k] = update_sample(cur, is_due, late);
+        true
+    }
+    machine update_sample(s: WaitSample, is_due: bool, late: u64) -> WaitSample reaches none {
+        transition is_due {
+            true -> (WaitSample {
+                completed: sat_add(s.completed, 1u64),
+                selected: s.selected,
+                cancelled: s.cancelled,
+                total_ready_us: s.total_ready_us,
+                max_ready_us: s.max_ready_us,
+                due: sat_add(s.due, 1u64),
+                total_late_ticks: sat_add(s.total_late_ticks, late),
+                max_late_ticks: max_u64(s.max_late_ticks, late),
+            }),
+            _ -> (WaitSample {
+                completed: sat_add(s.completed, 1u64),
+                selected: s.selected,
+                cancelled: s.cancelled,
+                total_ready_us: s.total_ready_us,
+                max_ready_us: s.max_ready_us,
+                due: s.due,
+                total_late_ticks: s.total_late_ticks,
+                max_late_ticks: s.max_late_ticks,
+            })
+        }
+    }
+}
+
+public machine obs_pending(o: @WaitObservations, slot: u64) -> bool reaches none {
+    transition {
+        slot < o.tasks && o.tasks <= MAX_TASKS -> check(o, slot),
+        _ -> (false)
+    }
+    machine check(o: @WaitObservations, slot: u64) -> bool
+    requires slot < MAX_TASKS
+    reaches none {
+        o.ready[slot].active
+    }
+}
+
+public machine obs_select(o: @mutable WaitObservations, slot: u64, now_us: u64) reaches none {
+    transition {
+        slot < o.tasks && o.tasks <= MAX_TASKS -> check(o, slot, now_us),
+        _ -> done()
+    }
+    machine check(o: @mutable WaitObservations, slot: u64, now_us: u64)
+    requires slot < MAX_TASKS
+    reaches none {
+        let r: ReadyStamp = o.ready[slot];
+        o.ready[slot].active = false;
+        transition {
+            r.active && r.kind < 4u64 -> apply(o, slot, r.kind, sat_sub(now_us, r.since_us)),
+            _ -> done()
+        }
+    }
+    machine apply(o: @mutable WaitObservations, slot: u64, k: u64, elapsed: u64)
+    requires slot < MAX_TASKS && k < 4u64
+    reaches none {
+        let s: WaitSample = o.samples[slot].by_kind[k];
+        o.samples[slot].by_kind[k] = WaitSample {
+            completed: s.completed,
+            selected: sat_add(s.selected, 1u64),
+            cancelled: s.cancelled,
+            total_ready_us: sat_add(s.total_ready_us, elapsed),
+            max_ready_us: max_u64(s.max_ready_us, elapsed),
+            due: s.due,
+            total_late_ticks: s.total_late_ticks,
+            max_late_ticks: s.max_late_ticks,
+        };
+    }
+    machine done() reaches none {}
+}
+
+public machine obs_cancel(o: @mutable WaitObservations, slot: u64) reaches none {
+    transition {
+        slot < o.tasks && o.tasks <= MAX_TASKS -> check(o, slot),
+        _ -> done()
+    }
+    machine check(o: @mutable WaitObservations, slot: u64)
+    requires slot < MAX_TASKS
+    reaches none {
+        let r: ReadyStamp = o.ready[slot];
+        o.ready[slot].active = false;
+        transition {
+            r.active && r.kind < 4u64 -> apply(o, slot, r.kind),
+            _ -> done()
+        }
+    }
+    machine apply(o: @mutable WaitObservations, slot: u64, k: u64)
+    requires slot < MAX_TASKS && k < 4u64
+    reaches none {
+        let s: WaitSample = o.samples[slot].by_kind[k];
+        o.samples[slot].by_kind[k] = WaitSample {
+            completed: s.completed,
+            selected: s.selected,
+            cancelled: sat_add(s.cancelled, 1u64),
+            total_ready_us: s.total_ready_us,
+            max_ready_us: s.max_ready_us,
+            due: s.due,
+            total_late_ticks: s.total_late_ticks,
+            max_late_ticks: s.max_late_ticks,
+        };
+    }
+    machine done() reaches none {}
+}
+
+public machine obs_sample(o: @WaitObservations, slot: u64, kind: |waits|::WaitKind) -> WaitSample reaches none {
+    transition {
+        slot < o.tasks && o.tasks <= MAX_TASKS -> get_s(o, slot, kind_idx(kind)),
+        _ -> empty_wait_sample()
+    }
+    machine get_s(o: @WaitObservations, slot: u64, k: u64) -> WaitSample
+    requires slot < MAX_TASKS && k < 4u64
+    reaches none {
+        o.samples[slot].by_kind[k]
+    }
+}
+
+public machine timing_init(t: @mutable Timing, tasks: u64) -> bool reaches none {
+    clear_phases(t, 0u64);
+    obs_init(@mutable t.waits, tasks)
+    machine clear_phases(t: @mutable Timing, i: u64)
+    requires i <= PHASE_COUNT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(PHASE_COUNT) {
+        transition i < PHASE_COUNT { true -> step(t, i), _ -> done() }
+    }
+    machine step(t: @mutable Timing, i: u64)
+    requires i < PHASE_COUNT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(PHASE_COUNT) {
+        t.phases[i] = empty_phase_sample();
+        clear_phases(t, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine timing_record_elapsed(t: @mutable Timing, phase: Phase, elapsed: u64) reaches none {
+    let idx: u64 = phase_index(phase);
+    let s: PhaseSample = t.phases[idx];
+    let add_over: u64 = over_bit(elapsed);
+    t.phases[idx] = PhaseSample {
+        count: sat_add(s.count, 1u64),
+        total_us: sat_add(s.total_us, elapsed),
+        max_us: max_u64(s.max_us, elapsed),
+        over_ms: sat_add(s.over_ms, add_over),
+    };
+    machine over_bit(e: u64) -> u64 reaches none {
+        transition e >= 1000u64 { true -> (1u64), _ -> (0u64) }
+    }
+}
+
+public machine timing_count(t: @Timing, phase: Phase) -> u64 reaches none {
+    t.phases[phase_index(phase)].count
+}
+
+public machine timing_phase_sample(t: @Timing, phase: Phase) -> PhaseSample reaches none {
+    t.phases[phase_index(phase)]
+}
+
+public machine timing_wait_ready(
+    t: @mutable Timing,
+    slot: u64,
+    kind: |waits|::WaitKind,
+    has_deadline: bool,
+    deadline: u64,
+    now: u64,
+    now_us: u64
+) -> bool reaches none {
+    obs_complete(@mutable t.waits, slot, kind, has_deadline, deadline, now, now_us)
+}
+
+public machine timing_wait_selected(t: @mutable Timing, slot: u64, now_us: u64) reaches none {
+    transition obs_pending(@t.waits, slot) {
+        true -> do_sel(t, slot, now_us),
+        _ -> done()
+    }
+    machine do_sel(t: @mutable Timing, slot: u64, now_us: u64) reaches none {
+        obs_select(@mutable t.waits, slot, now_us);
+    }
+    machine done() reaches none {}
+}
+
+public machine timing_cancel_wait(t: @mutable Timing, slot: u64) reaches none {
+    obs_cancel(@mutable t.waits, slot);
+}
