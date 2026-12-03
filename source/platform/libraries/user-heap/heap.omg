@@ -1,0 +1,630 @@
+// Opt-in bounded first-fit coalescing heap allocator matching
+// source-rs/platform/libraries/user-heap/lib.rs.
+// Manages up to MAX_EXTENTS explicitly supplied, non-overlapping memory grants
+// with sorted coalescing free lists and live/peak/largest/failure statistics.
+use {omega}/language/core/nat.omg;
+
+public const MAX_EXTENTS: u64 = 4u64;
+public const MAX_FREE_BLOCKS: u64 = 128u64;
+public const MIN_EXTENT_BYTES: u64 = 16u64;
+public const EXTENT_ALIGN: u64 = 8u64;
+
+public data Stats [copy] {
+    capacity: u64;
+    live: u64;
+    peak: u64;
+    largest: u64;
+    failures: u64;
+}
+
+public data FreeBlock [copy] {
+    base: u64;
+    size: u64;
+}
+
+public data Extent [copy] {
+    base: u64;
+    size: u64;
+    blocks: [FreeBlock; 128];
+    block_count: u64;
+}
+
+public data Heap {
+    extents: [Extent; 4];
+    installed: u64;
+    stats: Stats;
+}
+
+public data HeapError [copy] {
+    case AlreadyInitialized;
+    case NotInitialized;
+    case ExtentsExhausted;
+    case InvalidExtent;
+    case OverlappingExtent;
+    case OutsideExtent;
+    case InvalidLayout;
+    case FreeListFull;
+}
+
+public data HeapOutcome [copy] {
+    case Ok;
+    case Err(error: HeapError);
+}
+
+public data AllocOutcome [copy] {
+    case Allocated(addr: u64);
+    case Exhausted;
+}
+
+machine empty_extent() -> Extent reaches none {
+    let empty_blocks: [FreeBlock; 128];
+    Extent {
+        base: 0u64,
+        size: 0u64,
+        blocks: empty_blocks,
+        block_count: 0u64,
+    }
+}
+
+public machine empty() -> Heap
+ensures result.installed == 0u64
+reaches none {
+    let e: Extent = empty_extent();
+    Heap {
+        extents: [e, e, e, e],
+        installed: 0u64,
+        stats: Stats {
+            capacity: 0u64,
+            live: 0u64,
+            peak: 0u64,
+            largest: 0u64,
+            failures: 0u64,
+        },
+    }
+}
+
+public machine stats(heap: @Heap) -> Stats reaches none {
+    heap.stats
+}
+
+machine is_power_of_two(x: u64) -> bool
+requires x >= 1u64
+reaches none {
+    (x & (x - 1u64)) == 0u64
+}
+
+data AlignOutcome [copy] {
+    case Aligned(addr: u64);
+    case Overflow;
+}
+
+machine align_up(addr: u64, align: u64) -> AlignOutcome
+requires align >= 1u64
+reaches none {
+    let mask: u64 = align - 1u64;
+    transition addr > 0xffffffffffffffffu64 - mask {
+        true -> (AlignOutcome::Overflow),
+        _ -> compute(addr, mask)
+    }
+    machine compute(addr: u64, mask: u64) -> AlignOutcome
+    requires addr <= 0xffffffffffffffffu64 - mask
+    reaches none {
+        let bumped: u64 = addr + mask;
+        let aligned: u64 = bumped & (0xffffffffffffffffu64 ^ mask);
+        AlignOutcome::Aligned { addr: aligned }
+    }
+}
+
+machine max_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a >= b { true -> (a), _ -> (b) }
+}
+
+machine overlaps_any(heap: @Heap, start: u64, end: u64, idx: u64, limit: u64) -> bool
+requires idx <= limit && limit <= MAX_EXTENTS
+reaches none
+terminates by idx -> |nat|::Nat::IncreasingTo(limit) {
+    transition idx < limit {
+        true -> check_one(heap, start, end, idx, limit),
+        _ -> (false)
+    }
+    machine check_one(heap: @Heap, start: u64, end: u64, idx: u64, limit: u64) -> bool
+    requires idx < limit && limit <= MAX_EXTENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit) {
+        let ext_start: u64 = heap.extents[idx].base;
+        let ext_size: u64 = heap.extents[idx].size;
+        transition ext_start <= 0xffffffffffffffffu64 - ext_size {
+            true -> cmp_range(heap, start, end, ext_start, ext_start + ext_size, idx, limit),
+            _ -> (true)
+        }
+    }
+    machine cmp_range(heap: @Heap, start: u64, end: u64, ext_start: u64, ext_end: u64, idx: u64, limit: u64) -> bool
+    requires idx < limit && limit <= MAX_EXTENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit) {
+        transition start < ext_end && ext_start < end {
+            true -> (true),
+            _ -> overlaps_any(heap, start, end, idx + 1u64, limit)
+        }
+    }
+}
+
+machine install_extent(heap: @mutable Heap, base: u64, bytes: u64) -> HeapOutcome reaches none {
+    let installed: u64 = heap.installed;
+    transition {
+        installed >= MAX_EXTENTS -> (HeapOutcome::Err { error: HeapError::ExtentsExhausted }),
+        base == 0u64 || (base & 7u64) != 0u64 || bytes < MIN_EXTENT_BYTES ->
+            (HeapOutcome::Err { error: HeapError::InvalidExtent }),
+        base > 0xffffffffffffffffu64 - bytes ->
+            (HeapOutcome::Err { error: HeapError::InvalidExtent }),
+        _ -> check_overlap(heap, base, bytes, installed)
+    }
+    machine check_overlap(heap: @mutable Heap, base: u64, bytes: u64, installed: u64) -> HeapOutcome
+    requires installed < MAX_EXTENTS && base <= 0xffffffffffffffffu64 - bytes
+    reaches none {
+        let end: u64 = base + bytes;
+        transition overlaps_any(heap, base, end, 0u64, installed) {
+            true -> (HeapOutcome::Err { error: HeapError::OverlappingExtent }),
+            _ -> commit(heap, base, bytes, installed)
+        }
+    }
+    machine commit(heap: @mutable Heap, base: u64, bytes: u64, installed: u64) -> HeapOutcome
+    requires installed < MAX_EXTENTS
+    reaches none {
+        transition heap.stats.capacity > 0xffffffffffffffffu64 - bytes {
+            true -> (HeapOutcome::Err { error: HeapError::InvalidExtent }),
+            _ -> write_slot(heap, base, bytes, installed)
+        }
+    }
+    machine write_slot(heap: @mutable Heap, base: u64, bytes: u64, installed: u64) -> HeapOutcome
+    requires installed < MAX_EXTENTS && heap.stats.capacity <= 0xffffffffffffffffu64 - bytes
+    reaches none {
+        let mutable ext: Extent = empty_extent();
+        ext.base = base;
+        ext.size = bytes;
+        ext.blocks[0] = FreeBlock { base: base, size: bytes };
+        ext.block_count = 1u64;
+        heap.extents[installed] = ext;
+        heap.installed = installed + 1u64;
+        heap.stats.capacity = heap.stats.capacity + bytes;
+        HeapOutcome::Ok
+    }
+}
+
+public machine initialize(heap: @mutable Heap, base: u64, bytes: u64) -> HeapOutcome reaches none {
+    transition heap.installed != 0u64 {
+        true -> (HeapOutcome::Err { error: HeapError::AlreadyInitialized }),
+        _ -> install_extent(heap, base, bytes)
+    }
+}
+
+public machine extend(heap: @mutable Heap, base: u64, bytes: u64) -> HeapOutcome reaches none {
+    transition heap.installed == 0u64 {
+        true -> (HeapOutcome::Err { error: HeapError::NotInitialized }),
+        _ -> install_extent(heap, base, bytes)
+    }
+}
+
+// Shift blocks[pos + 1 .. count] left by one (deleting index `pos`).
+machine remove_block(ext: @mutable Extent, pos: u64, count: u64)
+requires pos < count && count <= MAX_FREE_BLOCKS
+reaches none {
+    let last: u64 = count - 1u64;
+    shift_left(ext, pos, last);
+    ext.blocks[last] = FreeBlock { base: 0u64, size: 0u64 };
+    ext.block_count = last;
+
+    machine shift_left(ext: @mutable Extent, idx: u64, last: u64)
+    requires idx <= last && last < MAX_FREE_BLOCKS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(last) {
+        transition idx < last {
+            true -> step(ext, idx, last),
+            _ -> done()
+        }
+    }
+    machine step(ext: @mutable Extent, idx: u64, last: u64)
+    requires idx < last && last < MAX_FREE_BLOCKS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(last) {
+        ext.blocks[idx] = ext.blocks[idx + 1u64];
+        shift_left(ext, idx + 1u64, last)
+    }
+    machine done() reaches none {}
+}
+
+// Insert `block` at index `pos`, shifting blocks[pos .. count] right by one.
+machine insert_block(ext: @mutable Extent, pos: u64, count: u64, block: FreeBlock)
+requires pos <= count && count < MAX_FREE_BLOCKS
+reaches none {
+    shift_right(ext, count, pos);
+    ext.blocks[pos] = block;
+    ext.block_count = count + 1u64;
+
+    machine shift_right(ext: @mutable Extent, idx: u64, pos: u64)
+    requires pos <= idx && idx < MAX_FREE_BLOCKS
+    reaches none
+    terminates by idx -> |nat|::Nat::Descending {
+        transition idx > pos {
+            true -> step(ext, idx, pos),
+            _ -> done()
+        }
+    }
+    machine step(ext: @mutable Extent, idx: u64, pos: u64)
+    requires pos < idx && idx < MAX_FREE_BLOCKS
+    reaches none
+    terminates by idx -> |nat|::Nat::Descending {
+        let prev: u64 = idx - 1u64;
+        ext.blocks[idx] = ext.blocks[prev];
+        shift_right(ext, prev, pos)
+    }
+    machine done() reaches none {}
+}
+
+machine alloc_in_extent(ext: @mutable Extent, size: u64, align: u64) -> AllocOutcome
+requires size >= 1u64 && align >= 1u64
+reaches none {
+    let count: u64 = ext.block_count;
+    transition count <= MAX_FREE_BLOCKS {
+        true -> scan(ext, size, align, 0u64, count),
+        _ -> (AllocOutcome::Exhausted)
+    }
+    machine scan(ext: @mutable Extent, size: u64, align: u64, idx: u64, count: u64) -> AllocOutcome
+    requires size >= 1u64 && align >= 1u64 && idx <= count && count <= MAX_FREE_BLOCKS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition idx < count {
+            true -> try_block(ext, size, align, idx, count),
+            _ -> (AllocOutcome::Exhausted)
+        }
+    }
+    machine try_block(ext: @mutable Extent, size: u64, align: u64, idx: u64, count: u64) -> AllocOutcome
+    requires size >= 1u64 && align >= 1u64 && idx < count && count <= MAX_FREE_BLOCKS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let b: FreeBlock = ext.blocks[idx];
+        transition b.base <= 0xffffffffffffffffu64 - b.size {
+            true -> try_align(ext, b.base, b.base + b.size, size, align, idx, count),
+            _ -> scan(ext, size, align, idx + 1u64, count)
+        }
+    }
+    machine try_align(ext: @mutable Extent, b_start: u64, b_end: u64, size: u64, align: u64, idx: u64, count: u64) -> AllocOutcome
+    requires size >= 1u64 && align >= 1u64 && idx < count && count <= MAX_FREE_BLOCKS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let aligned: AlignOutcome = align_up(b_start, align);
+        transition aligned {
+            AlignOutcome::Overflow -> scan(ext, size, align, idx + 1u64, count),
+            AlignOutcome::Aligned { addr } -> check_fit(ext, b_start, b_end, addr, size, align, idx, count)
+        }
+    }
+    machine check_fit(ext: @mutable Extent, b_start: u64, b_end: u64, addr: u64, size: u64, align: u64, idx: u64, count: u64) -> AllocOutcome
+    requires size >= 1u64 && align >= 1u64 && idx < count && count <= MAX_FREE_BLOCKS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition addr >= b_start && addr <= b_end && b_end - addr >= size && addr <= 0xffffffffffffffffu64 - size {
+            true -> take_span(ext, b_start, b_end, addr, addr + size, size, align, idx, count),
+            _ -> scan(ext, size, align, idx + 1u64, count)
+        }
+    }
+    machine take_span(ext: @mutable Extent, b_start: u64, b_end: u64, addr: u64, alloc_end: u64, size: u64, align: u64, idx: u64, count: u64) -> AllocOutcome
+    requires size >= 1u64 && align >= 1u64 && idx < count && count <= MAX_FREE_BLOCKS
+        && b_start <= addr && alloc_end <= b_end
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let has_prefix: bool = addr > b_start;
+        let has_suffix: bool = alloc_end < b_end;
+        transition {
+            !has_prefix && !has_suffix -> take_exact(ext, addr, idx, count),
+            has_prefix && !has_suffix -> take_tail(ext, b_start, addr, idx),
+            !has_prefix && has_suffix -> take_head(ext, addr, alloc_end, b_end, idx),
+            _ -> take_middle(ext, b_start, b_end, addr, alloc_end, size, align, idx, count)
+        }
+    }
+    machine take_exact(ext: @mutable Extent, addr: u64, idx: u64, count: u64) -> AllocOutcome
+    requires idx < count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        remove_block(ext, idx, count);
+        AllocOutcome::Allocated { addr: addr }
+    }
+    machine take_tail(ext: @mutable Extent, b_start: u64, addr: u64, idx: u64) -> AllocOutcome
+    requires idx < MAX_FREE_BLOCKS && b_start < addr
+    reaches none {
+        ext.blocks[idx] = FreeBlock { base: b_start, size: addr - b_start };
+        AllocOutcome::Allocated { addr: addr }
+    }
+    machine take_head(ext: @mutable Extent, addr: u64, alloc_end: u64, b_end: u64, idx: u64) -> AllocOutcome
+    requires idx < MAX_FREE_BLOCKS && alloc_end < b_end
+    reaches none {
+        ext.blocks[idx] = FreeBlock { base: alloc_end, size: b_end - alloc_end };
+        AllocOutcome::Allocated { addr: addr }
+    }
+    machine take_middle(ext: @mutable Extent, b_start: u64, b_end: u64, addr: u64, alloc_end: u64, size: u64, align: u64, idx: u64, count: u64) -> AllocOutcome
+    requires size >= 1u64 && align >= 1u64 && idx < count && count <= MAX_FREE_BLOCKS
+        && b_start < addr && alloc_end < b_end
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition count < MAX_FREE_BLOCKS {
+            true -> split_both(ext, b_start, b_end, addr, alloc_end, idx, count),
+            _ -> scan(ext, size, align, idx + 1u64, count)
+        }
+    }
+    machine split_both(ext: @mutable Extent, b_start: u64, b_end: u64, addr: u64, alloc_end: u64, idx: u64, count: u64) -> AllocOutcome
+    requires idx < count && count < MAX_FREE_BLOCKS && b_start < addr && alloc_end < b_end
+    reaches none {
+        ext.blocks[idx] = FreeBlock { base: b_start, size: addr - b_start };
+        insert_block(ext, idx + 1u64, count, FreeBlock { base: alloc_end, size: b_end - alloc_end });
+        AllocOutcome::Allocated { addr: addr }
+    }
+}
+
+public machine alloc(heap: @mutable Heap, size: u64, align: u64) -> AllocOutcome reaches none {
+    let installed: u64 = heap.installed;
+    transition {
+        size == 0u64 || align == 0u64 || !is_power_of_two(align) || installed == 0u64 || installed > MAX_EXTENTS ->
+            record_failure(heap),
+        _ -> try_extents(heap, size, align, 0u64, installed)
+    }
+    machine record_failure(heap: @mutable Heap) -> AllocOutcome reaches none {
+        transition heap.stats.failures < 0xffffffffffffffffu64 {
+            true -> bump_fail(heap),
+            _ -> (AllocOutcome::Exhausted)
+        }
+    }
+    machine bump_fail(heap: @mutable Heap) -> AllocOutcome
+    requires heap.stats.failures < 0xffffffffffffffffu64
+    reaches none {
+        heap.stats.failures = heap.stats.failures + 1u64;
+        AllocOutcome::Exhausted
+    }
+    machine try_extents(heap: @mutable Heap, size: u64, align: u64, idx: u64, limit: u64) -> AllocOutcome
+    requires size >= 1u64 && align >= 1u64 && idx <= limit && limit <= MAX_EXTENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit) {
+        transition idx < limit {
+            true -> try_one(heap, size, align, idx, limit),
+            _ -> record_failure(heap)
+        }
+    }
+    machine try_one(heap: @mutable Heap, size: u64, align: u64, idx: u64, limit: u64) -> AllocOutcome
+    requires size >= 1u64 && align >= 1u64 && idx < limit && limit <= MAX_EXTENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit) {
+        let outcome: AllocOutcome = alloc_in_extent(@mutable heap.extents[idx], size, align);
+        transition outcome {
+            AllocOutcome::Allocated { addr } -> record_success(heap, addr, size),
+            AllocOutcome::Exhausted -> try_extents(heap, size, align, idx + 1u64, limit)
+        }
+    }
+    machine record_success(heap: @mutable Heap, addr: u64, size: u64) -> AllocOutcome reaches none {
+        transition heap.stats.live <= 0xffffffffffffffffu64 - size {
+            true -> update_stats(heap, addr, size),
+            _ -> (AllocOutcome::Allocated { addr: addr })
+        }
+    }
+    machine update_stats(heap: @mutable Heap, addr: u64, size: u64) -> AllocOutcome
+    requires heap.stats.live <= 0xffffffffffffffffu64 - size
+    reaches none {
+        let next_live: u64 = heap.stats.live + size;
+        heap.stats.live = next_live;
+        heap.stats.peak = max_u64(heap.stats.peak, next_live);
+        heap.stats.largest = max_u64(heap.stats.largest, size);
+        AllocOutcome::Allocated { addr: addr }
+    }
+}
+
+machine free_in_extent(ext: @mutable Extent, addr: u64, size: u64) -> HeapOutcome
+requires size >= 1u64 && addr <= 0xffffffffffffffffu64 - size
+reaches none {
+    let count: u64 = ext.block_count;
+    transition count <= MAX_FREE_BLOCKS {
+        true -> find_pos(ext, addr, size, addr + size, 0u64, count),
+        _ -> (HeapOutcome::Err { error: HeapError::FreeListFull })
+    }
+    machine find_pos(ext: @mutable Extent, addr: u64, size: u64, end: u64, idx: u64, count: u64) -> HeapOutcome
+    requires size >= 1u64 && addr <= 0xffffffffffffffffu64 - size && end == addr + size
+        && idx <= count && count <= MAX_FREE_BLOCKS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition idx < count {
+            true -> check_order(ext, addr, size, end, idx, count),
+            _ -> insert_and_coalesce(ext, addr, size, end, idx, count)
+        }
+    }
+    machine check_order(ext: @mutable Extent, addr: u64, size: u64, end: u64, idx: u64, count: u64) -> HeapOutcome
+    requires size >= 1u64 && addr <= 0xffffffffffffffffu64 - size && end == addr + size
+        && idx < count && count <= MAX_FREE_BLOCKS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition ext.blocks[idx].base < addr {
+            true -> find_pos(ext, addr, size, end, idx + 1u64, count),
+            _ -> insert_and_coalesce(ext, addr, size, end, idx, count)
+        }
+    }
+    machine insert_and_coalesce(ext: @mutable Extent, addr: u64, size: u64, end: u64, pos: u64, count: u64) -> HeapOutcome
+    requires size >= 1u64 && addr <= 0xffffffffffffffffu64 - size && end == addr + size
+        && pos <= count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        let merge_prev: bool = touches_prev(ext, addr, pos, count);
+        let merge_next: bool = touches_next(ext, end, pos, count);
+        transition {
+            merge_prev && merge_next -> coalesce_both(ext, size, pos, count),
+            merge_prev && !merge_next -> coalesce_prev(ext, size, pos, count),
+            !merge_prev && merge_next -> coalesce_next(ext, addr, size, pos, count),
+            _ -> insert_isolated(ext, addr, size, pos, count)
+        }
+    }
+    machine touches_prev(ext: @Extent, addr: u64, pos: u64, count: u64) -> bool
+    requires pos <= count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        transition pos >= 1u64 {
+            true -> cmp_prev(ext, addr, pos - 1u64),
+            _ -> (false)
+        }
+    }
+    machine cmp_prev(ext: @Extent, addr: u64, prev_idx: u64) -> bool
+    requires prev_idx < MAX_FREE_BLOCKS
+    reaches none {
+        let p: FreeBlock = ext.blocks[prev_idx];
+        p.base <= 0xffffffffffffffffu64 - p.size && p.base + p.size == addr
+    }
+    machine touches_next(ext: @Extent, end: u64, pos: u64, count: u64) -> bool
+    requires pos <= count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        transition pos < count {
+            true -> cmp_next(ext, end, pos),
+            _ -> (false)
+        }
+    }
+    machine cmp_next(ext: @Extent, end: u64, pos: u64) -> bool
+    requires pos < MAX_FREE_BLOCKS
+    reaches none {
+        ext.blocks[pos].base == end
+    }
+    machine coalesce_both(ext: @mutable Extent, size: u64, pos: u64, count: u64) -> HeapOutcome
+    requires pos <= count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        transition pos >= 1u64 && pos < count {
+            true -> do_both(ext, size, pos - 1u64, pos, count),
+            _ -> (HeapOutcome::Err { error: HeapError::InvalidLayout })
+        }
+    }
+    machine do_both(ext: @mutable Extent, size: u64, prev_idx: u64, pos: u64, count: u64) -> HeapOutcome
+    requires prev_idx < pos && pos < count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        let p: FreeBlock = ext.blocks[prev_idx];
+        let n: FreeBlock = ext.blocks[pos];
+        transition p.size <= 0xffffffffffffffffu64 - size {
+            true -> do_both_next(ext, p.base, p.size + size, n.size, prev_idx, pos, count),
+            _ -> (HeapOutcome::Err { error: HeapError::InvalidLayout })
+        }
+    }
+    machine do_both_next(ext: @mutable Extent, base: u64, partial: u64, next_size: u64, prev_idx: u64, pos: u64, count: u64) -> HeapOutcome
+    requires prev_idx < pos && pos < count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        transition partial <= 0xffffffffffffffffu64 - next_size {
+            true -> write_both(ext, base, partial + next_size, prev_idx, pos, count),
+            _ -> (HeapOutcome::Err { error: HeapError::InvalidLayout })
+        }
+    }
+    machine write_both(ext: @mutable Extent, base: u64, combined: u64, prev_idx: u64, pos: u64, count: u64) -> HeapOutcome
+    requires prev_idx < pos && pos < count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        ext.blocks[prev_idx] = FreeBlock { base: base, size: combined };
+        remove_block(ext, pos, count);
+        HeapOutcome::Ok
+    }
+    machine coalesce_prev(ext: @mutable Extent, size: u64, pos: u64, count: u64) -> HeapOutcome
+    requires pos <= count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        transition pos >= 1u64 {
+            true -> do_prev(ext, size, pos - 1u64),
+            _ -> (HeapOutcome::Err { error: HeapError::InvalidLayout })
+        }
+    }
+    machine do_prev(ext: @mutable Extent, size: u64, prev_idx: u64) -> HeapOutcome
+    requires prev_idx < MAX_FREE_BLOCKS
+    reaches none {
+        let p: FreeBlock = ext.blocks[prev_idx];
+        transition p.size <= 0xffffffffffffffffu64 - size {
+            true -> write_prev(ext, p.base, p.size + size, prev_idx),
+            _ -> (HeapOutcome::Err { error: HeapError::InvalidLayout })
+        }
+    }
+    machine write_prev(ext: @mutable Extent, base: u64, combined: u64, prev_idx: u64) -> HeapOutcome
+    requires prev_idx < MAX_FREE_BLOCKS
+    reaches none {
+        ext.blocks[prev_idx] = FreeBlock { base: base, size: combined };
+        HeapOutcome::Ok
+    }
+    machine coalesce_next(ext: @mutable Extent, addr: u64, size: u64, pos: u64, count: u64) -> HeapOutcome
+    requires pos <= count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        transition pos < count {
+            true -> do_next(ext, addr, size, pos),
+            _ -> (HeapOutcome::Err { error: HeapError::InvalidLayout })
+        }
+    }
+    machine do_next(ext: @mutable Extent, addr: u64, size: u64, pos: u64) -> HeapOutcome
+    requires pos < MAX_FREE_BLOCKS
+    reaches none {
+        let n: FreeBlock = ext.blocks[pos];
+        transition n.size <= 0xffffffffffffffffu64 - size {
+            true -> write_next(ext, addr, size + n.size, pos),
+            _ -> (HeapOutcome::Err { error: HeapError::InvalidLayout })
+        }
+    }
+    machine write_next(ext: @mutable Extent, addr: u64, combined: u64, pos: u64) -> HeapOutcome
+    requires pos < MAX_FREE_BLOCKS
+    reaches none {
+        ext.blocks[pos] = FreeBlock { base: addr, size: combined };
+        HeapOutcome::Ok
+    }
+    machine insert_isolated(ext: @mutable Extent, addr: u64, size: u64, pos: u64, count: u64) -> HeapOutcome
+    requires pos <= count && count <= MAX_FREE_BLOCKS
+    reaches none {
+        transition count < MAX_FREE_BLOCKS {
+            true -> do_insert(ext, addr, size, pos, count),
+            _ -> (HeapOutcome::Err { error: HeapError::FreeListFull })
+        }
+    }
+    machine do_insert(ext: @mutable Extent, addr: u64, size: u64, pos: u64, count: u64) -> HeapOutcome
+    requires pos <= count && count < MAX_FREE_BLOCKS
+    reaches none {
+        insert_block(ext, pos, count, FreeBlock { base: addr, size: size });
+        HeapOutcome::Ok
+    }
+}
+
+public machine dealloc(heap: @mutable Heap, addr: u64, size: u64) -> HeapOutcome reaches none {
+    let installed: u64 = heap.installed;
+    transition {
+        size == 0u64 || addr > 0xffffffffffffffffu64 - size || installed > MAX_EXTENTS ->
+            (HeapOutcome::Err { error: HeapError::InvalidLayout }),
+        _ -> find_holder(heap, addr, size, addr + size, 0u64, installed)
+    }
+    machine find_holder(heap: @mutable Heap, addr: u64, size: u64, end: u64, idx: u64, limit: u64) -> HeapOutcome
+    requires size >= 1u64 && addr <= 0xffffffffffffffffu64 - size && end == addr + size
+        && idx <= limit && limit <= MAX_EXTENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit) {
+        transition idx < limit {
+            true -> check_extent(heap, addr, size, end, idx, limit),
+            _ -> (HeapOutcome::Err { error: HeapError::OutsideExtent })
+        }
+    }
+    machine check_extent(heap: @mutable Heap, addr: u64, size: u64, end: u64, idx: u64, limit: u64) -> HeapOutcome
+    requires size >= 1u64 && addr <= 0xffffffffffffffffu64 - size && end == addr + size
+        && idx < limit && limit <= MAX_EXTENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit) {
+        let ext_start: u64 = heap.extents[idx].base;
+        let ext_size: u64 = heap.extents[idx].size;
+        transition ext_start <= 0xffffffffffffffffu64 - ext_size
+            && addr >= ext_start && end <= ext_start + ext_size {
+            true -> return_to_extent(heap, addr, size, idx),
+            _ -> find_holder(heap, addr, size, end, idx + 1u64, limit)
+        }
+    }
+    machine return_to_extent(heap: @mutable Heap, addr: u64, size: u64, idx: u64) -> HeapOutcome
+    requires size >= 1u64 && addr <= 0xffffffffffffffffu64 - size && idx < MAX_EXTENTS
+    reaches none {
+        let res: HeapOutcome = free_in_extent(@mutable heap.extents[idx], addr, size);
+        transition res {
+            HeapOutcome::Ok -> subtract_live(heap, size),
+            HeapOutcome::Err { error } -> (HeapOutcome::Err { error: error })
+        }
+    }
+    machine subtract_live(heap: @mutable Heap, size: u64) -> HeapOutcome reaches none {
+        transition heap.stats.live >= size {
+            true -> do_sub(heap, size),
+            _ -> (HeapOutcome::Ok)
+        }
+    }
+    machine do_sub(heap: @mutable Heap, size: u64) -> HeapOutcome
+    requires heap.stats.live >= size
+    reaches none {
+        heap.stats.live = heap.stats.live - size;
+        HeapOutcome::Ok
+    }
+}
