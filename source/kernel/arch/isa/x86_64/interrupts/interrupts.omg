@@ -227,17 +227,13 @@ terminates by remaining
 {
     let expected_vector: u64 = 32 - remaining;
     let vector: u8 = expected_vector as u8;
-    let entry: @X86BootstrapExceptionGateCandidate =
-        @candidate.entries[expected_vector];
     let policy: X86BootstrapExceptionEntryPolicy =
         x86_bootstrap_exception_entry_policy(vector);
-    let still_valid: bool = valid_so_far &&
-        entry.vector == policy.vector &&
-        entry.gate.ist == policy.ist_index &&
-        entry.disposition == policy.disposition &&
-        entry.delivery == policy.delivery &&
-        entry.gate.type_attributes == |x86_idt_gate|::PRESENT_RING0_INTERRUPT_GATE &&
-        entry.gate.reserved == |x86_idt_gate|::RESERVED_ZERO;
+    let entry_valid: bool = x86_bootstrap_exception_gate_matches_policy(
+        @candidate.entries[expected_vector],
+        @policy
+    );
+    let still_valid: bool = valid_so_far && entry_valid;
     transition remaining > 1 {
         true -> x86_scan_bootstrap_exception_table_policy(
             candidate,
@@ -265,6 +261,65 @@ terminates by remaining
 
     machine reject_table() -> X86BootstrapExceptionTablePolicyCheck {
         X86BootstrapExceptionTablePolicyCheck::Rejected
+    }
+}
+
+machine x86_bootstrap_exception_gate_matches_policy(
+    entry: @X86BootstrapExceptionGateCandidate,
+    policy: @X86BootstrapExceptionEntryPolicy
+) -> bool {
+    transition entry.vector == policy.vector {
+        true -> check_ist(entry, policy),
+        _ -> reject()
+    }
+
+    machine check_ist(
+        entry: @X86BootstrapExceptionGateCandidate,
+        policy: @X86BootstrapExceptionEntryPolicy
+    ) -> bool {
+        transition entry.gate.ist == policy.ist_index {
+            true -> check_disposition(entry, policy),
+            _ -> reject()
+        }
+    }
+
+    machine check_disposition(
+        entry: @X86BootstrapExceptionGateCandidate,
+        policy: @X86BootstrapExceptionEntryPolicy
+    ) -> bool {
+        transition entry.disposition == policy.disposition {
+            true -> check_delivery(entry, policy),
+            _ -> reject()
+        }
+    }
+
+    machine check_delivery(
+        entry: @X86BootstrapExceptionGateCandidate,
+        policy: @X86BootstrapExceptionEntryPolicy
+    ) -> bool {
+        transition entry.delivery == policy.delivery {
+            true -> check_attributes(entry),
+            _ -> reject()
+        }
+    }
+
+    machine check_attributes(
+        entry: @X86BootstrapExceptionGateCandidate
+    ) -> bool {
+        transition entry.gate.type_attributes == |x86_idt_gate|::PRESENT_RING0_INTERRUPT_GATE {
+            true -> check_reserved(entry),
+            _ -> reject()
+        }
+    }
+
+    machine check_reserved(
+        entry: @X86BootstrapExceptionGateCandidate
+    ) -> bool {
+        entry.gate.reserved == |x86_idt_gate|::RESERVED_ZERO
+    }
+
+    machine reject() -> bool {
+        false
     }
 }
 
