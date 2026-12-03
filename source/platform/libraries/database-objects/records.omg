@@ -1,0 +1,413 @@
+// Root-prefixed record keys, Head/Pin codecs, quota ledger arithmetic, and
+// BLAKE3-authenticated manifest validation matching
+// source-rs/platform/libraries/database-objects/records.rs.
+use {omega}/language/core/nat.omg;
+use {storage}/entry.omg;
+use {layout}/layout.omg;
+use error.omg;
+
+public const MAX_BYTES: u64 = |entry|::MAX_BYTES;
+public const CHUNK_BYTES: u64 = 4032u64; // 4096 - 64
+public const INLINE_BYTES: u64 = 128u64;
+public const ROOT_QUOTA: u64 = 8388608u64; // 8 MiB
+public const COPY_LIMIT: u64 = 64u64;
+public const PIN_SLOTS: u8 = 2u8;
+public const HEAD_SIZE: u64 = 56u64;
+public const PIN_SIZE: u64 = 64u64;
+// Maximum valid manifest byte length: 17 + ceil(MAX_BYTES / CHUNK_BYTES) * 32 = 17 + 521 * 32 = 16689.
+public const MAX_MANIFEST_BYTES: u64 = 16689u64;
+
+public const KIND_HEAD: u8 = 104u8;        // 'h'
+public const KIND_EVENT: u8 = 101u8;       // 'e'
+public const KIND_EDGE: u8 = 116u8;        // 't'
+public const KIND_MANIFEST: u8 = 109u8;    // 'm'
+public const KIND_CHUNK: u8 = 99u8;        // 'c'
+public const KIND_CHUNK_INDEX: u8 = 107u8; // 'k'
+public const KIND_PIN: u8 = 112u8;         // 'p'
+public const KIND_NAME: u8 = 100u8;        // 'd'
+public const KIND_TYPE: u8 = 121u8;        // 'y'
+public const KIND_QUOTA: u8 = 113u8;       // 'q'
+public const KIND_NEXT_ID: u8 = 110u8;     // 'n'
+
+public data Head [copy] {
+    revision: u64;
+    manifest: [u8; 32];
+    len: u64;
+    parent: u64;
+}
+
+public data Object [copy] {
+    id: u64;
+    head: Head;
+}
+
+public data HeadOutcome [copy] {
+    case Valid(head: Head);
+    case Err(error: |error|::StoreError);
+}
+
+public data PinOutcome [copy] {
+    case Valid(object: Object);
+    case Err(error: |error|::StoreError);
+}
+
+public data QuotaOutcome [copy] {
+    case Updated(charged: u64);
+    case Err(error: |error|::StoreError);
+}
+
+public data ManifestKind [copy] {
+    case Inline(payload_offset: u64, payload_len: u64);
+    case Chunks(digests_offset: u64, chunk_count: u64);
+    case Err(error: |error|::StoreError);
+}
+
+machine put_u64_be(out: @mutable [u8], offset: u64, value: u64)
+requires out.length >= 8u64 && offset <= out.length - 8u64 && offset <= 0xfffffffffffffff7u64
+reaches none {
+    out[offset] = ((value >> 56u64) & 0xffu64) as u8;
+    out[offset + 1u64] = ((value >> 48u64) & 0xffu64) as u8;
+    out[offset + 2u64] = ((value >> 40u64) & 0xffu64) as u8;
+    out[offset + 3u64] = ((value >> 32u64) & 0xffu64) as u8;
+    out[offset + 4u64] = ((value >> 24u64) & 0xffu64) as u8;
+    out[offset + 5u64] = ((value >> 16u64) & 0xffu64) as u8;
+    out[offset + 6u64] = ((value >> 8u64) & 0xffu64) as u8;
+    out[offset + 7u64] = (value & 0xffu64) as u8;
+}
+
+machine get_u64_be(bytes: @[u8], offset: u64) -> u64
+requires bytes.length >= 8u64 && offset <= bytes.length - 8u64 && offset <= 0xfffffffffffffff7u64
+reaches none {
+    let b0: u64 = bytes[offset] as u64;
+    let b1: u64 = bytes[offset + 1u64] as u64;
+    let b2: u64 = bytes[offset + 2u64] as u64;
+    let b3: u64 = bytes[offset + 3u64] as u64;
+    let b4: u64 = bytes[offset + 4u64] as u64;
+    let b5: u64 = bytes[offset + 5u64] as u64;
+    let b6: u64 = bytes[offset + 6u64] as u64;
+    let b7: u64 = bytes[offset + 7u64] as u64;
+    (b0 << 56u64) | (b1 << 48u64) | (b2 << 40u64) | (b3 << 32u64)
+        | (b4 << 24u64) | (b5 << 16u64) | (b6 << 8u64) | b7
+}
+
+machine put_u64_le(out: @mutable [u8], offset: u64, value: u64)
+requires out.length >= 8u64 && offset <= out.length - 8u64 && offset <= 0xfffffffffffffff7u64
+reaches none {
+    out[offset] = (value & 0xffu64) as u8;
+    out[offset + 1u64] = ((value >> 8u64) & 0xffu64) as u8;
+    out[offset + 2u64] = ((value >> 16u64) & 0xffu64) as u8;
+    out[offset + 3u64] = ((value >> 24u64) & 0xffu64) as u8;
+    out[offset + 4u64] = ((value >> 32u64) & 0xffu64) as u8;
+    out[offset + 5u64] = ((value >> 40u64) & 0xffu64) as u8;
+    out[offset + 6u64] = ((value >> 48u64) & 0xffu64) as u8;
+    out[offset + 7u64] = ((value >> 56u64) & 0xffu64) as u8;
+}
+
+machine get_u64_le(bytes: @[u8], offset: u64) -> u64
+requires bytes.length >= 8u64 && offset <= bytes.length - 8u64 && offset <= 0xfffffffffffffff7u64
+reaches none {
+    let b0: u64 = bytes[offset] as u64;
+    let b1: u64 = bytes[offset + 1u64] as u64;
+    let b2: u64 = bytes[offset + 2u64] as u64;
+    let b3: u64 = bytes[offset + 3u64] as u64;
+    let b4: u64 = bytes[offset + 4u64] as u64;
+    let b5: u64 = bytes[offset + 5u64] as u64;
+    let b6: u64 = bytes[offset + 6u64] as u64;
+    let b7: u64 = bytes[offset + 7u64] as u64;
+    b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+        | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
+}
+
+machine get_u32_le(bytes: @[u8], offset: u64) -> u32
+requires bytes.length >= 4u64 && offset <= bytes.length - 4u64 && offset <= 0xfffffffffffffffbu64
+reaches none {
+    let b0: u32 = bytes[offset] as u32;
+    let b1: u32 = bytes[offset + 1u64] as u32;
+    let b2: u32 = bytes[offset + 2u64] as u32;
+    let b3: u32 = bytes[offset + 3u64] as u32;
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+machine copy32(dst: @mutable [u8], dst_off: u64, src: @[u8; 32])
+requires dst.length >= 32u64 && dst_off <= dst.length - 32u64 && dst_off <= 0x0000ffffffffffffu64
+reaches none {
+    loop_copy(dst, dst_off, src, 0u64)
+    machine loop_copy(dst: @mutable [u8], dst_off: u64, src: @[u8; 32], idx: u64)
+    requires idx <= 32u64 && dst.length >= 32u64 && dst_off <= dst.length - 32u64 && dst_off <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 { true -> step(dst, dst_off, src, idx), _ -> done() }
+    }
+    machine step(dst: @mutable [u8], dst_off: u64, src: @[u8; 32], idx: u64)
+    requires idx < 32u64 && dst.length >= 32u64 && dst_off <= dst.length - 32u64 && dst_off <= 0x0000ffffffffffffu64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        dst[dst_off + idx] = src[idx];
+        loop_copy(dst, dst_off, src, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine digest_equal(a: @[u8; 32], b: @[u8; 32]) -> bool reaches none {
+    loop_eq(a, b, 0u64)
+    machine loop_eq(a: @[u8; 32], b: @[u8; 32], idx: u64) -> bool
+    requires idx <= 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 { true -> step(a, b, idx), _ -> (true) }
+    }
+    machine step(a: @[u8; 32], b: @[u8; 32], idx: u64) -> bool
+    requires idx < 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition a[idx] == b[idx] { true -> loop_eq(a, b, idx + 1u64), _ -> (false) }
+    }
+}
+
+public machine head_equal(a: @Head, b: @Head) -> bool reaches none {
+    a.revision == b.revision
+        && digest_equal(@a.manifest, @b.manifest)
+        && a.len == b.len
+        && a.parent == b.parent
+}
+
+public machine quota_key(root: u8) -> [u8; 2] reaches none {
+    [root, KIND_QUOTA]
+}
+
+public machine next_id_key(root: u8) -> [u8; 2] reaches none {
+    [root, KIND_NEXT_ID]
+}
+
+public machine pin_key(root: u8, slot: u8) -> [u8; 3] reaches none {
+    [root, KIND_PIN, slot]
+}
+
+public machine head_key(root: u8, id: u64) -> [u8; 10] reaches none {
+    let mutable out: [u8; 10];
+    out[0] = root;
+    out[1] = KIND_HEAD;
+    put_u64_be(@mutable out[..], 2u64, id);
+    out
+}
+
+public machine event_key(root: u8, id: u64, revision: u64) -> [u8; 18] reaches none {
+    let mutable out: [u8; 18];
+    out[0] = root;
+    out[1] = KIND_EVENT;
+    put_u64_be(@mutable out[..], 2u64, id);
+    put_u64_be(@mutable out[..], 10u64, revision);
+    out
+}
+
+public machine edge_key(root: u8, parent: u64, child: u64) -> [u8; 18] reaches none {
+    let mutable out: [u8; 18];
+    out[0] = root;
+    out[1] = KIND_EDGE;
+    put_u64_be(@mutable out[..], 2u64, parent);
+    put_u64_be(@mutable out[..], 10u64, child);
+    out
+}
+
+public machine digest_key(root: u8, kind: u8, digest: @[u8; 32]) -> [u8; 34] reaches none {
+    let mutable out: [u8; 34];
+    out[0] = root;
+    out[1] = kind;
+    copy32(@mutable out[..], 2u64, digest);
+    out
+}
+
+public machine name_key(root: u8, parent: u64, name: @[u8; 32]) -> [u8; 42] reaches none {
+    let mutable out: [u8; 42];
+    out[0] = root;
+    out[1] = KIND_NAME;
+    put_u64_be(@mutable out[..], 2u64, parent);
+    copy32(@mutable out[..], 10u64, name);
+    out
+}
+
+public machine type_key(root: u8, parent: u64, media_type: @[u8; 32], id: u64) -> [u8; 50] reaches none {
+    let mutable out: [u8; 50];
+    out[0] = root;
+    out[1] = KIND_TYPE;
+    put_u64_be(@mutable out[..], 2u64, parent);
+    copy32(@mutable out[..], 10u64, media_type);
+    put_u64_be(@mutable out[..], 42u64, id);
+    out
+}
+
+public machine encode_head(head: @Head) -> [u8; 56] reaches none {
+    let mutable out: [u8; 56];
+    put_u64_le(@mutable out[..], 0u64, head.revision);
+    copy32(@mutable out[..], 8u64, @head.manifest);
+    put_u64_le(@mutable out[..], 40u64, head.len);
+    put_u64_le(@mutable out[..], 48u64, head.parent);
+    out
+}
+
+public machine decode_head(bytes: @[u8]) -> HeadOutcome reaches none {
+    transition bytes.length != HEAD_SIZE {
+        true -> (HeadOutcome::Err { error: |error|::StoreError::Corrupt }),
+        _ -> decode_exact(bytes)
+    }
+    machine decode_exact(bytes: @[u8]) -> HeadOutcome
+    requires bytes.length == 56u64
+    reaches none {
+        let revision: u64 = get_u64_le(bytes, 0u64);
+        let len: u64 = get_u64_le(bytes, 40u64);
+        transition len > MAX_BYTES || revision == 0u64 {
+            true -> (HeadOutcome::Err { error: |error|::StoreError::Corrupt }),
+            _ -> extract(bytes, revision, len, get_u64_le(bytes, 48u64))
+        }
+    }
+    machine extract(bytes: @[u8], revision: u64, len: u64, parent: u64) -> HeadOutcome
+    requires bytes.length == 56u64
+    reaches none {
+        let mutable digest: [u8; 32];
+        copy_manifest(@mutable digest, bytes, 0u64);
+        HeadOutcome::Valid {
+            head: Head {
+                revision: revision,
+                manifest: digest,
+                len: len,
+                parent: parent,
+            }
+        }
+    }
+    machine copy_manifest(dst: @mutable [u8; 32], bytes: @[u8], idx: u64)
+    requires idx <= 32u64 && bytes.length == 56u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 { true -> step(dst, bytes, idx), _ -> done() }
+    }
+    machine step(dst: @mutable [u8; 32], bytes: @[u8], idx: u64)
+    requires idx < 32u64 && bytes.length == 56u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        dst[idx] = bytes[8u64 + idx];
+        copy_manifest(dst, bytes, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine encode_pin(object: @Object) -> [u8; 64] reaches none {
+    let mutable out: [u8; 64];
+    put_u64_be(@mutable out[..], 0u64, object.id);
+    let head_bytes: [u8; 56] = encode_head(@object.head);
+    copy_head(@mutable out, @head_bytes, 0u64);
+    out
+    machine copy_head(out: @mutable [u8; 64], src: @[u8; 56], idx: u64)
+    requires idx <= 56u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(56u64) {
+        transition idx < 56u64 { true -> step(out, src, idx), _ -> done() }
+    }
+    machine step(out: @mutable [u8; 64], src: @[u8; 56], idx: u64)
+    requires idx < 56u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(56u64) {
+        out[8u64 + idx] = src[idx];
+        copy_head(out, src, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine decode_pin(bytes: @[u8]) -> PinOutcome reaches none {
+    transition bytes.length != PIN_SIZE {
+        true -> (PinOutcome::Err { error: |error|::StoreError::Corrupt }),
+        _ -> decode_exact(bytes)
+    }
+    machine decode_exact(bytes: @[u8]) -> PinOutcome
+    requires bytes.length == 64u64
+    reaches none {
+        let id: u64 = get_u64_be(bytes, 0u64);
+        let parsed: HeadOutcome = decode_head(@bytes[8..64]);
+        transition parsed {
+            HeadOutcome::Err { error } -> (PinOutcome::Err { error: error }),
+            HeadOutcome::Valid { head } -> (PinOutcome::Valid {
+                object: Object { id: id, head: head }
+            })
+        }
+    }
+}
+
+public machine charge_quota(charged: u64, bytes: u64) -> QuotaOutcome reaches none {
+    transition charged > 0xffffffffffffffffu64 - bytes {
+        true -> (QuotaOutcome::Err { error: |error|::StoreError::Capacity }),
+        _ -> check_limit(charged + bytes)
+    }
+    machine check_limit(next: u64) -> QuotaOutcome reaches none {
+        transition next > ROOT_QUOTA {
+            true -> (QuotaOutcome::Err { error: |error|::StoreError::Capacity }),
+            _ -> (QuotaOutcome::Updated { charged: next })
+        }
+    }
+}
+
+public machine refund_quota(charged: u64, bytes: u64) -> QuotaOutcome reaches none {
+    transition charged < bytes {
+        true -> (QuotaOutcome::Err { error: |error|::StoreError::Corrupt }),
+        _ -> (QuotaOutcome::Updated { charged: charged - bytes })
+    }
+}
+
+// Validate a bounded manifest against its Head before any digest indexing or range reads.
+public machine validate_manifest(head: @Head, bytes: @[u8]) -> ManifestKind reaches none {
+    let n: u64 = bytes.length;
+    transition n < |layout|::HEADER_BYTES || n > MAX_MANIFEST_BYTES {
+        true -> corrupt(),
+        _ -> check_digest(head, bytes, n)
+    }
+    machine check_digest(head: @Head, bytes: @[u8], n: u64) -> ManifestKind
+    requires n >= 17u64 && n <= MAX_MANIFEST_BYTES && n == bytes.length
+    reaches none {
+        let got: [u8; 32] = |layout|::digest(@|layout|::MANIFEST_DOMAIN[..], bytes);
+        transition digest_equal(@got, @head.manifest) {
+            true -> check_header(head, bytes, n),
+            _ -> corrupt()
+        }
+    }
+    machine check_header(head: @Head, bytes: @[u8], n: u64) -> ManifestKind
+    requires n >= 17u64 && n <= MAX_MANIFEST_BYTES && n == bytes.length
+    reaches none {
+        let len_field: u64 = get_u64_le(bytes, 1u64);
+        let chunk_field: u64 = get_u32_le(bytes, 9u64) as u64;
+        let count: u64 = get_u32_le(bytes, 13u64) as u64;
+        let mode: u8 = bytes[0];
+        transition len_field != head.len || chunk_field != CHUNK_BYTES {
+            true -> corrupt(),
+            _ -> check_mode(head.len, mode, count, n)
+        }
+    }
+    machine check_mode(head_len: u64, mode: u8, count: u64, n: u64) -> ManifestKind
+    requires n >= 17u64 && n <= MAX_MANIFEST_BYTES
+    reaches none {
+        transition {
+            mode == |layout|::MODE_INLINE -> check_inline(head_len, count, n),
+            mode == |layout|::MODE_CHUNKS -> check_chunks(head_len, count, n),
+            _ -> corrupt()
+        }
+    }
+    machine check_inline(head_len: u64, count: u64, n: u64) -> ManifestKind
+    requires n >= 17u64 && n <= MAX_MANIFEST_BYTES
+    reaches none {
+        transition head_len <= INLINE_BYTES && count == 0u64 && n - 17u64 == head_len {
+            true -> (ManifestKind::Inline { payload_offset: 17u64, payload_len: head_len }),
+            _ -> corrupt()
+        }
+    }
+    machine check_chunks(head_len: u64, count: u64, n: u64) -> ManifestKind
+    requires n >= 17u64 && n <= MAX_MANIFEST_BYTES
+    reaches none {
+        let expected_chunks: u64 = |layout|::chunk_count(head_len, 4032u32);
+        transition head_len > INLINE_BYTES && head_len <= MAX_BYTES
+            && count == expected_chunks && count <= 521u64
+            && n - 17u64 == count * 32u64 {
+            true -> (ManifestKind::Chunks { digests_offset: 17u64, chunk_count: count }),
+            _ -> corrupt()
+        }
+    }
+    machine corrupt() -> ManifestKind reaches none {
+        ManifestKind::Err { error: |error|::StoreError::Corrupt }
+    }
+}

@@ -1,0 +1,137 @@
+// Relative hierarchy path parser and validator matching
+// source-rs/platform/libraries/database-objects/hierarchy.rs::lookup.
+// No `..`, no leading `/`, no empty components; `.` denotes the current base.
+use {omega}/language/core/nat.omg;
+use {storage}/metadata.omg;
+use error.omg;
+
+public const MAX_PATH_SEGMENTS: u64 = 16u64;
+
+public data ParsedPath [copy] {
+    segments: [[u8; 32]; 16];
+    count: u64;
+}
+
+public data PathOutcome [copy] {
+    case Valid(path: ParsedPath);
+    case Err(error: |error|::StoreError);
+}
+
+public machine parse_lookup_path(path: @[u8]) -> PathOutcome reaches none {
+    let total: u64 = path.length;
+    transition total == 0u64 || total > |metadata|::PATH_BYTES {
+        true -> invalid(),
+        _ -> check_leading(path, total)
+    }
+    machine check_leading(path: @[u8], total: u64) -> PathOutcome
+    requires total >= 1u64 && total <= 256u64 && total == path.length
+    reaches none {
+        transition path[0] == 47u8 {
+            true -> invalid(),
+            _ -> run_parse(path, total)
+        }
+    }
+    machine run_parse(path: @[u8], total: u64) -> PathOutcome
+    requires total >= 1u64 && total <= 256u64 && total == path.length
+    reaches none {
+        let empty_segs: [[u8; 32]; 16];
+        let mutable parsed: ParsedPath = ParsedPath { segments: empty_segs, count: 0u64 };
+        scan_segment(path, 0u64, total, @mutable parsed)
+    }
+    machine scan_segment(path: @[u8], start: u64, total: u64, out: @mutable ParsedPath) -> PathOutcome
+    requires start < total && total <= 256u64 && total == path.length && out.count <= MAX_PATH_SEGMENTS
+    reaches none
+    terminates by start -> |nat|::Nat::IncreasingTo(total) {
+        let end: u64 = find_slash(path, start, total);
+        transition end > start && end <= total {
+            true -> classify_segment(path, start, end, total, out),
+            _ -> invalid()
+        }
+    }
+    machine classify_segment(path: @[u8], start: u64, end: u64, total: u64, out: @mutable ParsedPath) -> PathOutcome
+    requires start < end && end <= total && total <= 256u64 && total == path.length && out.count <= MAX_PATH_SEGMENTS
+    reaches none
+    terminates by start -> |nat|::Nat::IncreasingTo(total) {
+        let seg_len: u64 = end - start;
+        transition seg_len == 1u64 && path[start] == 46u8 {
+            true -> after_segment(path, end, total, out),
+            _ -> record_segment(path, start, end, total, out)
+        }
+    }
+    machine find_slash(path: @[u8], idx: u64, total: u64) -> u64
+    requires idx <= total && total <= 256u64 && total == path.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition idx < total {
+            true -> check_slash(path, idx, total),
+            _ -> (total)
+        }
+    }
+    machine check_slash(path: @[u8], idx: u64, total: u64) -> u64
+    requires idx < total && total <= 256u64 && total == path.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        transition path[idx] == 47u8 {
+            true -> (idx),
+            _ -> find_slash(path, idx + 1u64, total)
+        }
+    }
+    machine record_segment(path: @[u8], start: u64, end: u64, total: u64, out: @mutable ParsedPath) -> PathOutcome
+    requires start < end && end <= total && total <= 256u64 && total == path.length && out.count <= MAX_PATH_SEGMENTS
+    reaches none
+    terminates by start -> |nat|::Nat::IncreasingTo(total) {
+        let empty_media: [u8; 0] = [];
+        let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(@path[start..end], @empty_media[..]);
+        transition parsed {
+            |metadata|::MetadataOutcome::Invalid -> invalid(),
+            |metadata|::MetadataOutcome::Valid { value } -> push_segment(path, start, end, total, out, value.name)
+        }
+    }
+    machine push_segment(path: @[u8], start: u64, end: u64, total: u64, out: @mutable ParsedPath, name: [u8; 32]) -> PathOutcome
+    requires start < end && end <= total && total <= 256u64 && total == path.length && out.count <= MAX_PATH_SEGMENTS
+    reaches none
+    terminates by start -> |nat|::Nat::IncreasingTo(total) {
+        transition out.count < MAX_PATH_SEGMENTS {
+            true -> store_and_advance(path, end, total, out, name),
+            _ -> invalid()
+        }
+    }
+    machine store_and_advance(path: @[u8], end: u64, total: u64, out: @mutable ParsedPath, name: [u8; 32]) -> PathOutcome
+    requires end <= total && total <= 256u64 && total == path.length && out.count < MAX_PATH_SEGMENTS
+    reaches none
+    terminates by end -> |nat|::Nat::IncreasingTo(total) {
+        let pos: u64 = out.count;
+        out.segments[pos] = name;
+        out.count = pos + 1u64;
+        after_segment(path, end, total, out)
+    }
+    machine after_segment(path: @[u8], end: u64, total: u64, out: @mutable ParsedPath) -> PathOutcome
+    requires end <= total && total <= 256u64 && total == path.length && out.count <= MAX_PATH_SEGMENTS
+    reaches none
+    terminates by end -> |nat|::Nat::IncreasingTo(total) {
+        transition end == total {
+            true -> finish(out),
+            _ -> check_trailing(path, end + 1u64, total, out)
+        }
+    }
+    machine finish(out: @ParsedPath) -> PathOutcome reaches none {
+        PathOutcome::Valid {
+            path: ParsedPath {
+                segments: out.segments,
+                count: out.count,
+            }
+        }
+    }
+    machine check_trailing(path: @[u8], next_start: u64, total: u64, out: @mutable ParsedPath) -> PathOutcome
+    requires next_start <= total && total <= 256u64 && total == path.length && out.count <= MAX_PATH_SEGMENTS
+    reaches none
+    terminates by next_start -> |nat|::Nat::IncreasingTo(total) {
+        transition next_start < total {
+            true -> scan_segment(path, next_start, total, out),
+            _ -> invalid()
+        }
+    }
+    machine invalid() -> PathOutcome reaches none {
+        PathOutcome::Err { error: |error|::StoreError::Invalid }
+    }
+}
