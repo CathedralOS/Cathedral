@@ -1,0 +1,1060 @@
+// Pure-Omega object storage service request dispatcher matching
+// source-rs/platform/services/storage/{service,hierarchy,bulk,listing}.rs.
+// Connection -> private root -> deadline -> scope check -> bounded request ->
+// store operation -> 64-byte wire reply (+ optional bulk/listing payload).
+use {omega}/language/core/nat.omg;
+use {abi}/user.omg;
+use {wire}/storage.omg as wire;
+use {wire}/metadata.omg;
+use {wire}/entry.omg;
+use {engine}/engine.omg as eng;
+use {db}/error.omg as db_err;
+use {db}/records.omg as db_rec;
+use {db}/store_ops.omg as db_ops;
+use {db}/store.omg as db_store;
+use {db}/collection.omg as db_coll;
+
+const HALF_U64: u64 = 0x8000000000000000u64;
+const MAX_U64: u64 = 0xffffffffffffffffu64;
+
+public data ControlReply [copy] {
+    case Ready;
+    case Close;
+    case Error(packet: [u8; 64]);
+}
+
+public data StatusOutcome [copy] {
+    case Code(status: u64);
+    case Fatal(error: |db_err|::StoreError);
+}
+
+public data ServiceReply [copy] {
+    case Packet(packet: [u8; 64]);
+    case Attachment(packet: [u8; 64], len: u64);
+    case Fatal(error: |db_err|::StoreError);
+}
+
+data ScopeOutcome [copy] {
+    case Allowed;
+    case Refused(status: u64);
+    case Fatal(error: |db_err|::StoreError);
+}
+
+data DispatchOutcome [copy] {
+    case Packet(packet: [u8; 64]);
+    case Err(error: |db_err|::StoreError);
+}
+
+machine wrapping_sub(a: u64, b: u64) -> u64 reaches none {
+    transition a >= b {
+        true -> (a - b),
+        _ -> wrap(a, b)
+    }
+    machine wrap(a: u64, b: u64) -> u64
+    requires a < b
+    reaches none {
+        let bm1: u64 = b - 1u64;
+        let dm1: u64 = bm1 - a;
+        MAX_U64 - dm1
+    }
+}
+
+// Wrap-safe monotonic deadline check matching cathedral_user_runtime::time::reached.
+public machine deadline_reached(now: u64, deadline: u64) -> bool reaches none {
+    transition deadline == 0u64 {
+        true -> (false),
+        _ -> (wrapping_sub(now, deadline) < HALF_U64)
+    }
+}
+
+public machine status_code(error: |db_err|::StoreError) -> StatusOutcome reaches none {
+    transition error {
+        |db_err|::StoreError::Invalid -> (StatusOutcome::Code { status: |user|::INVALID_ARGUMENT }),
+        |db_err|::StoreError::TooLarge -> (StatusOutcome::Code { status: |wire|::TOO_LARGE }),
+        |db_err|::StoreError::Conflict -> (StatusOutcome::Code { status: |user|::WOULD_BLOCK }),
+        |db_err|::StoreError::Capacity -> (StatusOutcome::Code { status: |user|::NO_MEMORY }),
+        |db_err|::StoreError::ReopenCapacity -> (StatusOutcome::Code { status: |user|::NO_MEMORY }),
+        |db_err|::StoreError::Missing -> (StatusOutcome::Code { status: |wire|::MISSING }),
+        |db_err|::StoreError::NotEmpty -> (StatusOutcome::Code { status: |user|::BUSY }),
+        |db_err|::StoreError::Workspace -> (StatusOutcome::Code { status: |user|::NO_MEMORY }),
+        |db_err|::StoreError::Corrupt -> (StatusOutcome::Fatal { error: |db_err|::StoreError::Corrupt }),
+        |db_err|::StoreError::Engine -> (StatusOutcome::Fatal { error: |db_err|::StoreError::Engine })
+    }
+}
+
+machine reply_from_error(err: |db_err|::StoreError) -> ServiceReply reaches none {
+    let s: StatusOutcome = status_code(err);
+    transition s {
+        StatusOutcome::Code { status } -> (ServiceReply::Packet { packet: |wire|::error(status) }),
+        StatusOutcome::Fatal { error } -> (ServiceReply::Fatal { error: error })
+    }
+}
+
+public machine handle_control(request_bytes: @[u8], has_attachment: bool) -> ControlReply reaches none {
+    transition has_attachment {
+        true -> (ControlReply::Error { packet: |wire|::error(|user|::INVALID_ARGUMENT) }),
+        _ -> check_health(request_bytes)
+    }
+    machine check_health(bytes: @[u8]) -> ControlReply reaches none {
+        transition |db_ops|::slices_equal(bytes, @|wire|::HEALTH[..]) {
+            true -> (ControlReply::Ready),
+            _ -> check_close(bytes)
+        }
+    }
+    machine check_close(bytes: @[u8]) -> ControlReply reaches none {
+        let dec: |wire|::RequestResult = |wire|::request_decode(bytes);
+        transition dec {
+            |wire|::RequestResult::Invalid -> (ControlReply::Error { packet: |wire|::error(|user|::INVALID_ARGUMENT) }),
+            |wire|::RequestResult::Valid { request } -> verify_close(request)
+        }
+    }
+    machine verify_close(r: |wire|::Request) -> ControlReply reaches none {
+        transition r.op == |wire|::CLOSE
+            && r.object == 0u64 && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64
+            && r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64 && r.deadline == 0u64 {
+            true -> (ControlReply::Close),
+            _ -> (ControlReply::Error { packet: |wire|::error(|user|::INVALID_ARGUMENT) })
+        }
+    }
+}
+
+// Every stamped scope must contain every subject. Outside-scope and missing objects
+// are refused identically with DENIED; a scoped client can never overwrite or delete
+// its own scope root.
+machine check_scope(
+    engine: @|eng|::Engine,
+    backing: @[u8],
+    root: u8,
+    r: |wire|::Request
+) -> ScopeOutcome reaches none {
+    let subjects: |wire|::Subjects = |wire|::request_subjects(r);
+    check_slot(engine, backing, root, r, subjects, 0u64)
+
+    machine check_slot(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        subjects: |wire|::Subjects,
+        si: u64
+    ) -> ScopeOutcome
+    requires si <= 2u64
+    reaches none
+    terminates by si -> |nat|::Nat::IncreasingTo(2u64) {
+        transition si < 2u64 {
+            true -> inspect_slot(engine, backing, root, r, subjects, si),
+            _ -> (ScopeOutcome::Allowed)
+        }
+    }
+    machine inspect_slot(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        subjects: |wire|::Subjects,
+        si: u64
+    ) -> ScopeOutcome
+    requires si < 2u64
+    reaches none
+    terminates by si -> |nat|::Nat::IncreasingTo(2u64) {
+        let scope: u64 = r.scopes[si];
+        transition scope == 0u64 {
+            true -> check_slot(engine, backing, root, r, subjects, si + 1u64),
+            _ -> check_root_mutation(engine, backing, root, r, subjects, si, scope)
+        }
+    }
+    machine check_root_mutation(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        subjects: |wire|::Subjects,
+        si: u64,
+        scope: u64
+    ) -> ScopeOutcome
+    requires si < 2u64
+    reaches none
+    terminates by si -> |nat|::Nat::IncreasingTo(2u64) {
+        let mutates_root: bool = (r.op == |wire|::PUBLISH || r.op == |wire|::DELETE || r.op == |wire|::SET_METADATA)
+            && r.object == scope;
+        transition mutates_root {
+            true -> (ScopeOutcome::Refused { status: |user|::DENIED }),
+            _ -> check_subjects(engine, backing, root, r, subjects, si, scope)
+        }
+    }
+    machine check_subjects(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        subjects: |wire|::Subjects,
+        si: u64,
+        scope: u64
+    ) -> ScopeOutcome
+    requires si < 2u64
+    reaches none
+    terminates by si -> |nat|::Nat::IncreasingTo(2u64) {
+        let sub_res: ScopeOutcome = verify_all_subjects(engine, backing, root, subjects, scope);
+        transition sub_res {
+            ScopeOutcome::Allowed -> check_slot(engine, backing, root, r, subjects, si + 1u64),
+            ScopeOutcome::Refused { status } -> (ScopeOutcome::Refused { status: status }),
+            ScopeOutcome::Fatal { error } -> (ScopeOutcome::Fatal { error: error })
+        }
+    }
+    machine verify_all_subjects(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        subjects: |wire|::Subjects,
+        scope: u64
+    ) -> ScopeOutcome reaches none {
+        transition subjects.count <= 2u64 {
+            true -> sub_loop(engine, backing, root, subjects, scope, 0u64, subjects.count),
+            _ -> (ScopeOutcome::Refused { status: |user|::INVALID_ARGUMENT })
+        }
+    }
+    machine sub_loop(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        subjects: |wire|::Subjects,
+        scope: u64,
+        idx: u64,
+        count: u64
+    ) -> ScopeOutcome
+    requires idx <= count && count <= 2u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition idx < count {
+            true -> check_one_sub(engine, backing, root, subjects, scope, idx, count),
+            _ -> (ScopeOutcome::Allowed)
+        }
+    }
+    machine check_one_sub(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        subjects: |wire|::Subjects,
+        scope: u64,
+        idx: u64,
+        count: u64
+    ) -> ScopeOutcome
+    requires idx < count && count <= 2u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let w: |db_ops|::BoolOutcome = |db_store|::store_within(engine, backing, root, subjects.ids[idx], scope);
+        transition w {
+            |db_ops|::BoolOutcome::Ok { value } -> after_within(engine, backing, root, subjects, scope, idx, count, value),
+            |db_ops|::BoolOutcome::Err { error } -> map_within_err(error)
+        }
+    }
+    machine after_within(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        subjects: |wire|::Subjects,
+        scope: u64,
+        idx: u64,
+        count: u64,
+        inside: bool
+    ) -> ScopeOutcome
+    requires idx < count && count <= 2u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition inside {
+            true -> sub_loop(engine, backing, root, subjects, scope, idx + 1u64, count),
+            _ -> (ScopeOutcome::Refused { status: |user|::DENIED })
+        }
+    }
+    machine map_within_err(error: |db_err|::StoreError) -> ScopeOutcome reaches none {
+        transition error {
+            |db_err|::StoreError::Missing -> (ScopeOutcome::Refused { status: |user|::DENIED }),
+            _ -> from_status(status_code(error))
+        }
+    }
+    machine from_status(s: StatusOutcome) -> ScopeOutcome reaches none {
+        transition s {
+            StatusOutcome::Code { status } -> (ScopeOutcome::Refused { status: status }),
+            StatusOutcome::Fatal { error } -> (ScopeOutcome::Fatal { error: error })
+        }
+    }
+}
+
+// Run automatic collection under quota pressure before a mutation.
+// Workspace exhaustion skips this turn without failing the write.
+machine collect_before_write(
+    engine: @mutable |eng|::Engine,
+    backing: @mutable [u8],
+    root: u8
+) -> |db_ops|::UnitOutcome reaches none {
+    let p: |db_coll|::PressureOutcome = |db_coll|::store_collect_under_pressure(engine, backing, root);
+    transition p {
+        |db_coll|::PressureOutcome::Skipped -> (|db_ops|::UnitOutcome::Ok),
+        |db_coll|::PressureOutcome::Collected { collection } -> (|db_ops|::UnitOutcome::Ok),
+        |db_coll|::PressureOutcome::Err { error } -> filter_workspace(error)
+    }
+    machine filter_workspace(error: |db_err|::StoreError) -> |db_ops|::UnitOutcome reaches none {
+        transition error {
+            |db_err|::StoreError::Workspace -> (|db_ops|::UnitOutcome::Ok),
+            _ -> (|db_ops|::UnitOutcome::Err { error: error })
+        }
+    }
+}
+
+machine describe_object(obj: |db_rec|::Object) -> [u8; 64] reaches none {
+    |wire|::reply_encode(|wire|::Reply {
+        object: obj.id,
+        revision: obj.head.revision,
+        length: obj.head.len,
+        extra: 0u64,
+    })
+}
+
+machine copy_tail32(pkt: @mutable [u8; 64], src: @[u8; 32]) reaches none {
+    loop_c(pkt, src, 0u64)
+    machine loop_c(pkt: @mutable [u8; 64], src: @[u8; 32], idx: u64)
+    requires idx <= 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        transition idx < 32u64 { true -> step(pkt, src, idx), _ -> done() }
+    }
+    machine step(pkt: @mutable [u8; 64], src: @[u8; 32], idx: u64)
+    requires idx < 32u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+        pkt[32u64 + idx] = src[idx];
+        loop_c(pkt, src, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+// Handle BULK and BULK_PIN replies writing directly into caller-supplied `attachment_out`.
+machine handle_bulk(
+    engine: @|eng|::Engine,
+    backing: @[u8],
+    root: u8,
+    r: |wire|::Request,
+    attachment_out: @mutable [u8]
+) -> ServiceReply reaches none {
+    transition {
+        r.len > |wire|::MAX_BYTES -> (ServiceReply::Packet { packet: |wire|::error(|user|::INVALID_ARGUMENT) }),
+        r.op == |wire|::BULK_PIN && (r.expected == 0u64 || r.len == 0u64 || r.argument >= |wire|::PIN_SLOTS) -> (
+            ServiceReply::Packet { packet: |wire|::error(|user|::INVALID_ARGUMENT) }
+        ),
+        r.op == |wire|::BULK && r.len == 0u64 -> resolve_bulk_len(engine, backing, root, r, attachment_out),
+        _ -> check_len_and_read(engine, backing, root, r, r.len, attachment_out)
+    }
+    machine resolve_bulk_len(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply reaches none {
+        let hr: |db_rec|::HeadOutcome = |db_store|::store_head(engine, backing, root, r.object);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> reply_from_error(error),
+            |db_rec|::HeadOutcome::Valid { head } -> check_rev_offset(engine, backing, root, r, head, attachment_out)
+        }
+    }
+    machine check_rev_offset(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        head: |db_rec|::Head,
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply reaches none {
+        transition {
+            r.expected != 0u64 && head.revision != r.expected -> (ServiceReply::Packet { packet: |wire|::error(|user|::WOULD_BLOCK) }),
+            r.argument > head.len -> (ServiceReply::Packet { packet: |wire|::error(|user|::INVALID_ARGUMENT) }),
+            _ -> check_len_and_read(engine, backing, root, r, head.len - r.argument, attachment_out)
+        }
+    }
+    machine check_len_and_read(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        eff_len: u64,
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply reaches none {
+        transition {
+            eff_len == 0u64 || eff_len > |wire|::MAX_BYTES -> (ServiceReply::Packet { packet: |wire|::error(|user|::INVALID_ARGUMENT) }),
+            attachment_out.length < eff_len -> (ServiceReply::Packet { packet: |wire|::error(|user|::NO_MEMORY) }),
+            _ -> do_read(engine, backing, root, r, eff_len, attachment_out)
+        }
+    }
+    machine do_read(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        eff_len: u64,
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply
+    requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES && attachment_out.length >= eff_len
+    reaches none {
+        transition r.op == |wire|::BULK_PIN {
+            true -> read_pin(engine, backing, root, r, eff_len, attachment_out),
+            _ -> read_plain(engine, backing, root, r, eff_len, attachment_out)
+        }
+    }
+    machine read_pin(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        eff_len: u64,
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply
+    requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES && attachment_out.length >= eff_len
+    reaches none {
+        transition r.argument < |wire|::PIN_SLOTS {
+            true -> finish_read(
+                r.object, eff_len,
+                |db_store|::store_read_pinned(engine, backing, root, r.argument as u8, r.object, r.expected, 0u64, @mutable attachment_out[0..eff_len])
+            ),
+            _ -> (ServiceReply::Packet { packet: |wire|::error(|user|::INVALID_ARGUMENT) })
+        }
+    }
+    machine read_plain(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        eff_len: u64,
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply
+    requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES && attachment_out.length >= eff_len
+    reaches none {
+        finish_read(
+            r.object, eff_len,
+            |db_store|::store_read(engine, backing, root, r.object, r.expected, r.argument, @mutable attachment_out[0..eff_len])
+        )
+    }
+    machine finish_read(obj_id: u64, eff_len: u64, hr: |db_rec|::HeadOutcome) -> ServiceReply reaches none {
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> reply_from_error(error),
+            |db_rec|::HeadOutcome::Valid { head } -> (ServiceReply::Attachment {
+                packet: |wire|::reply_encode(|wire|::Reply {
+                    object: obj_id,
+                    revision: head.revision,
+                    length: head.len,
+                    extra: eff_len,
+                }),
+                len: eff_len,
+            })
+        }
+    }
+}
+
+// Handle ENTRIES listing reply packing up to 51 Entry rows (80 bytes each) into `attachment_out`.
+machine handle_entries(
+    engine: @|eng|::Engine,
+    backing: @[u8],
+    root: u8,
+    r: |wire|::Request,
+    attachment_out: @mutable [u8]
+) -> ServiceReply reaches none {
+    transition r.expected != 0u64 || r.len != 0u64 {
+        true -> (ServiceReply::Packet { packet: |wire|::error(|user|::INVALID_ARGUMENT) }),
+        _ -> query_entries(engine, backing, root, r, attachment_out)
+    }
+    machine query_entries(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply reaches none {
+        let mutable rows: [|entry|::Entry; 51];
+        let listed: |db_ops|::U64Outcome = |db_store|::store_entries(engine, backing, root, r.object, r.argument, @mutable rows[..]);
+        transition listed {
+            |db_ops|::U64Outcome::Err { error } -> reply_from_error(error),
+            |db_ops|::U64Outcome::Ok { value } -> pack_entries(r.argument, @rows, value, attachment_out)
+        }
+    }
+    machine pack_entries(
+        after: u64,
+        rows: @[|entry|::Entry; 51],
+        count: u64,
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply reaches none {
+        transition {
+            count == 0u64 -> (ServiceReply::Packet {
+                packet: |wire|::pack([0u64, 0u64, after, 0u64, 0u64, 0u64, 0u64, 0u64])
+            }),
+            count > 51u64 -> (ServiceReply::Fatal { error: |db_err|::StoreError::Corrupt }),
+            _ -> encode_rows(rows, count, attachment_out)
+        }
+    }
+    machine encode_rows(
+        rows: @[|entry|::Entry; 51],
+        count: u64,
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply
+    requires count >= 1u64 && count <= 51u64
+    reaches none {
+        let bytes_needed: u64 = count * |entry|::ENTRY_BYTES;
+        transition attachment_out.length < bytes_needed {
+            true -> (ServiceReply::Packet { packet: |wire|::error(|user|::NO_MEMORY) }),
+            _ -> write_all_rows(rows, count, bytes_needed, attachment_out)
+        }
+    }
+    machine write_all_rows(
+        rows: @[|entry|::Entry; 51],
+        count: u64,
+        bytes_needed: u64,
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply
+    requires count >= 1u64 && count <= 51u64
+    reaches none {
+        loop_write(rows, 0u64, count, attachment_out);
+        let last_id: u64 = rows[count - 1u64].object;
+        ServiceReply::Attachment {
+            packet: |wire|::pack([0u64, count, last_id, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            len: bytes_needed,
+        }
+    }
+    machine loop_write(rows: @[|entry|::Entry; 51], idx: u64, count: u64, out: @mutable [u8])
+    requires idx <= count && count <= 51u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        transition idx < count {
+            true -> write_one(rows, idx, count, out),
+            _ -> done()
+        }
+    }
+    machine write_one(rows: @[|entry|::Entry; 51], idx: u64, count: u64, out: @mutable [u8])
+    requires idx < count && count <= 51u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+        let enc: [u8; 80] = |entry|::encode_entry(@rows[idx]);
+        copy80(out, idx * 80u64, @enc[..]);
+        loop_write(rows, idx + 1u64, count, out)
+    }
+    machine copy80(out: @mutable [u8], dst_off: u64, src: @[u8]) reaches none {
+        transition dst_off <= 4000u64 && out.length >= 80u64 && dst_off <= out.length - 80u64 && src.length == 80u64 {
+            true -> do_copy80(out, dst_off, src),
+            _ -> done()
+        }
+    }
+    machine do_copy80(out: @mutable [u8], dst_off: u64, src: @[u8])
+    requires dst_off <= 4000u64 && out.length >= 80u64 && dst_off <= out.length - 80u64 && src.length == 80u64
+    reaches none {
+        |db_ops|::copy_bytes(out, dst_off, src, 0u64, 80u64);
+    }
+    machine done() reaches none {}
+}
+
+// Handle METADATA, SET_METADATA, LOOKUP, FILTER, and attachment-bearing COPY / COPY_TREE.
+machine dispatch_hierarchy(
+    engine: @mutable |eng|::Engine,
+    backing: @mutable [u8],
+    root: u8,
+    r: |wire|::Request,
+    has_attachment: bool,
+    attachment_in: @[u8]
+) -> DispatchOutcome reaches none {
+    transition r.op == |wire|::METADATA {
+        true -> do_metadata(engine, backing, root, r, has_attachment),
+        _ -> check_page_attachment(engine, backing, root, r, has_attachment, attachment_in)
+    }
+    machine do_metadata(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        has_attachment: bool
+    ) -> DispatchOutcome reaches none {
+        transition has_attachment || r.expected != 0u64 || r.len != 0u64 || r.argument > 1u64 {
+            true -> (DispatchOutcome::Err { error: |db_err|::StoreError::Invalid }),
+            _ -> fetch_meta(engine, backing, root, r)
+        }
+    }
+    machine fetch_meta(engine: @|eng|::Engine, backing: @[u8], root: u8, r: |wire|::Request) -> DispatchOutcome reaches none {
+        let mr: |db_store|::MetadataHeadOutcome = |db_store|::store_metadata(engine, backing, root, r.object);
+        transition mr {
+            |db_store|::MetadataHeadOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_store|::MetadataHeadOutcome::Ok { head, metadata } -> encode_meta_reply(head.revision, r.argument, metadata)
+        }
+    }
+    machine encode_meta_reply(rev: u64, arg: u64, meta: |metadata|::Metadata) -> DispatchOutcome reaches none {
+        let mutable pkt: [u8; 64] = |wire|::pack([0u64, rev, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition arg == 0u64 {
+            true -> put_name(@mutable pkt, @meta.name),
+            _ -> put_media(@mutable pkt, @meta.media_type)
+        }
+    }
+    machine put_name(pkt: @mutable [u8; 64], field: @[u8; 32]) -> DispatchOutcome reaches none {
+        copy_tail32(pkt, field);
+        DispatchOutcome::Packet { packet: copy64(pkt) }
+    }
+    machine put_media(pkt: @mutable [u8; 64], field: @[u8; 32]) -> DispatchOutcome reaches none {
+        copy_tail32(pkt, field);
+        DispatchOutcome::Packet { packet: copy64(pkt) }
+    }
+    machine copy64(src: @[u8; 64]) -> [u8; 64] reaches none {
+        let mutable out: [u8; 64];
+        loop_c(@mutable out, src, 0u64);
+        out
+        machine loop_c(out: @mutable [u8; 64], src: @[u8; 64], idx: u64)
+        requires idx <= 64u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+            transition idx < 64u64 { true -> step(out, src, idx), _ -> done() }
+        }
+        machine step(out: @mutable [u8; 64], src: @[u8; 64], idx: u64)
+        requires idx < 64u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+            out[idx] = src[idx];
+            loop_c(out, src, idx + 1u64)
+        }
+        machine done() reaches none {}
+    }
+
+    machine check_page_attachment(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        has_attachment: bool,
+        attachment_in: @[u8]
+    ) -> DispatchOutcome reaches none {
+        transition !has_attachment || attachment_in.length != 4096u64 || r.len > |metadata|::PATH_BYTES {
+            true -> (DispatchOutcome::Err { error: |db_err|::StoreError::Invalid }),
+            _ -> route_attached(engine, backing, root, r, @attachment_in[0..r.len])
+        }
+    }
+    machine route_attached(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        bytes: @[u8]
+    ) -> DispatchOutcome reaches none {
+        transition {
+            r.op == |wire|::SET_METADATA && r.argument == 0u64 && r.len == |metadata|::BYTES -> do_set_meta(engine, backing, root, r, bytes),
+            r.op == |wire|::LOOKUP && r.expected == 0u64 && r.argument == 0u64 -> do_lookup(engine, backing, root, r, bytes),
+            r.op == |wire|::FILTER && r.expected == 0u64 -> do_filter(engine, backing, root, r, bytes),
+            r.op == |wire|::COPY -> do_copy_named(engine, backing, root, r, bytes),
+            r.op == |wire|::COPY_TREE -> do_copy_tree_named(engine, backing, root, r, bytes),
+            _ -> (DispatchOutcome::Err { error: |db_err|::StoreError::Invalid })
+        }
+    }
+    machine do_set_meta(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        bytes: @[u8]
+    ) -> DispatchOutcome reaches none {
+        let dec: |metadata|::MetadataOutcome = |metadata|::decode(bytes);
+        transition dec {
+            |metadata|::MetadataOutcome::Invalid -> (DispatchOutcome::Err { error: |db_err|::StoreError::Invalid }),
+            |metadata|::MetadataOutcome::Valid { value } -> wrap_obj(
+                |db_store|::store_set_metadata(engine, backing, root, r.object, r.expected, value)
+            )
+        }
+    }
+    machine do_lookup(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        bytes: @[u8]
+    ) -> DispatchOutcome reaches none {
+        let lr: |db_ops|::U64Outcome = |db_store|::store_lookup(engine, backing, root, r.object, bytes);
+        transition lr {
+            |db_ops|::U64Outcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::U64Outcome::Ok { value } -> (DispatchOutcome::Packet {
+                packet: |wire|::reply_encode(|wire|::Reply {
+                    object: value,
+                    revision: 0u64,
+                    length: 0u64,
+                    extra: 0u64,
+                })
+            })
+        }
+    }
+    machine do_filter(
+        engine: @|eng|::Engine,
+        backing: @[u8],
+        root: u8,
+        r: |wire|::Request,
+        bytes: @[u8]
+    ) -> DispatchOutcome reaches none {
+        let mutable ids: [u64; 6];
+        let fr: |db_ops|::U64Outcome = |db_store|::store_filter(engine, backing, root, r.object, bytes, r.argument, @mutable ids[..]);
+        transition fr {
+            |db_ops|::U64Outcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::U64Outcome::Ok { value } -> (DispatchOutcome::Packet {
+                packet: |wire|::pack([0u64, value, ids[0u64], ids[1u64], ids[2u64], ids[3u64], ids[4u64], ids[5u64]])
+            })
+        }
+    }
+    machine do_copy_named(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        bytes: @[u8]
+    ) -> DispatchOutcome reaches none {
+        wrap_obj(|db_store|::store_copy_named(engine, backing, root, r.object, r.expected, r.argument, bytes))
+    }
+    machine do_copy_tree_named(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        bytes: @[u8]
+    ) -> DispatchOutcome reaches none {
+        wrap_obj(|db_store|::store_copy_tree_named(engine, backing, root, r.object, r.expected, r.argument, bytes))
+    }
+    machine wrap_obj(or: |db_ops|::ObjectOutcome) -> DispatchOutcome reaches none {
+        transition or {
+            |db_ops|::ObjectOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::ObjectOutcome::Ok { object } -> (DispatchOutcome::Packet { packet: describe_object(object) })
+        }
+    }
+}
+
+// Handle all non-BULK / non-ENTRIES client requests after deadline and scope checks.
+machine dispatch_request(
+    engine: @mutable |eng|::Engine,
+    backing: @mutable [u8],
+    root: u8,
+    r: |wire|::Request,
+    has_attachment: bool,
+    attachment_in: @[u8]
+) -> DispatchOutcome reaches none {
+    let is_hier: bool = r.op == |wire|::METADATA || r.op == |wire|::SET_METADATA
+        || r.op == |wire|::LOOKUP || r.op == |wire|::FILTER
+        || ((r.op == |wire|::COPY || r.op == |wire|::COPY_TREE) && has_attachment);
+    transition is_hier {
+        true -> run_hier(engine, backing, root, r, has_attachment, attachment_in),
+        _ -> route_core(engine, backing, root, r, has_attachment, attachment_in)
+    }
+
+    machine run_hier(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        has_attachment: bool,
+        attachment_in: @[u8]
+    ) -> DispatchOutcome reaches none {
+        let mutates: bool = r.op == |wire|::SET_METADATA || r.op == |wire|::COPY || r.op == |wire|::COPY_TREE;
+        transition mutates {
+            true -> collect_then_hier(engine, backing, root, r, has_attachment, attachment_in),
+            _ -> dispatch_hierarchy(engine, backing, root, r, has_attachment, attachment_in)
+        }
+    }
+    machine collect_then_hier(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        has_attachment: bool,
+        attachment_in: @[u8]
+    ) -> DispatchOutcome reaches none {
+        let c: |db_ops|::UnitOutcome = collect_before_write(engine, backing, root);
+        transition c {
+            |db_ops|::UnitOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> dispatch_hierarchy(engine, backing, root, r, has_attachment, attachment_in)
+        }
+    }
+
+    machine route_core(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        has_attachment: bool,
+        attachment_in: @[u8]
+    ) -> DispatchOutcome reaches none {
+        let plain: bool = !has_attachment;
+        transition {
+            r.op == |wire|::HEAD && plain && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64 -> do_head(engine, backing, root, r),
+            r.op == |wire|::READ && plain && r.len <= |wire|::READ_BYTES -> do_read(engine, backing, root, r),
+            (r.op == |wire|::PUBLISH || r.op == |wire|::CREATE_NAMED) && (r.object == 0u64 || r.argument == 0u64) -> do_publish(engine, backing, root, r, has_attachment, attachment_in),
+            r.op == |wire|::COPY && plain && r.len == 0u64 -> do_copy(engine, backing, root, r),
+            r.op == |wire|::COPY_TREE && plain && r.len == 0u64 -> do_copy_tree(engine, backing, root, r),
+            r.op == |wire|::DELETE && plain && r.argument == 0u64 && r.len == 0u64 -> do_delete(engine, backing, root, r),
+            r.op == |wire|::LIST && plain && r.expected == 0u64 && r.len == 0u64 -> do_list(engine, backing, root, r),
+            (r.op == |wire|::PIN || r.op == |wire|::RELEASE) && plain && r.len == 0u64 && r.argument < |wire|::PIN_SLOTS -> do_pin_release(engine, backing, root, r),
+            r.op == |wire|::COLLECT && plain && r.object == 0u64 && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64 -> do_collect(engine, backing, root),
+            _ -> (DispatchOutcome::Err { error: |db_err|::StoreError::Invalid })
+        }
+    }
+    machine do_head(engine: @|eng|::Engine, backing: @[u8], root: u8, r: |wire|::Request) -> DispatchOutcome reaches none {
+        let hr: |db_rec|::HeadOutcome = |db_store|::store_head(engine, backing, root, r.object);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_rec|::HeadOutcome::Valid { head } -> (DispatchOutcome::Packet {
+                packet: describe_object(|db_rec|::Object { id: r.object, head: head })
+            })
+        }
+    }
+    machine do_read(engine: @|eng|::Engine, backing: @[u8], root: u8, r: |wire|::Request) -> DispatchOutcome
+    requires r.len <= |wire|::READ_BYTES
+    reaches none {
+        let mutable buf: [u8; 32];
+        let hr: |db_rec|::HeadOutcome = |db_store|::store_read(engine, backing, root, r.object, r.expected, r.argument, @mutable buf[0..r.len]);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_rec|::HeadOutcome::Valid { head } -> finish_read_pkt(r.object, head, @buf)
+        }
+    }
+    machine finish_read_pkt(obj_id: u64, head: |db_rec|::Head, buf: @[u8; 32]) -> DispatchOutcome reaches none {
+        let mutable pkt: [u8; 64] = describe_object(|db_rec|::Object { id: obj_id, head: head });
+        copy_tail32(@mutable pkt, buf);
+        DispatchOutcome::Packet { packet: pkt }
+    }
+    machine do_publish(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        has_attachment: bool,
+        attachment_in: @[u8]
+    ) -> DispatchOutcome reaches none {
+        transition {
+            r.op == |wire|::CREATE_NAMED && (r.object != 0u64 || r.expected != 0u64 || r.len < |metadata|::BYTES) -> (
+                DispatchOutcome::Err { error: |db_err|::StoreError::Invalid }
+            ),
+            r.len > |wire|::MAX_BYTES -> (DispatchOutcome::Err { error: |db_err|::StoreError::TooLarge }),
+            has_attachment -> check_attached_pub(engine, backing, root, r, attachment_in),
+            r.len == 0u64 -> run_empty_pub(engine, backing, root, r),
+            _ -> (DispatchOutcome::Err { error: |db_err|::StoreError::Invalid })
+        }
+    }
+    machine check_attached_pub(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        attachment_in: @[u8]
+    ) -> DispatchOutcome
+    requires r.len <= |wire|::MAX_BYTES
+    reaches none {
+        transition attachment_in.length > |wire|::MAX_BYTES || attachment_in.length < r.len {
+            true -> (DispatchOutcome::Err { error: |db_err|::StoreError::Invalid }),
+            _ -> collect_and_pub(engine, backing, root, r, @attachment_in[0..r.len])
+        }
+    }
+    machine run_empty_pub(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request
+    ) -> DispatchOutcome reaches none {
+        let empty: [u8; 0] = [];
+        collect_and_pub(engine, backing, root, r, @empty[..])
+    }
+    machine collect_and_pub(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        bytes: @[u8]
+    ) -> DispatchOutcome reaches none {
+        let c: |db_ops|::UnitOutcome = collect_before_write(engine, backing, root);
+        transition c {
+            |db_ops|::UnitOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> execute_pub(engine, backing, root, r, bytes)
+        }
+    }
+    machine execute_pub(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        bytes: @[u8]
+    ) -> DispatchOutcome reaches none {
+        transition r.op == |wire|::CREATE_NAMED {
+            true -> exec_create_named(engine, backing, root, r, bytes),
+            _ -> wrap_obj(|db_store|::store_publish(engine, backing, root, r.object, r.expected, bytes, r.argument))
+        }
+    }
+    machine exec_create_named(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        bytes: @[u8]
+    ) -> DispatchOutcome reaches none {
+        transition bytes.length < |metadata|::BYTES {
+            true -> (DispatchOutcome::Err { error: |db_err|::StoreError::Invalid }),
+            _ -> decode_and_create(engine, backing, root, r, bytes)
+        }
+    }
+    machine decode_and_create(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        bytes: @[u8]
+    ) -> DispatchOutcome
+    requires bytes.length >= 64u64
+    reaches none {
+        let dec: |metadata|::MetadataOutcome = |metadata|::decode(@bytes[0..64]);
+        transition dec {
+            |metadata|::MetadataOutcome::Invalid -> (DispatchOutcome::Err { error: |db_err|::StoreError::Invalid }),
+            |metadata|::MetadataOutcome::Valid { value } -> wrap_obj(
+                |db_store|::store_create_named(engine, backing, root, r.argument, value, @bytes[64..bytes.length])
+            )
+        }
+    }
+    machine do_copy(engine: @mutable |eng|::Engine, backing: @mutable [u8], root: u8, r: |wire|::Request) -> DispatchOutcome reaches none {
+        let c: |db_ops|::UnitOutcome = collect_before_write(engine, backing, root);
+        transition c {
+            |db_ops|::UnitOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> wrap_obj(|db_store|::store_copy(engine, backing, root, r.object, r.expected, r.argument))
+        }
+    }
+    machine do_copy_tree(engine: @mutable |eng|::Engine, backing: @mutable [u8], root: u8, r: |wire|::Request) -> DispatchOutcome reaches none {
+        let c: |db_ops|::UnitOutcome = collect_before_write(engine, backing, root);
+        transition c {
+            |db_ops|::UnitOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> wrap_obj(|db_store|::store_copy_tree(engine, backing, root, r.object, r.expected, r.argument))
+        }
+    }
+    machine do_delete(engine: @mutable |eng|::Engine, backing: @mutable [u8], root: u8, r: |wire|::Request) -> DispatchOutcome reaches none {
+        let dr: |db_ops|::UnitOutcome = |db_store|::store_delete(engine, backing, root, r.object, r.expected);
+        transition dr {
+            |db_ops|::UnitOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> zero_pkt()
+        }
+    }
+    machine do_list(engine: @|eng|::Engine, backing: @[u8], root: u8, r: |wire|::Request) -> DispatchOutcome reaches none {
+        let mutable ids: [u64; 6];
+        let lr: |db_ops|::U64Outcome = |db_store|::store_list(engine, backing, root, r.object, r.argument, @mutable ids[..]);
+        transition lr {
+            |db_ops|::U64Outcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::U64Outcome::Ok { value } -> (DispatchOutcome::Packet {
+                packet: |wire|::pack([0u64, value, ids[0u64], ids[1u64], ids[2u64], ids[3u64], ids[4u64], ids[5u64]])
+            })
+        }
+    }
+    machine do_pin_release(engine: @mutable |eng|::Engine, backing: @mutable [u8], root: u8, r: |wire|::Request) -> DispatchOutcome
+    requires r.argument < |wire|::PIN_SLOTS
+    reaches none {
+        let res: |db_ops|::UnitOutcome = run_pr(engine, backing, root, r);
+        transition res {
+            |db_ops|::UnitOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> zero_pkt()
+        }
+        machine run_pr(engine: @mutable |eng|::Engine, backing: @mutable [u8], root: u8, r: |wire|::Request) -> |db_ops|::UnitOutcome
+        requires r.argument < |wire|::PIN_SLOTS
+        reaches none {
+            transition r.op == |wire|::PIN {
+                true -> (|db_coll|::store_pin(engine, backing, root, r.object, r.expected, r.argument as u8)),
+                _ -> (|db_coll|::store_release(engine, backing, root, r.object, r.expected, r.argument as u8))
+            }
+        }
+    }
+    machine do_collect(engine: @mutable |eng|::Engine, backing: @mutable [u8], root: u8) -> DispatchOutcome reaches none {
+        let cr: |db_coll|::CollectionOutcome = |db_coll|::store_collect(engine, backing, root);
+        transition cr {
+            |db_coll|::CollectionOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_coll|::CollectionOutcome::Ok { collection } -> (DispatchOutcome::Packet {
+                packet: |wire|::pack([
+                    0u64,
+                    collection.removed,
+                    collection.charged,
+                    bool_u64(collection.more),
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64
+                ])
+            })
+        }
+    }
+    machine bool_u64(b: bool) -> u64 reaches none {
+        transition b { true -> (1u64), _ -> (0u64) }
+    }
+    machine zero_pkt() -> DispatchOutcome reaches none {
+        let z: [u8; 64];
+        DispatchOutcome::Packet { packet: z }
+    }
+    machine wrap_obj(or: |db_ops|::ObjectOutcome) -> DispatchOutcome reaches none {
+        transition or {
+            |db_ops|::ObjectOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
+            |db_ops|::ObjectOutcome::Ok { object } -> (DispatchOutcome::Packet { packet: describe_object(object) })
+        }
+    }
+}
+
+// Top-level pure-Omega storage service client request entry point.
+public machine handle_request(
+    engine: @mutable |eng|::Engine,
+    backing: @mutable [u8],
+    root: u8,
+    now: u64,
+    request_bytes: @[u8],
+    has_attachment: bool,
+    attachment_in: @[u8],
+    attachment_out: @mutable [u8]
+) -> ServiceReply reaches none {
+    let dec: |wire|::RequestResult = |wire|::request_decode(request_bytes);
+    transition dec {
+        |wire|::RequestResult::Invalid -> (ServiceReply::Packet { packet: |wire|::error(|user|::INVALID_ARGUMENT) }),
+        |wire|::RequestResult::Valid { request } -> check_deadline(engine, backing, root, now, request, has_attachment, attachment_in, attachment_out)
+    }
+    machine check_deadline(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        now: u64,
+        r: |wire|::Request,
+        has_attachment: bool,
+        attachment_in: @[u8],
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply reaches none {
+        transition deadline_reached(now, r.deadline) {
+            true -> (ServiceReply::Packet { packet: |wire|::error(|user|::TIMED_OUT) }),
+            _ -> authorize(engine, backing, root, r, has_attachment, attachment_in, attachment_out)
+        }
+    }
+    machine authorize(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        has_attachment: bool,
+        attachment_in: @[u8],
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply reaches none {
+        let sc: ScopeOutcome = check_scope(engine, backing, root, r);
+        transition sc {
+            ScopeOutcome::Refused { status } -> (ServiceReply::Packet { packet: |wire|::error(status) }),
+            ScopeOutcome::Fatal { error } -> (ServiceReply::Fatal { error: error }),
+            ScopeOutcome::Allowed -> route(engine, backing, root, r, has_attachment, attachment_in, attachment_out)
+        }
+    }
+    machine route(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        r: |wire|::Request,
+        has_attachment: bool,
+        attachment_in: @[u8],
+        attachment_out: @mutable [u8]
+    ) -> ServiceReply reaches none {
+        transition {
+            (r.op == |wire|::BULK || r.op == |wire|::BULK_PIN) && !has_attachment -> handle_bulk(engine, backing, root, r, attachment_out),
+            r.op == |wire|::ENTRIES && !has_attachment -> handle_entries(engine, backing, root, r, attachment_out),
+            _ -> finish_dispatch(dispatch_request(engine, backing, root, r, has_attachment, attachment_in))
+        }
+    }
+    machine finish_dispatch(d: DispatchOutcome) -> ServiceReply reaches none {
+        transition d {
+            DispatchOutcome::Packet { packet } -> (ServiceReply::Packet { packet: packet }),
+            DispatchOutcome::Err { error } -> reply_from_error(error)
+        }
+    }
+}
