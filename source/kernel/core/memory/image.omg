@@ -1,0 +1,165 @@
+// Physical kernel image section permissions independent of executable format
+// and paging encoding, matching source-rs/kernel/arch/memory/image.rs.
+use {omega}/language/core/nat.omg;
+
+public const PAGE: u64 = 4096u64;
+public const MAX_IMAGE_SECTIONS: u64 = 16u64;
+public const MAX_U64: u64 = 0xffffffffffffffffu64;
+
+public data ImageRange [copy] {
+    base: u64;
+    bytes: u64;
+}
+
+public data Permissions [copy] {
+    writable: bool;
+    executable: bool;
+}
+
+public data ImageSection [copy] {
+    range: ImageRange;
+    permissions: Permissions;
+}
+
+public data KernelImage [copy] {
+    range: ImageRange;
+    count: u64;
+    sections: [ImageSection; 16];
+}
+
+public data KernelImageOutcome [copy] {
+    case Ok(image: KernelImage);
+    case InvalidImage;
+}
+
+public data PermissionsOutcome [copy] {
+    case Some(permissions: Permissions);
+    case None;
+}
+
+public machine empty_section() -> ImageSection reaches none {
+    ImageSection {
+        range: ImageRange { base: 0u64, bytes: 0u64 },
+        permissions: Permissions { writable: false, executable: false },
+    }
+}
+
+machine valid_range(r: ImageRange) -> bool reaches none {
+    r.base != 0u64
+        && r.bytes != 0u64
+        && (r.base & (PAGE - 1u64)) == 0u64
+        && (r.bytes & (PAGE - 1u64)) == 0u64
+        && r.bytes <= MAX_U64 - r.base
+}
+
+machine sat_add(a: u64, b: u64) -> u64 reaches none {
+    transition b <= MAX_U64 - a {
+        true -> (a + b),
+        _ -> (MAX_U64)
+    }
+}
+
+// Require page-separated, ordered sections inside `range` and reject W^X violations.
+public machine kernel_image_new(range: ImageRange, sections: @[ImageSection]) -> KernelImageOutcome reaches none {
+    transition {
+        !valid_range(range) || range.bytes > MAX_U64 - range.base || sections.length == 0u64 || sections.length > MAX_IMAGE_SECTIONS -> (KernelImageOutcome::InvalidImage),
+        _ -> build(range, sections)
+    }
+    machine build(range: ImageRange, sections: @[ImageSection]) -> KernelImageOutcome
+    requires sections.length >= 1u64 && sections.length <= MAX_IMAGE_SECTIONS && range.bytes <= MAX_U64 - range.base
+    reaches none {
+        let mutable out: [ImageSection; 16];
+        let img_end: u64 = range.base + range.bytes;
+        scan(range, img_end, sections, @mutable out, 0u64, range.base)
+    }
+    machine scan(
+        range: ImageRange,
+        img_end: u64,
+        sections: @[ImageSection],
+        out: @mutable [ImageSection; 16],
+        i: u64,
+        prev_end: u64
+    ) -> KernelImageOutcome
+    requires sections.length <= MAX_IMAGE_SECTIONS && i <= sections.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(sections.length) {
+        transition i < sections.length {
+            true -> check_one(range, img_end, sections, out, i, prev_end),
+            _ -> (KernelImageOutcome::Ok { image: KernelImage { range: range, count: sections.length, sections: out } })
+        }
+    }
+    machine check_one(
+        range: ImageRange,
+        img_end: u64,
+        sections: @[ImageSection],
+        out: @mutable [ImageSection; 16],
+        i: u64,
+        prev_end: u64
+    ) -> KernelImageOutcome
+    requires sections.length <= MAX_IMAGE_SECTIONS && i < sections.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(sections.length) {
+        let sec: ImageSection = sections[i];
+        let r: ImageRange = sec.range;
+        transition {
+            !valid_range(r) || r.bytes > MAX_U64 - r.base -> (KernelImageOutcome::InvalidImage),
+            r.base < prev_end || r.base + r.bytes > img_end -> (KernelImageOutcome::InvalidImage),
+            sec.permissions.writable && sec.permissions.executable -> (KernelImageOutcome::InvalidImage),
+            _ -> push(range, img_end, sections, out, i, sec, r.base + r.bytes)
+        }
+    }
+    machine push(
+        range: ImageRange,
+        img_end: u64,
+        sections: @[ImageSection],
+        out: @mutable [ImageSection; 16],
+        i: u64,
+        sec: ImageSection,
+        next_end: u64
+    ) -> KernelImageOutcome
+    requires sections.length <= MAX_IMAGE_SECTIONS && i < sections.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(sections.length) {
+        out[i] = sec;
+        scan(range, img_end, sections, out, i + 1u64, next_end)
+    }
+}
+
+public machine kernel_image_overlaps(img: @KernelImage, base: u64, bytes: u64) -> bool reaches none {
+    let img_end: u64 = sat_add(img.range.base, img.range.bytes);
+    let q_end: u64 = sat_add(base, bytes);
+    base < img_end && img.range.base < q_end
+}
+
+// Headers and inter-section padding are RO/NX. Outside the image returns None.
+public machine kernel_image_permissions(img: @KernelImage, physical: u64) -> PermissionsOutcome reaches none {
+    transition !kernel_image_overlaps(img, physical, 1u64) {
+        true -> (PermissionsOutcome::None),
+        _ -> scan(img, physical, 0u64, clamp_cnt(img.count))
+    }
+    machine clamp_cnt(v: u64) -> u64
+    ensures result <= MAX_IMAGE_SECTIONS
+    reaches none {
+        transition v <= MAX_IMAGE_SECTIONS { true -> (v), _ -> (MAX_IMAGE_SECTIONS) }
+    }
+    machine scan(img: @KernelImage, physical: u64, i: u64, n: u64) -> PermissionsOutcome
+    requires i <= n && n <= MAX_IMAGE_SECTIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        transition i < n {
+            true -> check_s(img, physical, i, n),
+            _ -> (PermissionsOutcome::Some { permissions: Permissions { writable: false, executable: false } })
+        }
+    }
+    machine check_s(img: @KernelImage, physical: u64, i: u64, n: u64) -> PermissionsOutcome
+    requires i < n && n <= MAX_IMAGE_SECTIONS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        let s: ImageSection = img.sections[i];
+        let s_end: u64 = sat_add(s.range.base, s.range.bytes);
+        transition physical >= s.range.base && physical < s_end {
+            true -> (PermissionsOutcome::Some { permissions: s.permissions }),
+            _ -> scan(img, physical, i + 1u64, n)
+        }
+    }
+}
