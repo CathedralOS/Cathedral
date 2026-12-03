@@ -42,3 +42,16 @@ core stack (`cathedral_core_session` over `cathedral_core_scheduler`,
    (16 `Receive` + 8 `Readiness` waiters draining in 3 `COMPLETION_BATCH = 8`
    waves with Readiness-first ordering, data/terminal-before-expiry ties,
    too-small-buffer preservation, and non-consuming readiness observation).
+10. Memory syscall queueing, bounded diagnostic writes, and device/keyboard/
+    disk/display syscalls (`memory_devices.omg`): `MEMORY_PRIVATE_ADDRESS`/
+    `ADDRESS`/`PAGES`/`ALLOCATE`, `WRITE`, leased `DEVICE_*` + IRQ wake,
+    `INPUT_VIRTUAL_POINTER`, `KEYBOARD_READ`/`UNTIL` + `session_keyboard_poll`,
+    `DISK_*`, and 48-byte `DISPLAY_INFO`.
+11. Canonical 93-opcode syscall family router (`classify_syscall`) and
+    trap-entry scheduler (`session_trap_schedule`, `traps.omg`): boot dispatch,
+    non-preempting device IRQ, timer preemption accounting, deferred boot-return
+    arbitration, and user fault withdrawal.
+12. Address-space region-slot ledger (`region_slots.omg`, mirroring
+    `address_space/regions_test.rs`): per-offset collision refusal with atomic
+    rollback and clean retry, malformed frame rejection, in-place sealing, and
+    single-pass unmap compaction preserving unrelated stack entries.
