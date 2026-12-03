@@ -1,0 +1,697 @@
+// Verification tests for clock.omg, queue.omg, telemetry.omg (composed with
+// cathedral_core_scheduler), and retirement.omg (mirroring references_test.rs,
+// retirement_tests/escrow.rs, and retirement_tests/release.rs).
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_core_scheduler}/scheduler.omg as sch;
+use {cathedral_core_scheduler}/shares.omg as shares;
+use {cathedral_core_ipc}/table.omg as itable;
+use {cathedral_core_ipc}/bootstrap.omg as iboot;
+use {cathedral_core_ipc}/channels.omg as ichan;
+use {cathedral_core_ipc}/memory.omg as imem;
+use {cathedral_core_user_tasks}/clock.omg;
+use {cathedral_core_user_tasks}/queue.omg;
+use {cathedral_core_user_tasks}/waits.omg;
+use {cathedral_core_user_tasks}/telemetry.omg as tel;
+use {cathedral_core_user_tasks}/regions.omg;
+use {cathedral_core_user_tasks}/funding.omg;
+use {cathedral_core_user_tasks}/retirement.omg as ret;
+
+machine test_clock_and_queue() -> bool reaches none {
+    // 1. Clock read authority and wrap-safe half-cycle deadlines (`time.rs`).
+    let r02: [u64; 2] = [0u64, 2u64];
+    let r_bad: [u64; 1] = [3u64];
+    let last: u64 = |clock|::MAX_TASKS - 1u64;
+    let r_last: [u64; 1] = [last];
+    let ok_c1: bool = check_clock1(|clock|::clock_new(3u64, @r02[0..2]))
+        && clk_new_err(|clock|::clock_new(3u64, @r_bad[0..1]))
+        && check_clock_last(|clock|::clock_new(|clock|::MAX_TASKS, @r_last[0..1]), last);
+
+    let max64: u64 = 0xffffffffffffffffu64;
+    let half: u64 = |clock|::HALF_CYCLE;
+    let ok_c2: bool = !|clock|::deadline_reached(4u64, 5u64)
+        && |clock|::deadline_reached(5u64, 5u64)
+        && |clock|::deadline_reached(6u64, 5u64)
+        && !|clock|::deadline_reached(max64 - 2u64, 2u64)
+        && !|clock|::deadline_reached(1u64, 2u64)
+        && |clock|::deadline_reached(2u64, 2u64)
+        && |clock|::deadline_reached(0u64, max64)
+        && !|clock|::deadline_valid(7u64, 7u64 +% half)
+        && |clock|::deadline_valid(7u64, 6u64 +% half)
+        && |clock|::deadline_timed_out(10u64, true, 10u64, false)
+        && !|clock|::deadline_timed_out(10u64, true, 10u64, true)
+        && !|clock|::deadline_timed_out(11u64, true, 10u64, true)
+        && !|clock|::deadline_timed_out(11u64, false, 0u64, false);
+
+    // 2. ByteQueue tagged sources, overflow loss, wrap-around, and reset (`queue.rs`).
+    let mutable q: |queue|::ByteQueue = |queue|::queue_new();
+    |queue|::queue_push(@mutable q, 0xfau8);
+    |queue|::queue_push_tagged(@mutable q, 512u16 | 0xfau16);
+    |queue|::queue_push(@mutable q, 0u8);
+    let ok_q1: bool = q_is(|queue|::queue_pop(@mutable q), 0xfau64)
+        && q_is(|queue|::queue_pop(@mutable q), 512u64 | 0xfau64)
+        && q_is(|queue|::queue_pop(@mutable q), 0u64);
+    |queue|::queue_push_tagged(@mutable q, 512u16 | 8u16);
+    |queue|::queue_lose(@mutable q);
+    let ok_q2: bool = q_is(|queue|::queue_pop(@mutable q), |user|::KEYBOARD_LOST)
+        && q_none(|queue|::queue_pop(@mutable q));
+    push_many(@mutable q, 0u64);
+    |queue|::queue_push(@mutable q, 0x4du8);
+    let ok_q3: bool = q_is(|queue|::queue_pop(@mutable q), |user|::KEYBOARD_LOST)
+        && q_none(|queue|::queue_pop(@mutable q))
+        && stream_100(@mutable q, 0u64);
+    |queue|::queue_push(@mutable q, 42u8);
+    |queue|::queue_reset(@mutable q);
+    let ok_q4: bool = q_none(|queue|::queue_pop(@mutable q));
+
+    ok_c1 && ok_c2 && ok_q1 && ok_q2 && ok_q3 && ok_q4
+
+    machine check_clock1(o: |clock|::ClockOutcome) -> bool reaches none {
+        transition o { |clock|::ClockOutcome::Ok { clock } -> run(clock), _ -> (false) }
+        machine run(c0: |clock|::Clock) -> bool reaches none {
+            let mutable c: |clock|::Clock = c0;
+            |clock|::clock_install(@mutable c, 0u64, 1u64);
+            |clock|::clock_install(@mutable c, 2u64, 3u64);
+            let a: bool = ch_err(|clock|::clock_handle(@c, 1u64), |user|::DENIED)
+                && cs_err(|clock|::clock_check(@c, 2u64, 1u64), |user|::BAD_HANDLE);
+            |clock|::clock_install(@mutable c, 0u64, 4u64);
+            a && cs_err(|clock|::clock_check(@c, 0u64, 1u64), |user|::BAD_HANDLE)
+                && cs_ok(|clock|::clock_check(@c, 0u64, 4u64))
+        }
+    }
+    machine check_clock_last(o: |clock|::ClockOutcome, last: u64) -> bool reaches none {
+        transition o { |clock|::ClockOutcome::Ok { clock } -> run(clock, last), _ -> (false) }
+        machine run(c0: |clock|::Clock, last: u64) -> bool reaches none {
+            let mutable c: |clock|::Clock = c0;
+            |clock|::clock_install(@mutable c, last, 7u64);
+            let a: bool = cs_ok(|clock|::clock_check(@c, last, 7u64))
+                && !|clock|::clock_allowed(@c, last -% 8u64);
+            |clock|::clock_allow(@mutable c, last, false);
+            a && !|clock|::clock_allowed(@c, last)
+        }
+    }
+    machine clk_new_err(o: |clock|::ClockOutcome) -> bool reaches none {
+        transition o { |clock|::ClockOutcome::Err { code } -> (true), _ -> (false) }
+    }
+    machine ch_err(o: |clock|::ClockHandleOutcome, want: u64) -> bool reaches none {
+        transition o { |clock|::ClockHandleOutcome::Err { code } -> (code == want), _ -> (false) }
+    }
+    machine cs_ok(o: |clock|::ClockStatus) -> bool reaches none {
+        transition o { |clock|::ClockStatus::Ok -> (true), _ -> (false) }
+    }
+    machine cs_err(o: |clock|::ClockStatus, want: u64) -> bool reaches none {
+        transition o { |clock|::ClockStatus::Err { code } -> (code == want), _ -> (false) }
+    }
+    machine q_is(o: |queue|::PopByteOutcome, want: u64) -> bool reaches none {
+        transition o { |queue|::PopByteOutcome::Some { value } -> (value == want), _ -> (false) }
+    }
+    machine q_none(o: |queue|::PopByteOutcome) -> bool reaches none {
+        transition o { |queue|::PopByteOutcome::None -> (true), _ -> (false) }
+    }
+    machine push_many(q: @mutable |queue|::ByteQueue, i: u64)
+    requires i <= 65u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(65u64) {
+        transition i < 65u64 { true -> step(q, i), _ -> done() }
+        machine step(q: @mutable |queue|::ByteQueue, i: u64)
+        requires i < 65u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(65u64) {
+            |queue|::queue_push(q, 0xe0u8);
+            push_many(q, i + 1u64)
+        }
+    }
+    machine stream_100(q: @mutable |queue|::ByteQueue, i: u64) -> bool
+    requires i <= 100u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(100u64) {
+        transition i < 100u64 { true -> step(q, i), _ -> (true) }
+        machine step(q: @mutable |queue|::ByteQueue, i: u64) -> bool
+        requires i < 100u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(100u64) {
+            |queue|::queue_push(q, i as u8);
+            transition q_is(|queue|::queue_pop(q), i) {
+                true -> stream_100(q, i + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+    machine done() reaches none {}
+}
+
+machine test_telemetry() -> bool reaches none {
+    // 1. CPU ceiling delays selection after wait ready (`timing/tests.rs` test 1).
+    let mutable sched: |sch|::Scheduler = |sch|::scheduler_new(1u64);
+    let mutable t: |tel|::Timing;
+    let lims: [u64; 1] = [20000u64];
+    let ok1a: bool = |tel|::timing_init(@mutable t, 1u64)
+        && |sch|::scheduler_configure_cpu(@mutable sched, @lims[0..1]);
+    _ = |sch|::scheduler_account_cpu(@mutable sched, 0u64);
+    _ = |sch|::scheduler_admit(@mutable sched, 0u64);
+    let ok1b: bool = slot_val(|sch|::scheduler_advance(@mutable sched, |sch|::Event::Yield, 0u64, true), 0u64);
+    _ = |sch|::scheduler_account_cpu(@mutable sched, 35000u64);
+    _ = |sch|::scheduler_park(@mutable sched, |sch|::Event::Block, 0u64);
+    |sch|::scheduler_unblock(@mutable sched, 0u64);
+    let ok1c: bool = |tel|::timing_wait_ready(@mutable t, 0u64, |waits|::WaitKind::Receive, false, 0u64, 0u64, 35000u64)
+        && slot_none(|sch|::scheduler_advance(@mutable sched, |sch|::Event::Yield, 0u64, true))
+        && |tel|::obs_pending(@t.waits, 0u64);
+    _ = |sch|::scheduler_account_cpu(@mutable sched, 75001u64);
+    let ok1d: bool = slot_val(|sch|::scheduler_advance(@mutable sched, |sch|::Event::Yield, 0u64, true), 0u64);
+    |tel|::timing_wait_selected(@mutable t, 0u64, 75001u64);
+    let s1: |tel|::WaitSample = |tel|::obs_sample(@t.waits, 0u64, |waits|::WaitKind::Receive);
+    let ok1e: bool = s1.selected == 1u64 && s1.total_ready_us == 40001u64 && s1.due == 0u64;
+
+    // 2. First selection separates ready delay from deadline lateness.
+    let ok2a: bool = |tel|::timing_init(@mutable t, 2u64)
+        && |tel|::timing_wait_ready(@mutable t, 0u64, |waits|::WaitKind::Readiness, true, 10u64, 13u64, 100u64)
+        && |tel|::obs_pending(@t.waits, 0u64);
+    |tel|::timing_wait_selected(@mutable t, 1u64, 200u64);
+    |tel|::timing_wait_selected(@mutable t, 0u64, 350u64);
+    |tel|::timing_wait_selected(@mutable t, 0u64, 500u64);
+    let s2: |tel|::WaitSample = |tel|::obs_sample(@t.waits, 0u64, |waits|::WaitKind::Readiness);
+    let ok2b: bool = s2.completed == 1u64 && s2.selected == 1u64 && s2.cancelled == 0u64
+        && s2.total_ready_us == 250u64 && s2.max_ready_us == 250u64
+        && s2.due == 1u64 && s2.total_late_ticks == 3u64 && s2.max_late_ticks == 3u64
+        && !|tel|::obs_pending(@t.waits, 0u64);
+
+    // 3. Cancellation and slot reuse cannot inherit a ready timestamp (including 0).
+    let ok3a: bool = |tel|::timing_init(@mutable t, 1u64)
+        && |tel|::timing_wait_ready(@mutable t, 0u64, |waits|::WaitKind::Receive, false, 0u64, 0u64, 0u64);
+    |tel|::timing_cancel_wait(@mutable t, 0u64);
+    |tel|::timing_cancel_wait(@mutable t, 0u64);
+    |tel|::timing_wait_selected(@mutable t, 0u64, 900u64);
+    let ok3b: bool = |tel|::timing_wait_ready(@mutable t, 0u64, |waits|::WaitKind::Child, true, 20u64, 10u64, 1000u64);
+    |tel|::timing_wait_selected(@mutable t, 0u64, 1100u64);
+    let s3_old: |tel|::WaitSample = |tel|::obs_sample(@t.waits, 0u64, |waits|::WaitKind::Receive);
+    let s3_new: |tel|::WaitSample = |tel|::obs_sample(@t.waits, 0u64, |waits|::WaitKind::Child);
+    let ok3c: bool = s3_old.completed == 1u64 && s3_old.selected == 0u64 && s3_old.cancelled == 1u64
+        && s3_new.selected == 1u64 && s3_new.total_ready_us == 100u64 && s3_new.due == 0u64;
+
+    // 4. Deadline ties, wrapping ticks, and inclusive Phase counters.
+    let ok4a: bool = |tel|::timing_init(@mutable t, 1u64)
+        && |tel|::timing_wait_ready(@mutable t, 0u64, |waits|::WaitKind::Readiness, true, 0xffffffffffffffffu64, 2u64, 10u64);
+    |tel|::timing_wait_selected(@mutable t, 0u64, 20u64);
+    let ok4b: bool = |tel|::timing_wait_ready(@mutable t, 0u64, |waits|::WaitKind::Readiness, true, 4u64, 4u64, 100u64);
+    |tel|::timing_wait_selected(@mutable t, 0u64, 100u64);
+    let s4: |tel|::WaitSample = |tel|::obs_sample(@t.waits, 0u64, |waits|::WaitKind::Readiness);
+    |tel|::timing_record_elapsed(@mutable t, |tel|::Phase::Withdraw, 450u64);
+    |tel|::timing_record_elapsed(@mutable t, |tel|::Phase::Withdraw, 1500u64);
+    let ps: |tel|::PhaseSample = |tel|::timing_phase_sample(@t, |tel|::Phase::Withdraw);
+    let ok4c: bool = s4.due == 2u64 && s4.total_late_ticks == 3u64 && s4.max_late_ticks == 3u64
+        && s4.selected == 2u64 && s4.total_ready_us == 10u64 && s4.max_ready_us == 10u64
+        && |tel|::timing_count(@t, |tel|::Phase::Withdraw) == 2u64
+        && ps.total_us == 1950u64 && ps.max_us == 1500u64 && ps.over_ms == 1u64;
+
+    ok1a && ok1b && ok1c && ok1d && ok1e && ok2a && ok2b && ok3a && ok3b && ok3c && ok4a && ok4b && ok4c
+
+    machine slot_val(o: |shares|::SlotOutcome, want: u64) -> bool reaches none {
+        transition o { |shares|::SlotOutcome::Some { slot } -> (slot == want), _ -> (false) }
+    }
+    machine slot_none(o: |shares|::SlotOutcome) -> bool reaches none {
+        transition o { |shares|::SlotOutcome::None -> (true), _ -> (false) }
+    }
+}
+
+machine rs_ok(o: |regions|::RegionStatus) -> bool reaches none {
+    transition o { |regions|::RegionStatus::Ok -> (true), _ -> (false) }
+}
+machine ri_ok(o: |regions|::RegionIndexOutcome) -> bool reaches none {
+    transition o { |regions|::RegionIndexOutcome::Ok { index } -> (true), _ -> (false) }
+}
+machine ri_err(o: |regions|::RegionIndexOutcome, want: u64) -> bool reaches none {
+    transition o { |regions|::RegionIndexOutcome::Err { code } -> (code == want), _ -> (false) }
+}
+machine ri_get(o: |regions|::RegionIndexOutcome) -> u64 reaches none {
+    transition o { |regions|::RegionIndexOutcome::Ok { index } -> (index), _ -> (0u64) }
+}
+machine ist_ok(o: |itable|::StatusOutcome) -> bool reaches none {
+    transition o { |itable|::StatusOutcome::Ok -> (true), _ -> (false) }
+}
+machine ih_get(o: |itable|::HandleOutcome) -> u64 reaches none {
+    transition o { |itable|::HandleOutcome::Ok { ticket } -> (ticket), _ -> (0u64) }
+}
+machine fs_ok(o: |funding|::FundingStatus) -> bool reaches none {
+    transition o { |funding|::FundingStatus::Ok -> (true), _ -> (false) }
+}
+machine h_safe(r: @|regions|::Regions, caller: u64, idx: u64) -> u64 reaches none {
+    transition idx < |regions|::MAX_REGIONS { true -> |regions|::regions_handle(r, caller, idx), _ -> (0u64) }
+}
+
+// 1. 70-object cross-word executable-reference burst (`references_test.rs`).
+machine test_references_burst(
+    r: @mutable |ret|::Retirement,
+    reg: @mutable |regions|::Regions
+) -> bool reaches none {
+    |ret|::retirement_init(r);
+    let gs: [|regions|::MemoryGrant; 1] = [
+        |regions|::MemoryGrant { task: 0u64, private_pages: |regions|::MAX_PRIVATE_PAGES, shared_pages: 0u64 }
+    ];
+    let ok_i: bool = rs_ok(|regions|::regions_init(reg, 1u64, @gs[0..1]));
+    let mutable flims: [u64; 31];
+    flims[0] = 2048u64;
+    let mutable fund: |funding|::Funding = |funding|::funding_new(flims);
+    let mutable objs: [u64; 70];
+    let mutable surv: [u64; 1];
+    let large_pages: u64 = 40u64;
+    let ok_setup: bool = ok_i && build_70(r, reg, @mutable fund, @mutable objs, @mutable surv, large_pages, 0u64);
+    let ok_cross: bool = objs[0] < 64u64 && objs[69] >= 64u64;
+    enqueue_unrefs(r, @objs, 0u64);
+    let steps: u64 = drain_settle(r, reg, @mutable fund, 0u64);
+    let surv_idx: u64 = ri_get(|regions|::regions_access(reg, 0u64, surv[0]));
+    let ok_mid: bool = steps >= 70u64
+        && |ret|::retirement_frames(r) == large_pages
+        && |funding|::funding_charged(@fund) == large_pages
+        && check_zero_refs(reg, surv_idx);
+    let ok_end: bool = drain_rel(r, reg, @mutable fund, 0u64, surv[0], 0u64)
+        && |ret|::retirement_frames(r) == 0u64
+        && |funding|::funding_charged(@fund) == 0u64;
+    ok_setup && ok_cross && ok_mid && ok_end
+
+    machine build_70(
+        r: @mutable |ret|::Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        objs: @mutable [u64; 70],
+        surv: @mutable [u64; 1],
+        large_pages: u64,
+        i: u64
+    ) -> bool
+    requires i <= 70u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(70u64) {
+        transition i < 70u64 { true -> step(r, reg, fund, objs, surv, large_pages, i), _ -> (true) }
+        machine step(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            fund: @mutable |funding|::Funding,
+            objs: @mutable [u64; 70],
+            surv: @mutable [u64; 1],
+            large_pages: u64,
+            i: u64
+        ) -> bool
+        requires i < 70u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(70u64) {
+            let pages: u64 = pick_p(i, large_pages);
+            let idx: u64 = ri_get(|regions|::regions_allocate(reg, 0u64, pages));
+            let h: u64 = h_safe(reg, 0u64, idx);
+            let ok1: bool = fs_ok(|funding|::funding_charge(fund, 0u64, pages))
+                && ri_ok(|regions|::regions_freeze(reg, 0u64, h));
+            |ret|::retirement_set_backed(r, idx, pages);
+            |ret|::retirement_hold(reg, idx);
+            |ret|::retirement_hold(reg, idx);
+            objs[i] = idx;
+            let ok2: bool = maybe_rel_or_keep(r, reg, fund, surv, h, i == 69u64);
+            transition ok1 && ok2 {
+                true -> build_70(r, reg, fund, objs, surv, large_pages, i + 1u64),
+                _ -> (false)
+            }
+        }
+        machine pick_p(i: u64, lp: u64) -> u64 reaches none {
+            transition i < 66u64 { true -> (1u64), _ -> (lp) }
+        }
+        machine maybe_rel_or_keep(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            fund: @mutable |funding|::Funding,
+            surv: @mutable [u64; 1],
+            h: u64,
+            is_last: bool
+        ) -> bool reaches none {
+            transition is_last {
+                true -> keep(surv, h),
+                _ -> drain_rel(r, reg, fund, 0u64, h, 0u64)
+            }
+            machine keep(surv: @mutable [u64; 1], h: u64) -> bool reaches none {
+                surv[0] = h;
+                true
+            }
+        }
+    }
+    machine enqueue_unrefs(r: @mutable |ret|::Retirement, objs: @[u64; 70], i: u64)
+    requires i <= 70u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(70u64) {
+        transition i < 70u64 { true -> step(r, objs, i), _ -> done() }
+        machine step(r: @mutable |ret|::Retirement, objs: @[u64; 70], i: u64)
+        requires i < 70u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(70u64) {
+            |ret|::retirement_unref_later(r, objs[i]);
+            |ret|::retirement_unref_later(r, objs[i]);
+            enqueue_unrefs(r, objs, i + 1u64)
+        }
+    }
+    machine drain_settle(
+        r: @mutable |ret|::Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        steps: u64
+    ) -> u64
+    requires steps <= 512u64
+    reaches none
+    terminates by steps -> |nat|::Nat::IncreasingTo(512u64) {
+        transition steps < 512u64 && |ret|::retirement_pending(r) {
+            true -> step(r, reg, fund, steps),
+            _ -> (steps)
+        }
+        machine step(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            fund: @mutable |funding|::Funding,
+            steps: u64
+        ) -> u64
+        requires steps < 512u64
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(512u64) {
+            let st: |ret|::ReclaimStep = |ret|::retirement_settle(r, reg, fund);
+            transition st.refunded <= |ret|::FRAME_BATCH && |ret|::retirement_frames(r) == |funding|::funding_charged(fund) {
+                true -> drain_settle(r, reg, fund, steps + 1u64),
+                _ -> (0u64)
+            }
+        }
+    }
+    machine drain_rel(
+        r: @mutable |ret|::Retirement,
+        reg: @mutable |regions|::Regions,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        h: u64,
+        k: u64
+    ) -> bool
+    requires k <= 128u64
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(128u64) {
+        transition k < 128u64 { true -> step(r, reg, fund, slot, h, k), _ -> (false) }
+        machine step(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            fund: @mutable |funding|::Funding,
+            slot: u64,
+            h: u64,
+            k: u64
+        ) -> bool
+        requires k < 128u64
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(128u64) {
+            transition |ret|::retirement_release_step(r, reg, fund, slot, h) {
+                |ret|::ReleaseStep::Ok { refunded } -> (refunded <= |ret|::FRAME_BATCH),
+                |ret|::ReleaseStep::Pending { refunded } -> cont(r, reg, fund, slot, h, k, refunded),
+                _ -> (false)
+            }
+        }
+        machine cont(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            fund: @mutable |funding|::Funding,
+            slot: u64,
+            h: u64,
+            k: u64,
+            refunded: u64
+        ) -> bool
+        requires k < 128u64
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(128u64) {
+            transition refunded <= |ret|::FRAME_BATCH {
+                true -> drain_rel(r, reg, fund, slot, h, k + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+    machine check_zero_refs(reg: @|regions|::Regions, idx: u64) -> bool reaches none {
+        transition idx < |regions|::MAX_REGIONS { true -> (reg.entries[idx].read_refs == 0u64), _ -> (false) }
+    }
+    machine done() reaches none {}
+}
+
+// 2. Escrow snapshot survives receiver death (`retirement_tests/escrow.rs`) and
+//    mid-release death inherits partial cleanup (`retirement_tests/release.rs`).
+machine test_escrow_and_closing(
+    r: @mutable |ret|::Retirement,
+    reg: @mutable |regions|::Regions,
+    ipc: @mutable |itable|::Ipc
+) -> bool reaches none {
+    |ret|::retirement_init(r);
+    let gs: [|regions|::MemoryGrant; 3] = [
+        |regions|::MemoryGrant { task: 0u64, private_pages: 512u64, shared_pages: 64u64 },
+        |regions|::MemoryGrant { task: 1u64, private_pages: 64u64, shared_pages: 512u64 },
+        |regions|::MemoryGrant { task: 2u64, private_pages: 64u64, shared_pages: 512u64 }
+    ];
+    let sp: [|itable|::EndpointSpec; 3] = [
+        |itable|::EndpointSpec { sender: 0u64, receiver: 1u64, has_revoker: true, revoker: 0u64 },
+        |itable|::EndpointSpec { sender: 0u64, receiver: 1u64, has_revoker: true, revoker: 0u64 },
+        |itable|::EndpointSpec { sender: 0u64, receiver: 2u64, has_revoker: true, revoker: 0u64 }
+    ];
+    let ok_i: bool = rs_ok(|regions|::regions_init(reg, 3u64, @gs[0..3]))
+        && ist_ok(|iboot|::ipc_init(ipc, 1u64, 3u64, @sp[0..3]));
+    let mutable flims: [u64; 31];
+    flims[0] = 1024u64;
+    let mutable fund: |funding|::Funding = |funding|::funding_new(flims);
+    let pages: u64 = 24u64; // 3 FRAME_BATCHes per object
+    let xmsg: [u8; 1] = [120u8];
+    let mutable rslots: [u64; 3];
+    let ok_s: bool = ok_i && setup_escrow_3(r, reg, ipc, @mutable fund, pages, @xmsg[0..1], @mutable rslots, 0u64);
+    let rev0: u64 = ih_get(|iboot|::ipc_handle(ipc, 0u64, 1u64));
+    let rev1: u64 = ih_get(|iboot|::ipc_handle(ipc, 0u64, 3u64));
+    let rev2: u64 = ih_get(|iboot|::ipc_handle(ipc, 0u64, 5u64));
+    let ok_r01: bool = ist_ok(|ichan|::ipc_revoke(ipc, 0u64, rev0))
+        && ist_ok(|ichan|::ipc_revoke(ipc, 0u64, rev1));
+    // First escrow step snapshots reads 0 & 1 and reclaims 1 FRAME_BATCH of read 0.
+    let st1: |ret|::ReclaimStep = |ret|::retirement_escrow_step(r, reg, ipc, @mutable fund);
+    // Third revoke stays queued in IPC while first snapshot is active.
+    let ok_r2: bool = st1.refunded == |ret|::FRAME_BATCH && r.has_escrow_object
+        && read_active(reg, rslots[1])
+        && ist_ok(|ichan|::ipc_revoke(ipc, 0u64, rev2))
+        && |imem|::ipc_memory_retiring(ipc, rslots[2]);
+    // Close receivers 1 and 2 while escrow is parked; pending escrow slots MUST survive!
+    let ok_cl: bool = close_task_full(r, reg, ipc, @mutable fund, 1u64, rslots[1], rslots[2])
+        && close_task_full(r, reg, ipc, @mutable fund, 2u64, rslots[1], rslots[2]);
+    // Drain both escrow waves completely.
+    let ok_dr: bool = drain_escrow(r, reg, ipc, @mutable fund, 0u64)
+        && !read_active(reg, rslots[1])
+        && !read_active(reg, rslots[2])
+        && |ret|::retirement_frames(r) == 0u64
+        && |funding|::funding_charged(@fund) == 0u64;
+
+    // 3. Explicit release inherits across task death (`retirement_tests/release.rs`).
+    let idx: u64 = ri_get(|regions|::regions_allocate(reg, 0u64, 24u64));
+    let h: u64 = h_safe(reg, 0u64, idx);
+    let ok_m1: bool = fs_ok(|funding|::funding_charge(@mutable fund, 0u64, 24u64));
+    |ret|::retirement_set_backed(r, idx, 24u64);
+    let step1: bool = rel_is_pending(|ret|::retirement_release_step(r, reg, @mutable fund, 0u64, h), |ret|::FRAME_BATCH);
+    let ok_m2: bool = step1 && |ret|::retirement_frames(r) == 16u64
+        && ri_err(|regions|::regions_access(reg, 0u64, h), |user|::BAD_HANDLE);
+    // Task 0 dies mid-release; closing_step inherits the remaining 16 frames in 2 FRAME_BATCH steps!
+    let mutable cur: |ret|::ClosingCursor = |ret|::closing_cursor_new();
+    let ok_m3: bool = drain_close(r, reg, ipc, @mutable fund, 0u64, @mutable cur, 0u64)
+        && |ret|::retirement_frames(r) == 0u64
+        && |funding|::funding_charged(@fund) == 0u64
+        && !r.has_release[0];
+
+    ok_s && ok_r01 && ok_r2 && ok_cl && ok_dr && ok_m1 && ok_m2 && ok_m3
+
+    machine read_active(reg: @|regions|::Regions, slot: u64) -> bool reaches none {
+        transition slot < |regions|::MAX_READ_HANDLES { true -> (reg.reads[slot].active), _ -> (false) }
+    }
+    machine rel_is_pending(o: |ret|::ReleaseStep, want: u64) -> bool reaches none {
+        transition o { |ret|::ReleaseStep::Pending { refunded } -> (refunded == want), _ -> (false) }
+    }
+    machine setup_escrow_3(
+        r: @mutable |ret|::Retirement,
+        reg: @mutable |regions|::Regions,
+        ipc: @mutable |itable|::Ipc,
+        fund: @mutable |funding|::Funding,
+        pages: u64,
+        xmsg: @[u8],
+        rslots: @mutable [u64; 3],
+        i: u64
+    ) -> bool
+    requires i <= 3u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(3u64) {
+        transition i < 3u64 { true -> step(r, reg, ipc, fund, pages, xmsg, rslots, i), _ -> (true) }
+        machine step(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            ipc: @mutable |itable|::Ipc,
+            fund: @mutable |funding|::Funding,
+            pages: u64,
+            xmsg: @[u8],
+            rslots: @mutable [u64; 3],
+            i: u64
+        ) -> bool
+        requires i < 3u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(3u64) {
+            let idx: u64 = ri_get(|regions|::regions_allocate(reg, 0u64, pages));
+            let h: u64 = h_safe(reg, 0u64, idx);
+            let snd: u64 = ih_get(|iboot|::ipc_handle(ipc, 0u64, 2u64 * i));
+            let recv_t: u64 = pick_recv(i);
+            let ok1: bool = fs_ok(|funding|::funding_charge(fund, 0u64, pages))
+                && ri_ok(|regions|::regions_freeze(reg, 0u64, h));
+            |ret|::retirement_set_backed(r, idx, pages);
+            let rslot: u64 = ri_get(|regions|::regions_reserve_read(reg, 0u64, h, recv_t));
+            rslots[i] = rslot;
+            let ok2: bool = ist_ok(|imem|::ipc_send_memory(ipc, 0u64, snd, xmsg, rslot))
+                && rel_ok(|ret|::retirement_release_step(r, reg, fund, 0u64, h));
+            transition ok1 && ok2 {
+                true -> setup_escrow_3(r, reg, ipc, fund, pages, xmsg, rslots, i + 1u64),
+                _ -> (false)
+            }
+        }
+        machine pick_recv(i: u64) -> u64 reaches none {
+            transition i < 2u64 { true -> (1u64), _ -> (2u64) }
+        }
+        machine rel_ok(o: |ret|::ReleaseStep) -> bool reaches none {
+            transition o { |ret|::ReleaseStep::Ok { refunded } -> (refunded == 0u64), _ -> (false) }
+        }
+    }
+    machine close_task_full(
+        r: @mutable |ret|::Retirement,
+        reg: @mutable |regions|::Regions,
+        ipc: @|itable|::Ipc,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        keep1: u64,
+        keep2: u64
+    ) -> bool reaches none {
+        let mutable cur: |ret|::ClosingCursor = |ret|::closing_cursor_new();
+        loop(r, reg, ipc, fund, slot, @mutable cur, keep1, keep2, 0u64)
+        machine loop(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            ipc: @|itable|::Ipc,
+            fund: @mutable |funding|::Funding,
+            slot: u64,
+            cur: @mutable |ret|::ClosingCursor,
+            keep1: u64,
+            keep2: u64,
+            k: u64
+        ) -> bool
+        requires k <= 256u64
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(256u64) {
+            transition k < 256u64 { true -> step(r, reg, ipc, fund, slot, cur, keep1, keep2, k), _ -> (false) }
+        }
+        machine step(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            ipc: @|itable|::Ipc,
+            fund: @mutable |funding|::Funding,
+            slot: u64,
+            cur: @mutable |ret|::ClosingCursor,
+            keep1: u64,
+            keep2: u64,
+            k: u64
+        ) -> bool
+        requires k < 256u64
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(256u64) {
+            let st: |ret|::ClosingStep = |ret|::retirement_closing_step(r, reg, ipc, fund, slot, cur);
+            let intact: bool = read_active(reg, keep1) && read_active(reg, keep2);
+            transition {
+                !intact -> (false),
+                st.done -> (true),
+                _ -> loop(r, reg, ipc, fund, slot, cur, keep1, keep2, k + 1u64)
+            }
+        }
+    }
+    machine drain_escrow(
+        r: @mutable |ret|::Retirement,
+        reg: @mutable |regions|::Regions,
+        ipc: @mutable |itable|::Ipc,
+        fund: @mutable |funding|::Funding,
+        k: u64
+    ) -> bool
+    requires k <= 64u64
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(64u64) {
+        transition k < 64u64 {
+            true -> check(r, reg, ipc, fund, k),
+            _ -> (false)
+        }
+        machine check(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            ipc: @mutable |itable|::Ipc,
+            fund: @mutable |funding|::Funding,
+            k: u64
+        ) -> bool
+        requires k < 64u64
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(64u64) {
+            transition |ret|::retirement_pending(r) || |imem|::ipc_memory_retirement_pending(ipc) {
+                true -> step(r, reg, ipc, fund, k),
+                _ -> (true)
+            }
+        }
+        machine step(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            ipc: @mutable |itable|::Ipc,
+            fund: @mutable |funding|::Funding,
+            k: u64
+        ) -> bool
+        requires k < 64u64
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(64u64) {
+            let st: |ret|::ReclaimStep = |ret|::retirement_escrow_step(r, reg, ipc, fund);
+            transition st.refunded <= |ret|::FRAME_BATCH && |ret|::retirement_frames(r) == |funding|::funding_charged(fund) {
+                true -> drain_escrow(r, reg, ipc, fund, k + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+    machine drain_close(
+        r: @mutable |ret|::Retirement,
+        reg: @mutable |regions|::Regions,
+        ipc: @|itable|::Ipc,
+        fund: @mutable |funding|::Funding,
+        slot: u64,
+        cur: @mutable |ret|::ClosingCursor,
+        k: u64
+    ) -> bool
+    requires k <= 256u64
+    reaches none
+    terminates by k -> |nat|::Nat::IncreasingTo(256u64) {
+        transition k < 256u64 { true -> step(r, reg, ipc, fund, slot, cur, k), _ -> (false) }
+        machine step(
+            r: @mutable |ret|::Retirement,
+            reg: @mutable |regions|::Regions,
+            ipc: @|itable|::Ipc,
+            fund: @mutable |funding|::Funding,
+            slot: u64,
+            cur: @mutable |ret|::ClosingCursor,
+            k: u64
+        ) -> bool
+        requires k < 256u64
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(256u64) {
+            let st: |ret|::ClosingStep = |ret|::retirement_closing_step(r, reg, ipc, fund, slot, cur);
+            transition {
+                st.refunded > |ret|::FRAME_BATCH -> (false),
+                st.done -> (true),
+                _ -> drain_close(r, reg, ipc, fund, slot, cur, k + 1u64)
+            }
+        }
+    }
+}
+
+public machine test_telemetry_and_retirement(
+    r: @mutable |ret|::Retirement,
+    reg: @mutable |regions|::Regions,
+    ipc: @mutable |itable|::Ipc
+) -> u64 reaches none {
+    let t1: bool = test_clock_and_queue();
+    let t2: bool = test_telemetry();
+    let t3: bool = test_references_burst(r, reg);
+    let t4: bool = test_escrow_and_closing(r, reg, ipc);
+    transition {
+        !t1 -> (1001u64),
+        !t2 -> (1002u64),
+        !t3 -> (1003u64),
+        !t4 -> (1004u64),
+        _ -> (0u64)
+    }
+}

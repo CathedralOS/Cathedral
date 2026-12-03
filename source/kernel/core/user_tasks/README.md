@@ -28,3 +28,18 @@ user-task policy modules from `source-rs/kernel/core/user_tasks/`:
 - `resources.omg`: atomic conserved resource subdivision (`resources_assign`)
   and five-family live growth (`resources_grow`) composing `Ipc`, `Regions`,
   `Funding`, and `Pool`, matching `resources/resources.rs`.
+- `clock.omg`: boot-bound monotonic clock read authority (`Clock`) and wrap-safe
+  half-cycle deadline predicates (`deadline_valid`, `deadline_reached`,
+  `deadline_timed_out`), matching `time.rs`.
+- `queue.omg`: bounded 64-entry tagged raw device byte ring (`ByteQueue`) with
+  sticky stream-loss invalidation (`KEYBOARD_LOST`), matching
+  `syscalls/devices/keyboard/queue.rs`.
+- `telemetry.omg`: buffered 34-phase inclusive kernel timing counters (`Timing`)
+  and per-task wait-to-selection latency observations (`WaitObservations`),
+  matching `execution/timing/{phases,timing,waits}.rs`.
+- `retirement.omg`: rotating coalesced executable-reference settlement
+  (`retirement_settle`), finite-wave IPC escrow retirement
+  (`retirement_escrow_step`), `FRAME_BATCH = 8` release reclamation
+  (`retirement_release_step`), and `SCAN_BATCH = 32` dead-task closing
+  (`retirement_closing_step`), matching
+  `memory/{references,escrow,retirement,closing}.rs`.

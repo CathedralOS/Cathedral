@@ -34,3 +34,18 @@ core user-task policy modules (`source/kernel/core/user_tasks/`):
    atomic five-family `resources_grow` across `Ipc` + `Regions` + `Funding` + `Pool`,
    nested 3-pool `resources_assign`, accepted pages pinning original sponsor through
    death, and retained IPC endpoint preventing withdrawal after creator death.
+10. Boot-bound monotonic clock authority & wrap-safe deadlines (`clock.omg`):
+    caller-bound clock handles, half-cycle ambiguity rejection, wrap-around
+    expiration, and ready-wins-over-timeout ordering.
+11. Bounded tagged device byte queue (`queue.omg`): interleaved controller source
+    tags, overflow stream-loss invalidation (`KEYBOARD_LOST = 256`), wrap-around
+    streaming, and generation reset.
+12. Kernel timing & wait-to-selection latency telemetry (`telemetry.omg`):
+    integrated `Scheduler` CPU-ceiling delay measurement, ready-delay vs
+    deadline-lateness separation, zero-timestamp cancellation/reuse, wrapping
+    deadline ties, and inclusive 34-phase counters.
+13. Rotating reference settlement, finite-wave IPC escrow retirement, and
+    dead-task closing (`retirement.omg`): 70-object cross-word executable
+    reference burst preserving live owner, finite escrow snapshots surviving
+    receiver teardown, and mid-release task death inheriting `FRAME_BATCH = 8`
+    reclamation.
