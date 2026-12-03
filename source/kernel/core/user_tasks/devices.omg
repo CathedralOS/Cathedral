@@ -1,0 +1,319 @@
+// Caller-local device register authority and one outstanding interrupt per
+// device, matching source-rs/kernel/core/user_tasks/devices/devices.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+
+public const MAX_TASKS: u64 = |user|::MAX_TASKS; // 31
+
+public data DeviceGrant [copy] {
+    name: u64;
+    registers: u64;
+    armed: bool;
+    pending: bool;
+    waiting: bool;
+}
+
+public data Devices [copy] {
+    grants: [DeviceGrant; 31];
+    owners: u32;
+    changed: u32;
+}
+
+public data DeviceStatus [copy] {
+    case Ok;
+    case Err(code: u64);
+}
+
+public data DeviceHandleOutcome [copy] {
+    case Ok(name: u64);
+    case Err(code: u64);
+}
+
+public data DeviceBoolOutcome [copy] {
+    case Ok(flag: bool);
+    case Err(code: u64);
+}
+
+machine empty_grant() -> DeviceGrant reaches none {
+    DeviceGrant {
+        name: 0u64,
+        registers: 0u64,
+        armed: false,
+        pending: false,
+        waiting: false,
+    }
+}
+
+machine task_bit(slot: u64) -> u32
+requires slot < MAX_TASKS
+reaches none {
+    (1u32 << (slot as u32))
+}
+
+machine bit_not_u32(x: u32) -> u32 reaches none {
+    x ^ 0xffffffffu32
+}
+
+public machine devices_new() -> Devices reaches none {
+    let grants: [DeviceGrant; 31];
+    Devices {
+        grants: grants,
+        owners: 0u32,
+        changed: 0u32,
+    }
+}
+
+public machine devices_init(d: @mutable Devices) reaches none {
+    d.owners = 0u32;
+    d.changed = 0u32;
+    clear(d, 0u64);
+    machine clear(d: @mutable Devices, i: u64)
+    requires i <= MAX_TASKS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+        transition i < MAX_TASKS {
+            true -> step(d, i),
+            _ -> done()
+        }
+    }
+    machine step(d: @mutable Devices, i: u64)
+    requires i < MAX_TASKS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+        d.grants[i] = empty_grant();
+        clear(d, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine devices_owners(d: @Devices) -> u32 reaches none {
+    d.owners
+}
+
+public machine devices_take_changed(d: @mutable Devices) -> u32 reaches none {
+    let out: u32 = d.changed;
+    d.changed = 0u32;
+    out
+}
+
+public machine devices_install(d: @mutable Devices, slot: u64, name: u64, registers: u64) -> bool reaches none {
+    transition {
+        slot < MAX_TASKS && name != 0u64 -> check_free(d, slot, name, registers),
+        _ -> (false)
+    }
+    machine check_free(d: @mutable Devices, slot: u64, name: u64, registers: u64) -> bool
+    requires slot < MAX_TASKS && name != 0u64
+    reaches none {
+        transition d.grants[slot].name == 0u64 {
+            true -> commit(d, slot, name, registers),
+            _ -> (false)
+        }
+    }
+    machine commit(d: @mutable Devices, slot: u64, name: u64, registers: u64) -> bool
+    requires slot < MAX_TASKS && name != 0u64
+    reaches none {
+        let bit: u32 = task_bit(slot);
+        d.owners = d.owners | bit;
+        d.changed = d.changed & bit_not_u32(bit);
+        d.grants[slot] = DeviceGrant {
+            name: name,
+            registers: registers,
+            armed: false,
+            pending: false,
+            waiting: false,
+        };
+        true
+    }
+}
+
+public machine devices_handle(d: @Devices, slot: u64, index: u64) -> DeviceHandleOutcome reaches none {
+    transition {
+        slot < MAX_TASKS && index == 0u64 -> read_h(d, slot),
+        _ -> (DeviceHandleOutcome::Err { code: |user|::BAD_HANDLE })
+    }
+    machine read_h(d: @Devices, slot: u64) -> DeviceHandleOutcome
+    requires slot < MAX_TASKS
+    reaches none {
+        let n: u64 = d.grants[slot].name;
+        transition n == 0u64 {
+            true -> (DeviceHandleOutcome::Err { code: |user|::BAD_HANDLE }),
+            _ -> (DeviceHandleOutcome::Ok { name: n })
+        }
+    }
+}
+
+public machine devices_check(d: @Devices, slot: u64, name: u64) -> DeviceStatus reaches none {
+    transition {
+        slot < MAX_TASKS && name != 0u64 -> cmp(d, slot, name),
+        _ -> (DeviceStatus::Err { code: |user|::BAD_HANDLE })
+    }
+    machine cmp(d: @Devices, slot: u64, name: u64) -> DeviceStatus
+    requires slot < MAX_TASKS
+    reaches none {
+        transition d.grants[slot].name == name {
+            true -> (DeviceStatus::Ok),
+            _ -> (DeviceStatus::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+}
+
+public machine devices_register(d: @Devices, slot: u64, name: u64, offset: u64) -> DeviceStatus reaches none {
+    transition {
+        slot < MAX_TASKS -> check_and_off(d, slot, name, offset),
+        _ -> (DeviceStatus::Err { code: |user|::BAD_HANDLE })
+    }
+    machine check_and_off(d: @Devices, slot: u64, name: u64, offset: u64) -> DeviceStatus
+    requires slot < MAX_TASKS
+    reaches none {
+        transition devices_check(d, slot, name) {
+            DeviceStatus::Err { code } -> (DeviceStatus::Err { code: code }),
+            DeviceStatus::Ok -> check_off(d, slot, offset)
+        }
+    }
+    machine check_off(d: @Devices, slot: u64, offset: u64) -> DeviceStatus
+    requires slot < MAX_TASKS
+    reaches none {
+        transition offset >= d.grants[slot].registers {
+            true -> (DeviceStatus::Err { code: |user|::INVALID_ARGUMENT }),
+            _ -> (DeviceStatus::Ok)
+        }
+    }
+}
+
+public machine devices_ready(d: @Devices, slot: u64, name: u64) -> DeviceBoolOutcome reaches none {
+    transition {
+        slot < MAX_TASKS -> check_r(d, slot, name),
+        _ -> (DeviceBoolOutcome::Err { code: |user|::BAD_HANDLE })
+    }
+    machine check_r(d: @Devices, slot: u64, name: u64) -> DeviceBoolOutcome
+    requires slot < MAX_TASKS
+    reaches none {
+        transition devices_check(d, slot, name) {
+            DeviceStatus::Err { code } -> (DeviceBoolOutcome::Err { code: code }),
+            DeviceStatus::Ok -> (DeviceBoolOutcome::Ok { flag: d.grants[slot].pending })
+        }
+    }
+}
+
+public machine devices_arm(d: @mutable Devices, slot: u64, name: u64) -> DeviceStatus reaches none {
+    transition {
+        slot < MAX_TASKS -> check_arm(d, slot, name),
+        _ -> (DeviceStatus::Err { code: |user|::BAD_HANDLE })
+    }
+    machine check_arm(d: @mutable Devices, slot: u64, name: u64) -> DeviceStatus
+    requires slot < MAX_TASKS
+    reaches none {
+        transition devices_check(d, slot, name) {
+            DeviceStatus::Err { code } -> (DeviceStatus::Err { code: code }),
+            DeviceStatus::Ok -> do_arm(d, slot)
+        }
+    }
+    machine do_arm(d: @mutable Devices, slot: u64) -> DeviceStatus
+    requires slot < MAX_TASKS
+    reaches none {
+        let g: DeviceGrant = d.grants[slot];
+        transition g.armed || g.pending {
+            true -> (DeviceStatus::Err { code: |user|::BUSY }),
+            _ -> commit_arm(d, slot)
+        }
+    }
+    machine commit_arm(d: @mutable Devices, slot: u64) -> DeviceStatus
+    requires slot < MAX_TASKS
+    reaches none {
+        d.grants[slot].armed = true;
+        DeviceStatus::Ok
+    }
+}
+
+// Ok { flag: true } asks the caller to block; Ok { flag: false } consumed a pending IRQ.
+public machine devices_wait(d: @mutable Devices, slot: u64, name: u64, block: bool) -> DeviceBoolOutcome reaches none {
+    transition {
+        slot < MAX_TASKS -> check_w(d, slot, name, block),
+        _ -> (DeviceBoolOutcome::Err { code: |user|::BAD_HANDLE })
+    }
+    machine check_w(d: @mutable Devices, slot: u64, name: u64, block: bool) -> DeviceBoolOutcome
+    requires slot < MAX_TASKS
+    reaches none {
+        transition devices_check(d, slot, name) {
+            DeviceStatus::Err { code } -> (DeviceBoolOutcome::Err { code: code }),
+            DeviceStatus::Ok -> do_wait(d, slot, block)
+        }
+    }
+    machine do_wait(d: @mutable Devices, slot: u64, block: bool) -> DeviceBoolOutcome
+    requires slot < MAX_TASKS
+    reaches none {
+        transition {
+            d.grants[slot].pending -> consume(d, slot),
+            !block -> (DeviceBoolOutcome::Err { code: |user|::WOULD_BLOCK }),
+            _ -> park(d, slot)
+        }
+    }
+    machine consume(d: @mutable Devices, slot: u64) -> DeviceBoolOutcome
+    requires slot < MAX_TASKS
+    reaches none {
+        d.grants[slot].pending = false;
+        DeviceBoolOutcome::Ok { flag: false }
+    }
+    machine park(d: @mutable Devices, slot: u64) -> DeviceBoolOutcome
+    requires slot < MAX_TASKS
+    reaches none {
+        d.grants[slot].waiting = true;
+        DeviceBoolOutcome::Ok { flag: true }
+    }
+}
+
+// Returns true when an already-blocked waiter should be woken.
+public machine devices_interrupt(d: @mutable Devices, slot: u64) -> bool reaches none {
+    transition slot < MAX_TASKS {
+        true -> do_irq(d, slot),
+        _ -> (false)
+    }
+    machine do_irq(d: @mutable Devices, slot: u64) -> bool
+    requires slot < MAX_TASKS
+    reaches none {
+        let g: DeviceGrant = d.grants[slot];
+        transition g.name == 0u64 || !g.armed {
+            true -> (false),
+            _ -> fire(d, slot, g.waiting)
+        }
+    }
+    machine fire(d: @mutable Devices, slot: u64, waiting: bool) -> bool
+    requires slot < MAX_TASKS
+    reaches none {
+        d.grants[slot].armed = false;
+        transition waiting {
+            true -> wake_waiter(d, slot),
+            _ -> latch_pending(d, slot)
+        }
+    }
+    machine wake_waiter(d: @mutable Devices, slot: u64) -> bool
+    requires slot < MAX_TASKS
+    reaches none {
+        d.grants[slot].waiting = false;
+        true
+    }
+    machine latch_pending(d: @mutable Devices, slot: u64) -> bool
+    requires slot < MAX_TASKS
+    reaches none {
+        d.grants[slot].pending = true;
+        d.changed = d.changed | task_bit(slot);
+        false
+    }
+}
+
+public machine devices_close(d: @mutable Devices, slot: u64) -> bool reaches none {
+    transition slot < MAX_TASKS {
+        true -> do_close(d, slot),
+        _ -> (false)
+    }
+    machine do_close(d: @mutable Devices, slot: u64) -> bool
+    requires slot < MAX_TASKS
+    reaches none {
+        let live: bool = d.grants[slot].name != 0u64;
+        d.grants[slot] = empty_grant();
+        let bit: u32 = task_bit(slot);
+        d.owners = d.owners & bit_not_u32(bit);
+        d.changed = d.changed | bit;
+        live
+    }
+}

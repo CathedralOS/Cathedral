@@ -1,0 +1,418 @@
+// Bounded ELF64 ET_EXEC preflight validator and segment geometry checks
+// matching source-rs/kernel/core/user_tasks/admission/elf/elf.rs and
+// source-rs/kernel/core/user_tasks/address_space/image.rs.
+use {omega}/language/core/nat.omg;
+
+public const PAGE: u64 = 4096u64;
+public const USER_CODE: u64 = 0x0000008000000000u64;
+public const USER_DATA: u64 = 0x0000008000001000u64;
+public const USER_IMAGE_END: u64 = 0x0000008000200000u64; // USER_CODE + 2 MiB
+public const USER_IMAGE_SPAN: u64 = 0x00200000u64; // 2 MiB
+public const DEFAULT_STACK_PAGES: u64 = 8u64;
+public const MAX_STACK_PAGES: u64 = 256u64;
+public const USER_STACK: u64 = 0x0000008000300000u64; // USER_CODE + 3 MiB
+public const USER_STACK_TOP: u64 = 0x0000008000308000u64; // USER_STACK + 8 * 4096
+public const MAX_IMAGE_PAGES: u64 = 496u64;
+public const MAX_FILE: u64 = 4194304u64; // 4 MiB
+public const MAX_SEGMENTS: u64 = 8u64;
+public const MAX_PHDRS: u64 = 16u64;
+public const ELF_MACHINE_X86_64: u16 = 62u16;
+public const ELF_MACHINE_AARCH64: u16 = 183u16;
+public const PT_NULL: u32 = 0u32;
+public const PT_LOAD: u32 = 1u32;
+public const PT_GNU_STACK: u32 = 0x6474e551u32;
+public const MAX_U64: u64 = 0xffffffffffffffffu64;
+
+public data UserSegment [copy] {
+    address: u64;
+    file_offset: u64;
+    file_size: u64;
+    memory_size: u64;
+    writable: bool;
+    executable: bool;
+}
+
+public data ElfError [copy] {
+    case Header;
+    case Bounds;
+    case Unsupported;
+    case Segments;
+    case Entry;
+}
+
+public data ElfImage [copy] {
+    entry: u64;
+    file_len: u64;
+    stack_pages: u64;
+    segments: [UserSegment; 8];
+    count: u64;
+}
+
+public data ElfOutcome [copy] {
+    case Ok(image: ElfImage);
+    case Err(err: ElfError);
+}
+
+machine div_ceil_page(size: u64) -> u64
+requires size <= USER_IMAGE_SPAN
+reaches none {
+    (size + 4095u64) / PAGE
+}
+
+// Geometry/permission check independent of live paging and physical allocation.
+public machine valid_segments(segments: @[UserSegment]) -> bool reaches none {
+    transition segments.length == 0u64 || segments.length > MAX_SEGMENTS {
+        true -> (false),
+        _ -> walk(segments, 0u64, 0u64)
+    }
+    machine walk(segments: @[UserSegment], i: u64, pages: u64) -> bool
+    requires segments.length <= MAX_SEGMENTS && i <= segments.length && pages <= MAX_IMAGE_PAGES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(segments.length) {
+        transition i < segments.length {
+            true -> check_one(segments, i, pages),
+            _ -> (true)
+        }
+    }
+    machine check_one(segments: @[UserSegment], i: u64, pages: u64) -> bool
+    requires segments.length <= MAX_SEGMENTS && i < segments.length && pages <= MAX_IMAGE_PAGES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(segments.length) {
+        let seg: UserSegment = segments[i];
+        let bad: bool = seg.memory_size == 0u64
+            || seg.memory_size > USER_IMAGE_SPAN
+            || seg.file_size > seg.memory_size
+            || (seg.file_offset % PAGE) != 0u64
+            || seg.address < USER_CODE
+            || seg.address > USER_IMAGE_END
+            || (seg.address % PAGE) != 0u64
+            || (seg.writable && seg.executable);
+        transition bad {
+            true -> (false),
+            _ -> check_range(segments, i, pages, seg.address, seg.memory_size)
+        }
+    }
+    machine check_range(segments: @[UserSegment], i: u64, pages: u64, addr: u64, mem_size: u64) -> bool
+    requires segments.length <= MAX_SEGMENTS && i < segments.length && pages <= MAX_IMAGE_PAGES
+        && addr >= USER_CODE && addr <= USER_IMAGE_END && mem_size <= USER_IMAGE_SPAN
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(segments.length) {
+        let seg_pages: u64 = div_ceil_page(mem_size);
+        let seg_bytes: u64 = seg_pages * PAGE;
+        let end: u64 = addr + seg_bytes;
+        transition {
+            end > USER_IMAGE_END -> (false),
+            seg_pages > MAX_IMAGE_PAGES - pages -> (false),
+            has_overlap(segments, addr, end, 0u64, i) -> (false),
+            _ -> walk(segments, i + 1u64, pages + seg_pages)
+        }
+    }
+    machine has_overlap(segments: @[UserSegment], addr: u64, end: u64, j: u64, lim: u64) -> bool
+    requires segments.length <= MAX_SEGMENTS && j <= lim && lim < segments.length
+    reaches none
+    terminates by j -> |nat|::Nat::IncreasingTo(lim) {
+        transition j < lim {
+            true -> check_prev(segments, addr, end, j, lim),
+            _ -> (false)
+        }
+    }
+    machine check_prev(segments: @[UserSegment], addr: u64, end: u64, j: u64, lim: u64) -> bool
+    requires segments.length <= MAX_SEGMENTS && j < lim && lim < segments.length
+    reaches none
+    terminates by j -> |nat|::Nat::IncreasingTo(lim) {
+        let prev: UserSegment = segments[j];
+        transition {
+            prev.memory_size <= USER_IMAGE_SPAN && prev.address <= USER_IMAGE_END -> cmp_prev(segments, addr, end, prev.address, prev.memory_size, j, lim),
+            _ -> (true)
+        }
+    }
+    machine cmp_prev(segments: @[UserSegment], addr: u64, end: u64, p_addr: u64, p_size: u64, j: u64, lim: u64) -> bool
+    requires segments.length <= MAX_SEGMENTS && j < lim && lim < segments.length
+        && p_size <= USER_IMAGE_SPAN && p_addr <= USER_IMAGE_END
+    reaches none
+    terminates by j -> |nat|::Nat::IncreasingTo(lim) {
+        let p_end: u64 = p_addr + (div_ceil_page(p_size) * PAGE);
+        transition addr < p_end && p_addr < end {
+            true -> (true),
+            _ -> has_overlap(segments, addr, end, j + 1u64, lim)
+        }
+    }
+}
+
+machine u16_at(bytes: @[u8], off: u64) -> u16
+requires bytes.length <= 4096u64 && off <= 4094u64 && off + 2u64 <= bytes.length
+reaches none {
+    let b0: u16 = bytes[off] as u16;
+    let b1: u16 = bytes[off + 1u64] as u16;
+    b0 | (b1 << 8u16)
+}
+
+machine u32_at(bytes: @[u8], off: u64) -> u32
+requires bytes.length <= 4096u64 && off <= 4092u64 && off + 4u64 <= bytes.length
+reaches none {
+    let b0: u32 = bytes[off] as u32;
+    let b1: u32 = bytes[off + 1u64] as u32;
+    let b2: u32 = bytes[off + 2u64] as u32;
+    let b3: u32 = bytes[off + 3u64] as u32;
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+machine u64_at(bytes: @[u8], off: u64) -> u64
+requires bytes.length <= 4096u64 && off <= 4088u64 && off + 8u64 <= bytes.length
+reaches none {
+    let lo: u64 = u32_at(bytes, off) as u64;
+    let hi: u64 = u32_at(bytes, off + 4u64) as u64;
+    lo | (hi << 32u64)
+}
+
+public machine elf_parse(bytes: @[u8], machine_id: u16) -> ElfOutcome reaches none {
+    let pref_len: u64 = min_page(bytes.length);
+    elf_parse_with(@bytes[0..pref_len], bytes.length, machine_id)
+    machine min_page(n: u64) -> u64
+    ensures result <= n && result <= PAGE
+    reaches none {
+        transition n <= PAGE { true -> (n), _ -> (PAGE) }
+    }
+}
+
+public machine elf_parse_with(first_page: @[u8], file_len: u64, machine_id: u16) -> ElfOutcome reaches none {
+    transition {
+        file_len < 64u64 || file_len > MAX_FILE -> (ElfOutcome::Err { err: ElfError::Bounds }),
+        first_page.length < 64u64 || first_page.length > PAGE -> (ElfOutcome::Err { err: ElfError::Header }),
+        _ -> check_header(first_page, file_len, machine_id)
+    }
+    machine check_header(bytes: @[u8], file_len: u64, machine_id: u16) -> ElfOutcome
+    requires bytes.length >= 64u64 && bytes.length <= PAGE && file_len >= 64u64 && file_len <= MAX_FILE
+    reaches none {
+        let magic_ok: bool = bytes[0] == 0x7fu8 && bytes[1] == 0x45u8 && bytes[2] == 0x4cu8 && bytes[3] == 0x46u8
+            && bytes[4] == 2u8 && bytes[5] == 1u8 && bytes[6] == 1u8;
+        let pad_zero: bool = bytes[7] == 0u8 && bytes[8] == 0u8 && bytes[9] == 0u8 && bytes[10] == 0u8
+            && bytes[11] == 0u8 && bytes[12] == 0u8 && bytes[13] == 0u8 && bytes[14] == 0u8 && bytes[15] == 0u8;
+        let fields_ok: bool = u16_at(bytes, 16u64) == 2u16
+            && u16_at(bytes, 18u64) == machine_id
+            && u32_at(bytes, 20u64) == 1u32
+            && u32_at(bytes, 48u64) == 0u32
+            && u16_at(bytes, 52u64) == 64u16
+            && u16_at(bytes, 54u64) == 56u16;
+        let ph_count: u64 = u16_at(bytes, 56u64) as u64;
+        let ph_off: u64 = u64_at(bytes, 32u64);
+        transition {
+            magic_ok && pad_zero && fields_ok && ph_count >= 1u64 && ph_count <= MAX_PHDRS && ph_off >= 64u64 -> check_ph_bounds(bytes, file_len, u64_at(bytes, 24u64), ph_off, ph_count),
+            _ -> (ElfOutcome::Err { err: ElfError::Header })
+        }
+    }
+    machine check_ph_bounds(bytes: @[u8], file_len: u64, entry: u64, ph_off: u64, ph_count: u64) -> ElfOutcome
+    requires bytes.length >= 64u64 && bytes.length <= PAGE && file_len >= 64u64 && file_len <= MAX_FILE
+        && ph_count >= 1u64 && ph_count <= MAX_PHDRS
+    reaches none {
+        let total_ph: u64 = ph_count * 56u64;
+        transition {
+            ph_off <= bytes.length && total_ph <= bytes.length - ph_off -> parse_phdrs(bytes, file_len, entry, ph_off, ph_count),
+            _ -> (ElfOutcome::Err { err: ElfError::Header })
+        }
+    }
+    machine parse_phdrs(bytes: @[u8], file_len: u64, entry: u64, ph_off: u64, ph_count: u64) -> ElfOutcome
+    requires bytes.length <= PAGE && file_len <= MAX_FILE
+        && ph_count >= 1u64 && ph_count <= MAX_PHDRS
+    reaches none {
+        let mutable segs: [UserSegment; 8];
+        walk_ph(bytes, file_len, entry, ph_off, ph_count, 0u64, @mutable segs, 0u64, false, DEFAULT_STACK_PAGES)
+    }
+    machine walk_ph(
+        bytes: @[u8],
+        file_len: u64,
+        entry: u64,
+        cur_off: u64,
+        ph_count: u64,
+        idx: u64,
+        segs: @mutable [UserSegment; 8],
+        seg_count: u64,
+        seen_stack: bool,
+        stack_pages: u64
+    ) -> ElfOutcome
+    requires bytes.length <= PAGE && file_len <= MAX_FILE
+        && ph_count <= MAX_PHDRS && idx <= ph_count
+        && seg_count <= MAX_SEGMENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(ph_count) {
+        transition {
+            idx < ph_count && cur_off <= 4040u64 && cur_off + 56u64 <= bytes.length -> parse_one(bytes, file_len, entry, cur_off, ph_count, idx, segs, seg_count, seen_stack, stack_pages),
+            idx < ph_count -> (ElfOutcome::Err { err: ElfError::Header }),
+            _ -> finalize(file_len, entry, segs, seg_count, stack_pages)
+        }
+    }
+    machine parse_one(
+        bytes: @[u8],
+        file_len: u64,
+        entry: u64,
+        cur_off: u64,
+        ph_count: u64,
+        idx: u64,
+        segs: @mutable [UserSegment; 8],
+        seg_count: u64,
+        seen_stack: bool,
+        stack_pages: u64
+    ) -> ElfOutcome
+    requires bytes.length <= PAGE && file_len <= MAX_FILE
+        && ph_count <= MAX_PHDRS && idx < ph_count
+        && cur_off <= 4040u64 && cur_off + 56u64 <= bytes.length
+        && seg_count <= MAX_SEGMENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(ph_count) {
+        let kind: u32 = u32_at(bytes, cur_off);
+        let flags: u32 = u32_at(bytes, cur_off + 4u64);
+        let p_off: u64 = u64_at(bytes, cur_off + 8u64);
+        let vaddr: u64 = u64_at(bytes, cur_off + 16u64);
+        let fsize: u64 = u64_at(bytes, cur_off + 32u64);
+        let msize: u64 = u64_at(bytes, cur_off + 40u64);
+        let align: u64 = u64_at(bytes, cur_off + 48u64);
+        transition {
+            kind == PT_NULL -> walk_ph(bytes, file_len, entry, cur_off + 56u64, ph_count, idx + 1u64, segs, seg_count, seen_stack, stack_pages),
+            kind == PT_GNU_STACK && !seen_stack && flags == 6u32 && fsize == 0u64 -> handle_stack(bytes, file_len, entry, cur_off, ph_count, idx, segs, seg_count, msize, stack_pages),
+            kind == PT_LOAD -> handle_load(bytes, file_len, entry, cur_off, ph_count, idx, segs, seg_count, seen_stack, stack_pages, flags, p_off, vaddr, fsize, msize, align),
+            _ -> (ElfOutcome::Err { err: ElfError::Unsupported })
+        }
+    }
+    machine handle_stack(
+        bytes: @[u8],
+        file_len: u64,
+        entry: u64,
+        cur_off: u64,
+        ph_count: u64,
+        idx: u64,
+        segs: @mutable [UserSegment; 8],
+        seg_count: u64,
+        msize: u64,
+        cur_stack: u64
+    ) -> ElfOutcome
+    requires bytes.length <= PAGE && file_len <= MAX_FILE
+        && ph_count <= MAX_PHDRS && idx < ph_count
+        && cur_off <= 4040u64
+        && seg_count <= MAX_SEGMENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(ph_count) {
+        let max_stack_bytes: u64 = MAX_STACK_PAGES * PAGE;
+        transition {
+            msize == 0u64 -> walk_ph(bytes, file_len, entry, cur_off + 56u64, ph_count, idx + 1u64, segs, seg_count, true, cur_stack),
+            msize > max_stack_bytes -> (ElfOutcome::Err { err: ElfError::Segments }),
+            _ -> walk_ph(bytes, file_len, entry, cur_off + 56u64, ph_count, idx + 1u64, segs, seg_count, true, (msize + 4095u64) / PAGE)
+        }
+    }
+    machine handle_load(
+        bytes: @[u8],
+        file_len: u64,
+        entry: u64,
+        cur_off: u64,
+        ph_count: u64,
+        idx: u64,
+        segs: @mutable [UserSegment; 8],
+        seg_count: u64,
+        seen_stack: bool,
+        stack_pages: u64,
+        flags: u32,
+        p_off: u64,
+        vaddr: u64,
+        fsize: u64,
+        msize: u64,
+        align: u64
+    ) -> ElfOutcome
+    requires bytes.length <= PAGE && file_len <= MAX_FILE
+        && ph_count <= MAX_PHDRS && idx < ph_count
+        && cur_off <= 4040u64
+        && seg_count <= MAX_SEGMENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(ph_count) {
+        let bad_seg: bool = seg_count >= MAX_SEGMENTS
+            || (flags & 0xfffffff8u32) != 0u32
+            || (flags & 4u32) == 0u32
+            || (flags & 3u32) == 3u32
+            || align != PAGE
+            || (p_off % PAGE) != 0u64
+            || (vaddr % PAGE) != 0u64
+            || fsize > msize;
+        let bad_bounds: bool = fsize > file_len || p_off > file_len - fsize;
+        transition {
+            bad_seg -> (ElfOutcome::Err { err: ElfError::Segments }),
+            bad_bounds -> (ElfOutcome::Err { err: ElfError::Bounds }),
+            _ -> push_load(bytes, file_len, entry, cur_off, ph_count, idx, segs, seg_count, seen_stack, stack_pages, flags, p_off, vaddr, fsize, msize)
+        }
+    }
+    machine push_load(
+        bytes: @[u8],
+        file_len: u64,
+        entry: u64,
+        cur_off: u64,
+        ph_count: u64,
+        idx: u64,
+        segs: @mutable [UserSegment; 8],
+        seg_count: u64,
+        seen_stack: bool,
+        stack_pages: u64,
+        flags: u32,
+        p_off: u64,
+        vaddr: u64,
+        fsize: u64,
+        msize: u64
+    ) -> ElfOutcome
+    requires bytes.length <= PAGE && file_len <= MAX_FILE
+        && ph_count <= MAX_PHDRS && idx < ph_count
+        && cur_off <= 4040u64
+        && seg_count < MAX_SEGMENTS
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(ph_count) {
+        segs[seg_count] = UserSegment {
+            address: vaddr,
+            file_offset: p_off,
+            file_size: fsize,
+            memory_size: msize,
+            writable: (flags & 2u32) != 0u32,
+            executable: (flags & 1u32) != 0u32,
+        };
+        walk_ph(bytes, file_len, entry, cur_off + 56u64, ph_count, idx + 1u64, segs, seg_count + 1u64, seen_stack, stack_pages)
+    }
+    machine finalize(
+        file_len: u64,
+        entry: u64,
+        segs: @[UserSegment; 8],
+        seg_count: u64,
+        stack_pages: u64
+    ) -> ElfOutcome
+    requires seg_count <= MAX_SEGMENTS
+    reaches none {
+        transition {
+            !valid_segments(@segs[0..seg_count]) -> (ElfOutcome::Err { err: ElfError::Segments }),
+            !has_valid_entry(segs, seg_count, entry, 0u64) -> (ElfOutcome::Err { err: ElfError::Entry }),
+            _ -> (ElfOutcome::Ok {
+                image: ElfImage {
+                    entry: entry,
+                    file_len: file_len,
+                    stack_pages: stack_pages,
+                    segments: copy_segs(segs),
+                    count: seg_count,
+                }
+            })
+        }
+    }
+    machine has_valid_entry(segs: @[UserSegment; 8], count: u64, entry: u64, i: u64) -> bool
+    requires count <= MAX_SEGMENTS && i <= count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        transition i < count {
+            true -> check_e(segs, count, entry, i),
+            _ -> (false)
+        }
+    }
+    machine check_e(segs: @[UserSegment; 8], count: u64, entry: u64, i: u64) -> bool
+    requires count <= MAX_SEGMENTS && i < count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        let s: UserSegment = segs[i];
+        transition s.executable && entry >= s.address && (entry - s.address) < s.file_size {
+            true -> (true),
+            _ -> has_valid_entry(segs, count, entry, i + 1u64)
+        }
+    }
+    machine copy_segs(s: @[UserSegment; 8]) -> [UserSegment; 8] reaches none {
+        [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]
+    }
+}
