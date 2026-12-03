@@ -634,6 +634,26 @@ public machine engine_get(
     key: @[u8],
     out_val: @mutable [u8]
 ) -> GetOutcome reaches none {
+    engine_get_impl(engine, backing, key, true, out_val)
+}
+
+// Look up `key` and return its stored value length without reading overflow pages.
+public machine engine_get_len(
+    engine: @Engine,
+    backing: @[u8],
+    key: @[u8]
+) -> GetOutcome reaches none {
+    let mutable dummy: [u8; 1];
+    engine_get_impl(engine, backing, key, false, @mutable dummy[0..0])
+}
+
+machine engine_get_impl(
+    engine: @Engine,
+    backing: @[u8],
+    key: @[u8],
+    read_val: bool,
+    out_val: @mutable [u8]
+) -> GetOutcome reaches none {
     let pages: u64 = engine.committed.page_count;
     let root: u64 = active_root(engine);
     transition {
@@ -641,18 +661,18 @@ public machine engine_get(
         key.length > |page|::MAX_KEY_BYTES -> (GetOutcome::Err { error: |error|::EngineError::Invalid }),
         pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
         root == 0u64 -> (GetOutcome::NotFound),
-        _ -> check_and_get(backing, pages, root, key, out_val)
+        _ -> check_and_get(backing, pages, root, key, read_val, out_val)
     }
-    machine check_and_get(backing: @[u8], pages: u64, root: u64, key: @[u8], out_val: @mutable [u8]) -> GetOutcome
+    machine check_and_get(backing: @[u8], pages: u64, root: u64, key: @[u8], read_val: bool, out_val: @mutable [u8]) -> GetOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && key.length <= |page|::MAX_KEY_BYTES
     reaches none {
         transition !backing_covers(backing.length, pages) || root < 2u64 || root >= pages {
             true -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> do_get(backing, pages, root, key, out_val)
+            _ -> do_get(backing, pages, root, key, read_val, out_val)
         }
     }
-    machine do_get(backing: @[u8], pages: u64, root: u64, key: @[u8], out_val: @mutable [u8]) -> GetOutcome
+    machine do_get(backing: @[u8], pages: u64, root: u64, key: @[u8], read_val: bool, out_val: @mutable [u8]) -> GetOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && root >= 2u64 && root < pages && key.length <= |page|::MAX_KEY_BYTES
     reaches none {
@@ -661,7 +681,7 @@ public machine engine_get(
         transition d {
             DescendOutcome::Err { error } -> (GetOutcome::Err { error: error }),
             DescendOutcome::Leaf { path, entry_count, used_bytes } -> lookup_in_leaf(
-                backing, pages, @leaf_buf, entry_count, used_bytes, key, out_val
+                backing, pages, @leaf_buf, entry_count, used_bytes, key, read_val, out_val
             )
         }
     }
@@ -672,13 +692,14 @@ public machine engine_get(
         ec: u64,
         ub: u64,
         key: @[u8],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> GetOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && key.length <= |page|::MAX_KEY_BYTES
     reaches none {
         transition ec <= |leaf|::MAX_LEAF_ENTRIES && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE {
-            true -> do_lookup(backing, pages, leaf_buf, ec, ub, key, out_val),
+            true -> do_lookup(backing, pages, leaf_buf, ec, ub, key, read_val, out_val),
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -689,6 +710,7 @@ public machine engine_get(
         ec: u64,
         ub: u64,
         key: @[u8],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> GetOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -698,16 +720,52 @@ public machine engine_get(
         let f: |leaf|::LeafLookupOutcome = |leaf|::leaf_find(leaf_buf, ec, ub, key);
         transition f {
             |leaf|::LeafLookupOutcome::NotFound { insert_offset } -> (GetOutcome::NotFound),
-            |leaf|::LeafLookupOutcome::Found { entry } -> read_entry_value(backing, pages, leaf_buf, entry, out_val)
+            |leaf|::LeafLookupOutcome::Found { entry } -> finish_found(backing, pages, leaf_buf, entry, read_val, out_val)
+        }
+    }
+    machine finish_found(
+        backing: @[u8],
+        pages: u64,
+        leaf_buf: @[u8; 4096],
+        entry: |leaf|::LeafEntry,
+        read_val: bool,
+        out_val: @mutable [u8]
+    ) -> GetOutcome
+    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+    reaches none {
+        transition read_val {
+            true -> read_entry_value(backing, pages, leaf_buf, entry, out_val),
+            _ -> (GetOutcome::Found { len: entry.val_len })
         }
     }
 }
 
-// Lexicographically smallest entry with key >= start_key.
+// Lexicographically smallest entry with key >= start_key, copying its value.
 public machine engine_next_gte(
     engine: @Engine,
     backing: @[u8],
     start_key: @[u8],
+    out_val: @mutable [u8]
+) -> ScanOutcome reaches none {
+    engine_next_gte_impl(engine, backing, start_key, true, out_val)
+}
+
+// Lexicographically smallest entry with key >= start_key, returning only its key
+// and stored value length without reading overflow pages or failing on value size.
+public machine engine_next_key_gte(
+    engine: @Engine,
+    backing: @[u8],
+    start_key: @[u8]
+) -> ScanOutcome reaches none {
+    let mutable dummy: [u8; 1];
+    engine_next_gte_impl(engine, backing, start_key, false, @mutable dummy[0..0])
+}
+
+machine engine_next_gte_impl(
+    engine: @Engine,
+    backing: @[u8],
+    start_key: @[u8],
+    read_val: bool,
     out_val: @mutable [u8]
 ) -> ScanOutcome reaches none {
     let pages: u64 = engine.committed.page_count;
@@ -717,18 +775,18 @@ public machine engine_next_gte(
         start_key.length > |page|::MAX_KEY_BYTES -> (ScanOutcome::Err { error: |error|::EngineError::Invalid }),
         pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt }),
         root == 0u64 -> (ScanOutcome::Exhausted),
-        _ -> check_and_scan(backing, pages, root, start_key, out_val)
+        _ -> check_and_scan(backing, pages, root, start_key, read_val, out_val)
     }
-    machine check_and_scan(backing: @[u8], pages: u64, root: u64, start_key: @[u8], out_val: @mutable [u8]) -> ScanOutcome
+    machine check_and_scan(backing: @[u8], pages: u64, root: u64, start_key: @[u8], read_val: bool, out_val: @mutable [u8]) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && start_key.length <= |page|::MAX_KEY_BYTES
     reaches none {
         transition !backing_covers(backing.length, pages) || root < 2u64 || root >= pages {
             true -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> do_scan(backing, pages, root, start_key, out_val)
+            _ -> do_scan(backing, pages, root, start_key, read_val, out_val)
         }
     }
-    machine do_scan(backing: @[u8], pages: u64, root: u64, start_key: @[u8], out_val: @mutable [u8]) -> ScanOutcome
+    machine do_scan(backing: @[u8], pages: u64, root: u64, start_key: @[u8], read_val: bool, out_val: @mutable [u8]) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && root >= 2u64 && root < pages && start_key.length <= |page|::MAX_KEY_BYTES
     reaches none {
@@ -737,7 +795,7 @@ public machine engine_next_gte(
         transition d {
             DescendOutcome::Err { error } -> (ScanOutcome::Err { error: error }),
             DescendOutcome::Leaf { path, entry_count, used_bytes } -> scan_leaf(
-                backing, pages, path, @mutable leaf_buf, entry_count, used_bytes, start_key, out_val
+                backing, pages, path, @mutable leaf_buf, entry_count, used_bytes, start_key, read_val, out_val
             )
         }
     }
@@ -749,13 +807,14 @@ public machine engine_next_gte(
         ec: u64,
         ub: u64,
         start_key: @[u8],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && start_key.length <= |page|::MAX_KEY_BYTES
     reaches none {
         transition ec <= |leaf|::MAX_LEAF_ENTRIES && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE {
-            true -> check_leaf(backing, pages, path, leaf_buf, ec, ub, start_key, out_val),
+            true -> check_leaf(backing, pages, path, leaf_buf, ec, ub, start_key, read_val, out_val),
             _ -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -767,6 +826,7 @@ public machine engine_next_gte(
         ec: u64,
         ub: u64,
         start_key: @[u8],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -775,11 +835,27 @@ public machine engine_next_gte(
     reaches none {
         let s: |leaf|::LeafScanOutcome = |leaf|::leaf_first_gte(leaf_buf, ec, ub, start_key);
         transition s {
-            |leaf|::LeafScanOutcome::Entry { key, entry } -> finish_entry(backing, pages, leaf_buf, key, entry, out_val),
-            |leaf|::LeafScanOutcome::Exhausted -> find_right_sibling(backing, pages, path, leaf_buf, out_val)
+            |leaf|::LeafScanOutcome::Entry { key, entry } -> finish_entry(backing, pages, leaf_buf, key, entry, read_val, out_val),
+            |leaf|::LeafScanOutcome::Exhausted -> find_right_sibling(backing, pages, path, leaf_buf, read_val, out_val)
         }
     }
     machine finish_entry(
+        backing: @[u8],
+        pages: u64,
+        leaf_buf: @[u8; 4096],
+        key: |page|::KeyBuf,
+        entry: |leaf|::LeafEntry,
+        read_val: bool,
+        out_val: @mutable [u8]
+    ) -> ScanOutcome
+    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+    reaches none {
+        transition read_val {
+            true -> finish_entry_val(backing, pages, leaf_buf, key, entry, out_val),
+            _ -> (ScanOutcome::Entry { key: key, len: entry.val_len })
+        }
+    }
+    machine finish_entry_val(
         backing: @[u8],
         pages: u64,
         leaf_buf: @[u8; 4096],
@@ -801,12 +877,13 @@ public machine engine_next_gte(
         pages: u64,
         path: TreePath,
         buf: @mutable [u8; 4096],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none {
         transition path.depth <= MAX_TREE_DEPTH {
-            true -> climb(backing, pages, path, path.depth, buf, out_val),
+            true -> climb(backing, pages, path, path.depth, buf, read_val, out_val),
             _ -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -816,6 +893,7 @@ public machine engine_next_gte(
         path: TreePath,
         rem: u64,
         buf: @mutable [u8; 4096],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -824,7 +902,7 @@ public machine engine_next_gte(
     terminates by rem -> |nat|::Nat::Descending {
         transition rem == 0u64 {
             true -> (ScanOutcome::Exhausted),
-            _ -> check_parent(backing, pages, path, rem - 1u64, buf, out_val)
+            _ -> check_parent(backing, pages, path, rem - 1u64, buf, read_val, out_val)
         }
     }
     machine check_parent(
@@ -833,6 +911,7 @@ public machine engine_next_gte(
         path: TreePath,
         lvl: u64,
         buf: @mutable [u8; 4096],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -843,7 +922,7 @@ public machine engine_next_gte(
         let slot: u64 = path.child_slots[lvl];
         transition bp < 2u64 || bp >= pages {
             true -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> inspect_parent(backing, pages, path, lvl, bp, slot, buf, out_val)
+            _ -> inspect_parent(backing, pages, path, lvl, bp, slot, buf, read_val, out_val)
         }
     }
     machine inspect_parent(
@@ -854,6 +933,7 @@ public machine engine_next_gte(
         bp: u64,
         slot: u64,
         buf: @mutable [u8; 4096],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -865,7 +945,7 @@ public machine engine_next_gte(
         transition v {
             |branch|::BranchValidateOutcome::Err { error } -> (ScanOutcome::Err { error: error }),
             |branch|::BranchValidateOutcome::Valid { key_count } -> check_right(
-                backing, pages, path, lvl, slot, key_count, buf, out_val
+                backing, pages, path, lvl, slot, key_count, buf, read_val, out_val
             )
         }
     }
@@ -877,6 +957,7 @@ public machine engine_next_gte(
         slot: u64,
         key_count: u64,
         buf: @mutable [u8; 4096],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -884,8 +965,8 @@ public machine engine_next_gte(
     reaches none
     terminates by lvl -> |nat|::Nat::Descending {
         transition slot < key_count && key_count <= |branch|::MAX_BRANCH_KEYS {
-            true -> step_right(backing, pages, slot + 1u64, buf, out_val),
-            _ -> climb(backing, pages, path, lvl, buf, out_val)
+            true -> step_right(backing, pages, slot + 1u64, buf, read_val, out_val),
+            _ -> climb(backing, pages, path, lvl, buf, read_val, out_val)
         }
     }
     machine step_right(
@@ -893,26 +974,28 @@ public machine engine_next_gte(
         pages: u64,
         next_slot: u64,
         buf: @mutable [u8; 4096],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && next_slot <= |branch|::MAX_BRANCH_KEYS
     reaches none {
         let next_child: u64 = |branch|::branch_child_at(buf, next_slot);
-        descend_leftmost(backing, pages, next_child, buf, out_val)
+        descend_leftmost(backing, pages, next_child, buf, read_val, out_val)
     }
     machine descend_leftmost(
         backing: @[u8],
         pages: u64,
         start_page: u64,
         buf: @mutable [u8; 4096],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none {
         let dummy: [u8; 1];
         transition start_page >= 2u64 && start_page < pages {
-            true -> run_leftmost(backing, pages, start_page, @dummy[0..0], buf, out_val),
+            true -> run_leftmost(backing, pages, start_page, @dummy[0..0], buf, read_val, out_val),
             _ -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -922,6 +1005,7 @@ public machine engine_next_gte(
         start_page: u64,
         empty: @[u8],
         buf: @mutable [u8; 4096],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -931,7 +1015,7 @@ public machine engine_next_gte(
         transition d {
             DescendOutcome::Err { error } -> (ScanOutcome::Err { error: error }),
             DescendOutcome::Leaf { path, entry_count, used_bytes } -> take_first(
-                backing, pages, buf, entry_count, used_bytes, empty, out_val
+                backing, pages, buf, entry_count, used_bytes, empty, read_val, out_val
             )
         }
     }
@@ -942,13 +1026,14 @@ public machine engine_next_gte(
         ec: u64,
         ub: u64,
         empty: @[u8],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && empty.length <= |page|::MAX_KEY_BYTES
     reaches none {
         transition ec <= |leaf|::MAX_LEAF_ENTRIES && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE {
-            true -> read_first(backing, pages, buf, ec, ub, empty, out_val),
+            true -> read_first(backing, pages, buf, ec, ub, empty, read_val, out_val),
             _ -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -959,6 +1044,7 @@ public machine engine_next_gte(
         ec: u64,
         ub: u64,
         empty: @[u8],
+        read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
@@ -967,7 +1053,7 @@ public machine engine_next_gte(
     reaches none {
         let s: |leaf|::LeafScanOutcome = |leaf|::leaf_first_gte(buf, ec, ub, empty);
         transition s {
-            |leaf|::LeafScanOutcome::Entry { key, entry } -> finish_entry(backing, pages, buf, key, entry, out_val),
+            |leaf|::LeafScanOutcome::Entry { key, entry } -> finish_entry(backing, pages, buf, key, entry, read_val, out_val),
             |leaf|::LeafScanOutcome::Exhausted -> (ScanOutcome::Exhausted)
         }
     }
