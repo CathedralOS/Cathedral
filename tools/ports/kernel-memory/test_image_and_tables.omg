@@ -1,0 +1,398 @@
+// Verification mirroring:
+// - source-rs/kernel/arch/memory/image.rs::tests
+// - source-rs/kernel/boot/uefi/firmware/image_test.rs
+// - source-rs/kernel/arch/isa/x86_64/memory/{inherited_test.rs,shared_test.rs}
+// - source-rs/kernel/arch/isa/x86_64/user/memory/regions_test.rs
+use {cathedral_kernel_memory}/image.omg as img;
+use {cathedral_kernel_memory}/pe_image.omg as pe;
+use {cathedral_kernel_memory}/page_tables.omg as pt;
+
+machine sec(base: u64, wr: bool, ex: bool) -> |img|::ImageSection reaches none {
+    |img|::ImageSection {
+        range: |img|::ImageRange { base: base, bytes: |img|::PAGE },
+        permissions: |img|::Permissions { writable: wr, executable: ex },
+    }
+}
+
+machine img_err(o: |img|::KernelImageOutcome) -> bool reaches none {
+    transition o { |img|::KernelImageOutcome::InvalidImage -> (true), _ -> (false) }
+}
+
+machine perm_eq(o: |img|::PermissionsOutcome, wr: bool, ex: bool) -> bool reaches none {
+    transition o {
+        |img|::PermissionsOutcome::Some { permissions } -> (permissions.writable == wr && permissions.executable == ex),
+        _ -> (false)
+    }
+}
+
+machine perm_none(o: |img|::PermissionsOutcome) -> bool reaches none {
+    transition o { |img|::PermissionsOutcome::None -> (true), _ -> (false) }
+}
+
+// =========================================================================
+// 5. KernelImage W^X, overlap, misalignment, overflow & permissions (`image.rs`)
+// =========================================================================
+
+public machine test_kernel_image() -> u64 reaches none {
+    let range: |img|::ImageRange = |img|::ImageRange { base: 0x1000u64, bytes: 0x6000u64 };
+    let wx: [|img|::ImageSection; 1] = [sec(0x2000u64, true, true)];
+    let ovl: [|img|::ImageSection; 2] = [sec(0x2000u64, false, true), sec(0x2000u64, true, false)];
+    let mis: [|img|::ImageSection; 1] = [sec(0x2001u64, false, true)];
+    let oob: [|img|::ImageSection; 1] = [sec(0x7000u64, false, true)];
+    let empty: [|img|::ImageSection; 1];
+    let ok_rej: bool = img_err(|img|::kernel_image_new(range, @wx[0..1]))
+        && img_err(|img|::kernel_image_new(range, @ovl[0..2]))
+        && img_err(|img|::kernel_image_new(range, @mis[0..1]))
+        && img_err(|img|::kernel_image_new(range, @oob[0..1]))
+        && img_err(|img|::kernel_image_new(|img|::ImageRange { base: 0xfffffffffffff000u64, bytes: |img|::PAGE }, @empty[0..0]));
+
+    let good: [|img|::ImageSection; 2] = [sec(0x2000u64, false, true), sec(0x4000u64, true, false)];
+    let ok_perm: bool = check_good(|img|::kernel_image_new(range, @good[0..2]));
+    transition {
+        !ok_rej -> (501u64),
+        !ok_perm -> (502u64),
+        _ -> (0u64)
+    }
+    machine check_good(o: |img|::KernelImageOutcome) -> bool reaches none {
+        transition o {
+            |img|::KernelImageOutcome::Ok { image } -> verify(@image),
+            _ -> (false)
+        }
+    }
+    machine verify(image: @|img|::KernelImage) -> bool reaches none {
+        perm_eq(|img|::kernel_image_permissions(image, 0x1000u64), false, false)
+            && perm_eq(|img|::kernel_image_permissions(image, 0x3000u64), false, false)
+            && perm_eq(|img|::kernel_image_permissions(image, 0x5000u64), false, false)
+            && perm_eq(|img|::kernel_image_permissions(image, 0x6fffu64), false, false)
+            && perm_eq(|img|::kernel_image_permissions(image, 0x2000u64), false, true)
+            && perm_eq(|img|::kernel_image_permissions(image, 0x4000u64), true, false)
+            && perm_none(|img|::kernel_image_permissions(image, 0x7000u64))
+            && !|img|::kernel_image_overlaps(image, 0u64, 0x1000u64)
+            && |img|::kernel_image_overlaps(image, 0u64, 2097152u64)
+    }
+}
+
+// =========================================================================
+// 6. Relocated PE32+ parser (`boot/uefi/firmware/image_test.rs`)
+// =========================================================================
+
+machine put16(buf: @mutable [u8; 20480], off: u64, v: u64)
+requires off <= 20478u64
+reaches none {
+    buf[off] = (v & 0xffu64) as u8;
+    buf[off + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+}
+
+machine put32(buf: @mutable [u8; 20480], off: u64, v: u64)
+requires off <= 20476u64
+reaches none {
+    buf[off] = (v & 0xffu64) as u8;
+    buf[off + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+    buf[off + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+    buf[off + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+}
+
+machine init_pe_fixture(buf: @mutable [u8; 20480]) reaches none {
+    // 0x5000 = 20480 bytes; OPTIONAL = 0x98, SECTIONS = 0x188.
+    put16(buf, 0u64, 0x5a4du64);
+    put32(buf, 0x3cu64, 0x80u64);
+    put32(buf, 0x80u64, 0x4550u64);
+    put16(buf, 0x86u64, 3u64);
+    put16(buf, 0x94u64, 0xf0u64);
+    put16(buf, 0x98u64, 0x20bu64);
+    put32(buf, 0xb8u64, 4096u64);   // OPTIONAL + 32: SectionAlignment
+    put32(buf, 0xd0u64, 0x5000u64); // OPTIONAL + 56: SizeOfImage
+    put32(buf, 0xd4u64, 0x400u64);  // OPTIONAL + 60: SizeOfHeaders
+    // Section 0 (.text RX): 0x188
+    put32(buf, 0x190u64, 37u64);
+    put32(buf, 0x194u64, 0x1000u64);
+    put32(buf, 0x1acu64, 0x60000020u64);
+    // Section 1 (.rdata RO): 0x1b0
+    put32(buf, 0x1b8u64, 37u64);
+    put32(buf, 0x1bcu64, 0x2000u64);
+    put32(buf, 0x1d4u64, 0x40000040u64);
+    // Section 2 (.data/.bss RW): 0x1d8
+    put32(buf, 0x1e0u64, 37u64);
+    put32(buf, 0x1e4u64, 0x3000u64);
+    put32(buf, 0x1fcu64, 0xc0000080u64);
+}
+
+machine pe_err(o: |pe|::PeParseOutcome) -> bool reaches none {
+    transition o { |pe|::PeParseOutcome::Err { err } -> (true), _ -> (false) }
+}
+
+public machine test_pe_image() -> u64 reaches none {
+    let mutable buf: [u8; 20480];
+    init_pe_fixture(@mutable buf);
+    let base: u64 = 0x100000u64;
+    let ok_valid: bool = check_valid(|pe|::pe_image_parse(@buf[0..20480], base), base);
+
+    // Truncation boundaries, overflowing e_lfanew, and overflowing base.
+    let ok_trunc: bool = pe_err(|pe|::pe_image_parse(@buf[0..0], base))
+        && pe_err(|pe|::pe_image_parse(@buf[0..0x3cu64], base))
+        && pe_err(|pe|::pe_image_parse(@buf[0..0x188u64], base))
+        && pe_err(|pe|::pe_image_parse(@buf[0..20479u64], base))
+        && pe_err(|pe|::pe_image_parse(@buf[0..20480], 0xfffffffffffff000u64));
+
+    // All 8 fail-closed mutations from image_test.rs.
+    let ok_m1: bool = mutate32(@mutable buf, 0x3cu64, 0xffffffffu64, base);   // overflowing PE offset
+    let ok_m2: bool = mutate32(@mutable buf, 0xb8u64, 512u64, base);          // subpage alignment
+    let ok_m3: bool = mutate32(@mutable buf, 0xd4u64, 0x100u64, base);        // section table outside headers
+    let ok_m4: bool = mutate32(@mutable buf, 0x1acu64, 0xe0000020u64, base);  // W^X section
+    let ok_m5: bool = mutate32(@mutable buf, 0x190u64, 0x2001u64, base);      // rounded overlap
+    let ok_m6: bool = mutate32(@mutable buf, 0x194u64, 0u64, base);           // overlaps headers
+    let ok_m7: bool = mutate32(@mutable buf, 0x194u64, 0x5000u64, base);      // beyond loaded image
+    let ok_m8: bool = mutate32(@mutable buf, 0x1acu64, 0x40000040u64, base);  // no executable section
+    put16(@mutable buf, 0x86u64, 17u64);
+    let ok_m9: bool = pe_err(|pe|::pe_image_parse(@buf[0..20480], base));      // > 16 sections
+
+    transition {
+        !ok_valid -> (601u64),
+        !ok_trunc -> (602u64),
+        !(ok_m1 && ok_m2 && ok_m3 && ok_m4 && ok_m5 && ok_m6 && ok_m7 && ok_m8 && ok_m9) -> (603u64),
+        _ -> (0u64)
+    }
+    machine check_valid(o: |pe|::PeParseOutcome, base: u64) -> bool reaches none {
+        transition o {
+            |pe|::PeParseOutcome::Ok { image } -> verify(@image, base),
+            _ -> (false)
+        }
+    }
+    machine verify(image: @|img|::KernelImage, base: u64) -> bool reaches none {
+        perm_eq(|img|::kernel_image_permissions(image, base), false, false)
+            && perm_eq(|img|::kernel_image_permissions(image, base +% 0x1fffu64), false, true)
+            && perm_eq(|img|::kernel_image_permissions(image, base +% 0x2000u64), false, false)
+            && perm_eq(|img|::kernel_image_permissions(image, base +% 0x3000u64), true, false)
+            && perm_eq(|img|::kernel_image_permissions(image, base +% 0x4000u64), false, false)
+    }
+    machine mutate32(buf: @mutable [u8; 20480], off: u64, bad: u64, base: u64) -> bool
+    requires off <= 20476u64
+    reaches none {
+        let b0: u64 = buf[off] as u64;
+        let b1: u64 = buf[off + 1u64] as u64;
+        let b2: u64 = buf[off + 2u64] as u64;
+        let b3: u64 = buf[off + 3u64] as u64;
+        let orig: u64 = b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64);
+        put32(buf, off, bad);
+        let rejected: bool = pe_err(|pe|::pe_image_parse(@buf[0..20480], base));
+        put32(buf, off, orig);
+        rejected
+    }
+}
+
+// =========================================================================
+// 7. Inherited huge-page W^X splitting & PAT preservation (`inherited_test.rs`)
+//    + Global identity image marking (`shared_test.rs`)
+// =========================================================================
+
+machine tbl_get(o: |pt|::TableOutcome) -> u64 reaches none {
+    transition o { |pt|::TableOutcome::Ok { table } -> (table), _ -> (|pt|::MAX_TABLES) }
+}
+machine pt_ok(s: |pt|::PtStatus) -> bool reaches none {
+    transition s { |pt|::PtStatus::Ok -> (true), _ -> (false) }
+}
+machine pt_occ(s: |pt|::PtStatus) -> bool reaches none {
+    transition s { |pt|::PtStatus::Err { err } -> is_occ(err), _ -> (false) }
+    machine is_occ(e: |pt|::PtError) -> bool reaches none {
+        transition e { |pt|::PtError::OccupiedVirtualRange -> (true), _ -> (false) }
+    }
+}
+machine pt_inv(s: |pt|::PtStatus) -> bool reaches none {
+    transition s { |pt|::PtStatus::Err { err } -> is_inv(err), _ -> (false) }
+    machine is_inv(e: |pt|::PtError) -> bool reaches none {
+        transition e { |pt|::PtError::InvalidFrame -> (true), _ -> (false) }
+    }
+}
+
+public machine test_inherited_and_shared(a: @mutable |pt|::PageTableArena) -> u64 reaches none {
+    |pt|::arena_init(a);
+    let secs: [|img|::ImageSection; 2] = [sec(0x201000u64, false, true), sec(0x202000u64, true, false)];
+    let img_o: |img|::KernelImageOutcome = |img|::kernel_image_new(|img|::ImageRange { base: 0x200000u64, bytes: 0x4000u64 }, @secs[0..2]);
+    let src: u64 = tbl_get(|pt|::arena_alloc(a));
+    transition {
+        src < |pt|::MAX_TABLES -> run_both(a, src, img_o),
+        _ -> (700u64)
+    }
+    machine run_both(a: @mutable |pt|::PageTableArena, src: u64, img_o: |img|::KernelImageOutcome) -> u64
+    requires src < |pt|::MAX_TABLES
+    reaches none {
+        transition img_o {
+            |img|::KernelImageOutcome::Ok { image } -> exec(a, src, @image),
+            _ -> (701u64)
+        }
+    }
+    machine exec(a: @mutable |pt|::PageTableArena, src: u64, image: @|img|::KernelImage) -> u64
+    requires src < |pt|::MAX_TABLES
+    reaches none {
+        // Two 1-GiB firmware leaves of physical 0 with PAT bit 12 + USER + GLOBAL + RWX.
+        let fw_flags: u64 = |pt|::FLAG_PRESENT | |pt|::FLAG_WRITABLE | |pt|::FLAG_HUGE_OR_PAT | |pt|::FLAG_GLOBAL | |pt|::FLAG_USER;
+        |pt|::pt_set_entry(a, src, 0u64, |pt|::FLAG_PAT_HUGE, fw_flags);
+        |pt|::pt_set_entry(a, src, 1u64, |pt|::FLAG_PAT_HUGE, fw_flags);
+        let before_tables: u64 = a.used;
+        let root_l3: u64 = tbl_get(|pt|::pt_inherited_copy(a, src, 3u64, image));
+        let allocated: u64 = a.used -% before_tables;
+        transition root_l3 < |pt|::MAX_TABLES {
+            true -> verify_inh_and_share(a, src, root_l3, allocated, image),
+            _ -> (702u64)
+        }
+    }
+    machine verify_inh_and_share(a: @mutable |pt|::PageTableArena, src: u64, l3: u64, allocated: u64, image: @|img|::KernelImage) -> u64
+    requires src < |pt|::MAX_TABLES && l3 < |pt|::MAX_TABLES
+    reaches none {
+        // Exact 5 allocated tables (1 PDPT + 2 levels per alias); source entry untouched!
+        let ok_inh: bool = allocated == 5u64
+            && check_alias(a, l3, 0u64)
+            && check_alias(a, l3, 1073741824u64)
+            && (a.tables[src].entries[0] & (|pt|::FLAG_GLOBAL | |pt|::FLAG_USER)) == (|pt|::FLAG_GLOBAL | |pt|::FLAG_USER);
+
+        // Wrap l3 inside PML4 and run pt_share_image -> identity leaves GLOBAL, alias leaves !GLOBAL!
+        let pml4: u64 = tbl_get(|pt|::arena_alloc(a));
+        transition pml4 < |pt|::MAX_TABLES {
+            true -> check_shared(a, l3, pml4, ok_inh, image),
+            _ -> (703u64)
+        }
+    }
+    machine check_alias(a: @|pt|::PageTableArena, l3: u64, alias: u64) -> bool
+    requires l3 < |pt|::MAX_TABLES
+    reaches none {
+        // Split 4-KiB image pages get exact W^X, no USER/GLOBAL, and bit-7 PAT!
+        leaf_eq(|pt|::pt_translate(a, l3, 3u64, alias +% 0x200000u64), 0x200000u64, 1u64, false, false, false, true)
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, alias +% 0x201000u64), 0x201000u64, 1u64, false, true, false, true)
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, alias +% 0x202000u64), 0x202000u64, 1u64, true, false, false, true)
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, alias +% 0x203000u64), 0x203000u64, 1u64, false, false, false, true)
+            // Unsplit 2-MiB leaf at 0x400000 retains bit-12 PAT (address = 0x401000), RW + NX + HUGE!
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, alias +% 0x400000u64), 0x401000u64, 2u64, true, false, false, true)
+    }
+    machine check_shared(a: @mutable |pt|::PageTableArena, l3: u64, pml4: u64, ok_inh: bool, image: @|img|::KernelImage) -> u64
+    requires l3 < |pt|::MAX_TABLES && pml4 < |pt|::MAX_TABLES
+    reaches none {
+        |pt|::pt_set_entry(a, pml4, 0u64, |pt|::table_addr(l3), |pt|::FLAG_PRESENT | |pt|::FLAG_WRITABLE);
+        let ok_sh: bool = pt_ok(|pt|::pt_share_image(a, pml4, image))
+            // Identity image leaves become GLOBAL:
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, 0x200000u64), 0x200000u64, 1u64, false, false, true, true)
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, 0x201000u64), 0x201000u64, 1u64, false, true, true, true)
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, 0x202000u64), 0x202000u64, 1u64, true, false, true, true)
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, 0x203000u64), 0x203000u64, 1u64, false, false, true, true)
+            // Firmware alias leaves stay !GLOBAL:
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, 1073741824u64 +% 0x201000u64), 0x201000u64, 1u64, false, true, false, true)
+            // Split 4-KiB neighbour and unsplit 2-MiB neighbour stay !GLOBAL:
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, 0x204000u64), 0x204000u64, 1u64, true, false, false, true)
+            && leaf_eq(|pt|::pt_translate(a, l3, 3u64, 0x400000u64), 0x401000u64, 2u64, true, false, false, true);
+        transition {
+            !ok_inh -> (704u64),
+            !ok_sh -> (705u64),
+            _ -> (0u64)
+        }
+    }
+    machine leaf_eq(o: |pt|::TranslateOutcome, want_addr: u64, want_lvl: u64, wr: bool, ex: bool, glob: bool, pat7: bool) -> bool reaches none {
+        transition o {
+            |pt|::TranslateOutcome::Mapped { address, flags, level } -> (
+                address == want_addr
+                    && level == want_lvl
+                    && ((flags & |pt|::FLAG_WRITABLE) != 0u64) == wr
+                    && ((flags & |pt|::FLAG_NO_EXECUTE) == 0u64) == ex
+                    && ((flags & |pt|::FLAG_GLOBAL) != 0u64) == glob
+                    && ((flags & |pt|::FLAG_USER) == 0u64)
+                    && ((flags & |pt|::FLAG_HUGE_OR_PAT) != 0u64) == pat7
+            ),
+            _ -> (false)
+        }
+    }
+}
+
+// =========================================================================
+// 8. Reserved user-region install/seal/unmap & huge-leaf refusal (`user/memory/regions_test.rs`)
+// =========================================================================
+
+public machine test_reserved_user_regions(a: @mutable |pt|::PageTableArena) -> u64 reaches none {
+    let rw: u64 = |pt|::FLAG_PRESENT | |pt|::FLAG_USER | |pt|::FLAG_WRITABLE | |pt|::FLAG_NO_EXECUTE;
+    let ro: u64 = |pt|::FLAG_PRESENT | |pt|::FLAG_USER | |pt|::FLAG_NO_EXECUTE;
+    let phys: [u64; 8] = [
+        0x200000u64, 0x201000u64, 0x202000u64, 0x203000u64,
+        0x204000u64, 0x205000u64, 0x206000u64, 0x207000u64
+    ];
+
+    // 1. Reject a later 2-MiB huge leaf without mutating any table!
+    |pt|::arena_init(a);
+    let r0: u64 = tbl_get(|pt|::arena_alloc(a));
+    let base_2m: u64 = 2097152u64 - 3u64 * |pt|::PAGE_SIZE;
+    let ok_huge: bool = check_huge(a, r0, base_2m, @phys[0..8], rw);
+
+    // 2. Cross-level-boundary install, seal, unmap preserving neighbours across 4 boundaries!
+    let ok_b1: bool = test_boundary(a, 7u64 * |pt|::PAGE_SIZE, @phys[0..8], rw, ro);
+    let ok_b2: bool = test_boundary(a, 2097152u64 - 3u64 * |pt|::PAGE_SIZE, @phys[0..8], rw, ro);
+    let ok_b3: bool = test_boundary(a, 1073741824u64 - 3u64 * |pt|::PAGE_SIZE, @phys[0..8], rw, ro);
+    let ok_b4: bool = test_boundary(a, 549755813888u64 - 3u64 * |pt|::PAGE_SIZE, @phys[0..8], rw, ro);
+
+    transition {
+        !ok_huge -> (801u64),
+        !(ok_b1 && ok_b2 && ok_b3 && ok_b4) -> (802u64),
+        _ -> (0u64)
+    }
+    machine check_huge(a: @mutable |pt|::PageTableArena, root: u64, base: u64, phys: @[u64], rw: u64) -> bool reaches none {
+        transition root < |pt|::MAX_TABLES {
+            true -> run_h(a, root, base, phys, rw),
+            _ -> (false)
+        }
+        machine run_h(a: @mutable |pt|::PageTableArena, root: u64, base: u64, phys: @[u64], rw: u64) -> bool
+        requires root < |pt|::MAX_TABLES
+        reaches none {
+            let ok1: bool = pt_ok(|pt|::pt_map_4k(a, root, base -% |pt|::PAGE_SIZE, 0x100000u64, rw))
+                && pt_ok(|pt|::pt_map_2m(a, root, 2097152u64, 4194304u64, rw));
+            let used_before: u64 = a.used;
+            let ok2: bool = pt_occ(|pt|::pt_install_reserved(a, root, base, phys, true))
+                && a.used == used_before
+                && is_unmapped(|pt|::pt_translate(a, root, 4u64, base));
+            ok1 && ok2
+        }
+    }
+    machine test_boundary(a: @mutable |pt|::PageTableArena, base: u64, phys: @[u64], rw: u64, ro: u64) -> bool reaches none {
+        |pt|::arena_init(a);
+        let root: u64 = tbl_get(|pt|::arena_alloc(a));
+        transition root < |pt|::MAX_TABLES {
+            true -> run_b(a, root, base, phys, rw, ro),
+            _ -> (false)
+        }
+        machine run_b(a: @mutable |pt|::PageTableArena, root: u64, base: u64, phys: @[u64], rw: u64, ro: u64) -> bool
+        requires root < |pt|::MAX_TABLES
+        reaches none {
+            let ok_nb: bool = pt_ok(|pt|::pt_map_4k(a, root, base -% |pt|::PAGE_SIZE, 0x100000u64, rw))
+                && pt_ok(|pt|::pt_map_4k(a, root, base +% 8u64 * |pt|::PAGE_SIZE, 0x100000u64, rw));
+            // Inject mid-range collision at offset 5 -> install fails without touching base!
+            let col_va: u64 = base +% 5u64 * |pt|::PAGE_SIZE;
+            let ok_col: bool = pt_ok(|pt|::pt_map_4k(a, root, col_va, 0x100000u64, ro))
+                && pt_occ(|pt|::pt_install_reserved(a, root, base, phys, true))
+                && is_unmapped(|pt|::pt_translate(a, root, 4u64, base))
+                && pt_ok(|pt|::pt_edit_reserved(a, root, col_va, 1u64, false));
+            // Invalid frames (0, unaligned, high bit) rejected cleanly!
+            let bad0: [u64; 2] = [0x200000u64, 0u64];
+            let bad1: [u64; 2] = [0x200000u64, 0x201001u64];
+            let bad2: [u64; 2] = [0x200000u64, 0x8000000000000000u64];
+            let ok_bad: bool = pt_inv(|pt|::pt_install_reserved(a, root, base, @bad0[0..2], true))
+                && pt_inv(|pt|::pt_install_reserved(a, root, base, @bad1[0..2], true))
+                && pt_inv(|pt|::pt_install_reserved(a, root, base, @bad2[0..2], true))
+                && pt_inv(|pt|::pt_install_reserved(a, root, base +% 1u64, phys, true));
+            // Full RW install -> verify -> seal to RO -> verify -> unmap -> neighbours intact!
+            let ok_life: bool = pt_ok(|pt|::pt_install_reserved(a, root, base, phys, true))
+                && mapped_eq(|pt|::pt_translate(a, root, 4u64, base), 0x200000u64, rw)
+                && mapped_eq(|pt|::pt_translate(a, root, 4u64, base +% 7u64 * |pt|::PAGE_SIZE), 0x207000u64, rw)
+                && pt_ok(|pt|::pt_edit_reserved(a, root, base, 8u64, true))
+                && mapped_eq(|pt|::pt_translate(a, root, 4u64, base), 0x200000u64, ro)
+                && mapped_eq(|pt|::pt_translate(a, root, 4u64, base +% 7u64 * |pt|::PAGE_SIZE), 0x207000u64, ro)
+                && pt_ok(|pt|::pt_edit_reserved(a, root, base, 8u64, false))
+                && is_unmapped(|pt|::pt_translate(a, root, 4u64, base))
+                && mapped_eq(|pt|::pt_translate(a, root, 4u64, base -% |pt|::PAGE_SIZE), 0x100000u64, rw)
+                && mapped_eq(|pt|::pt_translate(a, root, 4u64, base +% 8u64 * |pt|::PAGE_SIZE), 0x100000u64, rw);
+            ok_nb && ok_col && ok_bad && ok_life
+        }
+    }
+    machine mapped_eq(o: |pt|::TranslateOutcome, want_addr: u64, want_flags: u64) -> bool reaches none {
+        transition o {
+            |pt|::TranslateOutcome::Mapped { address, flags, level } -> (address == want_addr && flags == want_flags && level == 1u64),
+            _ -> (false)
+        }
+    }
+    machine is_unmapped(o: |pt|::TranslateOutcome) -> bool reaches none {
+        transition o { |pt|::TranslateOutcome::Unmapped -> (true), _ -> (false) }
+    }
+}
