@@ -1,0 +1,185 @@
+// Conserved physical frame funding accounts matching
+// source-rs/kernel/core/user_tasks/resources/physical/physical.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+
+public const MAX_TASKS: u64 = |user|::MAX_TASKS; // 31
+public const MAX_U64: u64 = 0xffffffffffffffffu64;
+
+public data Funding [copy] {
+    limits: [u64; 31];
+    used: [u64; 31];
+}
+
+public data FundingSnapshot [copy] {
+    limit: u64;
+    used: u64;
+}
+
+public data FundingStatus [copy] {
+    case Ok;
+    case Err(code: u64);
+}
+
+public data CheckAssignOutcome [copy] {
+    case Ok(remaining: u64);
+    case Err(code: u64);
+}
+
+public machine funding_new(limits: [u64; 31]) -> Funding reaches none {
+    let used: [u64; 31];
+    Funding {
+        limits: limits,
+        used: used,
+    }
+}
+
+public machine funding_capacity(f: @Funding) -> u64 reaches none {
+    sum_arr(@f.limits, 0u64, 0u64)
+}
+
+public machine funding_charged(f: @Funding) -> u64 reaches none {
+    sum_arr(@f.used, 0u64, 0u64)
+}
+
+machine sum_arr(a: @[u64; 31], i: u64, acc: u64) -> u64
+requires i <= MAX_TASKS
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+    transition i < MAX_TASKS {
+        true -> step(a, i, acc),
+        _ -> (acc)
+    }
+    machine step(a: @[u64; 31], i: u64, acc: u64) -> u64
+    requires i < MAX_TASKS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+        sum_arr(a, i + 1u64, acc +% a[i])
+    }
+}
+
+public machine funding_snapshot(f: @Funding, account: u64) -> FundingSnapshot reaches none {
+    transition account < MAX_TASKS {
+        true -> read_s(f, account),
+        _ -> (FundingSnapshot { limit: 0u64, used: 0u64 })
+    }
+    machine read_s(f: @Funding, account: u64) -> FundingSnapshot
+    requires account < MAX_TASKS
+    reaches none {
+        FundingSnapshot { limit: f.limits[account], used: f.used[account] }
+    }
+}
+
+public machine funding_available(f: @Funding, account: u64) -> u64 reaches none {
+    transition account < MAX_TASKS {
+        true -> calc_a(f, account),
+        _ -> (0u64)
+    }
+    machine calc_a(f: @Funding, account: u64) -> u64
+    requires account < MAX_TASKS
+    reaches none {
+        let lim: u64 = f.limits[account];
+        let u: u64 = f.used[account];
+        transition lim >= u {
+            true -> (lim - u),
+            _ -> (0u64)
+        }
+    }
+}
+
+public machine funding_charge(f: @mutable Funding, account: u64, pages: u64) -> FundingStatus reaches none {
+    transition account < MAX_TASKS {
+        true -> do_charge(f, account, pages),
+        _ -> (FundingStatus::Err { code: |user|::INVALID_ARGUMENT })
+    }
+    machine do_charge(f: @mutable Funding, account: u64, pages: u64) -> FundingStatus
+    requires account < MAX_TASKS
+    reaches none {
+        let avail: u64 = funding_available(f, account);
+        transition pages > avail {
+            true -> (FundingStatus::Err { code: |user|::NO_MEMORY }),
+            _ -> commit(f, account, pages)
+        }
+    }
+    machine commit(f: @mutable Funding, account: u64, pages: u64) -> FundingStatus
+    requires account < MAX_TASKS
+    reaches none {
+        f.used[account] = f.used[account] +% pages;
+        FundingStatus::Ok
+    }
+}
+
+public machine funding_refund(f: @mutable Funding, account: u64, pages: u64) -> bool reaches none {
+    transition account < MAX_TASKS {
+        true -> do_refund(f, account, pages),
+        _ -> (false)
+    }
+    machine do_refund(f: @mutable Funding, account: u64, pages: u64) -> bool
+    requires account < MAX_TASKS
+    reaches none {
+        let cur: u64 = f.used[account];
+        transition cur >= pages {
+            true -> commit_r(f, account, cur - pages),
+            _ -> (false)
+        }
+    }
+    machine commit_r(f: @mutable Funding, account: u64, next_u: u64) -> bool
+    requires account < MAX_TASKS
+    reaches none {
+        f.used[account] = next_u;
+        true
+    }
+}
+
+public machine funding_check_assign(f: @Funding, owner: u64, child: u64, requested: u64) -> CheckAssignOutcome reaches none {
+    transition {
+        owner >= MAX_TASKS || child >= MAX_TASKS || owner == child -> (CheckAssignOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+        _ -> validate(f, owner, child, requested)
+    }
+    machine validate(f: @Funding, owner: u64, child: u64, requested: u64) -> CheckAssignOutcome
+    requires owner < MAX_TASKS && child < MAX_TASKS
+    reaches none {
+        let o_lim: u64 = f.limits[owner];
+        let c_lim: u64 = f.limits[child];
+        transition o_lim > MAX_U64 - c_lim {
+            true -> (CheckAssignOutcome::Err { code: |user|::NO_MEMORY }),
+            _ -> check_sub(f, owner, child, o_lim +% c_lim, requested)
+        }
+    }
+    machine check_sub(f: @Funding, owner: u64, child: u64, total: u64, requested: u64) -> CheckAssignOutcome
+    requires owner < MAX_TASKS && child < MAX_TASKS
+    reaches none {
+        transition requested > total {
+            true -> (CheckAssignOutcome::Err { code: |user|::NO_MEMORY }),
+            _ -> check_busy(f, owner, child, total - requested, requested)
+        }
+    }
+    machine check_busy(f: @Funding, owner: u64, child: u64, remaining: u64, requested: u64) -> CheckAssignOutcome
+    requires owner < MAX_TASKS && child < MAX_TASKS
+    reaches none {
+        transition remaining < f.used[owner] || requested < f.used[child] {
+            true -> (CheckAssignOutcome::Err { code: |user|::BUSY }),
+            _ -> (CheckAssignOutcome::Ok { remaining: remaining })
+        }
+    }
+}
+
+public machine funding_assign(f: @mutable Funding, owner: u64, child: u64, requested: u64) -> FundingStatus reaches none {
+    transition funding_check_assign(f, owner, child, requested) {
+        CheckAssignOutcome::Err { code } -> (FundingStatus::Err { code: code }),
+        CheckAssignOutcome::Ok { remaining } -> commit(f, owner, child, remaining, requested)
+    }
+    machine commit(f: @mutable Funding, owner: u64, child: u64, remaining: u64, requested: u64) -> FundingStatus reaches none {
+        transition {
+            owner < MAX_TASKS && child < MAX_TASKS -> write_both(f, owner, child, remaining, requested),
+            _ -> (FundingStatus::Err { code: |user|::INVALID_ARGUMENT })
+        }
+    }
+    machine write_both(f: @mutable Funding, owner: u64, child: u64, remaining: u64, requested: u64) -> FundingStatus
+    requires owner < MAX_TASKS && child < MAX_TASKS
+    reaches none {
+        f.limits[owner] = remaining;
+        f.limits[child] = requested;
+        FundingStatus::Ok
+    }
+}
