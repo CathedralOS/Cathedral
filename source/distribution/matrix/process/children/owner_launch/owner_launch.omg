@@ -3,6 +3,7 @@ use {runtime}/server/main.omg as server_main;
 // funding -> constructs -> installs the captured binding -> answers once.
 // The owner supplies placement later. Failed construction keeps this request
 // through lifecycle retirement; final resource-release drains remain blocking.
+use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
 use {shared}/owner_launch.omg;
 use {shared}/storage.omg;
@@ -11,7 +12,6 @@ use {runtime}/kernel.omg;
 use {runtime}/time.omg;
 use {runtime}/connection/main.omg;
 use {runtime}/admission/pending.omg;
-use {protocol}/main.omg as protocol_main;
 use {protocol}/matrix.omg;
 use {protocol}/services.omg;
 use {protocol}/storage/operations.omg;
@@ -34,22 +34,22 @@ const CONSTRUCTION: u64 = 4u64;
 const RETIRING: u64 = 5u64;
 const RESULT: u64 = 6u64;
 
-public machine begin(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], frame: |main|::Frame) -> u64 reaches |kernel|::Kernel invokes |kernel|::Kernel {
+public machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, frame: |main|::Frame) -> u64 reaches none requires slot <= 4u64 {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
-        |time|::Tick::Read { value } -> accepted(context, slot, frame, value)
+        |time|::Tick::Read { value } -> accepted(context, slot, frame, value),
         |time|::Tick::Failed { code } -> (code)
     }
-    machine accepted(context: &mut |shared_state|::State, slot: u64 [0..=4], frame: |main|::Frame, now: u64) -> u64 {
-        transition context.owner_launch.phase == 0u64 && context.launch.phase == 0u64 && context.frame_count == 0u64 {
-            true -> captured(context, slot, frame, now)
+    machine accepted(context: @mutable |shared_state|::State, slot: u64, frame: |main|::Frame, now: u64) -> u64 requires slot <= 4u64 {
+        transition context.owner_launch.phase == 0u64 && context.launch.phase == 0u64 && |bounds|::frame_count(context.frame_count) == 0u64 {
+            true -> captured(context, slot, frame, now),
             _ -> (|kernel|::BUSY)
         }
     }
-    machine captured(context: &mut |shared_state|::State, slot: u64 [0..=4], frame: |main|::Frame, now: u64) -> u64 {
-        let mut work: |owner_launch|::Work;
-        work.slot = slot; work.words = frame.payload;
-        work.ticket = |server_main|::ticket(&context.owner);
+    machine captured(context: @mutable |shared_state|::State, slot: u64, frame: |main|::Frame, now: u64) -> u64 requires slot <= 4u64 {
+        let mutable work: |owner_launch|::Work;
+        work.slot = slot as + |bounds|::ChildSlot; work.words = frame.payload;
+        work.ticket = |server_main|::ticket(@context.owner);
         work.private_pages = context.staged_private[slot];
         work.reader_pages = context.staged_reader[slot];
         work.frames = context.staged_frames[slot];
@@ -60,182 +60,187 @@ public machine begin(gate: &|kernel|::Gate, context: &mut |shared_state|::State,
         context.staged_frames[slot] = 0u64;
         transition !context.retire_after_present[slot] && !context.slots[slot].live && context.slots[slot].pending == 0u64
             && frame.payload[6] < 64u64 && frame.payload[2] != 0u64 {
-            true -> queued(context, work)
+            true -> queued(context, work),
             _ -> (|kernel|::BUSY)
         }
     }
-    machine queued(context: &mut |shared_state|::State, work: |owner_launch|::Work) -> u64 {
-        let mut pending: |owner_launch|::Work = work;
+    machine queued(context: @mutable |shared_state|::State, work: |owner_launch|::Work) -> u64 {
+        let mutable pending: |owner_launch|::Work = work;
         pending.phase = READ_START;
         context.owner_launch = pending;
         0u64
     }
 }
-public machine step(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
     // Construction and retirement must not invalidate a pending scene's handles.
     transition {
-        context.owner_launch.phase == RESULT -> block publish_result(gate, context)
-        context.presentation_work.active -> done()
-        context.owner_launch.phase == READ_START -> block reading(gate, context, now)
-        context.owner_launch.phase == READ_WAIT -> block received(gate, context)
-        context.owner_launch.phase == FUNDING && |funding|::ready(context) -> block funded(gate, context, now)
-        context.owner_launch.phase == CONSTRUCTION -> block constructing(gate, context)
-        context.owner_launch.phase == RETIRING -> block retired(gate, context)
+        context.owner_launch.phase == RESULT -> blocks? publish_result(gate, context),
+        context.presentation_work.active -> done(),
+        context.owner_launch.phase == READ_START -> blocks? reading(gate, context, now),
+        context.owner_launch.phase == READ_WAIT -> blocks? received(gate, context),
+        context.owner_launch.phase == FUNDING && |funding|::ready(context) -> blocks? funded(gate, context, now),
+        context.owner_launch.phase == CONSTRUCTION -> blocks? constructing(gate, context),
+        context.owner_launch.phase == RETIRING -> blocks? retired(gate, context),
         _ -> done()
     }
 }
-machine reading(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) reaches |kernel|::Kernel {
+machine reading(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
     let index: u64 = |exchange|::link_of(context, 0u64);
     transition {
-        context.owner_launch.deadline == 0u64 || |time|::reached(now, context.owner_launch.deadline) -> block answer(gate, context, |kernel|::TIMED_OUT)
-        index <= 2u64 -> block available(gate, context, now, index)
-        _ -> block answer(gate, context, |kernel|::DENIED)
+        context.owner_launch.deadline == 0u64 || |time|::reached(now, context.owner_launch.deadline) -> blocks? answer(gate, context, |kernel|::TIMED_OUT),
+        index <= 2u64 -> blocks? available(gate, context, now, index),
+        _ -> blocks? answer(gate, context, |kernel|::DENIED)
     }
-    machine available(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64, index: u64 [0..=2]) reaches |kernel|::Kernel {
+    machine available(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, index: u64) reaches none requires index <= 2u64 blocks? terminates? {
         transition |exchange|::idle(context, index) {
-            true -> block started(gate, context, now)
+            true -> blocks? started(gate, context, now),
             _ -> done()
         }
     }
-    machine started(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) reaches |kernel|::Kernel {
-        let mut words: [u64; 8];
-        words[0] = ((|matrix|::STORAGE_BASE as u64 in Wrapping) + (|operations|::BULK as u64 in Wrapping)) as u64;
+    machine started(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+        let mutable words: [u64; 8];
+        words[0] = (|matrix|::STORAGE_BASE +% |operations|::BULK);
         words[1] = context.owner_launch.words[2];
         words[7] = context.owner_launch.deadline;
-        let status: u64 = block |exchange|::refreshed(gate, context, now, 0u64, words, |exchange|::OWNER_READ, 0u64, 0u64);
+        let status: u64 = blocks? |exchange|::refreshed(gate, context, now, 0u64, words, |exchange|::OWNER_READ, 0u64, 0u64);
         transition status == 0u64 {
-            true -> waiting(context)
-            _ -> block answer(gate, context, status)
+            true -> waiting(context),
+            _ -> blocks? answer(gate, context, status)
         }
     }
-    machine waiting(context: &mut |shared_state|::State) { context.owner_launch.phase = READ_WAIT; }
+    machine waiting(context: @mutable |shared_state|::State) { context.owner_launch.phase = READ_WAIT; }
 }
-machine received(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel {
+machine received(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
     let index: u64 = |exchange|::link_of(context, 0u64);
-    transition index <= 2u64 { true -> block available(gate, context, index) _ -> done() }
-    machine available(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64 [0..=2]) reaches |kernel|::Kernel {
+    transition index <= 2u64 { true -> blocks? available(gate, context, index), _ -> done() }
+    machine available(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64) reaches none requires index <= 2u64 blocks? terminates? {
         transition |exchange|::ready(context, index, |exchange|::OWNER_READ) {
-            true -> block taken(gate, context, index)
+            true -> blocks? taken(gate, context, index),
             _ -> done()
         }
     }
-    machine taken(gate: &|kernel|::Gate, context: &mut |shared_state|::State, index: u64 [0..=2]) reaches |kernel|::Kernel {
+    machine taken(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64) reaches none requires index <= 2u64 blocks? terminates? {
         let image: |storage|::Outcome = |exchange|::take(context, index);
-        block planned(gate, context, image);
+        blocks? planned(gate, context, image);
     }
 }
-machine planned(gate: &|kernel|::Gate, context: &mut |shared_state|::State, image: |storage|::Outcome) reaches |kernel|::Kernel {
+machine planned(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, image: |storage|::Outcome) reaches none blocks? terminates? {
     context.owner_launch.image = image.attachment;
     transition {
-        image.words[0] != 0u64 -> block answer(gate, context, image.words[0])
-        image.attachment == 0u64 -> block answer(gate, context, |kernel|::IO_ERROR)
-        _ -> block declared(gate, context, image)
+        image.words[0] != 0u64 -> blocks? answer(gate, context, image.words[0]),
+        image.attachment == 0u64 -> blocks? answer(gate, context, |kernel|::IO_ERROR),
+        _ -> blocks? declared(gate, context, image)
     }
-    machine declared(gate: &|kernel|::Gate, context: &mut |shared_state|::State, image: |storage|::Outcome) reaches |kernel|::Kernel {
+    machine declared(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, image: |storage|::Outcome) reaches none blocks? terminates? {
         let work: |owner_launch|::Work = context.owner_launch;
+        let slot: u64 = |bounds|::child_slot(work.slot);
         let capacity: |resources_main|::Capacity = |resources_main|::Capacity { private_pages: work.private_pages, reader_pages: work.reader_pages,
             channels: work.words[5], descendants: work.words[6] };
-        let desktop: bool = context.desktop && work.slot >= 1u64 && work.slot <= 3u64;
-        let plan: |admission|::Plan = block |resources|::prepare(gate, image.attachment, image.words[4], work.offered, capacity, work.frames, desktop);
+        let desktop: bool = context.desktop && slot >= 1u64 && slot <= 3u64;
+        let plan: |admission|::Plan = blocks? |resources|::prepare(gate, image.attachment, image.words[4], work.offered, capacity, work.frames, desktop);
         transition plan.status == 0u64 {
-            true -> block funding_requested(gate, context, plan)
-            _ -> block answer(gate, context, plan.status)
+            true -> blocks? funding_requested(gate, context, plan),
+            _ -> blocks? answer(gate, context, plan.status)
         }
     }
-    machine funding_requested(gate: &|kernel|::Gate, context: &mut |shared_state|::State, plan: |admission|::Plan) reaches |kernel|::Kernel {
+    machine funding_requested(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, plan: |admission|::Plan) reaches none blocks? terminates? {
         context.owner_launch.plan = plan;
         context.owner_launch.binding = |binding|::prepare(context);
         let status: u64 = |funding|::begin(context, |resources|::needed(plan));
         transition status == 0u64 {
-            true -> retained(context)
-            _ -> block answer(gate, context, status)
+            true -> retained(context),
+            _ -> blocks? answer(gate, context, status)
         }
     }
-    machine retained(context: &mut |shared_state|::State) { context.owner_launch.phase = FUNDING; }
+    machine retained(context: @mutable |shared_state|::State) { context.owner_launch.phase = FUNDING; }
 }
-machine funded(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) reaches |kernel|::Kernel {
+machine funded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
     let status: u64 = |funding|::take(context);
     transition status == 0u64 {
-        true -> block admitted(gate, context, now)
-        _ -> block answer(gate, context, status)
+        true -> blocks? admitted(gate, context, now),
+        _ -> blocks? answer(gate, context, status)
     }
-    machine admitted(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) reaches |kernel|::Kernel {
+    machine admitted(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
         let work: |owner_launch|::Work = context.owner_launch;
-        let status: u64 = block |stored|::admit_plan(gate, context, now, work.slot, work.words[3], work.words[4], work.words[7],
+        let slot: u64 = |bounds|::child_slot(work.slot);
+        let status: u64 = blocks? |stored|::admit_plan(gate, context, now, slot, work.words[3], work.words[4], work.words[7],
             work.image, work.plan, false, true);
-        block |exchange|::release(gate, work.image);
+        blocks? |exchange|::release(gate, work.image);
         context.owner_launch.image = 0u64;
         transition status == 0u64 {
-            true -> constructing_next(context)
+            true -> constructing_next(context),
             _ -> retiring(context, status)
         }
     }
-    machine constructing_next(context: &mut |shared_state|::State) { context.owner_launch.phase = CONSTRUCTION; }
+    machine constructing_next(context: @mutable |shared_state|::State) { context.owner_launch.phase = CONSTRUCTION; }
 }
-machine constructing(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel {
-    let slot: u64 [0..=4] = context.owner_launch.slot;
-    let progress: |pending|::Progress = block |construction|::poll_reserved(gate, context, slot);
+machine constructing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    let slot: u64 = |bounds|::child_slot(context.owner_launch.slot);
+    let progress: |pending|::Progress = blocks? |construction|::poll_reserved(gate, context, slot);
     transition progress {
-        |pending|::Progress::Pending -> done()
-        |pending|::Progress::Failed { code } -> retiring(context, code)
-        |pending|::Progress::Ready -> block constructed(gate, context)
+        |pending|::Progress::Pending -> done(),
+        |pending|::Progress::Failed { code } -> retiring(context, code),
+        |pending|::Progress::Ready -> blocks? constructed(gate, context)
     }
-    machine constructed(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel {
+    machine constructed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
         let work: |owner_launch|::Work = context.owner_launch;
         transition (work.plan.mask & |services|::STORAGE) != 0u64 {
-            true -> block binding_installed(gate, context, work)
-            _ -> block bound(gate, context, 0u64)
+            true -> blocks? binding_installed(gate, context, work),
+            _ -> blocks? bound(gate, context, 0u64)
         }
     }
-    machine binding_installed(gate: &|kernel|::Gate, context: &mut |shared_state|::State, work: |owner_launch|::Work) reaches |kernel|::Kernel {
-        let status: u64 = |binding|::install(context, work.slot, work.words[3], work.binding);
-        block bound(gate, context, status);
+    machine binding_installed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, work: |owner_launch|::Work) reaches none blocks? terminates? {
+        let slot: u64 = |bounds|::child_slot(work.slot);
+        let status: u64 = |binding|::install(context, slot, work.words[3], work.binding);
+        blocks? bound(gate, context, status);
     }
-    machine bound(gate: &|kernel|::Gate, context: &mut |shared_state|::State, status: u64) reaches |kernel|::Kernel {
+    machine bound(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) reaches none blocks? terminates? {
         transition status == 0u64 {
-            true -> block completed(gate, context)
+            true -> blocks? completed(gate, context),
             _ -> retiring(context, status)
         }
     }
-    machine completed(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel {
-        |report|::launch_stage(gate, context.owner_launch.slot, 0u64, 0u64);
+    machine completed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+        let slot: u64 = |bounds|::child_slot(context.owner_launch.slot);
+        |report|::launch_stage(gate, slot, 0u64, 0u64);
         |report|::budget(gate);
-        block answer(gate, context, 0u64);
+        blocks? answer(gate, context, 0u64);
     }
 }
-machine retiring(context: &mut |shared_state|::State, status: u64) {
-    let slot: u64 [0..=4] = context.owner_launch.slot;
+machine retiring(context: @mutable |shared_state|::State, status: u64) {
+    let slot: u64 = |bounds|::child_slot(context.owner_launch.slot);
     context.owner_launch.status = status;
     context.owner_launch.phase = RETIRING;
     |lifecycle|::request_retirement(context, slot);
 }
-machine retired(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel {
+machine retired(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    let slot: u64 = |bounds|::child_slot(context.owner_launch.slot);
     let status: u64 = context.owner_launch.status;
-    transition !context.retire_after_present[context.owner_launch.slot] && context.retirement_failure == 0u64 {
-        true -> block answer(gate, context, status)
+    transition !context.retire_after_present[slot] && context.retirement_failure == 0u64 {
+        true -> blocks? answer(gate, context, status),
         _ -> done()
     }
 }
-machine answer(gate: &|kernel|::Gate, context: &mut |shared_state|::State, status: u64) reaches |kernel|::Kernel {
-    block |exchange|::release(gate, context.owner_launch.image);
+machine answer(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) reaches none blocks? terminates? {
+    blocks? |exchange|::release(gate, context.owner_launch.image);
     context.owner_launch.image = 0u64;
     context.owner_launch.phase = RESULT;
     context.owner_launch.status = status;
-    block publish_result(gate, context);
+    blocks? publish_result(gate, context);
 }
-machine publish_result(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel {
+machine publish_result(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
     let ticket: |server_main|::Ticket = context.owner_launch.ticket;
-    let mut words: [u64; 8]; words[0] = context.owner_launch.status;
-    let replied: u64 = block |server_main|::reply_to(gate, &mut context.owner, ticket, &words);
+    let mutable words: [u64; 8]; words[0] = context.owner_launch.status;
+    let replied: u64 = blocks? |server_main|::reply_to(gate, @mutable context.owner, ticket, @words);
     transition {
-        replied == |kernel|::WOULD_BLOCK -> done()
-        replied == 0u64 -> block discard(gate, context)
+        replied == |kernel|::WOULD_BLOCK -> done(),
+        replied == 0u64 -> blocks? discard(gate, context),
         _ -> failed(context, replied)
     }
-    machine failed(context: &mut |shared_state|::State, status: u64) { context.owner.peer.fault = status; }
+    machine failed(context: @mutable |shared_state|::State, status: u64) { context.owner.peer.fault = status; }
 }
-public machine discard(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    block |exchange|::release(gate, context.owner_launch.image);
+public machine discard(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    blocks? |exchange|::release(gate, context.owner_launch.image);
     let empty: |owner_launch|::Work; context.owner_launch = empty;
 }
 machine done() {}

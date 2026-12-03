@@ -4,6 +4,7 @@
 // matched against that declaration here, and a program without one gets the
 // stock defaults. Nothing here grants authority; the kernel still validates
 // the image when it is admitted.
+use {omega}/language/core/nat.omg;
 use {services}/image.omg;
 use {services}/types.omg;
 use {services}/main.omg;
@@ -33,114 +34,114 @@ public data Declared [copy] {
 }
 
 // Scan the image for its record, decode it and match it to `offered`.
-public machine resolve(gate: &|kernel|::Gate, object: u64, length: u64, offered: u64) -> Declared reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    let mut scan: |image|::ImageScan;
-    let read: |image|::ImageRead = |image|::begin_image(length, &mut scan);
-    transition { _ -> (block scanning(gate, object, offered, &mut scan, read, 0u64)) }
+public machine resolve(gate: @|kernel|::Gate, object: u64, length: u64, offered: u64) -> Declared reaches none blocks? terminates? {
+    let mutable scan: |image|::ImageScan;
+    let read: |image|::ImageRead = |image|::begin_image(length, @mutable scan);
+    transition { _ -> (blocks? scanning(gate, object, offered, @mutable scan, read, 0u64)) }
 }
 // Every read the scan asks for lands on a word boundary of the sealed image.
-machine scanning(gate: &|kernel|::Gate, object: u64, offered: u64, scan: &mut |image|::ImageScan, read: |image|::ImageRead, steps: u64) -> Declared
-    reaches |kernel|::Kernel requires steps <= 64u64 {
+machine scanning(gate: @|kernel|::Gate, object: u64, offered: u64, scan: @mutable |image|::ImageScan, read: |image|::ImageRead, steps: u64) -> Declared
+ reaches none requires steps <= 64u64 blocks? terminates? {
     let aligned: bool = (read.offset % 8u64) == 0u64;
     transition {
         read.kind == |image|::IMAGE_READ && steps < 64u64 && read.bytes >= 1u64 && read.bytes <= 64u64 && aligned ->
-            block reading(gate, object, offered, scan, read.offset, read.bytes, steps)
-        read.kind == |image|::IMAGE_ABSENT -> (defaults(offered, stack_pages(scan.stack)))
+            blocks? reading(gate, object, offered, scan, read.offset, read.bytes, steps),
+        read.kind == |image|::IMAGE_ABSENT -> (defaults(offered, stack_pages(scan.stack))),
         read.kind == |image|::IMAGE_FOUND && read.bytes >= 1u64 && read.bytes <= 168u64 && aligned ->
-            block found(gate, object, offered, read.offset, read.bytes, stack_pages(scan.stack))
+            blocks? found(gate, object, offered, read.offset, read.bytes, stack_pages(scan.stack)),
         _ -> (refused(|kernel|::BAD_EXECUTABLE))
     }
 }
-machine reading(gate: &|kernel|::Gate, object: u64, offered: u64, scan: &mut |image|::ImageScan, offset: u64, bytes: u64, steps: u64) -> Declared
-    reaches |kernel|::Kernel requires steps < 64u64 && bytes >= 1u64 && bytes <= 64u64 {
-    let mut words: [u64; 8];
+machine reading(gate: @|kernel|::Gate, object: u64, offered: u64, scan: @mutable |image|::ImageScan, offset: u64, bytes: u64, steps: u64) -> Declared
+ reaches none requires steps < 64u64 && bytes >= 1u64 && bytes <= 64u64 blocks? terminates? {
+    let mutable words: [u64; 8];
     let count: u64 = (bytes + 7u64) / 8u64;
-    let status: u64 = block read_words(gate, object, offset / 8u64, &mut words, count);
+    let status: u64 = blocks? read_words(gate, object, offset / 8u64, @mutable words, count);
     transition status == 0u64 {
-        true -> block advancing(gate, object, offered, scan, &words, bytes, steps)
+        true -> blocks? advancing(gate, object, offered, scan, @words, bytes, steps),
         _ -> (refused(status))
     }
 }
-machine advancing(gate: &|kernel|::Gate, object: u64, offered: u64, scan: &mut |image|::ImageScan, words: &[u64; 8], bytes: u64, steps: u64) -> Declared
-    reaches |kernel|::Kernel requires steps < 64u64 {
-    let mut buffer: [u8; 64];
-    unpack(words, &mut buffer, 0u64);
-    let next: |image|::ImageRead = |image|::advance_image(scan, &buffer, bytes);
-    transition { _ -> (block scanning(gate, object, offered, scan, next, steps + 1u64)) }
+machine advancing(gate: @|kernel|::Gate, object: u64, offered: u64, scan: @mutable |image|::ImageScan, words: @[u64; 8], bytes: u64, steps: u64) -> Declared
+ reaches none requires steps < 64u64 blocks? terminates? {
+    let mutable buffer: [u8; 64];
+    unpack(words, @mutable buffer, 0u64);
+    let next: |image|::ImageRead = |image|::advance_image(scan, @buffer, bytes);
+    transition { _ -> (blocks? scanning(gate, object, offered, scan, next, steps + 1u64)) }
 }
 // The record itself, up to 168 bytes, read eight words at a time.
-machine found(gate: &|kernel|::Gate, object: u64, offered: u64, offset: u64, bytes: u64, stack: u64) -> Declared
-    reaches |kernel|::Kernel requires bytes >= 1u64 && bytes <= 168u64 {
-    let mut record: [u8; 168];
-    let status: u64 = block fill(gate, object, offset / 8u64, &mut record, 0u64, (bytes + 7u64) / 8u64);
+machine found(gate: @|kernel|::Gate, object: u64, offered: u64, offset: u64, bytes: u64, stack: u64) -> Declared
+ reaches none requires bytes >= 1u64 && bytes <= 168u64 blocks? terminates? {
+    let mutable record: [u8; 168];
+    let status: u64 = blocks? fill(gate, object, offset / 8u64, @mutable record, 0u64, (bytes + 7u64) / 8u64);
     transition status == 0u64 {
-        true -> (decoded(&record, bytes, offered, stack))
+        true -> (decoded(@record, bytes, offered, stack)),
         _ -> (refused(status))
     }
 }
-machine fill(gate: &|kernel|::Gate, object: u64, index: u64, record: &mut [u8; 168], at: u64, remaining: u64) -> u64
-    reaches |kernel|::Kernel requires at <= 168u64 && remaining <= 21u64 {
+machine fill(gate: @|kernel|::Gate, object: u64, index: u64, record: @mutable [u8; 168], at: u64, remaining: u64) -> u64
+ reaches none requires at <= 168u64 && remaining <= 21u64 blocks? terminates? {
     transition remaining == 0u64 || at > 160u64 {
-        true -> (0u64)
-        _ -> block chunk(gate, object, index, record, at, remaining)
+        true -> (0u64),
+        _ -> blocks? chunk(gate, object, index, record, at, remaining)
     }
-    machine chunk(gate: &|kernel|::Gate, object: u64, index: u64, record: &mut [u8; 168], at: u64, remaining: u64) -> u64
-        reaches |kernel|::Kernel requires at <= 160u64 && remaining >= 1u64 && remaining <= 21u64 {
-        let mut words: [u64; 8];
+    machine chunk(gate: @|kernel|::Gate, object: u64, index: u64, record: @mutable [u8; 168], at: u64, remaining: u64) -> u64
+ reaches none requires at <= 160u64 && remaining >= 1u64 && remaining <= 21u64 blocks? terminates? {
+        let mutable words: [u64; 8];
         let count: u64 = smaller(remaining, 8u64);
         transition count >= 1u64 && count <= 8u64 {
-            true -> block reading_chunk(gate, object, index, record, at, remaining, &mut words, count)
+            true -> blocks? reading_chunk(gate, object, index, record, at, remaining, @mutable words, count),
             _ -> (|kernel|::INVALID_ARGUMENT)
         }
     }
-    machine reading_chunk(gate: &|kernel|::Gate, object: u64, index: u64, record: &mut [u8; 168], at: u64, remaining: u64, words: &mut [u64; 8], count: u64) -> u64
-        reaches |kernel|::Kernel requires at <= 160u64 && remaining >= 1u64 && remaining <= 21u64 && count >= 1u64 && count <= 8u64 {
-        let status: u64 = block read_words(gate, object, index, words, count);
+    machine reading_chunk(gate: @|kernel|::Gate, object: u64, index: u64, record: @mutable [u8; 168], at: u64, remaining: u64, words: @mutable [u64; 8], count: u64) -> u64
+ reaches none requires at <= 160u64 && remaining >= 1u64 && remaining <= 21u64 && count >= 1u64 && count <= 8u64 blocks? terminates? {
+        let status: u64 = blocks? read_words(gate, object, index, words, count);
         transition status == 0u64 {
-            true -> block copied(gate, object, index, record, at, remaining, words, count)
+            true -> blocks? copied(gate, object, index, record, at, remaining, words, count),
             _ -> (status)
         }
     }
-    machine copied(gate: &|kernel|::Gate, object: u64, index: u64, record: &mut [u8; 168], at: u64, remaining: u64, words: &[u64; 8], count: u64) -> u64
-        reaches |kernel|::Kernel requires at <= 160u64 && remaining >= 1u64 && remaining <= 21u64 && count >= 1u64 && count <= 8u64 {
+    machine copied(gate: @|kernel|::Gate, object: u64, index: u64, record: @mutable [u8; 168], at: u64, remaining: u64, words: @[u64; 8], count: u64) -> u64
+ reaches none requires at <= 160u64 && remaining >= 1u64 && remaining <= 21u64 && count >= 1u64 && count <= 8u64 blocks? terminates? {
         place(words, record, at, 0u64, count * 8u64);
-        let next_index: u64 = ((index as u64 in Wrapping) + (count as u64 in Wrapping)) as u64;
-        let next_at: u64 = ((at as u64 in Wrapping) + ((count * 8u64) as u64 in Wrapping)) as u64;
-        let left: u64 = ((remaining as u64 in Wrapping) - (count as u64 in Wrapping)) as u64;
+        let next_index: u64 = (index +% count);
+        let next_at: u64 = (at +% (count * 8u64));
+        let left: u64 = (remaining -% count);
         transition next_at <= 168u64 && left <= 21u64 {
-            true -> block fill(gate, object, next_index, record, next_at, left)
+            true -> blocks? fill(gate, object, next_index, record, next_at, left),
             _ -> (|kernel|::INVALID_ARGUMENT)
         }
     }
 }
-machine decoded(record: &[u8; 168], bytes: u64, offered: u64, stack: u64) -> Declared {
-    let mut declaration: |types|::Declaration;
-    let valid: bool = |main|::decode(record, bytes, &mut declaration);
+machine decoded(record: @[u8; 168], bytes: u64, offered: u64, stack: u64) -> Declared {
+    let mutable declaration: |types|::Declaration;
+    let valid: bool = |main|::decode(record, bytes, @mutable declaration);
     transition valid {
-        true -> (selected(&declaration, offered, stack))
+        true -> (selected(@declaration, offered, stack)),
         _ -> (refused(|kernel|::BAD_EXECUTABLE))
     }
 }
-machine selected(declaration: &|types|::Declaration, offered: u64, stack: u64) -> Declared {
-    let binding: |types|::Binding = |imports|::select(&declaration.entries, declaration.count, declaration.brokered, offered);
+machine selected(declaration: @|types|::Declaration, offered: u64, stack: u64) -> Declared {
+    let binding: |types|::Binding = |imports|::select(@declaration.entries, declaration.count, declaration.brokered, offered);
     transition binding.status == 0u64 {
         true -> (Declared {
             status: 0u64, brokered: declaration.brokered, mask: binding.mask,
             funded: declaration.funded, channels: declaration.channels, descendants: declaration.descendants,
             profiled: declaration.profiled, private_pages: declaration.private_pages,
-            reader_pages: declaration.reader_pages, surfaces: declaration.surfaces, stack_pages: stack })
+            reader_pages: declaration.reader_pages, surfaces: declaration.surfaces, stack_pages: stack }),
         _ -> (refused(code_of(binding.status)))
     }
 }
 // A program without a record is positional and asks for the stock defaults.
 machine defaults(offered: u64, stack: u64) -> Declared {
-    let mut entries: [|types|::Import; 4];
-    |imports|::default_imports(&mut entries);
-    let binding: |types|::Binding = |imports|::select(&entries, |imports|::DEFAULT_IMPORT_COUNT, false, offered);
+    let mutable entries: [|types|::Import; 4];
+    |imports|::default_imports(@mutable entries);
+    let binding: |types|::Binding = |imports|::select(@entries, |imports|::DEFAULT_IMPORT_COUNT, false, offered);
     transition binding.status == 0u64 {
         true -> (Declared {
             status: 0u64, brokered: false, mask: binding.mask, funded: false, channels: 0u64, descendants: 0u64,
-            profiled: false, private_pages: 0u64, reader_pages: 0u64, surfaces: 0u64, stack_pages: stack })
+            profiled: false, private_pages: 0u64, reader_pages: 0u64, surfaces: 0u64, stack_pages: stack }),
         _ -> (refused(code_of(binding.status)))
     }
 }
@@ -149,53 +150,52 @@ machine defaults(offered: u64, stack: u64) -> Declared {
 machine stack_pages(bytes: u64) -> u64 {
     let pages: u64 = |geometry|::plus(bytes, |kernel|::PAGE_BYTES - 1u64) / |kernel|::PAGE_BYTES;
     transition {
-        bytes == 0u64 -> (|kernel|::DEFAULT_STACK_PAGES)
-        bytes > |kernel|::MAX_STACK_PAGES * |kernel|::PAGE_BYTES -> (|kernel|::MAX_STACK_PAGES)
+        bytes == 0u64 -> (|kernel|::DEFAULT_STACK_PAGES),
+        bytes > |kernel|::MAX_STACK_PAGES * |kernel|::PAGE_BYTES -> (|kernel|::MAX_STACK_PAGES),
         _ -> (pages)
     }
 }
 machine code_of(status: u64) -> u64 {
     transition {
-        status == |types|::MISSING -> (MISSING_IMPORT)
-        status == |types|::VERSION -> (INCOMPATIBLE_IMPORT)
+        status == |types|::MISSING -> (MISSING_IMPORT),
+        status == |types|::VERSION -> (INCOMPATIBLE_IMPORT),
         _ -> (|kernel|::BAD_EXECUTABLE)
     }
 }
 machine refused(status: u64) -> Declared {
-    let mut declared: Declared;
+    let mutable declared: Declared;
     declared.status = status;
     declared
 }
-machine read_words(gate: &|kernel|::Gate, object: u64, index: u64, words: &mut [u64; 8], count: u64) -> u64 reaches |kernel|::Kernel {
+machine read_words(gate: @|kernel|::Gate, object: u64, index: u64, words: @mutable [u64; 8], count: u64) -> u64 reaches none blocks? terminates? {
     let holder: |object|::Object = |object|::Object { handle: object };
     transition count >= 1u64 && count <= 8u64 {
-        true -> block |object|::read(gate, &holder, index, words, count)
+        true -> blocks? |object|::read(gate, @holder, index, words, count),
         _ -> (|kernel|::INVALID_ARGUMENT)
     }
 }
 // Little-endian bytes out of eight words.
-machine unpack(words: &[u64; 8], buffer: &mut [u8; 64], index: u64) requires index <= 64u64 {
+machine unpack(words: @[u64; 8], buffer: @mutable [u8; 64], index: u64) requires index <= 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
     transition index < 64u64 {
-        true -> byte(words, buffer, index)
+        true -> byte(words, buffer, index),
         _ -> done()
     }
-    machine byte(words: &[u64; 8], buffer: &mut [u8; 64], index: u64) requires index < 64u64 {
+    machine byte(words: @[u64; 8], buffer: @mutable [u8; 64], index: u64) requires index < 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         buffer[index] = ((words[index / 8u64] >> ((index % 8u64) * 8u64)) & 255u64) as u8;
         transition { _ -> unpack(words, buffer, index + 1u64) }
     }
 }
-machine place(words: &[u64; 8], record: &mut [u8; 168], at: u64, index: u64, bytes: u64) requires at <= 160u64 && index <= 64u64 && bytes <= 64u64 {
+machine place(words: @[u64; 8], record: @mutable [u8; 168], at: u64, index: u64, bytes: u64) requires at <= 160u64 && index <= 64u64 && bytes <= 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
     transition index < bytes && index < 64u64 && at + index < 168u64 {
-        true -> byte(words, record, at, index, bytes)
+        true -> byte(words, record, at, index, bytes),
         _ -> done()
     }
-    machine byte(words: &[u64; 8], record: &mut [u8; 168], at: u64, index: u64, bytes: u64)
-        requires at <= 160u64 && index < 64u64 && bytes <= 64u64 && at + index < 168u64 {
+    machine byte(words: @[u64; 8], record: @mutable [u8; 168], at: u64, index: u64, bytes: u64) requires at <= 160u64 && index < 64u64 && bytes <= 64u64 && at + index < 168u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
         record[at + index] = ((words[index / 8u64] >> ((index % 8u64) * 8u64)) & 255u64) as u8;
         transition { _ -> place(words, record, at, index + 1u64, bytes) }
     }
 }
 machine smaller(a: u64, b: u64) -> u64 {
-    transition a < b { true -> (a) _ -> (b) }
+    transition a < b { true -> (a), _ -> (b) }
 }
 machine done() {}

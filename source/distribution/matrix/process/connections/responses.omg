@@ -7,37 +7,37 @@ use {runtime}/kernel.omg;
 // Retain the current request for a later answer. One older operation may
 // already own the deferred slot; then this request stays current and supplies
 // backpressure until it settles. Both exact tickets remain independently valid.
-public machine retain(context: &mut |shared_state|::State, slot: u64 [0..=4], issued: |main|::Ticket) -> u64 {
+public machine retain(context: @mutable |shared_state|::State, slot: u64, issued: |main|::Ticket) -> u64 requires slot <= 4u64 {
     transition {
-        !|deferred|::matches(&context.slots[slot].listener, issued)
-            || context.slots[slot].listener.pending != issued.request -> (|kernel|::IO_ERROR)
+        !|deferred|::matches(@context.slots[slot].listener, issued)
+            || context.slots[slot].listener.pending != issued.request -> (|kernel|::IO_ERROR),
         context.slots[slot].listener.peer.pipeline && context.slots[slot].listener.held == 0u64 ->
-            (|deferred|::hold(&mut context.slots[slot].listener, issued))
+            (|deferred|::hold(@mutable context.slots[slot].listener, issued)),
         _ -> (0u64)
     }
 }
-public machine send(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], issued: |main|::Ticket, words: [u64; 8]) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine send(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |main|::Ticket, words: [u64; 8]) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
     transition context.answers[slot].active {
-        true -> (|kernel|::BUSY)
-        _ -> block retained(gate, context, slot, issued, words)
+        true -> (|kernel|::BUSY),
+        _ -> blocks? retained(gate, context, slot, issued, words)
     }
-    machine retained(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], issued: |main|::Ticket, words: [u64; 8]) -> u64 reaches |kernel|::Kernel {
+    machine retained(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |main|::Ticket, words: [u64; 8]) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
         context.answers[slot].active = true;
         context.answers[slot].ticket = issued;
         context.answers[slot].words = words;
-        block step(gate, context, slot)
+        blocks? step(gate, context, slot)
     }
 }
-public machine step(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4]) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
     let issued: |main|::Ticket = context.answers[slot].ticket;
-    transition context.answers[slot].active && |deferred|::matches(&context.slots[slot].listener, issued) {
-        true -> block publish(gate, context, slot, issued)
+    transition context.answers[slot].active && |deferred|::matches(@context.slots[slot].listener, issued) {
+        true -> blocks? publish(gate, context, slot, issued),
         _ -> forgotten(context, slot)
     }
 }
-machine publish(gate: &|kernel|::Gate, context: &mut |shared_state|::State, slot: u64 [0..=4], issued: |main|::Ticket) -> u64 reaches |kernel|::Kernel {
+machine publish(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |main|::Ticket) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
     let answer: [u64; 8] = context.answers[slot].words;
-    let status: u64 = block |main|::reply_to(gate, &mut context.slots[slot].listener, issued, &answer);
-    transition status == |kernel|::WOULD_BLOCK { true -> (0u64) _ -> forgotten(context, slot) }
+    let status: u64 = blocks? |main|::reply_to(gate, @mutable context.slots[slot].listener, issued, @answer);
+    transition status == |kernel|::WOULD_BLOCK { true -> (0u64), _ -> forgotten(context, slot) }
 }
-machine forgotten(context: &mut |shared_state|::State, slot: u64 [0..=4]) -> u64 { context.answers[slot].active = false; 0u64 }
+machine forgotten(context: @mutable |shared_state|::State, slot: u64) -> u64 requires slot <= 4u64 { context.answers[slot].active = false; 0u64 }

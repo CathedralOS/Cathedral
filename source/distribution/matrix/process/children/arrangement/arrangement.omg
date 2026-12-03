@@ -1,6 +1,8 @@
 // Layout application: retain a controller proposal, publish without changing the
 // live World, then install geometry and retire old grants after acceptance.
 // Parent waits yield to the ordinary service loop; STOP cancels captured work.
+use {omega}/language/core/nat.omg;
+use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
 use {shared}/presentation.omg;
 use {world}/layout.omg;
@@ -12,25 +14,25 @@ use {protocol}/matrix.omg;
 use arrangement/publication.omg;
 use arrangement/settlement.omg;
 
-public machine begin(context: &mut |shared_state|::State, slot: u64 [0..=4], proposal: |layout|::Proposal, remember: u64) -> u64 {
-    transition !context.presentation_work.active && |layout|::layout::current(&context.world, &proposal)
+public machine begin(context: @mutable |shared_state|::State, slot: u64, proposal: |layout|::Proposal, remember: u64) -> u64 requires slot <= 4u64 {
+    transition !context.presentation_work.active && |layout|::current(@context.world, @proposal)
         && (context.has_parent || context.has_scene) {
-        true -> retained(context, slot, proposal, remember)
+        true -> retained(context, slot, proposal, remember),
         _ -> (|kernel|::DENIED)
     }
-    machine retained(context: &mut |shared_state|::State, slot: u64 [0..=4], proposal: |layout|::Proposal, remember: u64) -> u64 {
-        let ticket: |main|::Ticket = |main|::ticket(&context.slots[slot].listener);
+    machine retained(context: @mutable |shared_state|::State, slot: u64, proposal: |layout|::Proposal, remember: u64) -> u64 requires slot <= 4u64 {
+        let ticket: |main|::Ticket = |main|::ticket(@context.slots[slot].listener);
         let status: u64 = |responses|::retain(context, slot, ticket);
-        transition status == 0u64 { true -> started(context, slot, proposal, remember, ticket) _ -> (status) }
+        transition status == 0u64 { true -> started(context, slot, proposal, remember, ticket), _ -> (status) }
     }
-    machine started(context: &mut |shared_state|::State, slot: u64 [0..=4], proposal: |layout|::Proposal, remember: u64, ticket: |main|::Ticket) -> u64 {
-        let mut work: |presentation|::Transfer;
-        let mut change: |presentation|::Arrangement;
-        context.revision = ((context.revision as u64 in Wrapping) + 1u64) as u64;
+    machine started(context: @mutable |shared_state|::State, slot: u64, proposal: |layout|::Proposal, remember: u64, ticket: |main|::Ticket) -> u64 requires slot <= 4u64 {
+        let mutable work: |presentation|::Transfer;
+        let mutable change: |presentation|::Arrangement;
+        context.revision = (context.revision +% 1u64);
         work.active = true;
         work.operation = |presentation|::SceneOperation::Arrangement;
         work.phase = |presentation|::Phase::Begin;
-        work.slot = slot;
+        work.slot = slot as + |bounds|::ChildSlot;
         work.ticket = ticket;
         work.frame.payload[1] = proposal.epoch;
         work.parent_epoch = proposal.parent.epoch;
@@ -42,42 +44,43 @@ public machine begin(context: &mut |shared_state|::State, slot: u64 [0..=4], pro
         0u64
     }
 }
-public machine step(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
+public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
     transition {
-        !context.presentation_work.active || context.presentation_work.operation != |presentation|::SceneOperation::Arrangement -> done()
-        context.answers[context.presentation_work.slot].active -> block draining(gate, context)
-        context.presentation_work.submitted -> block receiving(gate, context)
-        _ -> block advance(gate, context)
+        !context.presentation_work.active || context.presentation_work.operation != |presentation|::SceneOperation::Arrangement -> done(),
+        context.answers[slot].active -> blocks? draining(gate, context),
+        context.presentation_work.submitted -> blocks? receiving(gate, context),
+        _ -> blocks? advance(gate, context)
     }
-    machine draining(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel {
-        let slot: u64 [0..=4] = context.presentation_work.slot;
-        let status: u64 = block |responses|::step(gate, context, slot);
+    machine draining(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+        let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
+        let status: u64 = blocks? |responses|::step(gate, context, slot);
     }
-    machine receiving(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel {
-        block |publication|::receive(gate, context);
-        transition context.presentation_work.submitted { true -> done() _ -> block advance(gate, context) }
+    machine receiving(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+        blocks? |publication|::receive(gate, context);
+        transition context.presentation_work.submitted { true -> done(), _ -> blocks? advance(gate, context) }
     }
 }
-machine advance(gate: &|kernel|::Gate, context: &mut |shared_state|::State) reaches |kernel|::Kernel {
+machine advance(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
     transition {
-        context.presentation_work.phase == |presentation|::Phase::Finished -> block |settlement|::finish(gate, context)
-        context.presentation_work.phase == |presentation|::Phase::Abort -> block |publication|::control(gate, context, |matrix|::PRESENT_ABORT)
-        context.world.parent.epoch != context.presentation_work.parent_epoch -> |publication|::invalidated(context)
-        !context.arrangement_work.restoring && !current(context) -> |publication|::invalidated(context)
-        context.presentation_work.phase == |presentation|::Phase::Begin -> block |publication|::control(gate, context, |matrix|::PRESENT_BEGIN)
-        context.presentation_work.phase == |presentation|::Phase::Commit -> block |publication|::control(gate, context, |matrix|::PRESENT_COMMIT)
-        _ -> block |publication|::entries(gate, context)
+        context.presentation_work.phase == |presentation|::Phase::Finished -> blocks? |settlement|::finish(gate, context),
+        context.presentation_work.phase == |presentation|::Phase::Abort -> blocks? |publication|::control(gate, context, |matrix|::PRESENT_ABORT),
+        context.world.parent.epoch != context.presentation_work.parent_epoch -> |publication|::invalidated(context),
+        !context.arrangement_work.restoring && !current(context) -> |publication|::invalidated(context),
+        context.presentation_work.phase == |presentation|::Phase::Begin -> blocks? |publication|::control(gate, context, |matrix|::PRESENT_BEGIN),
+        context.presentation_work.phase == |presentation|::Phase::Commit -> blocks? |publication|::control(gate, context, |matrix|::PRESENT_COMMIT),
+        _ -> blocks? |publication|::entries(gate, context)
     }
 }
-public machine current(context: &|shared_state|::State) -> bool {
-    |transfer|::current(context) && |layout|::layout::current(&context.world, &context.arrangement_work.proposal)
+public machine current(context: @|shared_state|::State) -> bool {
+    |transfer|::current(context) && |layout|::current(@context.world, @context.arrangement_work.proposal)
         && !retiring(context, 0u64)
 }
-machine retiring(context: &|shared_state|::State, slot: u64) -> bool requires slot <= 5u64 {
-    transition slot < 5u64 { true -> checked(context, slot) _ -> (false) }
-    machine checked(context: &|shared_state|::State, slot: u64 [0..=4]) -> bool {
+machine retiring(context: @|shared_state|::State, slot: u64) -> bool requires slot <= 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
+    transition slot < 5u64 { true -> checked(context, slot), _ -> (false) }
+    machine checked(context: @|shared_state|::State, slot: u64) -> bool requires slot <= 4u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
         transition context.arrangement_work.proposal.placed[slot] && context.retire_after_present[slot] {
-            true -> (true)
+            true -> (true),
             _ -> retiring(context, slot + 1u64)
         }
     }

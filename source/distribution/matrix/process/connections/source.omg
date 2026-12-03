@@ -27,134 +27,131 @@ public const POINTER_LABEL: u64 = 0x7265746e696f50u64;
 public const KEYBOARD_LABEL: u64 = 0x6472616f6279654bu64;
 
 // Both streams, bound once the root grant exists; repeating is harmless.
-public machine bind_streams(local: &mut |level|::World) -> u64 {
+public machine bind_streams(local: @mutable |level|::World) -> u64 {
     transition |geometry|::valid_grant(local.parent) {
-        true -> pointer(local)
+        true -> pointer(local),
         _ -> (|kernel|::DENIED)
     }
-    machine pointer(local: &mut |level|::World) -> u64 {
-        let admitted: |input_main|::Admitted = |input_main|::bind(&mut local.input, |names|::local(POINTER_STREAM), |names|::local(GROUP));
+    machine pointer(local: @mutable |level|::World) -> u64 {
+        let admitted: |input_main|::Admitted = |input_main|::bind(@mutable local.input, |names|::local(POINTER_STREAM), |names|::local(GROUP));
         transition admitted {
-            |input_main|::Admitted::Slot { index } -> keyboard(local)
+            |input_main|::Admitted::Slot { index } -> keyboard(local),
             |input_main|::Admitted::Failed { code } -> (code)
         }
     }
-    machine keyboard(local: &mut |level|::World) -> u64 {
-        let admitted: |input_main|::Admitted = |input_main|::bind(&mut local.input, |names|::local(KEYBOARD_STREAM), |names|::local(GROUP));
+    machine keyboard(local: @mutable |level|::World) -> u64 {
+        let admitted: |input_main|::Admitted = |input_main|::bind(@mutable local.input, |names|::local(KEYBOARD_STREAM), |names|::local(GROUP));
         transition admitted {
-            |input_main|::Admitted::Slot { index } -> described_pointer(local)
+            |input_main|::Admitted::Slot { index } -> described_pointer(local),
             |input_main|::Admitted::Failed { code } -> (code)
         }
     }
-    machine described_pointer(local: &mut |level|::World) -> u64 {
-        let status: u64 = |describe|::describe::describe(local, |names|::local(POINTER_STREAM),
+    machine described_pointer(local: @mutable |level|::World) -> u64 {
+        let status: u64 = |describe|::describe(local, |names|::local(POINTER_STREAM),
             |description|::Description { first: POINTER_LABEL, second: 0u64, controls: |main|::POINTER_CONTROL });
         transition status == 0u64 {
-            true -> described_keyboard(local)
+            true -> described_keyboard(local),
             _ -> (status)
         }
     }
-    machine described_keyboard(local: &mut |level|::World) -> u64 {
-        |describe|::describe::describe(local, |names|::local(KEYBOARD_STREAM),
+    machine described_keyboard(local: @mutable |level|::World) -> u64 {
+        |describe|::describe(local, |names|::local(KEYBOARD_STREAM),
             |description|::Description { first: KEYBOARD_LABEL, second: 0u64, controls: |main|::KEY_CONTROL })
     }
 }
 // The device was reset or lost: interrupt both streams everywhere they were delivered.
-public machine cancel_streams(local: &mut |level|::World) {
+public machine cancel_streams(local: @mutable |level|::World) {
     let bound: u64 = bind_streams(local);
     transition bound == 0u64 {
-        true -> cancelling(local, POINTER_STREAM)
+        true -> cancel_both(local),
         _ -> done()
     }
-    machine cancelling(local: &mut |level|::World, channel: u64) {
-        let index: u64 = |input_main|::stream_of(&local.input, |names|::local(channel));
+    machine cancel_both(local: @mutable |level|::World) {
+        cancel_one(local, POINTER_STREAM);
+        cancel_one(local, KEYBOARD_STREAM);
+    }
+    machine cancel_one(local: @mutable |level|::World, channel: u64) {
+        let index: u64 = |input_main|::stream_of(@local.input, |names|::local(channel));
         transition index < 4u64 {
-            true -> cancelled(local, channel, index)
-            _ -> next(local, channel)
-        }
-    }
-    machine cancelled(local: &mut |level|::World, channel: u64, index: u64) requires index < 4u64 {
-        |level|::cancel_stream(local, index);
-        transition { _ -> next(local, channel) }
-    }
-    machine next(local: &mut |level|::World, channel: u64) {
-        transition channel == POINTER_STREAM {
-            true -> cancelling(local, KEYBOARD_STREAM)
+            true -> cancelled(local, index),
             _ -> done()
         }
     }
-}
-// One turn of the source listener: a departed driver leaves the slot idle.
-public machine step(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) -> u64 reaches |kernel|::Kernel blocks invokes |kernel|::Kernel {
-    transition {
-        context.source.peer.receiver == 0u64 || context.source.peer.fault != 0u64 -> (0u64)
-        context.source.pending != 0u64 -> block held(gate, context, now)
-        _ -> block receive(gate, context, now)
+    machine cancelled(local: @mutable |level|::World, index: u64) requires index < 4u64 {
+        |level|::cancel_stream(local, index);
     }
 }
-machine held(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) -> u64 reaches |kernel|::Kernel {
-    let status: u64 = block |server_main|::maintain(gate, &mut context.source, now);
+// One turn of the source listener: a departed driver leaves the slot idle.
+public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    transition {
+        context.source.peer.receiver == 0u64 || context.source.peer.fault != 0u64 -> (0u64),
+        context.source.pending != 0u64 -> blocks? held(gate, context, now),
+        _ -> blocks? receive(gate, context, now)
+    }
+}
+machine held(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    let status: u64 = blocks? |server_main|::maintain(gate, @mutable context.source, now);
     0u64
 }
-machine receive(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) -> u64 reaches |kernel|::Kernel {
-    let event: |server_main|::Event = block |server_main|::poll(gate, &mut context.source, now);
+machine receive(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    let event: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable context.source, now);
     transition event {
-        |server_main|::Event::Request { frame } -> block served(gate, context, frame)
-        |server_main|::Event::Pending -> (0u64)
+        |server_main|::Event::Request { frame } -> blocks? served(gate, context, frame),
+        |server_main|::Event::Pending -> (0u64),
         |server_main|::Event::Failed { code } -> (0u64)
     }
 }
-machine served(gate: &|kernel|::Gate, context: &mut |shared_state|::State, frame: |connection_main|::Frame) -> u64 reaches |kernel|::Kernel {
-    let issued: |server_main|::Ticket = |server_main|::ticket(&context.source);
+machine served(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+    let issued: |server_main|::Ticket = |server_main|::ticket(@context.source);
     let answer: [u64; 8] = dispatch(context, frame);
-    let status: u64 = block |server_main|::reply_to(gate, &mut context.source, issued, &answer);
+    let status: u64 = blocks? |server_main|::reply_to(gate, @mutable context.source, issued, @answer);
     0u64
 }
 // Samples outside the bound extent and any other word are denied; the driver
 // checks that owner words are refused on this connection before it trusts it.
-machine dispatch(context: &mut |shared_state|::State, frame: |connection_main|::Frame) -> [u64; 8] {
+machine dispatch(context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> [u64; 8] {
     transition {
-        frame.bytes != 64u64 -> (error(|kernel|::DENIED))
-        frame.payload[0] == |main|::POINTER_SOURCE && frame.payload[3] <= 7u64 && |geometry|::zeros_from(&frame.payload, 4u64)
+        frame.bytes != 64u64 -> (error(|kernel|::DENIED)),
+        frame.payload[0] == |main|::POINTER_SOURCE && frame.payload[3] <= 7u64 && |geometry|::zeros_from(@frame.payload, 4u64)
             && frame.payload[1] < context.width && frame.payload[2] < context.height ->
-            pointed(context, frame.payload[1], frame.payload[2], frame.payload[3])
-        frame.payload[0] == |main|::KEY_SOURCE && |geometry|::zeros_from(&frame.payload, 3u64) -> (keyed(context, frame.payload[1], frame.payload[2]))
+            pointed(context, frame.payload[1], frame.payload[2], frame.payload[3]),
+        frame.payload[0] == |main|::KEY_SOURCE && |geometry|::zeros_from(@frame.payload, 3u64) -> (keyed(context, frame.payload[1], frame.payload[2])),
         _ -> (error(|kernel|::DENIED))
     }
 }
-machine pointed(context: &mut |shared_state|::State, x: u64, y: u64, buttons: u64) -> [u64; 8] {
-    let bound: u64 = bind_streams(&mut context.world);
+machine pointed(context: @mutable |shared_state|::State, x: u64, y: u64, buttons: u64) -> [u64; 8] {
+    let bound: u64 = bind_streams(@mutable context.world);
     transition bound == 0u64 {
-        true -> moved(context, x, y, buttons)
+        true -> moved(context, x, y, buttons),
         _ -> (error(bound))
     }
 }
-machine moved(context: &mut |shared_state|::State, x: u64, y: u64, buttons: u64) -> [u64; 8] {
+machine moved(context: @mutable |shared_state|::State, x: u64, y: u64, buttons: u64) -> [u64; 8] {
     let status: u64 = |scene|::pointer(context, x, y);
     transition status == 0u64 {
-        true -> (sampled(context, POINTER_STREAM, |main|::POINTER, x, y, buttons))
+        true -> (sampled(context, POINTER_STREAM, |main|::POINTER, x, y, buttons)),
         _ -> (error(status))
     }
 }
-machine keyed(context: &mut |shared_state|::State, key: u64, state: u64) -> [u64; 8] {
-    let bound: u64 = bind_streams(&mut context.world);
+machine keyed(context: @mutable |shared_state|::State, key: u64, state: u64) -> [u64; 8] {
+    let bound: u64 = bind_streams(@mutable context.world);
     transition {
-        bound != 0u64 -> (error(bound))
-        key == RESET_KEY -> reset(context)
+        bound != 0u64 -> (error(bound)),
+        key == RESET_KEY -> reset(context),
         _ -> (sampled(context, KEYBOARD_STREAM, |main|::KEY, key, state, 0u64))
     }
-    machine reset(context: &mut |shared_state|::State) -> [u64; 8] {
-        cancel_streams(&mut context.world);
+    machine reset(context: @mutable |shared_state|::State) -> [u64; 8] {
+        cancel_streams(@mutable context.world);
         ok()
     }
 }
 // Capacity pressure interrupts the stream instead of failing the sample.
-machine sampled(context: &mut |shared_state|::State, channel: u64, kind: u64, x: u64, y: u64, value: u64) -> [u64; 8] {
-    let status: u64 = |capacity|::sample(&mut context.world, channel, kind, x, y, value);
+machine sampled(context: @mutable |shared_state|::State, channel: u64, kind: u64, x: u64, y: u64, value: u64) -> [u64; 8] {
+    let status: u64 = |capacity|::sample(@mutable context.world, channel, kind, x, y, value);
     error(status)
 }
 machine error(code: u64) -> [u64; 8] {
-    let mut words: [u64; 8];
+    let mutable words: [u64; 8];
     words[0] = code;
     words
 }

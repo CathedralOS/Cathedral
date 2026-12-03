@@ -1,5 +1,6 @@
 // The matrix has accepted a login selection. Stop the picker over later turns,
 // keeping the new child unserved until launch installs its binding and placement.
+use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
 use {shared}/report.omg;
 use {runtime}/kernel.omg;
@@ -11,30 +12,30 @@ use {runtime}/time.omg;
 public const PHASE: u64 = 6u64;
 
 // Only called after constructed() validates the original picker and its grants.
-public machine begin(context: &mut |shared_state|::State) {
+public machine begin(context: @mutable |shared_state|::State) {
     context.launch.phase = PHASE;
     context.launch.handoff = true;
     context.launch.probe_started = false;
     context.launch.probe_until = 0u64;
     |lifecycle|::request_retirement(context, 0u64);
 }
-public machine advance(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> bool reaches |kernel|::Kernel invokes |kernel|::Kernel {
+public machine advance(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
     transition {
-        context.retirement_failure != 0u64 -> (false)
-        !|authority|::handoff_current(context) -> cancelled(context)
-        context.retire_after_present[0] || context.presentation_work.active -> (false)
-        context.slots[0].live || context.slots[0].pending != 0u64 -> cancelled(context)
+        context.retirement_failure != 0u64 -> (false),
+        !|authority|::handoff_current(context) -> cancelled(context),
+        context.retire_after_present[0] || context.presentation_work.active -> (false),
+        context.slots[0].live || context.slots[0].pending != 0u64 -> cancelled(context),
         _ -> inspected(gate, context)
     }
-    machine cancelled(context: &mut |shared_state|::State) -> bool {
+    machine cancelled(context: @mutable |shared_state|::State) -> bool {
         |completion|::retire(context, |kernel|::DENIED, true);
         false
     }
-    machine inspected(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> bool reaches |kernel|::Kernel {
+    machine inspected(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
         let held: bool = observed(gate, context);
-        transition held { true -> (false) _ -> ready(gate, context) }
+        transition held { true -> (false), _ -> ready(gate, context) }
     }
-    machine ready(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> bool reaches |kernel|::Kernel {
+    machine ready(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
         context.policies[1].surfaces = context.world.allowance;
         |report|::picker_retired(gate);
         true
@@ -42,33 +43,33 @@ public machine advance(gate: &|kernel|::Gate, context: &mut |shared_state|::Stat
 }
 // The explicit lab wrapper can delay observation after picker collection. The
 // ordinary entry selects zero. Cancellation remains ahead of this test window.
-machine observed(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> bool reaches |kernel|::Kernel {
-    transition context.handoff_window == 0u64 {
-        true -> (false)
+machine observed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
+    transition |bounds|::window_ticks(context.handoff_window) == 0u64 {
+        true -> (false),
         _ -> reading(gate, context)
     }
-    machine reading(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> bool reaches |kernel|::Kernel {
+    machine reading(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
         let tick: |time|::Tick = |time|::read(gate, context.clock);
         timed(gate, context, tick)
     }
-    machine timed(gate: &|kernel|::Gate, context: &mut |shared_state|::State, tick: |time|::Tick) -> bool reaches |kernel|::Kernel {
-        transition tick { |time|::Tick::Read { value } -> checked(gate, context, value) _ -> (false) }
+    machine timed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, tick: |time|::Tick) -> bool reaches none {
+        transition tick { |time|::Tick::Read { value } -> checked(gate, context, value), _ -> (false) }
     }
-    machine checked(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) -> bool reaches |kernel|::Kernel {
+    machine checked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> bool reaches none {
         transition {
-            !context.launch.probe_started -> started(gate, context, now)
-            context.launch.probe_until == 0u64 -> (false)
-            |time|::reached(now, context.launch.probe_until) -> released(gate, context)
+            !context.launch.probe_started -> started(gate, context, now),
+            context.launch.probe_until == 0u64 -> (false),
+            |time|::reached(now, context.launch.probe_until) -> released(gate, context),
             _ -> (true)
         }
     }
-    machine started(gate: &|kernel|::Gate, context: &mut |shared_state|::State, now: u64) -> bool reaches |kernel|::Kernel {
+    machine started(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> bool reaches none {
         context.launch.probe_started = true;
-        context.launch.probe_until = |time|::after(now, context.handoff_window);
+        context.launch.probe_until = |time|::after(now, |bounds|::window_ticks(context.handoff_window));
         |report|::handoff_held(gate);
         true
     }
-    machine released(gate: &|kernel|::Gate, context: &mut |shared_state|::State) -> bool reaches |kernel|::Kernel {
+    machine released(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
         context.launch.probe_until = 0u64;
         |report|::handoff_released(gate);
         false
