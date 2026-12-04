@@ -6,22 +6,61 @@ use {app}/state.omg as app_state;
 use {app}/operations.omg;
 use {runtime}/kernel.omg;
 use application/operations.omg as application_operations;
+use probe.omg;
 public machine run(gate: @|kernel|::Gate, context: @mutable |main|::Context, argument: u64) -> u64 reaches none blocks? terminates? {
+    blocks? run_probe(gate, context, argument, |probe|::NONE)
+}
+public machine run_probe(gate: @|kernel|::Gate, context: @mutable |main|::Context, argument: u64, mode: u64) -> u64 reaches none blocks? terminates? {
     let mutable state: |app_state|::State;
     let mutable exchange: |operations|::Exchange;
+    let mutable probe_state: |probe|::ProbeState;
+    probe_state.mode = mode;
     exchange.argument = argument;
-    transition { _ -> blocks? drive(gate, context, @mutable state, @mutable exchange) }
+    transition { _ -> blocks? drive(gate, context, @mutable state, @mutable exchange, @mutable probe_state) }
 }
-machine drive(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @mutable |app_state|::State, exchange: @mutable |operations|::Exchange) -> u64 reaches none blocks? terminates? {
+machine drive(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @mutable |app_state|::State, exchange: @mutable |operations|::Exchange, probe_state: @mutable |probe|::ProbeState) -> u64 reaches none blocks? terminates? {
     let command: |operations|::Command = |app_main|::advance(state, exchange);
     transition command {
         |operations|::Command::Exit -> (0u64),
-        _ -> blocks? execute(gate, context, state, exchange, command)
+        _ -> blocks? execute(gate, context, state, exchange, probe_state, command)
     }
 }
-machine execute(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @mutable |app_state|::State, exchange: @mutable |operations|::Exchange, command: |operations|::Command) -> u64 reaches none blocks? terminates? {
+machine execute(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @mutable |app_state|::State, exchange: @mutable |operations|::Exchange, probe_state: @mutable |probe|::ProbeState, command: |operations|::Command) -> u64 reaches none blocks? terminates? {
     exchange.owner_request = false;
     let status: u64 = blocks? |application_operations|::execute(gate, context, state, exchange, command);
     exchange.transport_status = status;
-    transition { _ -> blocks? drive(gate, context, state, exchange) }
+    transition probe_state.mode != |probe|::NONE && status == 0u64 {
+        true -> blocks? after_probe(gate, context, state, exchange, probe_state, command),
+        _ -> blocks? drive(gate, context, state, exchange, probe_state)
+    }
+}
+machine after_probe(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @mutable |app_state|::State, exchange: @mutable |operations|::Exchange, probe_state: @mutable |probe|::ProbeState, command: |operations|::Command) -> u64 reaches none blocks? terminates? {
+    transition command {
+        |operations|::Command::AcquireStorage -> blocks? storage_ready(gate, context, state, exchange, probe_state),
+        |operations|::Command::Interaction -> blocks? check_polled(gate, context, state, exchange, probe_state),
+        _ -> blocks? drive(gate, context, state, exchange, probe_state)
+    }
+    machine storage_ready(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @mutable |app_state|::State, exchange: @mutable |operations|::Exchange, probe_state: @mutable |probe|::ProbeState) -> u64 reaches none blocks? terminates? {
+        |probe|::on_storage_ready(gate, probe_state);
+        blocks? drive(gate, context, state, exchange, probe_state)
+    }
+    machine check_polled(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @mutable |app_state|::State, exchange: @mutable |operations|::Exchange, probe_state: @mutable |probe|::ProbeState) -> u64 reaches none blocks? terminates? {
+        transition state.phase {
+            |app_state|::Phase::Polled -> blocks? check_visible(gate, context, state, exchange, probe_state),
+            _ -> blocks? drive(gate, context, state, exchange, probe_state)
+        }
+    }
+    machine check_visible(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @mutable |app_state|::State, exchange: @mutable |operations|::Exchange, probe_state: @mutable |probe|::ProbeState) -> u64 reaches none blocks? terminates? {
+        transition exchange.frame[0u64] == 0u64 {
+            true -> blocks? run_poll_probe(gate, context, state, exchange, probe_state),
+            _ -> blocks? drive(gate, context, state, exchange, probe_state)
+        }
+    }
+    machine run_poll_probe(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @mutable |app_state|::State, exchange: @mutable |operations|::Exchange, probe_state: @mutable |probe|::ProbeState) -> u64 reaches none blocks? terminates? {
+        let action: |probe|::Action = blocks? |probe|::on_poll(gate, context, state, @exchange.frame, probe_state);
+        transition action {
+            |probe|::Action::Continue -> blocks? drive(gate, context, state, exchange, probe_state),
+            |probe|::Action::Exit { code } -> (code)
+        }
+    }
 }

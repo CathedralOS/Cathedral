@@ -13,6 +13,8 @@ import database_image
 import disk_image
 import elf_trim
 import pointer_test
+import probe_programs
+import program_build
 import run as harness
 
 
@@ -231,11 +233,12 @@ def run(source, selected=None):
                     '--profile', str(profile)], cwd=harness.REPO, check=True)
     images = {}
     for feature in ('recovery-probes', 'launcher-startup-fault'):
-        subprocess.run(['cargo', 'build', '--locked', '--release', '--target', 'x86_64-unknown-none',
-                        '--target-dir', str(harness.BUILD / 'cargo'), '--package', 'cathedral-chooser',
-                        '--features', feature], cwd=harness.WORKSPACE, check=True)
+        probe = {'package': 'cathedral-chooser', 'target': 'x86_64-unknown-none',
+                 'entry': 'distribution/applications/chooser/native/main.omg'}
+        probe_programs.chooser(probe, feature)
+        built = program_build.build(probe, True, [])
         images[feature] = output / (feature + '.elf')
-        elf_trim.trim(harness.BUILD / 'cargo/x86_64-unknown-none/release/cathedral-chooser', images[feature], None)
+        elf_trim.trim(built, images[feature], None)
     oracle = database_image.oracle()
     programs = harness.seeded_programs(profile, True)
     modes = ('recover', 'clean', 'startup', 'owner-stop', 'owner-revoke', 'fallback-clean', 'fallback-fault')
@@ -254,7 +257,6 @@ def run(source, selected=None):
                             '--profile', str(fallback_profile)], cwd=harness.REPO, check=True)
             esp = harness.BUILD / 'launcher-fallback-probes-interactive/esp'
         if mode.startswith('owner-'):
-            import probe_programs
             composition = json.loads(profile.read_text())
             probe_programs.desktop(composition['startup']['initial'], 'launcher-' + mode[6:] + '-probe')
             owner_profile = folder / ('launcher-' + mode + '.json')

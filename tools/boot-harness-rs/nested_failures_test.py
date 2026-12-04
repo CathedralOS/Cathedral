@@ -12,6 +12,7 @@ import database_image
 import desktop_test
 import disk_image
 import elf_trim
+import probe_programs
 import program_build
 from nested_desktop_test import Nested
 import run as harness
@@ -73,6 +74,10 @@ def run(source, source_profile=None):
     for mode,package,feature,target,panic in specs:
         if mode=='background':
             failure=dict(background, entry='distribution/lab/background-startup-failure/native/main.omg')
+            built=program_build.build(failure,True,[])
+        elif mode=='picker':
+            failure={'package':package,'target':'x86_64-unknown-none','entry':'distribution/applications/chooser/native/main.omg'}
+            probe_programs.chooser(failure,feature)
             built=program_build.build(failure,True,[])
         else:
             subprocess.run(['cargo','build','--locked','--release','--target','x86_64-unknown-none','--target-dir',str(harness.BUILD/'cargo'),'--package',package,'--features',feature],cwd=harness.WORKSPACE,check=True)
