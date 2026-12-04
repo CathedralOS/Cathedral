@@ -1,5 +1,5 @@
 //! Typed notification replies preserve wait-only authority and independent hints.
-//! The provider keeps its source right; rejected/unclaimed copies refund custody.
+//! The provider keeps its source right; rejected or unclaimed copies are released.
 use super::*;
 use cathedral_user_runtime::server::{Event, Server, SharedSlot};
 pub(super) fn run(launch: Launch) {

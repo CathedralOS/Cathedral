@@ -99,7 +99,7 @@ pub(super) unsafe fn setup<'a>(
 pub(super) unsafe fn discard_draft(f: &mut Fixture<'_>) {
     loop {
         let before = f.source.allocated();
-        // SAFETY: Private draft has never run, and retains its frame/source custody.
+        // SAFETY: Private draft has never run and retains ownership of its frames and source.
         let done = unsafe { abort_step(&mut f.session, &mut f.source, 0, 8) };
         assert!(before - f.source.allocated() <= 8);
         if done {
@@ -114,7 +114,7 @@ pub(super) unsafe fn reclaim(f: &mut Fixture<'_>) {
     while f.session.deferred.reclaiming() {
         steps += 1;
         assert!(steps < 256);
-        // SAFETY: Fixture contexts never execute; retain all custody through collection.
+        // SAFETY: Fixture contexts never execute; keep exclusive ownership through collection.
         unsafe {
             lifecycle::reap(&mut f.session, &mut f.source);
         }

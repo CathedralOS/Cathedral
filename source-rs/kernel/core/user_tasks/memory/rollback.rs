@@ -9,7 +9,7 @@ use cathedral_arch::{BootLayout, ImageRange};
 /// Exercise runtime allocation rollback and admission of the reserved region table.
 /// # Safety
 /// Sole boot CPU, IRQs off, no active tasks, live kernel layout/image, initialized heap.
-/// Any framebuffer is a reserved boot aperture with exclusive custody for the fixture.
+/// Any framebuffer is a reserved boot aperture owned exclusively by the fixture.
 /// Output must be bounded, allocation-free and unable to suspend.
 pub unsafe fn exercise(
     frames: &mut FrameAllocator,
@@ -57,7 +57,7 @@ unsafe fn page_objects(
     };
     let (mut session, _) = startup::prepare(1, &config, baseline, |_| true).unwrap();
     let mut source = Frames::new(frames, session.memory.funding.capacity(), usize::MAX).unwrap();
-    // SAFETY: Same machine custody; root remains inactive throughout this fixture.
+    // SAFETY: Same exclusive machine ownership; root remains inactive throughout this fixture.
     unsafe { admission::admit(&mut session, layout, image, &program, &mut source, 0) }.unwrap();
     let admitted = source.allocated();
     let table_budget = admitted - baseline;
@@ -105,7 +105,7 @@ unsafe fn page_objects(
         source.remaining = usize::MAX;
         for step in 1..=steps {
             assert_eq!(
-                // SAFETY: Inactive prepared root and exclusive frame custody.
+                // SAFETY: Inactive prepared root and exclusive frame ownership.
                 unsafe { allocation::step(&mut session, &mut source, 0, wire::MAX_PAGES) },
                 None
             );
@@ -142,7 +142,7 @@ unsafe fn page_objects(
                 .all(|region| !region.live())
         );
     }
-    // SAFETY: Prior objects retired; same inactive root and real frame custody.
+    // SAFETY: Prior objects retired; same inactive root and real frame ownership.
     unsafe { super::references_test::exercise(&mut session, &mut source, output) };
     // SAFETY: Never activated, no remaining borrowed regions.
     unsafe { admission::retire(&mut session, 0, &mut source) };
@@ -164,7 +164,7 @@ unsafe fn page_objects(
         assert_eq!(session.memory.funding.charged(), 0);
     }
     session.memory.funding.assign(0, 1, 0).unwrap();
-    // Exercise every admission boundary too, including all reserved region PTs.
+    // Also test every admission limit, including all reserved region PTs.
     for budget in 0..table_budget {
         source.remaining = budget;
         assert!(
@@ -212,7 +212,7 @@ unsafe fn mapping_boundaries(session: &mut Session, handle: u64) {
                 wire::PAGE_BYTES,
             ));
         }
-        // SAFETY: Same private fixture custody. Exercise sealing at every table
+        // SAFETY: Same private fixture ownership. Test sealing at every table
         // alignment too, including slots that straddle two leaf tables.
         unsafe { space.seal_region(alias, wire::MAX_PAGES) };
         for page in 0..wire::MAX_PAGES {

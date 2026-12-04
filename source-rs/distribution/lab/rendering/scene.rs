@@ -125,7 +125,7 @@ pub fn resolve(nodes: &[Node], width: usize, height: usize) -> Result<Plan, Erro
     Ok(plan)
 }
 /// Four quadrants under a chain of full-frame containers. Depth counts the
-/// ancestor buffers a naive implementation would materialize, including root.
+/// ancestor buffers a naive implementation would allocate, including root.
 pub fn fixture(
     width: usize,
     height: usize,

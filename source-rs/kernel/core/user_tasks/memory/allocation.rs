@@ -129,7 +129,7 @@ pub(super) unsafe fn allocate(
 ) -> Result<u64, u64> {
     loop {
         let before = frames.allocated();
-        // SAFETY: Fixture owns an inactive root and frame custody for every step.
+        // SAFETY: Fixture owns an inactive root and has exclusive frame ownership for every step.
         let result = unsafe { step(session, frames, slot, pages) };
         assert!(before.saturating_sub(frames.allocated()) <= super::retirement::FRAME_BATCH);
         if let Some(result) = result {

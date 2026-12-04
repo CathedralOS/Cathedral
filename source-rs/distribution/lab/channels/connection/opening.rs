@@ -236,7 +236,7 @@ fn partial(phase: usize, failure: usize) {
     let budget = resources::budget().unwrap();
     let handles = notification::budget().unwrap();
     drop(opening);
-    assert_eq!(resources::budget().unwrap(), budget); // Error already released custody.
+    assert_eq!(resources::budget().unwrap(), budget); // Error already released owned handles.
     assert_eq!(notification::budget().unwrap(), handles);
 }
 

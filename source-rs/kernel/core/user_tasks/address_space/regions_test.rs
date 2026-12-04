@@ -24,7 +24,7 @@ pub(in crate::user_tasks) unsafe fn exercise(space: &mut UserSpace, slot: usize,
         }
         .unwrap();
         assert_eq!(
-            // SAFETY: Same private tree/backing custody; collision is deliberate.
+            // SAFETY: Same private tree and backing ownership; collision is deliberate.
             unsafe { space.map_region(slot, physical, true) },
             Err(MemoryError::OccupiedVirtualRange),
         );

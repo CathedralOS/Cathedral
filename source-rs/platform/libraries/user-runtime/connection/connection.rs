@@ -1,4 +1,4 @@
-// Retained connection custody. Setup transfers grants; ordinary frames live only
+// Owned connection resources. Setup transfers grants; ordinary frames live only
 // in the mailbox. Endpoints mediate typed grants and lifetime, never payload fallback.
 // opening.rs yields client setup; setup.rs yields acceptance; client.rs sequences calls.
 use crate::{

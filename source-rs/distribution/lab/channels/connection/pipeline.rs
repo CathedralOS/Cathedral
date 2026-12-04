@@ -1,5 +1,5 @@
 //! Delayed rendering must not hold input behind its reply; bounded publication
-//! and reply queues retain custody through pressure, out-of-order completion and death.
+//! and reply queues retain ownership through pressure, out-of-order completion, and death.
 use super::*;
 use cathedral_user_runtime::{
     connection::Pipeline,

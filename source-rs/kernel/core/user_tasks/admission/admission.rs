@@ -18,7 +18,7 @@ pub(super) unsafe fn admit(
     let previous = frames.remaining;
     frames.remaining = previous.min(allowance);
     let baseline = frames.allocated();
-    // SAFETY: Same inactive-root and sole-CPU obligations; all failures roll back.
+    // SAFETY: Same inactive-root and sole-CPU requirements; all failures roll back.
     let result = unsafe { construct(session, layout, image, program, frames, slot) };
     let consumed = previous.min(allowance) - frames.remaining;
     frames.remaining = previous - consumed;

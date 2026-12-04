@@ -49,7 +49,7 @@ impl Heap {
         if state.installed != 0 {
             return Err("heap already initialized");
         }
-        // SAFETY: The caller's obligations are this function's.
+        // SAFETY: Caller upholds the same safety requirements as this function.
         unsafe { state.install(base, bytes) }
     }
     /// Add another extent after `initialize`. Allocation prefers earlier
@@ -61,7 +61,7 @@ impl Heap {
         if state.installed == 0 {
             return Err("heap not initialized");
         }
-        // SAFETY: The caller's obligations are this function's.
+        // SAFETY: Caller upholds the same safety requirements as this function.
         unsafe { state.install(base, bytes) }
     }
     pub fn stats(&self) -> Stats {

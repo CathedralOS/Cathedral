@@ -1,6 +1,6 @@
 //! Owned setup/connection resources release in ordinary failure and Drop paths.
 use super::*;
-/// An installed endpoint held until the caller accepts custody explicitly.
+/// An installed endpoint held until the caller accepts ownership explicitly.
 pub struct Endpoint(Option<Handle>);
 impl Endpoint {
     pub(crate) fn received(handle: Handle) -> Self {
@@ -17,7 +17,7 @@ impl Drop for Endpoint {
         }
     }
 }
-/// An installed notification grant. Dropping unclaimed custody releases this
+/// An installed notification grant. Dropping an unclaimed guard releases this
 /// right only; it does not close or withdraw the provider's notification object.
 pub struct NotificationGrant(Option<N>);
 impl NotificationGrant {
@@ -66,7 +66,7 @@ impl Bell {
         Ok(())
     }
 }
-// Teardown is a cold custody boundary, shared by client and accept failure paths.
+// Teardown is a cold cleanup path shared by client and accept failure paths.
 impl Drop for Bell {
     #[inline(never)]
     fn drop(&mut self) {

@@ -41,7 +41,7 @@ pub struct Disk {
 }
 impl Keyboard {
     /// # Safety
-    /// Sole CPU, IRQs masked, exclusive input custody. Fixed pointer transport only.
+    /// Sole CPU, IRQs masked, exclusive ownership of input hardware. Fixed pointer transport only.
     pub unsafe fn virtual_pointer(
         &self,
         _command: u64,
@@ -64,7 +64,7 @@ impl Keyboard {
         }
     }
     /// # Safety
-    /// Sole CPU, IRQs masked, exclusive controller custody.
+    /// Sole CPU, IRQs masked, exclusive ownership of the controller.
     pub unsafe fn read(&self) -> Option<InputEvent> {
         match self.kind {
             #[cfg(target_arch = "x86_64")]
@@ -73,7 +73,7 @@ impl Keyboard {
         }
     }
     /// # Safety
-    /// Same exclusive controller custody; adapter checks permitted command/data values.
+    /// Same exclusive controller ownership; adapter checks permitted command/data values.
     pub unsafe fn write(&self, _command: u64, _byte: u64) -> Result<(), DeviceError> {
         match self.kind {
             #[cfg(target_arch = "x86_64")]
@@ -84,7 +84,7 @@ impl Keyboard {
 }
 impl Disk {
     /// # Safety
-    /// Sole CPU, IRQs masked, exclusive controller custody; adapter checks the register.
+    /// Sole CPU, IRQs masked, exclusive controller ownership; adapter checks the register.
     pub unsafe fn read(&self, _register: u64) -> Result<u8, DeviceError> {
         match self.kind {
             #[cfg(target_arch = "x86_64")]
@@ -93,7 +93,7 @@ impl Disk {
         }
     }
     /// # Safety
-    /// Same custody; adapter validates register/value restrictions before any device effect.
+    /// Same exclusive ownership; adapter validates register/value restrictions before any device effect.
     pub unsafe fn write(&self, _register: u64, _value: u64) -> Result<(), DeviceError> {
         match self.kind {
             #[cfg(target_arch = "x86_64")]

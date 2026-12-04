@@ -50,7 +50,7 @@ impl UserSpace {
     }
 
     /// # Safety
-    /// Kernel root active, IRQs off, exclusive frame custody. The supplied image
+    /// Kernel root active, IRQs off, exclusive frame ownership. The supplied image
     /// and BootLayout are live supervisor resources from this boot. No mappings
     /// change until the resulting task and its entry paths have been retired.
     pub unsafe fn create(
@@ -80,7 +80,7 @@ impl UserSpace {
                 executable: false,
             },
         ];
-        // SAFETY: Same caller obligations; raw probes use two fixed disjoint pages.
+        // SAFETY: Same caller safety requirements; raw probes use two fixed disjoint pages.
         unsafe {
             Self::from_segments(
                 layout,
@@ -95,7 +95,7 @@ impl UserSpace {
 
     /// Build a bounded image from page-disjoint, immutable segment descriptions.
     /// # Safety
-    /// Same machine/ownership obligations as create. Segment bytes remain live
+    /// Same machine and ownership requirements as create. Segment bytes remain live
     /// for this call; kernel image and layout retain their boot-time mappings.
     pub unsafe fn from_segments(
         layout: &BootLayout,
@@ -105,7 +105,7 @@ impl UserSpace {
         contents: Contents<'_>,
         frames: &mut impl FrameSource,
     ) -> Result<Self, MemoryError> {
-        // SAFETY: Same inactive-root and immutable-source obligations.
+        // SAFETY: Same inactive-root and immutable-source requirements.
         let mut space = unsafe { Self::begin(layout, image, segments, stack_pages, frames)? };
         let mut cursor = LoadCursor::default();
         // SAFETY: Initial boot/fixtures construct synchronously with the same engines.
@@ -140,7 +140,7 @@ impl UserSpace {
     /// Start a private address space without installing any user image/stack pages.
     /// Complete prepare_kernel before this root can be published or activated.
     /// # Safety
-    /// Same exclusive inactive-root and frame custody as from_segments.
+    /// Same exclusive inactive-root and frame ownership as from_segments.
     pub unsafe fn begin(
         layout: &BootLayout,
         image: ImageRange,
@@ -198,7 +198,7 @@ impl UserSpace {
     /// Release at most budget frames from a permanently retired root, root last.
     /// No mapping or checked-copy operation may use this space after the first step.
     /// # Safety
-    /// Same custody as release. All borrowed page-object mappings must be removed
+    /// Same exclusive ownership as release. All borrowed page-object mappings must be removed
     /// first. No context can resume this tree, including between steps.
     pub unsafe fn release_pages(&mut self, frames: &mut impl FrameSource, budget: usize) -> bool {
         if let Some(mapping) = &self.mapping {

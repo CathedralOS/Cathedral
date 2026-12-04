@@ -10,7 +10,7 @@ fn port(register: u8) -> u16 {
     }
 }
 /// # Safety
-/// Exclusive boot-approved controller custody, sole CPU, privileged execution.
+/// Exclusive ownership of the boot-approved controller, sole CPU, privileged execution.
 pub unsafe fn read(register: u64) -> Result<u8, DeviceError> {
     if !(1..=8).contains(&register) {
         return Err(DeviceError::InvalidArgument);
@@ -19,7 +19,7 @@ pub unsafe fn read(register: u64) -> Result<u8, DeviceError> {
     Ok(unsafe { crate::isa::x86::in8(port(register as u8)) })
 }
 /// # Safety
-/// Same custody as read; this adapter validates register/value restrictions.
+/// Same exclusive ownership as read; this adapter validates register/value restrictions.
 pub unsafe fn write(register: u64, value: u64) -> Result<(), DeviceError> {
     if !valid_write(register, value) {
         return Err(DeviceError::InvalidArgument);

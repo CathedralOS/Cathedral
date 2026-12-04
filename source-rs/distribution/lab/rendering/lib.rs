@@ -1,6 +1,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
-//! Experimental rendering strategies, not an adopted surface or admission contract.
+//! Experimental rendering strategies; not a stable API or security contract.
 //! scene resolves geometry; rows delegates exact Rust borrows; pixels executes a
 //! checked flattened plan. Host costs and hardware probes use the same workload.
 pub mod pixels;

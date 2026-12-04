@@ -16,7 +16,7 @@ impl Memory {
         self.retirement_pending || self.escrow_active
     }
     /// # Safety
-    /// Boot stack with frame custody; no user root is active.
+    /// Boot stack with exclusive frame ownership; no user root is active.
     pub(super) unsafe fn settle(&mut self, frames: &mut Frames<'_>) {
         if !self.retirement_pending {
             return;
@@ -47,7 +47,7 @@ impl Memory {
             .unwrap();
         self.reference_cursor = (next + 1) % wire::MAX_REGIONS;
         self.model.entries[next].read_refs -= usize::from(core::mem::take(&mut self.pending[next]));
-        // SAFETY: References are surrendered once; the bit retains custody of
+        // SAFETY: References are surrendered once; the bit keeps ownership of
         // any partly reclaimed backing, and its metadata slot cannot be reused.
         if unsafe { self.reclaim_step(next, frames) } {
             self.pending_regions[next / 64] &= !(1 << (next % 64));

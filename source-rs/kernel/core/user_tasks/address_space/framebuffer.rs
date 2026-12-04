@@ -15,8 +15,8 @@ impl UserSpace {
 
     /// Prepare at most budget device leaves; device backing is never owned RAM.
     /// # Safety
-    /// Private inactive root, unchanged boot-approved aperture and exclusive
-    /// device custody between calls. Cursor starts at zero; retire the entire
+    /// Private inactive root, unchanged boot-approved aperture, and exclusive
+    /// device ownership between calls. Cursor starts at zero; retire the entire
     /// space on failure. Publish no context until this returns true.
     pub unsafe fn map_framebuffer_pages(
         &mut self,
@@ -39,7 +39,7 @@ impl UserSpace {
             addresses: &mut self.owned,
             len: &mut self.len,
         };
-        // SAFETY: Track every allocated table, never device backing; caller retains aperture custody.
+        // SAFETY: Track every allocated table, never device backing; caller keeps exclusive ownership of the aperture.
         unsafe {
             self.mapping
                 .as_mut()

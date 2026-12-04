@@ -1,4 +1,4 @@
-//! Refusal before endpoint publication preserves custody; failure after moves it.
+//! Refusal before endpoint publication preserves ownership; failure after moves it.
 use super::*;
 use cathedral_user_runtime::{
     mailbox::Mailbox,

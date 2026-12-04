@@ -98,7 +98,7 @@ fn run_scenario(number: u64) {
         13 => {
             for round in 1..=6u64 {
                 // Fail the handshake clock after a real task has been published.
-                // The Omega witness asserts that poll returns with live custody,
+                // The Omega witness asserts that poll returns while still owning the live task,
                 // then collects across turns while serving this owner and sibling.
                 assert_eq!(owner.call([4, 0, imports::ALL, 0, IDLE, 1, 0, 0])[0], 0);
                 assert_eq!(owner.begin(1, imports::INTERACTION, 1, ECHO), 0);

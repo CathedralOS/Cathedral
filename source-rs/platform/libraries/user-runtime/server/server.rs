@@ -179,7 +179,7 @@ impl Server {
 impl Server {
     /// Move a retained endpoint in a reply. Err preserves the caller's right.
     /// Ok consumes it, including shared failure after the grant was published;
-    /// this is transfer custody, not proof that the receiver used the endpoint.
+    /// this transfers ownership, not proof that the receiver used the endpoint.
     pub fn reply_endpoint(
         &mut self,
         request: &Request,

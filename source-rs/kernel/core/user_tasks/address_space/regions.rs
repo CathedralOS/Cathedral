@@ -30,7 +30,7 @@ impl UserSpace {
     }
     /// # Safety
     /// Inactive prepared tree, IRQs masked. Caller retains all backing until every alias retires;
-    /// writable mappings require exclusive producer custody.
+    /// writable mappings require exclusive producer ownership.
     pub unsafe fn map_region(
         &mut self,
         index: usize,

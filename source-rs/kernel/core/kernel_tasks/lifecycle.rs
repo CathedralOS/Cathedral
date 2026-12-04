@@ -64,7 +64,7 @@ impl Session {
             .config
             .frame_limit
             .saturating_sub(frames.allocated() - self.baseline);
-        // SAFETY: Vacant slot, unique physical custody and exclusive mapper access.
+        // SAFETY: Vacant slot, unique physical frame ownership, and exclusive mapper access.
         let stack = unsafe { stacks::allocate(frames, slot, budget)? };
         // SAFETY: Fresh guarded stack remains live until the task has switched out.
         let context = unsafe { Context::new(stack, task_entry, slot) };

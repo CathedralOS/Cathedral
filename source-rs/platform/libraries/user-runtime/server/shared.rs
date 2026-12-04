@@ -13,7 +13,7 @@ enum State {
     Ready(Peer),
 }
 /// Service-owned storage for one shared connection. Install once per selected
-/// dispatch slot; disconnect/reconnect clears custody and correlation in place.
+/// dispatch slot; disconnect/reconnect clears owned handles and correlation in place.
 pub struct SharedSlot {
     state: State,
     last: u64,
@@ -43,7 +43,7 @@ impl SharedSlot {
             outgoing: [const { None }; wire::MAX_IN_FLIGHT],
         }
     }
-    // Keep complete custody teardown out of repeated setup/removal call sites.
+    // Keep full handle teardown out of repeated setup/removal call sites.
     #[inline(never)]
     fn reset(&mut self) {
         let capacity = self.capacity;
@@ -61,7 +61,7 @@ impl SharedSlot {
 impl Server {
     /// Select a local dispatch slot before or after installing its endpoints.
     /// An empty selected slot grants no authority. Its transport policy survives
-    /// client replacement, but no old custody or request IDs survive.
+    /// client replacement, but no old handles or request IDs survive.
     pub fn enable_shared(
         &mut self,
         client: usize,
@@ -217,7 +217,7 @@ impl Server {
                     return Ok(None);
                 };
                 // This server dispatch API accepts bytes and immutable images.
-                // Endpoint/notification custody is an explicit client-reply operation.
+                // Sending endpoint or notification ownership is an explicit client-reply operation.
                 if message.endpoint.is_some() || message.notification.is_some() {
                     return Err(Error(abi::DENIED as i64));
                 }
@@ -321,7 +321,7 @@ impl Server {
         Ok(())
     }
     /// Err means the endpoint never left the caller. Once grant publication
-    /// commits, even a later transport failure consumes custody and returns Ok.
+    /// commits, even a later transport failure consumes ownership and returns Ok.
     pub(super) fn shared_endpoint(
         &mut self,
         request: &Request,

@@ -5,7 +5,7 @@ pub(super) struct Tracked<'a, F> {
     pub addresses: &'a mut alloc::vec::Vec<u64>,
     pub len: &'a mut usize,
 }
-// SAFETY: The underlying source supplies exclusive physical custody. Every allocation
+// SAFETY: The underlying source supplies exclusive physical frame ownership. Every allocation
 // remains in this ledger; callers serialize it and release only after retiring the root.
 unsafe impl<F: FrameSource> FrameSource for Tracked<'_, F> {
     fn allocate(&mut self) -> Option<u64> {

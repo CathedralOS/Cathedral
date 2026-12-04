@@ -12,7 +12,7 @@ pub(super) unsafe fn exercise(
     program: &Program<'_>,
     outcome: usize,
 ) {
-    // SAFETY: Exclusive fixture custody; none of these roots ever execute.
+    // SAFETY: Exclusive fixture ownership; none of these roots ever execute.
     let mut f = unsafe { setup(frames, layout, image, program) };
     let receive = f.session.launches[0].initial[0];
     f.session.launches[0].model.failed();
@@ -72,7 +72,7 @@ pub(super) unsafe fn exercise(
             f.session.scheduler.cancel(dead);
             f.session.tasks[dead].report.exit = Some(crate::user_tasks::Exit::Cancelled);
             lifecycle::close(&mut f.session, dead);
-            // SAFETY: Withdrawn inactive roots retain custody through all batches.
+            // SAFETY: Withdrawn inactive roots keep exclusive ownership through all batches.
             unsafe { reclaim(&mut f) };
         }
         _ => {}
@@ -166,6 +166,6 @@ unsafe fn advance_one(
     program: &Program<'_>,
 ) {
     f.session.deferred.remove(Work::Admission, 0);
-    // SAFETY: Caller retains inactive machine/frame custody for this fixture.
+    // SAFETY: Caller retains exclusive inactive machine and frame ownership for this fixture.
     unsafe { lifecycle::spawn(&mut f.session, &mut f.source, layout, image, program, 0) };
 }

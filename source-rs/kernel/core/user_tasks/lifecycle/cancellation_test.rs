@@ -5,7 +5,7 @@ use crate::scheduler::{Event, TaskState};
 use crate::user_tasks::address_space::USER_STACK;
 
 /// # Safety
-/// Sole boot CPU, IRQs off, initialized heap and exclusive frame custody.
+/// Sole boot CPU, IRQs off, initialized heap, and exclusive frame ownership.
 pub unsafe fn exercise(
     frames: &mut FrameAllocator,
     layout: &arch::BootLayout,

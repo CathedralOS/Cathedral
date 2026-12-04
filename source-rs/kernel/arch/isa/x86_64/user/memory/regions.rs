@@ -9,7 +9,7 @@ impl UserMappings {
     /// parent nor leaf entries change; no table allocation is attempted.
     /// # Safety
     /// Exclusive inactive owned tree, IRQs off; valid user VA range and retained
-    /// ordinary RAM backing. Writable mappings require exclusive producer custody.
+    /// ordinary RAM backing. Writable mappings require exclusive producer ownership.
     /// Reserved ancestors must already permit the requested user access.
     pub unsafe fn map_pages(
         &mut self,
@@ -98,7 +98,7 @@ pub(super) unsafe fn install(
         } else {
             Flags::empty()
         };
-    // SAFETY: Caller retains exclusive custody throughout both passes. Preflight
+    // SAFETY: Caller retains exclusive ownership throughout both passes. Preflight
     // rejects missing/restrictive parents and occupied leaves without writing.
     // Commit cannot fail after validation; no allocator or external work intervenes.
     unsafe {

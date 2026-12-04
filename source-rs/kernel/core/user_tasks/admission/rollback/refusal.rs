@@ -13,7 +13,7 @@ pub(super) unsafe fn exercise(
     // SAFETY: Fresh inactive fixture; no draft or initial task is ever executed.
     let mut f = unsafe { setup(frames, layout, image, program) };
     // Build the entire image, including all reserved runtime tables, privately.
-    // SAFETY: Immutable source and exclusive frame/root custody until retirement.
+    // SAFETY: Immutable source and exclusive frame and root ownership until retirement.
     while !unsafe { advance(&mut f.session, layout, image, program, &mut f.source, 0) }.unwrap() {}
     let required = f.source.allocated() - f.admitted;
     assert!(required > 64);

@@ -72,7 +72,7 @@ impl Server {
         self.clients[index] = Some(pair);
         Ok(())
     }
-    /// Detach a dynamic client and clear transport custody, preserving the slot's
+    /// Detach a dynamic client and clear its owned transport state, preserving the slot's
     /// explicitly selected protocol for the next occupant. Shared setup/peers close
     /// their endpoints; copied clients leave endpoint closure to the caller.
     pub fn remove(&mut self, index: usize) {

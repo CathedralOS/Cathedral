@@ -36,7 +36,7 @@ pub enum SpawnError {
 /// IDs are scoped to this session. Each admitted task owns a fresh guarded stack.
 /// # Safety
 /// Sole CPU, IRQs off, initialized heap/timer/IDT and owned active page tables.
-/// Frames have reclamation enabled and unique custody of identity-mapped RAM.
+/// Frames have reclamation enabled and unique ownership of identity-mapped RAM.
 /// Trusted task functions must return normally to release Rust locals; no unwind.
 pub unsafe fn run(
     frames: &mut FrameAllocator,

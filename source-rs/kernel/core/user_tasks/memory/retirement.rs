@@ -17,7 +17,7 @@ impl Memory {
                 break;
             };
             assert_ne!(frame, 0, "unbacked reservation reached physical retirement");
-            // SAFETY: Every alias/reference is gone; this ledger retains unique custody.
+            // SAFETY: Every alias and reference is gone; this ledger holds unique ownership.
             unsafe { frames.release(frame) };
             returned += 1;
         }
@@ -66,7 +66,7 @@ pub(super) unsafe fn release(
 ) -> Result<u64, u64> {
     loop {
         let before = frames.allocated();
-        // SAFETY: Synchronous fixture retains the same inactive-root custody.
+        // SAFETY: Synchronous fixture retains the same inactive-root ownership.
         let result = unsafe { step(session, frames, slot, handle) };
         assert!(before - frames.allocated() <= FRAME_BATCH);
         if let Some(result) = result {

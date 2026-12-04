@@ -10,7 +10,7 @@ pub struct Image {
     pub object: Object,
 }
 impl Capture {
-    /// Takes custody of the separately granted capture connection.
+    /// Takes ownership of the separately granted capture connection.
     pub fn connect(pair: Pair) -> Result<Self, Error> {
         Ok(Self(Client::connect(pair, time::after(300)?)?))
     }

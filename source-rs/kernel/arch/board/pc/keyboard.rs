@@ -36,7 +36,7 @@ pub unsafe fn read() -> Option<InputEvent> {
     }
 }
 /// # Safety
-/// Same controller custody; this adapter validates permitted command/data transactions.
+/// Same exclusive controller ownership; this adapter validates permitted command/data transactions.
 pub unsafe fn write(command: u64, byte: u64) -> Result<(), DeviceError> {
     if !valid_write(command, byte) {
         return Err(DeviceError::InvalidArgument);

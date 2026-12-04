@@ -58,9 +58,9 @@ impl<const WIDTH: usize> Connecting<WIDTH> {
             .map(|o| Interest::Ipc(o.lease.0.1))
             .ok_or(Error(abi::PEER_CLOSED as i64))
     }
-    /// None means setup still needs progress. Completion transfers custody once;
+    /// None means setup still needs progress. Completion transfers ownership once;
     /// any error retires it immediately, even if the caller retains this object.
-    /// Dropping an unfinished connector releases local custody. Published grants
+    /// Dropping an unfinished connector releases local handles. Published grants
     /// keep their recipient lifetime; abandonment cannot recall exposed backing.
     pub fn poll(&mut self) -> Result<Option<Pipeline<WIDTH>>, Error> {
         let mut opening = self.opening.take().ok_or(Error(abi::PEER_CLOSED as i64))?;

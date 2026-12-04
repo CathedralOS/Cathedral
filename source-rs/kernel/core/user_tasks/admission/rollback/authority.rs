@@ -1,4 +1,4 @@
-//! Peer changes, owner death and immutable object-source custody across suspension.
+//! Peer changes, owner death, and immutable object-source ownership across suspension.
 use super::*;
 
 #[inline(never)]
@@ -68,7 +68,7 @@ pub(super) unsafe fn abandoned_object(
     program: &Program<'_>,
     refusing: bool,
 ) {
-    // SAFETY: New inactive fixture and exclusive bank custody.
+    // SAFETY: New inactive fixture and exclusive bank ownership.
     let mut f = unsafe { setup(frames, layout, image, program) };
     f.session.tasks[0].memory_call = Some([abi::MEMORY_ALLOCATE, 2, 0]);
     f.session.deferred.insert(Work::Memory, 0);

@@ -59,7 +59,7 @@ pub fn run() -> u64 {
             service.call_retained(b"crash"),
             Err(Error(abi::PEER_CLOSED as i64))
         );
-        // Terminal failure retires endpoint/backing custody. No new request can
+        // Terminal failure retires endpoint and backing ownership. No new request can
         // reuse that connection, even after a replacement service is admitted.
         assert_eq!(
             service.begin(b"closed", None),
@@ -85,8 +85,8 @@ fn transport_usage() -> [u64; 5] {
 }
 
 fn await_reclamation(baseline: [u64; 5]) {
-    // Observing closure can precede teardown's final reader release. Wait for
-    // actual discharged custody, never refund on the mere fault notification.
+    // Observing closure can precede teardown's final reader release. Wait until
+    // ownership is actually released; never refund on the fault notification alone.
     let deadline = time::after(100).unwrap();
     while transport_usage() != baseline {
         assert!(

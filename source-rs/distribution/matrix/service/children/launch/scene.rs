@@ -1,4 +1,4 @@
-//! Scene completion keeps the launch ticket, task and previous selection in custody.
+//! Scene completion holds the launch ticket, task, and previous selection until commit or cancel.
 use super::*;
 impl Children {
     pub(in crate::service) fn progress_launch_scene(
@@ -43,8 +43,8 @@ impl Children {
         Ok(())
     }
 
-    /// Owner mutation waits for visual custody to end, but its arrival can
-    /// cancel an uncommitted launch. Child payloads never gain owner authority.
+    /// Owner mutation waits for the pending scene transition to finish, but its arrival
+    /// can cancel an uncommitted launch. Child payloads never gain owner authority.
     pub(in crate::service) fn cancel_scene_event(&mut self, event: &Event, parent: &mut Parent) {
         if !parent.scene_active() || self.launching.is_none() {
             return;

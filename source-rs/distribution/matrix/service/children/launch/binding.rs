@@ -1,4 +1,4 @@
-//! A refresh completion is not a grant: validate retained launch custody before committing it.
+//! A refresh completion is not a grant: validate the held launch state before committing it.
 use super::*;
 impl Children {
     pub(in crate::service) fn complete_binding(&mut self, bound: parent::Bound) {
