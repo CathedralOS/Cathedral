@@ -16,13 +16,14 @@ On an OVMF/QEMU x86-64 setup, run the small firmware-return fixture using
 python3 tools/boot-harness/run.py --firmware-arrival
 ```
 
-This builds a fresh EFI application with Omega's target-owned physical entry.
-The application checks the System Table header, its CRC, and the presence of
-Boot Services and console output. It returns `EFI_NOT_READY` after those checks
-pass, or `EFI_INVALID_PARAMETER` if a check fails. The harness observes the
-status that OVMF reports for the booted QEMU disk. This exercises firmware
-arrival and return without granting storage, invoking console output or
-installing interrupts. The kernel smoke still requires all kernel markers and
+This builds a fresh EFI application bound directly to `uefi_x86_64::PhysicalEntry`.
+The entry point receives `EfiBootSession in Active` and `@EfiSystemTable in FirmwareArrival`,
+checks the System Table header, its CRC, and the presence of Boot Services and console output,
+and consumes the session through `return_to_firmware` into `EfiReturn in PreExitReturn`.
+It returns `EFI_NOT_READY` after those checks pass, or `EFI_INVALID_PARAMETER` if a check fails.
+The harness observes the status that OVMF reports for the booted QEMU disk. This exercises
+direct freestanding physical arrival and return without granting storage, invoking firmware
+table calls, or installing interrupts. The kernel smoke still requires all kernel markers and
 eight timer wakes.
 
 ## F5 in VS Code
