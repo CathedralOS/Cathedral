@@ -5,8 +5,8 @@
 native backend, fonts, examples and tests are checked in at
 `source/distribution/libraries/omega-ui`. Rust apps describe their own component
 trees; compiled Omega code handles control behavior, editing, motion, layout and
-pixels. The demo's entire model and view now live in
-`source-rs/distribution/applications/omega-ui/view.rs`.
+pixels. The demo is now a standalone Omega process whose model and view live in
+`source/distribution/applications/omega-ui/process/view.omg`.
 
 ## Build
 
@@ -148,7 +148,7 @@ Trace-input is opt-in; ordinary builds do not log typed text.
 
 ```text
 cd source-rs
-cargo test --locked -p cathedral-omega-ui -p cathedral-omega-ui-demo
+cargo test --locked -p cathedral-omega-ui
 cd ..
 python -m unittest discover -s tools/omega-ui -p "test_*.py"
 python -m unittest discover -s tools/omega-component -p "test_*.py"

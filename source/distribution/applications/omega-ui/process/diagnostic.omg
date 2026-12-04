@@ -1,0 +1,114 @@
+// Diagnostic line output up to kernel MAX_WRITE (256 bytes).
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+
+public machine write_line(gate: @|kernel|::Gate, text: @[u8]) -> u64
+requires text.length <= 256u64
+reaches none {
+    let mutable buffer: [u8; 256];
+    let len: u64 = text.length;
+    copy_bytes(@mutable buffer, 0u64, text, 0u64, len);
+    |kernel|::Kernel::write_bytes(gate, @buffer, len)
+}
+
+public machine write_text_trace(gate: @|kernel|::Gate, bytes: @[u8; 128], len: u64) -> u64
+requires len <= 128u64
+reaches none {
+    let mutable buffer: [u8; 256];
+    let prefix: [u8; 15] = "Omega UI text: ";
+    copy_bytes(@mutable buffer, 0u64, @prefix[..], 0u64, 15u64);
+    copy_text(@mutable buffer, 15u64, bytes, 0u64, len);
+    buffer[15u64 + len] = 10u8;
+    |kernel|::Kernel::write_bytes(gate, @buffer, 16u64 + len)
+}
+
+public machine write_code(gate: @|kernel|::Gate, label: @[u8], value: u64) -> u64
+requires label.length <= 64u64
+reaches none {
+    let mutable buffer: [u8; 256];
+    let len: u64 = label.length;
+    copy_bytes(@mutable buffer, 0u64, label, 0u64, len);
+    buffer[len] = 32u8;
+    let digits_start: u64 = len + 1u64;
+    let count: u64 = write_decimal(@mutable buffer, digits_start, value);
+    buffer[digits_start + count] = 10u8;
+    |kernel|::Kernel::write_bytes(gate, @buffer, digits_start + count + 1u64)
+}
+
+machine write_decimal(dst: @mutable [u8; 256], start: u64, value: u64) -> u64
+requires start <= 230u64
+ensures result >= 1u64 && result <= 20u64
+reaches none {
+    let mutable digits: [u8; 20];
+    let count: u64 = extract(@mutable digits, value, 0u64);
+    emit(dst, start, @digits, count, 0u64);
+    count
+
+    machine extract(digits: @mutable [u8; 20], rem: u64, count: u64) -> u64
+    requires count < 20u64
+    ensures result >= 1u64 && result <= 20u64
+    reaches none
+    terminates by count -> |nat|::Nat::IncreasingTo(20u64) {
+        let digit: u8 = 48u8 + ((rem % 10u64) as u8);
+        digits[count] = digit;
+        let next_rem: u64 = rem / 10u64;
+        let next_count: u64 = count + 1u64;
+        transition next_rem == 0u64 || next_count == 20u64 {
+            true -> (next_count),
+            _ -> extract(digits, next_rem, next_count)
+        }
+    }
+
+    machine emit(dst: @mutable [u8; 256], start: u64, digits: @[u8; 20], count: u64, i: u64)
+    requires start <= 230u64 && count >= 1u64 && count <= 20u64 && i <= count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        transition i < count {
+            true -> emit_one(dst, start, digits, count, i),
+            _ -> done()
+        }
+        machine emit_one(dst: @mutable [u8; 256], start: u64, digits: @[u8; 20], count: u64, i: u64)
+        requires start <= 230u64 && count >= 1u64 && count <= 20u64 && i < count
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count) {
+            dst[start + i] = digits[count - 1u64 - i];
+            emit(dst, start, digits, count, i + 1u64)
+        }
+    }
+}
+
+machine copy_bytes(dst: @mutable [u8; 256], offset: u64, src: @[u8], index: u64, total: u64)
+requires offset <= 256u64 && total == src.length && total <= 256u64 - offset && index <= total
+reaches none
+terminates by index -> |nat|::Nat::IncreasingTo(total) {
+    transition index < total {
+        true -> step(dst, offset, src, index, total),
+        _ -> done()
+    }
+    machine step(dst: @mutable [u8; 256], offset: u64, src: @[u8], index: u64, total: u64)
+    requires offset <= 256u64 && total == src.length && total <= 256u64 - offset && index < total
+    reaches none
+    terminates by index -> |nat|::Nat::IncreasingTo(total) {
+        dst[offset + index] = src[index];
+        copy_bytes(dst, offset, src, index + 1u64, total)
+    }
+}
+
+machine copy_text(dst: @mutable [u8; 256], offset: u64, src: @[u8; 128], index: u64, total: u64)
+requires offset <= 128u64 && total <= 128u64 && index <= total
+reaches none
+terminates by index -> |nat|::Nat::IncreasingTo(total) {
+    transition index < total {
+        true -> step(dst, offset, src, index, total),
+        _ -> done()
+    }
+    machine step(dst: @mutable [u8; 256], offset: u64, src: @[u8; 128], index: u64, total: u64)
+    requires offset <= 128u64 && total <= 128u64 && index < total
+    reaches none
+    terminates by index -> |nat|::Nat::IncreasingTo(total) {
+        dst[offset + index] = src[index];
+        copy_text(dst, offset, src, index + 1u64, total)
+    }
+}
+
+machine done() reaches none {}
