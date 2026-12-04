@@ -1,20 +1,18 @@
-//! One bounded object exchange, independent of the interaction stream. The
-//! matrix holds a forwarded attachment only until the next hop has accepted it.
-//! A child's request is authorized by its binding and stamped with its scope.
-//! The matrix's own reads, which fetch a program it was asked to run, take the
-//! same path on the matrix's own binding: one BULK of the whole object.
-//! A nested matrix learns its upstream binding once, before its first
-//! exchange, and again only after the parent refuses a stamped revision; it
-//! does not ask before every request, because each refresh would itself be
-//! answered by the parent only after the parent refreshed, all the way up.
-//! Legacy shared-stream fixtures still serialize their upstream requests.
+//! One bounded object exchange, separate from the interaction stream. The
+//! matrix holds a forwarded attachment only until the next hop accepts it.
+//! Each child request is checked against its binding and stamped with its scope.
+//! The matrix's own program reads use the same path on its own binding: one
+//! BULK read of the whole object. A nested matrix fetches its upstream binding
+//! once before its first exchange, and again only if the parent rejects a
+//! stamped revision; refreshing on every call would cascade all the way up.
+//! Legacy shared-stream fixtures still serialize upstream requests.
 use super::*;
 use cathedral_matrix::world::storage::Proof;
 use cathedral_platform_contracts::storage as protocol;
-/// A request to run a program from this matrix's realm, carried while the
-/// object is read and answered once the child is admitted. The owner's names
-/// the realm to grant; a child's is read with the requester's scope stamped,
-/// so a launcher can only launch what it can see.
+/// Request to run a program from this matrix's realm, held while reading the
+/// object and answered once started. Owner requests pick the granted realm;
+/// child requests carry the caller's scope so a launcher only launches what it
+/// can see.
 #[derive(Clone, Copy)]
 pub(in crate::service) struct LaunchRequest {
     pub slot: usize,
@@ -24,32 +22,32 @@ pub(in crate::service) struct LaunchRequest {
     pub channels: u64,
     pub descendants: u64,
     pub cpu: u64,
-    /// A child's launch carries the slot's standing pages; the owner's uses
-    /// what RUN_PAGES and RUN_MEMORY staged, consumed only on admission.
+    /// Child launches carry the slot's preset pages; owner launches use what
+    /// RUN_PAGES and RUN_MEMORY staged, consumed only on start.
     pub pages: Option<[u64; 2]>,
     pub stamp: u64,
-    /// Offered services after owner policy and caller-requested withholding.
+    /// Services offered after owner policy and caller withholding.
     pub imports: u64,
 }
-/// Completion custody: an authenticated caller or the exact local recovery operation.
+/// Owner of this launch completion: a caller request or a local recovery job.
 #[derive(Clone, Copy)]
 pub(in crate::service) enum LaunchOrigin {
     Caller(Request, cathedral_stock_matrix::policy::operation::Ticket),
     Recovery(cathedral_stock_matrix::policy::recovery::Ticket),
 }
-/// A completed program read, with its origin and sealed image or refusal.
+/// Finished program read with its caller and sealed image or error.
 pub(in crate::service) struct Launched {
     pub origin: LaunchOrigin,
     pub result: Result<Object, u64>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
-    /// Learn the upstream binding revision: before this matrix's first
-    /// exchange, or once more after the parent refuses a stamped revision.
+    /// Fetch the upstream binding revision before the first exchange, or once
+    /// more after the parent rejects a stamped revision.
     Refresh,
-    /// Prove a full scope packet's intersection before forwarding its mutation.
+    /// Check a full scope packet's intersection before forwarding its write.
     Validate,
-    /// The request itself: a child's, or the program's bulk read.
+    /// Send the request itself: a child's call or a program bulk read.
     Forward,
 }
 pub(in crate::service::parent) struct Pending {
@@ -62,19 +60,18 @@ pub(in crate::service::parent) struct Pending {
     deadline: u64,
     launch: Option<(LaunchRequest, LaunchOrigin)>,
     validated: Option<(wire::Packet, Proof)>,
-    /// The parent refused this exchange's stamped revision once already; one
-    /// refresh follows, never a loop.
+    /// True after the parent rejected a stamped revision once; refreshes once, never loops.
     refreshed: bool,
-    /// Where an own program read continues after that refresh.
+    /// Step where this matrix's own program read resumes after a refresh.
     resume: Option<Step>,
-    /// A child's refusal, answered after the refresh; its attachment is gone.
+    /// Child refusal held until after refresh; its attachment is already gone.
     denied: Option<wire::Packet>,
     #[cfg(any(feature = "recovery-delay", feature = "launch-delay"))]
     hold_until: Option<u64>,
 }
 impl Pending {
-    /// `bound` says this matrix already holds its upstream binding revision;
-    /// otherwise the exchange begins by learning it.
+    /// If `bound` is true, this matrix already knows its upstream revision;
+    /// otherwise it starts by refreshing it.
     pub(super) fn new(
         request: Request,
         words: wire::Packet,
@@ -123,9 +120,8 @@ impl Pending {
             hold_until: None,
         })
     }
-    /// Read a program on this matrix's own binding: one bulk read of the whole
-    /// object at its current revision, behind a refresh when nested and not
-    /// yet bound, bounded like a forwarded request.
+    /// Reads a program on this matrix's own binding (one bulk read at current
+    /// revision), refreshing first if nested and unbound, with a normal deadline.
     pub(super) fn launch(
         origin: LaunchOrigin,
         plan: LaunchRequest,
@@ -225,13 +221,12 @@ impl Parent {
     pub(in crate::service) fn storing(&self) -> bool {
         #[cfg(feature = "interaction-delay")]
         if self.hold_storage_active {
-            // The test-only probe holds this matrix's storage as a slow
-            // provider would, exchange or none.
+            // Test probe: holds storage busy like a slow provider, even when idle.
             return true;
         }
         self.storage_pending.is_some() || self.binding_pending.is_some()
     }
-    /// The requesting child, if any; owner launches and local recovery have none.
+    /// Requesting child slot, if any; owner launches and recovery have none.
     pub(in crate::service) fn storing_client(&self) -> Option<usize> {
         if self.binding_pending.is_some() {
             return self.binding_client();
@@ -243,8 +238,8 @@ impl Parent {
     pub(in crate::service) fn upstream_busy(&self) -> bool {
         self.refreshing() || self.publishing()
     }
-    /// Advance the pending exchange. A finished program read is handed back
-    /// for admission; a finished child request is answered here.
+    /// Advances the active exchange. Returns a finished program read to start,
+    /// or replies directly to a finished child request.
     pub(in crate::service) fn progress_storage(
         &mut self,
         server: &mut Server,
@@ -284,10 +279,9 @@ impl Parent {
                     .poll(p.deadline)
             };
             match response {
-                // The parent may have regranted this matrix's binding since it
-                // was learned. Learn the current revision once; a child's
-                // refusal stands (its attachment already travelled), while
-                // this matrix's own program read repeats its step.
+                // The parent may have regranted this matrix's binding. Refresh
+                // once: a child's refusal stands (its attachment already left),
+                // while this matrix's own program read retries its step.
                 Ok(Some((words, object)))
                     if self.upstream
                         && p.step != Step::Refresh
@@ -351,8 +345,7 @@ impl Parent {
                 match result {
                     Ok(receive) => {
                         p.receive = Some(receive);
-                        // The next hop is runnable now; the rest of this turn
-                        // can wait for it rather than the other way round.
+                        // Let the newly runnable next hop run now instead of waiting.
                         cathedral_user_runtime::task::yield_now();
                     }
                     Err(error) => self.retire_after(&p, error, &mut reply)?,
@@ -391,8 +384,7 @@ impl Parent {
             p.words[0] & 0xffff,
         );
         match object {
-            // The child must have reader funding; otherwise it gets the same
-            // refusal the provider gives an unfunded reader.
+            // Child needs reader funding; otherwise return the same refusal a provider would.
             Some(object) => {
                 if let Err(error) = server.reply_memory(&request, &wire::encode(words), &object) {
                     time::storage_sample("storage-reader-refused", &[error.0 as u64]);
@@ -401,11 +393,11 @@ impl Parent {
             }
             None => server.reply(&request, &wire::encode(words))?,
         }
-        // The answered child is runnable now; let it take the turn.
+        // Let the answered child run now.
         cathedral_user_runtime::task::yield_now();
         Ok(None)
     }
-    /// Retire the catalog stream without losing independent input.
+    /// Retires the catalog stream without dropping independent input.
     fn retire_after(
         &mut self,
         p: &Pending,
@@ -433,9 +425,9 @@ impl Parent {
         }
         let mut words = p.words;
         if let Some((plan, _)) = p.launch {
-            // The matrix's own read: its upstream binding, or at the root its
-            // first provider root. A child's launch is narrowed to that child's
-            // realm; the parent stamps this matrix's scope on top.
+            // Matrix's own read: upstream binding, or root's first provider
+            // root. Child launches stay in the caller's realm; the parent
+            // stamps this matrix's scope on top.
             p.source = 0;
             if protocol::stamp(&mut words, plan.stamp).is_err() {
                 return Ok(Some(wire::error(abi::DENIED)));

@@ -1,9 +1,8 @@
-// Admit one brokered child: allocate its startup bundle, move the broker pair
-// into the child, accept its owner control, then listen on the retained provider
-// ends. Every failed phase releases exactly what this task still holds. The
-// caller chooses the launch, argument, granted services and loans; the kernel
-// authenticates each of them. Policy such as slots, roles and restarts stays
-// with the provider. Wire owner: source-rs/platform/libraries/user-runtime/matrix/admission/.
+// Start a brokered child: allocate startup channels, pass the broker pair to
+// the child, accept its owner control, and listen on the provider ends. Any
+// failure releases only the handles this task still holds. The kernel verifies
+// the launch, services, and loans; slot, role, and restart policy stays in the
+// provider. Wire owner: source-rs/platform/libraries/user-runtime/matrix/admission/.
 use kernel.omg;
 use admission/publication.omg;
 use ipc/main.omg;
@@ -17,30 +16,29 @@ use {protocol}/services.omg;
 public data Admitted {
     live: bool;
     task: u64;
-    // A submitted image keeps its bundle here until publication or rollback.
+    // Pending spawn receipt until publication or rollback.
     pending: u64;
     launch: u64;
     granted: u64;
     // Owner-side control pair: requests to the child, replies from it.
     control: |main|::Channel;
-    // The child's brokered service connection over the data pair.
+    // Child's brokered service listener.
     listener: |server_main|::Server;
     // Provider-side storage pair; zero unless storage was granted.
     storage: |main|::Channel;
-    // Child-side storage sender/receiver, retained until the child acquires them.
+    // Child-side storage endpoints held until the child acquires them.
     offers: [u64; 2];
-    // Interaction wake: the wait right is offered once; signal/control stay here.
+    // Interaction bell: wait handle is offered once; signal/control stay here.
     bell: |notification_main|::Bell;
-    // Provider ends before the listener takes them, child ends before they move.
+    // Staging endpoints before transfer to the listener and child.
     transport: |main|::Channel;
     handoff: [u64; 2];
 }
 
-// The child starts with `argument` and the lent launches; admission supplies its
-// two broker endpoints. Interaction is required; storage is the only other service.
-// `window` ticks on `clock`, counted once the child exists, bound its service
-// handshake, so loading a large image does not eat into it; `objects` admits
-// sealed requests.
+// Start a child with `argument`, lent launches, and two broker endpoints.
+// Interaction is required; storage is optional. `window` ticks on `clock`
+// starts after spawn so image loading does not shrink the handshake timeout.
+// `objects` allows sealed request attachments.
 public machine admit(gate: @|kernel|::Gate, child: @mutable Admitted, launch: u64, argument: u64,
     loans: @[u64; 14], loan_count: u64, granted: u64, clock: u64, window: u64, objects: bool) -> u64 requires loan_count <= 14u64 && window <= 9223372036854775807u64 reaches none blocks? terminates? {
     let status: u64 = blocks? prepare_bundle(gate, child, granted);
@@ -49,7 +47,7 @@ public machine admit(gate: @|kernel|::Gate, child: @mutable Admitted, launch: u6
         _ -> (status)
     }
 }
-// Shared bundle preparation for blocking admission and pending::begin.
+// Shared channel setup for blocking admit and pending::begin.
 public machine prepare_bundle(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64) -> u64 reaches none blocks? terminates? {
     transition !child.live && child.pending == 0u64
         && child.listener.peer.sender == 0u64 && child.listener.peer.receiver == 0u64
@@ -149,8 +147,8 @@ machine failed(gate: @|kernel|::Gate, child: @mutable Admitted, code: u64) -> u6
     code
 }
 
-// Stop and collect the child, then release every retained right. A child that
-// already exited keeps its original outcome.
+// Stop and reap the child, then close all remaining handles. Keeps the original
+// exit status if the child already exited.
 public machine stop(gate: @|kernel|::Gate, child: @mutable Admitted) -> |task_main|::Exit reaches none blocks? terminates? {
     transition child.live {
         true -> blocks? cancelling(gate, child),
@@ -173,12 +171,12 @@ public machine stop(gate: @|kernel|::Gate, child: @mutable Admitted) -> |task_ma
         }
     }
 }
-// Close whatever this task still names. Names already moved to the child fail
-// harmlessly; no release is skipped because an earlier one failed.
+// Close all handles still held by this task; already-moved handles fail
+// harmlessly without skipping later closes.
 public machine release(gate: @|kernel|::Gate, child: @mutable Admitted) reaches none blocks? terminates? {
     blocks? |pending|::drain(gate, child);
-    // A rejected receipt observation did not settle construction. Retain the
-    // bundle rather than dropping names that a still-private child may need.
+    // Keep the bundle if pending spawn did not finish so a still-starting child
+    // does not lose its handles.
     transition child.pending == 0u64 && !child.live {
         true -> blocks? release_bundle(gate, child),
         _ -> done()

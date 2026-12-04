@@ -1,4 +1,4 @@
-//! Explicitly subdivide the owner's conserved capacity before root admission.
+//! Splits the owner's conserved resource budget before starting the root matrix.
 use super::*;
 #[cfg(feature = "shell")]
 use cathedral_user_runtime::resources;
@@ -8,21 +8,20 @@ pub(super) fn assign(root: Launch) -> Result<(), Error> {
     assert_eq!(capacity, if cfg!(feature = "shell") { 26 } else { 4 });
     #[cfg(not(feature = "shell"))]
     let pressure = Executable::at(2).is_ok();
-    // Descendant reservations return to the surviving distribution owner on root
-    // death. Re-fund the replacement explicitly; restarting never mints budgets.
-    // The numbers mirror what each profile grants the root matrix. The shell's
-    // root is a hub over a user matrix: it retains that subtree's images beside
-    // their replacements and lends the user matrix a reader budget of its own.
+    // Child reservations return to the owner when the root exits; re-fund each
+    // replacement explicitly because restarts never mint budget. Limits match
+    // each profile's root matrix: the shell root holds the user matrix's images
+    // alongside replacements and lends the user matrix its own reader budget.
     cathedral_user_runtime::resources::assign(root, limits())?;
     root.assign_slots(capacity)?;
-    // Preserve the root's private-memory backing as well as the admission pool.
-    // The kernel seeds each static account with both; replacing that reservation
-    // with admission frames alone strands the private allowance in this owner.
+    // Include the root's private-memory frames as well as the launch pool.
+    // Static accounts start with both; passing only launch frames would strand
+    // the private-memory allowance in this owner.
     root.assign_memory(
         (capacity + 1) * abi::ADMISSION_ALLOWANCE_FRAMES as u64 + limits().private_pages,
     )?;
-    // The shell loads ordinary programs from storage, but its recovery screen
-    // must remain loadable when Login itself is missing or unusable.
+    // The shell loads normal apps from storage, but keeps the recovery screen
+    // loadable when Login is missing or broken.
     #[cfg(feature = "shell")]
     root.allow_executable(Executable::at(0)?)?;
     #[cfg(not(feature = "shell"))]
@@ -33,9 +32,9 @@ pub(super) fn assign(root: Launch) -> Result<(), Error> {
 }
 
 pub(super) fn limits() -> cathedral_user_runtime::resources::Limits {
-    // Small labs reserve writer/reader/notification capacity for SOURCE, display
-    // and two storage links, shared control at root and both child levels, both
-    // ends of nested/app storage and child/image allowances. F5 has hub capacity.
+    // Small labs reserve writer, reader, and notification budget for SOURCE,
+    // display, two storage links, root/child control, nested/app storage, and
+    // child image allowances. F5 reserves full hub capacity.
     cathedral_user_runtime::resources::Limits {
         private_pages: if cfg!(feature = "shell") {
             1024
@@ -63,9 +62,9 @@ pub(super) fn limits() -> cathedral_user_runtime::resources::Limits {
 
 #[cfg(feature = "shell")]
 pub(super) fn reset() {
-    // The root account is idle and every transferred endpoint has been retired.
-    // Restore the root's fixed allowance before measuring. Combining it all
-    // into the owner would exceed the per-account cap; conservation still holds.
+    // Root is idle and all transferred endpoints are closed. Restore root's
+    // fixed limits before measuring; keeping them all in the owner would exceed
+    // the per-account cap, while total capacity stays conserved.
     let root = Launch::at(2).unwrap();
     root.assign_slots(0).unwrap();
     root.assign_memory(0).unwrap();

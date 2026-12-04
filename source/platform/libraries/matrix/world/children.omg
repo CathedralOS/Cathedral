@@ -1,9 +1,8 @@
 use {omega}/language/core/nat.omg;
-// One child's local view: its placement, the grant derived from it, the input
-// queued for it and what it may observe about that input. Only this child's own
-// extent or keys advance its epoch; sibling changes never do. Child-local
-// channel and group names reveal neither ancestor names nor sibling traffic,
-// and the directory lists only names already routed into this view.
+// Per-child view state: placement, derived grant, queued input, and input
+// directory. Only changes to this child's size or key mask advance its epoch.
+// Local channel and group names hide ancestor names and sibling traffic; the
+// directory lists only streams already routed here.
 use {protocol}/main.omg;
 use names.omg;
 use geometry.omg;
@@ -33,9 +32,9 @@ requires self.next_stream <= 3u64 && self.channel_limit <= 4u64 && self.group_li
     incarnation: u64;
     notify: bool;
     epoch: u64;
-    // Owner-selected visibility; zero means visible.
+    // Owner visibility flag; false means visible.
     hidden: bool;
-    // Current display demand; zero means frames are wanted.
+    // Display demand flag; false means frames are wanted.
     no_frames: bool;
     frame_serial: u64;
     frame_ticket: u64;
@@ -49,20 +48,20 @@ requires self.next_stream <= 3u64 && self.channel_limit <= 4u64 && self.group_li
     next_input_name: u64;
     group_names: [u64; 4];
     group_sources: [|names|::Name; 4];
-    // A group whose retirement boundary this child has yet to consume.
+    // True when a retired group has an unread GROUP_RETIRED event.
     group_retired: [bool; 4];
     next_group_name: u64;
     next_event: u64;
     group_last_event: [u64; 4];
     cursors: [u64; 4];
-    // Membership revision behind directory snapshots; zero once exhausted.
+    // Directory snapshot revision; 0 if exhausted.
     directory_revision: u64;
-    // Connection-local ceilings on live bindings; unlimited until the child sets them.
+    // Connection-local limits on live bindings; unlimited until set by the child.
     input_limited: bool;
     channel_limit: u64;
     group_limit: u64;
 }
-// A retired grant keeps its base but supplies no surface ranks.
+// Clear surface rank count while keeping the base offset.
 public machine clear_surface_limit(child: @mutable Child) {
     child.surface_limit = 0u64 as +SurfaceCount;
 }
@@ -73,10 +72,9 @@ public data Pushed [copy] {
     case Refused(code: u64);
 }
 
-// Recompute the grant from the placement and the parent. An unchanged extent and
-// key set keeps the epoch unless forced; any change starts a fresh epoch and
-// discards queued input, bindings, names and the directory. Capacity limits
-// belong to the connection and survive.
+// Recompute the child's grant from its placement and parent grant. Keep the
+// epoch if size and keys are unchanged (unless forced); otherwise advance the
+// epoch and reset queues, names, and directory while keeping capacity limits.
 public machine refresh(child: @mutable Child, parent: |geometry|::Grant, force: bool) {
     let clipped: |geometry|::Grant = clipped(child, parent);
     transition !force && clipped.width == child.grant.width && clipped.height == child.grant.height
@@ -167,8 +165,8 @@ public machine channel_capacity(child: @Child) -> u64 {
 public machine group_capacity(child: @Child) -> u64 {
     transition child.input_limited { true -> (child.group_limit), _ -> (GROUPS) }
 }
-// Preflight before routing changes focus, capture or held state. Bound names
-// still consume capacity while their queues are empty.
+// Check capacity before routing mutates focus or capture; empty bound queues
+// still count against limits.
 public machine can_push(child: @Child, index: u64, group: u64, name: |names|::Name) -> u64
     requires index <= 3u64 && group <= 3u64 {
     transition |names|::valid(child.queues[index].source) {
@@ -191,8 +189,8 @@ public machine can_push(child: @Child, index: u64, group: u64, name: |names|::Na
         }
     }
 }
-// The connection's own ceiling on live bindings. BUSY keeps the old limits while
-// retained names, including unread retirement boundaries, exceed the request.
+// Set per-connection limits on live channels and groups. Returns BUSY and keeps
+// old limits if active or unread-retired bindings exceed the new caps.
 public machine limit_input(child: @mutable Child, channels: u64, groups: u64) -> u64 requires channels <= 4u64 && groups <= 4u64 {
     let queues: u64 = bound_queues(child, 0u64, 0u64);
     let bound: u64 = bound_groups(child, 0u64, 0u64);
@@ -231,9 +229,8 @@ machine bound_groups(child: @Child, index: u64, count: u64) -> u64 requires inde
         }
     }
 }
-// Queue one event on the world stream `index` for this child, binding the stream
-// to fresh child-local names on first delivery. A new binding carries the
-// stream's description and changes the directory. An invalid grant swallows input.
+// Queue an event on stream `index`, assigning fresh local channel/group names
+// and updating the directory on first delivery. Drops input if grant is invalid.
 public machine push(child: @mutable Child, index: u64, channel: |names|::Name, group: u64, group_name: |names|::Name,
     described: |description|::Description, kind: u64, x: u64, y: u64, value: u64) -> Pushed
         requires index <= 3u64 && group <= 3u64 {
@@ -309,9 +306,8 @@ public machine push(child: @mutable Child, index: u64, channel: |names|::Name, g
         pushed
     }
 }
-// Consecutive motion from one group coalesces; an intervening event from another
-// stream of the same group keeps both positions. A pointer's first arrival
-// opens its cursor preference.
+// Coalesce consecutive motion unless another stream in the same group intervened.
+// The first pointer event enables cursor preference for that slot.
 machine deliver(child: @mutable Child, index: u64, group: u64, kind: u64, x: u64, y: u64, value: u64) -> Pushed
     requires index <= 3u64 && group <= 3u64 {
     let last: u64 = |events|::last_order(@child.queues[index]);
@@ -330,8 +326,8 @@ machine cursor_seen(child: @mutable Child, index: u64, kind: u64)
     machine defaulted(child: @mutable Child, index: u64)
         requires index <= 3u64 { child.cursors[index] = DEFAULT_CURSOR; }
 }
-// The supplying stream was interrupted: collapse its queue to one boundary.
-// Cancellation is an ordering barrier for every group.
+// Collapse an interrupted stream's queue to one cancel event and break motion
+// coalescing across all groups.
 public machine cancel_stream(child: @mutable Child, index: u64, channel: |names|::Name)
     requires index <= 3u64 {
     transition |names|::same(child.queues[index].source, channel) && child.next_event < 0xffffffffffffffffu64 {
@@ -350,8 +346,8 @@ public machine retains_input(child: @Child, index: u64, channel: |names|::Name) 
     requires index <= 3u64 {
     |names|::same(child.queues[index].source, channel)
 }
-// The supplying stream ended: its queue becomes one RETIRED boundary that stays
-// in the directory until consumed. The name is never reused in this view.
+// Replace an ended stream's queue with one RETIRED event; keep it in the
+// directory until read and never reuse its name in this view.
 public machine retire_stream(child: @mutable Child, index: u64, channel: |names|::Name)
     requires index <= 3u64 {
     transition |names|::same(child.queues[index].source, channel) && child.next_event < 0xffffffffffffffffu64 {
@@ -368,7 +364,7 @@ public machine retire_stream(child: @mutable Child, index: u64, channel: |names|
         transition changed { true -> directory_changed(child), _ -> done() }
     }
 }
-// The group ended upstream; its boundary is delivered once its channels drained.
+// Mark an upstream-ended group so GROUP_RETIRED is delivered after its channels drain.
 public machine retire_input_group(child: @mutable Child, index: u64, group: |names|::Name)
     requires index <= 3u64 {
     transition |names|::same(child.group_sources[index], group) {
@@ -385,8 +381,8 @@ public machine retains_input_group(child: @Child, index: u64, group: |names|::Na
     requires index <= 3u64 {
     |names|::same(child.group_sources[index], group) && child.group_retired[index]
 }
-// Membership changed: admission, retirement or a consumed boundary. Exhaustion
-// makes observation unavailable until a new view rather than wrapping.
+// Bump directory revision on add, retire, or consumed RETIRED; stop at 0 on
+// overflow instead of wrapping.
 public machine directory_changed(child: @mutable Child) {
     child.notify = true;
     transition child.directory_revision != 0u64 { true -> advanced(child), _ -> done() }
@@ -417,10 +413,9 @@ machine clear_last_events(child: @mutable Child, index: u64) requires index <= 4
         transition { _ -> clear_last_events(child, index + 1u64) }
     }
 }
-// Deliver one event. A group's retirement boundary comes first, once its
-// channels drained. Otherwise only a group's earliest event is eligible, so
-// order holds within a group; round-robin among eligible streams keeps groups
-// independent. A consumed RETIRED boundary changes the directory.
+// Dequeue one event: deliver pending GROUP_RETIRED first, otherwise pick the
+// earliest event per group in round-robin stream order so within-group ordering
+// holds without starving other groups. Reading RETIRED bumps directory revision.
 public machine next(child: @mutable Child) -> [u64; 8] {
     let ended: u64 = retired_group(child, 0u64);
     transition ended < 4u64 {
@@ -473,7 +468,7 @@ machine none(epoch: u64) -> [u64; 8] {
     words[2] = |main|::NONE;
     words
 }
-// First group awaiting its retirement boundary, or 4.
+// Return the first group pending GROUP_RETIRED, or 4 if none.
 machine retired_group(child: @Child, index: u64) -> u64 requires index <= 4u64 terminates by index -> |nat|::Nat::IncreasingTo(4u64) {
     transition index < 4u64 {
         true -> checked(child, index),
@@ -499,7 +494,7 @@ machine earlier_in_group(child: @Child, index: u64, order: u64, other: u64) -> b
         }
     }
 }
-// Interrupt every stream delivered to this child; its grant and names survive.
+// Cancel every stream for this child without changing its grant or local names.
 public machine cancel_all(child: @mutable Child) {
     transition { _ -> cancelling(child, 0u64) }
     machine cancelling(child: @mutable Child, index: u64) requires index <= 4u64 terminates by index -> |nat|::Nat::IncreasingTo(4u64) {
@@ -519,8 +514,8 @@ public machine cancel_all(child: @mutable Child) {
         child.notify = true;
     }
 }
-// Atomic view plus one event, with MORE while anything stays queued. Word four
-// also carries the surface allowance, a pending frame request and demand.
+// Return the view and one event (with MORE if more remain); word 4 packs
+// surface rank limit, frame-request state, and demand flag.
 public machine poll(child: @mutable Child) -> [u64; 8] {
     let event: [u64; 8] = next(child);
     let mutable reply: [u64; 8] = view(child);
@@ -550,9 +545,8 @@ machine more(child: @Child, index: u64) -> u64 requires index <= 4u64 terminates
         }
     }
 }
-// Read admitted bindings in increasing local-name order; name zero ends the
-// snapshot. Reading neither consumes input nor mints names, and a changed
-// revision restarts the whole snapshot rather than mixing two memberships.
+// List active bindings in ascending local-name order (0 ends the list). Does
+// not consume input or mint names; revision mismatch returns BUSY to restart.
 public machine directory(child: @Child, epoch: u64, revision: u64, after: u64) -> [u64; 8] {
     transition |geometry|::valid_grant(child.grant) && epoch == child.grant.epoch && after <= 0xffffffffu64
         && (revision != 0u64 || after == 0u64) {
@@ -592,7 +586,7 @@ public machine directory(child: @Child, epoch: u64, revision: u64, after: u64) -
 machine state_of(queue: @|events|::Queue) -> u64 {
     transition |events|::retiring(queue) { true -> (|main|::CHANNEL_RETIRING), _ -> (|main|::CHANNEL_LIVE) }
 }
-// The bound queue whose local name is the smallest above `after`, or 4.
+// Return the queue index with the smallest channel name above `after`, or 4.
 machine smallest_after(child: @Child, after: u64, index: u64, best: u64) -> u64 requires index <= 4u64 && best <= 4u64 terminates by index -> |nat|::Nat::IncreasingTo(4u64) {
     transition index < 4u64 {
         true -> compared(child, after, index, best),
@@ -617,7 +611,7 @@ machine smallest_after(child: @Child, after: u64, index: u64, best: u64) -> u64 
         }
     }
 }
-// The bounded immutable description behind one directory row at this revision.
+// Return the immutable description for one directory entry at this revision.
 public machine description_row(child: @Child, epoch: u64, revision: u64, name: u64) -> [u64; 8] {
     let check: [u64; 8] = directory(child, epoch, revision, 0u64);
     transition revision != 0u64 && name != 0u64 && name <= 0xffffffffu64 && check[0] == 0u64 {
@@ -647,7 +641,7 @@ public machine description_row(child: @Child, epoch: u64, revision: u64, name: u
         words
     }
 }
-// The queue bound to the child-local channel `name`, or 4.
+// Return the queue index for local channel `name`, or 4 if not found.
 machine queue_named(child: @Child, name: u64, index: u64) -> u64 requires index <= 4u64 terminates by index -> |nat|::Nat::IncreasingTo(4u64) {
     transition index < 4u64 {
         true -> compared(child, name, index),
@@ -660,7 +654,7 @@ machine queue_named(child: @Child, name: u64, index: u64) -> u64 requires index 
         }
     }
 }
-// Accept a preference only for a pointer alias actually delivered to this view.
+// Set cursor visibility only for a live pointer channel delivered to this view.
 public machine cursor_preference(child: @mutable Child, epoch: u64, channel: u64, mode: u64) -> [u64; 8] {
     let index: u64 = queue_named(child, channel, 0u64);
     transition |geometry|::valid_grant(child.grant) && epoch == child.grant.epoch && channel != 0u64

@@ -1,19 +1,19 @@
-//! Code authority and funded process reservations. No ambient binary lookup.
+//! Executable handles and funded process reservations; no ambient binary lookup.
 use super::*;
 use crate::resources::Limits;
 #[derive(Clone, Copy, Debug)]
 pub struct Executable(u64);
 impl Executable {
-    /// Dynamic admission explicitly supplies its executable for bounded descendants.
+    /// Looks up a granted executable by local index for starting child tasks.
     pub fn at(index: u64) -> Result<Self, Error> {
         result(arch::call(abi::TASK_IMAGE_AT, index, 0)).map(Self)
     }
     pub fn from_raw(name: u64) -> Self {
         Self(name)
     }
-    /// Code from a sealed object this task can read, entered with `role` as its
-    /// first argument. The grant is consumed by one reservation and admitted
-    /// once; the object may be released as soon as this returns.
+    /// Creates an executable handle from a readable sealed object, entered with
+    /// `role` as its first argument. One reservation consumes it and starts it
+    /// once; you can drop the object once this returns.
     pub fn from_object(object: &crate::memory::Object, role: u64) -> Result<Self, Error> {
         result(arch::call(
             abi::TASK_IMAGE_FROM_OBJECT,
@@ -25,8 +25,8 @@ impl Executable {
     pub fn raw(self) -> u64 {
         self.0
     }
-    /// Release an object executable when admission was abandoned. Reservation
-    /// consumes this name on success; template grants cannot be released here.
+    /// Drops an unused object executable after abandoning a launch. Reservation
+    /// consumes this handle on success; template grants cannot be released here.
     pub fn release(self) -> Result<(), Error> {
         result(arch::call(abi::TASK_IMAGE_RELEASE, self.0, 0)).map(|_| ())
     }
@@ -42,7 +42,7 @@ impl Executable {
             .ok_or(Error(abi::INVALID_ARGUMENT as i64))?;
         self.reserve_funded(limits, child_slots, admission_frames, physical_frames)
     }
-    /// Reserve real frame capacity separately from the per-load failure ceiling.
+    /// Reserves physical frames separately from the per-load frame cap.
     pub fn reserve_funded(
         self,
         limits: Limits,
@@ -92,7 +92,7 @@ impl Launch {
     pub fn port(self) -> Result<Port, Error> {
         result(arch::call(abi::TASK_LAUNCH_PORT, self.0, 0)).map(Port)
     }
-    /// Only idle dynamic accounts; fails while retained backing pins their funding.
+    /// Releases an idle dynamic account; fails while retained backing pins its budget.
     pub fn release(self) -> Result<(), Error> {
         result(arch::call(abi::TASK_RELEASE, self.0, 0)).map(|_| ())
     }

@@ -1,8 +1,7 @@
 use bounds.omg;
-// What every part of the stock matrix process shares: one State holding the
-// owner, display and source connections, the parent's broker, the World,
-// the storage, each child slot's admission, policy, funding and batch, the
-// workspace's instances and the realm setup's progress.
+// Shared process State: owner, display, source, and parent connections; World;
+// storage; per-slot child processes, policies, funding, and batches; workspace
+// instances; and realm setup progress.
 use parent.omg;
 use admission.omg;
 use owner_launch.omg;
@@ -29,7 +28,7 @@ use {policy}/children/control/main.omg as control_main;
 use {policy}/children/startup/realm/operations.omg;
 
 public const CHILDREN: u64 = 5u64;
-// Owner-declared policy for launches into a slot.
+// Owner policy for launches in a slot.
 public data SlotPolicy [copy] {
     images: u64;
     private_pages: u64;
@@ -44,29 +43,28 @@ public data SlotPolicy [copy] {
     width: u64;
     height: u64;
     keys: u64;
-    // The services a launch into the slot is offered, once the owner set them.
+    // Services offered to a launch in this slot once set by the owner.
     imports: u64;
     imports_set: bool;
-    // Whether LAUNCH_POLICY opened the slot to children's launches.
+    // Whether LAUNCH_POLICY allows children to launch into this slot.
     standing: bool;
 }
-// A child launch owns its target through image read, admission and activation.
-// Phase 1 reads, 4 funds with the sealed image retained, 2 awaits construction,
-// 3 awaits the shared scene transaction, 5 retains a refusal through cleanup,
-// and 6 waits for the authorized login picker's retirement.
-// Policies and both connection identities are captured before yielding.
+// Tracks a child launch from image read through startup and activation.
+// Phases: 1 read image, 4 fund while holding image, 2 wait for process creation,
+// 3 wait for scene update, 5 hold refusal during cleanup, 6 wait for login picker
+// retirement. Captures slot policy and both connection IDs before yielding.
 public data Launch {
     phase: u64;
-    // A rejected cleanup observation preserves custody and ends this process;
-    // it must not be reported as a completed refusal or permit slot reuse.
+    // Non-zero when cleanup fails: keeps slot locked and exits this process
+    // instead of reporting a normal refusal or reusing the slot.
     failure: u64;
-    // The ordinary refusal and picker recovery owed after failed-child cleanup.
+    // Refusal status and picker recovery flag to apply after failed-child cleanup.
     refusal: u64;
     recover_picker: bool;
-    // Selection is now owned by this matrix, independently of the picker.
-    // Its new child remains unserved until binding/placement or cleanup finishes.
+    // True after login handoff detaches the launch from the picker. The new child
+    // stays unserved until binding, placement, or cleanup finishes.
     handoff: bool;
-    // Selected diagnostic provider only; ordinary builds use a zero window.
+    // Diagnostic probe window; zero in normal builds.
     probe_started: bool;
     probe_until: u64;
     image: u64;
@@ -88,13 +86,12 @@ public data Launch {
 public machine unserved(context: @State, slot: u64) -> bool requires slot <= 4u64 {
     context.launch.handoff && (context.launch.slot as - |bounds|::ChildSlot) == slot
 }
-// A sealed image held behind the compositor tile it was last shown on.
+// Sealed image retained for the compositor tile currently displaying it.
 public data Image [copy] {
     key: u64;
     object: u64;
 }
-// The realm's saved Matrix record as configuration read it, with the bottom
-// bar and workspace validated from its geometry over this matrix's view.
+// Saved realm Matrix config, with bottom bar and workspace rects validated against this view.
 public data Saved [copy] {
     valid: bool;
     launcher: [u64; 4];
@@ -109,36 +106,34 @@ public data Saved [copy] {
     chrome: |geometry|::Rect;
     workspace: |geometry|::Rect;
 }
-// An owner word relayed to a child's owner control, answered when the child
-// replies; past its deadline the owner heard TIMED_OUT and the reply is drained.
+// Forwarded request on a child's owner control; after deadline the owner gets
+// TIMED_OUT and any late reply is drained.
 public data Forward [copy] {
     live: bool;
     ticket: |main|::Ticket;
     deadline: u64;
     late: bool;
-    // What the child's answer settles: the owner's routed word, this matrix's
-    // loss survey, or a sibling's close of this child; for a close, the
-    // requesting child's slot and the request its answer waits with.
+    // Request purpose: routed owner command, loss survey, or sibling close
+    // (for close, requester and request identify the waiting sibling).
     purpose: u64;
     requester: u64;
     request: |main|::Ticket;
 }
-// Cleanup captures the original task before the runtime consumes its ticket.
-// Service withdrawal and collection happen once. Scene settlement can then keep
-// the slot unavailable without asking the kernel for its consumed outcome again.
+// Per-slot retirement state. Saves task ID before reaping consumes its ticket,
+// closes services once, and keeps the slot busy through scene updates without
+// re-polling the consumed exit.
 public data Retiring [copy] {
     started: bool;
     collected: bool;
     task: u64;
 }
-// The owner connection keeps its request pending until this exact stop settles.
+// Holds the owner's STOP request until this slot finishes retiring.
 public data Stopping [copy] {
     active: bool;
     slot: u64 in |bounds|::ChildSlot;
     ticket: |main|::Ticket;
 }
-// One realm job in progress: which job, the policy's setup record for it and,
-// while a job it started runs, the command waiting for that job's result.
+// Active realm setup job, its state, and the command waiting on a nested job.
 public data Frame {
     job: u64;
     setup: |operations|::Setup;
@@ -153,8 +148,7 @@ public data State {
     scene: |connection_main|::Peer;
     display_work: |display|::Pending;
     has_scene: bool;
-    // The parent matrix's broker connection, when one admitted this instance,
-    // and whether its last snapshot left more to take.
+    // Parent matrix broker connection (if nested) and pending snapshot work.
     parent: |services_main|::Services;
     parent_work: |parent|::Pending;
     funding_work: [|funding|::Work; 6];
@@ -173,62 +167,52 @@ public data State {
     refresh_due: bool;
     world: |level|::World;
     clock: u64;
-    // Startup clock sample used only to correlate diagnostics within one boot.
-    // Not an identity, authority token or promise of uniqueness.
+    // Startup timestamp for log correlation within one boot; not an ID or capability.
     trace_origin: u64;
-    // The bound extent and keys of the root display.
+    // Root display dimensions and key mask.
     width: u64;
     height: u64;
     keys: u64;
     policies: [SlotPolicy; 5];
-    // Each child's staged presentation batch, the sealed images retained
-    // behind compositor tiles, and the compositor transaction revision.
+    // Per-slot staged batches, images retained for compositor tiles, and compositor revision.
     batches: [|batch|::Batch; 5];
     images: [Image; 64];
     revision: u64;
-    // Provider links, bindings and each child's storage connection.
+    // Storage links, bindings, and child listeners.
     store: Store;
     launch: Launch;
     owner_launch: |owner_launch|::Work;
-    // Each child's receipt for its latest launch.
+    // Latest launch receipt per child.
     observations: |launches|::Launches;
-    // Admitted children, this matrix's client to each one's owner control, the
-    // launch each was reserved under, how far each may grow by asking, and the
-    // allowances staged for the next launch into each slot.
+    // Child slots, owner-control clients, launch reservations, funding limits,
+    // and staged allowances for the next launch.
     slots: [|admission_main|::Admitted; 5];
     controls: [|connection_main|::Peer; 5];
-    // When each child's owner control must have finished opening; zero once
-    // it has, or when none is opening.
+    // Owner-control handshake deadline per slot (0 when connected or idle).
     opening: [u64; 5];
     reservations: [u64; 5];
-    // Reservations of ended children the kernel would not take back yet,
-    // retried until it does: it refuses while their frames are still charged.
+    // Ended child reservations deferred on kernel BUSY while frames remain charged.
     releasing: [u64; 5];
     funding: [|resources_funding|::Funding; 5];
-    // The workspace's app instances and the active one.
+    // Workspace app instances and active selection.
     catalogue: |catalogue|::Catalogue;
     staged_private: [u64; 5];
     staged_reader: [u64; 5];
     staged_frames: [u64; 5];
-    // Routed owner words pending at each child's owner control.
+    // Pending forwarded requests per child.
     forwards: [Forward; 5];
-    // A loss survey the owner asked for, and the reply it waits with.
+    // Active owner loss survey and its deferred reply ticket.
     survey: |control_main|::LossSurvey;
     surveying: bool;
     survey_ticket: |main|::Ticket;
-    // Exact child tasks included in the survey. A changed subtree cannot use
-    // an earlier child's clean answer as permission to stop its replacement.
+    // Child task IDs at survey start; a replaced child invalidates the survey.
     survey_members: [u64; 5];
-    // Realm setup: the startup recovery policy's state, whether the owner now
-    // drives setup, whether a workspace stands and whether this matrix runs
-    // its own login, what discovery and configuration found, the image and
-    // offer a job holds, what the last admission granted and allotted, the
-    // chrome's delegations, the recovery words the owner recorded and the
-    // bindings RESTORE_STORAGE remakes.
+    // Realm setup state: recovery policy, owner/desktop/login flags, discovered
+    // objects and saved config, active job image/offer, last launch grants,
+    // chrome delegations, recovery settings, and bindings for RESTORE_STORAGE.
     startup: |startup_main|::Startup;
-    // Realm jobs in progress, outermost first, advanced one command per turn;
-    // whether the owner's CONFIGURE waits for its own job's result, or for the
-    // jobs ahead of it, and the reply it waits with.
+    // Stack of active realm jobs (outermost first, one command per turn) and any
+    // owner CONFIGURE request waiting for its job or earlier jobs to finish.
     frames: [Frame; 3];
     frame_count: u64 in |bounds|::FrameCount;
     configure_held: bool;
@@ -258,14 +242,12 @@ public data State {
     saved_source: [u64; 5];
     saved_scope: [u64; 5];
     saved_bound: [bool; 5];
-    // The cursor preference last sent up for each inherited pointer, and at
-    // the root the pointer style last set on the compositor.
+    // Last cursor mode sent upstream per pointer, and root compositor pointer style.
     cursors: [Sent; 4];
     styled: bool;
     style: u64;
 }
-// A pointer preference the parent has accepted: its view epoch, the stream's
-// cancellation cycle, the parent's channel name and the mode.
+// Cursor preference accepted by the parent (view epoch, cancel cycle, channel, mode).
 public data Sent [copy] {
     live: bool;
     epoch: u64;
@@ -273,9 +255,8 @@ public data Sent [copy] {
     channel: u64;
     mode: u64;
 }
-// This matrix's storage: the provider links at the root or the upstream
-// connection under a parent, the scopes bound over them and each child's
-// storage listener.
+// Matrix storage state: root provider links or parent upstream link, bound
+// scopes, and per-child storage listeners.
 public data Store {
     root: bool;
     handles: [u64; 2];
@@ -287,8 +268,7 @@ public data Store {
     exchanges: [|storage|::Exchange; 3];
     relays: [|storage|::Relay; 5];
     read: |storage|::Read;
-    // Under a parent: whether its storage connection was supplied, and the
-    // binding revision and realm it last reported, once asked.
+    // Nested matrix state: upstream link presence and last reported binding revision/realm.
     has_upstream: bool;
     informed: bool;
     revision: u64;

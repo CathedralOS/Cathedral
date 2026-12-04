@@ -1,6 +1,6 @@
-//! Scope isolation, stale bindings, replacement, content sharing, realm
-//! attenuation and programs run from the realm, over real IPC. Object one of
-//! root 0 is the program the harness installed; everything made here follows.
+//! Tests scope isolation, stale bindings, replacement, sharing, realm
+//! narrowing, and running programs from storage over real IPC. Object 1 in
+//! root 0 is the harness-installed program; all others are created here.
 use super::*;
 pub(super) fn delegation(f: &mut Fixture) {
     assert_eq!(listing(f, 2), Err(abi::DENIED));
@@ -14,13 +14,12 @@ pub(super) fn delegation(f: &mut Fixture) {
         f.query(1, [wire::STORAGE_GRANT, 1, 1, 0, 0, 0, 0, 0]),
         wire::error(abi::DENIED)
     );
-    // The installed program is the only thing in root 0; root 1 is empty.
+    // Root 0 holds only the installed program; root 1 is empty.
     assert_eq!(listing(f, 2).unwrap()[1..3], [1, 1]);
     assert_eq!(listing(f, 3).unwrap()[1], 0);
     let nested = publish(f, 2, 0, 0, b"nested root").unwrap();
     assert_eq!((nested.object, nested.revision), (2, 1));
-    // No sibling membership leaks: the outside root is still empty and its
-    // own first object gets its own local number.
+    // Siblings stay isolated: the outside root is empty and starts its own IDs.
     assert_eq!(listing(f, 3).unwrap()[1], 0);
     assert_eq!(text(f, 3, 1), Err(store::MISSING));
     let outside = publish(f, 3, 0, 0, b"outside root").unwrap();
@@ -33,8 +32,8 @@ pub(super) fn delegation(f: &mut Fixture) {
     );
 }
 pub(super) fn revocation(f: &mut Fixture) {
-    // Revoke and regrant the direct leaf without allowing it an INFO refresh:
-    // its old binding number must not authorize anything in the new grant.
+    // Revoke and regrant the leaf without an INFO refresh: its old binding
+    // number must not work under the new grant.
     f.owner(1, [wire::STORAGE_REVOKE, 0, 0, 0, 0, 0, 0, 0]);
     f.owner(1, [wire::RESTORE_STORAGE, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(text(f, 2, 2), Err(abi::DENIED));
@@ -44,23 +43,23 @@ pub(super) fn revocation(f: &mut Fixture) {
         wire::error(abi::DENIED)
     );
     expect(text(f, 2, 2).unwrap(), b"nested root");
-    // Revoking the ancestor's grant cuts the descendant; regranting the
-    // ancestor never implicitly revives it.
+    // Revoking a parent's grant cuts off its child; regranting the parent does
+    // not automatically restore the child.
     f.owner(0, [wire::STORAGE_REVOKE, 0, 0, 0, 0, 0, 0, 0]);
     f.owner(0, [wire::RESTORE_STORAGE, 0, 0, 0, 0, 0, 0, 0]);
-    // Restore keeps the outside child's source 1; it cannot switch to root 0.
+    // Restore keeps the outside child on source 1; it cannot switch to root 0.
     expect(text(f, 3, 1).unwrap(), b"outside root");
     assert_eq!(publish(f, 2, 2, 1, b"must fail"), Err(abi::DENIED));
     f.owner(0, [wire::STORAGE_GRANT, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(text(f, 2, 2), Err(abi::DENIED));
     f.owner(1, [wire::STORAGE_GRANT, 0, 0, 0, 0, 0, 0, 0]);
     expect(text(f, 2, 2).unwrap(), b"nested root");
-    // A stale revision never overwrites; the refused write leaves no trace.
+    // Stale revisions never overwrite; failed writes leave no trace.
     assert_eq!(publish(f, 2, 2, 7, b"stale"), Err(abi::WOULD_BLOCK));
     expect(text(f, 2, 2).unwrap(), b"nested root");
 }
 pub(super) fn replacement(f: &mut Fixture) {
-    // Child death and replacement: the new leaf gets no implicit storage grant.
+    // Replacing a child gives the new leaf no automatic storage grant.
     f.owner(1, [wire::STOP, 0, 0, 0, 0, 0, 0, 0]);
     f.owner(1, [wire::SPAWN, 0, 0, 0, 0, 0, 0, 0]);
     f.owner(1, [wire::RESTORE_STORAGE, 0, 0, 0, 0, 0, 0, 0]);
@@ -70,8 +69,8 @@ pub(super) fn replacement(f: &mut Fixture) {
     expect(text(f, 3, 1).unwrap(), b"outside root");
 }
 pub(super) fn sharing(f: &mut Fixture) {
-    // Copies through two hops: a new number, revision one, identical bytes,
-    // and the original's revision untouched.
+    // Copy across two hops: new ID, revision 1, matching bytes, and the
+    // original's revision stays unchanged.
     let copy = copy(f, 2, 2, 1, 0).unwrap();
     assert_eq!((copy.object, copy.revision, copy.length), (3, 1, 11));
     expect(text(f, 2, 3).unwrap(), b"nested root");
@@ -85,14 +84,13 @@ pub(super) fn sharing(f: &mut Fixture) {
     assert_eq!(super::copy(f, 2, 9, 1, 0), Err(store::MISSING));
 }
 pub(super) fn attenuation(f: &mut Fixture) {
-    // A program holding the whole root makes a subtree: an empty object at
-    // the top. The owner can then grant the nested matrix that subtree alone.
+    // A root holder creates an empty subtree root, then the owner grants the
+    // nested matrix only that subtree.
     let realm = publish(f, 2, 0, 0, b"").unwrap();
     assert_eq!((realm.object, realm.revision, realm.length), (4, 1, 0));
     let realm = realm.object;
-    // Granted the subtree, the nested matrix and its leaf see it as their realm
-    // and nothing beside it; an object outside and one that does not exist
-    // are refused alike.
+    // With that subtree, the nested matrix and leaf see only it; out-of-scope
+    // and missing objects both fail with DENIED.
     regrant_scoped(f, realm);
     assert_eq!(listing(f, 2).unwrap()[1], 0);
     assert_eq!(text(f, 2, 2), Err(abi::DENIED));
@@ -100,8 +98,8 @@ pub(super) fn attenuation(f: &mut Fixture) {
     let inside = publish(f, 2, 0, 0, b"inside realm").unwrap();
     assert_eq!((inside.object, inside.revision), (5, 1));
     assert_eq!(listing(f, 2).unwrap()[1..3], [1, 5]);
-    // Copies cross the boundary in neither direction, and the leaf cannot
-    // widen itself: a full packet folds only after a successful containment proof.
+    // Copies cannot cross the scope boundary, and the leaf cannot widen it: a
+    // full packet folds only after passing a containment check.
     assert_eq!(copy(f, 2, 2, 1, realm), Err(abi::DENIED));
     assert_eq!(copy(f, 2, 5, 1, 0), Err(abi::DENIED));
     assert_eq!(
@@ -124,16 +122,15 @@ pub(super) fn attenuation(f: &mut Fixture) {
         f.query(2, [wire::STORAGE_BASE + store::HEAD, 5, 0, 0, 0, 0, 0, 1]),
         wire::error(abi::TIMED_OUT)
     );
-    // Refuse an already expired request before touching/retiring upstream IPC.
+    // Reject an already-expired request before touching or retiring upstream IPC.
     assert_eq!(
         f.query(2, [wire::STORAGE_BASE + store::HEAD, 5, 0, 0, 0, 0, 0, 0])[0],
         0
     );
-    // A subtree cannot be copied into itself.
+    // A subtree cannot copy into itself.
     assert_eq!(copy_tree(f, 2, realm, 1, realm), Err(abi::INVALID_ARGUMENT));
-    // Back at the whole root, the same program copies the subtree: the copy
-    // and its object share content, and editing the copy leaves the original.
-    // A subtree holding objects cannot be deleted from under them.
+    // Back on the full root, copy the subtree: original and copy share bytes,
+    // edits stay separate, and non-empty subtrees cannot be deleted.
     regrant_scoped(f, 0);
     assert_eq!(
         store::Reply::decode(&request(
@@ -157,10 +154,9 @@ pub(super) fn attenuation(f: &mut Fixture) {
     assert_eq!(listing(f, 2).unwrap()[1..7], [5, 1, 2, 3, 4, 6]);
 }
 pub(super) fn launching(f: &mut Fixture) {
-    // The root runs the installed program in the sibling's place. It is
-    // admitted from the object itself and gets that object's subtree as its
-    // realm: it can read its own code, list and create beneath it, and see
-    // nothing beside it, but never replace or delete the code it runs from.
+    // Root runs the installed program in the sibling's slot, granting its own
+    // object subtree as its realm: it can read its code and create children,
+    // sees nothing beside it, and cannot overwrite or delete its code.
     f.owner(0, [wire::STOP, 1, 0, 0, 0, 0, 0, 0]);
     f.owner(0, [wire::RUN_PAGES, 1, 4, 4, 0, 0, 0, 0]);
     assert_eq!(
@@ -185,15 +181,14 @@ pub(super) fn launching(f: &mut Fixture) {
         )),
         Err(abi::DENIED)
     );
-    // The whole-root holder still sees the program and its state beneath it.
+    // The full-root holder still sees the program and its child state.
     assert_eq!(listing(f, 2).unwrap()[1..7], [5, 1, 2, 3, 4, 6]);
 }
 pub(super) fn sibling(f: &mut Fixture) {
-    // The program copies itself into its realm, cheaply, and asks its host to
-    // run the copy as a sibling. The host reads it with the requester's scope,
-    // admits it into the slot the owner opened, and grants it the copy's
-    // subtree. What is not a program is refused by the kernel; what lies
-    // outside the requester's realm is refused by the provider.
+    // The program copies itself inside its realm and asks its host to launch
+    // the copy as a sibling. The host reads it under the caller's scope, starts
+    // it in the open slot, and grants it the copy's subtree. The kernel rejects
+    // non-programs; the provider rejects objects outside the caller's realm.
     let copy = copy(f, 3, 1, 1, 1).unwrap();
     assert_eq!((copy.object, copy.revision), (9, 1));
     assert_eq!(
@@ -206,8 +201,8 @@ pub(super) fn sibling(f: &mut Fixture) {
         wire::error(abi::DENIED)
     );
     f.owner(0, [wire::LAUNCH_POLICY, 0, 4, 4, 3, 0, 0, 0]);
-    // Declared required storage cannot be manufactured by a child request.
-    // Refusals happen before admission and leave funding available for retry.
+    // A child cannot supply missing required storage. Refusals happen before
+    // start and keep funding intact for retry.
     let imports = cathedral_platform_contracts::imports::INTERACTION;
     f.owner(0, [wire::LAUNCH_IMPORTS, 0, imports, 0, 0, 0, 0, 0]);
     assert_eq!(
@@ -272,8 +267,8 @@ pub(super) fn sibling(f: &mut Fixture) {
         f.query(3, [wire::LAUNCH, 2, 0, 0, 0, 0, 0, 0]),
         wire::error(abi::DENIED)
     );
-    // This headless host has no surface capacity. Placement failure must reclaim
-    // the admitted child and its funding, not report an invisible running app.
+    // This headless host has no surface budget. Placement failure must clean up
+    // the started child and its funding rather than leave an invisible app.
     f.owner(0, [wire::LAUNCH_POLICY, 0, 4, 4, 3, 0, 0, 1]);
     for _ in 0..3 {
         assert_eq!(
@@ -301,17 +296,17 @@ pub(super) fn sibling(f: &mut Fixture) {
     assert_eq!((state.object, state.revision), (10, 1));
     assert_eq!(text(f, 1, 8), Err(abi::DENIED));
     assert_eq!(listing(f, 3).unwrap()[1..4], [2, 8, 9]);
-    // The launcher may ask for its sibling to go; the host asks the sibling
-    // first, over the same forwarded control the owner's probes use, so the
-    // leaf asks on its own and the owner collects the answer afterwards.
+    // The launcher asks to close its sibling; the host queries the sibling
+    // over the same forwarded control link, so the leaf asks asynchronously and
+    // the owner reads the reply afterward.
     f.owner(3, [leaf::DETACHED_PROBE, wire::CLOSE, 0, 0, 0, 0, 0, 0]);
     assert_eq!(f.query(3, [leaf::LAST_PROBE, 0, 0, 0, 0, 0, 0, 0]), [0; 8]);
     assert_eq!(
         f.query(3, [wire::LAUNCH_STATUS, 1, 0, 0, 0, 0, 0, 0])[1],
         wire::LAUNCH_STOPPED
     );
-    // The next successful launch invalidates the old receipt. An owner-launched
-    // replacement afterwards must not inherit that result or expose its state.
+    // The next launch invalidates the old receipt; a later owner-started task
+    // must not inherit or expose its status.
     assert_eq!(
         f.query(3, [wire::LAUNCH, 9, 0, 0, 0, 0, 0, 0]),
         [0, 0, 2, 0, 0, 0, 0, 0]
@@ -353,7 +348,7 @@ pub(super) fn sibling(f: &mut Fixture) {
         f.query(3, [wire::LAUNCH_STATUS, 3, 0, 0, 0, 0, 0, 0])[1],
         wire::LAUNCH_RUNNING
     );
-    // Owner health routing also reports uncertainty rather than claiming death.
+    // Owner health checks also report BUSY instead of claiming the task died.
     assert_eq!(
         f.query(1, [wire::HEALTH, 0, 0, 0, 0, 0, 0, 0]),
         wire::error(abi::BUSY)

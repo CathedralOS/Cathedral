@@ -1,16 +1,11 @@
 use {omega}/language/core/nat.omg;
-// A child's surfaces on the display, or on the parent's view. Creation
-// validates in the World and names the backing behind the rank: the
-// compositor tile at the root, a surface of this matrix's own view created
-// upstream beneath a parent; children receive matrix-local names, never
-// those. Updates are clipped and translated by the World, sent as that
-// backing's rectangle, cursor or sealed image, and committed only after the
-// display or the parent accepts them. Inside a child's begin/commit batch
-// they are staged instead and published together under one transaction; the
-// compact rectangles word is such a batch of one or two paints. Sealed
-// images stay retained behind their backing until it is painted over or
-// erased, so the World can replay them. Erasures owed for retired surfaces
-// are flushed between turns the same way.
+// Manages child surfaces on the root display or a parent matrix view.
+// Surface creation validates in World and maps each rank to a compositor tile
+// (at root) or an upstream surface (nested); children only see local names.
+// World clips and offsets updates, sends them upstream, and commits only on
+// success. Open batches stage updates for a single transaction; PRESENT_RECTS
+// packs one or two paints into one batch. Sealed images stay retained for
+// replay until painted over or erased, and queued erasures flush between turns.
 use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {protocol}/display.omg;
@@ -32,10 +27,9 @@ use upstream.omg;
 public const IMAGES: u64 = 64u64;
 public data Submission { case Pending; case Answer(words: [u64; 8]); }
 
-// The rank the owner allotted names the backing. At the root that is the
-// compositor tile and the key is the rank plus one, so zero never names a
-// tile; under a parent it is a surface created upstream behind the rank, and
-// the parent's name is the key. No surface is created inside an open batch.
+// Create a surface at an allotted rank (disallowed inside an open batch).
+// At root the backing key is rank + 1 (0 is unused); nested, it allocates an
+// upstream surface and uses the parent's returned name.
 public machine create(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, words: @[u64; 8]) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
     blocks? prune(gate, context, slot);
@@ -89,9 +83,8 @@ public machine create(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
         reply
     }
 }
-// A paint, erase or cursor update: staged inside an open batch, otherwise
-// sent and committed. A successful paint or an erase the compositor no longer
-// knows drops the image retained behind that tile.
+// Handle paint, erase, or cursor updates: stage inside an open batch, or send
+// and commit immediately. Successful paints and stale erases drop the tile's image.
 public machine update(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> Submission
  reaches none requires slot <= 4u64 blocks? terminates? {
     let words: [u64; 8] = blocks? prepare_update(gate, context, slot, incarnation, frame);
@@ -133,9 +126,8 @@ public machine finish_update(gate: @|kernel|::Gate, context: @mutable |shared_st
         blocks? drop_image(gate, context, key);
     }
 }
-// A sealed image for a surface: staged with its payload inside an open batch,
-// otherwise sent to the compositor, committed and retained behind its tile.
-// The compositor validates the pixels against the object's size.
+// Handle a sealed image update: stage inside an open batch, or send, commit,
+// and retain it for the tile. The compositor checks pixel bounds against the object.
 public machine image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, object: u64) -> Submission
  reaches none requires slot <= 4u64 blocks? terminates? {
     let words: [u64; 8] = blocks? prepare_image(gate, context, slot, incarnation, frame, object);
@@ -188,7 +180,7 @@ machine prepare_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
         error(status)
     }
 }
-// The transfer checked both child and parent epochs before reaching this point.
+// Both child and parent epochs were already verified by the transfer.
 public machine finish_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame,
     key: u64, object: u64, status: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     transition status == 0u64 {
@@ -200,14 +192,13 @@ public machine finish_image(gate: @|kernel|::Gate, context: @mutable |shared_sta
         blocks? retain(gate, context, key, object);
     }
 }
-// An image word that arrived without its sealed payload.
+// Reject an image request missing its sealed payload.
 public machine image_missing(context: @mutable |shared_state|::State, slot: u64) -> [u64; 8] requires slot <= 4u64 {
     poisoned(context, slot, |kernel|::DENIED)
 }
-// The batch words: BEGIN opens a revision, ABORT forgets it, COMMIT publishes
-// the staged updates under one compositor transaction, and the compact
-// rectangles word does all three for one or two paints. Every word is bound
-// to the connection's current view.
+// Handle batch commands bound to the current view: BEGIN opens a revision,
+// ABORT discards it, COMMIT sends staged updates as one transaction, and
+// PRESENT_RECTS runs all three for one or two paints.
 public machine batch_word(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> Submission
  reaches none requires slot <= 4u64 blocks? terminates? {
     let words: [u64; 8] = blocks? prepare_batch(gate, context, slot, incarnation, frame);
@@ -262,8 +253,7 @@ machine prepare_batch(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
             |batch|::Commit::Refused { code } -> (error(code))
         }
     }
-    // One or two paints under a fresh revision, with nothing staged already;
-    // every paint is validated before any is staged.
+    // Validate all one or two paints first, then stage and commit a fresh revision.
     machine rectangles(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         let decoded: |rects|::Rects = |rects|::decode(@frame.payload);
         let prepared: |batch|::Commit = |batch|::prepare(@context.batches[slot], frame.payload[2]);
@@ -326,7 +316,7 @@ machine prepare_batch(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
             _ -> blocks? compact_failed(gate, context, slot, revision, reply[0])
         }
     }
-    // The self-contained word leaves no staged transaction behind on rejection.
+    // Abort and clean up on failure so PRESENT_RECTS leaves no open batch.
     machine compact_failed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, revision: u64, status: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         blocks? release_payloads(gate, context, slot, 0u64);
         let aborted: u64 = |batch|::abort(@mutable context.batches[slot], revision);
@@ -344,11 +334,9 @@ machine view_words() -> [u64; 8] {
     words[0] = |main|::MATRIX_VIEW;
     words
 }
-// Publish the staged batch: open a transaction under this matrix's next
-// revision, send every entry as its backing's update, then commit; any
-// refusal aborts the transaction and is the answer, leaving the batch open
-// for the child to retry or abort. A published batch commits its updates in
-// the World and retains its images.
+// Start publishing a staged batch as one upstream transaction. Rejection aborts
+// the upstream transaction and leaves the child's batch open to retry or abort;
+// success commits the updates in World and retains their images.
 machine publish(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, compact: bool) -> [u64; 8]
  reaches none requires slot <= 4u64 {
     let status: u64 = |transaction|::begin(context, slot, revision, compact);
@@ -405,9 +393,8 @@ public machine commit_batch(context: @mutable |shared_state|::State, slot: u64, 
         ok()
     }
 }
-// One translated packet to the backing: upstream as the parent's own surface
-// word, with the sealed image behind an image word; at the root as the
-// compositor's tile command.
+// Send a translated packet upstream (with image object if any) or as a root
+// compositor tile command.
 machine send_packet(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, packet: [u64; 8], payload: u64) -> u64 reaches none blocks? terminates? {
     transition {
         context.has_parent -> blocks? forwarded(gate, context, packet, payload),
@@ -436,8 +423,7 @@ public machine retained_image(context: @|shared_state|::State, words: [u64; 8]) 
         _ -> (0u64)
     }
 }
-// A batch bound to a departed occupant or an older epoch is forgotten, with
-// the payloads it held.
+// Discard any staged batch and payloads belonging to an old occupant or epoch.
 machine prune(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     let incarnation: u64 = context.batches[slot].incarnation;
     let epoch: u64 = context.batches[slot].epoch;
@@ -462,7 +448,7 @@ machine release_payloads(gate: @|kernel|::Gate, context: @mutable |shared_state|
         transition { _ -> blocks? release_payloads(gate, context, slot, index + 1u64) }
     }
 }
-// The slot's occupant is gone: its staged batch goes with it.
+// Drop a retiring slot's staged batch and release its payloads.
 public machine release_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     blocks? release_payloads(gate, context, slot, 0u64);
     |batch|::reset(@mutable context.batches[slot]);
@@ -471,7 +457,7 @@ machine poisoned(context: @mutable |shared_state|::State, slot: u64, code: u64) 
     |batch|::poison(@mutable context.batches[slot], code);
     error(code)
 }
-// Retained images, one behind each tile that shows one.
+// Look up the retained image slot for a tile key.
 machine image_index(context: @|shared_state|::State, key: u64, index: u64) -> u64 requires index <= 64u64 terminates by index -> |nat|::Nat::IncreasingTo(64u64) {
     transition index < 64u64 {
         true -> compared(context, key, index),
@@ -499,8 +485,8 @@ machine free_image(context: @|shared_state|::State, index: u64) -> u64 requires 
 machine has_room(context: @|shared_state|::State, key: u64) -> bool {
     image_index(context, key, 0u64) < 64u64 || free_image(context, 0u64) < 64u64
 }
-// Move a tile's backing without releasing its predecessor. A batch keeps the
-// returned handle in its retained cleanup; single-image callers release it now.
+// Replace a tile's image handle and return the old one without releasing it;
+// batches defer release while single-image callers release it immediately.
 machine replace_image(context: @mutable |shared_state|::State, key: u64, object: u64) -> u64 {
     let existing: u64 = image_index(context, key, 0u64);
     let empty: u64 = free_image(context, 0u64);
@@ -562,8 +548,8 @@ public machine release(gate: @|kernel|::Gate, handle: u64) reaches none blocks? 
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
     }
 }
-// The compositor's six words for a translated packet: tile in the high bits of
-// the word, then the rectangle and colour; an erase removes the tile.
+// Pack a translated packet into a 6-word compositor command (tile index in
+// upper bits of word 0; erases zero the rectangle).
 public machine tile(packet: [u64; 8]) -> [u64; 6] {
     let mutable words: [u64; 6];
     let index: u64 = (packet[2] -% 1u64);
@@ -599,8 +585,7 @@ machine selected(op: u64) -> u64 {
         _ -> (|display|::MATRIX_RECT)
     }
 }
-// Erasures owed since the last flush: the display or the parent may already
-// have removed that backing, and the image behind it goes either way.
+// Flush one pending erasure; drop its retained image even if upstream already removed it.
 public machine flush_turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
     transition context.presentation_work.active {
         true -> (0u64),
@@ -618,7 +603,7 @@ machine idle_flush(gate: @|kernel|::Gate, context: @mutable |shared_state|::Stat
         0u64
     }
 }
-// Lifecycle callers still drain all erasures before reusing backing ranks.
+// Drain all pending erasures before lifecycle callers reuse backing ranks.
 public machine flush(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
     transition context.presentation_work.active {
         true -> (0u64),

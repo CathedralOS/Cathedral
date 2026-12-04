@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Modified pinned mapper leaf/child branches with explicit encryption state.
-// Detached effects only; reuse canonical plans and preserve default APIs.
+// Page-table leaf and child planners with explicit memory encryption masks.
+// Pure planners only; callers write PTEs and flush the TLB.
 use addresses.omg;
 use memory_encryption.omg;
 use mapping_plans.omg;
 
-// Current physical admission differs from the accumulated PTE extraction mask.
+// Physical validation uses physical_mask, separate from PTE address_mask.
 machine frame_valid_kernel(address_mask: u64, physical_mask: u64, address: u64, size: u64) -> bool {
     let mask: u64 = physical_mask & |addresses|::PHYSICAL_MAX;
     let physical: bool = |addresses|::physical_valid(address, mask);
@@ -15,7 +15,7 @@ machine forced_flags(recursive: bool) -> u64 {
     transition recursive { true -> (3), _ -> (0) }
 }
 
-// Pure create_next_table branch: a failure may retain a preceding flag write.
+// Plan a parent PTE update; errors may still require writing flags.
 machine prepare_child_kernel(address_mask: u64, physical_mask: u64, recursive: bool, word: u64, insert_flags: u64, supply: |mapping_plans|::FrameSupply) -> |mapping_plans|::ChildPlan {
     transition word == 0 { true -> allocate(address_mask, physical_mask, recursive, insert_flags, supply), _ -> existing(address_mask, physical_mask, recursive, word, insert_flags) }
     machine allocate(address_mask: u64, physical_mask: u64, recursive: bool, flags: u64, supply: |mapping_plans|::FrameSupply) -> |mapping_plans|::ChildPlan {
@@ -55,8 +55,7 @@ machine prepare_child_kernel(address_mask: u64, physical_mask: u64, recursive: b
     }
 }
 
-// Leaf operations assume parent traversal has already supplied the selected
-// word. Their results are detached edits; Ready does not settle invalidation.
+// Leaf planners take a located PTE word; callers write PTEs and flush the TLB.
 machine map_leaf_kernel(address_mask: u64, physical_mask: u64, word: u64, frame: u64, size: u64, flags: u64) -> |mapping_plans|::LeafPlan {
     transition size > 0 && |mapping_plans|::supported_size(size) && frame_valid_kernel(address_mask, physical_mask, frame, size) {
         true -> geometry(address_mask, physical_mask, word, frame, size, flags), _ -> (|mapping_plans|::LeafPlan { word: word, write: false, outcome: |mapping_plans|::LeafOutcome::InvalidGeometry }),

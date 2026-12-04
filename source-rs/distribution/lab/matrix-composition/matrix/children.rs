@@ -1,4 +1,4 @@
-//! This program owns three launch loans; shared admission supplies connection custody.
+//! Owns three launch loans; shared helpers manage child connections.
 use cathedral_kernel_contracts::user as abi;
 use cathedral_matrix::world::World;
 use cathedral_user_runtime::{
@@ -68,7 +68,7 @@ impl Children {
         child.task.wait()?;
         child.close_connections()
     }
-    /// Repeated failures return endpoint/notification handles and object charges.
+    /// Repeated failures return all endpoint, notification, and object budgets.
     pub fn prove_rollback(&self, expected: u64) -> Result<(), Error> {
         let before = resources::budget()?;
         let notifications = cathedral_user_runtime::notification::budget()?;
@@ -92,8 +92,8 @@ impl Children {
     }
 }
 
-/// Spare object funding cannot compensate for exhausted local notification metadata.
-/// Admission must unwind the channels allocated before it tries to create the wake.
+/// Extra object budget cannot offset full local notification handles.
+/// Failed starts unwind channels allocated before creating the wake handle.
 fn prove_wake_capacity() -> Result<(), Error> {
     use cathedral_user_runtime::{
         ipc,

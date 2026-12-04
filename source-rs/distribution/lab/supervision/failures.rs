@@ -1,4 +1,4 @@
-//! Failed admission, invalid outcome copies and owner-death teardown fixtures.
+//! Failed starts, bad wait buffers, and owner-death cleanup fixtures.
 use cathedral_kernel_contracts::user as abi;
 use cathedral_user_runtime::{
     Error,
@@ -16,8 +16,8 @@ pub fn bad_wait(child: Child) {
         (0, 39, abi::INVALID_ARGUMENT),
     ] {
         let result: u64;
-        // SAFETY: Integer addresses enter only the kernel's checked-copy boundary;
-        // these hostile arguments never become Rust references.
+        // SAFETY: Integer addresses enter only the kernel checked-copy syscall;
+        // they never become Rust references.
         unsafe {
             core::arch::asm!("int 0x80", inlateout("rax") abi::TASK_WAIT => result,
                 in("rdi") child.raw(), in("rsi") address, in("rdx") length,
@@ -39,8 +39,7 @@ pub fn failed_spawn(expected: u64) -> u64 {
         };
         assert_eq!(result.unwrap_err(), Error(expected as i64));
         assert_eq!(Launch::at(1).unwrap().raw(), loan.raw());
-        // Intentional endpoint-custody probe, not application traffic: failed
-        // ELF/frame admission must retain the entire proposed environment.
+        // Endpoint ownership test: failed ELF/frame starts must keep all passed endpoints.
         send.send(b"still ours").unwrap();
         assert_eq!(recv.receive(&mut [0; 64]).unwrap(), 10);
         reply.send(b"still ours").unwrap();

@@ -1,10 +1,10 @@
-//! An explicit controller grant permits geometry changes inside this world only.
-//! All geometry is validated before any child changes. Existing key masks,
-//! revoked views, surface allowances and process identities remain authoritative.
+//! An explicit controller grant lets one child rearrange geometry inside this
+//! world. All rects are validated before any child moves; existing key masks,
+//! revoked views, surface limits, and task identities stay unchanged.
 use super::*;
 
-/// Owner-held placement snapshot, never a child-visible capability. Only the
-/// owner holding this snapshot may reissue it to a replacement task.
+/// Owner-held placement snapshot, invisible to children. Only the owner
+/// holding it may restore that view to a replacement task.
 #[derive(Clone, Copy)]
 pub struct Placement {
     slot: usize,
@@ -40,8 +40,8 @@ impl<const N: usize> World<N> {
             && self.parent.valid()
             && self.authority == placement.authority
     }
-    /// Reissue only the captured view. Sibling scenes, epochs, focus, input
-    /// and surface allowance are untouched; a changed ancestor grant refuses.
+    /// Restores only the saved view. Sibling scenes, epochs, focus, input, and
+    /// surface limits stay untouched; a changed parent grant fails.
     pub fn restore(
         &mut self,
         placement: Placement,
@@ -64,7 +64,7 @@ impl<const N: usize> World<N> {
         Ok(())
     }
 
-    /// The owner chooses the controller; a child cannot grant this to itself.
+    /// Assigns the layout controller; a child cannot grant this right to itself.
     pub fn grant_layout(&mut self, slot: usize, incarnation: u64) {
         assert!(slot < N && incarnation != 0);
         self.layout_controller = Some((slot, incarnation));
@@ -92,7 +92,7 @@ impl<const N: usize> World<N> {
             return Err(abi::INVALID_ARGUMENT);
         }
         for (child, rect) in rects.iter().enumerate() {
-            // Revocation is not undone by moving the remaining live views.
+            // Moving live views never un-revokes a revoked child.
             if self.children[child].rect.is_some() {
                 let keys = self.children[child].keys & self.parent.keys;
                 self.place(child, *rect, keys).expect("validated layout");
@@ -107,11 +107,10 @@ impl<const N: usize> World<N> {
 }
 
 impl<const N: usize> World<N> {
-    /// Owner-selected visibility preserves the child's local scene and extent.
-    /// The owner replays retained surfaces after changing it. Hiding excludes new
-    /// pointer hits and removes display demand; existing routes/capture remain.
-    /// Use deactivate_input explicitly when the owner's policy calls for that.
-    /// Hidden children cannot make output visible through publication.
+    /// Toggles a child's visibility while keeping its scene and bounds. The
+    /// owner replays retained surfaces afterward. Hiding blocks new pointer
+    /// hits and frame demand while keeping active routes and capture; call
+    /// deactivate_input to drop input too. Hidden children cannot show output.
     pub fn visible(&mut self, slot: usize, visible: bool) -> Result<(), u64> {
         let child = self.children.get_mut(slot).ok_or(abi::DENIED)?;
         if child.visible == visible {

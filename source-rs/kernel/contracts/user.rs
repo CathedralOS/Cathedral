@@ -1,10 +1,10 @@
-//! Experimental Rust-lab ABI, not Cathedral's accepted component contract.
-//! x86-64: INT 0x80; RAX is call/result, RDI/RSI/RDX are arguments. Entry receives
-//! two ordinary arguments in RDI/RSI and a 16-byte-aligned stack without a caller.
+//! Experimental Rust-lab ABI, not Cathedral's final component contract.
+//! x86-64: INT 0x80; RAX is call/result, RDI/RSI/RDX are arguments. Entry gets
+//! two arguments in RDI/RSI and a 16-byte-aligned stack with no caller frame.
 //! AArch64: SVC #0; x8 is call, x0 is result, x0/x1/x2 are arguments. Entry
-//! receives two ordinary arguments in x0/x1 with a 16-byte-aligned stack.
-//! Below, arg0/arg1/arg2 refer to the selected architecture's argument registers.
-//! Write accepts at most 256 bytes within one mapped user page.
+//! gets two arguments in x0/x1 with a 16-byte-aligned stack.
+//! Below, arg0/arg1/arg2 name the architecture's argument registers.
+//! WRITE accepts up to 256 bytes inside one mapped user page.
 
 pub const WRITE: u64 = 0;
 pub const YIELD: u64 = 1;
@@ -19,9 +19,8 @@ pub const TASK_WAIT: u64 = 9;
 pub const TASK_PORT: u64 = 10;
 pub const TASK_CONNECT: u64 = 11;
 /// `clock handle, address, 8` writes the monotonic tick; `24` writes the tick,
-/// the kernel's microsecond clock behind it and this task's measured execution
-/// microseconds, one read for a trace stamp that lines up across tasks finer
-/// than a tick. Both need the clock grant.
+/// kernel microsecond clock, and this task's measured CPU microseconds in one
+/// read for sub-tick cross-task timestamps. Both require a clock grant.
 pub const CLOCK_READ: u64 = 12;
 pub const TASK_CANCEL: u64 = 13;
 pub const TASK_WAIT_UNTIL: u64 = 14;
@@ -45,8 +44,8 @@ pub const TIMED_OUT: u64 = (-110i64) as u64;
 pub const MAX_INTERVAL: u64 = (1 << 63) - 1;
 pub const BUSY: u64 = (-16i64) as u64;
 pub const NO_MEMORY: u64 = (-12i64) as u64;
-/// Resource growth cannot transfer the requested unused descendant slots.
-/// Includes slots below the child's ordering boundary; no account IDs disclosed.
+/// Resource growth cannot move the requested free child slots, including slots
+/// below the child's ordering limit. Never discloses account IDs.
 pub const NO_PROCESS_CAPACITY: u64 = (-201i64) as u64;
 pub const BAD_EXECUTABLE: u64 = (-8i64) as u64;
 pub const EXIT_BYTES: usize = 40;
@@ -66,9 +65,9 @@ pub const BAD_ADDRESS: u64 = (-14i64) as u64;
 pub const INVALID_ARGUMENT: u64 = (-22i64) as u64;
 pub const UNKNOWN: u64 = (-38i64) as u64;
 
-/// Bounded lab arenas. Task slots follow composition; IPC reserves one fixed arena.
+/// Fixed lab arenas. Task slots match composition; IPC uses one fixed arena.
 pub const MAX_TASKS: usize = 31;
-// Core account masks use u32; reserve a bit so full-mask construction cannot overflow.
+// Account masks use u32; leave one bit spare so building full masks cannot overflow.
 const _: () = assert!(MAX_TASKS < u32::BITS as usize);
 pub const MAX_LAUNCHES: usize = MAX_TASKS - 1;
 pub const MAX_ENDPOINTS: usize = 64;
@@ -88,57 +87,56 @@ pub const MEMORY_PAGES: u64 = 32;
 pub const IPC_WAIT_MANY: u64 = 33;
 pub const MAX_WAIT_HANDLES: usize = 48;
 
-/// Ordinary processes may create bounded, one-way copied-message channels.
-/// CREATE writes [send, receive] to 16 writable bytes at arg0; arg1/arg2 must be zero.
+/// Processes can create bounded, one-way copied-message channels.
+/// CREATE writes [send, receive] to 16 bytes at arg0; arg1 and arg2 must be 0.
 pub const IPC_CREATE: u64 = 34;
 pub const IPC_CLOSE: u64 = 35;
-/// SEND_CAP: arg0 destination, arg1 packet address, arg2 zero. Moves one dynamic
+/// SEND_CAP: arg0 destination, arg1 packet address, arg2 0. Moves one dynamic
 /// endpoint on success. Packet: length u64, attachment handle u64, 64 payload bytes.
 pub const IPC_SEND_CAP: u64 = 36;
-/// RECEIVE_CAP: arg0 receiver, arg1 writable packet, arg2 zero. Blocks like RECEIVE.
+/// RECEIVE_CAP: arg0 receiver, arg1 writable packet, arg2 0. Blocks like RECEIVE.
 pub const IPC_RECEIVE_CAP: u64 = 37;
 pub const IPC_PACKET_BYTES: usize = 80;
 pub const MAX_DYNAMIC_CHANNELS: usize = 256;
 pub const MAX_CREATED_CHANNELS: usize = 252;
 pub const MAX_DYNAMIC_HANDLES: usize = 48;
 
-/// Move up to five dynamic endpoints into a newly admitted child. arg0 launch,
-/// arg1 56-byte record (argument, count, five handles), arg2 zero. Unused words zero.
+/// Moves up to 5 dynamic endpoints into a new child. arg0 is launch, arg1 is a
+/// 56-byte record (argument, count, 5 handles), arg2 is 0. Unused words are 0.
 pub const TASK_SPAWN_WITH: u64 = 38;
-/// Copy the caller's initial endpoint names: count, five handles (48 bytes).
-/// arg0 writable destination, arg1/arg2 zero. This snapshot never reinstalls grants.
+/// Copies the caller's initial endpoints: count and 5 handles (48 bytes) to
+/// arg0; arg1 and arg2 must be 0. Reading never restores dropped grants.
 pub const TASK_ENVIRONMENT: u64 = 39;
 pub const MAX_INITIAL_ENDPOINTS: usize = 5;
 pub const SPAWN_BYTES: usize = 16 + MAX_INITIAL_ENDPOINTS * 8;
 pub const ENVIRONMENT_BYTES: usize = 8 + MAX_INITIAL_ENDPOINTS * 8;
 
-/// SPAWN_WITH's prefix followed by count and MAX_SPAWN_LOANS grants.
-/// Successful admission lends idle launch/peer authority until the child exits.
-/// Endpoints move as usual. arg0 launch, arg1 SPAWN_TREE_BYTES-byte record, arg2 zero; tails zero.
+/// SPAWN_WITH prefix followed by count and MAX_SPAWN_LOANS grants.
+/// On success, lends idle launch and peer rights until the child exits; moves
+/// endpoints as usual. arg0 launch, arg1 SPAWN_TREE_BYTES record, arg2 0.
 pub const TASK_SPAWN_TREE: u64 = 40;
-/// Fixed wire capacity: saved executables use this 176-byte request. Increasing
-/// the kernel's task arena must not change how much user memory this call reads.
-/// This bounds explicit launch loans per spawn, not dynamic descendant budgets.
+/// Fixed wire limit: saved binaries send this 176-byte record. Growing the
+/// kernel task arena must not change its size. Bounds explicit launch loans per
+/// spawn, not dynamic child budgets.
 pub const MAX_SPAWN_LOANS: usize = 14;
 pub const SPAWN_TREE_BYTES: usize = SPAWN_BYTES + 8 + MAX_SPAWN_LOANS * 8;
 const _: () = assert!(MAX_SPAWN_LOANS <= MAX_LAUNCHES);
 
-/// Caller-local IPC account snapshot at arg0: channel reservation, charged channels,
-/// dynamic-handle limit, charged handles (including escrow). arg1/arg2 must be zero.
+/// Writes caller IPC budget at arg0: reserved channels, used channels, dynamic
+/// handle limit, used handles (including escrow). arg1 and arg2 must be 0.
 pub const IPC_BUDGET: u64 = 41;
 pub const IPC_BUDGET_BYTES: usize = 32;
-/// Stable per-account default; larger compositions must explicitly subdivide
-/// the bounded backing pool.
+/// Per-account default; larger trees must subdivide the fixed backing pool.
 pub const DEFAULT_CHANNELS: usize = 4;
-/// Lab CPU burst allowances refill at allowance/period of one execution CPU.
+/// CPU bursts refill at allowance/period of one CPU.
 pub const CPU_REFILL_PERIOD_US: u64 = 100_000;
-/// Caller-only measured execution microseconds. Same grant/copy ABI as CLOCK_READ.
+/// Caller's measured CPU microseconds. Same grant and copy ABI as CLOCK_READ.
 pub const CPU_READ: u64 = 42;
-/// Own account: private pages, reader pages, channels, then corresponding usage.
-/// arg0 points to 48 writable bytes; arg1/arg2 zero. No foreign/global selector.
+/// Writes own limits then usage (private pages, reader pages, channels) to
+/// 48 bytes at arg0; arg1 and arg2 must be 0. No foreign or global selector.
 pub const RESOURCE_BUDGET: u64 = 43;
-/// arg0 owned idle launch; arg1 points to three u64 absolute child limits; arg2 zero.
-/// Unused capacity moves between owner and child atomically, never minted.
+/// arg0 idle launch; arg1 three u64 child limits; arg2 0.
+/// Moves unused capacity atomically between owner and child without minting.
 pub const RESOURCE_ASSIGN: u64 = 44;
 pub const TASK_EXECUTABLE: u64 = 45; // owned launch -> executable-only authority
 pub const TASK_RESERVE: u64 = 46; // executable, 48-byte quotas/slots/load ceiling/physical frames, zero
@@ -147,12 +145,12 @@ pub const TASK_POOL_ASSIGN: u64 = 48; // owned idle launch, available child-slot
 pub const TASK_LAUNCH_PORT: u64 = 49; // owned launch -> owner-local peer port
 pub const TASK_IMAGE_AT: u64 = 50; // local executable grant index, zero, zero
 pub const TASK_POOL_AVAILABLE: u64 = 51; // zero, zero, zero; own unused process reservations
-/// The most frames one dynamic admission may take: the largest image and stack
-/// the address space allows, with 48 for their page tables.
+/// Max frames one dynamic launch may use: largest image and stack allowed by
+/// the address space, plus 48 page-table frames.
 pub const MAX_ADMISSION_FRAMES: usize = 800;
-/// The frames each bound account starts with and each dynamic process slot
-/// contributes to the initial process; the short reservation requests this
-/// much per account and descendant. Memory a slot is worth, not a load's bound.
+/// Frames each account starts with and each child slot adds to the initial
+/// process; short reservations request this per account and child. Slot budget,
+/// not a single load's ceiling.
 pub const ADMISSION_ALLOWANCE_FRAMES: usize = 416;
 
 pub const TASK_IMAGE_ALLOW: u64 = 52; // owned idle launch, executable grant, zero; stage copied startup authority
@@ -160,7 +158,7 @@ pub const TASK_CPU_ASSIGN: u64 = 53; // owned idle launch, burst/refill ceiling,
 pub const PHYSICAL_BUDGET: u64 = 54; // writable [reserved frames, charged frames], zero, zero
 pub const PHYSICAL_ASSIGN: u64 = 55; // owned idle launch, physical frames, zero
 
-/// Sealed-memory capabilities: same 80-byte packet as endpoint IPC, separate typed receive.
+/// Sealed-memory handles: same 80-byte packet as endpoint IPC, separate receive call.
 pub const IPC_SEND_MEMORY: u64 = 56;
 pub const IPC_RECEIVE_MEMORY: u64 = 57;
 pub const IPC_TRY_RECEIVE_MEMORY: u64 = 58;
@@ -168,52 +166,51 @@ pub const MEMORY_FREEZE: u64 = 59; // private handle -> immutable; no peer bindi
 pub const MEMORY_MAP_OBJECT: u64 = 60; // local sealed handle -> local address
 pub const MEMORY_UNMAP_OBJECT: u64 = 61; // retain handle, remove only own mapping
 
-// Caller-local non-DMA register/IRQ grants. Only boot-selected child grants exist.
+// Caller-local non-DMA register and IRQ grants; only boot-selected grants exist.
 pub const DEVICE_HANDLE: u64 = 62; // local index, zero, zero -> handle
 pub const DEVICE_READ8: u64 = 63; // handle, register offset, zero -> byte
 pub const DEVICE_WRITE8: u64 = 64; // handle, register offset, byte
 pub const DEVICE_IRQ_WAIT: u64 = 65; // handle, block (0/1), zero -> notification
 pub const DEVICE_IRQ_ARM: u64 = 66; // handle, zero, zero; BUSY until notification consumed
 pub const DEVICE_RELEASE: u64 = 67; // handle, zero, zero; reset/revoke until next launch
-/// address of count little-endian [kind, local handle] records, count (0..=8), deadline.
-/// Requires a clock grant. Returns first ready index, without consuming; validates
-/// the entire set first. Empty sets wait only for the deadline. IPC closure is ready.
+/// arg0: array of count (0..=8) [kind, local handle] records; arg2: deadline.
+/// Needs a clock grant. Validates all entries first, returns first ready index
+/// without consuming it. Empty sets wait until deadline; closed IPC is ready.
 pub const EVENT_WAIT: u64 = 68;
-/// Sealed object handle, first entry argument, zero -> caller-local executable
-/// grant backed by that object, consumed by one reservation and admitted once.
+/// Sealed object handle, first entry arg, 0 -> local executable grant backed by
+/// that object; one reservation consumes it and starts it once.
 pub const TASK_IMAGE_FROM_OBJECT: u64 = 69;
 /// Exclusive bootstrap input grant: command, data, writable 16-byte reply.
-/// Fixed virtual pointer transport, not arbitrary I/O or hypervisor access.
+/// Fixed virtual pointer channel, not arbitrary I/O or hypervisor access.
 pub const INPUT_VIRTUAL_POINTER: u64 = 70;
-/// Owned launch, pointer to five u64 increments, zero: private pages, readers,
-/// channels, unused descendant slots, physical frames. Atomic conserving growth,
-/// including live children. Does not change mapping/handle maxima or CPU limits.
+/// Owned launch, pointer to 5 u64 increments (private pages, readers, channels,
+/// free child slots, physical frames), 0. Atomic conserving growth, even for
+/// live children; leaves mapping/handle maxima and CPU limits unchanged.
 pub const RESOURCE_GROW: u64 = 71;
-/// Drop an unused caller-local object executable grant; consumed grants are invalid.
+/// Drops an unused object executable grant; already-consumed grants fail.
 pub const TASK_IMAGE_RELEASE: u64 = 72;
 pub const WAIT_IPC: u64 = 0;
 pub const WAIT_DEVICE: u64 = 1;
-/// Readiness observes a pending notification without consuming it.
+/// Reports a pending notification without consuming it.
 pub const WAIT_NOTIFICATION: u64 = 2;
 
-// Notification facility: typed caller-local rights, independent of payload IPC.
+// Notification facility: typed caller-local rights, separate from payload IPC.
 pub const NOTIFY_CREATE: u64 = 73; // writable [wait, signal, control], zero, zero
 pub const NOTIFY_DROP: u64 = 74; // local grant, zero, zero; not object closure
 pub const NOTIFY_SIGNAL: u64 = 75; // signal grant, broadcast (0/1), zero
 pub const NOTIFY_WAIT: u64 = 76; // wait grant, deadline, timed (0/1)
-// 32-byte [signal grant, wait grant, deadline, timed], zero, zero.
-// Negative result: signal did not commit. Nonnegative: signal committed, wait outcome.
+// 32-byte [signal grant, wait grant, deadline, timed], 0, 0.
+// Negative: signal failed. Nonnegative: signal committed; value is wait outcome.
 pub const NOTIFY_SIGNAL_WAIT: u64 = 77;
 pub const NOTIFY_CONTROL: u64 = 78; // control grant, action below, zero
-// Transitional checked grant handoff through existing endpoints, not payload transport.
-// SEND copies one right into recipient escrow, retaining the source; 80-byte packet ABI.
+// Checked grant handoff over existing endpoints, not payload transport.
+// SEND copies one right into recipient escrow and keeps the source; 80-byte ABI.
 pub const NOTIFY_SEND: u64 = 79; // send endpoint, packet address, zero
 pub const NOTIFY_RECEIVE: u64 = 80; // receive endpoint, writable packet, zero
 pub const NOTIFY_BUDGET: u64 = 81; // writable [shared object limit, notifications charged, handle limit, handles used]
-// Shared service streams retain wait/control/peer-signal rights independently.
-// A populated stock matrix holds seventeen streams and wake rights (62 handles).
-// Producer streams and temporary setup signal/escrow need additional headroom.
-// Page/channel funding remains separate from this per-task metadata ceiling.
+// Service streams hold wait, control, and peer-signal rights separately.
+// A full stock matrix uses 17 streams and wake rights (62 handles); producer
+// streams and setup escrow need extra headroom. Separate from page/channel budgets.
 pub const NOTIFY_HANDLES: usize = 96;
 pub const NOTIFY_SIGNALED: u64 = 0;
 pub const NOTIFY_TIMED_OUT: u64 = 1;
@@ -224,40 +221,40 @@ pub const NOTIFY_CLOSE: u64 = 0;
 pub const NOTIFY_WITHDRAW_WAITS: u64 = 1; // revoke all wait grants; cannot be undone
 pub const NOTIFY_CANCEL_WAITS: u64 = 2; // cancel currently registered waits only
 
-/// Live single-writer sharing is irreversible; accepted views remain RO/NX.
+/// Live single-writer sharing is permanent; accepted views stay RO/NX.
 pub const MEMORY_SHARE_MUTABLE: u64 = 82;
 pub const MEMORY_MAP_SHARED: u64 = 83;
-/// Typed setup handoff; cannot enter immutable-image receive paths.
+/// Typed setup handoff; cannot enter immutable-image receive calls.
 pub const IPC_SEND_SHARED: u64 = 84;
 pub const IPC_RECEIVE_SHARED: u64 = 85;
 
-/// Nonblocking typed endpoint receive; same packet ABI and validation as RECEIVE_CAP.
+/// Nonblocking endpoint receive; same packet ABI and checks as RECEIVE_CAP.
 pub const IPC_TRY_RECEIVE_CAP: u64 = 86;
-/// Nonblocking typed notification acceptance; preserves incompatible queued grants.
+/// Nonblocking notification receive; leaves incompatible queued grants intact.
 pub const NOTIFY_TRY_RECEIVE: u64 = 87; // receive endpoint, writable packet, zero
 
-// Authenticate a currently mapped, exclusively owned private allocation.
-// Does not pin the mapping or permit writes after sharing, sealing or release.
+// Validates a mapped, exclusively owned private allocation.
+// Does not pin the mapping or allow writes after sharing, sealing, or release.
 pub const MEMORY_PRIVATE_ADDRESS: u64 = 88; // private handle, zero, zero -> local RW address
 
-/// Same input as TASK_SPAWN_TREE, but return an owner-local admission receipt
-/// immediately. No child runs before construction and authority checks commit.
-/// Endpoints/loans are revalidated before commit; the caller may invalidate them
-/// meanwhile, causing admission to fail. One uncollected receipt per launch.
+/// Same input as TASK_SPAWN_TREE, returning a local start receipt immediately.
+/// The child does not run until build and permission checks commit. Endpoints
+/// and loans are rechecked before commit; invalidating them meanwhile fails the
+/// start. One uncollected receipt per launch.
 pub const TASK_SPAWN_BEGIN: u64 = 89;
 /// arg0 receipt, arg1 writable 16-byte [status, child], arg2 cancel (0 or 1).
-/// WOULD_BLOCK means still pending. Success copies and consumes the result;
-/// status is zero with a child ticket, or an admission error with child zero.
-/// Cancellation before commit requests rollback (normally REVOKED); an already
-/// committed result wins and its child remains the caller's to stop/collect.
-/// No clock grant required. Polling never blocks; stale/foreign receipts fail.
+/// Returns WOULD_BLOCK while pending. Success copies and consumes the result:
+/// status 0 with a child ticket, or an error with child 0. Cancel before commit
+/// triggers rollback (usually REVOKED); an already committed child wins and
+/// stays the caller's to stop and collect. Nonblocking; needs no clock grant;
+/// stale or foreign receipts fail.
 pub const TASK_SPAWN_RESULT: u64 = 90;
 
-/// Request retirement of this owner's exact child without parking the caller.
-/// Child ticket, zero, zero. Repeated requests preserve the collectible outcome.
-/// Withdrawal precedes the next userspace entry; physical cleanup may continue.
+/// Requests shutdown of this owner's child without blocking. arg0 child ticket,
+/// arg1/arg2 0. Repeats keep the collectible exit status. Rights are revoked
+/// before the next user entry; physical cleanup may finish later.
 pub const TASK_CANCEL_BEGIN: u64 = 91;
-/// Nonblocking TASK_WAIT: child ticket, writable EXIT_BYTES record, EXIT_BYTES.
-/// WOULD_BLOCK preserves the ticket and destination. Success copies then consumes
-/// the outcome only after reclamation. No clock grant or wait registration.
+/// Nonblocking TASK_WAIT: child ticket, writable EXIT_BYTES buffer, EXIT_BYTES.
+/// WOULD_BLOCK keeps ticket and buffer unchanged. Success copies and consumes
+/// the exit status only after cleanup. Needs no clock grant or wait entry.
 pub const TASK_TRY_WAIT: u64 = 92;

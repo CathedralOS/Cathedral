@@ -1,9 +1,8 @@
-// The F5 desktop. Admit display/input and the funded root matrix, open storage
-// behind an interactive recovery screen, then show the chooser the users realm.
-// Request each selected user matrix's own startup and supervise storage.
-// Admission and standing policy live in shell/; the chooser and the
-// apps are programs in the store. The lab module composes the same admission,
-// apps and budgets into the probe desktop from the boot catalogue.
+// F5 desktop: starts display/input and the funded root matrix, opens storage
+// behind a recovery screen, then lets the chooser display the users realm.
+// Starts each selected user matrix and supervises storage. Launch policy lives
+// in shell/; the chooser and apps live in storage. The lab module builds the
+// probe desktop from the boot catalog with the same budgets.
 use super::*;
 use cathedral_user_runtime::{ipc, task::Launch};
 pub(crate) const KEYS: u64 = if cfg!(feature = "notes") {
@@ -11,7 +10,7 @@ pub(crate) const KEYS: u64 = if cfg!(feature = "notes") {
 } else {
     wire::KEY_MASK
 };
-/// The backdrop the compositor shows behind every matrix tile.
+/// Background color the compositor draws behind every matrix tile.
 pub(crate) const BACKGROUND: u64 = 0x101827;
 pub(crate) fn owner(matrix: &mut RootControl, words: wire::Packet) {
     assert_eq!(call(matrix, words), [0; 8], "owner request {words:?}");
@@ -36,16 +35,16 @@ pub(crate) fn run() -> u64 {
         feature = "management-revoke-probe"
     ))]
     let mut recovery_probed = false;
-    // Under storage tracing the shell samples its own account about once a
-    // second of idle polling: pages and frames the kernel charges it and the
-    // launch slots free, so a soak can hold the owner's account steady too.
+    // Under storage tracing, sample the shell's account roughly once per second
+    // of idle polling (pages, frames, and free slots) so soak runs verify steady
+    // owner usage.
     #[cfg(feature = "trace-storage")]
     let mut idle_polls = 0u32;
     loop {
         #[cfg(feature = "display-wait-probe")]
         if session.user != 0 {
-            // A dedicated test owner keeps the ordinary control link free for
-            // HEALTH; unrelated lifecycle queries must not sit ahead of it.
+            // Dedicated test owner keeps the control link clear for HEALTH so
+            // unrelated lifecycle calls never block it.
             assert_eq!(
                 call(&mut session.matrix, [wire::HEALTH, 0, 0, 0, 0, 0, 0, 0]),
                 [0; 8]
@@ -56,8 +55,8 @@ pub(crate) fn run() -> u64 {
         }
         persistence::startup::progress(&mut session);
         // The chooser launches a user matrix into the workspace slot; the
-        // desktop observes only that direct child's realm. The user matrix
-        // owns its launcher, app policy and recovery bindings.
+        // desktop tracks only that child's realm. The user matrix owns its
+        // launcher, app policy, and recovery bindings.
         let user = shell::realm_of(&mut session.matrix, session.user);
         if user != session.user {
             session.user = user;
@@ -116,8 +115,8 @@ pub(crate) fn run() -> u64 {
         if session.user != 0 {
             read_probe.apply(&mut session.matrix, session.extent[1]);
         }
-        // Polling is only how the owner notices; rendering and input wake the
-        // programs independently through their matrix connections.
+        // Polling only updates the owner; rendering and input wake programs
+        // directly over their matrix connections.
         match session.matrix.idle(time::after(10).unwrap()) {
             Err(Error(code)) if code == abi::TIMED_OUT as i64 => {
                 #[cfg(feature = "trace-storage")]
