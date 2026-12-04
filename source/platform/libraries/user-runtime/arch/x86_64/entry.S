@@ -98,6 +98,8 @@ cathedral_kernel_gate:
     .quad cathedral_private_write_bytes
     .quad cathedral_ipc_budget
     .quad cathedral_task_executable
+    .quad cathedral_legacy_shared_seal
+    .quad cathedral_ipc_wait_many
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1251,5 +1253,48 @@ cathedral_task_executable:
     mov eax, 45                      // TASK_EXECUTABLE
     xor esi, esi
     xor edx, edx
+    int 0x80
+    ret
+
+cathedral_legacy_shared_seal:
+    mov eax, 30                      // MEMORY_SEAL
+    xor edx, edx
+    int 0x80
+    ret
+
+// Stage up to 48 receive handles for IPC_WAIT_MANY. Passing count == -1 probes
+// kernel copy-in bounds with BAD_ADDRESS (-1, 1) without accepting arbitrary
+// caller pointers; counts > 48 pass a null address so the kernel rejects count.
+cathedral_ipc_wait_many:
+    cmp rsi, -1
+    jne .Lipc_wm_check
+    mov rdi, -1
+    mov esi, 1
+    jmp .Lipc_wm_raw
+.Lipc_wm_check:
+    cmp rsi, 48
+    ja .Lipc_wm_over
+    push rbp
+    mov rbp, rsp
+    sub rsp, 1024
+    and rsp, -512
+    mov r8, rsi
+    mov r9, rdx
+    mov rsi, rdi
+    mov rdi, rsp
+    mov ecx, 48
+    rep movsq
+    mov eax, 33                      // IPC_WAIT_MANY
+    mov rdi, rsp
+    mov rsi, r8
+    mov rdx, r9
+    int 0x80
+    mov rsp, rbp
+    pop rbp
+    ret
+.Lipc_wm_over:
+    xor edi, edi
+.Lipc_wm_raw:
+    mov eax, 33                      // IPC_WAIT_MANY
     int 0x80
     ret

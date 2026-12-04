@@ -1,0 +1,475 @@
+// Opt-in hostile peer: exhaust page/object grants and flood a compositor link.
+// Matches source-rs/distribution/lab/compositor/pressure.rs.
+use {omega}/language/core/nat.omg;
+use {kernel_contracts}/memory.omg as mem;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/link.omg as runtime_link;
+use {runtime}/server/main.omg as server;
+use {runtime}/server/owner.omg as owner;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use transport.omg;
+
+public const STATUS: u64 = 0u64;
+public const SPIN: u64 = 1u64;
+public const FAULT: u64 = 2u64;
+
+data State {
+    clock: u64;
+    link: u64;
+    has_peer: bool;
+    pipe: |transport|::Pipeline4;
+    control: |server|::Server;
+    has_pending: bool;
+    pending_ticket: |server|::Ticket;
+    pending_cmd: u64;
+    stats: [u64; 6];
+}
+
+machine spin_forever(x: u64) -> u64 reaches none terminates? {
+    spin_forever(x ^ 1u64)
+}
+
+machine allocate_small(gate: @|kernel|::Gate, handles: @mutable [u64; 22], idx: u64) -> u64
+requires idx <= 22u64
+reaches none blocks?
+terminates by idx -> |nat|::Nat::IncreasingTo(22u64) {
+    transition idx < 22u64 {
+        true -> blocks? step(gate, handles, idx),
+        _ -> (0u64)
+    }
+    machine step(gate: @|kernel|::Gate, handles: @mutable [u64; 22], idx: u64) -> u64
+    requires idx < 22u64
+    reaches none blocks?
+    terminates by idx -> |nat|::Nat::IncreasingTo(22u64) {
+        let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        transition h > 0u64 && h < |kernel|::ERROR_BASE {
+            true -> blocks? next(gate, handles, idx, h),
+            _ -> (h)
+        }
+    }
+    machine next(gate: @|kernel|::Gate, handles: @mutable [u64; 22], idx: u64, h: u64) -> u64
+    requires idx < 22u64
+    reaches none blocks?
+    terminates by idx -> |nat|::Nat::IncreasingTo(22u64) {
+        handles[idx] = h;
+        blocks? allocate_small(gate, handles, idx + 1u64)
+    }
+}
+
+machine release_small(gate: @|kernel|::Gate, handles: @[u64; 22], idx: u64)
+requires idx <= 22u64
+reaches none blocks?
+terminates by idx -> |nat|::Nat::IncreasingTo(22u64) {
+    transition idx < 22u64 {
+        true -> blocks? step(gate, handles, idx),
+        _ -> done()
+    }
+    machine step(gate: @|kernel|::Gate, handles: @[u64; 22], idx: u64)
+    requires idx < 22u64
+    reaches none blocks?
+    terminates by idx -> |nat|::Nat::IncreasingTo(22u64) {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handles[idx]);
+        blocks? release_small(gate, handles, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+machine check_chunk_zero(buf: @[u8; 2048], idx: u64) -> bool
+requires idx <= 2048u64
+reaches none
+terminates by idx -> |nat|::Nat::IncreasingTo(2048u64) {
+    transition idx < 2048u64 {
+        true -> step(buf, idx),
+        _ -> (true)
+    }
+    machine step(buf: @[u8; 2048], idx: u64) -> bool
+    requires idx < 2048u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(2048u64) {
+        transition buf[idx] == 0u8 {
+            true -> check_chunk_zero(buf, idx + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+machine verify_all_zero(gate: @|kernel|::Gate, handle: u64, pages: u64) -> bool
+requires pages <= 512u64
+reaches none {
+    let chunks: u64 = pages * 2u64;
+    let mutable buf: [u8; 2048];
+    scan(gate, handle, @mutable buf, 0u64, chunks)
+    machine scan(gate: @|kernel|::Gate, handle: u64, buf: @mutable [u8; 2048], idx: u64, chunks: u64) -> bool
+    requires idx <= chunks && chunks <= 1024u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(chunks) {
+        transition idx < chunks {
+            true -> step(gate, handle, buf, idx, chunks),
+            _ -> (true)
+        }
+    }
+    machine step(gate: @|kernel|::Gate, handle: u64, buf: @mutable [u8; 2048], idx: u64, chunks: u64) -> bool
+    requires idx < chunks && chunks <= 1024u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(chunks) {
+        let st: u64 = |kernel|::Kernel::legacy_shared_read_bytes(gate, handle, idx * 2048u64, buf, 2048u64);
+        transition st == 0u64 && check_chunk_zero(buf, 0u64) {
+            true -> scan(gate, handle, buf, idx + 1u64, chunks),
+            _ -> (false)
+        }
+    }
+}
+
+machine fill_buf(buf: @mutable [u8; 4096], byte: u8, idx: u64)
+requires idx <= 4096u64
+reaches none
+terminates by idx -> |nat|::Nat::IncreasingTo(4096u64) {
+    transition idx < 4096u64 {
+        true -> step(buf, byte, idx),
+        _ -> done()
+    }
+    machine step(buf: @mutable [u8; 4096], byte: u8, idx: u64)
+    requires idx < 4096u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(4096u64) {
+        buf[idx] = byte;
+        fill_buf(buf, byte, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+machine fill_pages(gate: @|kernel|::Gate, handle: u64, pat: @[u8; 4096], idx: u64, pages: u64) -> bool
+requires idx <= pages && pages <= 512u64
+reaches none blocks?
+terminates by idx -> |nat|::Nat::IncreasingTo(pages) {
+    transition idx < pages {
+        true -> blocks? step(gate, handle, pat, idx, pages),
+        _ -> (true)
+    }
+    machine step(gate: @|kernel|::Gate, handle: u64, pat: @[u8; 4096], idx: u64, pages: u64) -> bool
+    requires idx < pages && pages <= 512u64
+    reaches none blocks?
+    terminates by idx -> |nat|::Nat::IncreasingTo(pages) {
+        let st: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, handle, idx * 4096u64, pat, 4096u64);
+        transition st == 0u64 {
+            true -> blocks? fill_pages(gate, handle, pat, idx + 1u64, pages),
+            _ -> (false)
+        }
+    }
+}
+
+machine check_liveness(gate: @|kernel|::Gate, st: @mutable State) -> u64
+reaches none blocks? terminates? {
+    transition st.has_peer {
+        true -> blocks? probe(gate, st),
+        _ -> (0u64)
+    }
+    machine probe(gate: @|kernel|::Gate, st: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let mutable interests: [u64; 8];
+        interests[0u64] = |waiting|::IPC;
+        interests[1u64] = st.pipe.peer.receiver;
+        let now: u64 = |transport|::read_now(gate, st.clock);
+        let w: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
+        transition {
+            w == |kernel|::TIMED_OUT -> (0u64),
+            w < |kernel|::ERROR_BASE || w == |kernel|::BAD_HANDLE || w == |kernel|::PEER_CLOSED -> blocks? drop_peer(gate, st),
+            _ -> (w)
+        }
+    }
+    machine drop_peer(gate: @|kernel|::Gate, st: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |conn|::close(gate, @mutable st.pipe.peer);
+        st.has_peer = false;
+        0u64
+    }
+}
+
+machine ensure_peer(gate: @|kernel|::Gate, st: @mutable State) -> u64
+reaches none blocks? terminates? {
+    transition !st.has_peer {
+        true -> blocks? connect(gate, st),
+        _ -> (0u64)
+    }
+    machine connect(gate: @|kernel|::Gate, st: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let res: u64 = blocks? |transport|::connect_link_pipeline(gate, st.clock, st.link, @mutable st.pipe);
+        transition {
+            res == 0u64 -> connected(st),
+            res == |kernel|::PEER_CLOSED || res == |kernel|::BUSY -> (0u64),
+            _ -> (res)
+        }
+    }
+    machine connected(st: @mutable State) -> u64 reaches none {
+        st.has_peer = true;
+        0u64
+    }
+}
+
+machine flood_eight(gate: @|kernel|::Gate, st: @mutable State, idx: u64) -> u64
+requires idx <= 8u64
+reaches none blocks? terminates? {
+    transition idx < 8u64 && st.has_peer {
+        true -> blocks? step(gate, st, idx),
+        _ -> (0u64)
+    }
+    machine step(gate: @|kernel|::Gate, st: @mutable State, idx: u64) -> u64
+    requires idx < 8u64
+    reaches none blocks? terminates? {
+        let res: u64 = blocks? |transport|::submit_flood(gate, @mutable st.pipe, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition {
+            res == 0u64 -> blocks? on_sent(gate, st, idx),
+            res == |kernel|::WOULD_BLOCK || res == |kernel|::BUSY -> blocks? on_backpressure(gate, st, idx),
+            res == |kernel|::PEER_CLOSED || res == |kernel|::BAD_HANDLE -> blocks? on_closed(gate, st),
+            _ -> (res)
+        }
+    }
+    machine on_sent(gate: @|kernel|::Gate, st: @mutable State, idx: u64) -> u64
+    requires idx < 8u64
+    reaches none blocks? terminates? {
+        bump_sent(st);
+        blocks? flood_eight(gate, st, idx + 1u64)
+    }
+    machine bump_sent(st: @mutable State) reaches none {
+        transition st.stats[4u64] < 0xffffffffffffffffu64 {
+            true -> inc(st),
+            _ -> noop()
+        }
+        machine inc(st: @mutable State) requires st.stats[4u64] < 0xffffffffffffffffu64 reaches none {
+            st.stats[4u64] = st.stats[4u64] + 1u64;
+        }
+    }
+    machine on_backpressure(gate: @|kernel|::Gate, st: @mutable State, idx: u64) -> u64
+    requires idx < 8u64
+    reaches none blocks? terminates? {
+        bump_bp(st);
+        blocks? flood_eight(gate, st, idx + 1u64)
+    }
+    machine bump_bp(st: @mutable State) reaches none {
+        transition st.stats[5u64] < 0xffffffffffffffffu64 {
+            true -> inc(st),
+            _ -> noop()
+        }
+        machine inc(st: @mutable State) requires st.stats[5u64] < 0xffffffffffffffffu64 reaches none {
+            st.stats[5u64] = st.stats[5u64] + 1u64;
+        }
+    }
+    machine on_closed(gate: @|kernel|::Gate, st: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |conn|::close(gate, @mutable st.pipe.peer);
+        st.has_peer = false;
+        0u64
+    }
+    machine noop() reaches none {}
+}
+
+public machine run(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition clock < |kernel|::ERROR_BASE {
+        true -> blocks? start(gate, clock),
+        _ -> (1u64)
+    }
+
+    machine start(gate: @|kernel|::Gate, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        let mutable st: State;
+        st.clock = clock;
+        let now: u64 = |transport|::read_now(gate, clock);
+        let ctl_st: u64 = blocks? |owner|::open(gate, @mutable st.control, |time|::after(now, 300u64));
+        transition ctl_st == 0u64 {
+            true -> blocks? open_link(gate, @mutable st),
+            _ -> (2u64)
+        }
+    }
+
+    machine open_link(gate: @|kernel|::Gate, st: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let link: u64 = |runtime_link|::at(gate, 0u64);
+        transition link < |kernel|::ERROR_BASE {
+            true -> blocks? initial_connect(gate, st, link),
+            _ -> (3u64)
+        }
+    }
+
+    machine initial_connect(gate: @|kernel|::Gate, st: @mutable State, link: u64) -> u64
+    reaches none blocks? terminates? {
+        st.link = link;
+        let c: u64 = blocks? |transport|::connect_link_pipeline(gate, st.clock, link, @mutable st.pipe);
+        transition c == 0u64 {
+            true -> blocks? region_probe(gate, st),
+            _ -> (4u64)
+        }
+    }
+
+    machine region_probe(gate: @|kernel|::Gate, st: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        st.has_peer = true;
+        // Allocate MAX_PRIVATE_REGIONS - 2 (22) one-page objects, then verify
+        // the next 1-page allocation returns NO_MEMORY (object-count limit).
+        let mutable small: [u64; 22];
+        let alloc_st: u64 = blocks? allocate_small(gate, @mutable small, 0u64);
+        let extra: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        blocks? release_small(gate, @small, 0u64);
+        transition alloc_st == 0u64 && extra == |kernel|::NO_MEMORY {
+            true -> blocks? begin_loop(gate, st),
+            _ -> (5u64)
+        }
+    }
+
+    machine begin_loop(gate: @|kernel|::Gate, st: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        st.stats[3u64] = 1u64;
+        let mutable pat: [u8; 4096];
+        fill_buf(@mutable pat, 0xa5u8, 0u64);
+        blocks? main_loop(gate, st, @pat)
+    }
+
+    machine main_loop(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096]) -> u64
+    reaches none blocks? terminates? {
+        let l: u64 = blocks? check_liveness(gate, st);
+        transition l == 0u64 {
+            true -> blocks? after_liveness(gate, st, pat),
+            _ -> (6u64)
+        }
+    }
+
+    machine after_liveness(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096]) -> u64
+    reaches none blocks? terminates? {
+        let e: u64 = blocks? ensure_peer(gate, st);
+        transition e == 0u64 {
+            true -> blocks? with_buffer(gate, st, pat),
+            _ -> (7u64)
+        }
+    }
+
+    machine with_buffer(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096]) -> u64
+    reaches none blocks? terminates? {
+        transition st.has_peer {
+            true -> blocks? alloc_full(gate, st, pat),
+            _ -> blocks? after_buffer(gate, st, pat, 0u64)
+        }
+    }
+
+    machine alloc_full(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096]) -> u64
+    reaches none blocks? terminates? {
+        let buf: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, |mem|::MAX_PAGES);
+        transition buf > 0u64 && buf < |kernel|::ERROR_BASE {
+            true -> blocks? check_and_fill(gate, st, pat, buf),
+            _ -> (8u64)
+        }
+    }
+
+    machine check_and_fill(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64) -> u64
+    reaches none blocks? terminates? {
+        let all_zero: bool = verify_all_zero(gate, buf, |mem|::MAX_PAGES);
+        let filled: bool = blocks? fill_pages(gate, buf, pat, 0u64, |mem|::MAX_PAGES);
+        let over: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        transition all_zero && filled && over == |kernel|::NO_MEMORY {
+            true -> blocks? bump_cycles(gate, st, pat, buf),
+            _ -> (9u64)
+        }
+    }
+
+    machine bump_cycles(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64) -> u64
+    reaches none blocks? terminates? {
+        maybe_inc_both(st);
+        blocks? after_buffer(gate, st, pat, buf)
+        machine maybe_inc_both(st: @mutable State) reaches none {
+            transition st.stats[1u64] < 0xffffffffffffffffu64 && st.stats[2u64] < 0xffffffffffffffffu64 {
+                true -> inc_both(st),
+                _ -> noop()
+            }
+        }
+        machine inc_both(st: @mutable State)
+        requires st.stats[1u64] < 0xffffffffffffffffu64 && st.stats[2u64] < 0xffffffffffffffffu64
+        reaches none {
+            st.stats[1u64] = st.stats[1u64] + 1u64;
+            st.stats[2u64] = st.stats[2u64] + 1u64;
+        }
+        machine noop() reaches none {}
+    }
+
+    machine after_buffer(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64) -> u64
+    reaches none blocks? terminates? {
+        let f: u64 = blocks? flood_eight(gate, st, 0u64);
+        transition f == 0u64 {
+            true -> blocks? poll_control(gate, st, pat, buf),
+            _ -> (10u64)
+        }
+    }
+
+    machine poll_control(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64) -> u64
+    reaches none blocks? terminates? {
+        transition !st.has_pending {
+            true -> blocks? do_poll(gate, st, pat, buf),
+            _ -> blocks? maybe_reply(gate, st, pat, buf)
+        }
+    }
+
+    machine do_poll(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64) -> u64
+    reaches none blocks? terminates? {
+        let now: u64 = |transport|::read_now(gate, st.clock);
+        let ev: |server|::Event = blocks? |server|::poll(gate, @mutable st.control, now);
+        transition ev {
+            |server|::Event::Request { frame } -> blocks? save_pending(gate, st, pat, buf, frame),
+            |server|::Event::Pending -> blocks? maybe_reply(gate, st, pat, buf),
+            |server|::Event::Failed { code } -> (11u64)
+        }
+    }
+
+    machine save_pending(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64, frame: |conn|::Frame) -> u64
+    reaches none blocks? terminates? {
+        transition frame.bytes == 48u64 {
+            true -> blocks? store(gate, st, pat, buf, frame.payload[0u64]),
+            _ -> (12u64)
+        }
+        machine store(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64, cmd: u64) -> u64
+        reaches none blocks? terminates? {
+            st.has_pending = true;
+            st.pending_ticket = |server|::ticket(@st.control);
+            st.pending_cmd = cmd;
+            blocks? maybe_reply(gate, st, pat, buf)
+        }
+    }
+
+    machine maybe_reply(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64) -> u64
+    reaches none blocks? terminates? {
+        transition buf != 0u64 && st.has_pending {
+            true -> blocks? answer(gate, st, pat, buf),
+            _ -> blocks? release_and_loop(gate, st, pat, buf)
+        }
+    }
+
+    machine answer(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64) -> u64
+    reaches none blocks? terminates? {
+        let cmd: u64 = st.pending_cmd;
+        let ticket: |server|::Ticket = st.pending_ticket;
+        st.has_pending = false;
+        let reply: [u64; 8] = |transport|::words_to_payload(@st.stats);
+        let r: u64 = blocks? |server|::reply_bytes_to(gate, @mutable st.control, ticket, @reply, 48u64);
+        transition {
+            r != 0u64 -> (13u64),
+            cmd == STATUS -> blocks? release_and_loop(gate, st, pat, buf),
+            cmd == SPIN -> blocks? spin_forever(0u64),
+            cmd == FAULT -> (|transport|::trigger_guard_fault(0u64)),
+            _ -> (14u64)
+        }
+    }
+
+    machine release_and_loop(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64) -> u64
+    reaches none blocks? terminates? {
+        transition buf != 0u64 {
+            true -> blocks? do_release(gate, st, pat, buf),
+            _ -> blocks? main_loop(gate, st, pat)
+        }
+    }
+
+    machine do_release(gate: @|kernel|::Gate, st: @mutable State, pat: @[u8; 4096], buf: u64) -> u64
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, buf);
+        blocks? main_loop(gate, st, pat)
+    }
+}

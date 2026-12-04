@@ -308,11 +308,11 @@ def main():
                 for field in ("private_pages", "shared_pages", "ipc_channels"):
                     program[field] += 1
             startup["launches"].append({
-                "package": "cathedral-compositor-lab", "entry": "distribution/lab/compositor/main.rs",
+                "package": "cathedral-compositor-lab", "entry": "distribution/lab/compositor/native/main.omg",
                 "target": "x86_64-unknown-none", "clock": True, "argument": 4,
-                # Full current 256-page object plus two mailbox writers. The
+                # Full current 512-page object plus two mailbox writers. The
                 # object-count probe also needs room for 22 one-page objects.
-                "private_pages": 258, "shared_pages": 2, "ipc_channels": 2,
+                "private_pages": 514, "shared_pages": 2, "ipc_channels": 2,
             })
             startup["links"].append([6, 1])
         else:
@@ -385,7 +385,9 @@ def main():
     for name, user in programs.items():
         user_features = list(user.get("features", []))
         if args.startup_probes and user.get('package') == 'cathedral-compositor-lab':
-            user_features.append('session-probes')
+            user = dict(user, entry='distribution/lab/compositor/native-probes/main.omg')
+            user.pop('features', None)
+            user_features = []
         if args.matrix_desktop_test and user.get("package") == "cathedral-desktop":
             user_features.append("desktop-probes")
         if args.matrix_desktop_test and user.get("package") == "cathedral-storage-service":

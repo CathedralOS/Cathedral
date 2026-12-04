@@ -1,0 +1,230 @@
+// Supervisor side of the opt-in pressure peer matching
+// source-rs/distribution/lab/compositor/supervisor/desktop/pressure.rs.
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+use log.omg;
+use pressure.omg as peer_cmd;
+use sup_common.omg as sup;
+use transport.omg;
+
+public data Pressure {
+    active: bool;
+    child: u64;
+    pair: |conn|::Peer;
+    polls: u64;
+    rounds: u64;
+    spinning: bool;
+}
+
+public machine start(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+reaches none blocks? terminates? {
+    let launch: u64 = |task|::launch(gate, 5u64);
+    transition {
+        launch == |kernel|::BAD_HANDLE || launch == |kernel|::DENIED -> inactive(pr),
+        launch < |kernel|::ERROR_BASE -> blocks? spawn_it(gate, clock, pr, launch),
+        _ -> (false)
+    }
+    machine inactive(pr: @mutable Pressure) -> bool reaches none {
+        pr.active = false;
+        true
+    }
+    machine spawn_it(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure, launch: u64) -> bool
+    reaches none blocks? terminates? {
+        let child: u64 = blocks? |sup|::spawn_plain(gate, launch, 0u64);
+        transition child < |kernel|::ERROR_BASE {
+            true -> blocks? connect_it(gate, clock, pr, child),
+            _ -> (false)
+        }
+    }
+    machine connect_it(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure, child: u64) -> bool
+    reaches none blocks? terminates? {
+        let c: u64 = blocks? |transport|::connect_port(gate, clock, 5u64, @mutable pr.pair);
+        transition c == 0u64 {
+            true -> ready(gate, pr, child),
+            _ -> (false)
+        }
+    }
+    machine ready(gate: @|kernel|::Gate, pr: @mutable Pressure, child: u64) -> bool reaches none {
+        pr.active = true;
+        pr.child = child;
+        pr.polls = 0u64;
+        pr.rounds = 0u64;
+        pr.spinning = false;
+        let msg: [u8; 27] = "Cathedral pressure: active\n";
+        |log|::marker(gate, @msg[..]);
+        true
+    }
+}
+
+public machine tick(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+reaches none blocks? terminates? {
+    transition !pr.active {
+        true -> (true),
+        _ -> blocks? step_active(gate, clock, pr)
+    }
+
+    machine step_active(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+    reaches none blocks? terminates? {
+        transition pr.spinning {
+            true -> blocks? cancel_spinning(gate, clock, pr),
+            _ -> blocks? poll_peer(gate, clock, pr)
+        }
+    }
+
+    machine cancel_spinning(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+    reaches none blocks? terminates? {
+        let still: |task|::Completion = |task|::try_wait(gate, pr.child);
+        transition still {
+            |task|::Completion::Pending -> blocks? do_cancel_spin(gate, clock, pr),
+            _ -> (false)
+        }
+    }
+
+    machine do_cancel_spin(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+    reaches none blocks? terminates? {
+        let c: u64 = blocks? |task|::cancel(gate, pr.child);
+        let ex: |task|::Exit = blocks? |task|::wait(gate, pr.child);
+        transition c == 0u64 {
+            true -> blocks? check_cancelled(gate, clock, pr, ex),
+            _ -> (false)
+        }
+    }
+
+    machine check_cancelled(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure, ex: |task|::Exit) -> bool
+    reaches none blocks? terminates? {
+        transition ex {
+            |task|::Exit::Cancelled -> blocks? log_and_restart_spin(gate, clock, pr),
+            _ -> (false)
+        }
+    }
+
+    machine log_and_restart_spin(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+    reaches none blocks? terminates? {
+        let msg: [u8; 55] = "Cathedral pressure: spinning peer cancelled and reaped\n";
+        |log|::marker(gate, @msg[..]);
+        blocks? restart(gate, clock, pr)
+    }
+
+    machine poll_peer(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+    reaches none blocks? terminates? {
+        transition pr.polls < 0xffffffffffffffffu64 {
+            true -> blocks? send_cmd(gate, clock, pr),
+            _ -> (false)
+        }
+    }
+
+    machine send_cmd(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+    requires pr.polls < 0xffffffffffffffffu64
+    reaches none blocks? terminates? {
+        pr.polls = pr.polls + 1u64;
+        let cmd: u64 = pick_cmd(pr.polls, pr.rounds);
+        let res: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, clock, @mutable pr.pair, cmd, 0u64);
+        transition res {
+            |transport|::ExchangeResult::Ok { words } -> blocks? check_stats(gate, clock, pr, cmd, words),
+            |transport|::ExchangeResult::Err { code } -> (false)
+        }
+    }
+
+    machine pick_cmd(polls: u64, rounds: u64) -> u64 reaches none {
+        transition {
+            polls < 4u64 -> (|peer_cmd|::STATUS),
+            (rounds % 2u64) == 0u64 -> (|peer_cmd|::SPIN),
+            _ -> (|peer_cmd|::FAULT)
+        }
+    }
+
+    machine check_stats(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure, cmd: u64, stats: [u64; 6]) -> bool
+    reaches none blocks? terminates? {
+        let base_ok: bool = stats[0u64] == 0u64 && stats[1u64] > 0u64
+            && stats[2u64] == stats[1u64] && stats[3u64] == 1u64;
+        transition {
+            !base_ok -> (false),
+            cmd == |peer_cmd|::STATUS -> (true),
+            stats[4u64] > 3u64 && stats[5u64] > 0u64 -> blocks? after_verified(gate, clock, pr, cmd),
+            _ -> (false)
+        }
+    }
+
+    machine after_verified(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure, cmd: u64) -> bool
+    reaches none blocks? terminates? {
+        let msg: [u8; 69] = "Cathedral pressure: page/object limits and IPC backpressure verified\n";
+        |log|::marker(gate, @msg[..]);
+        transition cmd == |peer_cmd|::SPIN {
+            true -> mark_spinning(pr),
+            _ -> blocks? wait_fault(gate, clock, pr)
+        }
+    }
+
+    machine mark_spinning(pr: @mutable Pressure) -> bool reaches none {
+        pr.spinning = true;
+        true
+    }
+
+    machine wait_fault(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+    reaches none blocks? terminates? {
+        let deadline: u64 = |time|::after(|transport|::read_now(gate, clock), 100u64);
+        let done: |task|::Completion = blocks? |transport|::wait_child_until(gate, clock, pr.child, deadline);
+        transition done {
+            |task|::Completion::Ready { outcome } -> blocks? check_fault_outcome(gate, clock, pr, outcome),
+            _ -> (false)
+        }
+    }
+
+    machine check_fault_outcome(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure, outcome: |task|::Exit) -> bool
+    reaches none blocks? terminates? {
+        transition outcome {
+            |task|::Exit::Fault { vector, error, address, instruction } -> blocks? check_vec(gate, clock, pr, vector),
+            _ -> (false)
+        }
+    }
+
+    machine check_vec(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure, vector: u64) -> bool
+    reaches none blocks? terminates? {
+        transition vector == 14u64 || vector == 6u64 {
+            true -> blocks? log_fault_and_restart(gate, clock, pr),
+            _ -> (false)
+        }
+    }
+
+    machine log_fault_and_restart(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+    reaches none blocks? terminates? {
+        let msg: [u8; 40] = "Cathedral pressure: faulted peer reaped\n";
+        |log|::marker(gate, @msg[..]);
+        blocks? restart(gate, clock, pr)
+    }
+
+    machine restart(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure) -> bool
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |conn|::close(gate, @mutable pr.pair);
+        let fresh: |conn|::Peer;
+        pr.pair = fresh;
+        let child: u64 = blocks? |sup|::spawn_at(gate, 5u64, 0u64);
+        transition child < |kernel|::ERROR_BASE {
+            true -> blocks? reconnect(gate, clock, pr, child),
+            _ -> (false)
+        }
+    }
+
+    machine reconnect(gate: @|kernel|::Gate, clock: u64, pr: @mutable Pressure, child: u64) -> bool
+    reaches none blocks? terminates? {
+        let c: u64 = blocks? |transport|::connect_port(gate, clock, 5u64, @mutable pr.pair);
+        transition c == 0u64 && pr.rounds < 0xffffffffffffffffu64 {
+            true -> finish_restart(gate, pr, child),
+            _ -> (false)
+        }
+    }
+
+    machine finish_restart(gate: @|kernel|::Gate, pr: @mutable Pressure, child: u64) -> bool
+    requires pr.rounds < 0xffffffffffffffffu64
+    reaches none {
+        pr.child = child;
+        pr.polls = 0u64;
+        pr.rounds = pr.rounds + 1u64;
+        pr.spinning = false;
+        let msg: [u8; 41] = "Cathedral pressure: replacement admitted\n";
+        |log|::marker(gate, @msg[..]);
+        true
+    }
+}

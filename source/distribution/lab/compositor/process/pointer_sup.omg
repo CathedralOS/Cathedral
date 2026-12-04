@@ -1,0 +1,274 @@
+// Pointer profile supervisor matching
+// source-rs/distribution/lab/compositor/supervisor/pointer.rs.
+use {display_contracts}/pointer.omg as p;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/task/main.omg as task;
+use log.omg;
+use sup_common.omg as sup;
+use transport.omg;
+
+data LeaseResult [copy] {
+    case Ok(lease: u64);
+    case Err;
+}
+
+data InputBox {
+    peer: |conn|::Peer;
+}
+
+machine grant_pointer(gate: @|kernel|::Gate, base: @mutable |sup|::Session) -> LeaseResult
+reaches none blocks? terminates? {
+    let r: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, base.clock, @mutable base.display, [|p|::LEASE, 1u64, 1u64, 0u64, 0u64, 0u64]);
+    transition r {
+        |transport|::ExchangeResult::Ok { words } -> check(words[0u64], words[1u64]),
+        |transport|::ExchangeResult::Err { code } -> (LeaseResult::Err)
+    }
+    machine check(st: u64, tok: u64) -> LeaseResult reaches none {
+        transition st == 0u64 {
+            true -> (LeaseResult::Ok { lease: tok }),
+            _ -> (LeaseResult::Err)
+        }
+    }
+}
+
+machine pointer_boundaries(gate: @|kernel|::Gate, base: @mutable |sup|::Session, lease: u64) -> bool
+reaches none blocks? terminates? {
+    let r1: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, base.clock, @mutable base.a, [|p|::DEVICE, 1u64, 1u64, 1u64, 0u64, 0u64]);
+    let r2: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, base.clock, @mutable base.a, [|p|::DRIVE, lease, 0u64, 0u64, 0u64, 0u64]);
+    let r3: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, base.clock, @mutable base.b, [|p|::CAPTURE, 0u64, 1u64, 0u64, 0u64, 0u64]);
+    let r4: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, base.clock, @mutable base.b, [|p|::DRIVE, lease, 0xffffffffffffffffu64, 0xffffffffffffffffu64, 0u64, 0u64]);
+    let r_st: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, base.clock, @mutable base.display, |p|::STATE, 1u64);
+    let r5: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, base.clock, @mutable base.display, [|p|::LEASE, 1u64, 0u64, 0u64, 0u64, 0u64]);
+    let r6: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, base.clock, @mutable base.b, [|p|::DRIVE, lease, 0u64, 0u64, 0u64, 0u64]);
+    let ok: bool = w0_eq(r1, |kernel|::DENIED)
+        && w0_eq(r2, |kernel|::DENIED)
+        && w0_eq(r3, |kernel|::DENIED)
+        && w0_eq(r4, 0u64)
+        && state_eq(r_st, 495u64, 359u64)
+        && w0_eq(r5, 0u64)
+        && w0_eq(r6, |kernel|::DENIED);
+    transition ok {
+        true -> emit_ok(gate),
+        _ -> (false)
+    }
+    machine w0_eq(r: |transport|::ExchangeResult, expected: u64) -> bool reaches none {
+        transition r {
+            |transport|::ExchangeResult::Ok { words } -> (words[0u64] == expected),
+            |transport|::ExchangeResult::Err { code } -> (false)
+        }
+    }
+    machine state_eq(r: |transport|::ExchangeResult, x: u64, y: u64) -> bool reaches none {
+        transition r {
+            |transport|::ExchangeResult::Ok { words } -> (words[1u64] == x && words[2u64] == y),
+            |transport|::ExchangeResult::Err { code } -> (false)
+        }
+    }
+    machine emit_ok(gate: @|kernel|::Gate) -> bool reaches none {
+        let msg: [u8; 93] = "Cathedral pointer: hardware spoof wrong owner unearned capture bounds and stale lease passed\n";
+        |log|::marker(gate, @msg[..]);
+        true
+    }
+}
+
+public machine run(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64) -> u64
+reaches none blocks? terminates? {
+    let p1: bool = blocks? |sup|::place(gate, base.clock, @mutable base.display, 1u64, 240u64, 160u64);
+    let en: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, base.clock, @mutable base.display, |p|::ENABLE, 1u64);
+    let l0: LeaseResult = blocks? grant_pointer(gate, base);
+    transition p1 && ok0(en) {
+        true -> blocks? with_l0(gate, base, source_launch, l0),
+        _ -> (1u64)
+    }
+
+    machine with_l0(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64, l0: LeaseResult) -> u64
+    reaches none blocks? terminates? {
+        transition l0 {
+            LeaseResult::Ok { lease } -> blocks? after_l0(gate, base, source_launch, lease),
+            LeaseResult::Err -> (2u64)
+        }
+    }
+
+    machine after_l0(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64, lease0: u64) -> u64
+    reaches none blocks? terminates? {
+        let b_ok: bool = blocks? pointer_boundaries(gate, base, lease0);
+        let l1: LeaseResult = blocks? grant_pointer(gate, base);
+        transition b_ok {
+            true -> blocks? with_l1(gate, base, source_launch, l1),
+            _ -> (3u64)
+        }
+    }
+
+    machine with_l1(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64, l1: LeaseResult) -> u64
+    reaches none blocks? terminates? {
+        transition l1 {
+            LeaseResult::Ok { lease } -> blocks? start_interactive(gate, base, source_launch, lease),
+            LeaseResult::Err -> (4u64)
+        }
+    }
+
+    machine start_interactive(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64, lease: u64) -> u64
+    reaches none blocks? terminates? {
+        let ra: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, base.clock, @mutable base.a, 12u64, 0u64);
+        let rb: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, base.clock, @mutable base.b, 12u64, lease);
+        let src: u64 = blocks? |sup|::spawn_plain(gate, source_launch, 0u64);
+        let mutable input: InputBox;
+        let sr: bool = blocks? |sup|::source_ready(gate, base.clock, @mutable input.peer);
+        transition ok0(ra) && ok0(rb) && src < |kernel|::ERROR_BASE && sr {
+            true -> blocks? emit_ready(gate, base, source_launch, src, @mutable input),
+            _ -> (5u64)
+        }
+    }
+
+    machine emit_ready(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64, src: u64, input: @mutable InputBox) -> u64
+    reaches none blocks? terminates? {
+        let msg: [u8; 25] = "Cathedral pointer: ready\n";
+        |log|::marker(gate, @msg[..]);
+        blocks? supervise_loop(gate, base, source_launch, src, input)
+    }
+
+    machine supervise_loop(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64, src: u64, input: @mutable InputBox) -> u64
+    reaches none blocks? terminates? {
+        let ok0_app: bool = blocks? check_app(gate, base, 0u64);
+        let ok1_app: bool = blocks? check_app(gate, base, 1u64);
+        transition ok0_app && ok1_app {
+            true -> blocks? check_source(gate, base, source_launch, src, input),
+            _ -> (6u64)
+        }
+    }
+
+    machine check_app(gate: @|kernel|::Gate, base: @mutable |sup|::Session, index: u64) -> bool
+    reaches none blocks? terminates? {
+        transition index == 0u64 {
+            true -> blocks? check_left(gate, base),
+            _ -> blocks? check_right(gate, base)
+        }
+    }
+
+    machine check_left(gate: @|kernel|::Gate, base: @mutable |sup|::Session) -> bool
+    reaches none blocks? terminates? {
+        let h: |transport|::ExchangeResult = blocks? |sup|::health_check(gate, base.clock, @mutable base.a, 75u64);
+        transition h {
+            |transport|::ExchangeResult::Ok { words } -> (true),
+            |transport|::ExchangeResult::Err { code } -> blocks? recover_left(gate, base)
+        }
+    }
+
+    machine recover_left(gate: @|kernel|::Gate, base: @mutable |sup|::Session) -> bool
+    reaches none blocks? terminates? {
+        let cc: u64 = blocks? |task|::cancel(gate, base.left);
+        let ignored_ex: |task|::Exit = blocks? |task|::wait(gate, base.left);
+        let ignored_cl: u64 = blocks? |conn|::close(gate, @mutable base.a);
+        let fresh: |conn|::Peer;
+        base.a = fresh;
+        let gone: bool = blocks? |sup|::wait_gone(gate, base.clock, @mutable base.display, 0u64);
+        let repl: u64 = blocks? |sup|::spawn_at(gate, 1u64, 0u64);
+        let c: u64 = blocks? |transport|::connect_port(gate, base.clock, 1u64, @mutable base.a);
+        let r1: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, base.clock, @mutable base.a, 1u64, 1u64);
+        let r12: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, base.clock, @mutable base.a, 12u64, 0u64);
+        transition cc == 0u64 && gone && repl < |kernel|::ERROR_BASE && c == 0u64 && ok0(r1) && ok0(r12) {
+            true -> emit_left(gate, base, repl),
+            _ -> (false)
+        }
+        machine emit_left(gate: @|kernel|::Gate, base: @mutable |sup|::Session, repl: u64) -> bool reaches none {
+            base.left = repl;
+            let msg: [u8; 35] = "Cathedral pointer: app 1 recovered\n";
+            |log|::marker(gate, @msg[..]);
+            true
+        }
+    }
+
+    machine check_right(gate: @|kernel|::Gate, base: @mutable |sup|::Session) -> bool
+    reaches none blocks? terminates? {
+        let h: |transport|::ExchangeResult = blocks? |sup|::health_check(gate, base.clock, @mutable base.b, 75u64);
+        transition h {
+            |transport|::ExchangeResult::Ok { words } -> (true),
+            |transport|::ExchangeResult::Err { code } -> blocks? recover_right(gate, base)
+        }
+    }
+
+    machine recover_right(gate: @|kernel|::Gate, base: @mutable |sup|::Session) -> bool
+    reaches none blocks? terminates? {
+        let cc: u64 = blocks? |task|::cancel(gate, base.right);
+        let ignored_ex: |task|::Exit = blocks? |task|::wait(gate, base.right);
+        let ignored_cl: u64 = blocks? |conn|::close(gate, @mutable base.b);
+        let fresh: |conn|::Peer;
+        base.b = fresh;
+        let gone: bool = blocks? |sup|::wait_gone(gate, base.clock, @mutable base.display, 1u64);
+        let repl: u64 = blocks? |sup|::spawn_at(gate, 2u64, 0u64);
+        let c: u64 = blocks? |transport|::connect_port(gate, base.clock, 2u64, @mutable base.b);
+        let r1: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, base.clock, @mutable base.b, 1u64, 1u64);
+        let lr: LeaseResult = blocks? grant_pointer(gate, base);
+        transition cc == 0u64 && gone && repl < |kernel|::ERROR_BASE && c == 0u64 && ok0(r1) {
+            true -> blocks? finish_right(gate, base, repl, lr),
+            _ -> (false)
+        }
+        machine finish_right(gate: @|kernel|::Gate, base: @mutable |sup|::Session, repl: u64, lr: LeaseResult) -> bool
+        reaches none blocks? terminates? {
+            transition lr {
+                LeaseResult::Ok { lease } -> blocks? enter_right(gate, base, repl, lease),
+                LeaseResult::Err -> (false)
+            }
+        }
+        machine enter_right(gate: @|kernel|::Gate, base: @mutable |sup|::Session, repl: u64, lease: u64) -> bool
+        reaches none blocks? terminates? {
+            let r12: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, base.clock, @mutable base.b, 12u64, lease);
+            transition ok0(r12) {
+                true -> emit_right(gate, base, repl),
+                _ -> (false)
+            }
+        }
+        machine emit_right(gate: @|kernel|::Gate, base: @mutable |sup|::Session, repl: u64) -> bool reaches none {
+            base.right = repl;
+            let msg: [u8; 35] = "Cathedral pointer: app 2 recovered\n";
+            |log|::marker(gate, @msg[..]);
+            true
+        }
+    }
+
+    machine check_source(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64, src: u64, input: @mutable InputBox) -> u64
+    reaches none blocks? terminates? {
+        let comp: |task|::Completion = |task|::try_wait(gate, src);
+        transition comp {
+            |task|::Completion::Pending -> blocks? sleep_and_loop(gate, base, source_launch, src, input),
+            |task|::Completion::Ready { outcome } -> blocks? recover_source(gate, base, source_launch, input),
+            |task|::Completion::Failed { code } -> (7u64)
+        }
+    }
+
+    machine recover_source(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64, input: @mutable InputBox) -> u64
+    reaches none blocks? terminates? {
+        let ignored_cl: u64 = blocks? |conn|::close(gate, @mutable input.peer);
+        let fresh: |conn|::Peer;
+        input.peer = fresh;
+        let new_src: u64 = blocks? |sup|::spawn_plain(gate, source_launch, 0u64);
+        let sr: bool = blocks? |sup|::source_ready(gate, base.clock, @mutable input.peer);
+        transition new_src < |kernel|::ERROR_BASE && sr {
+            true -> blocks? log_src_and_loop(gate, base, source_launch, new_src, input),
+            _ -> (8u64)
+        }
+    }
+
+    machine log_src_and_loop(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64, new_src: u64, input: @mutable InputBox) -> u64
+    reaches none blocks? terminates? {
+        let msg: [u8; 36] = "Cathedral pointer: source recovered\n";
+        |log|::marker(gate, @msg[..]);
+        blocks? sleep_and_loop(gate, base, source_launch, new_src, input)
+    }
+
+    machine sleep_and_loop(gate: @|kernel|::Gate, base: @mutable |sup|::Session, source_launch: u64, src: u64, input: @mutable InputBox) -> u64
+    reaches none blocks? terminates? {
+        let ok: bool = blocks? |transport|::idle(gate, base.clock, 10u64);
+        transition ok {
+            true -> blocks? supervise_loop(gate, base, source_launch, src, input),
+            _ -> (9u64)
+        }
+    }
+
+    machine ok0(r: |transport|::ExchangeResult) -> bool reaches none {
+        transition r {
+            |transport|::ExchangeResult::Ok { words } -> (words[0u64] == 0u64),
+            |transport|::ExchangeResult::Err { code } -> (false)
+        }
+    }
+}

@@ -61,17 +61,17 @@ Both share [desktop_composition.py](desktop_composition.py), running Omega for r
 
 ## Retained compositor profile
 
-`python tools/boot-harness-rs/run.py --compositor-test` runs [profiles/compositor.json](profiles/compositor.json) with client/provider fault probes and exact scanout pixel checks (add `--release` for optimized, or `--profile tools/boot-harness-rs/profiles/compositor.json --window` interactively). See [lab guide](../../source-rs/distribution/lab/compositor/README.md).
+`python tools/boot-harness-rs/run.py --compositor-test` runs [profiles/compositor.json](profiles/compositor.json) with client/provider fault probes and exact scanout pixel checks (add `--release` for optimized, or `--profile tools/boot-harness-rs/profiles/compositor.json --window` interactively). See [lab guide](../../source/distribution/lab/compositor/README.md).
 
 ## Pointer interaction profile
 
-`python tools/boot-harness-rs/run.py --pointer-test` drives PS/2 mouse input over QMP, checks capture and app/source recovery, compares every scanout pixel, and writes `build/boot-harness-rs/pointer-test/display.png` (add `--release` for optimized). See [pointer lab](../../source-rs/distribution/lab/compositor/POINTERS.md).
+`python tools/boot-harness-rs/run.py --pointer-test` drives PS/2 mouse input over QMP, checks capture and app/source recovery, compares every scanout pixel, and writes `build/boot-harness-rs/pointer-test/display.png` (add `--release` for optimized). See [pointer lab](../../source/distribution/lab/compositor/POINTERS.md).
 
 ## Persistent session profile
 
-`python tools/boot-harness-rs/run.py --session-test --timeout 60` runs [profiles/session.json](profiles/session.json), testing waits, input regions, key masks, a clipped child app, compositor replacement mid-drag, child survival across host replacement, and input-source replacement with a held key, checking exact pixels at multiple stages into `build/boot-harness-rs/session-test/display.png` (add `--release` for optimized). See [session guide](../../source-rs/distribution/lab/compositor/SESSION.md) for interactive F4-F7 recovery keys.
+`python tools/boot-harness-rs/run.py --session-test --timeout 60` runs [profiles/session.json](profiles/session.json), testing waits, input regions, key masks, a clipped child app, compositor replacement mid-drag, child survival across host replacement, and input-source replacement with a held key, checking exact pixels at multiple stages into `build/boot-harness-rs/session-test/display.png` (add `--release` for optimized). See [session guide](../../source/distribution/lab/compositor/SESSION.md) for interactive F4-F7 recovery keys.
 
-Startup skips destructive probes unless `--startup-probes` is passed. Session tests also send 120 mouse events at ~100 Hz, checking motion, release, and keyboard input, and log cursor time to `latency.json`. Add `--pressure` to `--session-test` to run a hostile peer that exhausts grants, floods the compositor, and crashes repeatedly into `pressure-session-test` ([pressure lab](../../source-rs/distribution/lab/compositor/PRESSURE.md)); disabled in normal boots.
+Startup skips destructive probes unless `--startup-probes` is passed. Session tests also send 120 mouse events at ~100 Hz, checking motion, release, and keyboard input, and log cursor time to `latency.json`. Add `--pressure` to `--session-test` to run a hostile peer that exhausts grants, floods the compositor, and crashes repeatedly into `pressure-session-test` ([pressure lab](../../source/distribution/lab/compositor/PRESSURE.md)); disabled in normal boots.
 
 ## Recursive matrix boundary profile
 

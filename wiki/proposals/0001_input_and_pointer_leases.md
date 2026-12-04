@@ -20,7 +20,7 @@ subtree without handing an app the operator's mouse or keyboard focus.
 | --- | --- |
 | Proposed | Candidate design, not an accepted contract |
 | Specification owners | Partial [input](../spec/human_surface/input.md) and [compositor/seat](../spec/human_surface/compositor_and_seat.md) contracts; remaining choices here stay proposed |
-| Implementation evidence | [Rust pointer lab](../../source-rs/distribution/lab/compositor/POINTERS.md) tests one physical and one scoped synthetic pointer; seats, multiplexing, and nested leases are unbuilt |
+| Implementation evidence | [Pointer lab](../../source/distribution/lab/compositor/POINTERS.md) tests one physical and one scoped synthetic pointer; seats, multiplexing, and nested leases are unbuilt |
 
 ## Separate the objects
 
@@ -172,11 +172,11 @@ Before accepting this proposal, prove:
 - Explicit seat/focus and compatibility rules, with quotas stopping a noisy
   source from starving routing or cursor updates.
 
-The [Rust pointer lab](../../source-rs/distribution/lab/compositor/POINTERS.md)
+The [pointer lab](../../source/distribution/lab/compositor/POINTERS.md)
 tests separate physical/synthetic IDs, clipping, capture, cancellation, and
 app/source crashes, but its two app slots, fixed cursors, and boot-wired source
 do not prove production seats, multi-device input, protected prompts, or nested
-delegation. The [session lab](../../source-rs/distribution/lab/compositor/SESSION.md)
+delegation. The [session lab](../../source/distribution/lab/compositor/SESSION.md)
 adds separate host/child processes, input regions, waits, and narrowed keyboard
 focus (the child gets only Enter, synthetic clicks cannot steal focus, and host
 death revokes child input). Queue cancellation on focus change gives partial
