@@ -1,16 +1,10 @@
 # Chapter 00: IPC & Service Invocation
 
-The accepted contracts are [coordination and shared-memory IPC](../../spec/communication/ipc.md)
-and [notifications and parking](../../spec/execution/notifications.md). The owner
-ratified the transport split on 2026-10-24. This chapter explains that split; it
-does not freeze syscall spelling, a ring layout or a service wire ABI.
+The accepted contracts are [coordination and shared-memory IPC](../../spec/communication/ipc.md) and [notifications and parking](../../spec/execution/notifications.md), ratified on 2026-10-24. This chapter explains that split without freezing syscall names, ring layouts, or service wire ABIs.
 
 ## Two responsibilities, one communication model
 
-Shared memory carries the data. Capability-controlled kernel notifications make
-waiters runnable. Queues, mailboxes, pipes, request/reply, publication, backpressure
-and cancellation are library protocols over those mechanisms, not a growing list
-of kernel transports.
+Shared memory moves data; capability-controlled kernel notifications wake waiters. Queues, mailboxes, pipes, request/reply, publication, backpressure, and cancellation are library protocols over those two primitives, not an ever-growing catalog of kernel transports.
 
 | Owner | Responsibility |
 | --- | --- |
@@ -18,22 +12,13 @@ of kernel transports.
 | Platform libraries | Shared layouts, atomic publication, slot custody, queues, request/reply and connection lifecycle |
 | Services / distribution | Accepted requests, ongoing permission checks, cancellation policy, quotas and recovery |
 
-The existing Rust kernel-copied channels are laboratory scaffolding to migrate,
-not a second accepted production transport. This does not ban copying: a library
-can copy from a shared buffer into private storage, and must do so when that is
-the chosen way to obtain stable data from a hostile writer. Kernel authority
-transfer remains mediated; arbitrary application payload delivery does not.
+Existing Rust kernel-copied channels are temporary scaffolding, not a second production transport. Libraries may still copy from shared memory into private storage whenever they need stable data from an untrusted writer. Kernel mediation covers authority transfer, not arbitrary payloads.
 
 ## Bootstrap, then service-owned protocols
 
-The child starts with an established **Matrix connection** to its supplied
-environment, retrieved through the current-process syscall. The matrix's broker
-role resolves declared imports; it is not necessarily a separate process or an
-arbitrary service-name registry. Parent-provisioned bootstrap backing removes the
-cycle of needing an allocator connection before being able to allocate a connector.
+Each child starts with an established **Matrix connection** retrieved via syscall. The matrix broker resolves declared imports — not necessarily as a separate process or global name registry — and parent-funded bootstrap backing avoids needing an allocator before opening one.
 
-The accepted [setup and resource-offer rules](../../spec/communication/ipc.md#matrix-access-and-connection-setup)
-give this sequence (mechanisms, not frozen API spelling):
+The accepted [setup and resource-offer rules](../../spec/communication/ipc.md#matrix-access-and-connection-setup) follow this flow (mechanisms, not final API names):
 
 ```text
 Parent: provision/fund/init Matrix connector; install child rights; start child.
@@ -44,40 +29,19 @@ Child: accept offered mappings/notification rights; establish allocator connecti
 Child: use allocator; later connections can use backing the child now provisions.
 ```
 
-The offer reference is not the backing or a pointer into the sender's address
-space. The kernel checks its recorded recipient/rights and installs local handles
-and mappings. The Matrix's versioned acquisition protocol is not a universal
-shared-buffer format. Each service defines the layout and access protocol of the
-backing it exchanges. Ordinary data with an agreed layout may describe it; a
-`boundary data` declaration is not required simply because bytes cross processes.
-Validity and synchronization must be checked or supplied by an explicitly admitted
-provider contract, never assumed by a cast or by knowing the peer's source language.
+An offer reference is neither backing nor a sender pointer: the kernel checks its recorded recipient and rights before installing local handles and mappings. Each service defines its own shared-buffer layout and protocol using ordinary data — `boundary data` is not required just because bytes cross processes. Validity and synchronization always come from an explicit check or admitted provider contract, never from casts or assuming both peers use Omega.
 
-For example, a one-shot handoff can be: allocate, initialize the actual structure,
-establish immutable access, offer backing rights, accept/map, read and release.
-It needs no ring slots, reply payload or reusable transport header. A raw read-only
-mapping still needs a stability guarantee if a writer remains. Reusable mailbox
-libraries instead supply publication, acknowledgement and backpressure; these are
-protocol choices over the same generic grant mechanism.
+A one-shot handoff needs no ring or transport header: allocate, initialize, freeze read-only, offer backing, accept/map, read, and release (with stability guaranteed if any writer remains). Reusable mailboxes add publication, acknowledgement, and backpressure over the same grant primitive.
 
 ## Reusable notification-driven exchange
 
-When the selected protocol needs it, connection setup establishes authorized
-shared backing and notification rights. Mapping the same physical backing at
-different virtual addresses is fine.
-The layout uses offsets or indices where another process's pointer would not work.
+Connections set up shared backing and notification rights; peers can map the same physical backing at different virtual addresses using offsets or indices instead of raw pointers.
 
-A notification is a kernel-created object, with separately granted wait and
-signal rights. Each recipient receives its own authorized handle through grant
-acceptance. Writing the sender's handle number into shared memory grants nothing.
-Possessing a page, matching a PID or guessing an object number does not authorize
-waking another process.
+A notification is a kernel object with separate wait and signal rights installed only through grant acceptance. Copying a sender's handle number into shared memory grants nothing; holding a shared page, PID, or guessed ID never authorizes waking another process.
 
-Setup normally creates these objects once per connection. The per-message path
-does not generate a new wakeup ID. A library may use a dedicated per-request
-object when independent lifetime is useful; it is not required by parking.
+Connections usually allocate notifications once at setup, avoiding per-message wakeup IDs (though libraries may create per-request notifications for independent lifetimes).
 
-Conceptual request/reply, not literal Omega API syntax:
+Conceptual request/reply (not literal Omega syntax):
 
 ```text
 Client:                              Server:
@@ -90,147 +54,59 @@ repeat:                              repeat:
                                              reply_ready, request_ready)
 ```
 
-The client holds signal(request_ready) and wait(reply_ready); the server holds
-the complementary rights. Each name denotes the same underlying object at both
-ends, not necessarily the same process-local number.
+Client holds signal(`request_ready`) and wait(`reply_ready`); server holds the reverse. Both names denote the same kernel objects regardless of local handle numbers.
 
-Signal-and-wait takes the two handles, not the shared page or an out-pointer for
-a new identifier. Publication happens before the call. A signal that arrives
-before registration remains pending, so the server can reply immediately without
-stranding the client. Coalescing is allowed: queue state records actual work.
-After waking, recheck the protocol predicate.
-
-Standalone signal lets a sender continue other work. Standalone wait supplies the
-server's first wait. Combining them reduces crossings when nothing belongs
-between them; it does not require a separate IPC model or immediate CPU handoff.
+`signal_and_wait` takes two handles after userspace publishes the payload. Early signals stay pending so immediate replies never strand callers; coalescing is allowed because queue state records real work, and waiters recheck their predicate on wakeup. Standalone signal and wait handle non-alternating paths, while the combined call trims syscalls without introducing a new IPC model or forcing immediate CPU handoff.
 
 ## Publication and custody
 
-A reusable mailbox can reserve a slot, write it, publish it, acquire a read lease
-and release it for reuse. Publication ends incompatible write custody before the
-peer can read. A notification neither establishes those facts nor permits an
-exclusive mutable borrow to survive an incompatible handoff.
+Mailboxes reserve a slot, write, publish (ending incompatible write custody), acquire a read lease, and release for reuse. Notifications neither prove publication nor allow exclusive mutable borrows to survive handoff.
 
-The library supplies release/acquire ordering and a race-free predicate/wait
-protocol. Shared atomics require compatible mapping attributes, alignment and
-access widths; a hidden process-private lock fallback is not sufficient across
-processes. Hardware sharing does not solve peer crashes, queue capacity or
-backing reclamation.
+Libraries provide release/acquire ordering and race-free predicate waits. Cross-process atomics require compatible mapping attributes, alignment, and widths — never a hidden process-private lock fallback. Shared memory alone never solves peer crashes, queue bounds, or reclamation.
 
-One-to-one, many-to-one mailbox, work distribution and broadcast are library
-disciplines. No particular ring, slot-count, actor model or queue layout is a
-kernel requirement. Signal-one/all support wake selection; designated consumers
-can have distinct notifications. Neither wake operation promises FIFO fairness.
+One-to-one, many-to-one, work-stealing, and broadcast queues are all library protocols. Signal-one and signal-all wake waiters without promising FIFO fairness; dedicated consumers can use separate notifications.
 
 ## Trust and stable contents
 
-Both peers being written in Omega does not establish that their independently
-admitted providers, mappings and protocols agree. A checked handoff must cover
-all relevant aliases and both sides' custody; otherwise the selected provider
-must explicitly admit the missing fact.
+Two peers both being written in Omega does not guarantee matching providers, mappings, or protocols. A checked handoff must account for all aliases and both sides' custody, or admit the gap explicitly.
 
-A peer retaining unrestricted write access can change bytes after validation.
-Use private-copy-then-validation, or enforced withdrawal of write access with
-the required coherence acknowledgement, before claiming a stable payload.
-Copying payloads in a library does not reintroduce kernel message queues.
-
-For pixel streaming, a contract may permit changing contents or tearing where
-those values cannot control unsafe memory access. That is a weaker payload
-contract, not permission to claim an immutable read lease over changing bytes.
-Control lengths, offsets and tags still require a sound validation protocol.
+If a peer keeps write access, it can mutate bytes after validation. Copy into private memory first, or revoke write access with full coherence acknowledgement, before claiming stable contents. Pixel streams may allow tearing where values cannot steer memory access, while lengths, offsets, and tags still require sound validation.
 
 ## Lifetime, failure and authority
 
-Closing a notification wakes its waiters; cancellation and deadline end the
-particular wait. Neither action undoes a committed signal or application work.
-A combined-call result distinguishes pre-signal rejection from failure of the
-subsequent wait. Libraries define draining, discard, request identity, stale-reply
-handling and whether a timed-out operation may still complete.
+Closing a notification wakes its waiters; cancellation and deadlines end only that wait without undoing committed signals or running work. Combined calls distinguish pre-signal rejection from wait failure, while libraries handle draining, stale replies, and timeouts.
 
-Peer death is an authenticated lifecycle fact only when that relationship is
-explicitly established. One arbitrary holder dying does not close everyone else's
-notification or mapping. Notification rights and memory rights are independent.
+Peer death is authenticated only through an explicit lifecycle link — one holder dying never silently closes everyone else's notifications or mappings, and notification rights stay independent of memory rights.
 
-A revoking owner must actually control the action it promises to stop. Invalidating
-a handle can stop future admitted calls, but cannot by itself withdraw a live
-mapping or erase already copied data. Mapping withdrawal needs the actual hardware
-transition and safe-language custody handling. A graceful drain and a hard revoke
-are different contracts, selected by the authority owner, not universal timing
-policies attached to every capability.
+Revocation must control the actual enforcement point: invalidating a handle blocks future calls but never unmaps live memory or erases copied bytes. Graceful drain and hard mapping revocation are distinct owner-chosen contracts.
 
-Retained backing and wait registrations stay funded until released. Death or
-handle transfer does not erase charges; a funding transfer needs authorized
-acceptance. Live independent readers cannot be invalidated merely to refund an
-account. The mapping contract governs safe teardown and any explicit revocable
-mapping; ordinary connection closure is not an excuse to invalidate a live borrow.
+Retained backing and wait registrations stay billed until released; death or handle transfer never cancels charges without authorized funding acceptance, and closing a connection never invalidates an active independent borrow.
 
 ## Reaching a service
 
-A service connection bundles authorized memory and notification roles with its
-library protocol. The kernel knows the mechanisms, not the service's message
-schema, application name or singleton policy.
+A service connection pairs authorized backing and notifications with a library protocol; the kernel stays agnostic to schemas, app names, and singletons.
 
-Scoped brokers introduce peers under supplied authority. A host can forward
-attenuated rights or supply its own service. Once a connection is accepted, the
-broker does not acquire continuing control over independently held rights.
-A filtering service still has to execute its policy: shared memory does not erase
-that hop or permit exposing unrelated ancestor data.
+Scoped brokers introduce peers under supplied authority without keeping control over accepted rights afterward. Filtering services still run their own checks — shared memory never bypasses policy or exposes ancestor data.
 
-Passing a capability requires authorized installation and acceptance in the
-recipient's authority table. Numeric payload bits are designation, not authority.
-A library handoff must distinguish publication, recipient acceptance and service
-completion, retain custody on partial failure, and not imply that closing the
-notification retracts an already accepted right.
+Passing a capability requires installation and acceptance in the recipient's authority table; raw numbers in payload buffers confer nothing. Libraries must separate publication, acceptance, and completion, retaining custody on partial failure without letting notification closure retract accepted rights.
 
-Hardware isolation remains the [program isolation contract](../../spec/execution/isolation.md).
-This design does not revive PCC-based single-address-space invocation. Remote
-networking adapts service contracts separately; a local shared region does not
-itself become a network transport.
+Hardware isolation stays governed by the [program isolation contract](../../spec/execution/isolation.md); this chapter does not revive PCC-based SAS invocation, and remote networking adapts service contracts separately rather than turning local shared memory into a network transport.
 
 ## Self-coordination, not general endpoint discovery
 
-The accepted [identity rules](../../spec/communication/ipc.md#scoped-participation-and-identity)
-serve related instances finding one another through
-`{ executable restriction, location restriction, endpoint }`. Select executable
-contents, executable path within the authorized namespace, or both. The endpoint
-is the rendezvous name, not a secret or additional admission proof; cooperating
-instances may embed the same public name. The environment verifies launch facts,
-not caller-supplied assertions. All selected checks apply within supplied authority;
-knowing the endpoint or dropping its restrictions cannot bypass them. An endpoint
-with neither identity restriction rejects.
+The accepted [identity rules](../../spec/communication/ipc.md#scoped-participation-and-identity) let related instances coordinate through `{ executable restriction, location restriction, endpoint }` (matching executable contents, authorized path, or both). The endpoint name is a public rendezvous label, never a secret; the environment verifies launch facts within supplied authority, and endpoints lacking both restrictions fail closed.
 
-Live registration atomically chooses the first participant and ties the claim to
-its process incarnation. Confirmed death retires it; a timeout does not elect a
-competitor. A second launch can exit or ask the existing instance to handle work.
-This does not yet promise that launch admission prevents the second process from
-starting. Registration and activation policy are not a persistent lockfile or a
-general service-location API.
+Live registration atomically elects the first incarnation and holds it until confirmed death — timeouts never elect rivals. A second launch can exit or hand work to the existing instance, though launch admission does not yet block starting the second process. This is neither a persistent lockfile nor a general service-discovery API.
 
 ## Proposals outside that settlement
 
-An authenticated launch-realm association could distinguish boot-assigned realm
-access from later folder-picker access. That is not ordinary realm ownership and
-has not replaced the accepted executable/path checks. Generic introductions
-between unrelated applications also remain unsettled outside explicitly supplied
-services and custom environment composition.
+An authenticated launch-realm association could separate boot-assigned realms from folder-picker grants, but has not replaced executable/path checks. Introductions between unrelated apps likewise remain unsettled beyond supplied services and custom hosts.
 
-Reusing upstream provider processes for cheaper nested environments was discussed,
-but transparent pass-through routing is not ratified. Returning a parent locator,
-scoping process enumeration and translating termination into connection removal
-raise distinct authority, lifecycle and information-disclosure questions. Neither
-generic backing grants nor self-IPC resolves those questions. Do not implement the
-discussion as an accepted process-visibility policy or claim a cheap nesting cost
-without measurement. The existing explicit delegation contracts remain in force;
-they do not select a universal nested-service routing architecture.
+Transparent pass-through routing to reuse upstream providers in nested environments is not ratified: exposing parent locators, scoping process lists, and mapping exit to disconnection raise open authority and disclosure questions. Keep explicit delegation contracts in force rather than assuming cheap nesting without measurements.
 
 ## Implementation boundary
 
-The [implementation outcome](../../../TASKS_RUST.md#shared-memory-ipc-and-notification-outcome)
-owns the migration from copied queues through ordinary service integration.
-Exact ABI shapes, shared layouts, grant-transfer transactions and fast-path
-choices are engineering work under the accepted contracts, not reasons to add
-another transport. Coordinated application registration also still needs its
-identity and recovery implementation.
+The [implementation outcome](../../../TASKS_RUST.md#shared-memory-ipc-and-notification-outcome) tracks migrating off copied queues into ordinary services. Exact ABIs, layouts, grant transactions, fast paths, and coordinated registration remain engineering work under these contracts — not grounds to add another transport.
 
 ## Related
 

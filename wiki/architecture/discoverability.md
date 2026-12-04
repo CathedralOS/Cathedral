@@ -1,112 +1,111 @@
 # Discoverability architecture
 
-Cathedral's source should be explorable from an obvious entrance. At each level,
-the reader sees the decisions relevant to that level and can follow an interesting
-step to its owner. The code's execution path should supply the navigation.
+Cathedral's source should be easy to explore from an obvious entry point. At each
+level, the reader sees the decisions made there and can follow any step to the
+module that handles it. The code's own control flow should guide the reader.
 
 ## Entrances and descent
 
-- An executable's `main.rs` exposes startup or leads directly to its named
-  coordinator. A library exposes its public operation and the coordinator that
-  implements it. Re-exports may preserve an API; they do not substitute for an
-  understandable execution path.
-- A coordinator shows actual sequencing, branching or dispatch. Its callees name
-  meaningful work: validate composition, admit tasks, check providers, save state.
-  Keep safety ordering and rollback obligations visible at the boundary.
-- A subsystem's named entrance lives inside its folder: `admission/admission.rs`,
-  with the next responsibilities beside it. That file shows the decisions at its
-  level, with implementation details owned below. Package entrances remain
-  `main.rs` or `lib.rs`; separately built host programs can have their own `main.rs`.
-- Rust's `mod.rs` is disposable language plumbing: module declarations, exports,
-  module attributes and inclusion of the named body. It contains no state,
-  algorithms, orchestration or executable wrappers. `include!("admission.rs")`
-  keeps the named body in the existing module scope without inventing an extra
-  ownership or visibility layer. Start reading in `admission.rs`; the Omega port
-  preserves that file and its sibling responsibilities while dropping the plumbing.
-- Keep a coherent leaf together; line counts are not architectural boundaries.
-  Avoid chains of substantive files that only forward to the next file.
-- These are reading-path preferences, not a fixed directory template. A few
-  cohesive sibling files are fine when naming and control flow make the starting
-  point obvious. Do not manufacture folders or split an operation merely to
-  satisfy a file-count rule.
-- Folder names identify ownership or purpose. Prefer `kernel_tasks`, `user_tasks`
-  and `lab` over ambiguous peers such as `tasks`, `users` and `programs`.
-  A generic `runtime`, `helpers` or `common` must not accumulate unrelated work.
-- Group supporting packages beneath a real subsystem as that subsystem grows.
-  Preserve independently owned libraries, contracts and Cargo boundaries; folder
-  grouping is not permission to absorb them into a coordinator.
-- Small entrance comments name the mechanism, its important invariant and the
-  next owners. Documentation supplements the navigable implementation.
+- An executable's `main.rs` runs startup or calls straight into its named
+  coordinator. A library exposes its public operation and the coordinator behind
+  it. Re-exports can preserve an API, but they do not replace a clear execution
+  path.
+- A coordinator shows real sequencing, branching or dispatch. Its callees do
+  clear jobs: validate composition, admit tasks, check providers, save state.
+  Keep safety order and rollback visible at the call site.
+- A subsystem's named entry lives inside its folder, such as
+  `admission/admission.rs`, next to the modules it calls. That file makes the
+  top-level decisions and delegates details below. Package entries stay
+  `main.rs` or `lib.rs`; separately built host programs can keep their own
+  `main.rs`.
+- Rust's `mod.rs` is pure language plumbing: module declarations, exports,
+  attributes and including the named body. Put no state, algorithms,
+  orchestration or wrappers in it. `include!("admission.rs")` keeps the named
+  body in the same module scope without adding another layer. Start reading in
+  `admission.rs`; the Omega port keeps that file and its siblings while dropping
+  the Rust plumbing.
+- Keep a small, cohesive leaf together; line count is not an architectural
+  boundary. Do not chain files that only forward to the next file.
+- Treat these as reading-path habits, not a rigid template. A few cohesive
+  sibling files are fine when naming and control flow make the starting point
+  clear. Do not add folders or split an operation just to hit a file count.
+- Name folders by what they own or do. Prefer `kernel_tasks`, `user_tasks` and
+  `lab` over vague peers like `tasks`, `users` and `programs`. Never let a
+  generic `runtime`, `helpers` or `common` become a dumping ground.
+- Group supporting packages under a real subsystem as it grows, while keeping
+  independent libraries, contracts and Cargo boundaries intact. Moving a crate
+  into a folder does not merge it into the coordinator.
+- Short comments at each entry name the mechanism, its main invariant and the
+  next owners. Docs supplement a navigable codebase; they do not replace it.
 
 ## Review each descent
 
-Choose an entrance from the file tree and read its body: what happens first,
-what decision selects the next owner, and where does a result or failure go?
-Repeat that check in the selected child. Semantic folders must narrow the job;
-a large folder named after the coordinator must not conceal all peer domains.
-A module list or README cannot stand in for the operation's actual control flow.
-Representation owners may start with their principal state and invariants.
+Pick an entry from the tree and read its body: what runs first, what chooses the
+next step, and where do results or errors go? Repeat that check in the child it
+calls. Each folder should narrow the job; a big folder named after the
+coordinator must not hide every peer domain. A module list or README cannot
+replace visible control flow. Files that own a data structure can open with its
+main state and invariants.
 
-The Rust kernel's normal route starts in `boot/uefi/main.rs`, enters
-`boot/uefi/startup.rs`, then `core/user_tasks/user_tasks.rs`. That task entrance owns
-preparation, physical reservation, initial admission, execution and collection.
-Inside `user_tasks/`, descend into each folder's named entrance: `startup` validates
-composition and prepares grants; `admission` constructs images; `execution`
-orders deferred work and CPU re-entry; `lifecycle` owns spawn/teardown; `memory`
-dispatches page-object work to allocation, sharing and retirement. `address_space`
-owns each process's image layout, checked copies and frame ledger, delegating
-translation encoding to the selected CPU backend.
-`session.rs` holds their shared state, not a second hidden execution pipeline.
+Normal Rust kernel boot starts in `boot/uefi/main.rs`, calls
+`boot/uefi/startup.rs`, and enters `core/user_tasks/user_tasks.rs`. That entry
+handles preparation, physical reservation, initial admission, execution and
+collection. Inside `user_tasks/`, each folder has a named entry: `startup`
+checks composition and prepares grants; `admission` builds images; `execution`
+orders deferred work and CPU re-entry; `lifecycle` handles spawn and teardown;
+`memory` dispatches page-object allocation, sharing and retirement.
+`address_space` owns each process's image layout, checked copies and frame
+ledger, and delegates page-table encoding to the CPU backend. `session.rs` holds
+shared state, not a hidden second execution loop.
 
 The second CPU proof follows the same boot entry into
 `arch/isa/aarch64/memory/memory.rs`, `interrupts/interrupts.rs` and
-`context/context.rs`. Its saved context returns to the shared core trap dispatcher;
-`boot/uefi/lab/arm64/arm64.rs` visibly sequences the headless proof.
-`arch/lib.rs` lists the shared machine interface; `arch/isa/isa.rs` selects CPU
-mechanisms, while `arch/board/board.rs` selects actual device adapters. Both CPUs
-run the shared trusted-kernel-task lab, with register probes beneath that lab.
+`context/context.rs`. Its saved context returns to the shared core trap
+dispatcher; `boot/uefi/lab/arm64/arm64.rs` sequences the headless proof.
+`arch/lib.rs` defines the shared machine interface; `arch/isa/isa.rs` selects
+CPU mechanisms, and `arch/board/board.rs` selects board device adapters. Both
+CPUs run the shared trusted-kernel-task lab, with register probes underneath it.
 
-Trap requests descend from `execution/traps.rs` into `syscalls/syscalls.rs`, then a
-resource family. For example, `syscalls/ipc/ipc.rs` selects copied delivery,
-capability transfer, links or readiness, while `syscalls/devices/devices.rs` selects a
-boot-granted device adapter. Pure policies live with their owner: process pools
-under admission, supervision under lifecycle, page regions under memory, and
-raw input queues under the keyboard adapter. Shared frame allocation, IPC and
-scheduling remain core peers. Small coherent leaves need no extra wrapper.
+Traps enter `execution/traps.rs`, dispatch through `syscalls/syscalls.rs`, and
+fan out by resource family. `syscalls/ipc/ipc.rs` handles copied delivery,
+capability transfer, links and readiness; `syscalls/devices/devices.rs` picks a
+boot-granted device adapter. Pure policies stay with their owners: process pools
+under admission, supervision under lifecycle, page regions under memory, and raw
+input queues under the keyboard adapter. Frame allocation, IPC and scheduling
+stay core peers. Small cohesive leaves need no extra wrapper.
 
 ## Omega correspondence
 
-The Omega implementation follows the Rust implementation's responsibility tree.
-A migration preserves recognizable subsystem paths and named entrances while
-dropping Rust module plumbing. For example, stock matrix child launch, recovery,
-configuration and workspace work belong under `distribution/matrix/service/children/`.
-Compiler package manifests should support that organization; they are not a
-reason to flatten each extracted policy into a new top-level package.
+The Omega code mirrors the Rust responsibility tree. Porting keeps the same
+subsystem paths and named entries while dropping Rust module plumbing. For
+example, stock matrix child launch, recovery, configuration and workspace logic
+belong under `distribution/matrix/service/children/`. Package manifests should
+fit that tree; do not flatten every extracted policy into a top-level package.
 
-Write the Omega domain model in named state, requests and outcomes. Temporary
-native-call packets belong in explicit bridge code. A service entrance should
-not require a reader to decode numeric operation tags or anonymous array slots
-to understand its workflow. Protocol codecs still own their real wire formats.
-Expand control flow enough to show each decision and result; compressing several
-states, mutations and branches onto a line harms the reading path.
+Write Omega domain logic with named state, requests and outcomes. Keep temporary
+native-call packets in explicit bridge code. Readers of a service entry should
+not have to decode numeric tags or raw array slots to follow the workflow.
+Protocol codecs still own their real wire formats. Spell out control flow so
+each decision and result is easy to see; packing multiple states, mutations and
+branches onto one line hurts readability.
 
-An incomplete port should identify the mechanisms its host still supplies.
-Do not invent unused entrances or forwarding layers to suggest that those
-mechanisms have already moved into Omega.
+An incomplete port should state which mechanisms the host still provides. Do not
+add unused entries or forwarding layers to imply those parts already live in
+Omega.
 
 ## Executable and protocol boundaries
 
-An OS has several entrances, including boot, task entry and interrupts. Describe
-each real route rather than pretending all work is a single synchronous pipeline.
-Kernel boot admits the initial executable selected by host composition. The
-distribution launches providers and applications. IPC crosses into separately
-compiled service entrances.
+An OS has multiple entry points, including boot, task entry and interrupts. Show
+each real route instead of treating the system as one synchronous pipeline.
+Kernel boot admits the initial executable chosen by host composition. The
+distribution starts providers and apps. IPC crosses into separately compiled
+service entries.
 
-At an IPC client, identify the shared protocol and the receiving service entrance.
-At a provider, identify its protocol and implementation owner. The distribution's
-[composition map](../../source-rs/distribution/README.md) connects the stock
-executables. These are navigation links, not reverse code dependencies or kernel
-knowledge of a particular distribution.
+At an IPC client, point to the shared protocol and the receiving service entry.
+At a provider, point to its protocol and implementation owner. The
+distribution's [composition map](../../source-rs/distribution/README.md) links
+the stock executables. These are reading aids, not reverse code dependencies or
+kernel knowledge of a distribution.
 
 ## Current Rust entrances
 

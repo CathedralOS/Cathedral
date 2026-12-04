@@ -10,74 +10,70 @@ and presentation details remain design proposals.
 
 ## The Legacy Model
 
-No mainstream OS has a notion of an autonomous agent. An "AI assistant" today is just an app, which means it runs with one of two bad authority models. Either it has the user's full ambient power (on a desktop, it can read every file the user can), or it is sandboxed like any app and therefore cannot do the cross-app things an agent exists for. Neither models the thing that matters: the agent is acting on the user's behalf, and what it is allowed to do should be a delegated, scoped, time-bounded subset of the user's authority, not all of it and not a fixed app sandbox. Worse, the agent's inputs are untrusted (a web page, an email, a tool result), so an agent with broad authority and untrusted input is a confused deputy waiting to be steered. Prompt injection is not a model bug to be filtered away. It is an authority-design problem the OS layer below the model has to answer.
+Mainstream OSes have no concept of an autonomous agent. An "AI assistant" runs as a normal app, stuck between two bad extremes: full ambient user authority, or a narrow app sandbox unable to work across apps. Neither models delegated, scoped, time-bounded authority. Because agents consume untrusted input (web pages, emails, tool outputs), giving an agent broad power creates a steerable confused deputy. Prompt injection is not just a filtering problem — it is an OS authority problem.
 
 ## The Cathedral Model
 
-The OS owns none of the AI. The inference runtime and the model weights are userspace libraries, like the transport stack ([[networking]]) and the typed IPC layer ([[ipc_and_service_invocation]]). The accelerator (NPU or GPU) is a shared device, multiplexed, isolated, and budgeted by the driver and scheduler ([[driver_model]], [[scheduler_and_resources]]). There is no "AI subsystem" in the kernel. A model is a tool an agent runs, not a service the OS provides.
+Cathedral owns none of the AI. Inference runtimes and weights are ordinary userspace libraries, like networking ([[networking]]) or typed IPC ([[ipc_and_service_invocation]]); NPUs and GPUs are shared devices managed by drivers and the scheduler ([[driver_model]], [[scheduler_and_resources]]). There is no kernel "AI subsystem" — models are tools agents run.
 
-What the OS does own is the authority of the thing doing the acting.
+Cathedral owns the authority of whatever acts:
 
-- **An agent is a principal** ([[identity_and_principals]]). It holds a capability bundle delegated by the user, strictly narrower than the user's own authority, and ideally leased (time- or task-bounded) so it expires by default ([[capability_lifecycle]]). Every action it takes is an edge in the authority graph ([[capability_model]]) and a recorded event ([[audit_compliance_provenance]]). "What did the agent do, under whose authority, and why" is a query over the authority and event graphs.
-- **Prompt injection is the confused-deputy problem, and least authority is the structural defense.** An agent can only misuse authority it holds. If it was handed a capability to one file via the picker ([[human_permission_ux]]) rather than ambient access to all files, a malicious instruction in its input cannot make it touch anything else, because there is no capability to abuse. Filtering the model's inputs helps. Bounding the agent's authority is what contains the blast radius.
-- **Context is purpose-scoped data.** What a model is allowed to read to build its context (your files, contacts, messages) is a purpose-scoped capability use ([[data_model_and_privacy]]), recorded as such, not an ambient slurp. "This agent may read these contacts for the purpose of drafting this reply" is expressible and auditable.
-- **High-authority actions are minted by a human gesture.** Spending money, sending a message, or deleting data requires the user's act of authority-minting: the action-confirm (WYSIWYS) gesture of [[human_permission_ux]], a confirmation that is the capability grant, issued by the human and outside the agent's reach.
-- **Credentials are operation-capabilities the agent can use but never read.** An API key, token, or signing key is never handed to the agent as bytes. The agent holds a `Capability<Use…>` and the secret stays sealed, which is the operation-capability model of [[secrets_and_keys]]. A prompt-injected agent can be steered into using the credential, bounded by its attenuation (GET-only, one endpoint, rate-capped), but it cannot exfiltrate it, because it never holds the bytes. This is categorically stronger than labeling a held secret with information-flow control: there is nothing to leak. For a complex credential-using workflow, the stronger form is to ship a verified program to run next to the credential rather than expose each operation, a speculative extension described in [code-shipping capability](../../speculation/code_shipping_capability.md).
+- **An agent is a principal** ([[identity_and_principals]]). It receives a narrow, ideally leased subset of the user's capabilities ([[capability_lifecycle]]). Every action lands in the authority graph ([[capability_model]]) and event log ([[audit_compliance_provenance]]), making "What did the agent do, under whose authority, and why" a direct query.
+- **Least authority contains prompt injection.** An agent can abuse only what it holds. Handing it one file via a picker ([[human_permission_ux]]) instead of ambient disk access means hostile text in its context has no other capability to exploit. Input filtering helps; tight authority bounds the blast radius.
+- **Context is purpose-scoped data.** Reading files, contacts, or messages for context uses purpose-scoped capabilities ([[data_model_and_privacy]]) — e.g., "This agent may read these contacts for the purpose of drafting this reply" — instead of ambient scraping.
+- **Human gestures mint high-authority actions.** Spending money, sending messages, or deleting data requires an action-confirm (WYSIWYS) gesture ([[human_permission_ux]]) outside the agent's reach.
+- **Credentials stay sealed as operation-capabilities.** Agents receive `Capability<Use…>`, never raw keys or tokens ([[secrets_and_keys]]). A hijacked agent can misuse the attenuated operation (GET-only, one host, rate-capped), but cannot exfiltrate bytes it never held — strictly stronger than taint labels. For richer workflows, [code-shipping capability](../../speculation/code_shipping_capability.md) explores running verified code next to the credential.
 
 ### The decided mechanism
 
-The model is a tool and the agent is the principal, and that split is what contains injection. The model (weights plus inference) is a **pure function** with no authority and no identity, a userspace library on the budgeted accelerator. The **agent**, the loop that holds the capability bundle and acts, is the principal. Sub-agents it spawns are principals too, holding attenuations. "Prompt injection is an authority problem, not a model problem" is therefore structural: the model can be fully adversarial and still do nothing, because it holds no authority. Only the agent does, and the agent's every action is capability-checked. The model is never a principal.
+Splitting the model (a pure tool with no identity or authority, running on a budgeted accelerator) from the **agent** (the principal holding capabilities) makes "Prompt injection is an authority problem, not a model problem" structural. Even a fully adversarial model does nothing on its own; every action goes through the agent's checked capabilities, and sub-agents receive only attenuations.
 
-Injection is contained, not eliminated. Least authority shrinks the blast radius to the held authority, never to zero, so a prompt-injected agent can be steered to misuse whatever it legitimately holds. The residual is the agent's standing authority. Minimize it (leased so it expires, volume-capped, monitored) and keep the high-stakes mint outside the agent. The human gesture that mints an irreversible action ([[human_permission_ux]] action-confirm) is unreachable by the agent, so even a fully hijacked agent cannot trigger it. The answer to "can least authority fully contain injection?" is no. It is the same confine-don't-eliminate ceiling.
+Least authority contains injection rather than eliminating it: a steered agent can still abuse its standing grants. Keep standing authority tiny (leased, volume-capped, monitored) and keep irreversible minting outside the agent on the human's action-confirm path ([[human_permission_ux]]). So the answer to "can least authority fully contain injection?" is no — the goal is containment, not perfection.
 
-The "dangerous sequence" is not an agent problem. It is general authority abuse, inherited. A sequence of individually safe calls that composes into harm (read-send ×1000 = exfiltration; 100 approved charges = drained) is the same abuse a malicious process commits, and nothing about it is agent-specific. It is handled by the general machinery of [[security_policy_and_sandboxing]]:
+The "dangerous sequence" problem (1,000 safe read-sends = exfiltration; 100 approved charges = drained account) is ordinary authority abuse, not agent-specific, and uses [[security_policy_and_sandboxing]]:
 
-- **Containment.** Reads of scoped or synthetic data and egress to a scoped peer, so a malicious sequence cannot reach real harm.
-- **Aggregate task-calibrated budgets.** ≤$X total per session, ≤N files per hour, calibrated to the declared task, so exceeding the budget is the anomaly signal.
-- **Plan review for irreversible batches.** The agent declares its plan and the human approves the aggregate, not each call. This is the output-commit pattern applied to agent actions.
+- **Containment.** Scope reads and egress so sequences cannot reach real harm.
+- **Aggregate task-calibrated budgets.** Cap totals (≤$X per session, ≤N files per hour) so overruns flag anomalies.
+- **Plan review for irreversible batches.** Approve the aggregate plan once (output-commit).
 - **LLM-advised anomaly monitoring.**
 
-The only agent overlay is to assume worst-case intent, because the model is steerable, and that changes nothing about the bounding.
+Assuming worst-case steerable intent changes nothing about the mechanism.
 
-Multi-principal collusion is contained at the boundary, not per principal. Two confined principals can launder authority across IPC: A holds the secret, B holds egress, and A pipes the bytes to B. The per-principal conjunction ceiling does not catch this. It is bounded by pushing the ceiling to the containment boundary. Collusion inside a Matrix is harmless because the Matrix does not hold real-sensitive ∧ real-egress, so nothing leaves. The boundary the ceiling applies to is the Matrix, not the individual agent. Where the flow stays within a proven graph, reach-ceiling composition can even prove the cross-component flow safe ([[security_policy_and_sandboxing]]).
+Multi-principal collusion (A holds secrets, B holds egress, A pipes bytes to B) is bounded at the Matrix boundary, not per agent: a Matrix that never holds real-sensitive ∧ real-egress leaks nothing regardless of internal collusion. Within a proven graph, reach-ceiling composition proves cross-component flows safe directly ([[security_policy_and_sandboxing]]).
 
-An agent is a seated principal, and raw input control is being the user. "The user" is not an entity. It is whoever holds the input ([[identity_and_principals]], [[windowing_and_compositor]]). An agent therefore acts through a scoped capability bundle plus its own attributed, labeled cursor: a seat fed by virtual input, indistinguishable to the surface but labeled to the observer. It never gets raw input control. An agent handed the raw cursor and keyboard is unbounded by construction, because holding the input is being the user, which is fine if you meant it and catastrophic if you did not. Letting an agent drive is delegating an input capability, visible and revocable, and its labeled cursor makes the action concurrent and watchable rather than a hidden takeover. The hardware-rooted backstop is the **OS key**. It reclaims the physical-device-to-seat binding, routing real input exclusively to the operator's seat and severing the agent, and it is the one input a software-capability agent provably cannot forge. The strongest human-only consent gate is therefore an action confirmable only through the OS-attested physical seat.
+An agent acts as a seated principal without raw input control. Because "The user" is whoever holds input ([[identity_and_principals]], [[windowing_and_compositor]]), giving an agent raw mouse and keyboard makes it the user. Instead, an agent uses its own labeled virtual seat — concurrent, visible, and revocable — while the hardware-rooted **OS key** reclaims physical input exclusively and severs the agent. Any consent gate bound to the OS-attested physical seat is provably human-only.
 
 ## Concerns & Design Space
 
-The [pointer lease proposal](../../proposals/0001_input_and_pointer_leases.md)
-explores agent cursors that receive scoped motion and action rights without
-automatically receiving keyboard focus. Its separation of pointers from complete
-seats is a candidate change to the coupling described above.
+The [pointer lease proposal](../../proposals/0001_input_and_pointer_leases.md) explores agent cursors with scoped motion and action rights without automatic keyboard focus, potentially loosening the seat coupling above.
 
-- **Agent identity and lifecycle.** An agent instance is a principal with a birth, a task, and a death. Its capability bundle is reclaimed when the task ends or the lease expires.
-- **Bundle scoping.** What authority an agent gets by default (nothing ambient), and how a task widens it through attenuated grants rather than a standing role.
-- **Sub-agents and delegation.** An agent that spawns helpers delegates attenuations of its own authority, never more. The delegation chain is in the graph.
-- **Untrusted tool output.** A tool result fed back into the model is untrusted input. It must not be able to escalate the agent's authority, only inform its next, still capability-bounded, action.
-- **Human-in-the-loop cost.** Where confirmation is required for a high-authority action versus where standing authority is acceptable, and how to keep prompts unspoofable ([[windowing_and_compositor]] trusted path) and not so frequent that the user clicks through blind.
-- **Provenance of outputs.** Which model, which version, and which inputs produced an output or an action ([[audit_compliance_provenance]]).
-- **Inference as a metered resource.** An agent's NPU use is budgeted and accounted like any resource ([[scheduler_and_resources]]).
+- **Agent identity and lifecycle.** Each agent has a birth, task, and death; its bundle reclaims on exit or lease expiry.
+- **Bundle scoping.** Zero ambient authority; tasks widen access only via attenuated grants.
+- **Sub-agents and delegation.** Spawned helpers receive strictly attenuated slices recorded in the graph.
+- **Untrusted tool output.** Tool results inform next steps without ever escalating authority.
+- **Human-in-the-loop cost.** Balance unspoofable trusted-path confirmations ([[windowing_and_compositor]]) against prompt fatigue.
+- **Provenance of outputs.** Record which model, version, and inputs produced each action ([[audit_compliance_provenance]]).
+- **Inference as a metered resource.** Budget and account NPU/GPU inference like any compute resource ([[scheduler_and_resources]]).
 
 ## Key Questions
 
 - What authority does an agent hold by default? None ambient; everything delegated.
 - How is "the user approved this action" expressed as a capability mint rather than a dismissible prompt?
-- How do you bound an agent that composes many tool calls, where no single call is dangerous but the sequence is?
-- Is the model itself ever a principal, or always a tool the agent (the principal) invokes?
+- How do we bound an agent composing many benign tool calls into a harmful sequence?
+- Is a model ever a principal, or always a tool invoked by an agent principal?
 
 ## Omega Leverage
 
-- Capabilities as values are the agent's authority bundle: held, attenuable, leasable, revocable, with no ambient power ([Omega Chapter 19: Capabilities, Reach, And Boundaries](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
-- Authority flow already reports what a component accepts, uses, stores, and acquires. For an agent that report is the safety story.
-- Reach ceilings bound what an agent can reach regardless of what its model is told to do.
-- The audit and event graph makes every agent action recorded and attributable by construction.
-- Omega may need to grow purpose-tagged authority so "read for this purpose" is a checkable fact, not a convention ([[data_model_and_privacy]]).
+- Value capabilities carry the agent's attenuable, leasable, revocable bundle ([Omega Chapter 19: Capabilities, Reach, And Boundaries](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
+- Authority-flow reports and reach ceilings bound what an agent can touch regardless of model output.
+- The audit graph attributes every agent action automatically.
+- Omega may still need purpose-tagged authority to enforce (not just record) "read for this purpose" ([[data_model_and_privacy]]).
 
 ## Open Questions
 
-- Can prompt injection be fully contained by least authority, or is there residual risk whenever an agent holds any standing authority at all?
-- How is an agent's current authority presented to a human comprehensibly, so consent is informed rather than reflexive? This is the legibility problem, and it is the main open residue of this chapter.
-- Where is the line between an agent autonomous enough to be useful and bounded enough to be safe, and is that line per-task policy?
+- How much residual risk remains whenever an agent holds any standing authority?
+- How do we present an agent's active authority clearly enough for informed human consent (the legibility problem)?
+- Where is the per-task line between useful autonomy and safe bounds?
 
 ## Related
 - [[capability_model]] — the agent's actions are edges in the authority graph.

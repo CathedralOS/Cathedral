@@ -1,22 +1,22 @@
 # Speculative: Post-DNS Resolution
 
-> **Status: SPECULATIVE.** A forward-looking exploration, not committed design. Captured 2026-06-19. What a post-DNS naming and resolution substrate could look like: self-certifying keys plus an untrusted commons. Companion to [network_trust_fabric.md](network_trust_fabric.md): the trust fabric handles auth and secrets, and this handles naming and locating. The URL bar of the [future browser](future_browser.md) is the one real consumer of its hard part.
+> **Status: SPECULATIVE.** Forward-looking notes, not committed design (2026-06-19). Explores naming and endpoint lookup built on self-certifying keys plus an untrusted commons. Companion to [network_trust_fabric.md](network_trust_fabric.md): the trust fabric handles auth and secrets, while this handles naming and location. The URL bar of the [future browser](future_browser.md) is the main consumer of the hard part.
 
 ## The core move: split identity from location (from trust)
 
-DNS fuses three jobs: **identity** (who is `bank.com`), **location** (which IP), and, through the CA, **trust** (this cert is that name). The post-DNS substrate unbundles all three:
-- **Identity is a self-certifying key.** The identifier is, or derives from, a public key, so it cannot lie about who it is. Proof of ownership: sign a challenge nonce, verify with the key. Trivial.
-- **Location is an untrusted lookup.** `key → current endpoints`, resolved through infrastructure that needs no trust, because the records are signed by the key. A wrong answer just fails the connection handshake.
-- **DNS-as-addressing may survive as a dumb hint**, one endpoint among several. DNS-as-identity and the whole CA layer die.
+DNS fuses three jobs: **identity** (`bank.com`), **location** (which IP), and, via CAs, **trust** (this cert belongs to that name). Splitting them gives:
+- **Identity is a self-certifying key.** The ID is or derives from a public key, so it cannot lie about who it is; ownership is proved by signing a challenge nonce.
+- **Location is an untrusted lookup.** `key → current endpoints` runs on untrusted infrastructure because the key signs every record — a wrong answer simply fails the handshake.
+- **DNS-as-addressing may survive as a dumb hint**, one endpoint among several, while DNS-as-identity and CAs disappear.
 
-Existence proofs ship today: Tor v3 `.onion` addresses are Ed25519 public keys, libp2p peer IDs are key hashes, Nostr `npub` is a pubkey, and W3C DIDs standardize "self-certifying id plus pluggable resolver."
+Real systems already do this: Tor v3 `.onion` addresses are Ed25519 keys, libp2p peer IDs are key hashes, Nostr `npub` is a pubkey, and W3C DIDs standardize "self-certifying id plus pluggable resolver."
 
 ## Two lookups: only one is hard
 
-- **key to location** is an untrusted DHT (Kademlia-style). No consensus, no authority: nodes store signed location records. A lying node can misdirect (harmless, since the wrong box cannot authenticate as the key) but cannot forge. This is most of the system: apps ship with the key and just need to find where it is now.
-- **name to key** binds a scarce, human-meaningful name (`amazon`) to a key, and that needs consensus (squatting, transfer, global agreement). This is the hard layer, for governance reasons rather than crypto ones, and it is needed only for cold discovery of a stranger by typed name, the URL-bar minority. Apps, links, bookmarks, and established relationships are all key-native and skip it.
+- **key to location** runs on an untrusted Kademlia-style DHT. No consensus or authority: nodes store signed endpoint records, so lying nodes can misdirect (harmless — the wrong host fails the handshake) but never forge. Most traffic looks like this: apps ship with their backend key and only look up where it lives.
+- **name to key** binds a scarce human name (`amazon`) to a key, which needs governance and consensus (squatting, transfers, global names). That is the hard problem, and it only matters for cold discovery by typed name in a URL bar; apps, links, bookmarks, and known peers already hold keys.
 
-The CA/DNS-shaped problem therefore shrinks to one operation. For it, the binding is a pluggable, opt-in fork: a CA-as-bootstrap-notary (TOFU over existing TLS, used once then pinned), an ENS/Namecoin/Handshake-style ledger, or GNS/petnames (drop global names, use introduction). A values and business choice, not a spine dependency.
+That shrinks the CA/DNS problem to one opt-in plugin: a CA bootstrap notary (TOFU over TLS, pinned once), a ledger like ENS/Namecoin/Handshake, or GNS/petnames (no global names, introductions only). That is a product choice, not a core dependency.
 
 ## How phone-home works
 
@@ -27,44 +27,44 @@ app holds:  { backend_key: 0xAB…, seed_hints:[dht_bootstrap, relay_R3] }   // 
   3. connect(endpoint); challenge-response vs backend_key             // wrong box can't complete it
 ```
 
-The resolver is untrusted. Mobility is free (republish records on move), and censorship-resistance comes for free (no central registry). Spam is a non-issue for integrity: you query an exact key, discard invalid-signed records, and different keys live in different DHT buckets. The only real attacks are on availability. Flooding is mitigated by publish-cost, TTL, and per-key sharding. An **eclipse** surrounds a key's keyspace region to hide the real record, which is censorship, not impersonation, and is mitigated by K-way replication, independent bootstrap nodes, and the seed hints the app shipped with.
+Because the resolver is untrusted, servers move freely by republishing signed records, and no central registry can censor them. Spam cannot break integrity: queries target exact keys and drop bad signatures. The remaining threat is availability — publish-cost, TTLs, and per-key sharding blunt flooding, while K-way replication, independent bootstraps, and shipped seed hints blunt **eclipse** attacks (which can censor, never impersonate).
 
 ## Who hosts it
 
-The participants host it: nobody and everybody. Records live on the K nodes closest to each key. Membership is the distributed union of everyone's routing tables, kept fresh by liveness pings and peer-exchange gossip. Because records are signed, a hosting node has no authority, so "who hosts it" is an availability question, not a trust one.
+Participants host it together: records live on the K nodes closest to each key, and routing tables stay fresh via liveness pings and peer-exchange gossip. Because records are signed, hosts hold no authority, turning "who hosts it" into an availability question rather than a trust one.
 
-The one irreducible seed: a brand-new node needs one pre-known entry point, a hardcoded, plural, replaceable bootstrap list. This is the network-layer twin of first-pin: membership, like trust, must be imported from one out-of-band seed, not conjured from nothing. It fails the same safe way: a malicious bootstrap can eclipse or censor a joining node but cannot impersonate.
+One seed remains irreducible: a new node needs a hardcoded, plural, replaceable bootstrap list — the network twin of first-pin. A bad bootstrap node can eclipse or censor a newcomer, never impersonate a peer.
 
 ## The availability answer only an OS can give: a contribution commons
 
-Availability is not free, since someone must keep enough honest nodes online. An OS, unlike an app, can make participation a default substrate behavior: every capable Cathedral device serves the routing and resolution commons by default, so the network self-hosts and scales with the install base, with no trusted central servers and no payment rails. Refinements:
-- **Capability-weighted, not flat.** Always-on, mains-powered, unmetered nodes carry storage and routing. Metered and battery devices are query-mostly. Net-positive in aggregate, scaled to each device's means (libp2p's DHT-server vs DHT-client split, made an OS policy).
-- **A budgeted, capped, governed resource** ([[scheduler_and_resources]]). A bounded slice that can never starve the user's own work.
-- **Default-on beats precise ratio-metering.** BitTorrent built the largest DHT on earth purely by making participation the client default. A literal per-device "give 110% of what you use" accounting is over-engineering. The intuition that the capable default must be net-positive is the real lever.
-- **Vendor-seeded baseline as an availability floor.** Well-provisioned bootstrap and storage nodes for cold-start and thin-coverage regions. They carry no integrity authority (records are signed) and just keep the lights on until the install base is dense.
+Availability takes honest nodes staying online. An OS can make participating the default: capable Cathedral machines automatically serve the routing and resolution commons so the network scales with the install base without central servers or payment rails:
+- **Capability-weighted, not flat.** Always-on, plugged-in, unmetered machines store and route; battery and metered devices mostly query (libp2p's DHT-server vs. DHT-client split, set by OS policy).
+- **A budgeted, capped, governed resource** ([[scheduler_and_resources]]). A strict slice that never starves user work.
+- **Default-on beats precise ratio-metering.** BitTorrent built the largest DHT on earth just by turning it on by default. Exact "give 110% of what you use" accounting is overkill; making capable defaults net-positive is enough.
+- **Vendor-seeded baseline as an availability floor.** Well-provisioned bootstrap and storage nodes cover cold start and sparse regions without holding any integrity authority.
 
 ## Apps need no naming authority at all
 
-The app store is the **introducer**. At install it provisions the app with its backend's self-certifying key. The app authenticates its backend by pinned key and locates it via the DHT, with no CA and no DNS-trust. The human-meaningful part is just the app's name in the store's curated namespace. One pin (the store, at OS install, protected by measured boot) bootstraps the entire app ecosystem.
+The app store acts as **introducer**, shipping each app with its backend's self-certifying key. Apps authenticate by pinned key and locate endpoints via the DHT — no CA, no DNS trust. Human names live only in the store's catalog; one OS-install store pin (protected by measured boot) bootstraps every app.
 
 ## Reliability
 
-A K-way-replicated overlay with no central resolver is architecturally more available for resolution than DNS, a recurring single-ish point of major internet outages. Nothing central to drop, graceful degradation. The caveat: a young overlay has its own teething (churn, eclipse, cold-start), so "beats DNS" is a maturity claim, not an automatic one.
+A K-way-replicated overlay with no central resolver degrades more gracefully than DNS, which still causes major single-point outages. Young overlays have churn, eclipse, and cold-start issues, so "beats DNS" takes maturity rather than coming free on day one.
 
 ## Value capture: an open, per-layer business dial, not decided
 
-"Anti-authoritarian" is not assumed as a premise. The economics differ by layer:
-- **Resolution / DHT is a cost center.** The commons is cost-shedding: fiscally smart, not charity. No one ever got rich selling name resolution.
-- **Store, identity/attestation/introducer, and payment rails are moats.** Capturable, and giving them away would be foolish. Killing tracking-cookies does not forfeit value. It picks the premium/paid model over ad-surveillance, Apple's playbook.
-- **The governing variable is adoption-elasticity plus regulatory exposure per layer**, not ideology. A cold-start OS has no pricing power. It must be more open early to win the network effect, then ratchet capture once entrenched.
-- **The one technical constraint.** Capturing the trust root itself recreates the single-point supply-chain risk and breaks the product ("no central authority can betray you"). Monetize services on top of a credibly-neutral root, not the root.
+"Anti-authoritarian" is not a premise; economics differ by layer:
+- **Resolution / DHT is a cost center.** Pushing it to the commons sheds cost — nobody gets rich running DNS.
+- **Store, identity/attestation/introducer, and payment rails are moats.** Dropping tracking cookies trades ad surveillance for a paid/premium model (Apple's playbook).
+- **Adoption elasticity and regulatory risk set the dial per layer**, not ideology. A new OS starts open to build network effects and captures value later.
+- **One hard technical rule.** Capturing the trust root re-creates single-point supply-chain risk and breaks the promise ("no central authority can betray you"). Monetize services above a neutral root, not the root itself.
 
-The mechanism is capture-agnostic, so the dial gets built and the policy deferred. The store-as-introducer supports both a mandatory-cut store and permissionless pinning, and identity supports both paid attestation and free key-pinning.
+The architecture stays agnostic: the store-as-introducer supports both curated cuts and permissionless pinning, and identity supports both paid attestation and free pinning.
 
 ## Prior art
-libp2p / Kademlia (plus IPNS signed mutable pointers); BitTorrent Mainline DHT (scale); Tor onion v3 / HSDir (self-certifying name + DHT + censorship-resistance, with blinded-key privacy); ENS / Namecoin / Handshake (blockchain name-to-key); GNUnet GNS (petname/delegation, no chain); W3C DIDs (self-certifying id + pluggable resolver); Nostr (key-as-id, relay discovery); Hyperswarm / Hypercore. As with the trust fabric, the novelty is composition plus making participation an OS default, not new crypto.
+libp2p / Kademlia (plus IPNS signed mutable pointers); BitTorrent Mainline DHT (scale); Tor onion v3 / HSDir (self-certifying name + DHT + censorship-resistance, blinded-key privacy); ENS / Namecoin / Handshake (blockchain name-to-key); GNUnet GNS (petnames/delegation, no chain); W3C DIDs (self-certifying id + pluggable resolver); Nostr (key-as-id, relay discovery); Hyperswarm / Hypercore. The novelty is combining them and making participation an OS default, not inventing crypto.
 
 ## Related
-- [network_trust_fabric.md](network_trust_fabric.md) — the auth/secret layer this sits under.
-- [future_browser.md](future_browser.md) — the URL bar is the one consumer of name-to-key discovery.
+- [network_trust_fabric.md](network_trust_fabric.md) — auth/secret layer above this.
+- [future_browser.md](future_browser.md) — URL bar is the main consumer of name-to-key lookup.
 - Cathedral [[naming_and_discovery]], [[networking]], [[distributed_boundary]], [[scheduler_and_resources]], [[identity_and_principals]].

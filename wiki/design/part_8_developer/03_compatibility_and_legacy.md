@@ -1,54 +1,54 @@
 # Chapter 03: Compatibility & Legacy Execution
 
-> Cathedral's stance on running software written for other worlds, and the discipline that keeps legacy compatibility from quietly becoming the platform.
+> How Cathedral runs software built for other OSes without letting legacy compatibility quietly become the platform.
 
 ## The Legacy Model
 
-A new OS faces enormous gravity to "just run Linux apps." The legacy contract a Linux binary carries is not a few syscalls. It is a whole world model: ambient authority (uid and root), a global mutable filesystem namespace, `fork`/`exec` processes, signals, `/proc`, and the assumption that anything can reach anything it has a path to. OSes that adopted Linux compatibility natively (WSL1, various microkernels with a Linux personality) found that the compatibility layer's contract colonized the host. To run the apps faithfully you must honor their assumptions, and those assumptions are exactly the ambient-authority model Cathedral exists to reject.
+Every new OS faces heavy pressure to "just run Linux apps." A Linux binary brings far more than a handful of syscalls. It brings an entire world model: ambient authority (uid and root), a global mutable filesystem, `fork`/`exec` processes, signals, `/proc`, and the assumption that any path is reachable. Systems that build Linux compatibility natively (WSL1, microkernels with a Linux personality) get colonized by it: running those apps faithfully forces the host to honor the very ambient-authority model Cathedral exists to reject.
 
 ## The Cathedral Model
 
-Cathedral takes a named **stance** on legacy software rather than letting a default accrete. The governing rule: native apps are the new model, and legacy apps live in an isolated compatibility box. Legacy execution is a tenant, sandboxed behind the capability and component models ([[security_policy_and_sandboxing]], [[component_model]]), never a privileged peer of native components. The box translates a legacy app's ambient-authority expectations into a finite set of granted capabilities. Anything it cannot be granted, it cannot have. Software that demands root (installers, init systems, package managers, a whole distro image) is handed authority over a synthetic system realm ([[filesystem_as_database]]). It is god of a fabricated world while holding no real root. Its privileged writes hit its overlay, and its real authority is the enumerated capability set the box was granted. The legacy contract must never leak outward to become the contract native apps see.
+Cathedral takes a deliberate **stance** on legacy software instead of letting defaults creep in. Native apps use Cathedral's model; legacy apps run inside an isolated compatibility box. A legacy box is a sandboxed tenant under the component and capability models ([[security_policy_and_sandboxing]], [[component_model]]), never a privileged peer. It translates a legacy app's ambient expectations into a finite set of granted capabilities; anything not granted is absent. Software that demands root (installers, init systems, package managers, whole distro images) gets authority over a synthetic system realm ([[filesystem_as_database]]): it rules a fabricated world with zero real root. Its privileged writes hit its overlay, and its real reach stops at the box's granted capabilities. The legacy contract never leaks out to native apps.
 
 ### The decided mechanism
 
-The options in the next section are not a menu to pick one from. They are points on a single dial: how much of the foreign world the box must fake. The common case is a **light sandbox**. It runs the binary directly and fakes only what it touches: a capability-scoped filesystem, which is scratch by default with real folders appearing only where granted through the standard picker-as-authority UX ([[human_permission_ux]]), and a granted, scopeable network capability. That covers a lot: CLI tools, servers, many GUI apps. What it cannot fake cleanly (exotic syscalls, direct devices, specific kernel features) escalates up the same dial to a **full VM** that fakes an entire kernel. It is one mechanism with more or less of the world synthesized. The tension resolves as ambient inside, capability-bounded outside. The guest is god of its fabricated world but reaches only the enumerated capabilities the box holds.
+The options below are not separate architectures; they sit on one dial measuring how much of the foreign world the box fakes. The default is a **light sandbox** that runs the binary directly and fakes only what it touches: a scratch filesystem by default, exposing real folders only when granted through the standard picker-as-authority UX ([[human_permission_ux]]), plus a scoped network capability. That covers CLI tools, servers, and many GUI apps. When an app needs exotic syscalls, direct devices, or specific kernel features, it turns the same dial up to a **full VM** that fakes an entire kernel. Either way, the rule holds: ambient inside, capability-bounded outside. The guest rules its synthetic world while reaching only the capabilities the box holds.
 
-None of it is a special subsystem. A legacy box is the recursive-provider and synthetic-device pattern ([[capability_model]], [[driver_model]]) applied to a whole foreign OS. A confined component provides a fake filesystem, network, and devices to its guest, and is itself one ordinary component with a capability manifest. The box is a bridge, not a home. LLM-cheap porting and reverse engineering move apps onto the native path over time, shrinking reliance on it.
+No special subsystem is needed. A legacy box applies the recursive-provider and synthetic-device pattern ([[capability_model]], [[driver_model]]) to a foreign OS: an ordinary confined component with a capability manifest serves a fake filesystem, network, and devices to its guest. The box is a bridge, not a permanent home. Cheap LLM-assisted porting and reverse engineering move apps onto native Cathedral over time.
 
 ## Concerns & Design Space
 
-The stance is a choice among consequences, not a free menu.
+Each stance trades isolation against adoption:
 
-- **No legacy compatibility.** Cleanest model, hardest adoption. Everything is rewritten native, and Cathedral is purely the new world.
-- **Linux syscall compatibility.** Broadest app catalog and the highest colonization risk. Done natively, it pulls the whole ambient world model in.
-- **WASM-like app target.** A capability-friendly sandbox by construction. It aligns with the authority model but needs a porting story.
-- **Browser-first / web app model.** Leans on the web as the runtime ([[web_integration]]). Large existing catalog, capability-shaped surface.
-- **VM / container compatibility.** The isolation and namespacing a container needs is native (a synthetic realm plus a scoped capability set, [[filesystem_as_database]]), so what remains is emulating the foreign ABI inside the box. Strong isolation, but the legacy world stays coarse and opaque to the authority graph unless the box attributes its internal accesses.
-- **Remote app streaming.** The legacy app runs elsewhere and Cathedral renders it. Maximal isolation, network-dependent.
-- **A compatibility subsystem.** One isolated box that hosts a legacy personality as an ordinary, sandboxed Cathedral component.
+- **No legacy compatibility.** Cleanest model, hardest adoption; everything is rewritten natively.
+- **Linux syscall compatibility.** Broadest app catalog, highest colonization risk if done natively because it imports the ambient world model.
+- **WASM-like app target.** Capability-friendly sandbox aligned with Cathedral's authority model, but requires porting.
+- **Browser-first / web app model.** Uses the web as the runtime ([[web_integration]]): large catalog and capability-shaped surface.
+- **VM / container compatibility.** Cathedral already provides container isolation natively (a synthetic realm plus scoped capabilities, [[filesystem_as_database]]), leaving only foreign ABI emulation inside the box. Isolation is strong, though the guest stays coarse and opaque in the authority graph unless the box attributes internal accesses.
+- **Remote app streaming.** Run the legacy app elsewhere and render it on Cathedral: maximum isolation, network-dependent.
+- **A compatibility subsystem.** Run a legacy personality inside an isolated box as an ordinary sandboxed Cathedral component.
 
-The safe pattern across all of these: the legacy box is isolated, its authority is enumerated, and the platform contract native apps depend on stays the new model. Legacy compatibility must not become the platform contract.
+Across every option, the rule stays the same: isolate the legacy box, enumerate its capabilities, and keep Cathedral's native contract intact.
 
-- **Zero value.** A zero capability set is the safest legal box ([[omega_substrate]]). The legacy tenant is granted nothing, so its synthetic root reaches no real resource and every privileged action lands inertly on its own overlay. This is the valid-empty shape and the default the box starts from. Each real authority is added by a grant, never ambient.
+- **Zero value.** A zero capability set is the safest legal box ([[omega_substrate]]). With nothing granted, the guest's synthetic root touches no real resource and every privileged write lands harmlessly in its overlay. Every real authority arrives through an explicit grant, never ambiently.
 
 ## Key Questions
 
-- Where does the dial's knee sit? The stance is the continuum above, from light sandbox to full VM, not a single picked option. The residue is how much a light sandbox can fake before an app must escalate to a full VM.
-- What is the authority bridge? How does an enumerated set of capabilities get presented to legacy code, inside the box, as the ambient world it expects?
-- How visible is a legacy box in the authority graph: one opaque node, or can its internal accesses be attributed?
+- Where does the dial's knee sit? Compatibility spans a continuum from light sandbox to full VM; the open tuning point is how much a light sandbox fakes before escalating to a full VM.
+- How does the authority bridge work? Present an enumerated set of held capabilities inside the box as the ambient world legacy code expects.
+- How visible is a legacy box in the authority graph? One opaque node, or can the box attribute its internal accesses?
 
 ## Omega Leverage
 
-- Reach plus boundary make the compatibility box a `boundary` provider with a hard service-reach ceiling, so its blast radius is a compiler-checked fact.
-- Capabilities as values let the box receive exactly the authority it is granted and nothing ambient, even while emulating an ambient API internally.
-- The component model and sandboxing host the box as an ordinary isolated tenant.
-- Omega or Cathedral may need an **authority-shim** layer that maps a frozen legacy syscall surface onto held capabilities without re-exporting ambient authority.
+- Reach and boundaries make the compatibility box a `boundary` provider with a compiler-checked service-reach ceiling.
+- Capabilities as values give the box only its granted authority and nothing ambient, even while emulating an ambient API inside.
+- The component and sandboxing models host the box as an ordinary isolated tenant.
+- Omega or Cathedral may need an **authority-shim** layer that maps a frozen legacy syscall surface onto held capabilities without leaking ambient authority.
 
 ## Open Questions
 
-- How faithfully must the box emulate Linux semantics? Authority leakage is not the open part, since the box's outward reach is its enumerated capability set: ambient inside, capability-bounded outside. Behavioral fidelity is an emulation-quality problem, not an authority one, and the level required is open.
-- Does the web app model ([[web_integration]]) make a native Linux personality unnecessary, letting Cathedral refuse it outright?
+- How faithfully the box must emulate Linux semantics. Authority leakage is not in question, since the box's outward reach is its enumerated capability set (ambient inside, capability-bounded outside). Behavioral fidelity is an emulation-quality trade-off, and the required bar stays open.
+- Whether the web app model ([[web_integration]]) makes a native Linux personality unnecessary, letting Cathedral decline it altogether.
 
 ## Related
 - [[vision_and_non_goals]] — the non-goal: Cathedral is not a Unix.

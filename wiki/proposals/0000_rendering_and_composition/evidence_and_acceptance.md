@@ -1,91 +1,91 @@
 # Rendering evidence, conflicts and acceptance
 
-The Rust lab measures narrow mechanisms. It does not implement the proposed
-retained scene, resource service or GPU presentation architecture.
+The Rust lab tests narrow mechanisms. It does not implement the proposed
+retained scene, resource service, or GPU presentation stack.
 
 Status: supporting evidence for [rendering and composition](../0000_rendering_and_composition.md).
-This page owns the evidence boundary and acceptance criteria. Owner-level choices
-remain in the linked decision queue rather than being duplicated here.
+This page tracks what is tested today and what acceptance requires; open owner
+decisions live in the linked queue rather than being copied here.
 
 ## Existing evidence
 
 | Mechanism | Evidence | What it does not establish |
 | --- | --- | --- |
-| Copied drawing requests and shared pixel input | [Rust display contract](../../../source-rs/platform/contracts/display/display.rs), [provider](../../../source-rs/platform/services/display/surface/surface.rs) | Production drawing vocabulary, retained resources or frame atomicity |
-| Private pages, sealing and accepted readers | [Page contract](../../../source-rs/kernel/contracts/memory.rs), [runtime wrappers](../../../source-rs/platform/libraries/user-runtime/memory/memory.rs) | General multi-reader delegation, revocable live borrows or GPU fences |
-| Bounded retained scenes and connection-scoped drawing | [Two-client compositor experiment](../../../source-rs/distribution/lab/compositor/README.md) | Cross-process Matrix delegation, protected output, general resource custody or tear-free presentation |
-| Separate host/child processes with root-resolved clips and no ancestor pixel buffers | [Persistent session experiment](../../../source-rs/distribution/lab/compositor/SESSION.md) | Arbitrary Matrix graphs/effects, resource residency, general delegation or GPU presentation |
-| Flattened leaves versus ancestor copies | [Rendering investigation](../../../source-rs/distribution/lab/rendering/README.md) | Real nested Matrix IPC, arbitrary effects, alpha or GPU performance |
-| Checked row spans and native stores | Same investigation's host tests and QEMU bounds probe | Native sub-page isolation or proof-carrying admission |
-| Handle and peer lifetime failures | [Memory fixture](../../../source-rs/distribution/lab/memory/main.rs) | Persistent principal accounting, retained cache eviction or asynchronous resource loading |
+| Copied drawing requests and shared pixel input | [Rust display contract](../../../source-rs/platform/contracts/display/display.rs), [provider](../../../source-rs/platform/services/display/surface/surface.rs) | Production drawing ops, retained resources, or atomic frames |
+| Private pages, sealing and accepted readers | [Page contract](../../../source-rs/kernel/contracts/memory.rs), [runtime wrappers](../../../source-rs/platform/libraries/user-runtime/memory/memory.rs) | Multi-reader delegation, revocable live borrows, or GPU fences |
+| Bounded retained scenes and connection-scoped drawing | [Two-client compositor experiment](../../../source-rs/distribution/lab/compositor/README.md) | Cross-process Matrix delegation, protected output, general resource lifetimes, or tear-free display |
+| Separate host/child processes with root-resolved clips and no ancestor pixel buffers | [Persistent session experiment](../../../source-rs/distribution/lab/compositor/SESSION.md) | Arbitrary Matrix graphs/effects, cache residency, general delegation, or GPU output |
+| Flattened leaves versus ancestor copies | [Rendering investigation](../../../source-rs/distribution/lab/rendering/README.md) | Nested Matrix IPC, arbitrary effects, alpha blending, or GPU speed |
+| Checked row spans and native stores | Same investigation's host tests and QEMU bounds probe | Sub-page native isolation or proof-carrying admission |
+| Handle and peer lifetime failures | [Memory fixture](../../../source-rs/distribution/lab/memory/main.rs) | Persistent principal accounting, cache eviction, or async resource loads |
 
-The rendering investigation records host byte counts, timing scope and guest
-mapping/IPC counters. Its repeated opaque quadrant workload cannot support a
-general desktop performance claim. Measurements and reproduction commands stay
-with that fixture so this proposal does not become a second benchmark ledger.
+The rendering investigation logs host byte counts, timing bounds, and guest
+mapping/IPC counters. Its repeated opaque-quadrant test cannot justify general
+desktop speed claims. Keep numbers and commands next to that fixture rather
+than duplicating them here.
 
 ## Design conflicts
 
 | Existing position | Conflict or unresolved seam | Decision owner |
 | --- | --- | --- |
-| Commands and completed images are both accepted | Implement prepared-resource validation, bounded drawing and isolated preparation without requiring app-side rasterization | [Accepted drawing boundary](../../spec/human_surface/rendering.md#drawing-commands-and-completed-images) |
-| Recursive compositor receives frames and presents a result upward | Forwarding scenes/resources needs delegated authority and host interception without mandatory intermediate images | [Scene submission](scene_submission.md#authority-through-the-host-chain); protocol acceptance evidence below |
-| Hardware-separated programs submit commands or their own images | Row partitioning is internal renderer work, not cross-process sub-page write authority | [Final target writers](../../spec/human_surface/rendering.md#final-target-writers) |
-| Revocation wording allows redeemed operations to finish | Accepted mappings and queued GPU work can outlive a producer or a request to stop | [Endpoint and accepted-lease lifetime](../../../OWNER_QUESTIONS.md#endpoint-transport-and-revocation-of-pending-ipc) |
-| Resource costs are bounded; shared backing and derived caches need clear ownership | Shared pages must not lose their owner after sharing or producer exit, and derived caches cannot grow unbounded | [Bounded retention and work](../../spec/human_surface/rendering_resources.md#bounded-retention-and-work) |
-| Heavy GPU service is optional and contained; trusted output remains available | Accelerating the common renderer changes the output trust/recovery dependencies | [Execution and presentation](execution_and_presentation.md#presentation-and-protected-output); device-profile evidence below |
+| Commands and completed images are both accepted | Validate prepared resources and bounded drawing without forcing apps to rasterize | [Accepted drawing boundary](../../spec/human_surface/rendering.md#drawing-commands-and-completed-images) |
+| Recursive compositor receives frames and presents a result upward | Forward scenes/resources with delegation and host interception without mandatory parent buffers | [Scene submission](scene_submission.md#authority-through-the-host-chain); acceptance evidence below |
+| Hardware-separated programs submit commands or their own images | Row splitting is internal renderer work, never cross-process sub-page write access | [Final target writers](../../spec/human_surface/rendering.md#final-target-writers) |
+| Revocation wording allows redeemed operations to finish | Accepted mappings and queued GPU work can outlive a producer or stop request | [Endpoint and accepted-lease lifetime](../../../OWNER_QUESTIONS.md#endpoint-transport-and-revocation-of-pending-ipc) |
+| Resource costs are bounded; shared backing and derived caches need clear ownership | Shared pages must keep an owner after producer exit, and derived caches must stay bounded | [Bounded retention and work](../../spec/human_surface/rendering_resources.md#bounded-retention-and-work) |
+| Heavy GPU service is optional and contained; trusted output remains available | Accelerating the common renderer changes display trust and recovery dependencies | [Execution and presentation](execution_and_presentation.md#presentation-and-protected-output); device-profile evidence below |
 
-These links identify questions, not exemptions from existing authority rules.
-Replaceable chrome and protected outer recovery are now governed by the accepted
-[compositor and seat contract](../../spec/human_surface/compositor_and_seat.md).
-The separate [focus](../../spec/human_surface/focus_routes.md),
-[presentation](../../spec/human_surface/rendering.md) and
-[resource](../../spec/human_surface/rendering_resources.md) contracts now own
-their accepted boundaries. Detailed drawing, cache and device choices remain proposed.
+These links point to open questions, not exceptions to authority rules.
+Replaceable chrome and protected recovery live in the accepted
+[compositor and seat contract](../../spec/human_surface/compositor_and_seat.md);
+[focus](../../spec/human_surface/focus_routes.md),
+[presentation](../../spec/human_surface/rendering.md), and
+[resource](../../spec/human_surface/rendering_resources.md) contracts own their
+accepted boundaries. Drawing ops, caching, and GPU details stay proposed.
 
 ## Acceptance evidence
 
-Each accepted slice needs a bounded contract and evidence for its own guarantees.
-A software scene protocol can be evaluated before a GPU backend; that acceptance
-would not establish GPU import, scanout or device-failure claims.
+Each slice needs a clear spec and matching tests. We can accept a software
+scene protocol before any GPU backend, without claiming GPU import, scanout, or
+device-reset coverage.
 
 | Slice | Required evidence before its guarantees are claimed |
 | --- | --- |
-| Scene publication | Atomic invalid-batch rejection, stale revisions, bounded graph validation and resource generations |
-| Nested authority | Parent clip/transform composition, forbidden sibling references, host interception and protected-layer denial across real IPC |
-| Resource custody | Publication immutability, producer/reader death, delayed completion, stale providers and release only after the final actual user |
-| Demand loading | Slow, failing and malicious providers cannot block unrelated output; missing-resource policy is observable and tested |
-| Accounting | Large granted workloads succeed; metadata floods, pinned-byte retention, cache growth and parent-budget evasion remain bounded |
-| Text/images | Specified shaping/raster responsibilities, representative scripts and sizes, malformed assets and decoded-size limits |
-| Software rendering | Equivalent pixels across nesting, retained updates, clipping, transparency and defined intermediate effects |
-| GPU/presentation | Supported import formats/devices, completed-image reuse, actual copy/upload counts, scanout eligibility, protected output and device-failure custody |
+| Scene publication | Atomic bad-batch rejection, stale revisions, bounded graph checks, and resource generations |
+| Nested authority | Parent clip/transform math, blocked sibling refs, host interception, and protected-layer denial over real IPC |
+| Resource custody | Immutable publication, producer/reader crashes, slow completion, stale providers, and release only after the last reader |
+| Demand loading | Slow, broken, or hostile providers cannot stall other output; missing-resource handling is visible and tested |
+| Accounting | Big granted workloads run; metadata floods, pinned-byte leaks, cache growth, and parent-budget bypasses stay capped |
+| Text/images | Clear shaping/raster roles, varied scripts and sizes, corrupt assets, and decoded-size caps |
+| Software rendering | Matching pixels across nesting, retained updates, clips, alpha, and group effects |
+| GPU/presentation | Supported import formats, image reuse, actual copy/upload counts, scanout rules, protected output, and device-loss recovery |
 
-Budgets and fallback semantics need owner acceptance before conformance is
-meaningful. Candidate example limits are not universal product ceilings.
+Budgets and fallback behavior need owner sign-off before conformance tests mean
+anything. Example limits here are not universal ceilings.
 
 ## Experiments that discriminate between choices
 
-Useful comparisons include a mostly static editor, a scrolling document, an
-animated image view, and a custom-rendered full-frame producer. Vary Matrix depth
-without changing visible content. Add a subtree opacity/effect case to expose
-when an intermediate image is actually necessary.
+Good test cases: a mostly static editor, a scrolling document, an animated
+image view, and a full-frame custom renderer. Vary Matrix depth without
+changing pixels, and add a subtree opacity/effect case to show when an
+intermediate buffer is actually needed.
 
-Record metadata bytes, pixel copies, uploads, allocated and pinned bytes, cache
-hits, derived storage, IPC deliveries, CPU/GPU work and presentation latency.
-Include idle cost and missed deadlines. Compare cold assets with warm caches and
-large grants with backpressure. Host CPU timing is not a GPU or scanout benchmark.
+Log metadata bytes, pixel copies, uploads, allocated and pinned bytes, cache
+hits, derived memory, IPC messages, CPU/GPU time, and presentation latency —
+including idle cost and missed deadlines. Compare cold assets vs. warm caches
+and large grants vs. backpressure. Host CPU times are not GPU or scanout
+benchmarks.
 
-These are evaluation criteria, not a second execution board or a commitment to
-implement every experiment before choosing an initial bounded slice.
+These are evaluation guides, not a second task board or a rule that every
+experiment must run before shipping an initial slice.
 
 ## Documentation changes on acceptance
 
-Accepted rendering behavior belongs in `spec/human_surface/rendering.md`, with
-authority, IPC and compositor/seat rules reconciled in their respective owners.
-Machine-readable contracts own the selected encodings. Update the graphics and
-windowing rationale in the same change, particularly the text-placement conflict.
-Implementation coverage remains independent of specification coverage.
+Move accepted rules into `spec/human_surface/rendering.md`, updating authority,
+IPC, and compositor/seat specs to match. Put wire formats in machine-readable
+contracts, and update the graphics and windowing docs (especially text
+placement) in the same change. Spec status stays separate from implementation
+status.
 
-Remove resolved owner questions after their answers have a contract owner.
-Remove incorporated proposal sections or the full proposal when superseded.
-Keep benchmark reports and code-level limitations beside their implementations.
+Delete resolved owner questions once their specs land, and remove superseded
+proposal text. Keep benchmark data and code limits next to the code.

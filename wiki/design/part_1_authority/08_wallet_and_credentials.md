@@ -4,68 +4,65 @@
 
 ## The Legacy Model
 
-Today's credentials leak and overshare by default. Passwords are reused across services, so one breach cascades and every service that holds your password can impersonate you to others. Proving a single fact means handing over the whole document: you show an entire driver's license to prove you are over twenty-one. A payment is a card number you hand to every merchant, replayable and stored in a thousand databases. And the same identity, the same email, the same account, is presented everywhere, so services correlate you across contexts effortlessly. Recent work helps in pieces: passkeys make per-site keys normal, mobile driver's licenses and verifiable credentials enable selective disclosure, and platform wallets hold payment and identity in a secure element. But these are bolted onto operating systems that do not model a credential as a scoped operation, and each wallet tends to be a vendor silo rather than an OS primitive.
+Today's credentials leak and overshare by default. Reused passwords cascade across breaches; proving you are over twenty-one exposes your entire driver's license; payment cards hand reusable numbers to every merchant; and one shared email or account lets services link you everywhere. Passkeys, mobile IDs, and secure-element wallets fix pieces, but stay bolted onto OSes as vendor silos instead of native scoped operations.
 
 ## The Cathedral Model
 
-A wallet item is a **held credential**, modeled as an operation-capability over a sealed, hardware-backed secret. This is the same inversion as the keychain ([[secrets_and_keys]]): you never hold or hand over the secret, you present a scoped, minimal proof. Three principles shape it.
+A wallet item is a **held credential**: an operation-capability over a sealed, hardware-backed secret ([[secrets_and_keys]]). You never hand over bytes; you present a minimal proof built on three rules:
 
-First, **operation, not bytes.** Presenting an identity, signing a challenge, or authorizing a payment is an operation against a secret held in hardware. The private key, the card number, and the identity document never leave it. The relying party gets a proof, never the material.
+- **Operation, not bytes.** Signing a challenge, presenting an ID, or paying executes inside hardware. Keys, card numbers, and documents stay sealed; verifiers receive only proofs.
+- **Minimal disclosure.** Presentations prove only the needed predicate (over twenty-one, valid ticket, spending cap) via selective disclosure or predicate proofs — capability attenuation ([[capability_lifecycle]]) applied to identity claims.
+- **Unlinkable per-relationship identity.** Each relying party sees a fresh pseudonymous principal by default ([[identity_and_principals]]), blocking cross-service correlation. The gesture chooses between "a new pseudonym" and "your stable identity for X", and warns when a verifier refuses unlinkability ("this verifier requires a stable identity; you will be correlatable here.").
 
-Second, **minimal disclosure.** A presentation proves the predicate the verifier needs (over twenty-one, holds a valid ticket, authorized to pay at most a stated amount) without revealing the data behind it, through verifiable-credential presentation and predicate proofs. This is attenuation ([[capability_lifecycle]]) applied to identity claims: present the narrowest fact, and hold back the document.
+The disclosure ladder runs from operation-not-bytes → selective attribute disclosure → zero-knowledge predicates with unlinkability. How far commodity secure elements reach is open (see Key Questions).
 
-Third, **unlinkable per-relationship identity.** By default a distinct pseudonymous principal ([[identity_and_principals]]) is presented to each relying party, the way passkeys are per-site and relay addresses hide a real one, so two services cannot correlate you across contexts. One face per relationship is the default, and a single stable identity across services is the exception you opt into. The gesture picks between "a new pseudonym" and "your stable identity for X". A verifier that demands a stable identifier defeats unlinkability by policy, and the gesture says so: "this verifier requires a stable identity; you will be correlatable here." That is a legibility fact, not a mechanism gap.
+Wallet attestation is deliberately different from machine attestation Cathedral refuses elsewhere: presenting a minimal claim you chose on your trusted path empowers you; remote parties attesting your machine state against your will disempowers the owner ([[security_policy_and_sandboxing]]). Cathedral provides the first and refuses the second.
 
-The disclosure gradient runs from operation-not-bytes, through attribute-selective disclosure, to zero-knowledge derived predicates with unlinkability. How far up that gradient commodity secure elements reach is an open cryptographic question (see Key Questions).
-
-This chapter draws a line, because the wallet uses signing and attestation while Cathedral elsewhere declines attestation. The two are different. A wallet presentation is you proving a claim you chose to disclose, minimally and on your own trusted path, which is empowering. The thing Cathedral declines is a remote party attesting your machine's state against your will, which is owner-disempowering ([[security_policy_and_sandboxing]]). The OS provides the first and refuses the second, and the distinction is who proves what to whom: you presenting a minimal claim, versus a stranger verifying your device.
-
-Every presentation happens on the compositor's trusted path ([[human_permission_ux]], [[windowing_and_compositor]]): you see and approve exactly what is disclosed, the requesting app or site receives only the scoped proof, and neither can spoof the consent or extract more than was approved.
+Every presentation runs on the compositor's trusted path ([[human_permission_ux]], [[windowing_and_compositor]]): you approve exactly what is disclosed, and apps see only the resulting proof.
 
 ## The decided mechanism
 
-The wallet is the **Warden** ([[secrets_and_keys]]) pointed at credentials, and "Warden" is an interface, not a privileged program.
+The wallet is simply the **Warden** ([[secrets_and_keys]]) holding credentials — and "Warden" is an interface, not a privileged program.
 
-A Warden is a generic key-manager role, and implementations are distinguished by backing store. Any component implementing the Warden contract, the operation-not-bytes surface (`sign`, `decrypt`, `present`, `attenuate`), is a Warden. They differ only in what backs the key store: **hardware-backed** (the root Warden, over the secure element), **software-backed** (a per-Matrix Warden, keys in its own realm), **synthesized** (a sandbox Warden serving contained credentials), or a **remote HSM**. This is the tier-2 pattern of frozen interface and open implementation ([[governance_and_extension_boundaries]]). The root Warden is not blessed. It is special only in holding the secure-element device capability, as the secure element's manager, the way a driver holds its device cap ([[driver_model]]), and it is replaceable like any component. A child holds a capability to a Warden, whichever one its host forwarded or synthesized, and talks to it through the interface without knowing the implementation. Forward gives real hardware keys; synthesize gives contained per-world credentials. Forwarding is direct by default, so the Matrix gate-keeps and can revoke but is not a per-operation middleman.
+Any component implementing the operation-not-bytes contract (`sign`, `decrypt`, `present`, `attenuate`) is a Warden, differing only by backing store: **hardware-backed** (root Warden over the secure element), **software-backed** (per-Matrix realm keys), **synthesized** (sandbox fakes), or **remote HSM**. This is tier-2 frozen interface, open implementation ([[governance_and_extension_boundaries]]). The root Warden is not blessed; it simply holds the secure-element device capability like any driver ([[driver_model]]) and swaps normally. Children talk to whichever Warden their host forwarded (real hardware keys, directly after grant so the Matrix stays off the hot path) or synthesized (contained fakes).
 
-The OS holds and presents credentials; it does not issue them. Issuer, holder, and verifier are principals. Issuers are the ecosystem (governments, banks, venues), the issuer's signature travels with the credential so it is offline-verifiable, and the OS's role is the Warden plus trusted-path presentation.
+Cathedral holds and presents credentials; ecosystem issuers (governments, banks, venues) issue them. Because the issuer's signature travels with each credential, verification works offline.
 
-Agents hold operation-caps, never keys, so a credential leak is not mitigated but impossible: leaking requires holding. An agent needing a credential holds `Capability<Credential::Present(scope)>` or `Payment::Authorize(limit, payee)`: an attenuated operation, never the bytes. A fully prompt-injected, adversarial model cannot leak the credential because it never holds it. It only wields a bounded capability redeemed at the Warden, and the secret never enters the agent's memory ([[agents_as_principals]]). The effect is bounded by the attenuation plus the human gate: a **WYSIWYS gesture** for a high-stakes presentation ("present your ID to X?"), or a leased, ceilinged cap for autonomy, the credential analog of the payment virtual-card.
+Agents hold operation-caps (`Capability<Credential::Present(scope)>`, `Payment::Authorize(limit, payee)`), never raw keys, making credential exfiltration impossible even under full prompt injection ([[agents_as_principals]]). Effect stays bounded by attenuation plus either a **WYSIWYS gesture** ("present your ID to X?") or a leased spending ceiling (a virtual card).
 
 ## Concerns & Design Space
 
-- **Credential as operation-capability.** A payment method, an identity document, a passkey, a ticket, or a key is a scoped operation (present, sign, pay) over a hardware-sealed secret, never the secret itself ([[secrets_and_keys]]).
-- **Minimal disclosure.** A presentation proves the verifier's predicate (an age threshold, a membership, a spending limit) without revealing the underlying attributes, via verifiable credentials and predicate or zero-knowledge proofs, so the claim is revealed and the data held back.
-- **Unlinkable per-relationship identity.** A distinct pseudonymous principal per relying party by default ([[identity_and_principals]]), so credentials presented to different services do not correlate, and a stable cross-service identity is opt-in.
-- **Payment as a scoped operation.** A payment authorizes at most a stated amount to a named payee, one-shot or leased, as a tokenized operation rather than a reusable card number, so a compromised merchant cannot replay it.
-- **Issuer, holder, verifier.** A verifiable credential is issued by an authority, held by the user, and presented to a verifier. These are three principals, and the issuer's signature makes the claim checkable offline. Revoking a credential is a graph and revocation-list operation ([[capability_lifecycle]]).
-- **The good-versus-bad attestation line.** User-controlled, consensual, minimal claim presentation is provided; machine-state attestation to a gatekeeper is declined ([[security_policy_and_sandboxing]]). The wallet is the empowering half of attestation.
-- **Presentation on the trusted path.** Disclosure is approved on the OS trusted path, so the requester sees only the scoped proof and cannot spoof the consent or read more than was granted ([[human_permission_ux]]).
-- **Offline presentation.** An identity or a ticket is held locally and verifiable without the issuer online, because the issuer's signature travels with the credential.
-- **Recovery and rotation.** Losing the device or a credential must be recoverable without a backdoor, and a per-relationship identity must rotate without orphaning what it established ([[secrets_and_keys]], [[identity_and_principals]]).
-- **Cross-device sync.** The wallet syncs as sealed, content-addressed data ([[filesystem_as_database]]). The secret stays hardware-bound per device or is re-provisioned, never synced in the clear.
-- **Zero value.** A zero credential is the fail-safe sentinel (shape 4 in [[omega_substrate]]). Presenting it yields a clearly invalid proof that a verifier rejects, never a forged credential or a silent success.
+- **Credential as operation-capability.** Payments, IDs, passkeys, tickets, and keys are all scoped operations over sealed hardware secrets ([[secrets_and_keys]]).
+- **Minimal disclosure.** Verifiable credentials and predicate/ZK proofs expose only the requested fact.
+- **Unlinkable per-relationship identity.** Distinct pseudonyms per verifier by default; stable cross-service identity is opt-in ([[identity_and_principals]]).
+- **Payment as a scoped operation.** Tokenized amount- and payee-bound operations prevent merchant replay.
+- **Issuer, holder, verifier.** Three distinct principals; issuer signatures allow offline checks, and revocation uses graph and revocation lists ([[capability_lifecycle]]).
+- **The good-versus-bad attestation line.** User-controlled claim presentation is built in; remote machine-state gatekeeping is declined ([[security_policy_and_sandboxing]]).
+- **Presentation on the trusted path.** Consent cannot be spoofed, and callers see only the approved proof ([[human_permission_ux]]).
+- **Offline presentation.** Carried issuer signatures verify without contacting the issuer.
+- **Recovery and rotation.** Lose-device recovery works without a backdoor, and per-relationship keys rotate cleanly ([[secrets_and_keys]], [[identity_and_principals]]).
+- **Cross-device sync.** Wallets sync as sealed content-addressed state ([[filesystem_as_database]]); hardware keys stay per-device or re-provision, never sync in the clear.
+- **Zero value.** A zero credential fails safe (shape 4 in [[omega_substrate]]): presenting it produces an invalid proof verifiers reject.
 
 ## Key Questions
 
-- Which predicate and zero-knowledge proofs are practical on commodity secure elements? The disclosure gradient is fixed (operation-not-bytes, then attribute-selective disclosure, then ZK derived predicates plus unlinkability); how far up it commodity hardware reaches is the open cryptographic question. The primitive landscape (an algebraic Tier-A menu versus a general zkVM Tier-B, with the secure element as the crux) is captured in [zk_credential_primitives](../../speculation/zk_credential_primitives.md) as a future avenue beyond initial release.
-- What is the OS's role relative to issuers? It holds and presents; it does not issue.
-- How is a credential recovered without a backdoor? The shape is the `secrets_and_keys` reset-not-restore plus disclosed escrow. The wallet-specific cryptography is open, together with first-pin.
-- Where does unlinkability break? At a verifier that demands a stable identifier, which the gesture surfaces to the user.
+- Which predicate and ZK proofs fit on commodity secure elements? [zk_credential_primitives](../../speculation/zk_credential_primitives.md) maps the algebraic Tier-A vs. zkVM Tier-B landscape beyond initial release.
+- What is the OS's role relative to issuers? Hold and present; never issue.
+- How do credentials recover without a backdoor? Reset-not-restore plus disclosed escrow from `secrets_and_keys`; wallet crypto stays parked with first-pin.
+- Where does unlinkability break? At verifiers demanding a stable ID, surfaced in the gesture.
 
 ## Omega Leverage
 
-- A credential is a capability plus domain (`Credential::Present`, `Payment::Authorize(limit, payee)`), so minimal disclosure is attenuation and the whole authority model applies with no new machinery ([capabilities chapter](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
-- The secret operation is a boundary provider backed by the secure element, the same as a signing key ([[secrets_and_keys]]).
-- A verifiable credential and its presentation use ordinary numbered schemas under selected wire codecs, so they cross boundaries and verify across versions ([wire protocols](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#wire-protocols)).
-- Issuer, holder, and verifier are principals ([[identity_and_principals]]); the issuer's signature is a provenance edge.
-- Omega does not define predicate-proof or verifiable-credential protocols; those are Cathedral and ecosystem structure over the capability and secret primitives.
+- Credentials are capabilities plus domains (`Credential::Present`, `Payment::Authorize(limit, payee)`), so minimal disclosure is ordinary attenuation ([capabilities chapter](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
+- Secure-element operations use the same boundary provider model as [[secrets_and_keys]].
+- Numbered schemas and wire codecs carry versioned credentials and presentations ([wire protocols](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#wire-protocols)).
+- Issuer, holder, and verifier are principals ([[identity_and_principals]]) linked by provenance edges; predicate-proof protocols live above Omega.
 
 ## Open Questions
 
-- How should the gesture default between "a new pseudonym" and "your stable identity for X" so that stable login is not awkward? Per-relationship pseudonym is the default and a stable identity is opt-in per the identity model. The residual is a UX-default question, not a mechanism gap.
-- What is the minimum issuer trust root? It reduces to the same cold-trust and first-pin question as boot ([[boot_and_trust_chain]]) and needs the cryptography and security expert.
-- Can an org-issued credential avoid cross-context correlation? The org issues a work credential presented per relationship. Because the org sees only its own presentations (the ceiling-intersection plus per-relationship identity, [[multi_user_and_org_control]]), it cannot correlate your personal contexts.
+- How should the gesture default between "a new pseudonym" and "your stable identity for X" without making stable logins clumsy?
+- What is the minimum issuer trust root? Same cold-trust/first-pin problem as [[boot_and_trust_chain]].
+- Can org-issued credentials avoid cross-context correlation? Yes: work presentations stay scoped to the work ceiling, so the org never sees personal contexts ([[multi_user_and_org_control]]).
 
 ## Related
 - [[secrets_and_keys]] — the operation-not-bytes credential model the wallet is the user-facing face of.

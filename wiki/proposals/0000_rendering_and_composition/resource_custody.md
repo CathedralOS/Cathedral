@@ -1,76 +1,75 @@
 # Derived rendering resources and residency policy
 
 The accepted [resource contract](../../spec/human_surface/rendering_resources.md)
-owns image identity/access, local sharing, remote uploads, retirement and safe
+covers image identity, local sharing, remote uploads, retirement, and safe
 reclamation. The [presentation contract](../../spec/human_surface/rendering.md)
-owns demand and backend boundaries. This proposal records the remaining internal
-cache and acquisition design notes; it does not replace those accepted rules.
+covers demand and backend boundaries. This page holds remaining internal cache
+and loading notes; it does not override those specs.
 
 ## Demand acquisition alternatives
 
-A registered resource need not immediately decode or pin every byte. A renderer
-could asynchronously acquire a supported version, region, tile or resolution
-through its supplied provider. A compatible local provider could supply a backing
-lease; another could upload a representation. Exact acquisition/residency promises
-remain to be chosen.
+Registering a resource does not mean decoding or pinning every byte right away.
+A renderer can load a needed version, tile, or resolution asynchronously from
+its provider — via a read lease locally, or an upload remotely. Exact loading
+and caching guarantees are not settled yet.
 
-The accepted [missing-resource rule](../../spec/human_surface/rendering_resources.md#unavailable-resources-and-submission-results)
-skips unavailable draws, continues unrelated rendering and reports misses against
-the exact submission. Slow providers do not indefinitely block final drawing.
-Hosts may explicitly supply authorized fallback content, but the renderer does not
-silently substitute it. Active acquisitions retain backing through completed use.
-Remote silence is not confirmed death; available local copies retain their own
-authority and lifetime.
+Under the accepted [missing-resource rule](../../spec/human_surface/rendering_resources.md#unavailable-resources-and-submission-results),
+the renderer skips missing draws, keeps rendering everything else, and reports
+misses on that submission so slow providers cannot stall the screen. Hosts may
+pass explicit fallback content, but the renderer never substitutes anything
+silently. In-flight loads keep backing alive until finished. A quiet remote
+provider is not confirmed dead, and existing local copies keep their own
+lifetime.
 
 ## Representations and text
 
-Importing compatible backing can avoid a transport copy. It cannot promise that
-the renderer never allocates another representation. Encoded images may need
-decoding, a device may require another image layout, and text may use a glyph
-atlas. Those allocations are visible derived resources.
+Importing compatible memory skips an IPC copy, but does not mean the renderer
+will never allocate derived data: compressed images still need decoding, GPUs
+may need tiled copies, and text uses a glyph atlas. Those allocations count as
+derived resources.
 
-Static images reuse a registered version. Animated images publish new frame
-versions and may use a bounded pool whose slots become writable only after
-release. Image/file decoders need not run inside the final target writer.
+Static images reuse one registered version; animated images publish new
+versions and can cycle through a bounded pool whose slots unlock for writing
+only after release. Image decoders do not have to run inside the final
+renderer.
 
-Font source bytes, shaped glyph runs and rasterized glyphs have different
-identities and lifetimes. A glyph cache key includes font version and rendering
-parameters that affect its pixels. Stable font identity alone is insufficient.
-Positioned runs can be retained independently of glyph-atlas residency.
-Changing atlas placement is internal bookkeeping, not an app-visible raw pointer.
+Font bytes, shaped glyph runs, and rasterized bitmaps have separate lifetimes.
+A glyph cache key must include the font version plus every rendering parameter
+that changes pixels — font ID alone is not enough. Positioned runs can stay
+cached even if their atlas glyphs are evicted; moving glyphs in the atlas is
+private to the renderer, never exposed as raw pointers.
 
-A shared platform font cache can have a platform budget. Private fonts and image
-caches require authorized sharing and a selected charging policy. The proposal
-does not assume every derived byte stays in the producer's allocation, nor that
-all deduplicated data is free to retain.
+A shared platform font cache runs under a platform budget. Private font and
+image caches require explicit sharing and a billing rule. We do not assume
+derived copies fit in the producer's buffer, or that deduplicated data is free
+to keep forever.
 
 ## Bounded demand without tiny universal limits
 
-Budgets cover different sources of pressure:
+Separate budgets track each kind of load:
 
 | Budget | What remains charged |
 | --- | --- |
-| Backing storage | Physical allocation until actual reclamation |
-| Metadata | Registered resources, versions, scene nodes and queued batches |
-| Active imports/pins | Storage kept available by a consumer or device lease |
-| Derived caches | Decoded images, glyph atlases, GPU conversions and intermediates |
-| Work and submissions | Decode/upload/render demand and outstanding asynchronous operations |
+| Backing storage | Physical pages until actually freed |
+| Metadata | Registered resources, versions, scene nodes, and queued batches |
+| Active imports/pins | Pages kept alive by a consumer or device lease |
+| Derived caches | Decoded images, glyph atlases, GPU copies, and intermediate buffers |
+| Work and submissions | Decode, upload, and render work plus in-flight async jobs |
 
-Physical backing is charged once to an identified account. Importers also reserve
-a bounded allowance for how much backing they can keep pinned; that is a separate
-admission limit, not a second physical allocation. Sharing or forwarding through
-Matrices cannot erase the backing's payer or the importer's responsibility.
-References must not let an exited process reset a still-live allocation's bill.
+Physical backing is billed once to its owning account. Importers also spend a
+separate pin-allowance quota to cap how much memory they can keep alive — not a
+second physical copy. Forwarding through Matrices never erases who pays for the
+backing or who pinned it, and an exited process cannot zero out the bill for
+pages still in use.
 
-The proposed policy is negotiated grants with parent-budget conservation. An
-editor or game can receive much larger grants than a small status app. Exhaustion
-produces backpressure or a defined rejection rather than an unbounded queue.
-Admission considers the whole batch before exposing it as accepted work.
+We propose negotiated budgets conserved across parent and child: a game or
+editor gets a larger budget than a status indicator. Running out causes
+backpressure or explicit rejection instead of unbounded queues, and every batch
+is checked whole before acceptance.
 
-Evicting unused derived caches and releasing inactive imports can reduce pressure.
-Active readers or device work cannot be discarded to satisfy an accounting
-counter. Under the settled
+Evicting unused caches and dropping inactive imports frees pressure, but active
+readers or GPU jobs are never killed just to satisfy a counter. Under the
 [bounded retention rule](../../spec/human_surface/rendering_resources.md#bounded-retention-and-work),
-shared backing pages stay owned by their original allocator until released, and
-derived renderer caches belong to the renderer's own bounded memory with no
-cross-frame residency guarantee.
+shared backing stays billed to its allocator until released, and derived caches
+stay inside the renderer's own bounded memory with no cross-frame residency
+guarantee.

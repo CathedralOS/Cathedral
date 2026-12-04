@@ -1,43 +1,43 @@
 # Prior Art & Hardware Facts: how Cathedral learns from existing OS code
 
-> **Status: porting policy (2026-09-20).** Implements the ownership rules in
+> **Status: porting policy (2026-09-20).** Applies the ownership rules in
 > [`repository_layout.md`](repository_layout.md) and the licensed translation
 > lane in [`TASKS_OMEGA_PORTS.md`](../../TASKS_OMEGA_PORTS.md).
-> The method applies to studied OS and driver code; permission to translate is
-> established separately for each pinned source and its license.
+> This method covers studied OS and driver code; permission to translate is
+> checked separately for each pinned source and license.
 
 ## Three kinds of work
 
-Porting work comes in three kinds, and each carries its own provenance claim.
+Porting work falls into three buckets, each with its own origin rules.
 Cathedral's target implementation is Omega, maintained in this monorepo. We do
-not link Rust crates or import their ambient-authority APIs. We do allow
-properly licensed derivative Omega translations, including algorithms, data
-organization, tests, and quirk knowledge. A language rewrite does not erase
-upstream provenance.
+not link Rust crates or copy their ambient-authority APIs, but we do allow
+properly licensed derivative Omega translations — algorithms, data layouts,
+tests, and hardware quirks included. Rewriting code in another language does not
+erase where it came from.
 
-Keep these three kinds of work visible:
+Keep these three buckets distinct:
 
-1. **Primary-source facts.** Register offsets, bit layouts, table formats, and
-   ABI values should cite the governing specification edition and section.
-   Upstream code is an index and cross-check. Record disagreements; do not
-   silently choose a crate's value over the specification. Specification facts
-   do not justify copying surrounding prose or code without its provenance.
-2. **Licensed derivative translations.** Preserve useful upstream structure,
-   algorithms, tests, and comments under the applicable license. Record the
-   exact source mapping, modifications, and notices. Substantial translations
-   from the queued rust-osdev projects preserve `MIT OR Apache-2.0` unless the
-   repository owner chooses a different compatible license. Identify each
-   modified file and retain applicable upstream notices.
-3. **Clean Cathedral integration.** Separately authored adapters select
-   lifecycle policy, attenuate authority, and connect the translated units to
-   Cathedral. Keep policy out of the generic port. Any copied integration code
-   remains derivative and must retain its provenance too; calling it an adapter
-   is not a change of origin.
+1. **Primary-source facts.** Cite the governing specification edition and
+   section for register offsets, bit layouts, table formats, and ABI values. Use
+   upstream code to find and cross-check them. Record any disagreement instead
+   of silently trusting a crate over the spec. Spec facts never justify copying
+   surrounding prose or code without attribution.
+2. **Licensed derivative translations.** Keep useful upstream structure,
+   algorithms, tests, and comments under the source's license. Record the exact
+   source mapping, changes, and notices. Substantial translations from the
+   queued rust-osdev projects keep `MIT OR Apache-2.0` unless the repo owner
+   picks another compatible license. Mark every modified file and keep the
+   upstream notices.
+3. **Clean Cathedral integration.** Write separate adapters to choose lifecycle
+   policy, narrow authority, and wire translated units into Cathedral. Keep
+   policy out of the generic port. Copied integration code is still derivative
+   and keeps its upstream attribution; calling it an adapter does not make it
+   original.
 
 ## `reference_code/`: pinned source, gitignored
 
-`reference_code/` is the gitignored root reading room for studied sources.
-Clone them there:
+`reference_code/` is a gitignored reading room at the repo root for studied
+sources. Clone them there:
 
 ```
 reference_code/
@@ -46,80 +46,76 @@ reference_code/
 └── …                   # other sources studied for a named subsystem
 ```
 
-Do not commit a Rust vendor tree or link it into Cathedral. Host-side inventory
-checks and upstream fixture generation may read or build a pinned checkout;
-record those commands and distinguish their results from Omega verification.
-An absent optional checkout must make such a check fail clearly, never pass.
-Committed Omega translations live in their eventual ownership layer alongside
-`PORT.md`, source/symbol manifests, and translated tests or inert vectors.
-`reference_code/` being ignored does not mean all committed code is original.
+Do not commit a Rust vendor tree or link it into Cathedral. Host inventory
+checks and fixture generators may read or build a pinned checkout; record those
+commands and keep their results separate from Omega verification. If an optional
+checkout is missing, the check must fail clearly, never pass. Committed Omega
+translations live in their final ownership layer alongside `PORT.md`,
+source/symbol manifests, and translated tests or static vectors. Ignoring
+`reference_code/` does not make committed code original.
 
 ## The translation workflow
 
-The workflow has six steps, from pinning the source to integrating the result.
+Six steps take a port from pinned source to live integration:
 
-1. **Fix the scope and origin.** Use the queue's exact upstream pin. Verify its
+1. **Fix the scope and origin.** Use the queue's exact upstream pin. Check its
    license files and notices, record them in `THIRD_PARTY_NOTICES.md`, and start
    a co-located `PORT.md` from the [template](../../tools/ports/PORT.template.md).
-   Map every upstream file and public symbol in the claimed slice to a
-   translation, an omission with a stated reason, or a named blocker. A pin
-   update is a separate reviewed change with a renewed inventory/license audit.
-2. **Read the contracts first.** Consult the destination charter and relevant
-   primary specs, then Omega's current normative contracts and implementation
-   boundary. Layout geometry describes bits; access policy and authority are
-   separate obligations. In particular, consult Omega's
+   Map every upstream file and public symbol in the slice to a translation, an
+   omission with a reason, or a named blocker. Updating a pin is a separate
+   reviewed change with a fresh inventory and license audit.
+2. **Read the contracts first.** Read the destination charter, primary specs,
+   and Omega's normative contracts and current implementation limits. Layout
+   describes bits; access policy and authority are separate. Check Omega's
    [layout plans](https://github.com/CathedralOS/Omega/blob/main/wiki/spec/layouts/plans.md),
    [authority](https://github.com/CathedralOS/Omega/blob/main/wiki/spec/resources/authority.md), and
    [device custody](https://github.com/CathedralOS/Omega/blob/main/wiki/spec/resources/device_access.md).
 3. **Translate the inert part.** Facts, parsing, validation, encoding, and pure
-   state transitions may land ahead of compiler support. Raw UEFI ABI belongs
-   in `source/contracts/uefi/`; driver facts in `source/platform/drivers/facts/`; behavior
-   follows the usual layer and charter rules. Extend existing representations
-   instead of creating competing versions. Layout-sensitive work includes
-   size, alignment, offset, discriminant, flag, and GUID/status vectors where
-   applicable.
-4. **Name unresolved seams.** Treat Rust `unsafe` as an invariant to review,
-   not syntax to copy. Prove the invariant in ordinary Omega or record a seam
-   with `PORT-BLOCKED[omega:<short-name>]: <required behavior>`. Record the exact
-   required language behavior, specification/implementation evidence, affected
-   symbols/tests, and a minimal reproducer when possible. Only an actual
-   language implementation gap or unsettled design blocks a task; unfinished
-   implementation, engineering effort, and missing local setup are work to do.
-   Do not invent semantics or modify Omega as part of this queue.
-5. **Preserve tests and report evidence.** Translate upstream unit tests beside
-   the behavior, including boundary, malformed-input, and overflow cases. If a
-   test cannot run, preserve its fixture/vector and label it unexecuted with the
+   state machines can land before compiler support is ready. Raw UEFI ABI lives
+   in `source/contracts/uefi/`; driver facts live in
+   `source/platform/drivers/facts/`; behavior follows the usual layer rules.
+   Extend existing types instead of creating parallel copies. Include size,
+   alignment, offset, discriminant, flag, and GUID/status vectors whenever
+   layout matters.
+4. **Name unresolved seams.** Treat Rust `unsafe` as an invariant to check, not
+   syntax to copy. Prove it in ordinary Omega or mark a blocker with
+   `PORT-BLOCKED[omega:<short-name>]: <required behavior>`. Record the needed
+   language feature, spec or implementation evidence, affected symbols and
+   tests, and a minimal reproducer when possible. Only a real compiler gap or
+   open design question blocks a task; missing code, effort, or local setup is
+   just work to do. Do not invent semantics or edit Omega inside this queue.
+5. **Preserve tests and report evidence.** Translate upstream unit tests next to
+   the code, including boundary, malformed-input, and overflow cases. If a test
+   cannot run yet, keep its fixture or vector and mark it unexecuted with the
    exact blocker. Source review, inventory checks, transcription, typechecking,
-   test execution, layout comparison, hardware execution, and Cathedral
-   integration are separate claims. A host-side vector check does not prove an
-   Omega ABI, and an upstream Rust test is not an Omega test.
-6. **Integrate separately.** Untypeable packages stay out of production build
-   roots. Even compilable raw contracts and pure behavior do not confer live
-   authority. Integration must establish Cathedral's grants and lifecycle
-   contracts, run affected canaries, and update the port's evidence. Record a
-   failed or unavailable check as failed or unavailable; never use absence
-   from a build as compiler coverage.
+   test runs, layout checks, hardware runs, and Cathedral integration are
+   separate claims. A host vector check does not prove an Omega ABI, and a Rust
+   test is not an Omega test.
+6. **Integrate separately.** Keep untypeable packages out of production builds.
+   Compilable raw contracts and pure code still grant no live authority.
+   Integration must wire Cathedral's grants and lifecycle rules, run affected
+   canaries, and update the port's evidence. Report failed or unavailable checks
+   as failed or unavailable; never treat skipping a package in a build as
+   compiler coverage.
 
-`PORT.md` reports one current stage: `inventoried`, `transcribed`, `typechecked`,
-`tested`, or `integrated`. That stage applies only to its named slice; record
-mixed per-file stages and outstanding work rather than promoting an entire
-package on the strength of one passing unit. The template defines the minimum
-evidence for each stage. Update the task checkbox and port record in the same
-commit as the work.
+`PORT.md` tracks one stage: `inventoried`, `transcribed`, `typechecked`,
+`tested`, or `integrated`. That stage applies only to its named slice. Record
+per-file stages and remaining work instead of promoting a whole package because
+one unit passed. The template sets the minimum evidence for each stage. Update
+the task checkbox and port record in the same commit.
 
 ## Authority is never a transcription result
 
-Parsing an address, declaring a service slot, reproducing a register map, or
-validating a byte sequence never grants port I/O, MMIO, physical-memory
-ownership, firmware-service authority, DMA custody, or instruction execution.
-Do not hide raw access inside a harmless-looking helper. Keep pure algorithms
-separate from authority-bearing calls and leave unresolved calls behind named
-boundaries. Layout compatibility is neither a grant nor external correspondence.
+Parsing an address, declaring a service slot, transcribing a register map, or
+validating bytes never grants port I/O, MMIO, physical memory, firmware calls,
+DMA, or privileged instructions. Never hide raw access inside an ordinary-looking
+helper. Keep pure logic separate from calls that need authority, and park
+unresolved calls behind explicit boundaries. Matching a layout is neither a
+grant nor proof of external ABI match.
 
-Quirk notes should name their source and the invariant they protect. A firmware
-implementation such as OVMF is a host-harness dependency under `tools/`, with
-its own provenance; it does not become part of the target implementation merely
-because Cathedral boots under it.
+When noting a hardware quirk, name its source and the invariant it protects.
+Test firmware like OVMF is a host-harness dependency in `tools/` with its own
+license; booting Cathedral under it does not make it part of Cathedral.
 
 ---
 

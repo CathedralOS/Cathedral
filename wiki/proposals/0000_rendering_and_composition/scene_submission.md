@@ -1,136 +1,130 @@
 # Scene submission and nested Matrices
 
-A retained scene describes drawing work and references resources. It does not
-require a private pixel image for each scene node or Matrix.
+A retained scene describes what to draw and points to resources, without
+needing a private pixel buffer for every scene node or Matrix.
 
 Status: proposed behavior under [rendering and composition](../0000_rendering_and_composition.md).
-The accepted [presentation contract](../../spec/human_surface/rendering.md) owns
-placement authority and the ability to forward without ancestor pixel buffers;
-optional bounded drawing alongside images and prepared glyph rasterization are
-now accepted there. This page's exact scene vocabulary and revision scheme remain
-proposed.
-Its accepted hit-test baseline does not wait for a matching displayed frame.
-The revision scheme below must not be read as requiring cross-matrix atomic
-display/input commits or guaranteed screenshot-to-click matching.
-This page owns submission and nesting. Resource lifetime belongs to
-[resource custody](resource_custody.md); target execution belongs to
-[execution and presentation](execution_and_presentation.md).
+The accepted [presentation contract](../../spec/human_surface/rendering.md)
+covers placement authority, forwarding without parent pixel buffers, optional
+bounded drawing alongside images, and prepared glyph rasterization. The exact
+scene vocabulary and revision scheme below stay proposed. Its hit-test rule
+does not wait for a matching displayed frame, so the revision scheme here does
+not require cross-matrix atomic display/input commits or exact
+screenshot-to-click alignment. This page covers submission and nesting;
+lifetimes live in [resource custody](resource_custody.md), and execution lives
+in [execution and presentation](execution_and_presentation.md).
 
 ## Drawing vocabulary
 
-A small drawing vocabulary can serve ordinary UI without owning its interaction
-model. Vello's [scene API](https://docs.rs/vello/latest/vello/struct.Scene.html)
-provides a useful comparison: paths, glyphs, images, clips and layers.
+A small drawing vocabulary covers ordinary UI without prescribing a widget
+system. Vello's [scene API](https://docs.rs/vello/latest/vello/struct.Scene.html)
+is a useful reference point: paths, glyphs, images, clips, and layers.
 
 | Candidate operation | Meaning and limits to specify |
 | --- | --- |
-| Fill rectangle or rounded rectangle | Geometry, brush, corner rules and antialiasing |
-| Fill or stroke path | Bounded curves, winding rule, stroke geometry and supported brushes |
-| Draw positioned glyph run | Font/version reference, glyph indices, positions and paint |
-| Draw retained image | Resource/version reference, source rectangle, transform, sampling and color interpretation |
-| Place child scene | Authorized scene reference, transform, clip and ordering |
-| Group content | Defined opacity/blending; intermediate storage only when semantics or backend require it |
+| Fill rectangle or rounded rectangle | Geometry, brush, corner rules, and antialiasing |
+| Fill or stroke path | Bounded curves, winding rule, stroke geometry, and supported brushes |
+| Draw positioned glyph run | Font/version ref, glyph IDs, positions, and paint |
+| Draw retained image | Resource/version ref, source rect, transform, sampling, and color space |
+| Place child scene | Authorized scene ref, transform, clip, and z-order |
+| Group content | Opacity and blending; allocate an intermediate buffer only when needed |
 
-This is a candidate vocabulary, not an opcode list. Initial scope can omit
-gradients, arbitrary path clips or effects while defining a compatible way to
-report unsupported operations. Full SVG parsing, scripting, arbitrary shaders
-and every blend/filter mode are separate commitments.
+This is a candidate set, not a fixed opcode table. Version 1 can leave out
+gradients, arbitrary path clips, or filter effects while reporting unsupported
+ops cleanly. Full SVG, scripting, arbitrary shaders, and every blend mode are
+separate work.
 
-Layout, styling, widgets, text editing and input behavior remain outside the
-drawing vocabulary. A copied control message or a shared command batch can carry
-the same description. IPC transport selection does not change drawing authority.
+Layout, styling, widgets, text editing, and input stay outside the drawing
+vocabulary. A copied IPC message and a shared command buffer carry the same
+commands; transport choice does not change authority.
 
 ## Command storage
 
 The accepted [command-backing contract](../../spec/human_surface/rendering_resources.md#command-backing-and-submission-custody)
-requires caller-funded shared publication with stable read custody. Local payloads
-are not an unbounded renderer-owned command queue. Retained scenes retain funded
-backing until their dependent uses end; one-shot batches release after consumption
-and any remaining asynchronous use. A remote host provides locally funded backing
-for received commands. Derived renderer execution data remains separately budgeted.
-The candidate revision scheme below must preserve those obligations.
+requires caller-funded shared buffers with stable read access — never an
+unbounded renderer-owned command queue. Retained scenes keep their funded
+buffers alive until all readers finish; one-shot batches release once consumed
+and any async work finishes. Remote hosts allocate local buffers for incoming
+commands. Derived renderer state has its own budget. Any revision scheme below
+must obey these rules.
 
 ## Retention and updates
 
-Retained descriptions and retained bitmaps have separate lifetimes. A scene may
-hold a resource identity without keeping its decoded pixels resident. A retained
-path can avoid repeated command submission while still needing raster work when
-the output changes.
+Retained scene descriptions and retained bitmaps have separate lifetimes. A
+scene can name a resource ID without pinning its decoded pixels, and a retained
+path avoids re-sending commands even when redrawing after output changes.
 
-The proposed update unit is a batch against a named scene revision. The receiver
-validates authority, geometry, resource generations and budget before publishing
-the next accepted revision. A failed batch leaves the prior accepted revision
-intact. A stale base revision produces an explicit failure rather than silently
-applying changes to different state. Names here describe behavior, not wire fields.
+Apps submit batches against a named base revision. The receiver checks
+authority, geometry, resource generations, and budgets before publishing the
+new revision. A failed batch leaves the previous revision untouched; a stale
+base revision fails explicitly instead of silently mutating newer state. These
+names describe behavior, not wire fields.
 
-Scene acceptance, resource readiness, rendering completion and presentation are
-distinct events. A metadata acknowledgement does not mean pixels are visible or
-that the producer may reuse backing. The resource and execution pages own those
-later transitions.
+Acceptance, resource readiness, render completion, and scanout are separate
+events. Acknowledging a scene update does not mean pixels are on screen or that
+the app can overwrite its buffer; the resource and execution pages cover those
+transitions.
 
-Backpressure may coalesce superseded complete snapshots before execution.
-Dependent deltas cannot be dropped as if they were independent frames. Unchanged
-scenes do not require resubmission each refresh. Damage tracking and occlusion
-can reduce work, but neither is a guarantee that a small message renders cheaply.
+Under backpressure, the compositor may coalesce superseded full snapshots
+before drawing, but never drop dependent deltas as if they were full frames.
+Unchanged scenes do not need resubmission every refresh. Damage tracking and
+occlusion cut work, though neither guarantees a tiny message renders cheaply.
 
 ## Authority through the host chain
 
-Each Matrix controls its delegated subtree. A child cannot name a sibling's
-resource, change an ancestor's clip, or promote itself into a protected layer.
-The root derives identity from authority, never from a caller-supplied label.
-Resource identifiers are not access grants; importing a resource requires the
-appropriate delegation described in [resource custody](resource_custody.md).
+Each Matrix controls its own subtree. A child cannot name a sibling's resource,
+widen a parent's clip, or draw on a protected layer. The root derives identity
+from capability grants, never caller-supplied labels. Resource IDs are not
+capabilities; importing a resource requires delegation under
+[resource custody](resource_custody.md).
 
-For flattening, hosts forward authorized scene/resource references together with
-placement constraints. The platform accumulates transforms and intersects clips
-before generating drawing work. A host may restrict the child further. A deeper
-host cannot enlarge the authority granted above it. Finite numeric values,
-transform overflow, scene cycles, depth and node counts need bounded validation.
+To flatten a tree, hosts forward authorized scene and resource references with
+placement bounds. The platform composes transforms and intersects clips before
+drawing: a host can restrict its child further, never widen what its own parent
+granted. Validation must bound finite numbers, transform overflow, cycles,
+depth, and node counts.
 
-For example, a game inside a launcher inside a desktop Matrix can contribute one
-image reference. The launcher adds a border and clip. The desktop places that
-subtree. The renderer can sample the game's image directly into the final target
-alongside both sets of decorations. Neither ancestor needs its own subtree image
-merely to position it.
+For example, a game inside a launcher inside a desktop Matrix can submit one
+image reference. The launcher adds a border and clip; the desktop places that
+subtree. The renderer samples the game's image straight into the final target
+alongside both decorations, with neither parent needing an intermediate image
+just for positioning.
 
-Flattening requires the host's participation. A custom host may intercept,
-replace, hide or render its subtree to an image before forwarding it. A foreign
-guest may expose only a framebuffer. An effect over an entire subtree may need
-an intermediate result. Those are reasons to materialize content; nesting alone
-is not. Forwarding does not give a child a new route around its host.
+Flattening is opt-in for each host. A host may intercept, replace, hide, or
+rasterize its subtree into an image before forwarding it; a foreign guest may
+expose only a framebuffer; a subtree-wide effect may need an intermediate
+buffer. Those are reasons to allocate an offscreen buffer — nesting alone is
+not. Forwarding never lets a child bypass its host.
 
-The existing design gives hosts observation of their children's output. A
-flattened route needs to preserve that authority without granting unrelated
-output access. Readback or subtree capture may do additional work when exercised;
-continuous eager copying is not required just to keep the authority available.
+Hosts can still observe their children's output. Flattening must keep that
+power without exposing unrelated windows: readback or subtree capture does
+extra work when requested, without forcing eager copies on every frame.
 
 ## Trusted callers and shared targets
 
-Trusted sub-compositors can use the same submission interface as untrusted ones.
-The accepted ordinary interface keeps final-target writes in the renderer. A caller
-does not need a writable target mapping merely to contribute layout or drawing.
+Trusted sub-compositors can use the same submission API as untrusted ones. The
+standard API keeps final-target writes inside the renderer; callers do not need
+a writable framebuffer mapping just to lay out or draw UI.
 
-If a selected renderer implementation delegates direct writes internally, its
-scope and enforcement remain visible in the trust model. Rust row borrows provide
-checked access for cooperating code. A process name or package location does not
-turn those borrows into native-code containment.
+If a renderer delegates direct writes internally, its scope and isolation stay
+explicit in the trust model. Rust row borrows check cooperating code, but a
+process name or folder path never turns them into hardware isolation.
 
 ## Text commands and legibility
 
-A glyph command draws already selected and positioned glyphs. Text shaping,
-paragraph layout, fallback selection and locale handling can remain in reusable
-libraries or separately chosen providers. [HarfBuzz](https://harfbuzz.github.io/what-is-harfbuzz.html)
-illustrates the separation between shaping and rasterization.
+A glyph command draws pre-shaped, positioned glyphs. Shaping, line breaking,
+font fallback, and locale rules stay in libraries or separate services — just
+as [HarfBuzz](https://harfbuzz.github.io/what-is-harfbuzz.html) separates
+shaping from rasterization.
 
 The linked [font-rendering experiment](https://mccloskeybr.com/articles/font_rendering.html)
-explores TrueType parsing and an SDF atlas for Latin alphanumerics. It does not
-establish complete text shaping, fallback, emoji or small-size quality requirements
-for Cathedral. CPU and GPU backends need a tested text-quality target before a
-rasterization technique is selected.
+tests TrueType parsing and an SDF atlas for Latin letters and digits. It does
+not cover shaping, fallback, emoji, or small-size legibility. Both CPU and GPU
+backends need a tested quality bar before locking in a rasterizer.
 
-Drawing data and accessibility annotations remain different authorities. A glyph
-run does not automatically grant another client the original string, offscreen
-document or hit-testing model. Existing annotation policy stays with
+Drawing data and accessibility metadata are separate authorities. Submitting a
+glyph run does not expose the underlying string, offscreen document, or
+hit-test tree to other clients. Annotation rules stay with
 [[windowing_and_compositor]] and [[media_and_graphics]]. Whether the platform
-accepts glyph commands at all is an open owner choice, linked from the
+accepts glyph commands at all is tracked in the
 [evidence page](evidence_and_acceptance.md#design-conflicts).

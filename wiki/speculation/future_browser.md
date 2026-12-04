@@ -1,10 +1,10 @@
 # Speculative: Future Browser Design
 
-> **Status: SPECULATIVE.** A forward-looking exploration, not committed design. Captures a design conversation (2026-06-15) about what "the browser" becomes on a capability-first OS. Design chapters it touches: [[web_integration]], [[compatibility_and_legacy]], [[updates_and_hot_swap]], [[capability_model]], and the Omega `design_briefs/verified_gated_ml_optimizer.md` brief. Nothing here is committed; it is a coherent vision to revisit, not a spec.
+> **Status: SPECULATIVE.** Forward-looking notes, not committed design. Captures a 2026-06-15 discussion on what "the browser" becomes on a capability-first OS. Touches [[web_integration]], [[compatibility_and_legacy]], [[updates_and_hot_swap]], [[capability_model]], and Omega's `design_briefs/verified_gated_ml_optimizer.md`.
 
 ## The reframe: decompose the browser, don't replace it
 
-The web browser is about six distinct functions fused by historical accident:
+Today's web browser bundles six separate jobs by historical accident:
 
 | What the browser does | On Cathedral |
 |---|---|
@@ -15,64 +15,64 @@ The web browser is about six distinct functions fused by historical accident:
 | Document / hypertext model | *declarative content* |
 | Frictionless zero-trust-decision delivery | a *web-tier capability default* |
 
-Cathedral dissolves the top two rows (isolation, capability-confinement) into the OS. "Kill the browser" is the wrong frame. The browser decomposes: its isolation role evaporates, and what remains are real problems that are not OS-isolation (portability, a content model, ephemeral delivery, frictionless safety). The browser stops being a special subsystem and becomes two thin shells over OS primitives: a **content viewer** and a **program host**.
+Cathedral absorbs isolation and permission prompts into the OS. "Kill the browser" misses the point — the browser splits apart. Its sandbox disappears, leaving four real problems (portability, a content model, ephemeral launch, frictionless safety) served by two thin shells over OS primitives: a **content viewer** and a **program host**.
 
 ## The artifact: Omega IR, tiered fidelity
 
-A web-artifact is **Omega IR**: a frozen, content-addressed, capability-carrying program, not HTML+JS+WASM soup. It runs with graceful capability-fidelity degradation:
+A web artifact is **Omega IR**: a frozen, content-addressed, capability-declaring program rather than HTML+JS+WASM soup. It runs at two fidelity tiers:
 
-- **Capable host (Cathedral).** Compile the IR to a native exe and run it as a walled child of a sandbox-host component (the "browser" is the recursive-provider gatekeeper, [[capability_model]]), capabilities granted up front, at native speed.
-- **Legacy host (today's browsers, vestigial future OSes).** Lower the IR to WASM and interpret or JIT it in the existing sandbox. Gating is coarse (declared manifest to sandbox permissions), but it runs everywhere: the "works on vestigial OSes" tier.
+- **Capable host (Cathedral).** Compile the IR to native code and run it as a walled child of a sandbox host (the "browser" acts as the recursive gatekeeper, [[capability_model]]), with capabilities granted up front at native speed.
+- **Legacy host (today's browsers, vestigial future OSes).** Lower the IR to WASM and run it inside the browser sandbox. Permissions are coarser (manifest mapped to sandbox grants), giving the "works on vestigial OSes" tier.
 
-Same artifact, two tiers. The capability requirements travel in the artifact, legible everywhere and enforced as finely as the host allows. We do not invent a new bytecode for the legacy tier, because the JVM-applet, Flash, and Silverlight graveyard is full of new-bytecode bets. We ride WASM, with Omega as the source and IR that lowers to both.
+One artifact, two tiers: capability requirements stay readable everywhere and enforced as tightly as the host allows. Rather than inventing another doomed bytecode like JVM applets, Flash, or Silverlight, we ride WASM on legacy hosts and compile Omega IR directly on Cathedral.
 
 ## Why native tabs are fast (not slow)
 
-A native tab pays for isolation only at boundary crossings, which are rare. The MMU does not slow compute, since translation is transparent through the TLB. The only cost is a boundary crossing (a syscall or IPC to the gatekeeper), paid only when you cross. A well-built gatekeeper grants capabilities up front (hand the tab a framebuffer region, a network handle) and stays out of the hot path. The tab then touches its granted resources directly at native speed.
+A native tab only pays for isolation when crossing a boundary, which is rare. Hardware MMU translation runs at full speed through the TLB. A good gatekeeper grants capabilities up front (a framebuffer handle, a network handle) and stays off the hot path so the tab runs directly at native speed.
 
-A web-tab is native exes running, faster than a real browser because it skips the JS-interpret/JIT/DOM tax. The seam cost only bites crossing-heavy hot paths (zillions of tiny syscalls), which a tab is not. PCC is not needed here, since the hardware wall plus runtime capability-deny already make foreign code safe. Proof-carrying code is only the advanced option that lets foreign code earn un-walled, core-tier speed, which a tab never needs.
+Native tabs beat traditional browsers because they skip JS parsing, JIT warmup, and DOM overhead. Boundary cost only hurts syscalls-per-pixel loops, which tabs do not do. PCC is unnecessary here: hardware isolation plus capability checks already contain untrusted code. PCC is only for letting foreign code run un-walled inside the core, which tabs never need.
 
 ## Content vs. code: keep the commons declarative
 
-The durable commons stays declarative typed data, rendered by a standard viewer program, not locked inside a bespoke app. Most of today's web is already program-soup, so "ship a program" is not a regression. But anything you want searchable, archivable, accessible, and re-runnable in 200 years must stay declarative, because programs die with their platform and declarative content plus a frozen spec survive. The web's original sin was letting code metastasize over content, which measurably wrecked accessibility, indexability, and performance. Cathedral splits them, declarative content plus capability-confined program islands instead of declarative content plus ambient-authority JS, which leaves the web cleaner rather than dead.
+Durable content stays declarative typed data rendered by a standard viewer, never locked inside a custom app. Most of today's web is already app soup, so "ship a program" is no step backward — but anything meant to stay searchable, archivable, accessible, and readable in 200 years must stay declarative, because programs die with their platform while declarative formats survive. Letting code swallow content broke web accessibility, indexing, and speed. Cathedral splits them into declarative content plus capability-confined program islands, leaving the web cleaner rather than dead.
 
 ## Frictionless + safe: the web-tier default
 
-The web's magic is zero trust decisions: click, it runs, it's gone, no install prompt. Cathedral preserves that with a near-empty **web-tier default capability set**, frictionless and safe by structure. A shipped artifact runs by default with display plus sandboxed compute and nothing ambient (no files, no network beyond its origin, no devices), exactly like a web page, and escalates (camera, storage) only through the picker.
+The web's magic is zero trust prompts: click, run, close, no installer. Cathedral keeps that with a near-empty **web-tier default capability set**. By default a web artifact gets display plus sandboxed compute and nothing ambient (no files, no network beyond its origin, no devices), escalating to camera or storage only through a user picker.
 
 ## 200-year durability
 
-Durability comes from the artifact being a frozen, formally-specified, content-addressed core IR. A native binary dies with its ISA; a specified IR can be re-implemented by any future host from the spec alone. Freeze the core IR semantics as a permanent commons artifact, and the durable web is declarative content plus the frozen spec: programs ephemeral, format and data eternal. This is the same "freeze a small core, evolve above it" discipline as the bootstrap/TCB story.
+Durability comes from a frozen, formally specified, content-addressed core IR. Native binaries die with their CPU ISA; a specified IR can be re-implemented on any future machine. Freeze the core IR as a permanent commons: apps stay ephemeral while the format and data last. This is the same "freeze a small core, evolve above it" rule used for the bootstrap and TCB.
 
 ## Profile-guided artifact replacement (it falls out of hot-swap)
 
-Because the IR is retained as the re-compilable source, later package or update builds may use an exported workload profile to produce a better AOT artifact. Cathedral itself does not compile that IR into host code while the component is running. Every replacement arrives through ordinary artifact validation, admission, and quiescence ([[updates_and_hot_swap]]):
+Because the IR stays around as re-compilable source, later builds can feed an exported workload profile into AOT compilation. Cathedral never JIT-compiles IR inside a running component; every update goes through normal validation, admission, and quiescence ([[updates_and_hot_swap]]):
 
-1. the package ships a prebuilt baseline artifact;
-2. observe hot paths / input profile (the scheduler + observability already see them);
-3. feed an authorized profile into a later external/package build;
-4. verify, validate, and admit the resulting immutable artifact;
-5. hot-swap the running component to it through the normal replacement path.
+1. ship a baseline prebuilt artifact;
+2. record hot paths and input profiles (the scheduler and observability already see them);
+3. pass an authorized profile into an external/package rebuild;
+4. verify and admit the new immutable binary;
+5. hot-swap the running component through normal replacement.
 
-This beats V8 and HotSpot in three ways. The IR is the re-compilable source (you cannot re-optimize a binary you have no IR for), a second justification for shipping IR over native. A re-opt swap is the trivial identity hot-swap: same data shape, no state transform. And hot-swap replaces deopt. Instead of speculative per-call-site guards plus deoptimization, each build is proved equivalent (changes speed, never behavior), and on profile drift you swap the whole component to a build optimized for the new profile. Omega does soundly what V8 does speculatively, because the types it would speculate on are proven. Optimized builds cache by `(IR hash + profile)`, so the OS accumulates fast builds of popular artifacts over time.
+This improves on V8 and HotSpot in three ways. Retaining the IR makes re-optimization possible at all. Swapping in a re-optimized build is a trivial identity hot-swap (same data layout, no state migration). And hot-swap replaces speculative deopt: each build is proved equivalent (faster, identical behavior), so profile drift just swaps the whole component instead of sprinkling speculative guards at every call site. Caching builds by `(IR hash + profile)` lets the OS accumulate fast versions of popular artifacts over time.
 
-Constraints: swaps happen at quiescence (between messages or at a semantic suspension point, not wherever the timer can preempt), and only for hot, long-lived components (`remaining runtime × speedup > recompile cost`). Determinism and the TCB stay intact, because re-optimization moves timing, never behavior.
+Constraints: swaps happen only at quiescent points (between messages or explicit suspension points, never mid-instruction on a timer tick) and only for long-lived hot components (`remaining runtime × speedup > recompile cost`). Determinism and the TCB stay untouched because re-optimization changes speed, never behavior.
 
 ## Non-goals and limits
 
-- **You don't kill the global web.** Network effect, cross-OS commons, walled-garden risk. You ride it (HTTP transport, WASM legacy tier) and are the best host. The legacy web runs in the sandbox/legacy-box ([[compatibility_and_legacy]]).
-- **Keep it ungated.** The right to run unsigned artifacts is non-negotiable, or you rebuild the app-store gatekeeper the web exists to escape.
-- **Legacy tier is coarse.** On a dumb host you get declared-manifest to sandbox-permission gating, not Cathedral-grade fine capabilities. Best-effort, like WASM today.
+- **You don't kill the global web.** Network effects and the cross-OS commons matter; ride HTTP and WASM as the best host, and run legacy web pages in the sandbox/legacy-box ([[compatibility_and_legacy]]).
+- **Keep it ungated.** Running unsigned artifacts must stay allowed, or you recreate the app-store gatekeeper the web escaped.
+- **Legacy tier is coarse.** Legacy hosts map manifests to coarse sandbox permissions rather than fine Cathedral capabilities — best-effort, like WASM today.
 
 ## Open questions
 
-- **Where to freeze the core IR.** Too low is target-coupled and unstable; too high means the host does all codegen and more per-load work. The one real dial.
-- **The portable capability-manifest format.** Express "this program needs these capabilities" so that Cathedral enforces it natively, a 2026 browser maps it to sandbox permissions, and a 2226 host can still parse it. This is the serialized-capability load-bearing hole ([[distributed_boundary]], gap register) wearing a web hat.
-- **The content/code boundary.** Exactly where declarative content ends and the confined program-island begins, the thing the web got wrong.
-- **Optimized-build cache privacy.** Sharing `(IR + profile)` builds across users leaks profile info; keep local or aggregate carefully.
+- **Where to freeze the core IR.** Too low couples to hardware; too high pushes heavy codegen onto load time.
+- **The portable capability-manifest format.** Express "this program needs these capabilities" so Cathedral enforces it natively, a 2026 browser maps it to sandbox permissions, and a 2226 host still parses it — the serialized-capability gap ([[distributed_boundary]]) in web form.
+- **The content/code boundary.** Where declarative content ends and confined program islands begin.
+- **Optimized-build cache privacy.** Sharing `(IR + profile)` builds across users leaks usage profiles; keep them local or aggregate carefully.
 
 ## Related
-- [[web_integration]] — the current-web integration chapter (origin-as-principal, WebView); this doc is the radical-future sibling.
-- [[compatibility_and_legacy]] — the sandbox-to-VM continuum that runs the legacy web.
-- [[updates_and_hot_swap]] — the hot-swap machinery the re-optimization rides.
-- [[capability_model]] — the recursive-provider / sandbox-host gatekeeper pattern.
+- [[web_integration]] — current-web integration (origin-as-principal, WebView); this doc is the long-term sibling.
+- [[compatibility_and_legacy]] — sandbox-to-VM ladder for the legacy web.
+- [[updates_and_hot_swap]] — hot-swap machinery used for profile-guided replacement.
+- [[capability_model]] — recursive-provider / sandbox-host gatekeeper pattern.

@@ -2,13 +2,13 @@
 
 This is the map of Cathedral's design. Every meaningful OS concept gets one chapter. Chapters are grouped into parts so the system reads as a story rather than a flat pile of topics.
 
-These are design documents, not specifications. Each chapter states the legacy contract being replaced, the contract Cathedral wants instead, the concerns and open questions to work through, and how the [Omega](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/language_guide.md) language substrate is expected to carry the weight. A chapter may hold substantial rationale, but accepted normative behavior belongs in the [subject-organized specification](../spec/README.md). A rule the specification omits cannot be inferred from a design chapter.
+These are design documents, not specifications. Each chapter explains what legacy OSes get wrong, what Cathedral does instead, which design questions remain open, and how [Omega](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/language_guide.md) carries the weight. Chapters hold rationale; accepted normative rules belong in the [subject-organized specification](../spec/README.md). If the specification omits a rule, a design chapter does not supply it.
 
 ## How to read this
 
-The parts build on each other. Part 0 is the philosophy and the shared vocabulary. Part 1 is the authority spine that everything else hangs from. The remaining parts are domains, and every one of them reduces to the same question: who holds what authority, over what state, observable how, and replaceable when.
+The parts build in order. Part 0 sets out the goals and shared vocabulary. Part 1 defines the authority model everything else depends on. Each remaining part applies the same four questions to a domain: who holds what authority, over what state, observable how, and replaceable when.
 
-Chapters are numbered per part (00..n within each part), not globally. The stable identifier for a chapter is its slug, the filename without the number. Inline cross-references use the slug, so renumbering never breaks them.
+Chapters are numbered per part (00..n), not globally. A chapter's stable identifier is its slug (the filename without the number). Cross-references use slugs so renumbering never breaks links.
 
 If you read nothing else, read:
 
@@ -21,7 +21,7 @@ If you read nothing else, read:
 
 ## The chapter template
 
-Every chapter follows the same shape so they stay comparable and skimmable. A chapter may grow well past a stub, but it stays a framing and rationale document, not a normative contract. When a mechanism is accepted, extract its required behavior into the specification and link back to the design. Implementation never depends on a `decided` paragraph here.
+Every chapter uses the same layout so chapters stay comparable and easy to scan. Even a long chapter stays a rationale document, not a normative contract. When a mechanism is accepted, move its required behavior into the specification and link back. Implementations never depend on a `decided` paragraph here.
 
 ```markdown
 # Chapter NN: Title

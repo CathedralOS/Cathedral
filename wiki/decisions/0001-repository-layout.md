@@ -1,127 +1,110 @@
 # 0001: Repository Layout
 
-The source grouping and composition placement below are superseded by
-[ADR 0002](0002-kernel-platform-distribution.md), accepted 2026-10-09. Retained
-here as decision history; the current tree is in the architecture layout guide.
+The folder grouping and composition placement below were superseded by
+[ADR 0002](0002-kernel-platform-distribution.md) on 2026-10-09. Kept here for
+decision history; see the architecture layout guide for the live tree.
 
 Status: **accepted** (2026-07-02); licensed-port policy clarified 2026-09-20
 by `PORT-000` in [`TASKS_OMEGA_PORTS.md`](../../TASKS_OMEGA_PORTS.md).
 
 ## Context
 
-Cathedral is entering implementation. Before the first line of runtime code, the
-source tree needs a fixed shape. Otherwise directories accrete ad hoc, the
-trust boundary becomes invisible in the layout, and the repository becomes the
-"littered with incoherent folders" hellscape the project wants to avoid. Linux
-is the failure case: `drivers/` dwarfs everything and no privilege edge is
-scannable.
+Before writing the first line of runtime code, the source tree needs a fixed
+layout. Otherwise folders pile up ad hoc, trust edges disappear, and the repo
+becomes the "littered with incoherent folders" mess we want to avoid — like
+Linux, where `drivers/` dwarfs everything and no privilege edge is easy to spot.
 
-The governing requirement, stated by the repository owner: it must be stupidly
-easy to navigate. A human scanning the folder structure should answer obvious
-questions (where does the kernel end, what is a service vs a program vs boot
-code) without opening a file.
+The owner's core requirement: the tree must be effortless to navigate. Scanning
+the folders alone should tell you where the kernel ends and what is a service,
+app, or boot code without opening a file.
 
-Two reference repositories informed the decision. Dolrus (`C:\Projects\Dolrus`)
-demonstrated the method: plan the whole tree in one prose document, iterate the
-plan as its own phase before writing code, stress-test it against a mature
-codebase, and never pre-create empty scaffolds. Omega (`../../../Omega/`),
-Cathedral's implementation language, demonstrated the enforcement: directories
-are the architecture, downward-only dependencies are checked by a build-failing
-test, and each durable concept has exactly one owner. A survey of Linux,
-Fuchsia, seL4, Redox, SerenityOS, Haiku, Theseus, MINIX 3, and Plan 9 supplied
-the failure modes to avoid.
+Two sibling repos shaped this layout. Dolrus (`C:\Projects\Dolrus`) showed the
+process: design the whole tree in one doc first, stress-test it against real
+code, and never create empty placeholder folders. Omega (`../../../Omega/`)
+showed the enforcement: folders define the architecture, a build-failing test
+checks downward-only dependencies, and every concept has one owner. A review of
+Linux, Fuchsia, seL4, Redox, SerenityOS, Haiku, Theseus, MINIX 3, and Plan 9
+cataloged the traps to avoid.
 
-The full design and rationale live in
-[`../architecture/repository_layout.md`](../architecture/repository_layout.md).
-This ADR records the locked decisions.
+Full rationale lives in
+[`../architecture/repository_layout.md`](../architecture/repository_layout.md);
+this ADR records the decisions.
 
 ## Decision
 
-1. **Root separates the OS from everything about it.** The repository root holds
-   `README.md`, `wiki/` (documentation truth), `tools/` (host-side, never ships), and
-   `source/` (the OS). The OS is not sprayed across root; it lives under one
-   roof. Root answers "what is this repository"; `source/` answers "what is the
-   OS."
+1. **Root separates the OS from everything around it.** Repo root holds
+   `README.md`, `wiki/` (docs), `tools/` (host tooling that never ships), and
+   `source/` (the OS). Root answers "what is this repository"; `source/` answers
+   "what is the OS."
 
-2. **`source/` is split by trust, descending.** Its subdirectories, in layer
-   order, are: `contracts/` (the frozen ABI everyone targets), `core/` (the
-   proved kernel, the TCB and nothing more), `foundation/` (the kernel-safe
-   library shared by core and userspace), `services/`, `drivers/`, `libraries/`,
-   `applications/`, `boot/`. The trust boundary is scannable: `core/` is the
-   kernel edge; everything else is userspace or the firmware seam.
+2. **`source/` is ordered by trust, descending.** Its subfolders are:
+   `contracts/` (the frozen ABI), `core/` (the proved kernel TCB), `foundation/`
+   (kernel-safe primitives shared with userspace), `services/`, `drivers/`,
+   `libraries/`, `applications/`, and `boot/`. You can see the privilege edge at
+   a glance: `core/` is the kernel; everything else is userspace or boot.
 
-3. **Dependencies flow downward only, enforced mechanically.** The dependency
-   law is recorded in the layout document and will be enforced by a port of
-   Omega's `omega-architecture-test` (fail the build on any upward edge; a stale
-   allowlisted exception also fails, so the policy only tightens). The
-   load-bearing rule: userspace never build-depends on `core/`. It targets
-   `contracts/`, which `core/` implements, so the kernel is a leaf in the build
-   graph.
+3. **Dependencies flow downward only, checked automatically.** A port of Omega's
+   `omega-architecture-test` enforces the dependency law (failing builds on any
+   upward edge or stale allowlist entry so rules only tighten). Userspace never
+   depends on `core/`; it targets `contracts/`, which `core/` implements, making
+   the kernel a leaf in the build graph.
 
-4. **Roles are for navigation; the manifest is the security fact.** A driver, a
-   service, and an application are the same kind of thing: an Omega package
-   holding capabilities. They are grouped separately for human legibility, not
-   because any is blessed. Each directory's `CHARTER.md` states this.
+4. **Folders are for navigation; manifests carry security facts.** Drivers,
+   services, and apps are all Omega packages holding capabilities. Grouping them
+   separately helps humans read the tree; it grants no special privilege. Each
+   folder's `CHARTER.md` states this.
 
-5. **The TCB is distributed and enumerated in one place.** A few `services/`
-   mint authority and are therefore trusted. That fact lives in their manifests
-   and in [`../architecture/tcb.md`](../architecture/tcb.md), never in tree
-   position. `core/` stays the small, fully-auditable proved kernel.
+5. **The TCB is distributed and listed in one place.** A handful of `services/`
+   mint authority and belong to the TCB. That status lives in their manifests
+   and in [`../architecture/tcb.md`](../architecture/tcb.md), never in folder
+   position. `core/` stays a small, auditable kernel.
 
-6. **No empty scaffolds.** Directories and packages are created only when real
-   code lands in them. The full intended tree lives in the layout document with
-   per-region status markers; the filesystem holds only what exists. The rule
-   is adopted from Dolrus ADR-0001.
+6. **No empty scaffolds.** Create folders and packages only when real code
+   lands. The layout doc maps the planned tree with status markers; the
+   filesystem holds only real files (adopted from Dolrus ADR-0001).
 
-7. **Artifacts live with their one owner; only the frozen ABI centralizes.** No
-   `manifests/`, `schemas/`, or `worlds/` junk drawers. A manifest is part of
-   its package, a "world" is a runtime Matrix (not a source concept), and only
-   the tier-1 contracts earn a shared home in `contracts/`.
+7. **Artifacts stay with their owner; only the frozen ABI centralizes.** No
+   `manifests/`, `schemas/`, or `worlds/` dumping grounds. Manifests live inside
+   their package, a "world" is a runtime Matrix (not a source folder), and only
+   tier-1 contracts share `contracts/`.
 
-8. **Single-language target implementation, monorepo ownership.** Cathedral
-   maintains Omega target code in one repository without importing Rust crates
-   or their ambient-authority APIs. Properly licensed derivative translations
-   may preserve useful representations, algorithms, and tests. Primary-source
-   facts, licensed derivatives, and clean Cathedral integration remain distinct
-   provenance categories under the
+8. **One target language, one monorepo.** Cathedral maintains Omega code in one
+   repo without linking Rust crates or importing their ambient-authority APIs.
+   Licensed derivative translations may keep useful layouts, algorithms, and
+   tests. Primary specs, licensed derivatives, and clean Cathedral integration
+   stay distinct under the
    [porting policy](../architecture/prior_art_and_hardware_facts.md).
-   Translations live in their eventual ownership layer, with co-located
-   `PORT.md` and tests, upstream mapping, and retained notices indexed in
-   `THIRD_PARTY_NOTICES.md`. Studied source checkouts remain gitignored in
-   `reference_code/`; no Rust vendor tree is committed. Untypeable translations
-   stay out of production build roots, and integration remains a separate
-   authority/lifecycle review. A source translation is not proof of ABI or
-   hardware behavior. Everything is one repository, so a change to `core/` and
-   its proofs is one atomic commit. That is the structural advantage over
-   seL4's and Redox's split repos, and the layout exists to spend it.
+   Translations live in their target layer with `PORT.md`, tests, upstream maps,
+   and notices in `THIRD_PARTY_NOTICES.md`. Studied checkouts stay gitignored in
+   `reference_code/` with no committed Rust vendor tree. Untypeable ports stay
+   out of production builds, integration is reviewed separately, and translating
+   source never proves ABI or hardware behavior. Keeping everything in one repo
+   lets a change to `core/` and its proofs land in one atomic commit — the main
+   advantage over seL4's and Redox's split repos.
 
 ## Consequences
 
-The owner added a parallel Rust bring-up lab on 2026-10-08: `source-rs/` mirrors
-the Omega ownership layers as executable experiments land, with an independent
-Cargo workspace and host tooling under `tools/boot-harness-rs/`. `source/` remains
-the Omega implementation. Rust crates and explicit unsafe hardware seams are
-permitted in this lab; they do not establish Omega proof or admission guarantees.
-See [the lab guide](../../source-rs/README.md).
+On 2026-10-08 the owner added a parallel Rust bring-up lab: `source-rs/` mirrors
+the Omega layers with its own Cargo workspace and host tools in
+`tools/boot-harness-rs/`, while `source/` stays the Omega OS. The lab allows
+Rust crates and unsafe hardware code without establishing Omega proofs or
+admission rules. See [the lab guide](../../source-rs/README.md).
 
-- The trust boundary is legible from the tree; `tcb.md` answers "what must I
-  trust" in one document.
-- New work has a decision procedure ("if behavior is X, it belongs in Y") and a
-  machine-checked layering law, so placement is not re-litigated per change.
-- Day one, the tree is `README.md` + `wiki/` + `source/`; `tools/` and each
-  `source/` subdirectory appear only as real code arrives. The first residents
-  will be `source/kernel/boot/uefi/` and a minimal `source/kernel/core/`, with
-  `source/contracts/` growing the boot handoff alongside them (the first-boot
-  ladder in `../../../Omega/wiki/cathedral_alignment.md`).
-- Charters and the layering-enforcement test are follow-up work, created with
-  their first subjects rather than up front.
+- Trust edges are easy to read from the tree, and `tcb.md` answers "what must I
+  trust" in one place.
+- Clear placement rules ("if behavior is X, it belongs in Y") plus automated
+  layer checks prevent re-litigating where new code goes.
+- Day one starts with `README.md` + `wiki/` + `source/`; `tools/` and `source/`
+  subfolders appear only with real code — starting with `source/kernel/boot/uefi/`,
+  a minimal `source/kernel/core/`, and boot-handoff types in `source/contracts/`
+  (per `../../../Omega/wiki/cathedral_alignment.md`).
+- Charters and the dependency test land alongside the first packages they cover.
 
 ## Follow-up
 
-- Add each `source/` subdirectory's `CHARTER.md` when its first resident lands.
-- Port `omega-architecture-test` to check Cathedral's package dependency graph
-  once there is a graph to check.
-- Keep `tcb.md` in sync: any chapter change that adds or removes a minter updates
-  the map in the same commit.
-- Record later structural choices as new ADRs only when they are not already
-  implied by this decision and the layout document.
+- Add each `source/` subfolder's `CHARTER.md` when its first package lands.
+- Port `omega-architecture-test` to check Cathedral's package graph once one
+  exists.
+- Keep `tcb.md` current whenever a chapter adds or removes a minter.
+- Write new ADRs only for structural choices not already covered here or in the
+  layout doc.
