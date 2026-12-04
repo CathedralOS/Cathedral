@@ -19,7 +19,7 @@ Cathedral supports update-in-place, removing the need for the vast majority of "
 **Pre-alpha.** Cathedral's Omega kernel has booted under controlled QEMU/OVMF, left firmware, retained its memory roots and installed a 33-entry exception/timer table. Ordinary code observed eight advancing timer wakes; a separate stopped run checked eight interrupt returns, CPU state and retained guards. The [boot frontier](source/kernel/boot/uefi/README.md) and [qualification](wiki/boot/omega_uefi_qualification.md) record the exact image and conditions. The final build from reviewed Git dependencies reproduced the qualified image and passed both fresh boot checks. Persistent kernel address-space activation, scheduling, a desktop and real-hardware support remain unfinished. The executable Rust lab is a separate implementation.
 
 The [Omega UI component source](source/distribution/libraries/omega-ui/README.md)
-and [Rust app API](source-rs/distribution/libraries/omega-ui/lib.rs) are included
+and standalone [Omega UI demo](source/distribution/applications/omega-ui/process/view.omg) are included
 in this checkout. See the [UI build guide](tools/omega-ui/README.md) for compiler
 setup and composing an app's own interface.
 

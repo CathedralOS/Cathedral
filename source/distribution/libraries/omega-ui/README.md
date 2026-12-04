@@ -1,6 +1,6 @@
 # Omega UI
 
-Cathedral's canonical immediate-mode UI library written in Omega. The Rust app crate lives in `source-rs/distribution/libraries/omega-ui`; see [Cathedral build and usage guide](../../../../tools/omega-ui/README.md). Run commands below from the Cathedral root.
+Cathedral's canonical immediate-mode UI library written in Omega; see [Cathedral build and usage guide](../../../../tools/omega-ui/README.md) and the standalone demo in `source/distribution/applications/omega-ui/`. Run commands below from the Cathedral root.
 
 The library (`src/`) provides a bounded box tree, two-pass layout, input handling, controls, text storage, themes, docking, and software drawing. The Windows adapter adds font measurement, text editing, and cached bitmap drawing while apps own their windows. The Windows gallery (`examples/gallery/`, built to `build/omega-ui/gallery/omega-program.exe`) showcases controls, tasks, virtual lists, waveforms, typography, themes, docking, and a command palette; the headless suite checks the core library without a window.
 
@@ -85,4 +85,4 @@ Fixed bounds: 128 nodes, 8-level container stack, 8192 UTF-8 label bytes, 64 mot
 
 ## Cathedral and other freestanding hosts
 
-The [native component backend](platform/native/README.md) exposes widgets, layout, editing, motion, and scalar rastering with no demo model embedded. `cathedral-omega-ui` wraps it with typed frame building and scoped image publishing so apps compose views without adding providers or changing exports.
+The [native component backend](platform/native/README.md) exposes widgets, layout, editing, motion, and scalar rastering with no demo model embedded. Standalone Omega apps (such as `source/distribution/applications/omega-ui/`) call `platform/native/main.omg::apply_frame` directly and publish regions via the Omega user runtime.

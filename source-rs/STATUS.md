@@ -13,10 +13,10 @@ services remain Rust as distribution logic moves to Omega.
 rows, columns, and controls via a checked frame API while native Omega code handles
 widgets, editing, motion, layout, and pixels. Independent fields keep separate state,
 stale nodes and invalid frames fail, and the scoped presenter atomically creates, updates,
-and retires regions. The demo keeps its model/view in Rust over that same public API,
-built cleanly by Cargo with no demo-specific rules. Both
-`source/distribution/libraries/omega-ui` and `source-rs/distribution/libraries/omega-ui`
-ship in this checkout with no external UI repo needed.
+and retires regions. The demo runs as a standalone pure-Omega process
+(`source/distribution/applications/omega-ui/`) calling
+`source/distribution/libraries/omega-ui` directly with no Rust host wrapper or external
+UI repo needed.
 
 The initial backend targets x86-64 with grayscale Inter and ASCII input. Program objects
 allow up to 1 MiB without raising aggregate private/reader caps or root quotas. Physical
