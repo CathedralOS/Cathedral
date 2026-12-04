@@ -1,0 +1,210 @@
+// Runtime probe hooks: render-demand, capture-source-exit/stall, management
+// hang, render-probes gates/invalidation, control-delay, and input-receiver.
+use main.omg;
+use {app}/state.omg as app_state;
+use {app}/operations.omg;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {protocol}/main.omg as wire;
+use application/application.omg;
+use services/control.omg;
+use probes/diagnostic.omg;
+use probes/state.omg as probe_state;
+use probes/receiver.omg;
+
+const F8_KEY: u64 = 14u64;
+
+public machine on_poll(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, words: [u64; 8])
+reaches none blocks? terminates? {
+    let mode: |probe_state|::ProbeMode = context.probe.mode;
+    transition {
+        |probe_state|::is_render_demand(mode) -> check_demand(gate, context, words),
+        |probe_state|::is_management(mode) -> check_hang(gate, words),
+        |probe_state|::is_input_receiver(mode) -> blocks? |receiver|::observe(gate, context, state, words),
+        _ -> done()
+    }
+    machine check_demand(gate: @|kernel|::Gate, context: @mutable |main|::Context, words: [u64; 8]) reaches none {
+        let frames: bool = (words[4] & |wire|::NO_FRAMES) == 0u64;
+        transition !context.probe.has_demand || context.probe.last_demand != frames {
+            true -> emit_demand(gate, context, frames),
+            _ -> done()
+        }
+    }
+    machine emit_demand(gate: @|kernel|::Gate, context: @mutable |main|::Context, frames: bool) reaches none {
+        context.probe.has_demand = true;
+        context.probe.last_demand = frames;
+        let lbl: [u8; 11] = "note-demand";
+        let vals: [u64; 8] = [frames as u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        |diagnostic|::storage_sample(gate, @lbl[..], @vals, 1u64);
+    }
+    machine check_hang(gate: @|kernel|::Gate, words: [u64; 8]) reaches none terminates? {
+        let kind: u64 = words[5] & 255u64;
+        transition words[0] == 0u64 && kind == |wire|::KEY && words[6] == F8_KEY && words[7] == |wire|::PRESS {
+            true -> hang_forever(gate),
+            _ -> done()
+        }
+    }
+    machine hang_forever(gate: @|kernel|::Gate) reaches none terminates? {
+        let msg: [u8; 44] = "Cathedral Notes: deliberate management hang\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        spin()
+    }
+    machine spin() reaches none terminates? {
+        transition { _ -> spin() }
+    }
+    machine done() reaches none {}
+}
+
+public machine on_hidden_edit(gate: @|kernel|::Gate, context: @|main|::Context,
+    was_loaded: bool, was_closing: bool, prev_len: u64, prev_cursor: u64,
+    state: @|app_state|::State, output: @|application|::Work) reaches none {
+    transition |probe_state|::is_render_demand(context.probe.mode)
+        && was_loaded && !was_closing && !state.frames
+        && (state.length != prev_len || state.cursor != prev_cursor) {
+        true -> inspect_reply(gate, state, output),
+        _ -> done()
+    }
+    machine inspect_reply(gate: @|kernel|::Gate, state: @|app_state|::State, output: @|application|::Work) reaches none {
+        transition output.event.reply {
+            |operations|::Reply::View { view } -> inspect_view(gate, state, view),
+            _ -> done()
+        }
+    }
+    machine inspect_view(gate: @|kernel|::Gate, state: @|app_state|::State, view: |operations|::View) reaches none {
+        transition view.status == 0u64 && !view.frames {
+            true -> inspect_input(gate, state, view.input),
+            _ -> done()
+        }
+    }
+    machine inspect_input(gate: @|kernel|::Gate, state: @|app_state|::State, input: |operations|::Input) reaches none {
+        transition input {
+            |operations|::Input::Key { group, code, action } -> emit_if_edit(gate, state, code, action),
+            _ -> done()
+        }
+    }
+    machine emit_if_edit(gate: @|kernel|::Gate, state: @|app_state|::State, code: u64, action: u64) reaches none {
+        let is_fn: bool = code == 6u64 || code == 7u64 || code == 9u64 || code == 10u64 || code == 12u64;
+        transition !is_fn && action != 0u64 {
+            true -> emit(gate, code, state.length),
+            _ -> done()
+        }
+    }
+    machine emit(gate: @|kernel|::Gate, code: u64, length: u64) reaches none {
+        let lbl: [u8; 16] = "note-hidden-edit";
+        let vals: [u64; 8] = [code, length, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        |diagnostic|::storage_sample(gate, @lbl[..], @vals, 2u64);
+    }
+    machine done() reaches none {}
+}
+
+public machine on_frame_demand(gate: @|kernel|::Gate, context: @mutable |main|::Context, mutable words: [u64; 8]) -> [u64; 8] reaches none {
+    let mode: |probe_state|::ProbeMode = context.probe.mode;
+    transition {
+        |probe_state|::is_capture_source_exit(mode) && words[0] == 0u64 && words[2] != 0u64 -> exit_source(gate, context, words),
+        |probe_state|::is_capture_source_stall(mode) && words[0] == 0u64 && words[2] != 0u64 -> suppress_ticket(words),
+        _ -> (words)
+    }
+    machine exit_source(gate: @|kernel|::Gate, context: @mutable |main|::Context, words: [u64; 8]) -> [u64; 8] reaches none {
+        let msg: [u8; 54] = "Cathedral capture: source exits before acknowledgment\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        context.probe.exit_now = true;
+        context.probe.exit_code = 0u64;
+        words
+    }
+    machine suppress_ticket(mutable words: [u64; 8]) -> [u64; 8] reaches none {
+        words[2] = 0u64;
+        words
+    }
+}
+
+public machine on_create_surface(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, rank: u64, status: u64)
+reaches none blocks? terminates? {
+    transition |probe_state|::is_render_gates(context.probe.mode) && rank == 0u64 && status == 0u64 {
+        true -> blocks? render_gate(gate, context, state, 1u64),
+        _ -> done()
+    }
+    machine done() reaches none {}
+}
+
+public machine on_image_presented(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, status: u64)
+reaches none blocks? terminates? {
+    transition |probe_state|::is_render_gates(context.probe.mode) && status == 0u64 {
+        true -> blocks? render_gate(gate, context, state, 2u64),
+        _ -> done()
+    }
+    machine done() reaches none {}
+}
+
+public machine on_view_recheck(gate: @|kernel|::Gate, context: @|main|::Context, state: @|app_state|::State, words: [u64; 8]) reaches none {
+    transition |probe_state|::is_render_gates(context.probe.mode) && (words[0] != 0u64 || words[1] != state.epoch) {
+        true -> log_invalidated(gate),
+        _ -> done()
+    }
+    machine log_invalidated(gate: @|kernel|::Gate) reaches none {
+        let msg: [u8; 52] = "Cathedral Notes: render invalidated; draft retained\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+    }
+    machine done() reaches none {}
+}
+
+machine render_gate(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, stage: u64)
+reaches none blocks? terminates? {
+    transition (context.probe.render_gates_seen & stage) != 0u64 {
+        true -> done(),
+        _ -> blocks? enter_gate(gate, context, state, stage)
+    }
+    machine enter_gate(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, stage: u64)
+    reaches none blocks? terminates? {
+        context.probe.render_gates_seen = context.probe.render_gates_seen | stage;
+        log_stage(gate, stage);
+        let tick: |time|::Tick = |time|::read(gate, context.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? wait_loop(gate, context, state, |time|::after(value, 2000u64)),
+            |time|::Tick::Failed { code } -> done()
+        }
+    }
+    machine log_stage(gate: @|kernel|::Gate, stage: u64) reaches none {
+        transition stage == 1u64 {
+            true -> log_create(gate),
+            _ -> log_image(gate)
+        }
+    }
+    machine log_create(gate: @|kernel|::Gate) reaches none {
+        let msg: [u8; 36] = "Cathedral Notes: render gate create\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+    }
+    machine log_image(gate: @|kernel|::Gate) reaches none {
+        let msg: [u8; 35] = "Cathedral Notes: render gate image\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+    }
+    machine wait_loop(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, deadline: u64)
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, context.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_time(gate, context, state, value, deadline),
+            |time|::Tick::Failed { code } -> done()
+        }
+    }
+    machine check_time(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, now: u64, deadline: u64)
+    reaches none blocks? terminates? {
+        blocks? |control|::poll(gate, context, state, now);
+        transition |time|::reached(now, deadline) {
+            true -> done(),
+            _ -> blocks? step_wait(gate, context, state, now, deadline)
+        }
+    }
+    machine step_wait(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, now: u64, deadline: u64)
+    reaches none blocks? terminates? {
+        let next: u64 = |time|::after(now, 50u64);
+        let until: u64 = earlier(next, deadline);
+        let ignored: u64 = blocks? |time|::park_until(gate, until);
+        blocks? wait_loop(gate, context, state, deadline)
+    }
+    machine earlier(a: u64, b: u64) -> u64 reaches none {
+        transition |time|::reached(a, b) {
+            true -> (b),
+            _ -> (a)
+        }
+    }
+    machine done() reaches none {}
+}

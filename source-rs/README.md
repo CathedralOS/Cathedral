@@ -783,7 +783,7 @@ F5 **Cathedral: Build & Run in QEMU** uses the database provider, backing up
 it and updates changed binaries. Supervision replaces dead/stalled storage providers up
 to three times per session while apps keep drafts and reconcile on Enter. **Notes** opens
 a scratchpad with text editing, atomic saves, and reconciliation (see
-[notes guide](distribution/applications/notes/README.md)).
+[notes guide](../source/distribution/applications/notes/README.md)).
 
 ## Scoped app bootstrap
 

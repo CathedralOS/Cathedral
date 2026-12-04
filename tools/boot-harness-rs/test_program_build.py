@@ -44,18 +44,22 @@ class ProgramBuildTests(unittest.TestCase):
         self.assertNotIn('--release', command)
         self.assertEqual(image, program_build.BUILD / 'cargo/x86_64-unknown-none/debug/cathedral-background')
 
-    def test_notes_probe_is_an_explicit_producer_change(self):
+    def test_notes_probe_selects_omega_native_package(self):
         program = dict(self.program, package='cathedral-notes',
                        entry='distribution/applications/notes/native/main.omg')
         with self.assertRaisesRegex(ValueError, 'Unknown'):
             probe_programs.notes(program, 'trace-storage')
         self.assertTrue(program['entry'].endswith('.omg'))
         probe_programs.notes(program, 'control-delay-probe')
-        self.assertEqual(program['entry'], 'distribution/applications/notes/main.rs')
-        with patch.object(program_build.subprocess, 'run') as run:
-            program_build.build(program, True, program['features'])
-        self.assertEqual(run.call_args.args[0][0], 'cargo')
-        self.assertIn('control-delay-probe', run.call_args.args[0])
+        self.assertEqual(program['entry'], 'distribution/applications/notes/probes/control-delay/main.omg')
+        self.assertNotIn('features', program)
+        compiler = program_build.ROOT / 'build/test-standalone-compiler/omega.exe'
+        with patch.dict(os.environ, {'OMEGA_USER_BIN': str(compiler)}), \
+                patch.object(program_build.subprocess, 'run') as run:
+            image = program_build.build(program, True, program.get('features', []))
+        self.assertEqual(Path(run.call_args.args[0][1]), program_build.ROOT / 'tools/omega-user/build.py')
+        self.assertEqual(image, program_build.ROOT /
+                         'build/omega-user/distribution/applications/notes/probes/control-delay/program.elf')
         with self.assertRaisesRegex(ValueError, 'Notes program'):
             probe_programs.notes(self.program, 'control-delay-probe')
 

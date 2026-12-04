@@ -172,11 +172,11 @@ def run(source):
     subprocess.run([sys.executable, str(Path(__file__).with_name('run.py')), '--release', '--build-only',
                     '--profile', str(profile)], cwd=harness.REPO, check=True)
     images = {}
-    subprocess.run(['cargo', 'build', '--locked', '--release', '--target', 'x86_64-unknown-none',
-                    '--target-dir', str(harness.BUILD / 'cargo'), '--package', 'cathedral-notes',
-                    '--features', 'management-probes'], cwd=harness.WORKSPACE, check=True)
+    notes_probe = {'package': 'cathedral-notes', 'target': 'x86_64-unknown-none',
+                   'entry': 'distribution/applications/notes/native/main.omg'}
+    probe_programs.notes(notes_probe, 'management-probes')
     images['notes'] = output / 'notes.elf'
-    elf_trim.trim(harness.BUILD / 'cargo/x86_64-unknown-none/release/cathedral-notes', images['notes'], None)
+    elf_trim.trim(program_build.build(notes_probe, True, []), images['notes'], None)
     launcher_probe = {'package': 'cathedral-chooser', 'target': 'x86_64-unknown-none',
                       'entry': 'distribution/applications/chooser/native/main.omg'}
     probe_programs.chooser(launcher_probe, 'recovery-probes')

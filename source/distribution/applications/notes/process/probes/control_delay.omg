@@ -1,0 +1,45 @@
+// Delayed LOSS reply probe for Notes control-delay-probe.
+// Mirrors source-rs/distribution/applications/notes/session/control_probe.rs.
+use main.omg;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/server/main.omg as server_main;
+use probes/diagnostic.omg;
+use probes/state.omg as probe_state;
+
+public machine hold_loss(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64, words: [u64; 8]) -> bool reaches none {
+    transition |probe_state|::is_control_delay(context.probe.mode) && !context.probe.control_used {
+        true -> store_held(gate, context, now, words),
+        _ -> (false)
+    }
+    machine store_held(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64, words: [u64; 8]) -> bool reaches none {
+        context.probe.control_used = true;
+        context.probe.control_held = true;
+        context.probe.held_reply = words;
+        context.probe.held_until = |time|::after(now, 400u64);
+        let msg: [u8; 54] = "Cathedral control probe: holding original loss answer\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        true
+    }
+}
+
+public machine poll_held_loss(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64)
+reaches none blocks? terminates? {
+    transition context.probe.control_held && |time|::reached(now, context.probe.held_until) {
+        true -> blocks? release(gate, context),
+        _ -> done()
+    }
+    machine release(gate: @|kernel|::Gate, context: @mutable |main|::Context)
+    reaches none blocks? terminates? {
+        let reply: [u64; 8] = context.probe.held_reply;
+        context.probe.control_held = false;
+        let status: u64 = blocks? |server_main|::reply(gate, @mutable context.owner, @reply);
+        let msg: [u8; 55] = "Cathedral control probe: released original loss answer\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        transition status == 0u64 {
+            true -> done(),
+            _ -> blocks? |server_main|::close(gate, @mutable context.owner)
+        }
+    }
+    machine done() reaches none {}
+}

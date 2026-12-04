@@ -222,9 +222,22 @@ public machine gate_wait(
     reaches none blocks? terminates? {
         let ev: |srv|::Event = blocks? |srv|::poll(gate, ctrl, now);
         transition ev {
-            |srv|::Event::Failed { code } -> done(),
+            |srv|::Event::Failed { code } -> blocks? park_closed(gate, clock, now),
             |srv|::Event::Pending -> blocks? wait_ctrl(gate, clock, ctrl, now),
             |srv|::Event::Request { frame } -> blocks? handle_stalled(gate, clock, ctrl, frame.payload, frame.bytes)
+        }
+    }
+    // Control closed while stalled (supervisor is retiring us): stay parked
+    // until task cancellation instead of leaking the withheld data reply.
+    machine park_closed(gate: @|kernel|::Gate, clock: u64, now: u64)
+    reaches none blocks? terminates? {
+        let mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, |time|::after(now, 100u64));
+        let ignored: u64 = blocks? |waiting|::wait(gate, @set);
+        let t: |time|::Tick = |time|::read(gate, clock);
+        transition t {
+            |time|::Tick::Failed { code } -> done(),
+            |time|::Tick::Read { value } -> blocks? park_closed(gate, clock, value)
         }
     }
     machine wait_ctrl(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |srv|::Server, now: u64)

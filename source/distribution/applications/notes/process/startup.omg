@@ -6,14 +6,28 @@ use {runtime}/kernel.omg;
 use {runtime}/main.omg as runtime_main;
 use {runtime}/time.omg;
 use {runtime}/server/owner.omg;
+use probes/diagnostic.omg;
+use probes/state.omg as probe_state;
 
 public machine open(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> u64 reaches none blocks? terminates? {
     context.clock = |kernel|::Kernel::clock(gate);
     let startup: |runtime_main|::Startup = |runtime_main|::start(gate);
     transition startup {
-        |runtime_main|::Startup::Ready { environment } -> blocks? timed(gate, context, environment),
+        |runtime_main|::Startup::Ready { environment } -> blocks? check_startup_fault(gate, context, environment),
         |runtime_main|::Startup::Failed { code } -> (code),
         |runtime_main|::Startup::InvalidEnvironment -> (|kernel|::INVALID_ARGUMENT)
+    }
+}
+machine check_startup_fault(gate: @|kernel|::Gate, context: @mutable |main|::Context, environment: |runtime_main|::Environment) -> u64 reaches none blocks? terminates? {
+    context.probe.env_count = environment.count;
+    transition |probe_state|::is_startup_fault(context.probe.mode) && environment.count > 0u64 {
+        true -> inject_startup_fault(gate),
+        _ -> blocks? timed(gate, context, environment)
+    }
+    machine inject_startup_fault(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 33] = "deliberate Notes startup failure\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        1u64
     }
 }
 machine timed(gate: @|kernel|::Gate, context: @mutable |main|::Context, environment: |runtime_main|::Environment) -> u64 reaches none blocks? terminates? {

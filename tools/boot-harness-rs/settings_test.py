@@ -171,10 +171,12 @@ def exercise(stream, output, serial, boot, recovery=False, render_race=False):
         click(width - margin - 14, margin + 10)  # Close Colors at its new position.
         scan(lambda d: pixel(d, app_x + 5, margin + 10) == '101827', 'resized Colors close')
         click(margin+32, height-margin-bar//2)  # A later launch must use the new standing layout.
-        scan(lambda d: pixel(d, app_x + 5, margin + 10) == '27664a', 'Notes under new layout')
+        clean = note_bitmap(scan(lambda d: pixel(d, app_x + 5, margin + 10) == '27664a'
+                                 and b'\xff\xff\xff' in note_bitmap(d), 'Notes under new layout'))
         click(app_x + 200, margin + 130)
         key('z')
-        draft = note_bitmap(scan(lambda d: pixel(d, app_x + 5, margin + 10) == '9b7028', 'dirty note'))
+        draft = note_bitmap(scan(lambda d: pixel(d, app_x + 5, margin + 10) == '9b7028'
+                                 and note_bitmap(d) != clean, 'dirty note'))
         open_settings()
         action(0, True)
         action(1, False)

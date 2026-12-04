@@ -217,6 +217,6 @@ via:
 python tools/boot-harness-rs/recovery_policy_test.py
 ```
 
-The `notes` profile swaps [notes](../applications/notes/README.md) in for Colors and
+The `notes` profile swaps [notes](../../../source/distribution/applications/notes/README.md) in for Colors and
 funds its retained/replacement image pages while keeping app protocol and drafts inside
 Notes.

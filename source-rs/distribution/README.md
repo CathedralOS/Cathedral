@@ -160,7 +160,7 @@ display-title format.
 | Users | Program 2, a folder | Holds the template and every user copied from it |
 | Template user | Program 3, inside Users | Same matrix service; a user matrix hosts its chrome and one app |
 | Chrome | Program 4, inside the template | The chooser again, over the user's realm |
-| Notes | Program 5, inside the template | [notes main](applications/notes/main.rs), [editing/storage/view](applications/notes/session/session.rs) |
+| Notes | Program 5, inside the template | [notes main](../../source/distribution/applications/notes/native/main.omg), [editor session](../../source/distribution/applications/notes/app/session/session.omg) |
 | Colors | Program 6, inside the template | [Colors main](applications/colors/main.rs), [session](applications/colors/session/session.rs) |
 
 A chooser lists executable entries in its realm and sends `LAUNCH`. The host reads the

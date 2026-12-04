@@ -5,17 +5,29 @@ Rust host for a selected Omega executable.
 """
 
 
+NOTES_PROBES = {
+    'render-demand-probe': 'render-demand',
+    'capture-source-exit': 'capture-source-exit',
+    'capture-source-stall': 'capture-source-stall',
+    'input-receiver-probe': 'input-receiver',
+    'input-producer-partial': 'input-producer-partial',
+    'input-producer-probe': 'input-producer',
+    'control-delay-probe': 'control-delay',
+    'render-probes': 'render-gates',
+    'startup-fault': 'startup-fault',
+    'admitted-fault': 'admitted-fault',
+    'management-probes': 'management',
+}
+
+
 def notes(program, feature):
     if program.get('package') != 'cathedral-notes':
         raise ValueError('Notes probe requires a Notes program entry')
-    if feature not in {
-        'render-demand-probe', 'capture-source-exit', 'capture-source-stall',
-        'input-receiver-probe', 'input-producer-partial', 'input-producer-probe',
-        'control-delay-probe', 'render-probes',
-    }:
-        raise ValueError(f'Unknown Rust Notes probe: {feature}')
-    program['entry'] = 'distribution/applications/notes/main.rs'
-    program.setdefault('features', []).append(feature)
+    variant = NOTES_PROBES.get(feature)
+    if variant is None:
+        raise ValueError(f'Unknown Omega Notes probe: {feature}')
+    program['entry'] = f'distribution/applications/notes/probes/{variant}/main.omg'
+    program.pop('features', None)
 
 
 def chooser(program, feature):

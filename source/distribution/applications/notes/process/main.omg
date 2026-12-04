@@ -7,28 +7,128 @@ use {runtime}/entry.omg;
 use {runtime}/kernel.omg;
 use {runtime}/services/main.omg;
 use {runtime}/server/main.omg as server_main;
+use probes/state.omg as probe_state;
 use startup.omg;
 use application/application.omg;
 
-public data Context { services: |main|::Services; owner: |server_main|::Server; clock: u64; storage: |storage_main|::Scope; pending_storage: bool; pending_deadline: u64; text: |staging|::Buffer; text_filled: u64; }
+public data Context {
+    services: |main|::Services;
+    owner: |server_main|::Server;
+    clock: u64;
+    storage: |storage_main|::Scope;
+    pending_storage: bool;
+    pending_deadline: u64;
+    text: |staging|::Buffer;
+    text_filled: u64;
+    probe: |probe_state|::ProbeState;
+}
+
 public ProgramProvider satisfies |entry|::Program {
     machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
-        let mutable context: Context;
-        let status: u64 = blocks? |startup|::open(gate, @mutable context);
-        transition status == 0u64 {
-            true -> blocks? started(gate, @mutable context),
-            _ -> blocks? finished(gate, @mutable context, status)
-        }
+        blocks? run_mode(gate, |probe_state|::ProbeMode::Normal)
     }
 }
+
+public RenderDemandProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::RenderDemand)
+    }
+}
+
+public CaptureSourceExitProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::CaptureSourceExit)
+    }
+}
+
+public CaptureSourceStallProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::CaptureSourceStall)
+    }
+}
+
+public InputReceiverProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::InputReceiver)
+    }
+}
+
+public InputProducerProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::InputProducer)
+    }
+}
+
+public InputProducerPartialProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::InputProducerPartial)
+    }
+}
+
+public ControlDelayProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::ControlDelay)
+    }
+}
+
+public RenderGatesProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::RenderGates)
+    }
+}
+
+public StartupFaultProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::StartupFault)
+    }
+}
+
+public AdmittedFaultProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::AdmittedFault)
+    }
+}
+
+public ManagementProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, |probe_state|::ProbeMode::Management)
+    }
+}
+
+machine run_mode(gate: @|kernel|::Gate, mode: |probe_state|::ProbeMode) -> u64 reaches none blocks? terminates? {
+    let mutable context: Context;
+    context.probe.mode = mode;
+    let status: u64 = blocks? |startup|::open(gate, @mutable context);
+    transition {
+        status == 0u64 -> blocks? started(gate, @mutable context),
+        |probe_state|::is_startup_fault(mode) -> (status),
+        _ -> blocks? finished(gate, @mutable context, status)
+    }
+}
+
 machine started(gate: @|kernel|::Gate, context: @mutable Context) -> u64 reaches none blocks? terminates? {
     let status: u64 = blocks? |application|::run(gate, context);
-    transition { _ -> (blocks? finished(gate, context, status)) }
+    transition status != 0u64 && |probe_state|::is_admitted_fault(context.probe.mode) {
+        true -> (status),
+        _ -> (blocks? finished(gate, context, status))
+    }
 }
+
 machine finished(gate: @|kernel|::Gate, context: @mutable Context, status: u64) -> u64 reaches none blocks? terminates? {
+    close_retained(gate, context.probe.retained_endpoint);
     let discarded: u64 = blocks? |staging|::release(gate, @mutable context.text);
     let closed: u64 = blocks? |connection_main|::close(gate, @mutable context.storage.peer);
     blocks? |main|::close(gate, @mutable context.services);
     blocks? |server_main|::close(gate, @mutable context.owner);
     status
+    machine close_retained(gate: @|kernel|::Gate, endpoint: u64) reaches none {
+        transition endpoint != 0u64 {
+            true -> close_one(gate, endpoint),
+            _ -> done()
+        }
+    }
+    machine close_one(gate: @|kernel|::Gate, endpoint: u64) reaches none {
+        let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+    }
+    machine done() reaches none {}
 }
