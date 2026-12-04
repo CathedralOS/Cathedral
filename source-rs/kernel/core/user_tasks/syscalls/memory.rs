@@ -33,6 +33,24 @@ pub(super) fn syscall(
             session.memory.model.entries[index].pages as u64
         });
     }
+    if number == abi::MEMORY_SHARE_MUTABLE {
+        return session.memory.model.share_mutable(slot, first).map(|_| 0);
+    }
+    if matches!(number, abi::MEMORY_MAP_SHARED | abi::MEMORY_MAP_OBJECT) {
+        let index = session.memory.model.access(slot, first)?;
+        let region = session.memory.model.entries[index];
+        let allowed = if number == abi::MEMORY_MAP_SHARED {
+            region.shared_mutable
+        } else {
+            region.sealed
+        };
+        if !allowed {
+            return Err(abi::DENIED);
+        }
+        if let Some(mapping) = session.memory.model.mapped(slot, first)? {
+            return Ok(wire::address(mapping));
+        }
+    }
     if number == abi::MEMORY_ALLOCATE && !(1..=wire::MAX_PAGES as u64).contains(&first) {
         return Err(abi::INVALID_ARGUMENT);
     }

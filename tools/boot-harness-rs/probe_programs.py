@@ -26,3 +26,16 @@ def chooser(program, feature):
         raise ValueError(f'Unknown Rust chooser probe: {feature}')
     program['entry'] = 'distribution/applications/chooser/main.rs'
     program.setdefault('features', []).append(feature)
+
+
+def input_service(program, feature):
+    if program.get('package') != 'cathedral-input-service':
+        raise ValueError('Input probe requires an input service entry')
+    if feature not in {'bootstrap-probes', 'display-wait-probe'}:
+        raise ValueError(f'Unknown Rust input probe: {feature}')
+    program['entry'] = 'platform/services/input/main.rs'
+    features = program.setdefault('features', [])
+    if 'absolute-pointer' not in features:
+        features.append('absolute-pointer')
+    if feature not in features:
+        features.append(feature)

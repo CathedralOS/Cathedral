@@ -1,0 +1,146 @@
+// QEMU VMware virtual mouse negotiation and bounded packet reads.
+// Matches source-rs/platform/services/input/absolute.rs.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+use log.omg;
+
+public data VirtualRead [copy] {
+    case Empty;
+    case Sample(flags: u32, raw_x: u32, raw_y: u32);
+    case Failed;
+}
+
+public machine open(gate: @|kernel|::Gate) -> bool reaches none {
+    transition enable(gate) {
+        true -> announce(gate),
+        _ -> (false)
+    }
+
+    machine announce(gate: @|kernel|::Gate) -> bool reaches none {
+        let msg: [u8; 40] = "Cathedral input: absolute pointer ready\n";
+        let ignored: u64 = |log|::write_line(gate, @msg[..]);
+        true
+    }
+}
+
+machine enable(gate: @|kernel|::Gate) -> bool reaches none {
+    let mutable reply: [u32; 4];
+    let s0: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 10u64, 0u64, @mutable reply);
+    transition s0 < |kernel|::ERROR_BASE && reply[1u64] == 0x564d5868u32 && reply[0u64] != 0xffffffffu32 {
+        true -> disable_first(gate),
+        _ -> (false)
+    }
+
+    machine disable_first(gate: @|kernel|::Gate) -> bool reaches none {
+        let mutable r: [u32; 4];
+        let s: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 41u64, 0xf5u64, @mutable r);
+        transition s < |kernel|::ERROR_BASE {
+            true -> drain(gate, 0u64),
+            _ -> (false)
+        }
+    }
+
+    machine drain(gate: @|kernel|::Gate, step: u64) -> bool
+    requires step <= 1024u64
+    reaches none
+    terminates by step -> |nat|::Nat::IncreasingTo(1024u64) {
+        transition step < 1024u64 {
+            true -> drain_one(gate, step),
+            _ -> request_id(gate)
+        }
+    }
+
+    machine drain_one(gate: @|kernel|::Gate, step: u64) -> bool
+    requires step < 1024u64
+    reaches none
+    terminates by step -> |nat|::Nat::IncreasingTo(1024u64) {
+        let mutable st: [u32; 4];
+        let s: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 40u64, 0u64, @mutable st);
+        transition {
+            s >= |kernel|::ERROR_BASE -> (false),
+            (st[0u64] & 0xffffu32) == 0u32 -> request_id(gate),
+            _ -> drain_pop(gate, step)
+        }
+    }
+
+    machine drain_pop(gate: @|kernel|::Gate, step: u64) -> bool
+    requires step < 1024u64
+    reaches none
+    terminates by step -> |nat|::Nat::IncreasingTo(1024u64) {
+        let mutable d: [u32; 4];
+        let s: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 39u64, 1u64, @mutable d);
+        transition s < |kernel|::ERROR_BASE {
+            true -> drain(gate, step + 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine request_id(gate: @|kernel|::Gate) -> bool reaches none {
+        let mutable r: [u32; 4];
+        let s: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 41u64, 0x45414552u64, @mutable r);
+        transition s < |kernel|::ERROR_BASE {
+            true -> check_count(gate),
+            _ -> (false)
+        }
+    }
+
+    machine check_count(gate: @|kernel|::Gate) -> bool reaches none {
+        let mutable st: [u32; 4];
+        let s: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 40u64, 0u64, @mutable st);
+        transition s < |kernel|::ERROR_BASE && st[0u64] == 1u32 {
+            true -> check_id(gate),
+            _ -> fail_disable(gate)
+        }
+    }
+
+    machine check_id(gate: @|kernel|::Gate) -> bool reaches none {
+        let mutable id: [u32; 4];
+        let s: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 39u64, 1u64, @mutable id);
+        transition s < |kernel|::ERROR_BASE && id[0u64] == 0x3442554au32 {
+            true -> request_abs(gate),
+            _ -> fail_disable(gate)
+        }
+    }
+
+    machine request_abs(gate: @|kernel|::Gate) -> bool reaches none {
+        let mutable r: [u32; 4];
+        let s: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 41u64, 0x53424152u64, @mutable r);
+        s < |kernel|::ERROR_BASE
+    }
+
+    machine fail_disable(gate: @|kernel|::Gate) -> bool reaches none {
+        disable(gate);
+        false
+    }
+}
+
+public machine poll(gate: @|kernel|::Gate) -> VirtualRead reaches none {
+    let mutable st: [u32; 4];
+    let s: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 40u64, 0u64, @mutable st);
+    transition s >= |kernel|::ERROR_BASE {
+        true -> (VirtualRead::Failed),
+        _ -> check_status(gate, st[0u64])
+    }
+
+    machine check_status(gate: @|kernel|::Gate, status: u32) -> VirtualRead reaches none {
+        transition {
+            (status >> 16u32) != 0u32 || (status & 3u32) != 0u32 -> (VirtualRead::Failed),
+            (status & 0xffffu32) == 0u32 -> (VirtualRead::Empty),
+            _ -> read_sample(gate)
+        }
+    }
+
+    machine read_sample(gate: @|kernel|::Gate) -> VirtualRead reaches none {
+        let mutable data: [u32; 4];
+        let s: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 39u64, 4u64, @mutable data);
+        transition s >= |kernel|::ERROR_BASE {
+            true -> (VirtualRead::Failed),
+            _ -> (VirtualRead::Sample { flags: data[0u64], raw_x: data[1u64], raw_y: data[2u64] })
+        }
+    }
+}
+
+public machine disable(gate: @|kernel|::Gate) reaches none {
+    let mutable r: [u32; 4];
+    let ignored: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 41u64, 0xf5u64, @mutable r);
+}

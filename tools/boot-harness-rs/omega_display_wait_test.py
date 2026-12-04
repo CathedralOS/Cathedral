@@ -87,7 +87,8 @@ def main():
         if launch.get('package') == 'cathedral-display-service':
             launch.setdefault('features', []).append('presentation-delay')
         if launch.get('package') == 'cathedral-input-service':
-            launch.setdefault('features', []).append('display-wait-probe')
+            import probe_programs
+            probe_programs.input_service(launch, 'display-wait-probe')
     profile.write_bytes((json.dumps(composition, indent=2) + '\n').encode())
     desktop_test.run(240, trace_storage=True, source_profile=profile, user_check=exercise)
 
