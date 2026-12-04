@@ -1,0 +1,707 @@
+// Wire input observer and directory validator for Notes input-receiver-probe.
+// Mirrors source-rs/distribution/applications/notes/session/input_probe.rs.
+use {omega}/language/core/nat.omg;
+use main.omg;
+use {app}/state.omg as app_state;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/connection/call.omg;
+use {protocol}/main.omg as wire;
+use services/exchange.omg;
+use probes/diagnostic.omg;
+use probes/state.omg as probe_state;
+
+const ALL_ONES: u64 = 0xffffffffffffffffu64;
+const F8_KEY: u64 = 14u64;
+
+data DirEntry [copy] {
+    name: u64;
+    group: u64;
+    d0: u64;
+    d1: u64;
+    d2: u64;
+}
+
+data DirSnapshot [copy] {
+    revision: u64;
+    len: u64;
+    entries: [DirEntry; 4];
+}
+
+data DirOutcome {
+    case Ready(snapshot: DirSnapshot);
+    case Discard;
+    case Failed;
+}
+
+data CallOutcome [copy] {
+    case Ok(words: [u64; 8]);
+    case Err(code: u64);
+}
+
+public machine observe(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, words: [u64; 8])
+reaches none blocks? terminates? {
+    let status: u64 = words[0];
+    let epoch: u64 = words[1];
+    transition status != 0u64 || epoch == 0u64 {
+        true -> done(),
+        _ -> blocks? active(gate, context, state, epoch, words)
+    }
+    machine active(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, epoch: u64, words: [u64; 8])
+    reaches none blocks? terminates? {
+        maybe_reset_epoch(context, epoch);
+        let kind: u64 = words[5] & 255u64;
+        let a: u64 = words[6];
+        let b: u64 = words[7];
+        let controls: u64 = (words[5] >> 8u64) & 7u64;
+        let name: u64 = words[5] >> 32u64;
+        let group: u64 = (words[5] >> 17u64) & 32767u64;
+        transition kind != |wire|::NONE {
+            true -> blocks? with_directory(gate, context, state, epoch, kind, a, b, controls, name, group),
+            _ -> done()
+        }
+    }
+    machine with_directory(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State,
+        epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64)
+    reaches none blocks? terminates? {
+        blocks? check_directory(gate, context, state, epoch, kind, a, b, controls, name, group);
+        transition context.probe.exit_now {
+            true -> done(),
+            _ -> blocks? handle_event(gate, context, epoch, kind, a, b, controls, name, group)
+        }
+    }
+    machine done() reaches none {}
+}
+
+machine maybe_reset_epoch(context: @mutable |main|::Context, epoch: u64) reaches none {
+    transition context.probe.rx_epoch != epoch {
+        true -> reset(context, epoch),
+        _ -> done()
+    }
+    machine reset(context: @mutable |main|::Context, epoch: u64) reaches none {
+        context.probe.rx_epoch = epoch;
+        clear_channels(context, 0u64);
+        clear_retired(context, 0u64);
+        clear_groups(context, 0u64);
+    }
+    machine clear_channels(context: @mutable |main|::Context, i: u64)
+    requires i <= 4u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+        transition i < 4u64 {
+            true -> one_ch(context, i),
+            _ -> done()
+        }
+    }
+    machine one_ch(context: @mutable |main|::Context, i: u64)
+    requires i < 4u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+        context.probe.rx_channels[i] = |probe_state|::ReceiverChannel { name: 0u64, group: 0u64, keys: 0u64, buttons: 0u64 };
+        clear_channels(context, i + 1u64)
+    }
+    machine clear_retired(context: @mutable |main|::Context, i: u64)
+    requires i <= 32u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+        transition i < 32u64 {
+            true -> one_ret(context, i),
+            _ -> done()
+        }
+    }
+    machine one_ret(context: @mutable |main|::Context, i: u64)
+    requires i < 32u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+        context.probe.rx_retired[i] = 0u64;
+        clear_retired(context, i + 1u64)
+    }
+    machine clear_groups(context: @mutable |main|::Context, i: u64)
+    requires i <= 16u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+        transition i < 16u64 {
+            true -> one_grp(context, i),
+            _ -> done()
+        }
+    }
+    machine one_grp(context: @mutable |main|::Context, i: u64)
+    requires i < 16u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+        context.probe.rx_retired_groups[i] = 0u64;
+        clear_groups(context, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+machine check_directory(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State,
+    epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64)
+reaches none blocks? terminates? {
+    let outcome: DirOutcome = blocks? read_directory(gate, context, state, epoch);
+    transition outcome {
+        DirOutcome::Discard -> done(),
+        DirOutcome::Failed -> fail(gate, context),
+        DirOutcome::Ready { snapshot } -> validate_directory(gate, context, epoch, kind, a, b, controls, name, group, @snapshot)
+    }
+    machine validate_directory(gate: @|kernel|::Gate, context: @mutable |main|::Context,
+        epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64, snapshot: @DirSnapshot) reaches none {
+        transition kind {
+            |wire|::RETIRED -> check_retired_absent(gate, context, epoch, kind, name, group, snapshot),
+            |wire|::GROUP_RETIRED -> check_group_absent(gate, context, epoch, kind, name, group, snapshot),
+            _ -> check_present(gate, context, epoch, kind, a, b, controls, name, group, snapshot)
+        }
+    }
+    machine check_retired_absent(gate: @|kernel|::Gate, context: @mutable |main|::Context,
+        epoch: u64, kind: u64, name: u64, group: u64, snapshot: @DirSnapshot) reaches none {
+        let found: u64 = find_dir_name(snapshot, name, 0u64);
+        transition found == 4u64 {
+            true -> log_dir(gate, epoch, snapshot.revision, kind, name, group, snapshot.len),
+            _ -> fail(gate, context)
+        }
+    }
+    machine check_group_absent(gate: @|kernel|::Gate, context: @mutable |main|::Context,
+        epoch: u64, kind: u64, name: u64, group: u64, snapshot: @DirSnapshot) reaches none {
+        let found: bool = has_dir_group(snapshot, group, 0u64);
+        transition !found {
+            true -> log_dir(gate, epoch, snapshot.revision, kind, name, group, snapshot.len),
+            _ -> fail(gate, context)
+        }
+    }
+    machine check_present(gate: @|kernel|::Gate, context: @mutable |main|::Context,
+        epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64, snapshot: @DirSnapshot) reaches none {
+        let idx: u64 = find_dir_name(snapshot, name, 0u64);
+        transition idx < 4u64 {
+            true -> verify_entry(gate, context, epoch, kind, a, b, controls, name, group, snapshot, idx),
+            _ -> fail(gate, context)
+        }
+    }
+    machine verify_entry(gate: @|kernel|::Gate, context: @mutable |main|::Context,
+        epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64, snapshot: @DirSnapshot, idx: u64)
+    requires idx < 4u64
+    reaches none {
+        let entry: DirEntry = snapshot.entries[idx];
+        let desc_ok: bool = kind != |wire|::DESCRIBED || (entry.d0 == a && entry.d1 == b && entry.d2 == controls);
+        transition entry.group == group && desc_ok {
+            true -> maybe_log_desc(gate, epoch, snapshot.revision, kind, name, group, snapshot.len, entry),
+            _ -> fail(gate, context)
+        }
+    }
+    machine maybe_log_desc(gate: @|kernel|::Gate, epoch: u64, rev: u64, kind: u64, name: u64, group: u64, len: u64, entry: DirEntry) reaches none {
+        transition entry.d2 != 0u64 {
+            true -> log_both(gate, epoch, rev, kind, name, group, len, entry),
+            _ -> log_dir(gate, epoch, rev, kind, name, group, len)
+        }
+    }
+    machine log_both(gate: @|kernel|::Gate, epoch: u64, rev: u64, kind: u64, name: u64, group: u64, len: u64, entry: DirEntry) reaches none {
+        let lbl: [u8; 20] = "receiver-description";
+        let vals: [u64; 8] = [name, entry.d0, entry.d1, entry.d2, 0u64, 0u64, 0u64, 0u64];
+        |diagnostic|::storage_sample(gate, @lbl[..], @vals, 4u64);
+        log_dir(gate, epoch, rev, kind, name, group, len)
+    }
+    machine log_dir(gate: @|kernel|::Gate, epoch: u64, rev: u64, kind: u64, name: u64, group: u64, len: u64) reaches none {
+        let lbl: [u8; 18] = "receiver-directory";
+        let vals: [u64; 8] = [epoch, rev, kind, name, group, len, 0u64, 0u64];
+        |diagnostic|::storage_sample(gate, @lbl[..], @vals, 6u64);
+    }
+    machine done() reaches none {}
+}
+
+machine read_directory(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, epoch: u64) -> DirOutcome
+reaches none blocks? terminates? {
+    let mutable snap: DirSnapshot;
+    blocks? step(gate, context, state, epoch, @mutable snap, 0u64, 0u64)
+    machine step(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State,
+        epoch: u64, snap: @mutable DirSnapshot, after: u64, iter: u64) -> DirOutcome
+    requires iter <= 5u64
+    reaches none blocks? terminates? {
+        transition iter < 5u64 {
+            true -> blocks? query(gate, context, state, epoch, snap, after, iter),
+            _ -> (DirOutcome::Failed)
+        }
+    }
+    machine query(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State,
+        epoch: u64, snap: @mutable DirSnapshot, after: u64, iter: u64) -> DirOutcome
+    requires iter < 5u64
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [|wire|::INPUT_DIRECTORY, epoch, snap.revision, after, 0u64, 0u64, 0u64, 0u64];
+        let reply: CallOutcome = blocks? interaction_call(gate, context, state, @req);
+        transition reply {
+            CallOutcome::Ok { words } -> blocks? check_row(gate, context, state, epoch, snap, after, iter, words),
+            CallOutcome::Err { code } -> (DirOutcome::Failed)
+        }
+    }
+    machine check_row(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State,
+        epoch: u64, snap: @mutable DirSnapshot, after: u64, iter: u64, r: [u64; 8]) -> DirOutcome
+    requires iter < 5u64
+    reaches none blocks? terminates? {
+        transition {
+            r[0] == |kernel|::BUSY || r[0] == |kernel|::DENIED -> (DirOutcome::Discard),
+            r[0] != 0u64 -> (DirOutcome::Failed),
+            r[1] != epoch || r[2] == 0u64 || (snap.revision != 0u64 && r[2] != snap.revision) || r[7] != 0u64 -> (DirOutcome::Failed),
+            _ -> blocks? accept_row(gate, context, state, epoch, snap, after, iter, r)
+        }
+    }
+    machine accept_row(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State,
+        epoch: u64, snap: @mutable DirSnapshot, after: u64, iter: u64, r: [u64; 8]) -> DirOutcome
+    requires iter < 5u64
+    reaches none blocks? terminates? {
+        snap.revision = r[2];
+        let ended: bool = r[3] == 0u64 && r[4] == 0u64 && r[5] == 0u64 && r[6] == 0u64 && r[7] == 0u64;
+        transition ended {
+            true -> (DirOutcome::Ready { snapshot: DirSnapshot { revision: snap.revision, len: snap.len, entries: snap.entries } }),
+            _ -> blocks? validate_row(gate, context, state, epoch, snap, after, iter, r)
+        }
+    }
+    machine validate_row(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State,
+        epoch: u64, snap: @mutable DirSnapshot, after: u64, iter: u64, r: [u64; 8]) -> DirOutcome
+    requires iter < 5u64
+    reaches none blocks? terminates? {
+        let invalid_keys: u64 = r[6] & (|wire|::VALID_KEY_MASK ^ ALL_ONES);
+        let ok: bool = r[3] > after && r[3] <= 0xffffffffu64
+            && r[4] >= 1u64 && r[4] <= 0x7fffu64
+            && (r[5] == |wire|::CHANNEL_LIVE || r[5] == |wire|::CHANNEL_RETIRING)
+            && invalid_keys == 0u64
+            && snap.len < 4u64;
+        transition ok {
+            true -> blocks? fetch_desc(gate, context, state, epoch, snap, iter, r[3], r[4]),
+            _ -> (DirOutcome::Failed)
+        }
+    }
+    machine fetch_desc(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State,
+        epoch: u64, snap: @mutable DirSnapshot, iter: u64, name: u64, group: u64) -> DirOutcome
+    requires iter < 5u64 && snap.len < 4u64
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [|wire|::INPUT_DESCRIPTION, epoch, snap.revision, name, 0u64, 0u64, 0u64, 0u64];
+        let reply: CallOutcome = blocks? interaction_call(gate, context, state, @req);
+        transition reply {
+            CallOutcome::Ok { words } -> blocks? check_desc(gate, context, state, epoch, snap, iter, name, group, words),
+            CallOutcome::Err { code } -> (DirOutcome::Failed)
+        }
+    }
+    machine check_desc(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State,
+        epoch: u64, snap: @mutable DirSnapshot, iter: u64, name: u64, group: u64, d: [u64; 8]) -> DirOutcome
+    requires iter < 5u64 && snap.len < 4u64
+    reaches none blocks? terminates? {
+        transition {
+            d[0] == |kernel|::BUSY || d[0] == |kernel|::DENIED -> (DirOutcome::Discard),
+            d[0] != 0u64 -> (DirOutcome::Failed),
+            d[1] != epoch || d[2] != snap.revision || d[3] != name || d[7] != 0u64 -> (DirOutcome::Failed),
+            _ -> blocks? store_entry(gate, context, state, epoch, snap, iter, name, group, d[4], d[5], d[6])
+        }
+    }
+    machine store_entry(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State,
+        epoch: u64, snap: @mutable DirSnapshot, iter: u64, name: u64, group: u64, d0: u64, d1: u64, d2: u64) -> DirOutcome
+    requires iter < 5u64 && snap.len < 4u64
+    reaches none blocks? terminates? {
+        snap.entries[snap.len] = DirEntry { name: name, group: group, d0: d0, d1: d1, d2: d2 };
+        snap.len = snap.len + 1u64;
+        blocks? step(gate, context, state, epoch, snap, name, iter + 1u64)
+    }
+}
+
+machine handle_event(gate: @|kernel|::Gate, context: @mutable |main|::Context,
+    epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64)
+reaches none blocks? terminates? {
+    transition kind == |wire|::GROUP_RETIRED {
+        true -> handle_group_retired(gate, context, epoch, group),
+        _ -> blocks? handle_channel_event(gate, context, epoch, kind, a, b, controls, name, group)
+    }
+    machine handle_group_retired(gate: @|kernel|::Gate, context: @mutable |main|::Context, epoch: u64, group: u64) reaches none {
+        let live_conflict: bool = has_live_group(context, group, 0u64);
+        let already: bool = has_retired_group(context, group, 0u64);
+        let free: u64 = find_free_group(context, 0u64);
+        transition !live_conflict && !already && free < 16u64 {
+            true -> record_group(gate, context, epoch, group, free),
+            _ -> fail(gate, context)
+        }
+    }
+    machine record_group(gate: @|kernel|::Gate, context: @mutable |main|::Context, epoch: u64, group: u64, slot: u64)
+    requires slot < 16u64
+    reaches none {
+        context.probe.rx_retired_groups[slot] = group;
+        let lbl: [u8; 22] = "receiver-group-retired";
+        let vals: [u64; 8] = [epoch, group, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        |diagnostic|::storage_sample(gate, @lbl[..], @vals, 2u64);
+    }
+    machine handle_channel_event(gate: @|kernel|::Gate, context: @mutable |main|::Context,
+        epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64)
+    reaches none blocks? terminates? {
+        transition name == 0u64 {
+            true -> fail(gate, context),
+            _ -> blocks? locate_channel(gate, context, epoch, kind, a, b, controls, name, group)
+        }
+    }
+    machine locate_channel(gate: @|kernel|::Gate, context: @mutable |main|::Context,
+        epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64)
+    reaches none blocks? terminates? {
+        let existing: u64 = find_channel(context, name, 0u64);
+        transition existing < 4u64 {
+            true -> blocks? process_channel(gate, context, existing, epoch, kind, a, b, controls, name, group),
+            _ -> blocks? allocate_channel(gate, context, epoch, kind, a, b, controls, name, group)
+        }
+    }
+    machine allocate_channel(gate: @|kernel|::Gate, context: @mutable |main|::Context,
+        epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64)
+    reaches none blocks? terminates? {
+        let reused_name: bool = has_retired_name(context, name, 0u64);
+        let reused_group: bool = has_retired_group(context, group, 0u64);
+        let free: u64 = find_channel(context, 0u64, 0u64);
+        transition !reused_name && !reused_group && free < 4u64 {
+            true -> blocks? install_channel(gate, context, free, epoch, kind, a, b, controls, name, group),
+            _ -> fail(gate, context)
+        }
+    }
+    machine install_channel(gate: @|kernel|::Gate, context: @mutable |main|::Context, idx: u64,
+        epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64)
+    requires idx < 4u64
+    reaches none blocks? terminates? {
+        context.probe.rx_channels[idx] = |probe_state|::ReceiverChannel { name: name, group: group, keys: 0u64, buttons: 0u64 };
+        blocks? process_channel(gate, context, idx, epoch, kind, a, b, controls, name, group)
+    }
+    machine process_channel(gate: @|kernel|::Gate, context: @mutable |main|::Context, idx: u64,
+        epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64)
+    requires idx < 4u64
+    reaches none blocks? terminates? {
+        let ch: |probe_state|::ReceiverChannel = context.probe.rx_channels[idx];
+        transition ch.group != group {
+            true -> fail(gate, context),
+            _ -> blocks? log_and_apply(gate, context, idx, epoch, kind, a, b, controls, name, group, ch)
+        }
+    }
+    machine log_and_apply(gate: @|kernel|::Gate, context: @mutable |main|::Context, idx: u64,
+        epoch: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64, group: u64, ch: |probe_state|::ReceiverChannel)
+    requires idx < 4u64
+    reaches none blocks? terminates? {
+        let lbl: [u8; 14] = "receiver-input";
+        let vals: [u64; 8] = [epoch, kind, name, group, ch.keys, ch.buttons, a, b];
+        |diagnostic|::storage_sample(gate, @lbl[..], @vals, 8u64);
+        let ok: bool = apply_update(context, idx, kind, a, b, controls, name);
+        transition !ok {
+            true -> fail(gate, context),
+            _ -> blocks? maybe_f8_stall(gate, context, kind, a, b)
+        }
+    }
+    machine maybe_f8_stall(gate: @|kernel|::Gate, context: @mutable |main|::Context, kind: u64, a: u64, b: u64)
+    reaches none blocks? {
+        transition kind == |wire|::KEY && a == F8_KEY && b == |wire|::PRESS {
+            true -> blocks? do_stall(gate, context),
+            _ -> done()
+        }
+    }
+    machine do_stall(gate: @|kernel|::Gate, context: @mutable |main|::Context)
+    reaches none blocks? {
+        let m1: [u8; 34] = "Cathedral receiver probe: stalled\n";
+        |diagnostic|::write_line(gate, @m1[..]);
+        let tick: |time|::Tick = |time|::read(gate, context.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? park_stall(gate, context, |time|::after(value, 300u64)),
+            |time|::Tick::Failed { code } -> fail(gate, context)
+        }
+    }
+    machine park_stall(gate: @|kernel|::Gate, context: @mutable |main|::Context, deadline: u64)
+    reaches none blocks? {
+        let status: u64 = blocks? |time|::park_until(gate, deadline);
+        transition status == |kernel|::TIMED_OUT {
+            true -> log_resumed(gate),
+            _ -> fail(gate, context)
+        }
+    }
+    machine log_resumed(gate: @|kernel|::Gate) reaches none {
+        let m2: [u8; 34] = "Cathedral receiver probe: resumed\n";
+        |diagnostic|::write_line(gate, @m2[..]);
+    }
+    machine done() reaches none {}
+}
+
+machine apply_update(context: @mutable |main|::Context, idx: u64, kind: u64, a: u64, b: u64, controls: u64, name: u64) -> bool
+requires idx < 4u64
+reaches none {
+    transition kind {
+        |wire|::DESCRIBED -> (true),
+        |wire|::POINTER -> set_buttons(context, idx, controls),
+        |wire|::KEY -> update_key(context, idx, a, b),
+        |wire|::CANCEL -> clear_both(context, idx),
+        |wire|::CANCEL_KEYS -> clear_keys(context, idx),
+        |wire|::RETIRED -> retire_channel(context, idx, name),
+        _ -> (false)
+    }
+    machine set_buttons(context: @mutable |main|::Context, idx: u64, buttons: u64) -> bool
+    requires idx < 4u64
+    reaches none {
+        context.probe.rx_channels[idx].buttons = buttons;
+        true
+    }
+    machine update_key(context: @mutable |main|::Context, idx: u64, key: u64, action: u64) -> bool
+    requires idx < 4u64
+    reaches none {
+        transition key >= 1u64 && key <= 64u64 {
+            true -> apply_bit(context, idx, 1u64 << (key - 1u64), action),
+            _ -> (false)
+        }
+    }
+    machine apply_bit(context: @mutable |main|::Context, idx: u64, bit: u64, action: u64) -> bool
+    requires idx < 4u64
+    reaches none {
+        let keys: u64 = context.probe.rx_channels[idx].keys;
+        transition {
+            action == |wire|::RELEASE -> release_key(context, idx, keys, bit),
+            action == |wire|::REPEAT -> repeat_key(context, idx, keys, bit),
+            _ -> press_key(context, idx, keys, bit)
+        }
+    }
+    machine release_key(context: @mutable |main|::Context, idx: u64, keys: u64, bit: u64) -> bool
+    requires idx < 4u64
+    reaches none {
+        transition (keys & bit) != 0u64 {
+            true -> clear_bit(context, idx, keys, bit),
+            _ -> (false)
+        }
+    }
+    machine clear_bit(context: @mutable |main|::Context, idx: u64, keys: u64, bit: u64) -> bool
+    requires idx < 4u64
+    reaches none {
+        context.probe.rx_channels[idx].keys = keys & (bit ^ ALL_ONES);
+        true
+    }
+    machine repeat_key(context: @mutable |main|::Context, idx: u64, keys: u64, bit: u64) -> bool
+    requires idx < 4u64
+    reaches none {
+        transition (keys & bit) != 0u64 {
+            true -> press_key(context, idx, keys, bit),
+            _ -> (false)
+        }
+    }
+    machine press_key(context: @mutable |main|::Context, idx: u64, keys: u64, bit: u64) -> bool
+    requires idx < 4u64
+    reaches none {
+        context.probe.rx_channels[idx].keys = keys | bit;
+        true
+    }
+    machine clear_both(context: @mutable |main|::Context, idx: u64) -> bool
+    requires idx < 4u64
+    reaches none {
+        context.probe.rx_channels[idx].keys = 0u64;
+        context.probe.rx_channels[idx].buttons = 0u64;
+        true
+    }
+    machine clear_keys(context: @mutable |main|::Context, idx: u64) -> bool
+    requires idx < 4u64
+    reaches none {
+        context.probe.rx_channels[idx].keys = 0u64;
+        true
+    }
+    machine retire_channel(context: @mutable |main|::Context, idx: u64, name: u64) -> bool
+    requires idx < 4u64
+    reaches none {
+        let free: u64 = find_free_retired(context, 0u64);
+        transition free < 32u64 {
+            true -> commit_retire(context, idx, name, free),
+            _ -> (false)
+        }
+    }
+    machine commit_retire(context: @mutable |main|::Context, idx: u64, name: u64, slot: u64) -> bool
+    requires idx < 4u64 && slot < 32u64
+    reaches none {
+        context.probe.rx_retired[slot] = name;
+        context.probe.rx_channels[idx] = |probe_state|::ReceiverChannel { name: 0u64, group: 0u64, keys: 0u64, buttons: 0u64 };
+        true
+    }
+}
+
+machine find_dir_name(snap: @DirSnapshot, name: u64, i: u64) -> u64
+requires i <= 4u64
+ensures result <= 4u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+    transition i < snap.len && i < 4u64 {
+        true -> check_one(snap, name, i),
+        _ -> (4u64)
+    }
+    machine check_one(snap: @DirSnapshot, name: u64, i: u64) -> u64
+    requires i < 4u64
+    ensures result <= 4u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+        transition snap.entries[i].name == name {
+            true -> (i),
+            _ -> find_dir_name(snap, name, i + 1u64)
+        }
+    }
+}
+
+machine has_dir_group(snap: @DirSnapshot, group: u64, i: u64) -> bool
+requires i <= 4u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+    transition i < snap.len && i < 4u64 {
+        true -> check_one(snap, group, i),
+        _ -> (false)
+    }
+    machine check_one(snap: @DirSnapshot, group: u64, i: u64) -> bool
+    requires i < 4u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+        transition snap.entries[i].group == group {
+            true -> (true),
+            _ -> has_dir_group(snap, group, i + 1u64)
+        }
+    }
+}
+
+machine find_channel(context: @|main|::Context, name: u64, i: u64) -> u64
+requires i <= 4u64
+ensures result <= 4u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+    transition i < 4u64 {
+        true -> check_one(context, name, i),
+        _ -> (4u64)
+    }
+    machine check_one(context: @|main|::Context, name: u64, i: u64) -> u64
+    requires i < 4u64
+    ensures result <= 4u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+        transition context.probe.rx_channels[i].name == name {
+            true -> (i),
+            _ -> find_channel(context, name, i + 1u64)
+        }
+    }
+}
+
+machine has_live_group(context: @|main|::Context, group: u64, i: u64) -> bool
+requires i <= 4u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+    transition i < 4u64 {
+        true -> check_one(context, group, i),
+        _ -> (false)
+    }
+    machine check_one(context: @|main|::Context, group: u64, i: u64) -> bool
+    requires i < 4u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(4u64) {
+        transition context.probe.rx_channels[i].name != 0u64 && context.probe.rx_channels[i].group == group {
+            true -> (true),
+            _ -> has_live_group(context, group, i + 1u64)
+        }
+    }
+}
+
+machine has_retired_name(context: @|main|::Context, name: u64, i: u64) -> bool
+requires i <= 32u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+    transition i < 32u64 {
+        true -> check_one(context, name, i),
+        _ -> (false)
+    }
+    machine check_one(context: @|main|::Context, name: u64, i: u64) -> bool
+    requires i < 32u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+        transition context.probe.rx_retired[i] == name {
+            true -> (true),
+            _ -> has_retired_name(context, name, i + 1u64)
+        }
+    }
+}
+
+machine find_free_retired(context: @|main|::Context, i: u64) -> u64
+requires i <= 32u64
+ensures result <= 32u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+    transition i < 32u64 {
+        true -> check_one(context, i),
+        _ -> (32u64)
+    }
+    machine check_one(context: @|main|::Context, i: u64) -> u64
+    requires i < 32u64
+    ensures result <= 32u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+        transition context.probe.rx_retired[i] == 0u64 {
+            true -> (i),
+            _ -> find_free_retired(context, i + 1u64)
+        }
+    }
+}
+
+machine has_retired_group(context: @|main|::Context, group: u64, i: u64) -> bool
+requires i <= 16u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+    transition i < 16u64 {
+        true -> check_one(context, group, i),
+        _ -> (false)
+    }
+    machine check_one(context: @|main|::Context, group: u64, i: u64) -> bool
+    requires i < 16u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+        transition context.probe.rx_retired_groups[i] == group {
+            true -> (true),
+            _ -> has_retired_group(context, group, i + 1u64)
+        }
+    }
+}
+
+machine find_free_group(context: @|main|::Context, i: u64) -> u64
+requires i <= 16u64
+ensures result <= 16u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+    transition i < 16u64 {
+        true -> check_one(context, i),
+        _ -> (16u64)
+    }
+    machine check_one(context: @|main|::Context, i: u64) -> u64
+    requires i < 16u64
+    ensures result <= 16u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+        transition context.probe.rx_retired_groups[i] == 0u64 {
+            true -> (i),
+            _ -> find_free_group(context, i + 1u64)
+        }
+    }
+}
+
+machine interaction_call(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, words: @[u64; 8]) -> CallOutcome
+reaches none blocks? terminates? {
+    let reply: |call|::CallReply = blocks? |exchange|::request(gate, context, state, false, words, 0u64, 0u64);
+    transition reply {
+        |call|::CallReply::Received { frame, notification } -> decode_plain(gate, frame, notification),
+        |call|::CallReply::Object { frame, object } -> blocks? drop_object(gate, object),
+        |call|::CallReply::Endpoint { frame, endpoint } -> drop_endpoint(gate, endpoint),
+        |call|::CallReply::Failed { code } -> (CallOutcome::Err { code: code })
+    }
+    machine decode_plain(gate: @|kernel|::Gate, frame: |connection_main|::Frame, notification: u64) -> CallOutcome reaches none {
+        transition frame.bytes == 64u64 && notification == 0u64 {
+            true -> (CallOutcome::Ok { words: frame.payload }),
+            _ -> drop_notify(gate, notification)
+        }
+    }
+    machine drop_notify(gate: @|kernel|::Gate, notification: u64) -> CallOutcome reaches none {
+        let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
+        CallOutcome::Err { code: |kernel|::IO_ERROR }
+    }
+    machine drop_object(gate: @|kernel|::Gate, object: u64) -> CallOutcome reaches none blocks? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+        CallOutcome::Err { code: |kernel|::IO_ERROR }
+    }
+    machine drop_endpoint(gate: @|kernel|::Gate, endpoint: u64) -> CallOutcome reaches none {
+        let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+        CallOutcome::Err { code: |kernel|::IO_ERROR }
+    }
+}
+
+machine fail(gate: @|kernel|::Gate, context: @mutable |main|::Context) reaches none {
+    let msg: [u8; 39] = "Cathedral Notes: receiver probe failed\n";
+    |diagnostic|::write_line(gate, @msg[..]);
+    context.probe.exit_now = true;
+    context.probe.exit_code = 1u64;
+}

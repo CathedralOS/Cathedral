@@ -61,18 +61,15 @@ matrix and service providers remain the Rust reference. The native adapter is
 currently x86-64 only; no kernel limits, storage schema or compiler source changed
 for this app migration. The editor's nested declarations now use `machine`.
 
-The [component bridge](bridge/component/main.omg) and
-[Rust executable](../../../../source-rs/distribution/applications/notes/main.rs)
-remain explicit comparison fixtures. The bridge passes the same editor model
-through the shared Rust app host. Feature-selected fault, admission, producer
-and render probes instead enable `rust-probes`; those mechanism tests do not
-validate the standalone Omega process. Harness fixture setup selects the Rust
-entry explicitly. Ordinary builds never silently substitute it.
+The [component bridge](bridge/component/main.omg) remains as an explicit hosted
+comparison fixture. Disposable fault, admission, producer, control-delay,
+receiver, management, and render-gate probes live under `probes/` as thin
+pure-Omega wrappers over [process/main.omg](process/main.omg); harness fixture
+setup selects them explicitly via `probe_programs.notes`.
 
 Run `python tools/omega-user/notes_test.py --compiler build/omega-user/compiler/omega.exe`
 for actual-process storage, image, owner-control, idle/wake and resource-refund
-checks. Run `cargo test --locked -p cathedral-notes` from `source-rs/` for the
-retained compiled editor tests. The desktop harness additionally checks exact
-pixels, independent drafts, successful saves, duplication, close protection and
-cold reopen. See [the current handoff](../../../../TASKS_RUST.md) for qualification
-scope and remaining work.
+checks. The desktop harness additionally checks exact pixels, independent
+drafts, successful saves, duplication, close protection and cold reopen. See
+[the current handoff](../../../../TASKS_RUST.md) for qualification scope and
+remaining work.

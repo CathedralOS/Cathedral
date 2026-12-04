@@ -17,18 +17,25 @@ public machine next(output: @mutable |application|::Work, gate: @|kernel|::Gate,
 machine poll(output: @mutable |application|::Work, gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, now: u64) reaches none blocks? terminates? {
     blocks? |control|::poll(gate, context, state, now);
     let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, context.services.wake, now, 1u64);
+    let deadline: u64 = capped(context, |time|::after(now, 300u64));
     transition {
         // The app yields between bounded batches for owner control. Already
         // queued input must resume even if its coalesced bell was consumed.
         hint == |kernel|::NOTIFY_SIGNALED || (hint == |kernel|::NOTIFY_TIMED_OUT && state.more) -> wake(output),
-        hint == |kernel|::NOTIFY_TIMED_OUT -> blocks? park(output, gate, context, state, |time|::after(now, 300u64)),
+        hint == |kernel|::NOTIFY_TIMED_OUT -> blocks? park(output, gate, context, state, deadline),
         _ -> failed(output, hint)
+    }
+}
+machine capped(context: @|main|::Context, deadline: u64) -> u64 {
+    transition context.probe.control_held && |time|::reached(deadline, context.probe.held_until) {
+        true -> (context.probe.held_until),
+        _ -> (deadline)
     }
 }
 machine park(output: @mutable |application|::Work, gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, deadline: u64) reaches none blocks? terminates? {
     let mutable interests: [u64; 8];
     interests[0] = 2u64; interests[1] = context.services.wake;
-    transition context.owner.peer.fault == 0u64 {
+    transition context.owner.peer.fault == 0u64 && !context.probe.control_held {
         true -> blocks? combined(output, gate, context, state, interests, deadline),
         _ -> blocks? wait(output, gate, context, state, interests, 1u64, deadline)
     }

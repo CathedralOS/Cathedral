@@ -1,0 +1,305 @@
+// Input-producer acquisition and partial-handoff probes for Notes.
+// Mirrors source-rs/distribution/applications/notes/session/producer_probe.rs.
+use main.omg;
+use {app}/state.omg as app_state;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/connection/call.omg;
+use {runtime}/services/endpoints.omg;
+use {protocol}/main.omg as wire;
+use {protocol}/matrix.omg;
+use {protocol}/services.omg as service_wire;
+use services/exchange.omg;
+use probes/diagnostic.omg;
+
+public data CallOutcome [copy] {
+    case Ok(words: [u64; 8]);
+    case Err(code: u64);
+}
+
+public machine run(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, partial: bool)
+reaches none blocks? terminates? {
+    let view_req: [u64; 8] = [|wire|::MATRIX_VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let first_view: CallOutcome = blocks? interaction_call(gate, context, state, @view_req);
+    transition first_view {
+        CallOutcome::Ok { words } -> blocks? check_first_view(gate, context, state, partial, words),
+        CallOutcome::Err { code } -> fail(gate, context)
+    }
+    machine check_first_view(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, partial: bool, view: [u64; 8])
+    reaches none blocks? terminates? {
+        transition view[0] == 0u64 {
+            true -> blocks? dispatch_mode(gate, context, state, partial, view),
+            _ -> fail(gate, context)
+        }
+    }
+    machine dispatch_mode(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, partial: bool, view: [u64; 8])
+    reaches none blocks? terminates? {
+        transition partial {
+            true -> blocks? run_partial(gate, context, state, view),
+            _ -> blocks? run_full(gate, context, state, view)
+        }
+    }
+}
+
+machine run_partial(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8])
+reaches none blocks? terminates? {
+    let first: |endpoints|::Part = blocks? acquire_part(gate, context, state, 0u64);
+    transition first {
+        |endpoints|::Part::Granted { endpoint } -> blocks? retain_partial(gate, context, state, view, endpoint),
+        |endpoints|::Part::Refused { code } -> blocks? check_capacity_refused(gate, context, state, view, code)
+    }
+    machine retain_partial(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8], endpoint: u64)
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [|matrix|::PRODUCER_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let sent: u64 = |kernel|::Kernel::send(gate, endpoint, @req, 64u64);
+        context.probe.retained_endpoint = endpoint;
+        transition sent == 64u64 {
+            true -> blocks? log_retained(gate, context, state, view),
+            _ -> fail(gate, context)
+        }
+    }
+    machine log_retained(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8])
+    reaches none blocks? terminates? {
+        let msg: [u8; 49] = "Cathedral producer: partial acquisition retained\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        blocks? verify_view_retained(gate, context, state, view)
+    }
+    machine check_capacity_refused(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8], code: u64)
+    reaches none blocks? terminates? {
+        transition code == |kernel|::NO_MEMORY || code == |kernel|::BUSY {
+            true -> blocks? retry_capacity(gate, context, state, view),
+            _ -> fail(gate, context)
+        }
+    }
+    machine retry_capacity(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8])
+    reaches none blocks? terminates? {
+        let again: |endpoints|::Part = blocks? acquire_part(gate, context, state, 0u64);
+        transition again {
+            |endpoints|::Part::Refused { code } -> blocks? confirm_refused(gate, context, state, view, code),
+            |endpoints|::Part::Granted { endpoint } -> close_and_fail(gate, context, endpoint)
+        }
+    }
+    machine confirm_refused(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8], code: u64)
+    reaches none blocks? terminates? {
+        transition code == |kernel|::NO_MEMORY || code == |kernel|::BUSY {
+            true -> blocks? log_capacity_refused(gate, context, state, view),
+            _ -> fail(gate, context)
+        }
+    }
+    machine log_capacity_refused(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8])
+    reaches none blocks? terminates? {
+        let msg: [u8; 54] = "Cathedral producer: capacity refused; broker retained\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        blocks? verify_view_retained(gate, context, state, view)
+    }
+    machine close_and_fail(gate: @|kernel|::Gate, context: @mutable |main|::Context, endpoint: u64) reaches none {
+        let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+        fail(gate, context)
+    }
+}
+
+machine run_full(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8])
+reaches none blocks? terminates? {
+    let part0: |endpoints|::Part = blocks? acquire_part(gate, context, state, 0u64);
+    transition part0 {
+        |endpoints|::Part::Refused { code } -> blocks? check_undelegated(gate, context, state, view, code),
+        |endpoints|::Part::Granted { endpoint } -> blocks? acquire_second(gate, context, state, view, endpoint)
+    }
+    machine check_undelegated(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8], code: u64)
+    reaches none blocks? terminates? {
+        transition code == |service_wire|::UNAVAILABLE {
+            true -> blocks? log_undelegated(gate, context, state, view),
+            _ -> fail(gate, context)
+        }
+    }
+    machine log_undelegated(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8])
+    reaches none blocks? terminates? {
+        let msg: [u8; 52] = "Cathedral producer: undelegated acquisition refused\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        blocks? verify_view_retained(gate, context, state, view)
+    }
+    machine acquire_second(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8], sender: u64)
+    reaches none blocks? terminates? {
+        let part1: |endpoints|::Part = blocks? acquire_part(gate, context, state, 1u64);
+        transition part1 {
+            |endpoints|::Part::Granted { endpoint } -> blocks? connect_peer(gate, context, state, view, sender, endpoint),
+            |endpoints|::Part::Refused { code } -> close_one_fail(gate, context, sender)
+        }
+    }
+    machine close_one_fail(gate: @|kernel|::Gate, context: @mutable |main|::Context, sender: u64) reaches none {
+        let ignored: u64 = |kernel|::Kernel::close(gate, sender);
+        fail(gate, context)
+    }
+    machine connect_peer(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8], sender: u64, receiver: u64)
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, context.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? do_connect(gate, context, state, view, sender, receiver, |time|::after(value, 300u64)),
+            |time|::Tick::Failed { code } -> close_two_fail(gate, context, sender, receiver)
+        }
+    }
+    machine close_two_fail(gate: @|kernel|::Gate, context: @mutable |main|::Context, sender: u64, receiver: u64) reaches none {
+        let a: u64 = |kernel|::Kernel::close(gate, sender);
+        let b: u64 = |kernel|::Kernel::close(gate, receiver);
+        fail(gate, context)
+    }
+    machine do_connect(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8], sender: u64, receiver: u64, deadline: u64)
+    reaches none blocks? terminates? {
+        let mutable peer: |connection_main|::Peer;
+        let status: u64 = blocks? |connection_main|::connect(gate, @mutable peer, sender, receiver, deadline);
+        transition status == 0u64 {
+            true -> blocks? exercise_producer(gate, context, state, view, @mutable peer),
+            _ -> blocks? close_peer_fail(gate, context, @mutable peer)
+        }
+    }
+    machine exercise_producer(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8], peer: @mutable |connection_main|::Peer)
+    reaches none blocks? terminates? {
+        let info_req: [u64; 8] = [|matrix|::PRODUCER_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let info_reply: CallOutcome = blocks? peer_call(gate, peer, context.clock, @info_req);
+        transition info_reply {
+            CallOutcome::Ok { words } -> blocks? check_info(gate, context, state, view, peer, words),
+            CallOutcome::Err { code } -> blocks? close_peer_fail(gate, context, peer)
+        }
+    }
+    machine check_info(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8], peer: @mutable |connection_main|::Peer, info: [u64; 8])
+    reaches none blocks? terminates? {
+        transition info[0] == 0u64 && info[5] == 2u64 && info[6] == |wire|::PRODUCER_FOCUS {
+            true -> blocks? check_denied_ops(gate, context, state, view, peer, info),
+            _ -> blocks? close_peer_fail(gate, context, peer)
+        }
+    }
+    machine check_denied_ops(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8], peer: @mutable |connection_main|::Peer, info: [u64; 8])
+    reaches none blocks? terminates? {
+        let ok1: bool = blocks? expect_peer_denied(gate, peer, context.clock, |wire|::MATRIX_VIEW);
+        let ok2: bool = blocks? expect_peer_denied(gate, peer, context.clock, |matrix|::STORAGE_INFO);
+        let ok3: bool = blocks? expect_peer_denied(gate, peer, context.clock, |wire|::INPUT_GROUP_CREATE);
+        let prod_on_inter: [u64; 8] = [|matrix|::PRODUCER_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let inter_reply: CallOutcome = blocks? interaction_call(gate, context, state, @prod_on_inter);
+        let ok4: bool = is_denied_status(inter_reply);
+        let bad_ch: [u64; 8] = [|matrix|::PRODUCER_POINTER, info[1], 3u64, 1u64, 1u64, 0u64, 0u64, 0u64];
+        let r5: CallOutcome = blocks? peer_call(gate, peer, context.clock, @bad_ch);
+        let bad_gen: [u64; 8] = [|matrix|::PRODUCER_POINTER, info[1] +| 1u64, 1u64, 1u64, 1u64, 0u64, 0u64, 0u64];
+        let r6: CallOutcome = blocks? peer_call(gate, peer, context.clock, @bad_gen);
+        let good_ptr: [u64; 8] = [|matrix|::PRODUCER_POINTER, info[1], 1u64, info[2] / 2u64, info[3] / 2u64, 0u64, 0u64, 0u64];
+        let r7: CallOutcome = blocks? peer_call(gate, peer, context.clock, @good_ptr);
+        let closed: u64 = blocks? |connection_main|::close(gate, peer);
+        transition ok1 && ok2 && ok3 && ok4 && is_denied_status(r5) && is_denied_status(r6) && is_all_zero(r7) {
+            true -> blocks? log_closed(gate, context, state, view),
+            _ -> fail(gate, context)
+        }
+    }
+    machine log_closed(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8])
+    reaches none blocks? terminates? {
+        let msg: [u8; 60] = "Cathedral producer: acquired isolated connection and closed\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        blocks? verify_view_retained(gate, context, state, view)
+    }
+    machine close_peer_fail(gate: @|kernel|::Gate, context: @mutable |main|::Context, peer: @mutable |connection_main|::Peer)
+    reaches none blocks? terminates? {
+        let closed: u64 = blocks? |connection_main|::close(gate, peer);
+        fail(gate, context)
+    }
+}
+
+machine verify_view_retained(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, view: [u64; 8])
+reaches none blocks? terminates? {
+    let view_req: [u64; 8] = [|wire|::MATRIX_VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let second_view: CallOutcome = blocks? interaction_call(gate, context, state, @view_req);
+    transition second_view {
+        CallOutcome::Ok { words } -> check_same(gate, context, words, view),
+        CallOutcome::Err { code } -> fail(gate, context)
+    }
+    machine check_same(gate: @|kernel|::Gate, context: @mutable |main|::Context, a: [u64; 8], b: [u64; 8]) reaches none {
+        transition a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+            && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && a[7] == b[7] {
+            true -> done(),
+            _ -> fail(gate, context)
+        }
+    }
+    machine done() reaches none {}
+}
+
+machine acquire_part(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, part: u64) -> |endpoints|::Part
+reaches none blocks? terminates? {
+    let words: [u64; 8] = |service_wire|::request(|service_wire|::INPUT_PRODUCER, 1u64, 1u64, part);
+    let reply: |call|::CallReply = blocks? |exchange|::request(gate, context, state, false, @words, 0u64, 0u64);
+    transition reply {
+        |call|::CallReply::Object { frame, object } -> blocks? |endpoints|::invalid_object(gate, @mutable context.services, object),
+        |call|::CallReply::Endpoint { frame, endpoint } -> blocks? |endpoints|::endpoint_reply(gate, @mutable context.services, frame, endpoint),
+        |call|::CallReply::Received { frame, notification } -> blocks? |endpoints|::plain_reply(gate, @mutable context.services, frame, notification),
+        |call|::CallReply::Failed { code } -> (|endpoints|::Part::Refused { code: code })
+    }
+}
+
+machine interaction_call(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, words: @[u64; 8]) -> CallOutcome
+reaches none blocks? terminates? {
+    let reply: |call|::CallReply = blocks? |exchange|::request(gate, context, state, false, words, 0u64, 0u64);
+    transition reply {
+        |call|::CallReply::Received { frame, notification } -> decode_plain(gate, frame, notification),
+        |call|::CallReply::Object { frame, object } -> blocks? drop_object(gate, object),
+        |call|::CallReply::Endpoint { frame, endpoint } -> drop_endpoint(gate, endpoint),
+        |call|::CallReply::Failed { code } -> (CallOutcome::Err { code: code })
+    }
+}
+
+machine peer_call(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, words: @[u64; 8]) -> CallOutcome
+reaches none blocks? terminates? {
+    let reply: |call|::CallReply = blocks? |call|::exchange(gate, peer, clock, words);
+    transition reply {
+        |call|::CallReply::Received { frame, notification } -> decode_plain(gate, frame, notification),
+        |call|::CallReply::Object { frame, object } -> blocks? drop_object(gate, object),
+        |call|::CallReply::Endpoint { frame, endpoint } -> drop_endpoint(gate, endpoint),
+        |call|::CallReply::Failed { code } -> (CallOutcome::Err { code: code })
+    }
+}
+
+machine expect_peer_denied(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, op: u64) -> bool
+reaches none blocks? terminates? {
+    let req: [u64; 8] = [op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let reply: CallOutcome = blocks? peer_call(gate, peer, clock, @req);
+    is_denied_status(reply)
+}
+
+machine is_denied_status(outcome: CallOutcome) -> bool reaches none {
+    transition outcome {
+        CallOutcome::Ok { words } -> (words[0] == |kernel|::DENIED),
+        CallOutcome::Err { code } -> (false)
+    }
+}
+
+machine is_all_zero(outcome: CallOutcome) -> bool reaches none {
+    transition outcome {
+        CallOutcome::Ok { words } -> (words[0] == 0u64 && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64
+            && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64),
+        CallOutcome::Err { code } -> (false)
+    }
+}
+
+machine decode_plain(gate: @|kernel|::Gate, frame: |connection_main|::Frame, notification: u64) -> CallOutcome reaches none {
+    transition frame.bytes == 64u64 && notification == 0u64 {
+        true -> (CallOutcome::Ok { words: frame.payload }),
+        _ -> drop_notify(gate, notification)
+    }
+    machine drop_notify(gate: @|kernel|::Gate, notification: u64) -> CallOutcome reaches none {
+        let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
+        CallOutcome::Err { code: |kernel|::IO_ERROR }
+    }
+}
+
+machine drop_object(gate: @|kernel|::Gate, object: u64) -> CallOutcome reaches none blocks? {
+    let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+    CallOutcome::Err { code: |kernel|::IO_ERROR }
+}
+
+machine drop_endpoint(gate: @|kernel|::Gate, endpoint: u64) -> CallOutcome reaches none {
+    let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+    CallOutcome::Err { code: |kernel|::IO_ERROR }
+}
+
+machine fail(gate: @|kernel|::Gate, context: @mutable |main|::Context) reaches none {
+    let msg: [u8; 33] = "Cathedral Notes: producer failed\n";
+    |diagnostic|::write_line(gate, @msg[..]);
+    context.probe.exit_now = true;
+    context.probe.exit_code = 1u64;
+}

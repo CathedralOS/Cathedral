@@ -26,15 +26,23 @@ def desktop(stream, output, serial, reboot, recovery=False):
         for char in text:
             key('spc' if char == ' ' else char)
 
+    absolute = 'absolute pointer ready' in serial
+
     def click(x, y):
-        while position != [x, y]:
-            dx = max(-70, min(70, x - position[0]))
-            dy = max(-70, min(70, y - position[1]))
-            send([{'type': 'rel', 'data': {'axis': 'x', 'value': dx}},
-                  {'type': 'rel', 'data': {'axis': 'y', 'value': dy}}])
-            position[0] += dx
-            position[1] += dy
-            time.sleep(0.04)
+        if absolute:
+            width, height, _ = pointer_test.read_scanout(stream, output)
+            send([{'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
+                  {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (height - 1))}}])
+            time.sleep(0.07)
+        else:
+            while position != [x, y]:
+                dx = max(-70, min(70, x - position[0]))
+                dy = max(-70, min(70, y - position[1]))
+                send([{'type': 'rel', 'data': {'axis': 'x', 'value': dx}},
+                      {'type': 'rel', 'data': {'axis': 'y', 'value': dy}}])
+                position[0] += dx
+                position[1] += dy
+                time.sleep(0.04)
         for down in (True, False):
             send([{'type': 'btn', 'data': {'button': 'left', 'down': down}}])
             time.sleep(0.08)

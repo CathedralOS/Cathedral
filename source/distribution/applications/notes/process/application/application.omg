@@ -6,6 +6,7 @@ use {app}/state.omg as app_state;
 use {app}/operations.omg;
 use application/operations.omg as application_operations;
 use {app}/main.omg as app_main;
+use probes/runtime.omg as probe_runtime;
 
 public data Work { event: |operations|::Completion; }
 public data Request { command: |operations|::Command; }
@@ -17,10 +18,21 @@ public machine run(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> 
     transition { _ -> blocks? drive(gate, context, @mutable session, @mutable output, @mutable request) }
 }
 machine drive(gate: @|kernel|::Gate, context: @mutable |main|::Context, session: @mutable |app_state|::State, output: @mutable Work, request: @mutable Request) -> u64 reaches none blocks? terminates? {
-    request.command = |app_main|::advance(session, @output.event);
-    transition request.command {
-        |operations|::Command::Exit -> (0u64),
-        _ -> blocks? dispatch(gate, context, session, output, request)
+    transition context.probe.exit_now {
+        true -> (context.probe.exit_code),
+        _ -> blocks? step(gate, context, session, output, request)
+    }
+    machine step(gate: @|kernel|::Gate, context: @mutable |main|::Context, session: @mutable |app_state|::State, output: @mutable Work, request: @mutable Request) -> u64 reaches none blocks? terminates? {
+        let was_loaded: bool = session.loaded;
+        let was_closing: bool = session.closing;
+        let prev_len: u64 = session.length;
+        let prev_cursor: u64 = session.cursor;
+        request.command = |app_main|::advance(session, @output.event);
+        |probe_runtime|::on_hidden_edit(gate, context, was_loaded, was_closing, prev_len, prev_cursor, session, output);
+        transition request.command {
+            |operations|::Command::Exit -> (0u64),
+            _ -> blocks? dispatch(gate, context, session, output, request)
+        }
     }
 }
 machine dispatch(gate: @|kernel|::Gate, context: @mutable |main|::Context, session: @mutable |app_state|::State, output: @mutable Work, request: @mutable Request) -> u64 reaches none blocks? terminates? {

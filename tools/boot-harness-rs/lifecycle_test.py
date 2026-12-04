@@ -12,6 +12,8 @@ import database_image
 import disk_image
 import elf_trim
 import pointer_test
+import probe_programs
+import program_build
 import run as harness
 
 
@@ -111,11 +113,16 @@ def run(source):
     for target, package, feature in [('early', 'cathedral-notes', 'startup-fault'),
                                      ('notes', 'cathedral-notes', 'admitted-fault'),
                                      ('user', 'cathedral-stock-matrix', 'startup-fault')]:
-        subprocess.run(['cargo', 'build', '--locked', '--release', '--target', 'x86_64-unknown-none',
-                        '--target-dir', str(harness.BUILD / 'cargo'), '--package', package,
-                        '--features', feature], cwd=harness.WORKSPACE, check=True)
+        entry = {'package': package, 'target': 'x86_64-unknown-none',
+                 'entry': 'distribution/applications/notes/native/main.omg' if package == 'cathedral-notes'
+                 else 'distribution/matrix/main.rs'}
+        if package == 'cathedral-notes':
+            probe_programs.notes(entry, feature)
+        else:
+            probe_programs.stock_matrix(entry, 'desktop-host', feature)
+        built = program_build.build(entry, True, entry.get('features', []))
         image = output / f'{target}-fault.elf'
-        elf_trim.trim(harness.BUILD / 'cargo/x86_64-unknown-none/release' / package, image, None)
+        elf_trim.trim(built, image, None)
         fault_images[target] = image
     bad = output / 'bad-program.bin'
     bad.write_bytes(b'This executable entry contains no ELF program.')

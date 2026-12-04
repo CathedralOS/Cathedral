@@ -7,6 +7,8 @@ def configure(value):
     if isinstance(value, dict):
         if value.get('package') == 'cathedral-notes':
             probe_programs.notes(value, 'control-delay-probe')
+        if value.get('package') == 'cathedral-stock-matrix':
+            probe_programs.stock_matrix(value, 'trace-storage')
         for child in value.values():
             configure(child)
     elif isinstance(value, list):

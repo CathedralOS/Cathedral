@@ -228,7 +228,7 @@ traces break down app/matrix round trips, queueing, collection, commit, and ATA 
 without claiming latency bounds; slow-build latency and production restart policy remain
 open.
 
-[Notes](distribution/applications/notes/README.md) tests physical text input, cursor
+[Notes](../source/distribution/applications/notes/README.md) tests physical text input, cursor
 edits, whole-document saves, draft-preserving reconciliation, duplicate/switch, and exact
 cold glyphs (240-char limit is the app's choice; matrix reader budgets hold old and new
 bitmaps during replacement).
