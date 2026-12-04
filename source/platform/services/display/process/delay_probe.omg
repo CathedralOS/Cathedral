@@ -1,0 +1,329 @@
+// Test-only stalled display gate matching
+// source-rs/platform/services/display/compositor/delay_probe.rs.
+// Reserved top-edge pointer coordinates (x in 3..=7, y == 3) arm a 500-tick
+// hold on the next image, commit, rectangle, pointer, or refused commit.
+// Ordinary service builds run with DelayGate.enabled == false.
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_display_contracts}/composition.omg as wire;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use log.omg;
+use transport.omg;
+
+public data DelayGate [copy] {
+    enabled: bool;
+    armed: u64;
+    refuse: bool;
+    has_held: bool;
+    held_until: u64;
+    held_event: |transport|::TransportEvent;
+    has_abort: bool;
+    abort_rev: u64;
+}
+
+public machine gate_new(enabled: bool) -> DelayGate reaches none {
+    DelayGate {
+        enabled: enabled,
+        armed: 0u64,
+        refuse: false,
+        has_held: false,
+        held_until: 0u64,
+        held_event: |transport|::TransportEvent::TimedOut,
+        has_abort: false,
+        abort_rev: 0u64,
+    }
+}
+
+public machine release_held_object(gate: @|kernel|::Gate, delay: @mutable DelayGate)
+reaches none blocks? {
+    let ev: |transport|::TransportEvent = delay.held_event;
+    transition delay.has_held {
+        true -> blocks? check_event(gate, delay, ev),
+        _ -> done()
+    }
+    machine check_event(gate: @|kernel|::Gate, delay: @mutable DelayGate, ev: |transport|::TransportEvent)
+    reaches none blocks? {
+        delay.has_held = false;
+        transition ev {
+            |transport|::TransportEvent::Request { is_control, has_client, client, incarnation, req_id, frame, object } -> blocks? maybe_rel(gate, object),
+            _ -> done()
+        }
+    }
+    machine maybe_rel(gate: @|kernel|::Gate, object: u64) reaches none blocks? {
+        transition object != 0u64 {
+            true -> blocks? do_rel(gate, object),
+            _ -> done()
+        }
+    }
+    machine do_rel(gate: @|kernel|::Gate, object: u64) reaches none blocks? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+    }
+    machine done() reaches none {}
+}
+
+public machine next_event(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    net: @mutable |transport|::Transport,
+    delay: @mutable DelayGate
+) -> |transport|::TransportEvent
+requires net.client_count <= 6u64
+reaches none blocks? terminates? {
+    transition !delay.enabled {
+        true -> blocks? |transport|::next_event(gate, clock, net),
+        _ -> blocks? loop_gate(gate, clock, net, delay)
+    }
+
+    machine loop_gate(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_held_deadline(gate, clock, net, delay, value),
+            |time|::Tick::Failed { code } -> (|transport|::TransportEvent::ControlClosed { code: code })
+        }
+    }
+
+    machine check_held_deadline(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate,
+        now: u64
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        transition delay.has_held && |time|::reached(now, delay.held_until) {
+            true -> blocks? expire_held(gate, clock, net, delay),
+            _ -> blocks? poll_next(gate, clock, net, delay)
+        }
+    }
+
+    machine expire_held(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let ev: |transport|::TransportEvent = delay.held_event;
+        delay.has_held = false;
+        transition delay.refuse {
+            true -> blocks? refuse_held(gate, clock, net, delay, ev),
+            _ -> release_held(gate, ev)
+        }
+    }
+
+    machine release_held(gate: @|kernel|::Gate, ev: |transport|::TransportEvent) -> |transport|::TransportEvent
+    reaches none {
+        let label: [u8; 16] = "display-released";
+        let ignored: u64 = |log|::write_storage_sample(gate, @label[..], false, 0u64);
+        ev
+    }
+
+    machine refuse_held(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate,
+        ev: |transport|::TransportEvent
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        delay.refuse = false;
+        transition ev {
+            |transport|::TransportEvent::Request { is_control, has_client, client, incarnation, req_id, frame, object } -> blocks? send_refusal(
+                gate, clock, net, delay, incarnation, req_id, frame.payload[1u64], object
+            ),
+            _ -> blocks? loop_gate(gate, clock, net, delay)
+        }
+    }
+
+    machine send_refusal(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate,
+        incarnation: u64,
+        req_id: u64,
+        revision: u64,
+        object: u64
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        blocks? maybe_release_obj(gate, object);
+        let denied: [u64; 6] = [|user|::DENIED, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let rep_st: u64 = blocks? |transport|::reply(gate, net, true, 0u64, incarnation, req_id, @denied);
+        transition rep_st != 0u64 {
+            true -> (|transport|::TransportEvent::ControlClosed { code: rep_st }),
+            _ -> blocks? record_refusal(gate, clock, net, delay, revision)
+        }
+    }
+
+    machine maybe_release_obj(gate: @|kernel|::Gate, object: u64) reaches none blocks? {
+        transition object != 0u64 {
+            true -> blocks? rel_obj(gate, object),
+            _ -> done()
+        }
+        machine rel_obj(gate: @|kernel|::Gate, object: u64) reaches none blocks? {
+            let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+        }
+    }
+
+    machine record_refusal(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate,
+        revision: u64
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        delay.has_abort = true;
+        delay.abort_rev = revision;
+        let label: [u8; 15] = "display-refused";
+        let ignored: u64 = |log|::write_storage_sample(gate, @label[..], false, 0u64);
+        blocks? loop_gate(gate, clock, net, delay)
+    }
+
+    machine poll_next(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let ev: |transport|::TransportEvent = blocks? |transport|::next_event_until(
+            gate, clock, net, delay.has_held, delay.held_until
+        );
+        transition ev {
+            |transport|::TransportEvent::TimedOut -> blocks? loop_gate(gate, clock, net, delay),
+            |transport|::TransportEvent::ControlClosed { code } -> (ev),
+            |transport|::TransportEvent::Disconnected { client, incarnation } -> (ev),
+            |transport|::TransportEvent::Request { is_control, has_client, client, incarnation, req_id, frame, object } -> blocks? inspect_request(
+                gate, clock, net, delay, ev, is_control, frame.bytes, frame.payload[0u64], frame.payload[1u64], frame.payload[2u64]
+            )
+        }
+    }
+
+    machine inspect_request(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate,
+        ev: |transport|::TransportEvent,
+        is_control: bool,
+        bytes: u64,
+        w0: u64,
+        w1: u64,
+        w2: u64
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        transition is_control && bytes == 48u64 {
+            true -> blocks? check_control_word(gate, clock, net, delay, ev, w0, w1, w2),
+            _ -> (ev)
+        }
+    }
+
+    machine check_control_word(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate,
+        ev: |transport|::TransportEvent,
+        w0: u64,
+        w1: u64,
+        w2: u64
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        maybe_log_abort(gate, delay, w0, w1);
+        let is_arm: bool = w0 == |wire|::MATRIX_POINTER && w2 == 3u64
+            && w1 >= 3u64 && w1 <= 7u64 && !delay.has_held;
+        let is_hold: bool = delay.armed != 0u64 && (w0 & 0xffffu64) == delay.armed && !delay.has_held;
+        transition {
+            is_arm -> arm_probe(gate, delay, ev, w1),
+            is_hold -> blocks? hold_event(gate, clock, net, delay, ev),
+            _ -> (ev)
+        }
+    }
+
+    machine maybe_log_abort(gate: @|kernel|::Gate, delay: @mutable DelayGate, w0: u64, w1: u64) reaches none {
+        transition w0 == |wire|::MATRIX_ABORT && delay.has_abort && delay.abort_rev == w1 {
+            true -> do_abort_log(gate, delay),
+            _ -> done()
+        }
+        machine do_abort_log(gate: @|kernel|::Gate, delay: @mutable DelayGate) reaches none {
+            delay.has_abort = false;
+            let label: [u8; 15] = "display-aborted";
+            let ignored: u64 = |log|::write_storage_sample(gate, @label[..], false, 0u64);
+        }
+    }
+
+    machine arm_probe(
+        gate: @|kernel|::Gate,
+        delay: @mutable DelayGate,
+        ev: |transport|::TransportEvent,
+        pos: u64
+    ) -> |transport|::TransportEvent reaches none {
+        delay.armed = select_op(pos);
+        delay.refuse = pos == 6u64;
+        let label: [u8; 13] = "display-armed";
+        let ignored: u64 = |log|::write_storage_sample(gate, @label[..], true, delay.armed);
+        ev
+    }
+
+    machine select_op(pos: u64) -> u64 reaches none {
+        transition {
+            pos == 3u64 -> (|wire|::MATRIX_IMAGE),
+            pos == 5u64 -> (|wire|::MATRIX_RECT),
+            pos == 7u64 -> (|wire|::MATRIX_POINTER),
+            _ -> (|wire|::MATRIX_COMMIT)
+        }
+    }
+
+    machine hold_event(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate,
+        ev: |transport|::TransportEvent
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? commit_hold(gate, clock, net, delay, ev, value),
+            |time|::Tick::Failed { code } -> (|transport|::TransportEvent::ControlClosed { code: code })
+        }
+    }
+
+    machine commit_hold(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        net: @mutable |transport|::Transport,
+        delay: @mutable DelayGate,
+        ev: |transport|::TransportEvent,
+        now: u64
+    ) -> |transport|::TransportEvent
+    requires net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        delay.armed = 0u64;
+        delay.has_held = true;
+        delay.held_event = ev;
+        delay.held_until = |time|::after(now, 500u64);
+        let label: [u8; 12] = "display-held";
+        let ignored: u64 = |log|::write_storage_sample(gate, @label[..], false, 0u64);
+        blocks? loop_gate(gate, clock, net, delay)
+    }
+
+    machine done() reaches none {}
+}

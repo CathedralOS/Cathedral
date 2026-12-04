@@ -3,11 +3,15 @@
 //! Distribution-owned test pattern and recovery policy.
 mod client;
 mod probes;
+mod service;
 mod supervisor;
 use cathedral_kernel_contracts::user as abi;
 use cathedral_user_runtime::Error;
 cathedral_user_runtime::entry!(main);
-fn main(role: u64, _: u64) -> u64 {
+fn main(role: u64, generation: u64) -> u64 {
+    if role == 9 || role == u64::MAX {
+        return service::run(role, generation);
+    }
     assert_eq!(
         cathedral_user_runtime::display::mapping(),
         Err(Error(abi::DENIED as i64))

@@ -1,16 +1,39 @@
-// Standalone retained display compositor process entry.
-// Matches source-rs/platform/services/display/main.rs compositor mode.
+// Standalone retained display compositor process entry and test-only probe providers.
 use {cathedral_display_contracts}/composition.omg as wire;
 use {runtime}/entry.omg;
 use {runtime}/kernel.omg;
 use compositor.omg;
+use startup_probe.omg;
+
+machine run_compositor(gate: @|kernel|::Gate, mode: u64, delay_enabled: bool) -> u64
+reaches none blocks? terminates? {
+    transition mode == |wire|::MODE {
+        true -> blocks? |compositor|::run(gate, delay_enabled),
+        _ -> (1u64)
+    }
+}
 
 public ProgramProvider satisfies |entry|::Program {
     machine run(gate: @|kernel|::Gate, mode: u64, generation: u64) -> u64
     reaches none blocks? terminates? {
-        transition mode == |wire|::MODE {
-            true -> blocks? |compositor|::run(gate),
-            _ -> (1u64)
+        blocks? run_compositor(gate, mode, false)
+    }
+}
+
+public BootstrapProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, mode: u64, generation: u64) -> u64
+    reaches none blocks? terminates? {
+        let probe: |startup_probe|::ProbeOutcome = blocks? |startup_probe|::run(gate, generation);
+        transition probe {
+            |startup_probe|::ProbeOutcome::Exit { code } -> (code),
+            |startup_probe|::ProbeOutcome::Continue -> blocks? run_compositor(gate, mode, false)
         }
+    }
+}
+
+public PresentationDelayProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, mode: u64, generation: u64) -> u64
+    reaches none blocks? terminates? {
+        blocks? run_compositor(gate, mode, true)
     }
 }

@@ -55,6 +55,7 @@ public data TransportEvent [copy] {
     );
     case Disconnected(client: u64, incarnation: u64);
     case ControlClosed(code: u64);
+    case TimedOut;
 }
 
 data SlotPoll [copy] {
@@ -784,25 +785,66 @@ reaches none blocks? terminates? {
 public machine next_event(gate: @|kernel|::Gate, clock: u64, t: @mutable Transport) -> TransportEvent
 requires t.client_count <= 6u64
 reaches none blocks? terminates? {
-    blocks? loop_turn(gate, clock, t)
+    blocks? next_event_until(gate, clock, t, false, 0u64)
+}
 
-    machine loop_turn(gate: @|kernel|::Gate, clock: u64, t: @mutable Transport) -> TransportEvent
+public machine next_event_until(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    t: @mutable Transport,
+    has_deadline: bool,
+    deadline: u64
+) -> TransportEvent
+requires t.client_count <= 6u64
+reaches none blocks? terminates? {
+    blocks? loop_turn(gate, clock, t, has_deadline, deadline)
+
+    machine loop_turn(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        t: @mutable Transport,
+        has_deadline: bool,
+        deadline: u64
+    ) -> TransportEvent
     requires t.client_count <= 6u64
     reaches none blocks? terminates? {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? step_turn(gate, clock, t, value),
+            |time|::Tick::Read { value } -> blocks? check_deadline(gate, clock, t, value, has_deadline, deadline),
             |time|::Tick::Failed { code } -> (TransportEvent::ControlClosed { code: code })
         }
     }
 
-    machine step_turn(gate: @|kernel|::Gate, clock: u64, t: @mutable Transport, now: u64) -> TransportEvent
+    machine check_deadline(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        t: @mutable Transport,
+        now: u64,
+        has_deadline: bool,
+        deadline: u64
+    ) -> TransportEvent
+    requires t.client_count <= 6u64
+    reaches none blocks? terminates? {
+        transition has_deadline && |time|::reached(now, deadline) {
+            true -> (TransportEvent::TimedOut),
+            _ -> blocks? step_turn(gate, clock, t, now, has_deadline, deadline)
+        }
+    }
+
+    machine step_turn(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        t: @mutable Transport,
+        now: u64,
+        has_deadline: bool,
+        deadline: u64
+    ) -> TransportEvent
     requires t.client_count <= 6u64
     reaches none blocks? terminates? {
         let dis: DisconnCheck = take_disconnection(t, 0u64);
         transition dis {
             DisconnCheck::Found { client, incarnation } -> (TransportEvent::Disconnected { client: client, incarnation: incarnation }),
-            DisconnCheck::None -> blocks? connect_and_poll(gate, clock, t, now)
+            DisconnCheck::None -> blocks? connect_and_poll(gate, clock, t, now, has_deadline, deadline)
         }
     }
 
@@ -836,7 +878,14 @@ reaches none blocks? terminates? {
         DisconnCheck::Found { client: c, incarnation: inc }
     }
 
-    machine connect_and_poll(gate: @|kernel|::Gate, clock: u64, t: @mutable Transport, now: u64) -> TransportEvent
+    machine connect_and_poll(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        t: @mutable Transport,
+        now: u64,
+        has_deadline: bool,
+        deadline: u64
+    ) -> TransportEvent
     requires t.client_count <= 6u64
     reaches none blocks? terminates? {
         connect_links(gate, t, now, 0u64);
@@ -844,7 +893,7 @@ reaches none blocks? terminates? {
         let scan: ScanOutcome = blocks? scan_channels(gate, t, now, total, 0u64);
         transition scan {
             ScanOutcome::Event { ev } -> (ev),
-            ScanOutcome::None -> blocks? wait_and_repeat(gate, clock, t, now, total)
+            ScanOutcome::None -> blocks? wait_and_repeat(gate, clock, t, now, total, has_deadline, deadline)
         }
     }
 
@@ -993,17 +1042,27 @@ reaches none blocks? terminates? {
         clock: u64,
         t: @mutable Transport,
         now: u64,
-        total: u64
+        total: u64,
+        has_deadline: bool,
+        deadline: u64
     ) -> TransportEvent
     requires t.client_count <= 6u64 && total >= 1u64 && total <= MAX_SLOTS
     reaches none blocks? terminates? {
         let mutable set: |waiting|::Set;
         let mutable ch_map: [u64; 48];
         |waiting|::reset(@mutable set, |time|::after(now, 100u64));
+        maybe_cap_deadline(@mutable set, has_deadline, deadline);
         collect_watches(t, @mutable set, @mutable ch_map, total, 0u64);
         let woken: u64 = blocks? |waiting|::wait(gate, @set);
         maybe_focus_cursor(t, total, @ch_map, woken, set.count);
-        blocks? loop_turn(gate, clock, t)
+        blocks? loop_turn(gate, clock, t, has_deadline, deadline)
+    }
+
+    machine maybe_cap_deadline(set: @mutable |waiting|::Set, has_deadline: bool, deadline: u64) reaches none {
+        transition has_deadline {
+            true -> |waiting|::expire_by(set, deadline),
+            _ -> done()
+        }
     }
 
     machine collect_watches(

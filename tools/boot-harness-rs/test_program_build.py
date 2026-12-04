@@ -81,6 +81,17 @@ class ProgramBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown'):
             probe_programs.split(split, 'unknown')
 
+        display = dict(self.program, package='cathedral-display-service',
+                       entry='platform/services/display/native/main.omg',
+                       features=['stale'])
+        probe_programs.display_service(display, 'bootstrap-probes')
+        self.assertEqual(display['entry'], 'platform/services/display/probes/bootstrap/main.omg')
+        self.assertNotIn('features', display)
+        probe_programs.display_service(display, 'presentation-delay')
+        self.assertEqual(display['entry'], 'platform/services/display/probes/presentation-delay/main.omg')
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            probe_programs.display_service(display, 'unknown')
+
 
 if __name__ == '__main__':
     unittest.main()
