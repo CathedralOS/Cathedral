@@ -1,6 +1,7 @@
 // Sole receiver for the root compositor. Regular drawing resumes across turns;
 // lifecycle callers still use the synchronous compatibility exchange below.
 use {shared}/state.omg as shared_state;
+use {protocol}/display.omg;
 use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg;
 use {runtime}/waiting.omg;
@@ -57,7 +58,7 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
     }
     machine received(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |main|::Frame, notification: u64) reaches none blocks? terminates? {
         transition frame.id == context.display_work.request && frame.bytes == 48u64 && notification == 0u64 {
-            true -> completed(context, frame.payload[0]),
+            true -> completed(context, frame.payload[0], frame.payload[1]),
             _ -> blocks? malformed(gate, context, notification)
         }
     }
@@ -75,13 +76,14 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
     }
     machine failed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) reaches none blocks? terminates? {
         blocks? close(gate, context);
-        completed(context, status);
+        completed(context, status, 0u64);
     }
 }
-machine completed(context: @mutable |shared_state|::State, status: u64) {
+machine completed(context: @mutable |shared_state|::State, status: u64, value: u64) {
     context.display_work.request = 0u64;
     context.display_work.ready = true;
     context.display_work.status = status;
+    context.display_work.value = value;
 }
 public machine take(context: @mutable |shared_state|::State) -> u64 { context.display_work.ready = false; context.display_work.status }
 public machine close(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
@@ -118,6 +120,14 @@ public machine command_object(gate: @|kernel|::Gate, context: @mutable |shared_s
     machine parked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
         let ignored: u64 = blocks? |main|::wait(gate, @context.scene, |time|::after(now, 1u64));
         blocks? waiting(gate, context)
+    }
+}
+public machine read_pixel(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, x: u64, y: u64) -> [u64; 8] reaches none blocks? terminates? {
+    let status: u64 = blocks? command(gate, context, [|display|::PIXEL, x, y, 0u64, 0u64, 0u64]);
+    let value: u64 = context.display_work.value;
+    transition status == 0u64 {
+        true -> ([0u64, value, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+        _ -> ([status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
     }
 }
 machine done() {}

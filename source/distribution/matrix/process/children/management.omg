@@ -1,0 +1,233 @@
+// Owner-delegated task management and save-recovery authority over live
+// child interaction streams. Tickets and recovery grants never outlive
+// revocation, replacement or child retirement.
+use {policy}/requests/desktop.omg;
+use {shared}/bounds.omg;
+use {shared}/state.omg as shared_state;
+use {shared}/report.omg;
+use {runtime}/kernel.omg;
+use {world}/management.omg as world_management;
+use {world}/geometry.omg;
+use {connections}/parent/calls.omg;
+use forward.omg;
+use lifecycle.omg;
+use recovery.omg;
+
+public const SAVES_READY: u64 = 0u64;
+public const SAVES_OFFLINE: u64 = 1u64;
+public const SAVES_RESTARTING: u64 = 2u64;
+
+// MANAGEMENT_GRANT [125, manager_slot, target_plus_one, 0..]: target_plus_one == 0
+// revokes the slot's management grant; 1..=5 grants management of target_plus_one - 1.
+public machine owner_grant(context: @mutable |shared_state|::State, slot: u64, target: u64) -> u64 {
+    transition slot < 5u64 {
+        true -> slotted(context, slot, target),
+        _ -> (|kernel|::DENIED)
+    }
+    machine slotted(context: @mutable |shared_state|::State, slot: u64, target: u64) -> u64 requires slot <= 4u64 {
+        let incarnation: u64 = context.slots[slot].listener.incarnation;
+        transition {
+            target == 0u64 -> revoked(context, slot),
+            target <= 5u64 && context.slots[slot].live -> (|world_management|::grant(@mutable context.managers, slot,
+                incarnation, target - 1u64, 5u64)),
+            _ -> (|kernel|::DENIED)
+        }
+    }
+    machine revoked(context: @mutable |shared_state|::State, slot: u64) -> u64 requires slot <= 4u64 {
+        |world_management|::revoke(@mutable context.managers, slot);
+        0u64
+    }
+}
+
+public machine revoke_all(context: @mutable |shared_state|::State) {
+    |world_management|::revoke(@mutable context.managers, 0u64);
+    |world_management|::revoke(@mutable context.managers, 1u64);
+    |world_management|::revoke(@mutable context.managers, 2u64);
+    |world_management|::revoke(@mutable context.managers, 3u64);
+    |world_management|::revoke(@mutable context.managers, 4u64);
+    save_grant_slot(context, 0u64, 0u64);
+    save_grant_slot(context, 1u64, 0u64);
+    save_grant_slot(context, 2u64, 0u64);
+    save_grant_slot(context, 3u64, 0u64);
+    save_grant_slot(context, 4u64, 0u64);
+}
+
+public machine revoke_slot(context: @mutable |shared_state|::State, slot: u64) requires slot <= 4u64 {
+    |world_management|::revoke(@mutable context.managers, slot);
+    save_grant_slot(context, slot, 0u64);
+}
+
+// MANAGED_TASK [18, 0..] -> [0, ticket, 0..] for the live task in the granted target slot.
+public machine managed_task(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, words: [u64; 8]) -> [u64; 8]
+    requires slot <= 4u64 {
+    let found: |world_management|::Target = |world_management|::target(@context.managers, slot, incarnation);
+    transition |geometry|::zeros_from(@words, 1u64) {
+        true -> lookup(context, slot, incarnation, found),
+        _ -> (error(|kernel|::DENIED))
+    }
+    machine lookup(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, found: |world_management|::Target) -> [u64; 8]
+        requires slot <= 4u64 {
+        transition found {
+            |world_management|::Target::Slot { index } -> queried(context, slot, incarnation, index as - |world_management|::ManagementSlot),
+            |world_management|::Target::Refused { code } -> (error(code))
+        }
+    }
+    machine queried(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, target: u64) -> [u64; 8]
+        requires slot <= 4u64 && target <= 4u64 {
+        let live: bool = context.slots[target].live;
+        let task: u64 = context.slots[target].task;
+        |world_management|::query(@mutable context.managers, slot, incarnation, live, task)
+    }
+}
+
+// TERMINATE_TASK [19, ticket, 0..]: stop the exact observed task in the granted target slot.
+public machine terminate_task(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, words: [u64; 8]) -> [u64; 8]
+    reaches none requires slot <= 4u64 blocks? terminates? {
+    let found: |world_management|::Target = |world_management|::target(@context.managers, slot, incarnation);
+    transition |geometry|::zeros_from(@words, 2u64) {
+        true -> blocks? lookup(gate, context, slot, incarnation, words[1], found),
+        _ -> (error(|kernel|::DENIED))
+    }
+    machine lookup(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: u64,
+        found: |world_management|::Target) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        transition found {
+            |world_management|::Target::Slot { index } -> blocks? checked(gate, context, slot, incarnation, ticket,
+                index as - |world_management|::ManagementSlot),
+            |world_management|::Target::Refused { code } -> (error(code))
+        }
+    }
+    machine checked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: u64,
+        target: u64) -> [u64; 8] reaches none requires slot <= 4u64 && target <= 4u64 blocks? terminates? {
+        let live: bool = context.slots[target].live;
+        let task: u64 = context.slots[target].task;
+        let auth: |world_management|::Target = |world_management|::authorize(@context.managers, slot, incarnation, ticket, live, task);
+        transition auth {
+            |world_management|::Target::Slot { index } -> blocks? authorized(gate, context, index as - |world_management|::ManagementSlot),
+            |world_management|::Target::Refused { code } -> (error(code))
+        }
+    }
+    machine authorized(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, target: u64) -> [u64; 8]
+        reaches none requires target <= 4u64 blocks? terminates? {
+        transition context.surveying || |forward|::busy(context) || context.launch.phase != 0u64 || context.owner_launch.phase != 0u64
+            || context.presentation_work.active {
+            true -> (error(|kernel|::BUSY)),
+            _ -> blocks? stopping(gate, context, target)
+        }
+    }
+    machine stopping(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, target: u64) -> [u64; 8]
+        reaches none requires target <= 4u64 blocks? terminates? {
+        blocks? maybe_discard_launcher(gate, context, target);
+        blocks? |lifecycle|::reclaim(gate, context, target);
+        |report|::managed_task_stopped(gate);
+        ok()
+    }
+    machine maybe_discard_launcher(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, target: u64)
+        reaches none requires target <= 4u64 blocks? terminates? {
+        transition target == 0u64 {
+            true -> blocks? |recovery|::discard_launcher(gate, context),
+            _ -> done()
+        }
+    }
+}
+
+// Bind or revoke a slot's save-recovery authority to its exact interaction incarnation.
+public machine save_grant_slot(context: @mutable |shared_state|::State, slot: u64, incarnation: u64) requires slot <= 4u64 {
+    context.save_recovery.grants[slot] = incarnation;
+    transition context.save_recovery.pending && |bounds|::child_slot(context.save_recovery.pending_slot) == slot {
+        true -> cleared(context),
+        _ -> done()
+    }
+    machine cleared(context: @mutable |shared_state|::State) {
+        context.save_recovery.pending = false;
+        context.save_recovery.pending_incarnation = 0u64;
+    }
+}
+
+// SAVE_RECOVERY_GRANT [128, slot, enabled, 0..].
+public machine save_grant(context: @mutable |shared_state|::State, slot: u64, enabled: u64) -> u64 {
+    transition slot < 5u64 && enabled <= 1u64 {
+        true -> slotted(context, slot, enabled),
+        _ -> (|kernel|::DENIED)
+    }
+    machine slotted(context: @mutable |shared_state|::State, slot: u64, enabled: u64) -> u64 requires slot <= 4u64 {
+        let incarnation: u64 = context.slots[slot].listener.incarnation;
+        transition {
+            enabled == 0u64 -> cleared(context, slot),
+            context.slots[slot].live -> granted(context, slot, incarnation),
+            _ -> (|kernel|::DENIED)
+        }
+    }
+    machine cleared(context: @mutable |shared_state|::State, slot: u64) -> u64 requires slot <= 4u64 {
+        save_grant_slot(context, slot, 0u64);
+        0u64
+    }
+    machine granted(context: @mutable |shared_state|::State, slot: u64, incarnation: u64) -> u64 requires slot <= 4u64 {
+        save_grant_slot(context, slot, incarnation);
+        0u64
+    }
+}
+
+// SAVE_RECOVERY_POLL [129, state, 0..] -> [0, requested, 0..] on the root matrix.
+public machine save_poll(context: @mutable |shared_state|::State, state: u64) -> [u64; 8] {
+    transition state <= 2u64 && !context.has_parent {
+        true -> polled(context, state),
+        _ -> (error(|kernel|::DENIED))
+    }
+    machine polled(context: @mutable |shared_state|::State, state: u64) -> [u64; 8] {
+        context.save_recovery.state = state;
+        let requested: bool = take_pending(context) && state == SAVES_OFFLINE;
+        [0u64, flag(requested), 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    }
+}
+
+machine take_pending(context: @mutable |shared_state|::State) -> bool {
+    let slot: u64 = |bounds|::child_slot(context.save_recovery.pending_slot);
+    let incarnation: u64 = context.save_recovery.pending_incarnation;
+    transition context.save_recovery.pending {
+        true -> checked(context, slot, incarnation),
+        _ -> (false)
+    }
+    machine checked(context: @mutable |shared_state|::State, slot: u64, incarnation: u64) -> bool requires slot <= 4u64 {
+        context.save_recovery.pending = false;
+        context.save_recovery.pending_incarnation = 0u64;
+        incarnation != 0u64 && context.save_recovery.grants[slot] == incarnation
+            && context.slots[slot].live && context.slots[slot].listener.incarnation == incarnation
+    }
+}
+
+// SAVE_AVAILABILITY [21, 0..] and RETRY_SAVES [22, 0..] from a granted child.
+public machine save_request(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64,
+    words: [u64; 8], retry: bool) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+    let allowed: bool = incarnation != 0u64 && context.save_recovery.grants[slot] == incarnation && |geometry|::zeros_from(@words, 1u64);
+    transition {
+        !allowed -> (error(|kernel|::DENIED)),
+        context.has_parent -> blocks? forwarded(gate, context, retry),
+        retry -> (requested(context, slot, incarnation)),
+        _ -> ([0u64, context.save_recovery.state, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+    }
+    machine forwarded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, retry: bool) -> [u64; 8]
+        reaches none blocks? terminates? {
+        let op: u64 = opcode(retry);
+        blocks? |calls|::exchange(gate, context, [op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64)
+    }
+    machine requested(context: @mutable |shared_state|::State, slot: u64, incarnation: u64) -> [u64; 8] requires slot <= 4u64 {
+        transition context.save_recovery.state == SAVES_OFFLINE && !context.save_recovery.pending {
+            true -> queued(context, slot, incarnation),
+            _ -> (error(|kernel|::BUSY))
+        }
+    }
+    machine queued(context: @mutable |shared_state|::State, slot: u64, incarnation: u64) -> [u64; 8] requires slot <= 4u64 {
+        context.save_recovery.pending = true;
+        context.save_recovery.pending_slot = slot as + |bounds|::ChildSlot;
+        context.save_recovery.pending_incarnation = incarnation;
+        [0u64, context.save_recovery.state, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    }
+    machine opcode(retry: bool) -> u64 {
+        transition retry { true -> (|desktop|::RETRY_SAVES), _ -> (|desktop|::SAVE_AVAILABILITY) }
+    }
+}
+
+machine flag(set: bool) -> u64 { transition set { true -> (1u64), _ -> (0u64) } }
+machine error(code: u64) -> [u64; 8] { [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64] }
+machine ok() -> [u64; 8] { [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64] }
+machine done() {}

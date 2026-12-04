@@ -1,14 +1,16 @@
 """Select existing apps through F5; hold visual commit without stopping input."""
 from nested_desktop_test import Nested
+import probe_programs
 
 
 def configure(composition, mode):
     def enable(value):
         if isinstance(value, dict):
             if value.get('package') == 'cathedral-stock-matrix':
-                value.setdefault('features', []).extend(['selection-delay', 'trace-storage'])
-                if mode == 'failure': value['features'].append('scene-failure')
-                if mode == 'late-stop': value['features'].append('scene-commit-hold')
+                features = ['selection-delay', 'trace-storage']
+                if mode == 'failure': features.append('scene-failure')
+                if mode == 'late-stop': features.append('scene-commit-hold')
+                probe_programs.stock_matrix(value, *features)
             for child in value.values(): enable(child)
         elif isinstance(value, list):
             for child in value: enable(child)

@@ -76,7 +76,22 @@ def exercise(stream, output, serial, mode, saved=None):
     click((width - 280) // 2 + 64, height // 2)
     scan(lambda d, _: pixel(d, 32, height-56) == 'd6e5ef', 'launcher')
     click(40, height - 48)
-    scan(lambda d, s: pixel(d, 13, 18) == '27664a' and 'ungranted management denied' in s, 'Notes and denied app authority')
+    def stable(check, description):
+        previous = None
+        def settled(data, observed):
+            nonlocal previous
+            if not check(data, observed):
+                previous = None
+                return False
+            current = bitmap(data)
+            matched = previous == current
+            previous = current
+            return matched
+        return bitmap(scan(settled, description))
+
+    initial = stable(lambda d, s: pixel(d, 13, 18) == '27664a' and pixel(d, 197, 91) == '182132'
+                     and b'\xff\xff\xff' in bitmap(d) and 'note-loaded' in s
+                     and 'ungranted management denied' in s, 'Notes and denied app authority')
     if saved is not None:
         scan(lambda d, _: bitmap(d) == saved, 'only saved work survives cold reboot')
         return saved
@@ -86,7 +101,7 @@ def exercise(stream, output, serial, mode, saved=None):
         scan(lambda d, s: 'management ticket retained' in s, 'ticket before revocation')
     click(440, 180)
     key('z')
-    draft = bitmap(scan(lambda d, _: pixel(d, 13, 18) == '9b7028', 'dirty Notes'))
+    draft = stable(lambda d, _: pixel(d, 13, 18) == '9b7028' and bitmap(d) != initial, 'dirty Notes')
     if mode == 'revoked':
         scan(lambda d, s: 'launcher owner probe applied' in s
              and not text(d, width - 144, height - 80, 'END APP'), 'owner revocation removes management visibility')
@@ -113,7 +128,7 @@ def exercise(stream, output, serial, mode, saved=None):
     key('f1')
     saved = bitmap(scan(lambda d, _: pixel(d, 13, 18) == '27664a', 'saved baseline'))
     key('x')
-    draft = bitmap(scan(lambda d, _: pixel(d, 13, 18) == '9b7028', 'unsaved suffix'))
+    draft = bitmap(scan(lambda d, _: pixel(d, 13, 18) == '9b7028' and bitmap(d) != saved, 'unsaved suffix'))
     key('f8')
     scan(lambda d, s: 'deliberate management hang' in s and bitmap(d) == draft, 'non-yielding app')
     if recover:

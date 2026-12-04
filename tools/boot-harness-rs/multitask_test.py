@@ -15,14 +15,14 @@ def exercise(launch, click, key, note, focus, close, dialog, choose_close, color
     for index, word in enumerate(('one', 'two', 'three')):
         with timings.step('switch-notes'):
             click(376 + index * 144, 720)
-            note(word, dirty=True)
+            note(word, dirty=True, tab=index)
     # Chrome's close requests LOSS, and cannot silently discard a draft.
     click(432, 720)
-    note('one', dirty=True)
+    note('one', dirty=True, tab=0)
     # App-owned close can explicitly discard. Survivors retain their own state.
     for index, word in enumerate(('one', 'two', 'three')):
         click(376 + index * 144, 720)
-        note(word, dirty=True)
+        note(word, dirty=True, tab=index)
         close()
         dialog(0, 'UNSAVED NOTE')
         choose_close(2)

@@ -1,11 +1,12 @@
 """Cut real matrix owner control while keeping its descendants' input/storage live."""
 from nested_desktop_test import Nested
+import probe_programs
 
 
 def configure(value):
     if isinstance(value, dict):
         if value.get('package') == 'cathedral-stock-matrix':
-            value.setdefault('features', []).append('control-failure-probe')
+            probe_programs.stock_matrix(value, 'control-failure-probe')
         for child in value.values():
             configure(child)
     elif isinstance(value, list):

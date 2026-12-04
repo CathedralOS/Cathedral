@@ -18,6 +18,8 @@ use {runtime}/admission/offer.omg;
 use {world}/main.omg as world_main;
 use {world}/geometry.omg;
 use lifecycle.omg;
+use management.omg;
+use recovery.omg;
 use {connections}/presentation.omg;
 use launch/launch.omg;
 use funding.omg;
@@ -110,11 +112,32 @@ machine dispatch(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
         frame.payload[0] == |desktop|::SELECT_APP -> blocks? selecting(gate, context, slot, issued, frame, incarnation),
         frame.payload[0] == |desktop|::APPLY_LAYOUT -> blocks? arranging(gate, context, slot, issued, frame, incarnation),
         frame.payload[0] == |desktop|::CLOSE -> blocks? closing(gate, context, slot, issued, frame, incarnation, now),
+        frame.payload[0] == |matrix|::MANAGED_TASK -> blocks? managing(gate, context, slot, issued, frame, incarnation),
+        frame.payload[0] == |matrix|::TERMINATE_TASK -> blocks? terminating(gate, context, slot, issued, frame, incarnation),
+        frame.payload[0] == |desktop|::RETRY_LAUNCHER -> blocks? retrying_launcher(gate, context, slot, issued, frame, incarnation),
+        frame.payload[0] == |desktop|::SAVE_AVAILABILITY -> blocks? save_query(gate, context, slot, issued, frame, incarnation, false),
+        frame.payload[0] == |desktop|::RETRY_SAVES -> blocks? save_query(gate, context, slot, issued, frame, incarnation, true),
         _ -> blocks? asked(gate, context, slot, issued, frame, incarnation)
     }
 }
 machine entering(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame, incarnation: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
     let reply: [u64; 8] = |workspace|::entry(context, slot, incarnation, frame.payload);
+    blocks? answered(gate, context, slot, issued, reply)
+}
+machine managing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame, incarnation: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+    let reply: [u64; 8] = |management|::managed_task(context, slot, incarnation, frame.payload);
+    blocks? answered(gate, context, slot, issued, reply)
+}
+machine terminating(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame, incarnation: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+    let reply: [u64; 8] = blocks? |management|::terminate_task(gate, context, slot, incarnation, frame.payload);
+    blocks? answered(gate, context, slot, issued, reply)
+}
+machine retrying_launcher(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame, incarnation: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+    let reply: [u64; 8] = |recovery|::retry_launcher(context, slot, incarnation, frame.payload);
+    blocks? answered(gate, context, slot, issued, reply)
+}
+machine save_query(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame, incarnation: u64, retry: bool) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+    let reply: [u64; 8] = blocks? |management|::save_request(gate, context, slot, incarnation, frame.payload, retry);
     blocks? answered(gate, context, slot, issued, reply)
 }
 machine launching(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame, incarnation: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {

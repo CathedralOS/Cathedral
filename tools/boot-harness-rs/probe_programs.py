@@ -77,3 +77,26 @@ def display_service(program, feature):
     features = program.setdefault('features', [])
     if feature not in features:
         features.append(feature)
+
+
+def stock_matrix(program, *features):
+    if program.get('package') != 'cathedral-stock-matrix':
+        raise ValueError('Stock matrix probe requires a stock matrix program entry')
+    allowed = {
+        'desktop-host', 'bootstrap-probes', 'trace-storage', 'trace-input',
+        'startup-fault', 'interaction-delay', 'construction-probe', 'handoff-probe',
+        'funding-delay', 'loss-query-probe', 'recovery-delay', 'launch-delay',
+        'binding-delay', 'binding-drop-reply', 'launch-bind-failure',
+        'launch-place-failure', 'input-producer-probe', 'control-failure-probe',
+        'selection-delay', 'scene-delay', 'scene-failure', 'scene-commit-hold',
+    }
+    for feature in features:
+        if feature not in allowed:
+            raise ValueError(f'Unknown Rust stock matrix probe: {feature}')
+    program['entry'] = 'distribution/matrix/main.rs'
+    selected = program.setdefault('features', [])
+    if program.get('path') == 'Nested' and 'desktop-host' not in selected:
+        selected.append('desktop-host')
+    for feature in features:
+        if feature not in selected:
+            selected.append(feature)
