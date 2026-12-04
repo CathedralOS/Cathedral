@@ -1,0 +1,102 @@
+// QEMU PC PS/2 controller transport policy matching
+// source-rs/kernel/arch/board/pc/keyboard.rs.
+// Scan-code policy belongs to its user provider; this module validates
+// permitted command/data transactions, status decoding, and IRQ1 masking.
+use {cathedral_kernel_contracts}/user.omg as abi;
+use events.omg;
+
+public const DATA_PORT: u16 = 0x60u16;
+public const COMMAND_STATUS_PORT: u16 = 0x64u16;
+public const PIC_MASTER_MASK_PORT: u16 = 0x21u16;
+public const IRQ1_MASK_BIT: u8 = 0x02u8;
+
+public const STATUS_OUTPUT_FULL: u8 = 0x01u8;
+public const STATUS_INPUT_FULL: u8 = 0x02u8;
+public const STATUS_AUX_DATA: u8 = 0x20u8;
+public const STATUS_ERROR_MASK: u8 = 0xc0u8;
+
+public data ReadOutcome [copy] {
+    case Empty;
+    case Event(event: |events|::InputEvent);
+}
+
+public data WritePlanOutcome [copy] {
+    case Ok(port: u16, value: u8);
+    case Err(err: |events|::DeviceError);
+}
+
+// Exclude CPU reset, A20 gate commands, and truncated >8-bit payloads.
+public machine valid_write(command: u64, byte: u64) -> bool reaches none {
+    transition command <= 1u64 && byte <= 255u64 {
+        true -> check_kind(command, byte),
+        _ -> (false)
+    }
+    machine check_kind(command: u64, byte: u64) -> bool reaches none {
+        transition command == 0u64 {
+            true -> (true),
+            _ -> (
+                byte == 0x20u64
+                    || byte == 0x60u64
+                    || byte == 0xa7u64
+                    || byte == 0xa8u64
+                    || byte == 0xadu64
+                    || byte == 0xaeu64
+                    || byte == 0xd4u64
+            )
+        }
+    }
+}
+
+public machine plan_write(command: u64, byte: u64, status: u8) -> WritePlanOutcome reaches none {
+    transition command <= 1u64 && byte <= 255u64 && valid_write(command, byte) {
+        true -> check_ready(command, byte, status),
+        _ -> (WritePlanOutcome::Err { err: |events|::DeviceError::InvalidArgument })
+    }
+    machine check_ready(command: u64, byte: u64, status: u8) -> WritePlanOutcome
+    requires command <= 1u64 && byte <= 255u64
+    reaches none {
+        transition (status & STATUS_INPUT_FULL) != 0u8 {
+            true -> (WritePlanOutcome::Err { err: |events|::DeviceError::WouldBlock }),
+            _ -> emit(command, byte as u8)
+        }
+    }
+    machine emit(command: u64, value: u8) -> WritePlanOutcome reaches none {
+        transition command == 1u64 {
+            true -> (WritePlanOutcome::Ok { port: COMMAND_STATUS_PORT, value: value }),
+            _ -> (WritePlanOutcome::Ok { port: DATA_PORT, value: value })
+        }
+    }
+}
+
+public machine decode_read(status: u8, byte: u8) -> ReadOutcome reaches none {
+    transition (status & STATUS_OUTPUT_FULL) == 0u8 {
+        true -> (ReadOutcome::Empty),
+        _ -> classify(status, byte)
+    }
+    machine classify(status: u8, byte: u8) -> ReadOutcome reaches none {
+        transition (status & STATUS_ERROR_MASK) != 0u8 {
+            true -> (ReadOutcome::Event { event: |events|::InputEvent::Lost }),
+            _ -> decode_byte(status, byte)
+        }
+    }
+    machine decode_byte(status: u8, byte: u8) -> ReadOutcome reaches none {
+        let aux_flag: u16 = select_aux(status);
+        ReadOutcome::Event {
+            event: |events|::InputEvent::Byte { code: (byte as u16) | aux_flag },
+        }
+    }
+    machine select_aux(status: u8) -> u16 reaches none {
+        transition (status & STATUS_AUX_DATA) != 0u8 {
+            true -> (|abi|::KEYBOARD_AUX as u16),
+            _ -> (0u16)
+        }
+    }
+}
+
+// Compute updated PIC master mask byte for IRQ1 while preserving all other lines.
+public machine irq1_pic_mask(current_mask: u8, enabled: bool) -> u8 reaches none {
+    transition enabled {
+        true -> (current_mask & (IRQ1_MASK_BIT ^ 0xffu8)),
+        _ -> (current_mask | IRQ1_MASK_BIT)
+    }
+}

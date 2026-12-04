@@ -1,0 +1,277 @@
+// Saved-register ABI, initial user/kernel contexts, and trap/exception
+// classification matching source-rs/kernel/arch/isa/x86_64/context/{state.rs,context.rs}.
+// Field order and byte offsets match source-rs/kernel/arch/isa/x86_64/interrupts/entry.S.
+use events.omg;
+
+public const FXSAVE_BYTES: u64 = 512u64;
+public const CONTEXT_BYTES: u64 = 672u64;
+public const CONTEXT_ALIGN: u64 = 16u64;
+public const REGISTERS_OFFSET: u64 = 512u64;
+public const RETURN_FRAME_OFFSET: u64 = 632u64;
+public const EXCEPTION_VECTOR_OFFSET: u64 = 632u64;
+public const EXCEPTION_FRAME_OFFSET: u64 = 648u64;
+
+// Architectural initial user FP/SSE control words and RFLAGS.
+public const INITIAL_FCW: u16 = 0x037fu16;
+public const INITIAL_MXCSR: u32 = 0x1f80u32;
+public const INITIAL_RFLAGS: u64 = 0x202u64; // IF=1, reserved bit 1=1, IOPL=0
+public const KERNEL_STACK_FRAME_OFFSET: u64 = 40u64; // Win64 32-byte shadow + 8-byte poison return
+
+// Raw cause discriminants passed by entry.S into dispatch().
+public const RAW_CAUSE_YIELD: u64 = 0u64;
+public const RAW_CAUSE_TIMER: u64 = 1u64;
+public const RAW_CAUSE_SYSCALL: u64 = 2u64;
+public const RAW_CAUSE_KEYBOARD: u64 = 3u64;
+public const RAW_CAUSE_SERIAL: u64 = 4u64;
+
+public data Registers [copy] {
+    r15: u64;
+    r14: u64;
+    r13: u64;
+    r12: u64;
+    r11: u64;
+    r10: u64;
+    r9: u64;
+    r8: u64;
+    rdi: u64;
+    rsi: u64;
+    rbp: u64;
+    rdx: u64;
+    rcx: u64;
+    rbx: u64;
+    rax: u64;
+}
+
+public data ReturnFrame [copy] {
+    instruction: u64;
+    code: u64;
+    flags: u64;
+    stack: u64;
+    segment: u64;
+}
+
+public data Context [copy] {
+    floating: [u8; 512];
+    registers: Registers;
+    frame: ReturnFrame;
+}
+
+public data ExceptionContext [copy] {
+    floating: [u8; 512];
+    registers: Registers;
+    vector: u64;
+    error: u64;
+    frame: ReturnFrame;
+}
+
+public data SyscallArgs [copy] {
+    opcode: u64;
+    arg0: u64;
+    arg1: u64;
+    arg2: u64;
+}
+
+public data KernelContextOutcome [copy] {
+    case Ok(context: Context, poison_address: u64);
+    case InvalidStack;
+}
+
+public data CauseOutcome [copy] {
+    case Ok(cause: |events|::SwitchCause);
+    case Invalid;
+}
+
+public data ExceptionDispatch [copy] {
+    case DeliverUserFault(context: Context, fault: |events|::UserFault);
+    case Fatal(fault: |events|::Fault);
+}
+
+public machine registers_zero() -> Registers reaches none {
+    Registers {
+        r15: 0u64, r14: 0u64, r13: 0u64, r12: 0u64,
+        r11: 0u64, r10: 0u64, r9: 0u64, r8: 0u64,
+        rdi: 0u64, rsi: 0u64, rbp: 0u64, rdx: 0u64,
+        rcx: 0u64, rbx: 0u64, rax: 0u64,
+    }
+}
+
+public machine return_frame_zero() -> ReturnFrame reaches none {
+    ReturnFrame {
+        instruction: 0u64,
+        code: 0u64,
+        flags: 0u64,
+        stack: 0u64,
+        segment: 0u64,
+    }
+}
+
+public machine context_zero() -> Context reaches none {
+    let floating: [u8; 512];
+    Context {
+        floating: floating,
+        registers: registers_zero(),
+        frame: return_frame_zero(),
+    }
+}
+
+// Fresh ring-3 state: no inherited kernel registers, FP data or I/O privilege.
+public machine context_user(
+    entry: u64,
+    stack: u64,
+    arg0: u64,
+    arg1: u64,
+    user_code: u16,
+    user_data: u16
+) -> Context reaches none {
+    let mutable floating: [u8; 512];
+    // FCW = 0x037f at offset 0..2 (little-endian)
+    floating[0u64] = (INITIAL_FCW & 0xffu16) as u8;
+    floating[1u64] = ((INITIAL_FCW >> 8u16) & 0xffu16) as u8;
+    // MXCSR = 0x1f80 at offset 24..28 (little-endian)
+    floating[24u64] = (INITIAL_MXCSR & 0xffu32) as u8;
+    floating[25u64] = ((INITIAL_MXCSR >> 8u32) & 0xffu32) as u8;
+    floating[26u64] = ((INITIAL_MXCSR >> 16u32) & 0xffu32) as u8;
+    floating[27u64] = ((INITIAL_MXCSR >> 24u32) & 0xffu32) as u8;
+    let mutable regs: Registers = registers_zero();
+    regs.rdi = arg0;
+    regs.rsi = arg1;
+    Context {
+        floating: floating,
+        registers: regs,
+        frame: ReturnFrame {
+            instruction: entry,
+            code: user_code as u64,
+            flags: INITIAL_RFLAGS,
+            stack: stack,
+            segment: user_data as u64,
+        },
+    }
+}
+
+public machine context_is_user(ctx: @Context) -> bool reaches none {
+    (ctx.frame.code & 3u64) == 3u64
+}
+
+public machine context_syscall(ctx: @Context) -> SyscallArgs reaches none {
+    SyscallArgs {
+        opcode: ctx.registers.rax,
+        arg0: ctx.registers.rdi,
+        arg1: ctx.registers.rsi,
+        arg2: ctx.registers.rdx,
+    }
+}
+
+public machine context_set_result(ctx: @mutable Context, value: u64) reaches none {
+    ctx.registers.rax = value;
+}
+
+// Validate and construct an initial ring-0 kernel task context matching Context::new.
+public machine context_kernel_init(
+    stack: |events|::StackRange,
+    trampoline: u64,
+    entry: u64,
+    argument: u64,
+    kernel_code: u16,
+    kernel_data: u16
+) -> KernelContextOutcome reaches none {
+    transition stack.top >= stack.bottom
+        && (stack.top & 15u64) == 0u64
+        && (stack.top - stack.bottom) >= |events|::PAGE_BYTES {
+        true -> build(stack, trampoline, entry, argument, kernel_code, kernel_data),
+        _ -> (KernelContextOutcome::InvalidStack)
+    }
+    machine build(
+        stack: |events|::StackRange,
+        trampoline: u64,
+        entry: u64,
+        argument: u64,
+        kernel_code: u16,
+        kernel_data: u16
+    ) -> KernelContextOutcome
+    requires stack.top >= stack.bottom && (stack.top - stack.bottom) >= |events|::PAGE_BYTES
+    reaches none {
+        let rsp: u64 = stack.top - KERNEL_STACK_FRAME_OFFSET;
+        let mutable ctx: Context = context_zero();
+        ctx.registers.rcx = entry;
+        ctx.registers.rdx = argument;
+        ctx.frame = ReturnFrame {
+            instruction: trampoline,
+            code: kernel_code as u64,
+            flags: INITIAL_RFLAGS,
+            stack: rsp,
+            segment: kernel_data as u64,
+        };
+        KernelContextOutcome::Ok { context: ctx, poison_address: rsp }
+    }
+}
+
+public machine classify_switch_cause(raw_cause: u64) -> CauseOutcome reaches none {
+    transition {
+        raw_cause == RAW_CAUSE_YIELD -> (CauseOutcome::Ok { cause: |events|::SwitchCause::Yield }),
+        raw_cause == RAW_CAUSE_TIMER -> (CauseOutcome::Ok { cause: |events|::SwitchCause::Timer }),
+        raw_cause == RAW_CAUSE_SYSCALL -> (CauseOutcome::Ok { cause: |events|::SwitchCause::Syscall }),
+        raw_cause == RAW_CAUSE_KEYBOARD || raw_cause == RAW_CAUSE_SERIAL -> (CauseOutcome::Ok { cause: |events|::SwitchCause::Device }),
+        _ -> (CauseOutcome::Invalid)
+    }
+}
+
+public machine cause_needs_serial_irq(raw_cause: u64) -> bool reaches none {
+    raw_cause == RAW_CAUSE_SERIAL
+}
+
+public machine cause_needs_pic_ack(raw_cause: u64) -> bool reaches none {
+    raw_cause == RAW_CAUSE_TIMER || raw_cause == RAW_CAUSE_KEYBOARD || raw_cause == RAW_CAUSE_SERIAL
+}
+
+// NMI (2), Breakpoint (3), Double Fault (8), Machine Check (18), and
+// ring-0 traps remain machine-fatal regardless of handler installation.
+public machine is_user_recoverable_exception(code_selector: u64, vector: u64) -> bool reaches none {
+    let ring3: bool = (code_selector & 3u64) == 3u64;
+    let recoverable_vec: bool =
+        vector == 0u64
+        || vector == 1u64
+        || (vector >= 4u64 && vector <= 7u64)
+        || (vector >= 10u64 && vector <= 14u64)
+        || vector == 16u64
+        || vector == 17u64
+        || vector == 19u64;
+    ring3 && recoverable_vec
+}
+
+public machine dispatch_exception_policy(
+    raw: @ExceptionContext,
+    fault_address: u64,
+    kernel_stack: u64,
+    has_handler: bool
+) -> ExceptionDispatch reaches none {
+    transition has_handler && is_user_recoverable_exception(raw.frame.code, raw.vector) {
+        true -> deliver(raw, fault_address),
+        _ -> fatal(raw, fault_address, kernel_stack)
+    }
+    machine deliver(raw: @ExceptionContext, fault_address: u64) -> ExceptionDispatch reaches none {
+        ExceptionDispatch::DeliverUserFault {
+            context: Context {
+                floating: raw.floating,
+                registers: raw.registers,
+                frame: raw.frame,
+            },
+            fault: |events|::UserFault {
+                vector: raw.vector,
+                error: raw.error,
+                address: fault_address,
+                instruction: raw.frame.instruction,
+            },
+        }
+    }
+    machine fatal(raw: @ExceptionContext, fault_address: u64, kernel_stack: u64) -> ExceptionDispatch reaches none {
+        ExceptionDispatch::Fatal {
+            fault: |events|::Fault {
+                vector: raw.vector,
+                error: raw.error,
+                address: fault_address,
+                instruction: raw.frame.instruction,
+                stack: kernel_stack,
+            },
+        }
+    }
+}

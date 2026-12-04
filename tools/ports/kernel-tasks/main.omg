@@ -1,0 +1,344 @@
+// Hosted verification suite for Cathedral pure-Omega kernel_tasks arena
+// (source/kernel/core/kernel_tasks), exercising config validation, frame & heap
+// admission rollback, cooperative yield, preemptive timer rotation, wrap-safe
+// sleep & idle detection, deferred boot-stack spawn with reply handoff, and
+// exact stack/table frame reclamation back to baseline.
+use {cathedral_core_scheduler}/scheduler.omg as sched;
+use {cathedral_kernel_memory}/inventory.omg as inv;
+use {cathedral_kernel_memory}/allocator.omg as alloc;
+use {cathedral_arch}/events.omg as events;
+use {cathedral_arch}/isa/x86_64/stacks.omg as arch_stacks;
+use {cathedral_arch}/isa/x86_64/context.omg as ctx;
+use {cathedral_arch}/isa/x86_64/boot_policy.omg as bp;
+use {cathedral_core_kernel_tasks}/session.omg as sess;
+use {cathedral_core_kernel_tasks}/lifecycle.omg as life;
+use {cathedral_core_kernel_tasks}/execution.omg as exec;
+
+machine init_reclaiming_allocator(frames: @mutable |alloc|::FrameAllocator, pages: u64) -> bool reaches none {
+    let mutable mem: |inv|::BootMemory;
+    |inv|::boot_memory_init(@mutable mem);
+    let pushed: |inv|::PushOutcome = |inv|::boot_memory_push(
+        @mutable mem,
+        |inv|::MemoryRegion {
+            base: 0x100000u64,
+            page_count: pages,
+            kind: |inv|::MemoryKind::Usable,
+        }
+    );
+    |alloc|::frame_allocator_init(frames, @mem);
+    // Allocate 2 permanent boot frames so baseline != 0.
+    _ = |alloc|::frame_allocator_allocate(frames);
+    _ = |alloc|::frame_allocator_allocate(frames);
+    let enabled: |alloc|::EnableOutcome = |alloc|::frame_allocator_enable_reclamation(frames);
+    push_ok(pushed) && enable_ok(enabled) && |alloc|::frame_allocator_allocated(frames) == 2u64
+    machine push_ok(o: |inv|::PushOutcome) -> bool reaches none {
+        transition o { |inv|::PushOutcome::Ok -> (true), _ -> (false) }
+    }
+    machine enable_ok(o: |alloc|::EnableOutcome) -> bool reaches none {
+        transition o { |alloc|::EnableOutcome::Ok -> (true), _ -> (false) }
+    }
+}
+
+machine cfg_is_ok(o: |sess|::ConfigOutcome) -> bool reaches none {
+    transition o { |sess|::ConfigOutcome::Ok -> (true), _ -> (false) }
+}
+
+machine cfg_is_err_invalid(o: |sess|::ConfigOutcome) -> bool reaches none {
+    transition o { |sess|::ConfigOutcome::Err { err } -> is_inv(err), _ -> (false) }
+    machine is_inv(e: |sess|::SpawnError) -> bool reaches none {
+        transition e { |sess|::SpawnError::InvalidLimit -> (true), _ -> (false) }
+    }
+}
+
+machine cfg_is_err_task_limit(o: |sess|::ConfigOutcome) -> bool reaches none {
+    transition o { |sess|::ConfigOutcome::Err { err } -> is_tl(err), _ -> (false) }
+    machine is_tl(e: |sess|::SpawnError) -> bool reaches none {
+        transition e { |sess|::SpawnError::TaskLimit -> (true), _ -> (false) }
+    }
+}
+
+machine init_is_ok(o: |life|::InitialOutcome) -> bool reaches none {
+    transition o { |life|::InitialOutcome::Ok -> (true), _ -> (false) }
+}
+
+machine init_is_err_frames(o: |life|::InitialOutcome) -> bool reaches none {
+    transition o { |life|::InitialOutcome::Err { err } -> is_of(err), _ -> (false) }
+    machine is_of(e: |sess|::SpawnError) -> bool reaches none {
+        transition e { |sess|::SpawnError::OutOfFrames -> (true), _ -> (false) }
+    }
+}
+
+machine init_is_err_heap(o: |life|::InitialOutcome) -> bool reaches none {
+    transition o { |life|::InitialOutcome::Err { err } -> is_oh(err), _ -> (false) }
+    machine is_oh(e: |sess|::SpawnError) -> bool reaches none {
+        transition e { |sess|::SpawnError::OutOfHeap -> (true), _ -> (false) }
+    }
+}
+
+machine sched_is_task(o: |exec|::ScheduleOutcome, want: u64) -> bool reaches none {
+    transition o { |exec|::ScheduleOutcome::Task { slot, context } -> (slot == want), _ -> (false) }
+}
+
+machine sched_is_boot(o: |exec|::ScheduleOutcome) -> bool reaches none {
+    transition o { |exec|::ScheduleOutcome::Boot { context } -> (true), _ -> (false) }
+}
+
+machine reply_is_ok_slot(r: |sess|::SpawnReply, want_slot: u64, want_gen: u64) -> bool reaches none {
+    transition r {
+        |sess|::SpawnReply::Ok { id } -> (id.slot == want_slot && id.generation == want_gen),
+        _ -> (false)
+    }
+}
+
+machine reply_is_task_limit(r: |sess|::SpawnReply) -> bool reaches none {
+    transition r { |sess|::SpawnReply::Err { err } -> is_tl(err), _ -> (false) }
+    machine is_tl(e: |sess|::SpawnError) -> bool reaches none {
+        transition e { |sess|::SpawnError::TaskLimit -> (true), _ -> (false) }
+    }
+}
+
+machine reply_is_none(r: |sess|::SpawnReply) -> bool reaches none {
+    transition r { |sess|::SpawnReply::None -> (true), _ -> (false) }
+}
+
+machine test_config_validation() -> u64 reaches none {
+    let def: |sess|::Config = |sess|::config_default();
+    let zero_lim: |sess|::Config = |sess|::Config { task_limit: 0u64, preempt: true, frame_limit: 100u64 };
+    let big_lim: |sess|::Config = |sess|::Config { task_limit: 33u64, preempt: true, frame_limit: 100u64 };
+    let small_lim: |sess|::Config = |sess|::Config { task_limit: 2u64, preempt: false, frame_limit: 100u64 };
+    let ok: bool =
+        cfg_is_ok(|sess|::session_validate_config(def, 8u64))
+        && cfg_is_err_invalid(|sess|::session_validate_config(zero_lim, 0u64))
+        && cfg_is_err_invalid(|sess|::session_validate_config(big_lim, 1u64))
+        && cfg_is_err_task_limit(|sess|::session_validate_config(small_lim, 3u64))
+        && cfg_is_ok(|sess|::session_validate_config(small_lim, 2u64));
+    transition ok { true -> (0u64), _ -> (101u64) }
+}
+
+machine test_initial_rollback(
+    s: @mutable |sess|::KernelTaskSession,
+    frames: @mutable |alloc|::FrameAllocator
+) -> u64 reaches none {
+    let prep: bool = init_reclaiming_allocator(frames, 128u64);
+    let entries: [u64; 2] = [0x1001u64, 0x1002u64];
+    // 18 frames per task (16 stack + 2 tables): frame_limit 30 admits task 0 then fails task 1 & rolls back.
+    let cfg_frames: |sess|::Config = |sess|::Config { task_limit: 4u64, preempt: true, frame_limit: 30u64 };
+    let ok_init1: bool = cfg_is_ok(|sess|::session_init(s, frames, cfg_frames, |bp|::KERNEL_CODE_SELECTOR, |bp|::KERNEL_DATA_SELECTOR, 0x5000u64, 16u64));
+    let res_frames: |life|::InitialOutcome = |life|::session_initial(s, frames, @entries[..], 2u64);
+    let rollback1_ok: bool = init_is_err_frames(res_frames)
+        && |alloc|::frame_allocator_allocated(frames) == 2u64
+        && s.heap_live == 0u64
+        && s.stats.spawned == 0u64;
+    // heap_limit 1 admits task 0 then fails task 1 with OutOfHeap and rolls back all frames.
+    let cfg_heap: |sess|::Config = |sess|::Config { task_limit: 4u64, preempt: true, frame_limit: 100u64 };
+    let ok_init2: bool = cfg_is_ok(|sess|::session_init(s, frames, cfg_heap, |bp|::KERNEL_CODE_SELECTOR, |bp|::KERNEL_DATA_SELECTOR, 0x5000u64, 1u64));
+    let res_heap: |life|::InitialOutcome = |life|::session_initial(s, frames, @entries[..], 2u64);
+    let rollback2_ok: bool = init_is_err_heap(res_heap)
+        && |alloc|::frame_allocator_allocated(frames) == 2u64
+        && s.heap_live == 0u64
+        && s.stats.spawned == 0u64;
+    transition {
+        !prep || !ok_init1 || !ok_init2 -> (201u64),
+        !rollback1_ok -> (202u64),
+        !rollback2_ok -> (203u64),
+        _ -> (0u64)
+    }
+}
+
+machine test_cooperative_yield_and_reclaim(
+    s: @mutable |sess|::KernelTaskSession,
+    frames: @mutable |alloc|::FrameAllocator
+) -> u64 reaches none {
+    let prep: bool = init_reclaiming_allocator(frames, 128u64);
+    let cfg: |sess|::Config = |sess|::Config { task_limit: 4u64, preempt: false, frame_limit: 100u64 };
+    let init_s: bool = cfg_is_ok(|sess|::session_init(s, frames, cfg, |bp|::KERNEL_CODE_SELECTOR, |bp|::KERNEL_DATA_SELECTOR, 0x5000u64, 16u64));
+    let entries: [u64; 2] = [0x2001u64, 0x2002u64];
+    let admitted: bool = init_is_ok(|life|::session_initial(s, frames, @entries[..], 2u64));
+    let alloc_after_admit: u64 = |exec|::session_allocated_frames(frames); // 2 + 2*18 = 38
+    let boot_ctx: |ctx|::Context = |ctx|::context_zero();
+    // Boot suspends -> switches to slot 0
+    let sw0: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 10u64);
+    let id0_ok: bool = check_current_slot(s, 0u64) && check_stack_slot(s, 0u64);
+    // Timer tick with preempt=false keeps slot 0 running, 0 preemptions
+    let t0_ctx: |ctx|::Context = s.tasks[0u64].context;
+    let sw_timer: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t0_ctx, |events|::SwitchCause::Timer, 11u64);
+    let no_preempt: bool = sched_is_task(sw_timer, 0u64) && s.stats.preemptions[0u64] == 0u64;
+    // Task 0 yields -> switches to slot 1
+    let y0: bool = |exec|::session_request_yield(s);
+    let sw1: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t0_ctx, |events|::SwitchCause::Yield, 12u64);
+    // Task 1 exits -> returns to boot; service reaps slot 1 and frees 18 frames
+    let t1_ctx: |ctx|::Context = s.tasks[1u64].context;
+    let e1: bool = |exec|::session_request_exit(s);
+    let sw_b1: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t1_ctx, |events|::SwitchCause::Yield, 13u64);
+    let srv1: bool = |life|::session_service(s, frames, 2u64);
+    let alloc_after_reap1: u64 = |exec|::session_allocated_frames(frames); // 2 + 18 = 20
+    let id1_dead: bool = !|exec|::session_is_alive(s, |sched|::TaskId { slot: 1u64, generation: 1u64 });
+    // Boot resumes slot 0 -> slot 0 exits -> service reaps slot 0 -> complete!
+    let sw_back0: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 14u64);
+    let e0: bool = |exec|::session_request_exit(s);
+    let sw_b2: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t0_ctx, |events|::SwitchCause::Yield, 15u64);
+    let srv2: bool = |life|::session_service(s, frames, 2u64);
+    let done: bool = |exec|::session_is_complete(s, frames);
+    transition {
+        !prep || !init_s || !admitted || alloc_after_admit != 38u64 -> (301u64),
+        !sched_is_task(sw0, 0u64) || !id0_ok || !no_preempt -> (302u64),
+        !y0 || !sched_is_task(sw1, 1u64) -> (303u64),
+        !e1 || !sched_is_boot(sw_b1) || !srv1 || alloc_after_reap1 != 20u64 || !id1_dead -> (304u64),
+        !sched_is_task(sw_back0, 0u64) || !e0 || !sched_is_boot(sw_b2) || !srv2 || !done -> (305u64),
+        _ -> (0u64)
+    }
+    machine check_current_slot(s: @|sess|::KernelTaskSession, want: u64) -> bool reaches none {
+        transition |exec|::session_current_id(s) {
+            |sched|::AdmitOutcome::Ok { id } -> (id.slot == want && |exec|::session_is_alive(s, id)),
+            _ -> (false)
+        }
+    }
+    machine check_stack_slot(s: @|sess|::KernelTaskSession, slot: u64) -> bool reaches none {
+        transition |exec|::session_current_stack(s) {
+            |arch_stacks|::StackRangeOutcome::Ok { range } -> match_want(range, |arch_stacks|::task_stack_range(slot)),
+            _ -> (false)
+        }
+    }
+    machine match_want(got: |events|::StackRange, want: |arch_stacks|::StackRangeOutcome) -> bool reaches none {
+        transition want {
+            |arch_stacks|::StackRangeOutcome::Ok { range } -> |events|::stack_range_eq(got, range),
+            _ -> (false)
+        }
+    }
+}
+
+machine test_preemptive_timer_and_sleep(
+    s: @mutable |sess|::KernelTaskSession,
+    frames: @mutable |alloc|::FrameAllocator
+) -> u64 reaches none {
+    let prep: bool = init_reclaiming_allocator(frames, 128u64);
+    let cfg: |sess|::Config = |sess|::Config { task_limit: 4u64, preempt: true, frame_limit: 100u64 };
+    let init_s: bool = cfg_is_ok(|sess|::session_init(s, frames, cfg, |bp|::KERNEL_CODE_SELECTOR, |bp|::KERNEL_DATA_SELECTOR, 0x5000u64, 16u64));
+    let entries: [u64; 2] = [0x3001u64, 0x3002u64];
+    let admitted: bool = init_is_ok(|life|::session_initial(s, frames, @entries[..], 1u64));
+    let boot_ctx: |ctx|::Context = |ctx|::context_zero();
+    let sw0: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 10u64);
+    let t0_ctx: |ctx|::Context = s.tasks[0u64].context;
+    // Timer tick with preempt=true rotates slot 0 -> slot 1 and increments preemptions[0].
+    let sw1: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t0_ctx, |events|::SwitchCause::Timer, 11u64);
+    let pre0: bool = sched_is_task(sw1, 1u64) && s.stats.preemptions[0u64] == 1u64;
+    // Oversized sleep (>= 1 << 63) is rejected; sleep(5) at t=11 switches to slot 0.
+    let bad_sleep: bool = !|exec|::session_request_sleep(s, |sched|::HALF_CLOCK);
+    let slp1: bool = |exec|::session_request_sleep(s, 5u64);
+    let t1_ctx: |ctx|::Context = s.tasks[1u64].context;
+    let sw_back0: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t1_ctx, |events|::SwitchCause::Yield, 11u64);
+    // Slot 0 sleeps 8 ticks at t=12 -> returns to boot; session_is_idle == true.
+    let slp0: bool = |exec|::session_request_sleep(s, 8u64);
+    let sw_idle: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t0_ctx, |events|::SwitchCause::Yield, 12u64);
+    let idle_now: bool = |exec|::session_is_idle(s);
+    // Advance clock to t=16 -> slot 1 wakes up!
+    let sw_wake1: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 16u64);
+    // Slot 1 exits, boot reaps, then t=20 wakes slot 0, slot 0 exits, boot reaps -> complete!
+    _ = |exec|::session_request_exit(s);
+    let sw_b1: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t1_ctx, |events|::SwitchCause::Yield, 17u64);
+    let srv1: bool = |life|::session_service(s, frames, 1u64);
+    let sw_wake0: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 20u64);
+    _ = |exec|::session_request_exit(s);
+    let sw_b2: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t0_ctx, |events|::SwitchCause::Yield, 21u64);
+    let srv2: bool = |life|::session_service(s, frames, 1u64);
+    let done: bool = |exec|::session_is_complete(s, frames);
+    transition {
+        !prep || !init_s || !admitted || !sched_is_task(sw0, 0u64) -> (401u64),
+        !pre0 || !bad_sleep || !slp1 || !sched_is_task(sw_back0, 0u64) -> (402u64),
+        !slp0 || !sched_is_boot(sw_idle) || !idle_now -> (403u64),
+        !sched_is_task(sw_wake1, 1u64) || !sched_is_boot(sw_b1) || !srv1 -> (404u64),
+        !sched_is_task(sw_wake0, 0u64) || !sched_is_boot(sw_b2) || !srv2 || !done -> (405u64),
+        _ -> (0u64)
+    }
+}
+
+machine test_dynamic_spawn_and_reply(
+    s: @mutable |sess|::KernelTaskSession,
+    frames: @mutable |alloc|::FrameAllocator
+) -> u64 reaches none {
+    let prep: bool = init_reclaiming_allocator(frames, 128u64);
+    let cfg: |sess|::Config = |sess|::Config { task_limit: 2u64, preempt: false, frame_limit: 40u64 };
+    let init_s: bool = cfg_is_ok(|sess|::session_init(s, frames, cfg, |bp|::KERNEL_CODE_SELECTOR, |bp|::KERNEL_DATA_SELECTOR, 0x5000u64, 16u64));
+    let entries: [u64; 1] = [0x4001u64];
+    let admitted: bool = init_is_ok(|life|::session_initial(s, frames, @entries[..], 2u64));
+    let boot_ctx: |ctx|::Context = |ctx|::context_zero();
+    // Enter slot 0
+    let sw0: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 1u64);
+    let t0_ctx: |ctx|::Context = s.tasks[0u64].context;
+    // Slot 0 requests dynamic spawn(0x4002) -> defers to boot, service spawns into slot 1 (gen 1)
+    let req1: bool = |exec|::session_request_spawn(s, 0x4002u64);
+    let sw_b1: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t0_ctx, |events|::SwitchCause::Yield, 2u64);
+    let not_idle_srv: bool = !|exec|::session_is_idle(s);
+    let srv1: bool = |life|::session_service(s, frames, 2u64);
+    // Resume slot 1 -> yields to slot 0 -> slot 0 reads reply Ok(slot 1, gen 1), second read is None
+    let sw1: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 3u64);
+    let t1_ctx: |ctx|::Context = s.tasks[1u64].context;
+    _ = |exec|::session_request_yield(s);
+    let sw0_b: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t1_ctx, |events|::SwitchCause::Yield, 4u64);
+    let r1: |sess|::SpawnReply = |exec|::session_take_spawn_reply(s);
+    let r1_again: |sess|::SpawnReply = |exec|::session_take_spawn_reply(s);
+    // Now both slots full: slot 0 tries spawn(0x4003) -> gets Err(TaskLimit) with no leaked frames
+    let req2: bool = |exec|::session_request_spawn(s, 0x4003u64);
+    let sw_b2: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t0_ctx, |events|::SwitchCause::Yield, 5u64);
+    let srv2: bool = |life|::session_service(s, frames, 2u64);
+    // Slot 1 runs and exits, boot reaps slot 1, then slot 0 checks Err(TaskLimit) and spawns 0x4003 -> slot 1 gen 2!
+    let sw1_b: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 6u64);
+    _ = |exec|::session_request_exit(s);
+    let sw_b3: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t1_ctx, |events|::SwitchCause::Yield, 7u64);
+    let srv3: bool = |life|::session_service(s, frames, 2u64);
+    let sw0_c: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 8u64);
+    let r2: |sess|::SpawnReply = |exec|::session_take_spawn_reply(s);
+    let req3: bool = |exec|::session_request_spawn(s, 0x4003u64);
+    let sw_b4: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t0_ctx, |events|::SwitchCause::Yield, 9u64);
+    let srv4: bool = |life|::session_service(s, frames, 2u64);
+    // New slot 1 (gen 2) runs and exits, slot 0 checks Ok(slot 1, gen 2) and exits -> complete!
+    let sw1_c: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 10u64);
+    let t1_ctx2: |ctx|::Context = s.tasks[1u64].context;
+    _ = |exec|::session_request_exit(s);
+    let sw_b5: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t1_ctx2, |events|::SwitchCause::Yield, 11u64);
+    let srv5: bool = |life|::session_service(s, frames, 2u64);
+    let sw0_d: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @boot_ctx, |events|::SwitchCause::Yield, 12u64);
+    let r3: |sess|::SpawnReply = |exec|::session_take_spawn_reply(s);
+    _ = |exec|::session_request_exit(s);
+    let sw_b6: |exec|::ScheduleOutcome = |exec|::session_schedule(s, @t0_ctx, |events|::SwitchCause::Yield, 13u64);
+    let srv6: bool = |life|::session_service(s, frames, 2u64);
+    let done: bool = |exec|::session_is_complete(s, frames) && s.stats.spawned == 3u64 && s.stats.exits == 3u64;
+    transition {
+        !prep || !init_s || !admitted || !sched_is_task(sw0, 0u64) -> (501u64),
+        !req1 || !sched_is_boot(sw_b1) || !not_idle_srv || !srv1 -> (502u64),
+        !sched_is_task(sw1, 1u64) || !sched_is_task(sw0_b, 0u64) -> (503u64),
+        !reply_is_ok_slot(r1, 1u64, 1u64) || !reply_is_none(r1_again) -> (504u64),
+        !req2 || !sched_is_boot(sw_b2) || !srv2 || !sched_is_task(sw1_b, 1u64) -> (505u64),
+        !sched_is_boot(sw_b3) || !srv3 || !sched_is_task(sw0_c, 0u64) || !reply_is_task_limit(r2) -> (506u64),
+        !req3 || !sched_is_boot(sw_b4) || !srv4 || !sched_is_task(sw1_c, 1u64) -> (507u64),
+        !sched_is_boot(sw_b5) || !srv5 || !sched_is_task(sw0_d, 0u64) || !reply_is_ok_slot(r3, 1u64, 2u64) -> (508u64),
+        !sched_is_boot(sw_b6) || !srv6 || !done -> (509u64),
+        _ -> (0u64)
+    }
+}
+
+machine run_all() -> u64 reaches none {
+    let mutable s: |sess|::KernelTaskSession;
+    let mutable frames: |alloc|::FrameAllocator;
+    let r1: u64 = test_config_validation();
+    let r2: u64 = test_initial_rollback(@mutable s, @mutable frames);
+    let r3: u64 = test_cooperative_yield_and_reclaim(@mutable s, @mutable frames);
+    let r4: u64 = test_preemptive_timer_and_sleep(@mutable s, @mutable frames);
+    let r5: u64 = test_dynamic_spawn_and_reply(@mutable s, @mutable frames);
+    transition {
+        r1 != 0u64 -> (r1),
+        r2 != 0u64 -> (r2),
+        r3 != 0u64 -> (r3),
+        r4 != 0u64 -> (r4),
+        _ -> (r5)
+    }
+}
+
+public machine entry() reaches none crashes? Trap {
+    transition run_all() {
+        0u64 -> ok(),
+        _ -> fail()
+    }
+    machine ok() reaches none {}
+    machine fail() reaches none crashes Trap { crash Trap; }
+}

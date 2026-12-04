@@ -1,0 +1,252 @@
+// Inactive x86-64 user address-space policies matching
+// source-rs/kernel/arch/isa/x86_64/user/{user.rs,memory/{creation.rs,device.rs,memory.rs}}.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/framebuffer.omg as fb_contract;
+use events.omg;
+use isa/x86_64/boot_policy.omg as bp;
+
+public const KERNEL_RANGE_COUNT: u64 = 7u64;
+public const LEAF_TABLE_SPAN: u64 = 2097152u64; // 1 << 21 (2 MiB)
+
+// Architectural page-table flag bits.
+public const FLAG_PRESENT: u64 = 0x001u64;
+public const FLAG_WRITABLE: u64 = 0x002u64;
+public const FLAG_USER: u64 = 0x004u64;
+public const FLAG_WRITE_THROUGH: u64 = 0x008u64;
+public const FLAG_NO_CACHE: u64 = 0x010u64;
+public const FLAG_GLOBAL: u64 = 0x100u64;
+public const FLAG_NO_EXECUTE: u64 = 0x8000000000000000u64;
+
+// Uncacheable (PAT index 3 = PCD|PWT) user-writable NX framebuffer flags.
+public const FRAMEBUFFER_LEAF_FLAGS: u64 =
+    FLAG_PRESENT | FLAG_USER | FLAG_WRITABLE | FLAG_NO_EXECUTE | FLAG_NO_CACHE | FLAG_WRITE_THROUGH;
+
+public data AddressRange [copy] {
+    bottom: u64;
+    top: u64;
+}
+
+// Owned batched cursor over the 7 supervisor ranges mapped into every user root
+// (image, boot stack, heap, and 4 emergency stacks), matching creation.rs::Kernel.
+public data KernelCursor [copy] {
+    boot: u64;
+    ranges: [AddressRange; 7];
+    range: u64;
+    offset: u64;
+}
+
+public data CursorStepOutcome [copy] {
+    case Address(address: u64);
+    case Done;
+}
+
+public data FramebufferPlanOutcome [copy] {
+    case Ok(user_start: u64, physical_start: u64, pages: u64, flags: u64);
+    case Err(err: |events|::MemoryError);
+}
+
+// Single-CPU ENTRY_ROOT / RETURN_ROOT transition tracker matching user/user.rs.
+public data UserSessionRoots [copy] {
+    active: bool;
+    entry_root: u64;
+    return_root: u64;
+}
+
+public data SessionRootOutcome [copy] {
+    case Ok;
+    case InvalidState;
+}
+
+public machine kernel_cursor_from_layout(
+    layout: @|bp|::BootLayout,
+    image: |events|::ImageRange
+) -> KernelCursor reaches none {
+    let page: u64 = |events|::PAGE_BYTES;
+    let emerg_bytes: u64 = 4u64 * page;
+    KernelCursor {
+        boot: layout.root,
+        ranges: [
+            AddressRange { bottom: image.base, top: image.base +% image.bytes },
+            AddressRange { bottom: layout.stack_bottom, top: layout.stack_top },
+            AddressRange { bottom: layout.heap_start, top: layout.heap_start +% layout.heap_bytes },
+            AddressRange { bottom: layout.emergency_tops[0u64] -% emerg_bytes, top: layout.emergency_tops[0u64] },
+            AddressRange { bottom: layout.emergency_tops[1u64] -% emerg_bytes, top: layout.emergency_tops[1u64] },
+            AddressRange { bottom: layout.emergency_tops[2u64] -% emerg_bytes, top: layout.emergency_tops[2u64] },
+            AddressRange { bottom: layout.emergency_tops[3u64] -% emerg_bytes, top: layout.emergency_tops[3u64] }
+        ],
+        range: 0u64,
+        offset: 0u64,
+    }
+}
+
+public machine kernel_cursor_from_ranges(boot: u64, ranges: [AddressRange; 7]) -> KernelCursor reaches none {
+    KernelCursor {
+        boot: boot,
+        ranges: ranges,
+        range: 0u64,
+        offset: 0u64,
+    }
+}
+
+public machine kernel_cursor_done(cursor: @KernelCursor) -> bool reaches none {
+    cursor.range >= KERNEL_RANGE_COUNT
+}
+
+// Advance across empty ranges and emit the next page address in the 7 supervisor ranges.
+public machine kernel_cursor_next(cursor: @mutable KernelCursor) -> CursorStepOutcome reaches none {
+    advance(cursor, 0u64)
+    machine advance(cursor: @mutable KernelCursor, scanned: u64) -> CursorStepOutcome
+    requires scanned <= KERNEL_RANGE_COUNT
+    reaches none
+    terminates by scanned -> |nat|::Nat::IncreasingTo(KERNEL_RANGE_COUNT) {
+        let r: u64 = cursor.range;
+        transition r < KERNEL_RANGE_COUNT && scanned < KERNEL_RANGE_COUNT {
+            true -> check_slot(cursor, r, scanned),
+            _ -> (CursorStepOutcome::Done)
+        }
+    }
+    machine check_slot(cursor: @mutable KernelCursor, r: u64, scanned: u64) -> CursorStepOutcome
+    requires r < KERNEL_RANGE_COUNT && scanned < KERNEL_RANGE_COUNT
+    reaches none
+    terminates by scanned -> |nat|::Nat::IncreasingTo(KERNEL_RANGE_COUNT) {
+        let bottom: u64 = cursor.ranges[r].bottom;
+        let top: u64 = cursor.ranges[r].top;
+        let span: u64 = top -% bottom;
+        transition top >= bottom && cursor.offset < span {
+            true -> emit(cursor, bottom),
+            _ -> next_range(cursor, r, scanned)
+        }
+    }
+    machine emit(cursor: @mutable KernelCursor, bottom: u64) -> CursorStepOutcome reaches none {
+        let addr: u64 = bottom +% cursor.offset;
+        cursor.offset = cursor.offset +% |events|::PAGE_BYTES;
+        CursorStepOutcome::Address { address: addr }
+    }
+    machine next_range(cursor: @mutable KernelCursor, r: u64, scanned: u64) -> CursorStepOutcome
+    requires r < KERNEL_RANGE_COUNT && scanned < KERNEL_RANGE_COUNT
+    reaches none
+    terminates by scanned -> |nat|::Nat::IncreasingTo(KERNEL_RANGE_COUNT) {
+        cursor.range = r + 1u64;
+        cursor.offset = 0u64;
+        advance(cursor, scanned + 1u64)
+    }
+}
+
+// Compute x86-64 PTE flags for a user-accessible 4-KiB leaf matching user/memory/memory.rs.
+public machine user_page_flags(perms: |events|::Permissions) -> u64 reaches none {
+    let base: u64 = FLAG_PRESENT | FLAG_USER;
+    let w: u64 = select_w(perms.writable);
+    let nx: u64 = select_nx(perms.executable);
+    base | w | nx
+    machine select_w(writable: bool) -> u64 reaches none {
+        transition writable { true -> (FLAG_WRITABLE), _ -> (0u64) }
+    }
+    machine select_nx(executable: bool) -> u64 reaches none {
+        transition executable { true -> (0u64), _ -> (FLAG_NO_EXECUTE) }
+    }
+}
+
+// Compute the supervisor leaf flags copied into a user root during prepare_kernel:
+// preserve PRESENT | WRITABLE | NO_EXECUTE and force GLOBAL.
+public machine shared_supervisor_leaf_flags(boot_flags: u64) -> u64 reaches none {
+    (boot_flags & (FLAG_PRESENT | FLAG_WRITABLE | FLAG_NO_EXECUTE)) | FLAG_GLOBAL
+}
+
+// Step to the first address of the next 2-MiB leaf-table span (matching reserve()).
+public machine reserve_next_leaf_table_address(address: u64) -> u64 reaches none {
+    (address | (LEAF_TABLE_SPAN - 1u64)) +% 1u64
+}
+
+// Validate a framebuffer slice mapping request matching user/memory/device.rs::map_framebuffer.
+public machine validate_framebuffer_slice(
+    fb: @|fb_contract|::Framebuffer,
+    offset: u64,
+    bytes: u64,
+    cpuid1_edx: u32,
+    pat_msr: u64
+) -> FramebufferPlanOutcome reaches none {
+    let page: u64 = |events|::PAGE_BYTES;
+    transition {
+        !|fb_contract|::is_valid(fb) -> (FramebufferPlanOutcome::Err { err: |events|::MemoryError::InvalidFrame }),
+        (offset & (page - 1u64)) != 0u64 -> (FramebufferPlanOutcome::Err { err: |events|::MemoryError::InvalidFrame }),
+        bytes == 0u64 || (bytes & (page - 1u64)) != 0u64 -> (FramebufferPlanOutcome::Err { err: |events|::MemoryError::InvalidFrame }),
+        offset > 0xffffffffffffffffu64 - bytes -> (FramebufferPlanOutcome::Err { err: |events|::MemoryError::InvalidFrame }),
+        offset + bytes > fb.bytes -> (FramebufferPlanOutcome::Err { err: |events|::MemoryError::InvalidFrame }),
+        !|bp|::cpu_supports_framebuffer_pat(cpuid1_edx, pat_msr) -> (FramebufferPlanOutcome::Err { err: |events|::MemoryError::UnsupportedCpu }),
+        _ -> (FramebufferPlanOutcome::Ok {
+            user_start: |fb_contract|::USER_ADDRESS +% offset,
+            physical_start: fb.physical +% offset,
+            pages: bytes / page,
+            flags: FRAMEBUFFER_LEAF_FLAGS,
+        })
+    }
+}
+
+// Single-CPU user session CR3 root state machine matching user/user.rs.
+public machine user_session_roots_new() -> UserSessionRoots reaches none {
+    UserSessionRoots { active: false, entry_root: 0u64, return_root: 0u64 }
+}
+
+public machine user_session_begin(
+    roots: @mutable UserSessionRoots,
+    kernel_cr3: u64,
+    cr4: u64
+) -> SessionRootOutcome reaches none {
+    transition !roots.active && kernel_cr3 != 0u64 && (cr4 & |bp|::CR4_PAGE_GLOBAL_BIT) != 0u64 {
+        true -> activate(roots, kernel_cr3),
+        _ -> (SessionRootOutcome::InvalidState)
+    }
+    machine activate(roots: @mutable UserSessionRoots, kernel_cr3: u64) -> SessionRootOutcome reaches none {
+        roots.active = true;
+        roots.entry_root = kernel_cr3;
+        roots.return_root = kernel_cr3;
+        SessionRootOutcome::Ok
+    }
+}
+
+public machine user_session_select(
+    roots: @mutable UserSessionRoots,
+    has_user_root: bool,
+    user_root: u64
+) -> SessionRootOutcome reaches none {
+    transition roots.active && roots.entry_root != 0u64 {
+        true -> apply(roots, has_user_root, user_root),
+        _ -> (SessionRootOutcome::InvalidState)
+    }
+    machine apply(roots: @mutable UserSessionRoots, has_user_root: bool, user_root: u64) -> SessionRootOutcome reaches none {
+        transition has_user_root {
+            true -> set_user(roots, user_root),
+            _ -> set_kernel(roots)
+        }
+    }
+    machine set_user(roots: @mutable UserSessionRoots, user_root: u64) -> SessionRootOutcome reaches none {
+        transition user_root != 0u64 {
+            true -> write_root(roots, user_root),
+            _ -> (SessionRootOutcome::InvalidState)
+        }
+    }
+    machine set_kernel(roots: @mutable UserSessionRoots) -> SessionRootOutcome reaches none {
+        roots.return_root = roots.entry_root;
+        SessionRootOutcome::Ok
+    }
+    machine write_root(roots: @mutable UserSessionRoots, r: u64) -> SessionRootOutcome reaches none {
+        roots.return_root = r;
+        SessionRootOutcome::Ok
+    }
+}
+
+public machine user_session_end(
+    roots: @mutable UserSessionRoots,
+    current_cr3: u64
+) -> SessionRootOutcome reaches none {
+    transition roots.active && current_cr3 == roots.entry_root {
+        true -> clear(roots),
+        _ -> (SessionRootOutcome::InvalidState)
+    }
+    machine clear(roots: @mutable UserSessionRoots) -> SessionRootOutcome reaches none {
+        roots.active = false;
+        roots.entry_root = 0u64;
+        roots.return_root = 0u64;
+        SessionRootOutcome::Ok
+    }
+}

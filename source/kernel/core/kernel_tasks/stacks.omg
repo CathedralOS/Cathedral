@@ -1,0 +1,256 @@
+// Bridge core physical frame ownership to per-slot guarded kernel stacks,
+// matching source-rs/kernel/core/kernel_tasks/stacks.rs and x86_64/stacks.rs.
+// Failure rolls back every backing and intermediate table frame already taken.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_memory}/allocator.omg as alloc;
+use {cathedral_arch}/events.omg as events;
+use {cathedral_arch}/isa/x86_64/stacks.omg as arch_stacks;
+use session.omg;
+
+public data StackAllocOutcome [copy] {
+    case Ok(range: |events|::StackRange);
+    case Err(err: |session|::SpawnError);
+}
+
+machine release_ok(o: |alloc|::ReleaseOutcome) -> bool reaches none {
+    transition o {
+        |alloc|::ReleaseOutcome::Ok -> (true),
+        _ -> (false)
+    }
+}
+
+public machine stacks_release(
+    frames: @mutable |alloc|::FrameAllocator,
+    slot_data: @mutable |session|::TaskSlot
+) -> bool reaches none {
+    let ok1: bool = release_backing(frames, slot_data, 0u64, true);
+    let ok2: bool = release_tables(frames, slot_data, 0u64, ok1);
+    slot_data.stack_frame_count = 0u64;
+    slot_data.table_frame_count = 0u64;
+    ok2
+    machine release_backing(
+        frames: @mutable |alloc|::FrameAllocator,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64,
+        acc: bool
+    ) -> bool
+    requires i <= |session|::STACK_BACKING_PAGES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::STACK_BACKING_PAGES) {
+        transition i < slot_data.stack_frame_count && i < |session|::STACK_BACKING_PAGES {
+            true -> step_backing(frames, slot_data, i, acc),
+            _ -> (acc)
+        }
+    }
+    machine step_backing(
+        frames: @mutable |alloc|::FrameAllocator,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64,
+        acc: bool
+    ) -> bool
+    requires i < |session|::STACK_BACKING_PAGES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::STACK_BACKING_PAGES) {
+        let addr: u64 = slot_data.stack_frames[i];
+        slot_data.stack_frames[i] = 0u64;
+        let ok: bool = release_ok(|alloc|::frame_allocator_release_address(frames, addr));
+        release_backing(frames, slot_data, i + 1u64, acc && ok)
+    }
+    machine release_tables(
+        frames: @mutable |alloc|::FrameAllocator,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64,
+        acc: bool
+    ) -> bool
+    requires i <= |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::MAX_TABLE_FRAMES_PER_SLOT) {
+        transition i < slot_data.table_frame_count && i < |session|::MAX_TABLE_FRAMES_PER_SLOT {
+            true -> step_table(frames, slot_data, i, acc),
+            _ -> (acc)
+        }
+    }
+    machine step_table(
+        frames: @mutable |alloc|::FrameAllocator,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64,
+        acc: bool
+    ) -> bool
+    requires i < |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::MAX_TABLE_FRAMES_PER_SLOT) {
+        let addr: u64 = slot_data.table_frames[i];
+        slot_data.table_frames[i] = 0u64;
+        let ok: bool = release_ok(|alloc|::frame_allocator_release_address(frames, addr));
+        release_tables(frames, slot_data, i + 1u64, acc && ok)
+    }
+}
+
+public machine stacks_allocate(
+    frames: @mutable |alloc|::FrameAllocator,
+    slot: u64,
+    budget: u64,
+    table_frames_needed: u64,
+    slot_data: @mutable |session|::TaskSlot
+) -> StackAllocOutcome reaches none {
+    transition table_frames_needed > |session|::MAX_TABLE_FRAMES_PER_SLOT {
+        true -> (StackAllocOutcome::Err { err: |session|::SpawnError::InvalidLimit }),
+        _ -> check_range(frames, slot, budget, table_frames_needed, slot_data)
+    }
+    machine check_range(
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        budget: u64,
+        table_frames_needed: u64,
+        slot_data: @mutable |session|::TaskSlot
+    ) -> StackAllocOutcome
+    requires table_frames_needed <= |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none {
+        transition |arch_stacks|::task_stack_range(slot) {
+            |arch_stacks|::StackRangeOutcome::InvalidSlot -> (StackAllocOutcome::Err { err: |session|::SpawnError::InvalidLimit }),
+            |arch_stacks|::StackRangeOutcome::Ok { range } -> alloc_backing(frames, range, budget, table_frames_needed, slot_data, 0u64)
+        }
+    }
+    machine alloc_backing(
+        frames: @mutable |alloc|::FrameAllocator,
+        range: |events|::StackRange,
+        remaining: u64,
+        table_frames_needed: u64,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64
+    ) -> StackAllocOutcome
+    requires i <= |session|::STACK_BACKING_PAGES && table_frames_needed <= |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::STACK_BACKING_PAGES) {
+        transition i < |session|::STACK_BACKING_PAGES {
+            true -> try_one_backing(frames, range, remaining, table_frames_needed, slot_data, i),
+            _ -> alloc_tables(frames, range, remaining, table_frames_needed, slot_data, 0u64)
+        }
+    }
+    machine try_one_backing(
+        frames: @mutable |alloc|::FrameAllocator,
+        range: |events|::StackRange,
+        remaining: u64,
+        table_frames_needed: u64,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64
+    ) -> StackAllocOutcome
+    requires i < |session|::STACK_BACKING_PAGES && table_frames_needed <= |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::STACK_BACKING_PAGES) {
+        transition remaining == 0u64 {
+            true -> rollback(frames, slot_data),
+            _ -> take_backing(frames, range, remaining - 1u64, table_frames_needed, slot_data, i)
+        }
+    }
+    machine take_backing(
+        frames: @mutable |alloc|::FrameAllocator,
+        range: |events|::StackRange,
+        next_remaining: u64,
+        table_frames_needed: u64,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64
+    ) -> StackAllocOutcome
+    requires i < |session|::STACK_BACKING_PAGES && table_frames_needed <= |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::STACK_BACKING_PAGES) {
+        transition |alloc|::frame_allocator_allocate(frames) {
+            |alloc|::AllocOutcome::None -> rollback(frames, slot_data),
+            |alloc|::AllocOutcome::Some { frame } -> store_backing(frames, range, next_remaining, table_frames_needed, slot_data, i, frame.address)
+        }
+    }
+    machine store_backing(
+        frames: @mutable |alloc|::FrameAllocator,
+        range: |events|::StackRange,
+        next_remaining: u64,
+        table_frames_needed: u64,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64,
+        addr: u64
+    ) -> StackAllocOutcome
+    requires i < |session|::STACK_BACKING_PAGES && table_frames_needed <= |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::STACK_BACKING_PAGES) {
+        slot_data.stack_frames[i] = addr;
+        slot_data.stack_frame_count = i + 1u64;
+        alloc_backing(frames, range, next_remaining, table_frames_needed, slot_data, i + 1u64)
+    }
+    machine alloc_tables(
+        frames: @mutable |alloc|::FrameAllocator,
+        range: |events|::StackRange,
+        remaining: u64,
+        table_frames_needed: u64,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64
+    ) -> StackAllocOutcome
+    requires i <= |session|::MAX_TABLE_FRAMES_PER_SLOT && table_frames_needed <= |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::MAX_TABLE_FRAMES_PER_SLOT) {
+        transition i < table_frames_needed {
+            true -> try_one_table(frames, range, remaining, table_frames_needed, slot_data, i),
+            _ -> finish(range, slot_data)
+        }
+    }
+    machine try_one_table(
+        frames: @mutable |alloc|::FrameAllocator,
+        range: |events|::StackRange,
+        remaining: u64,
+        table_frames_needed: u64,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64
+    ) -> StackAllocOutcome
+    requires i < |session|::MAX_TABLE_FRAMES_PER_SLOT && table_frames_needed <= |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::MAX_TABLE_FRAMES_PER_SLOT) {
+        transition remaining == 0u64 {
+            true -> rollback(frames, slot_data),
+            _ -> take_table(frames, range, remaining - 1u64, table_frames_needed, slot_data, i)
+        }
+    }
+    machine take_table(
+        frames: @mutable |alloc|::FrameAllocator,
+        range: |events|::StackRange,
+        next_remaining: u64,
+        table_frames_needed: u64,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64
+    ) -> StackAllocOutcome
+    requires i < |session|::MAX_TABLE_FRAMES_PER_SLOT && table_frames_needed <= |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::MAX_TABLE_FRAMES_PER_SLOT) {
+        transition |alloc|::frame_allocator_allocate(frames) {
+            |alloc|::AllocOutcome::None -> rollback(frames, slot_data),
+            |alloc|::AllocOutcome::Some { frame } -> store_table(frames, range, next_remaining, table_frames_needed, slot_data, i, frame.address)
+        }
+    }
+    machine store_table(
+        frames: @mutable |alloc|::FrameAllocator,
+        range: |events|::StackRange,
+        next_remaining: u64,
+        table_frames_needed: u64,
+        slot_data: @mutable |session|::TaskSlot,
+        i: u64,
+        addr: u64
+    ) -> StackAllocOutcome
+    requires i < |session|::MAX_TABLE_FRAMES_PER_SLOT && table_frames_needed <= |session|::MAX_TABLE_FRAMES_PER_SLOT
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|session|::MAX_TABLE_FRAMES_PER_SLOT) {
+        slot_data.table_frames[i] = addr;
+        slot_data.table_frame_count = i + 1u64;
+        alloc_tables(frames, range, next_remaining, table_frames_needed, slot_data, i + 1u64)
+    }
+    machine finish(
+        range: |events|::StackRange,
+        slot_data: @mutable |session|::TaskSlot
+    ) -> StackAllocOutcome reaches none {
+        slot_data.stack = range;
+        StackAllocOutcome::Ok { range: range }
+    }
+    machine rollback(
+        frames: @mutable |alloc|::FrameAllocator,
+        slot_data: @mutable |session|::TaskSlot
+    ) -> StackAllocOutcome reaches none {
+        _ = stacks_release(frames, slot_data);
+        StackAllocOutcome::Err { err: |session|::SpawnError::OutOfFrames }
+    }
+}

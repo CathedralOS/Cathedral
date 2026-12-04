@@ -1,0 +1,350 @@
+// x86-64 boot layout geometry, CPU feature / control-register eligibility,
+// TSC execution-clock calibration, and Cathedral 256-vector GDT/TSS/IDT gate
+// policy matching source-rs/kernel/arch/isa/x86_64/{memory/memory.rs,cpu_clock.rs,interrupts/tables.rs}.
+use {omega}/language/core/nat.omg;
+use events.omg;
+
+public const ELF_MACHINE_X86_64: u16 = 62u16;
+
+// Boot virtual-memory layout constants (x86_64/memory/memory.rs).
+public const STACK_BASE: u64 = 0xffff800000000000u64;
+public const STACK_PAGES: u64 = 16u64;
+public const EMERGENCY_PAGES: u64 = 4u64;
+public const HEAP_BASE: u64 = 0xffff900000000000u64;
+public const HEAP_BYTES: u64 = 2097152u64; // 2 MiB
+public const TABLE_BUDGET: u64 = 4096u64;
+
+// CPUID & CR4 feature masks.
+public const CPUID_EXT_FEATURE_LEAF: u32 = 0x80000001u32;
+public const CPUID_EXT_EDX_NX_BIT: u32 = 0x00100000u32;      // 1 << 20
+public const CPUID1_EDX_TSC_BIT: u32 = 0x00000010u32;        // 1 << 4
+public const CPUID1_EDX_PAT_BIT: u32 = 0x00010000u32;        // 1 << 16
+public const CPUID1_EDX_FXSR_BIT: u32 = 0x01000000u32;       // 1 << 24
+public const CPUID1_EDX_SSE_BIT: u32 = 0x02000000u32;        // 1 << 25
+public const CR4_PAGE_GLOBAL_BIT: u64 = 0x00000080u64;       // 1 << 7
+public const CR4_L5_PAGING_BIT: u64 = 0x00001000u64;         // 1 << 12
+public const CR4_PCID_BIT: u64 = 0x00020000u64;              // 1 << 17
+public const PAT_MSR: u32 = 0x277u32;
+
+// Minimum valid TSC calibration frequency (1 MHz) and 5-tick PIT scale factor (20 * 50ms = 1s).
+public const MIN_TSC_HZ: u64 = 1000000u64;
+public const CALIBRATION_TICKS: u64 = 5u64;
+public const CALIBRATION_MULTIPLIER: u64 = 20u64;
+
+// GDT selector offsets matching tables.rs append order:
+// 0: null, 1: kernel_code (0x08), 2: kernel_data (0x10),
+// 3..4: TSS (0x18, 16-byte system descriptor), 5: user_code (0x2b), 6: user_data (0x33).
+public const KERNEL_CODE_SELECTOR: u16 = 0x08u16;
+public const KERNEL_DATA_SELECTOR: u16 = 0x10u16;
+public const TSS_SELECTOR: u16 = 0x18u16;
+public const USER_CODE_SELECTOR: u16 = 0x2bu16;
+public const USER_DATA_SELECTOR: u16 = 0x33u16;
+
+// Cathedral IDT vector assignments (tables.rs).
+public const VECTOR_NMI: u64 = 2u64;
+public const VECTOR_DOUBLE_FAULT: u64 = 8u64;
+public const VECTOR_MACHINE_CHECK: u64 = 18u64;
+public const VECTOR_TIMER: u64 = 32u64;
+public const VECTOR_KEYBOARD: u64 = 33u64;
+public const VECTOR_DEVICE: u64 = 35u64;
+public const VECTOR_YIELD: u64 = 48u64;
+public const VECTOR_SYSCALL: u64 = 128u64;
+
+public data BootLayout [copy] {
+    root: u64;
+    table_count: u64;
+    stack_bottom: u64;
+    stack_top: u64;
+    stack_guard: u64;
+    // Double fault, NMI, machine check, maskable IRQ, in that order.
+    emergency_tops: [u64; 4];
+    heap_start: u64;
+    heap_bytes: u64;
+}
+
+public data TssStacks [copy] {
+    rsp0: u64;
+    ist: [u64; 4];
+}
+
+public data UserSelectors [copy] {
+    code: u16;
+    data_sel: u16;
+}
+
+public data IdtHandlerKind [copy] {
+    case Exception(vector: u8);
+    case Timer;
+    case Keyboard;
+    case Device;
+    case Yield;
+    case Syscall;
+    case Spurious255;
+}
+
+public data IdtGatePolicy [copy] {
+    handler: IdtHandlerKind;
+    dpl: u8;
+    has_ist: bool;
+    ist_index: u8;
+}
+
+public data CpuClock [copy] {
+    initialized: bool;
+    origin: u64;
+    hz: u64;
+}
+
+public data CalibrationOutcome [copy] {
+    case Ok(clock: CpuClock);
+    case AlreadyInitialized;
+    case MissingTsc;
+    case NonMonotonic;
+    case Overflow;
+    case TooSlow;
+}
+
+public data CpuTimeOutcome [copy] {
+    case Ok(microseconds: u64);
+    case NotInitialized;
+    case NonMonotonic;
+}
+
+// Compute the exact BootLayout geometry matching prepare_memory().
+public machine boot_layout_geometry(root: u64, table_count: u64) -> BootLayout reaches none {
+    let page: u64 = |events|::PAGE_BYTES;
+    let stack_bottom: u64 = STACK_BASE + page;
+    let stack_top: u64 = stack_bottom + STACK_PAGES * page;
+    let emerg_span: u64 = EMERGENCY_PAGES * page;
+    // Each emergency stack has a low guard, 4 mapped pages, and a high guard.
+    let e0_bottom: u64 = stack_top + 2u64 * page;
+    let e0_top: u64 = e0_bottom + emerg_span;
+    let e1_bottom: u64 = e0_top + 2u64 * page;
+    let e1_top: u64 = e1_bottom + emerg_span;
+    let e2_bottom: u64 = e1_top + 2u64 * page;
+    let e2_top: u64 = e2_bottom + emerg_span;
+    let e3_bottom: u64 = e2_top + 2u64 * page;
+    let e3_top: u64 = e3_bottom + emerg_span;
+    let heap_start: u64 = HEAP_BASE + page;
+    BootLayout {
+        root: root,
+        table_count: table_count,
+        stack_bottom: stack_bottom,
+        stack_top: stack_top,
+        stack_guard: STACK_BASE,
+        emergency_tops: [e0_top, e1_top, e2_top, e3_top],
+        heap_start: heap_start,
+        heap_bytes: HEAP_BYTES,
+    }
+}
+
+public machine boot_layout_interrupt_stack(layout: @BootLayout) -> |events|::StackRange reaches none {
+    let top: u64 = layout.emergency_tops[3u64];
+    let page: u64 = |events|::PAGE_BYTES;
+    |events|::StackRange {
+        bottom: top -% 4u64 * page,
+        top: top,
+        guard: top -% 5u64 * page,
+    }
+}
+
+public machine boot_layout_tss_stacks(layout: @BootLayout) -> TssStacks reaches none {
+    TssStacks {
+        rsp0: layout.emergency_tops[3u64],
+        ist: layout.emergency_tops,
+    }
+}
+
+public machine cathedral_user_selectors() -> UserSelectors reaches none {
+    UserSelectors {
+        code: USER_CODE_SELECTOR,
+        data_sel: USER_DATA_SELECTOR,
+    }
+}
+
+public machine pack_user_selectors(sel: UserSelectors) -> u64 reaches none {
+    (sel.code as u64) | ((sel.data_sel as u64) << 16u64)
+}
+
+public machine unpack_user_selectors(packed: u64) -> UserSelectors reaches none {
+    UserSelectors {
+        code: (packed & 0xffffu64) as u16,
+        data_sel: ((packed >> 16u64) & 0xffffu64) as u16,
+    }
+}
+
+// PML4 slot index (bits 39..48) for checking whether STACK_BASE, HEAP_BASE, and
+// TASK_BASE branches are vacant in the inherited root table.
+public machine pml4_index(vaddr: u64) -> u64 reaches none {
+    (vaddr >> 39u64) & 511u64
+}
+
+// CPU eligibility checks matching prepare_memory, enable_context_save, and map_framebuffer.
+public machine cpu_supports_nx_4level(
+    ext_max_leaf: u32,
+    ext_edx: u32,
+    cr4: u64
+) -> bool reaches none {
+    let nx: bool = ext_max_leaf >= CPUID_EXT_FEATURE_LEAF
+        && (ext_edx & CPUID_EXT_EDX_NX_BIT) != 0u32;
+    let bad_cr4: bool = (cr4 & (CR4_L5_PAGING_BIT | CR4_PCID_BIT)) != 0u64;
+    nx && !bad_cr4
+}
+
+public machine cpu_supports_fxsave_sse(cpuid1_edx: u32) -> bool reaches none {
+    let required: u32 = CPUID1_EDX_FXSR_BIT | CPUID1_EDX_SSE_BIT;
+    (cpuid1_edx & required) == required
+}
+
+public machine cpu_supports_tsc(cpuid1_edx: u32) -> bool reaches none {
+    (cpuid1_edx & CPUID1_EDX_TSC_BIT) != 0u32
+}
+
+// PAT index 3 (PCD|PWT, bits 24..32 of IA32_PAT MSR 0x277) must remain UC (0).
+public machine cpu_supports_framebuffer_pat(cpuid1_edx: u32, pat_msr: u64) -> bool reaches none {
+    (cpuid1_edx & CPUID1_EDX_PAT_BIT) != 0u32 && ((pat_msr >> 24u64) & 0xffu64) == 0u64
+}
+
+// Full 256-vector Cathedral IDT gate policy matching tables.rs::install_gates.
+public machine cathedral_idt_gate_policy(vector: u64) -> IdtGatePolicy
+requires vector < 256u64
+reaches none {
+    let handler: IdtHandlerKind = select_handler(vector);
+    let dpl: u8 = select_dpl(vector);
+    let has_ist: bool = vector == VECTOR_DOUBLE_FAULT
+        || vector == VECTOR_NMI
+        || vector == VECTOR_MACHINE_CHECK
+        || vector >= 32u64;
+    let ist_index: u8 = select_ist(vector);
+    IdtGatePolicy {
+        handler: handler,
+        dpl: dpl,
+        has_ist: has_ist,
+        ist_index: ist_index,
+    }
+    machine select_handler(v: u64) -> IdtHandlerKind
+    requires v < 256u64
+    reaches none {
+        transition {
+            v < 32u64 -> (IdtHandlerKind::Exception { vector: v as u8 }),
+            v == VECTOR_TIMER -> (IdtHandlerKind::Timer),
+            v == VECTOR_KEYBOARD -> (IdtHandlerKind::Keyboard),
+            v == VECTOR_DEVICE -> (IdtHandlerKind::Device),
+            v == VECTOR_YIELD -> (IdtHandlerKind::Yield),
+            v == VECTOR_SYSCALL -> (IdtHandlerKind::Syscall),
+            _ -> (IdtHandlerKind::Spurious255)
+        }
+    }
+    machine select_dpl(v: u64) -> u8 reaches none {
+        transition v == VECTOR_SYSCALL {
+            true -> (3u8),
+            _ -> (0u8)
+        }
+    }
+    machine select_ist(v: u64) -> u8 reaches none {
+        transition {
+            v == VECTOR_DOUBLE_FAULT -> (0u8),
+            v == VECTOR_NMI -> (1u8),
+            v == VECTOR_MACHINE_CHECK -> (2u8),
+            v >= 32u64 -> (3u8),
+            _ -> (0u8)
+        }
+    }
+}
+
+// TSC calibration and microsecond conversion matching cpu_clock.rs.
+public machine cpu_clock_uninitialized() -> CpuClock reaches none {
+    CpuClock { initialized: false, origin: 0u64, hz: 0u64 }
+}
+
+public machine cpu_clock_calibrate(
+    current: CpuClock,
+    cpuid1_edx: u32,
+    start_tsc: u64,
+    end_tsc: u64
+) -> CalibrationOutcome reaches none {
+    transition {
+        !cpu_supports_tsc(cpuid1_edx) -> (CalibrationOutcome::MissingTsc),
+        current.initialized -> (CalibrationOutcome::AlreadyInitialized),
+        end_tsc < start_tsc -> (CalibrationOutcome::NonMonotonic),
+        _ -> compute(start_tsc, end_tsc - start_tsc)
+    }
+    machine compute(origin: u64, elapsed: u64) -> CalibrationOutcome reaches none {
+        transition elapsed > 0xffffffffffffffffu64 / CALIBRATION_MULTIPLIER {
+            true -> (CalibrationOutcome::Overflow),
+            _ -> check_min(origin, elapsed * CALIBRATION_MULTIPLIER)
+        }
+    }
+    machine check_min(origin: u64, hz: u64) -> CalibrationOutcome reaches none {
+        transition hz < MIN_TSC_HZ {
+            true -> (CalibrationOutcome::TooSlow),
+            _ -> (CalibrationOutcome::Ok {
+                clock: CpuClock { initialized: true, origin: origin, hz: hz },
+            })
+        }
+    }
+}
+
+// Exact floor((elapsed * 1_000_000) / hz) using binary long division over 128 bits
+// so high-frequency TSC samples never overflow u64 multiplication.
+public machine cpu_clock_time_us(clock: CpuClock, now_tsc: u64) -> CpuTimeOutcome reaches none {
+    transition {
+        !clock.initialized || clock.hz == 0u64 -> (CpuTimeOutcome::NotInitialized),
+        now_tsc < clock.origin -> (CpuTimeOutcome::NonMonotonic),
+        _ -> scale(now_tsc - clock.origin, clock.hz)
+    }
+    machine scale(elapsed: u64, hz: u64) -> CpuTimeOutcome
+    requires hz > 0u64
+    reaches none {
+        // Compute 128-bit product (hi, lo) = elapsed * 1_000_000.
+        let factor: u64 = 1000000u64;
+        let e_lo: u64 = elapsed & 0xffffffffu64;
+        let e_hi: u64 = elapsed >> 32u64;
+        let p0: u64 = e_lo * factor;
+        let p1: u64 = e_hi * factor;
+        let mid: u64 = (p0 >> 32u64) + (p1 & 0xffffffffu64);
+        let prod_lo: u64 = (p0 & 0xffffffffu64) | ((mid & 0xffffffffu64) <<% 32u64);
+        let prod_hi: u64 = (p1 >> 32u64) + (mid >> 32u64);
+        // Binary long division of 128-bit (prod_hi, prod_lo) by 64-bit hz.
+        let q: u64 = div_128_by_64(prod_hi, prod_lo, hz);
+        CpuTimeOutcome::Ok { microseconds: q }
+    }
+    machine div_128_by_64(hi: u64, lo: u64, d: u64) -> u64
+    requires d > 0u64
+    reaches none {
+        // Remainder starts at hi % d (wrapping high quotient bits just like `as u64`).
+        div_loop(hi % d, lo, d, 0u64, 0u64)
+    }
+    machine div_loop(rem: u64, lo: u64, d: u64, q: u64, step: u64) -> u64
+    requires d > 0u64 && step <= 64u64
+    reaches none
+    terminates by step -> |nat|::Nat::IncreasingTo(64u64) {
+        transition step < 64u64 {
+            true -> div_step(rem, lo, d, q, step),
+            _ -> (q)
+        }
+    }
+    machine div_step(rem: u64, lo: u64, d: u64, q: u64, step: u64) -> u64
+    requires d > 0u64 && step < 64u64
+    reaches none
+    terminates by step -> |nat|::Nat::IncreasingTo(64u64) {
+        let shift: u64 = 63u64 - step;
+        let bit: u64 = (lo >>% shift) & 1u64;
+        let top_bit_set: bool = (rem >> 63u64) != 0u64;
+        let shifted: u64 = ((rem & 0x7fffffffffffffffu64) <<% 1u64) | bit;
+        // If top_bit_set, true value is 2^64 + shifted >= d; subtract d wrapping.
+        transition top_bit_set {
+            true -> div_loop(shifted +% (0u64 -% d), lo, d, (q <<% 1u64) | 1u64, step + 1u64),
+            _ -> check_sub(shifted, lo, d, q, step)
+        }
+    }
+    machine check_sub(shifted: u64, lo: u64, d: u64, q: u64, step: u64) -> u64
+    requires d > 0u64 && step < 64u64
+    reaches none
+    terminates by step -> |nat|::Nat::IncreasingTo(64u64) {
+        transition shifted >= d {
+            true -> div_loop(shifted - d, lo, d, (q <<% 1u64) | 1u64, step + 1u64),
+            _ -> div_loop(shifted, lo, d, q <<% 1u64, step + 1u64)
+        }
+    }
+}
