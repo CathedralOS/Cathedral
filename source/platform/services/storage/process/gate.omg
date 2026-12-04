@@ -1,0 +1,274 @@
+// Opt-in owner-controlled fault fixture matching source-rs/platform/services/storage/gate.rs.
+// Arm: [0xf2, phase 1..=2, op, root] stalls that root's next matching request
+// before execution (1) or after commit before reply (2); [0xf6] queries
+// idle/armed/blocked; [0xf3] releases; [0xf4] reports each root's lowest object ID.
+use {omega}/language/core/nat.omg;
+use {abi}/user.omg as abi_user;
+use {wire}/storage.omg as wire;
+use {runtime}/kernel.omg;
+use {runtime}/server/main.omg as srv;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use volume.omg;
+use engine.omg as eng;
+use store_ops.omg as db_ops;
+use store.omg as db_store;
+
+public data FaultGate [copy] {
+    enabled: bool;
+    phase: u8;
+    opcode: u8;
+    root: u8;
+}
+
+public machine gate_new(enabled: bool) -> FaultGate reaches none {
+    FaultGate { enabled: enabled, phase: 0u8, opcode: 0u8, root: 0u8 }
+}
+
+machine pack_short(bytes: @[u8]) -> [u64; 8]
+requires bytes.length <= 64u64
+reaches none {
+    let mutable out: [u64; 8];
+    let mutable raw: [u8; 64];
+    copy_in(@mutable raw, bytes, 0u64, bytes.length);
+    unpack_words(@mutable out, @raw, 0u64);
+    out
+    machine copy_in(dst: @mutable [u8; 64], src: @[u8], i: u64, n: u64)
+    requires i <= n && n <= 64u64 && n == src.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        transition i < n { true -> step(dst, src, i, n), _ -> done() }
+    }
+    machine step(dst: @mutable [u8; 64], src: @[u8], i: u64, n: u64)
+    requires i < n && n <= 64u64 && n == src.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        dst[i] = src[i];
+        copy_in(dst, src, i + 1u64, n)
+    }
+    machine unpack_words(out: @mutable [u64; 8], raw: @[u8; 64], w: u64)
+    requires w <= 8u64
+    reaches none
+    terminates by w -> |nat|::Nat::IncreasingTo(8u64) {
+        transition w < 8u64 { true -> step_w(out, raw, w), _ -> done() }
+    }
+    machine step_w(out: @mutable [u64; 8], raw: @[u8; 64], w: u64)
+    requires w < 8u64
+    reaches none
+    terminates by w -> |nat|::Nat::IncreasingTo(8u64) {
+        let base: u64 = w * 8u64;
+        let b0: u64 = raw[base] as u64;
+        let b1: u64 = raw[base + 1u64] as u64;
+        let b2: u64 = raw[base + 2u64] as u64;
+        let b3: u64 = raw[base + 3u64] as u64;
+        let b4: u64 = raw[base + 4u64] as u64;
+        let b5: u64 = raw[base + 5u64] as u64;
+        let b6: u64 = raw[base + 6u64] as u64;
+        let b7: u64 = raw[base + 7u64] as u64;
+        out[w] = b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+            | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64);
+        unpack_words(out, raw, w + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine gate_control(
+    fg: @mutable FaultGate,
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    ctrl: @mutable |srv|::Server,
+    bytes: @[u8],
+    len: u64
+) -> bool
+requires len <= 64u64 && len <= bytes.length
+reaches none blocks? terminates? {
+    transition !fg.enabled {
+        true -> (false),
+        _ -> blocks? check_cmd(fg, engine, gate, clock, vol, ctrl, bytes, len)
+    }
+    machine check_cmd(
+        fg: @mutable FaultGate,
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        ctrl: @mutable |srv|::Server,
+        bytes: @[u8],
+        len: u64
+    ) -> bool
+    requires len <= 64u64 && len <= bytes.length
+    reaches none blocks? terminates? {
+        transition {
+            len == 4u64 && bytes[0u64] == 0xf2u8 -> blocks? arm(fg, gate, ctrl, bytes[1u64], bytes[2u64], bytes[3u64]),
+            len == 1u64 && bytes[0u64] == 0xf6u8 -> blocks? query(fg, gate, ctrl),
+            len == 1u64 && bytes[0u64] == 0xf4u8 -> blocks? lowest_ids(engine, gate, clock, vol, ctrl),
+            _ -> (false)
+        }
+    }
+    machine arm(
+        fg: @mutable FaultGate,
+        gate: @|kernel|::Gate,
+        ctrl: @mutable |srv|::Server,
+        phase: u8,
+        opcode: u8,
+        root: u8
+    ) -> bool reaches none blocks? terminates? {
+        transition (phase == 1u8 || phase == 2u8) && root <= 1u8 && (opcode as u64) <= |wire|::LAST {
+            true -> blocks? do_arm(fg, gate, ctrl, phase, opcode, root),
+            _ -> (false)
+        }
+    }
+    machine do_arm(
+        fg: @mutable FaultGate,
+        gate: @|kernel|::Gate,
+        ctrl: @mutable |srv|::Server,
+        phase: u8,
+        opcode: u8,
+        root: u8
+    ) -> bool reaches none blocks? terminates? {
+        fg.phase = phase;
+        fg.opcode = opcode;
+        fg.root = root;
+        let msg: [u8; 5] = "armed";
+        let words: [u64; 8] = pack_short(@msg[..]);
+        let ignored: u64 = blocks? |srv|::reply_bytes(gate, ctrl, @words, 5u64);
+        true
+    }
+    machine query(
+        fg: @FaultGate,
+        gate: @|kernel|::Gate,
+        ctrl: @mutable |srv|::Server
+    ) -> bool reaches none blocks? terminates? {
+        transition fg.phase == 0u8 {
+            true -> blocks? send_idle(gate, ctrl),
+            _ -> blocks? send_armed(gate, ctrl)
+        }
+    }
+    machine send_idle(gate: @|kernel|::Gate, ctrl: @mutable |srv|::Server) -> bool reaches none blocks? terminates? {
+        let msg: [u8; 4] = "idle";
+        let words: [u64; 8] = pack_short(@msg[..]);
+        let ignored: u64 = blocks? |srv|::reply_bytes(gate, ctrl, @words, 4u64);
+        true
+    }
+    machine send_armed(gate: @|kernel|::Gate, ctrl: @mutable |srv|::Server) -> bool reaches none blocks? terminates? {
+        let msg: [u8; 5] = "armed";
+        let words: [u64; 8] = pack_short(@msg[..]);
+        let ignored: u64 = blocks? |srv|::reply_bytes(gate, ctrl, @words, 5u64);
+        true
+    }
+    machine lowest_ids(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        ctrl: @mutable |srv|::Server
+    ) -> bool reaches none blocks? terminates? {
+        let mutable f0: [u64; 1];
+        let mutable f1: [u64; 1];
+        let r0: |db_ops|::U64Outcome = blocks? |db_store|::store_list(engine, gate, clock, vol, 0u8, 0u64, 0u64, @mutable f0[..]);
+        let r1: |db_ops|::U64Outcome = blocks? |db_store|::store_list(engine, gate, clock, vol, 1u8, 0u64, 0u64, @mutable f1[..]);
+        let id0: u64 = pick_first(r0, f0[0u64]);
+        let id1: u64 = pick_first(r1, f1[0u64]);
+        let mutable words: [u64; 8];
+        words[0u64] = id0;
+        words[1u64] = id1;
+        let ignored: u64 = blocks? |srv|::reply_bytes(gate, ctrl, @words, 16u64);
+        true
+    }
+    machine pick_first(r: |db_ops|::U64Outcome, first: u64) -> u64 reaches none {
+        transition r {
+            |db_ops|::U64Outcome::Ok { value } -> pick_val(value, first),
+            _ -> (0u64)
+        }
+    }
+    machine pick_val(count: u64, first: u64) -> u64 reaches none {
+        transition count == 1u64 { true -> (first), _ -> (0u64) }
+    }
+}
+
+public machine gate_wait(
+    fg: @mutable FaultGate,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    ctrl: @mutable |srv|::Server,
+    phase: u8,
+    opcode: u64,
+    root: u8
+) reaches none blocks? terminates? {
+    transition !fg.enabled || fg.phase != phase || (fg.opcode as u64) != opcode || fg.root != root {
+        true -> done(),
+        _ -> blocks? stall(fg, gate, clock, ctrl)
+    }
+    machine stall(
+        fg: @mutable FaultGate,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |srv|::Server
+    ) reaches none blocks? terminates? {
+        fg.phase = 0u8;
+        blocks? loop_ctrl(gate, clock, ctrl)
+    }
+    machine loop_ctrl(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |srv|::Server)
+    reaches none blocks? terminates? {
+        let t: |time|::Tick = |time|::read(gate, clock);
+        transition t {
+            |time|::Tick::Failed { code } -> done(),
+            |time|::Tick::Read { value } -> blocks? poll_ctrl(gate, clock, ctrl, value)
+        }
+    }
+    machine poll_ctrl(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |srv|::Server, now: u64)
+    reaches none blocks? terminates? {
+        let ev: |srv|::Event = blocks? |srv|::poll(gate, ctrl, now);
+        transition ev {
+            |srv|::Event::Failed { code } -> done(),
+            |srv|::Event::Pending -> blocks? wait_ctrl(gate, clock, ctrl, now),
+            |srv|::Event::Request { frame } -> blocks? handle_stalled(gate, clock, ctrl, frame.payload, frame.bytes)
+        }
+    }
+    machine wait_ctrl(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |srv|::Server, now: u64)
+    reaches none blocks? terminates? {
+        let mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, |time|::after(now, 100u64));
+        |srv|::watch(ctrl, @mutable set);
+        let ignored: u64 = blocks? |waiting|::wait(gate, @set);
+        blocks? loop_ctrl(gate, clock, ctrl)
+    }
+    machine handle_stalled(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |srv|::Server,
+        payload: [u64; 8],
+        len: u64
+    ) reaches none blocks? terminates? {
+        let bytes: [u8; 64] = |wire|::pack(payload);
+        transition {
+            len == 1u64 && bytes[0u64] == 0xf6u8 -> blocks? reply_blocked(gate, clock, ctrl),
+            len == 1u64 && bytes[0u64] == 0xf3u8 -> blocks? reply_released(gate, ctrl),
+            len == 6u64 && |db_ops|::slices_equal(@bytes[0..6], @|wire|::HEALTH[..]) -> blocks? loop_ctrl(gate, clock, ctrl),
+            _ -> blocks? reply_invalid(gate, clock, ctrl)
+        }
+    }
+    machine reply_blocked(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |srv|::Server)
+    reaches none blocks? terminates? {
+        let msg: [u8; 7] = "blocked";
+        let words: [u64; 8] = pack_short(@msg[..]);
+        let ignored: u64 = blocks? |srv|::reply_bytes(gate, ctrl, @words, 7u64);
+        blocks? loop_ctrl(gate, clock, ctrl)
+    }
+    machine reply_released(gate: @|kernel|::Gate, ctrl: @mutable |srv|::Server)
+    reaches none blocks? terminates? {
+        let msg: [u8; 8] = "released";
+        let words: [u64; 8] = pack_short(@msg[..]);
+        let ignored: u64 = blocks? |srv|::reply_bytes(gate, ctrl, @words, 8u64);
+        done()
+    }
+    machine reply_invalid(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |srv|::Server)
+    reaches none blocks? terminates? {
+        let words: [u64; 8] = [|abi_user|::INVALID_ARGUMENT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let ignored: u64 = blocks? |srv|::reply(gate, ctrl, @words);
+        blocks? loop_ctrl(gate, clock, ctrl)
+    }
+    machine done() reaches none {}
+}

@@ -1,0 +1,131 @@
+// Test-only startup failures before opening the disk matching
+// source-rs/platform/services/storage/startup_probe.rs.
+// Only linked into the native-probes lab build; ordinary builds never run this.
+use {runtime}/kernel.omg;
+use {runtime}/server/main.omg as srv;
+use {runtime}/server/owner.omg as owner;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use log.omg;
+
+public data ProbeOutcome [copy] {
+    case Continue;
+    case Exit(code: u64);
+}
+
+public machine run(gate: @|kernel|::Gate, clock: u64, mode: u64) -> ProbeOutcome
+reaches none blocks? terminates? {
+    transition {
+        mode == 1u64 -> fail_crash(gate),
+        mode == 3u64 -> blocks? bad_ready(gate, clock),
+        mode == 2u64 || mode == 4u64 -> blocks? raw_wait(gate, mode),
+        _ -> (ProbeOutcome::Continue)
+    }
+
+    machine fail_crash(gate: @|kernel|::Gate) -> ProbeOutcome reaches none {
+        let msg: [u8; 64] = "Cathedral user panic: storage\ndeliberate storage startup failure";
+        let nl: [u8; 1] = [10u8];
+        |log|::write_bytes(gate, @msg[..]);
+        |log|::write_bytes(gate, @nl[..]);
+        ProbeOutcome::Exit { code: 1u64 }
+    }
+
+    machine raw_wait(gate: @|kernel|::Gate, mode: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let recv: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        let send: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+        transition recv >= |kernel|::ERROR_BASE || send >= |kernel|::ERROR_BASE {
+            true -> (ProbeOutcome::Exit { code: 1u64 }),
+            _ -> blocks? wait_loop(gate, recv, send, mode)
+        }
+    }
+
+    machine wait_loop(gate: @|kernel|::Gate, recv: u64, send: u64, mode: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let msg: [u8; 41] = "Cathedral storage: startup probe waiting\n";
+        |log|::write_bytes(gate, @msg[..]);
+        blocks? recv_loop(gate, recv, send, mode)
+    }
+
+    machine recv_loop(gate: @|kernel|::Gate, recv: u64, send: u64, mode: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let mutable buf: [u64; 8];
+        let st: u64 = blocks? |kernel|::Kernel::receive(gate, recv, @mutable buf);
+        transition {
+            st == |kernel|::PEER_CLOSED -> (ProbeOutcome::Exit { code: 0u64 }),
+            st >= |kernel|::ERROR_BASE -> (ProbeOutcome::Exit { code: 1u64 }),
+            mode == 4u64 -> blocks? send_wrong(gate, recv, send, mode),
+            _ -> blocks? recv_loop(gate, recv, send, mode)
+        }
+    }
+
+    machine send_wrong(gate: @|kernel|::Gate, recv: u64, send: u64, mode: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let mutable pkt: [u64; 8];
+        // "wrong" in little-endian: 'w'=0x77, 'r'=0x72, 'o'=0x6f, 'n'=0x6e, 'g'=0x67
+        pkt[0u64] = 0x676e6f7277u64;
+        let ignored: u64 = |kernel|::Kernel::send(gate, send, @pkt, 5u64);
+        blocks? recv_loop(gate, recv, send, mode)
+    }
+
+    machine bad_ready(gate: @|kernel|::Gate, clock: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let t: |time|::Tick = |time|::read(gate, clock);
+        transition t {
+            |time|::Tick::Failed { code } -> (ProbeOutcome::Exit { code: 1u64 }),
+            |time|::Tick::Read { value } -> blocks? open_ctrl(gate, clock, |time|::after(value, 300u64))
+        }
+    }
+
+    machine open_ctrl(gate: @|kernel|::Gate, clock: u64, deadline: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let mutable ctrl: |srv|::Server;
+        let st: u64 = blocks? |owner|::open(gate, @mutable ctrl, deadline);
+        transition st == 0u64 {
+            true -> blocks? refuse_health_loop(gate, clock, @mutable ctrl),
+            _ -> (ProbeOutcome::Exit { code: 0u64 })
+        }
+    }
+
+    machine refuse_health_loop(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |srv|::Server) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let t: |time|::Tick = |time|::read(gate, clock);
+        transition t {
+            |time|::Tick::Failed { code } -> (ProbeOutcome::Exit { code: 1u64 }),
+            |time|::Tick::Read { value } -> blocks? poll_bad(gate, clock, ctrl, value)
+        }
+    }
+
+    machine poll_bad(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |srv|::Server, now: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let ev: |srv|::Event = blocks? |srv|::poll(gate, ctrl, now);
+        transition ev {
+            |srv|::Event::Failed { code } -> blocks? done_bad(gate, ctrl),
+            |srv|::Event::Pending -> blocks? wait_bad(gate, clock, ctrl, now),
+            |srv|::Event::Request { frame } -> blocks? reply_wrong(gate, clock, ctrl)
+        }
+    }
+
+    machine wait_bad(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |srv|::Server, now: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, |time|::after(now, 100u64));
+        |srv|::watch(ctrl, @mutable set);
+        let ignored: u64 = blocks? |waiting|::wait(gate, @set);
+        blocks? refuse_health_loop(gate, clock, ctrl)
+    }
+
+    machine reply_wrong(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |srv|::Server) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let mutable pkt: [u64; 8];
+        pkt[0u64] = 0x676e6f7277u64;
+        let ignored: u64 = blocks? |srv|::reply_bytes(gate, ctrl, @pkt, 5u64);
+        blocks? refuse_health_loop(gate, clock, ctrl)
+    }
+
+    machine done_bad(gate: @|kernel|::Gate, ctrl: @mutable |srv|::Server) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        blocks? |srv|::close(gate, ctrl);
+        ProbeOutcome::Exit { code: 0u64 }
+    }
+}

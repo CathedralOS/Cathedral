@@ -10,7 +10,6 @@
 use super::*;
 use crate::chunks::{Layout, Policy, Store};
 use cathedral_platform_contracts::storage::metadata::{self, Metadata};
-use redb::ReadableTable;
 use std::collections::BTreeMap;
 
 const ROOT: u8 = 0;
@@ -150,14 +149,7 @@ pub fn verify(
     if !additions.len().is_multiple_of(2) {
         return Err("realm entries are PATH SOURCE pairs".into());
     }
-    let db = open(Region::new(Arc::new(Image::open(path)?), offset, bytes)?)?;
-    let tx = db.begin_read()?;
-    let table = tx.open_table(TableDefinition::<&[u8], &[u8]>::new("private-objects-v3"))?;
-    let mut actual = BTreeMap::new();
-    for row in table.iter()? {
-        let (key, value) = row?;
-        actual.insert(key.value().to_vec(), value.value().to_vec());
-    }
+    let actual = cow::read_private_objects(path, offset, bytes)?;
     let mut expected = seed::expected(programs);
     for (id, name) in [
         (1u64, b"Login".as_slice()),

@@ -127,7 +127,7 @@ def prepare(path, programs=(), label_migration=None, app_close=False, realm_prog
         sidecar.unlink(missing_ok=True)  # A fresh image holds nothing yet, whatever was recorded.
         with tempfile.TemporaryDirectory(prefix='database-format-', dir=path.parent) as directory:
             volume = Path(directory) / 'volume.raw'
-            subprocess.run([str(executable), 'engines', 'volume', 'format', str(volume), str(VOLUME_BYTES), '1'], cwd=lab, check=True)
+            subprocess.run([str(executable), 'engines', 'volume', 'format-cow', str(volume), str(VOLUME_BYTES), '1'], cwd=lab, check=True)
             data = volume.read_bytes()
             assert len(data) == VOLUME_BYTES
             # Exclusive creation cannot overwrite a concurrent creator or old media.

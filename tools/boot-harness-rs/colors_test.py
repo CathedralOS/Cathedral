@@ -120,7 +120,8 @@ def run(args):
         for program in [startup['initial'], *startup['programs']]:
             if program.get('package') == 'cathedral-desktop':
                 program['features'].append('notes-probes')
-        startup['launches'][3]['features'] = ['recovery-lab']
+        startup['launches'][3]['entry'] = 'platform/services/storage/native-probes/main.omg'
+        startup['launches'][3].pop('features', None)
         profile = output / 'colors-recovery.json'
         profile.write_text(json.dumps(composition, indent=2), encoding='utf-8')
         esp = harness.BUILD / 'colors-recovery-interactive/esp'

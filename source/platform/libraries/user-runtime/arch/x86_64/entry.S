@@ -94,6 +94,8 @@ cathedral_kernel_gate:
     .quad cathedral_object_read_pixels
     .quad cathedral_legacy_shared_accept
     .quad cathedral_legacy_shared_read_bytes
+    .quad cathedral_object_read_bytes
+    .quad cathedral_private_write_bytes
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1147,4 +1149,89 @@ cathedral_legacy_shared_read_bytes:
     ret
 .Lleg_rd_invalid:
     mov rax, -22                     // INVALID_ARGUMENT
+    ret
+
+// Copy one bounded byte range from a sealed read-only memory object into a
+// private caller array. Reauthenticates handle, length, and mapping on every call.
+cathedral_object_read_bytes:
+    test rcx, rcx
+    jz .Lobj_read_invalid
+    cmp rcx, 4096
+    ja .Lobj_read_invalid
+    mov r8, rdi                      // sealed object handle
+    mov r9, rsi                      // byte offset
+    mov r10, rdx                     // borrowed destination [u8; 4096]
+    mov r11, rcx                     // exact byte count
+    xor esi, esi
+    xor edx, edx
+    mov eax, 32                      // MEMORY_PAGES
+    int 0x80
+    test rax, rax
+    js .Lobj_read_done
+    cmp rax, 512
+    ja .Lobj_read_invalid
+    shl rax, 12
+    mov rcx, r9
+    add rcx, r11
+    jc .Lobj_read_invalid
+    cmp rcx, rax
+    ja .Lobj_read_invalid
+    mov rdi, r8
+    xor esi, esi
+    xor edx, edx
+    mov eax, 60                      // MEMORY_MAP_OBJECT
+    int 0x80
+    test rax, rax
+    js .Lobj_read_done
+    lea rsi, [rax + r9]
+    mov rdi, r10
+    mov rcx, r11
+    rep movsb
+    xor eax, eax
+    ret
+.Lobj_read_invalid:
+    mov rax, -22
+.Lobj_read_done:
+    ret
+
+// Copy one bounded byte range into a live private allocation.
+cathedral_private_write_bytes:
+    test rcx, rcx
+    jz .Lpriv_wb_invalid
+    cmp rcx, 4096
+    ja .Lpriv_wb_invalid
+    mov r8, rdi                      // private handle
+    mov r9, rsi                      // byte offset
+    mov r10, rdx                     // borrowed source [u8; 4096]
+    mov r11, rcx                     // exact byte count
+    xor esi, esi
+    xor edx, edx
+    mov eax, 32                      // MEMORY_PAGES
+    int 0x80
+    test rax, rax
+    js .Lpriv_wb_done
+    cmp rax, 512
+    ja .Lpriv_wb_invalid
+    shl rax, 12
+    mov rcx, r9
+    add rcx, r11
+    jc .Lpriv_wb_invalid
+    cmp rcx, rax
+    ja .Lpriv_wb_invalid
+    mov rdi, r8
+    xor esi, esi
+    xor edx, edx
+    mov eax, 88                      // MEMORY_PRIVATE_ADDRESS
+    int 0x80
+    test rax, rax
+    js .Lpriv_wb_done
+    lea rdi, [rax + r9]
+    mov rsi, r10
+    mov rcx, r11
+    rep movsb
+    xor eax, eax
+    ret
+.Lpriv_wb_invalid:
+    mov rax, -22
+.Lpriv_wb_done:
     ret
