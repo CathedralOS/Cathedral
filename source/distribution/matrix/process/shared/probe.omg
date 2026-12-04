@@ -1,0 +1,207 @@
+// Test-only probe flags, state, and STORAGE_TRACE diagnostic emitter.
+// Ordinary shipping builds pass flags = 0 so every probe hook stays inactive.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+
+public const FLAG_STARTUP_FAULT: u64 = 1u64;
+public const FLAG_INPUT_PRODUCER: u64 = 2u64;
+public const FLAG_CONTROL_FAILURE: u64 = 4u64;
+public const FLAG_RECOVERY_DELAY: u64 = 8u64;
+public const FLAG_LAUNCH_DELAY: u64 = 16u64;
+public const FLAG_BINDING_DELAY: u64 = 32u64;
+public const FLAG_BINDING_DROP_REPLY: u64 = 64u64;
+public const FLAG_LAUNCH_BIND_FAIL: u64 = 128u64;
+public const FLAG_LAUNCH_PLACE_FAIL: u64 = 256u64;
+public const FLAG_SELECTION_DELAY: u64 = 512u64;
+public const FLAG_SCENE_DELAY: u64 = 1024u64;
+public const FLAG_SCENE_FAILURE: u64 = 2048u64;
+public const FLAG_SCENE_COMMIT_HOLD: u64 = 4096u64;
+public const FLAG_TRACE_STORAGE: u64 = 8192u64;
+public const FLAG_INTERACTION_DELAY: u64 = 16384u64;
+public const FLAG_LOSS_QUERY: u64 = 32768u64;
+public const FLAG_FUNDING_DELAY: u64 = 65536u64;
+public const FLAG_CONSTRUCTION_PROBE: u64 = 131072u64;
+public const FLAG_HANDOFF_PROBE: u64 = 262144u64;
+
+public data ProbeState [copy] {
+    flags: u64;
+    control_cut_done: bool;
+    stage_fail_used: bool;
+    // Held recovery read (launcher_async_test.py).
+    recovery_holding: bool;
+    recovery_hold_until: u64;
+    recovery_hold_ticket: u64;
+    // Held caller launch read (stored_launch_test.py stage=read).
+    launch_hold_until: u64;
+    // Held post-admit binding probe (stored_launch_test.py stage=bind).
+    binding_hold_until: u64;
+    binding_deadline: u64;
+    binding_reply_dropped: bool;
+    // Held workspace scene commit (selection_test.py / stored_launch_test.py stage=scene).
+    scene_probe_used: bool;
+    scene_hold_armed: bool;
+    scene_hold_until: u64;
+    scene_commit_held: bool;
+    scene_committed: bool;
+    // F4 close-storage-busy hold for interaction-delay nested child.
+    close_busy_armed: bool;
+    close_busy_until: u64;
+}
+
+public machine has(flags: u64, mask: u64) -> bool reaches none {
+    (flags & mask) != 0u64
+}
+
+public machine write_line(gate: @|kernel|::Gate, text: @[u8]) -> u64 reaches none {
+    let mutable out: [u8; 256];
+    let n: u64 = copy_slice(@mutable out, 0u64, text);
+    transition n > 0u64 && n <= 256u64 {
+        true -> (|kernel|::Kernel::write_bytes(gate, @out, n)),
+        _ -> (0u64)
+    }
+}
+
+public machine sample0(gate: @|kernel|::Gate, label: @[u8]) reaches none {
+    let vals: [u64; 8];
+    storage_sample(gate, label, @vals, 0u64);
+}
+
+public machine sample1(gate: @|kernel|::Gate, label: @[u8], v0: u64) reaches none {
+    let mutable vals: [u64; 8];
+    vals[0u64] = v0;
+    storage_sample(gate, label, @vals, 1u64);
+}
+
+public machine sample2(gate: @|kernel|::Gate, label: @[u8], v0: u64, v1: u64) reaches none {
+    let mutable vals: [u64; 8];
+    vals[0u64] = v0;
+    vals[1u64] = v1;
+    storage_sample(gate, label, @vals, 2u64);
+}
+
+public machine sample3(gate: @|kernel|::Gate, label: @[u8], v0: u64, v1: u64, v2: u64) reaches none {
+    let mutable vals: [u64; 8];
+    vals[0u64] = v0;
+    vals[1u64] = v1;
+    vals[2u64] = v2;
+    storage_sample(gate, label, @vals, 3u64);
+}
+
+public machine storage_sample(gate: @|kernel|::Gate, label: @[u8], values: @[u64; 8], count: u64)
+requires count <= 8u64
+reaches none {
+    let mutable out: [u8; 256];
+    let prefix: [u8; 14] = "STORAGE_TRACE ";
+    let p0: u64 = copy_slice(@mutable out, 0u64, @prefix[..]);
+    let p1: u64 = copy_slice_cap(@mutable out, p0, label, 48u64);
+    let p2: u64 = append_values(@mutable out, p1, values, count, 0u64);
+    transition p2 < 256u64 {
+        true -> emit(gate, @mutable out, p2),
+        _ -> emit_full(gate, @out)
+    }
+    machine emit(gate: @|kernel|::Gate, out: @mutable [u8; 256], pos: u64)
+    requires pos < 256u64
+    reaches none {
+        out[pos] = 10u8;
+        let ignored: u64 = |kernel|::Kernel::write_bytes(gate, out, pos + 1u64);
+    }
+    machine emit_full(gate: @|kernel|::Gate, out: @[u8; 256]) reaches none {
+        let ignored: u64 = |kernel|::Kernel::write_bytes(gate, out, 256u64);
+    }
+}
+
+machine append_values(out: @mutable [u8; 256], pos: u64, values: @[u64; 8], count: u64, i: u64) -> u64
+requires pos <= 256u64 && count <= 8u64 && i <= 8u64
+ensures result <= 256u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+    transition i < count && pos < 255u64 {
+        true -> append_one(out, pos, values, count, i),
+        _ -> (pos)
+    }
+    machine append_one(out: @mutable [u8; 256], pos: u64, values: @[u64; 8], count: u64, i: u64) -> u64
+    requires pos < 255u64 && count <= 8u64 && i < count
+    ensures result <= 256u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+        out[pos] = 32u8;
+        let next: u64 = append_u64(out, pos + 1u64, values[i]);
+        append_values(out, next, values, count, i + 1u64)
+    }
+}
+
+machine append_u64(out: @mutable [u8; 256], pos: u64, value: u64) -> u64
+requires pos <= 256u64
+ensures result <= 256u64
+reaches none {
+    let mutable digits: [u8; 20];
+    let start: u64 = fill_digits(@mutable digits, value, 19u64);
+    copy_digits(out, pos, @digits, start)
+    machine fill_digits(digits: @mutable [u8; 20], v: u64, idx: u64) -> u64
+    requires idx <= 19u64
+    ensures result <= 19u64
+    reaches none
+    terminates by idx -> |nat|::Nat::Descending {
+        digits[idx] = (48u64 + (v % 10u64)) as u8;
+        let q: u64 = v / 10u64;
+        transition q == 0u64 || idx == 0u64 {
+            true -> (idx),
+            _ -> fill_digits(digits, q, idx - 1u64)
+        }
+    }
+    machine copy_digits(out: @mutable [u8; 256], pos: u64, digits: @[u8; 20], idx: u64) -> u64
+    requires pos <= 256u64 && idx <= 20u64
+    ensures result <= 256u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(20u64) {
+        transition idx < 20u64 && pos < 256u64 {
+            true -> copy_one(out, pos, digits, idx),
+            _ -> (pos)
+        }
+    }
+    machine copy_one(out: @mutable [u8; 256], pos: u64, digits: @[u8; 20], idx: u64) -> u64
+    requires pos < 256u64 && idx < 20u64
+    ensures result <= 256u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(20u64) {
+        out[pos] = digits[idx];
+        copy_digits(out, pos + 1u64, digits, idx + 1u64)
+    }
+}
+
+machine copy_slice(out: @mutable [u8; 256], pos: u64, src: @[u8]) -> u64
+requires pos <= 256u64
+ensures result <= 256u64
+reaches none {
+    copy_slice_cap(out, pos, src, 256u64)
+}
+
+machine copy_slice_cap(out: @mutable [u8; 256], pos: u64, src: @[u8], cap: u64) -> u64
+requires pos <= 256u64 && cap <= 256u64
+ensures result <= 256u64
+reaches none {
+    let limit: u64 = smaller(src.length, cap);
+    step(out, pos, src, limit, 0u64)
+    machine step(out: @mutable [u8; 256], pos: u64, src: @[u8], limit: u64, i: u64) -> u64
+    requires pos <= 256u64 && limit <= 256u64 && limit <= src.length && i <= limit
+    ensures result <= 256u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(limit) {
+        transition i < limit && pos < 256u64 {
+            true -> write_one(out, pos, src, limit, i),
+            _ -> (pos)
+        }
+    }
+    machine write_one(out: @mutable [u8; 256], pos: u64, src: @[u8], limit: u64, i: u64) -> u64
+    requires pos < 256u64 && limit <= 256u64 && limit <= src.length && i < limit
+    ensures result <= 256u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(limit) {
+        out[pos] = src[i];
+        step(out, pos + 1u64, src, limit, i + 1u64)
+    }
+}
+
+machine smaller(a: u64, b: u64) -> u64 ensures result <= a && result <= b reaches none {
+    transition a < b { true -> (a), _ -> (b) }
+}

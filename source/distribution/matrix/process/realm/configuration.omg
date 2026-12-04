@@ -11,6 +11,7 @@ use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {protocol}/services.omg;
 use {shared}/state.omg as shared_state;
+use {shared}/probe.omg;
 use {runtime}/kernel.omg;
 use {runtime}/memory/object.omg;
 use {policy}/children/startup/realm/operations.omg;
@@ -75,8 +76,25 @@ machine run_command(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
     }
 }
 machine refreshed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> |operations|::Completion reaches none blocks? terminates? {
-    let status: u64 = blocks? upstream_refresh(gate, context, now);
-    |jobs|::completed(|operations|::Command::Refresh, status)
+    let fault: bool = |probe|::has(context.probe.flags, |probe|::FLAG_STARTUP_FAULT) && all_slots_empty(context);
+    transition fault {
+        true -> startup_faulted(gate, context),
+        _ -> blocks? normal_refresh(gate, context, now)
+    }
+    machine all_slots_empty(context: @|shared_state|::State) -> bool {
+        !context.slots[0].live && !context.slots[1].live && !context.slots[2].live
+            && !context.slots[3].live && !context.slots[4].live
+    }
+    machine startup_faulted(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> |operations|::Completion reaches none {
+        let msg: [u8; 57] = "Cathedral user panic:\ndeliberate matrix startup failure\n\n";
+        let ignored: u64 = |probe|::write_line(gate, @msg[0..56]);
+        context.launch.failure = 255u64;
+        |jobs|::completed(|operations|::Command::Refresh, |kernel|::IO_ERROR)
+    }
+    machine normal_refresh(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> |operations|::Completion reaches none blocks? terminates? {
+        let status: u64 = blocks? upstream_refresh(gate, context, now);
+        |jobs|::completed(|operations|::Command::Refresh, status)
+    }
 }
 machine upstream_refresh(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     transition context.has_parent {
@@ -277,12 +295,19 @@ machine installed(context: @mutable |shared_state|::State) -> |operations|::Comp
         }
     }
     machine standing(context: @mutable |shared_state|::State, saved: |shared_state|::Saved, offer: |recipes|::Offer, slot: u64) -> |operations|::Completion requires slot >= 1u64 && slot <= 3u64 terminates by slot -> |nat|::Nat::IncreasingTo(4u64) {
+        let imports: u64 = offered_imports(context.probe.flags, offer.imports);
         let policy: |shared_state|::SlotPolicy = |shared_state|::SlotPolicy { images: 0u64, private_pages: offer.private_pages, reader_pages: offer.reader_pages,
             channels: offer.channels, descendants: offer.descendants, cpu: offer.cpu, surfaces: offer.surfaces, placed: true,
             x: saved.workspace.x, y: saved.workspace.y, width: saved.workspace.width, height: saved.workspace.height, keys: saved.keys,
-            imports: offer.imports, imports_set: true, standing: true };
+            imports: imports, imports_set: true, standing: true };
         context.policies[slot] = policy;
         transition { _ -> install(context, saved, offer, slot + 1u64) }
+    }
+    machine offered_imports(flags: u64, base: u64) -> u64 {
+        transition |probe|::has(flags, |probe|::FLAG_INPUT_PRODUCER) {
+            true -> (base | 4u64),
+            _ -> (base)
+        }
     }
     machine workspace(context: @mutable |shared_state|::State) -> |operations|::Completion {
         context.desktop = true;

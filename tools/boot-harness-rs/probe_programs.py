@@ -100,17 +100,37 @@ def display_service(program, variant):
 def stock_matrix(program, *features):
     if program.get('package') != 'cathedral-stock-matrix':
         raise ValueError('Stock matrix probe requires a stock matrix program entry')
+    omega_variants = {
+        frozenset({'bootstrap-probes'}): 'bootstrap',
+        frozenset({'startup-fault'}): 'startup-fault',
+        frozenset({'input-producer-probe'}): 'input-producer',
+        frozenset({'control-failure-probe'}): 'control-failure',
+        frozenset({'recovery-delay'}): 'recovery-delay',
+        frozenset({'launch-delay'}): 'launch-delay',
+        frozenset({'launch-delay', 'launch-bind-failure'}): 'launch-bind-failure',
+        frozenset({'launch-delay', 'launch-place-failure'}): 'launch-place-failure',
+        frozenset({'binding-delay'}): 'binding-delay',
+        frozenset({'binding-delay', 'binding-drop-reply'}): 'binding-timeout',
+        frozenset({'scene-delay'}): 'scene-delay',
+        frozenset({'scene-delay', 'scene-failure'}): 'scene-failure',
+        frozenset({'scene-delay', 'scene-commit-hold'}): 'scene-commit-hold',
+        frozenset({'selection-delay'}): 'selection-delay',
+        frozenset({'selection-delay', 'scene-failure'}): 'selection-failure',
+        frozenset({'selection-delay', 'scene-commit-hold'}): 'selection-commit-hold',
+    }
+    key = frozenset(f for f in features if f != 'trace-storage')
+    if key in omega_variants:
+        program['entry'] = f'distribution/matrix/probes/{omega_variants[key]}/main.omg'
+        program.pop('features', None)
+        return
     allowed = {
-        'desktop-host', 'bootstrap-probes', 'trace-storage', 'trace-input',
-        'startup-fault', 'interaction-delay', 'construction-probe', 'handoff-probe',
-        'funding-delay', 'loss-query-probe', 'recovery-delay', 'launch-delay',
-        'binding-delay', 'binding-drop-reply', 'launch-bind-failure',
-        'launch-place-failure', 'input-producer-probe', 'control-failure-probe',
-        'selection-delay', 'scene-delay', 'scene-failure', 'scene-commit-hold',
+        'desktop-host', 'trace-storage', 'trace-input',
+        'interaction-delay', 'construction-probe', 'handoff-probe',
+        'funding-delay', 'loss-query-probe',
     }
     for feature in features:
         if feature not in allowed:
-            raise ValueError(f'Unknown Rust stock matrix probe: {feature}')
+            raise ValueError(f'Unknown stock matrix probe: {feature}')
     program['entry'] = 'distribution/matrix/main.rs'
     selected = program.setdefault('features', [])
     if program.get('path') == 'Nested' and 'desktop-host' not in selected:

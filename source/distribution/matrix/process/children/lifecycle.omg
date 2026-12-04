@@ -12,6 +12,7 @@ use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {protocol}/services.omg;
 use {shared}/state.omg as shared_state;
+use {shared}/probe.omg;
 use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg as connection_main;
 use {runtime}/task/main.omg as task_main;
@@ -353,9 +354,20 @@ machine retirement_turn(gate: @|kernel|::Gate, context: @mutable |shared_state|:
     }
     machine recorded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 {
         transition context.retirements[slot].task != 0u64 {
-            true -> |report|::reclaimed(gate, slot),
+            true -> traced_reclaim(gate, context.probe.flags, slot),
             _ -> done()
         }
+    }
+    machine traced_reclaim(gate: @|kernel|::Gate, flags: u64, slot: u64) reaches none {
+        |report|::reclaimed(gate, slot);
+        transition |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE) {
+            true -> emit_reclaimed(gate, slot),
+            _ -> done()
+        }
+    }
+    machine emit_reclaimed(gate: @|kernel|::Gate, slot: u64) reaches none {
+        let lbl: [u8; 16] = "matrix-reclaimed";
+        |probe|::sample2(gate, @lbl[..], slot, 0u64);
     }
 }
 // Run only after reaping: closing connections or releasing images can block,

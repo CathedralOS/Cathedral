@@ -6,7 +6,9 @@ use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
 use {shared}/storage.omg as shared_storage;
 use {shared}/report.omg;
+use {shared}/probe.omg;
 use {runtime}/kernel.omg;
+use {runtime}/time.omg;
 use {runtime}/task/main.omg as task_main;
 use {policy}/children/startup/main.omg as startup_main;
 use {policy}/children/recovery/main.omg as policy_recovery;
@@ -144,12 +146,36 @@ machine launcher_retired(context: @mutable |shared_state|::State, slot: u64, fai
 }
 
 public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
-    let blocked: bool = context.presentation_work.active || |forward|::busy(context) || context.launch.phase != 0u64
-        || context.owner_launch.phase != 0u64 || |bounds|::frame_count(context.frame_count) != 0u64
-        || context.stopping.active || context.retire_after_present[0];
-    transition context.launcher_recovery.active && |policy_recovery|::ready(@context.launcher_recovery.policy, blocked) {
-        true -> blocks? advance(gate, context, now),
-        _ -> done()
+    transition context.probe.recovery_holding {
+        true -> blocks? advance_held_read(gate, context, now),
+        _ -> blocks? normal_step(gate, context, now)
+    }
+    machine advance_held_read(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+        transition |time|::reached(now, context.probe.recovery_hold_until) {
+            true -> blocks? release_held_read(gate, context, now),
+            _ -> done()
+        }
+    }
+    machine release_held_read(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+        let ticket: u64 = context.probe.recovery_hold_ticket;
+        context.probe.recovery_holding = false;
+        context.probe.recovery_hold_until = 0u64;
+        context.probe.recovery_hold_ticket = 0u64;
+        let lbl: [u8; 22] = "launcher-read-released";
+        |probe|::sample0(gate, @lbl[..]);
+        transition context.launcher_recovery.active {
+            true -> blocks? finish_recovery_read(gate, context, now, ticket),
+            _ -> done()
+        }
+    }
+    machine normal_step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+        let blocked: bool = context.presentation_work.active || |forward|::busy(context) || context.launch.phase != 0u64
+            || context.owner_launch.phase != 0u64 || |bounds|::frame_count(context.frame_count) != 0u64
+            || context.stopping.active || context.retire_after_present[0];
+        transition context.launcher_recovery.active && |policy_recovery|::ready(@context.launcher_recovery.policy, blocked) {
+            true -> blocks? advance(gate, context, now),
+            _ -> done()
+        }
     }
     machine advance(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
         blocks? maybe_refresh(gate, context, now);
@@ -269,14 +295,27 @@ machine read_launcher(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
     }
     machine reading(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, ticket: u64) reaches none blocks? terminates? {
         context.launcher_recovery.next_ticket = ticket;
-        let object: u64 = context.launcher_recovery.object;
-        let outcome: |shared_storage|::Outcome = blocks? |storage|::read_object(gate, context, now, object, 0u64);
-        let ok: bool = outcome.words[0] == 0u64 && outcome.attachment != 0u64;
-        let accepted: bool = |policy_recovery|::read_completed(@mutable context.launcher_recovery.policy, ticket, ok);
-        transition accepted && ok {
-            true -> kept(context, ticket, outcome.attachment, outcome.words[4]),
-            _ -> blocks? release_image(gate, outcome.attachment)
+        transition |probe|::has(context.probe.flags, |probe|::FLAG_RECOVERY_DELAY) {
+            true -> hold_recovery_read(gate, context, now, ticket),
+            _ -> blocks? finish_recovery_read(gate, context, now, ticket)
         }
+    }
+    machine hold_recovery_read(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, ticket: u64) reaches none {
+        context.probe.recovery_holding = true;
+        context.probe.recovery_hold_until = |time|::after(now, 300u64);
+        context.probe.recovery_hold_ticket = ticket;
+        let lbl: [u8; 18] = "launcher-read-held";
+        |probe|::sample0(gate, @lbl[..]);
+    }
+}
+machine finish_recovery_read(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, ticket: u64) reaches none blocks? terminates? {
+    let object: u64 = context.launcher_recovery.object;
+    let outcome: |shared_storage|::Outcome = blocks? |storage|::read_object(gate, context, now, object, 0u64);
+    let ok: bool = outcome.words[0] == 0u64 && outcome.attachment != 0u64;
+    let accepted: bool = |policy_recovery|::read_completed(@mutable context.launcher_recovery.policy, ticket, ok);
+    transition accepted && ok {
+        true -> kept(context, ticket, outcome.attachment, outcome.words[4]),
+        _ -> blocks? release_image(gate, outcome.attachment)
     }
     machine kept(context: @mutable |shared_state|::State, ticket: u64, attachment: u64, length: u64) {
         context.launcher_recovery.image = attachment;

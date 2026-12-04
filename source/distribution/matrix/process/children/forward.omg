@@ -18,6 +18,8 @@ use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {world}/geometry.omg;
 use {shared}/state.omg as shared_state;
+use {shared}/probe.omg;
+use {policy}/children/workspace/catalogue.omg;
 use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg as connection_main;
 use {runtime}/server/main.omg as server_main;
@@ -103,12 +105,39 @@ machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, no
 }
 // Advance pending requests on all child owner-control connections.
 public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    blocks? maybe_cut_control_probe(gate, context);
     blocks? slot_step(gate, context, 0u64, now);
     blocks? slot_step(gate, context, 1u64, now);
     blocks? slot_step(gate, context, 2u64, now);
     blocks? slot_step(gate, context, 3u64, now);
     blocks? slot_step(gate, context, 4u64, now);
     0u64
+}
+// Test-only control-failure-probe: cut slot 1's established owner control once
+// catalogue entry 0 is live, while keeping the child process running.
+machine maybe_cut_control_probe(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    let active: bool = |probe|::has(context.probe.flags, |probe|::FLAG_CONTROL_FAILURE)
+        && !context.probe.control_cut_done && context.slots[1].live
+        && context.opening[1] == 0u64 && context.controls[1].fault == 0u64
+        && context.controls[1].sender != 0u64 && !context.forwards[1].live;
+    transition active && first_app_present(context) {
+        true -> blocks? cut_slot1(gate, context),
+        _ -> done()
+    }
+    machine first_app_present(context: @|shared_state|::State) -> bool {
+        let entry: |catalogue|::Entry = |catalogue|::entry(@context.catalogue, 0u64);
+        transition entry {
+            |catalogue|::Entry::Present { ticket, program, selected } -> (true),
+            _ -> (false)
+        }
+    }
+    machine cut_slot1(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |connection_main|::close(gate, @mutable context.controls[1]);
+        context.controls[1].fault = |kernel|::PEER_CLOSED;
+        context.probe.control_cut_done = true;
+        let msg: [u8; 56] = "Cathedral control probe: owner link cut; child retained\n";
+        let ignored_w: u64 = |probe|::write_line(gate, @msg[..]);
+    }
 }
 machine slot_step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     transition {
@@ -349,8 +378,19 @@ public machine close(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
         let sent: bool = blocks? question(gate, context, now, target, CLOSE_QUESTION, requester, request);
         transition sent {
             true -> (0u64),
+            _ -> unavailable(gate, context, target)
+        }
+    }
+    machine unavailable(gate: @|kernel|::Gate, context: @|shared_state|::State, target: u64) -> u64 reaches none {
+        transition |probe|::has(context.probe.flags, |probe|::FLAG_CONTROL_FAILURE | |probe|::FLAG_TRACE_STORAGE) {
+            true -> logged_unavailable(gate, target),
             _ -> (|kernel|::BUSY)
         }
+    }
+    machine logged_unavailable(gate: @|kernel|::Gate, target: u64) -> u64 reaches none {
+        let lbl: [u8; 24] = "matrix-close-unavailable";
+        |probe|::sample1(gate, @lbl[..], target);
+        |kernel|::BUSY
     }
 }
 // Retire the child only if it reported nothing to lose; otherwise reply BUSY.

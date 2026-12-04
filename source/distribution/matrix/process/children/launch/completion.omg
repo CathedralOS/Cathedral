@@ -8,6 +8,7 @@ use {runtime}/server/deferred.omg;
 use {policy}/children/startup/main.omg as startup_main;
 use {connections}/responses.omg;
 use {shared}/report.omg;
+use {shared}/probe.omg;
 use lifecycle.omg;
 
 public const PHASE: u64 = 5u64;
@@ -42,6 +43,9 @@ machine ready(context: @|shared_state|::State) -> bool {
 // Callers with a current ticket first ensure the requester's outbox is free.
 // responses then owns any reply backpressure; stale callers receive nothing.
 public machine answer(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8], login: bool) reaches none blocks? terminates? {
+    let slot: u64 = |bounds|::child_slot(context.launch.slot);
+    let rev: u64 = context.launch.revision;
+    trace_answer(gate, context.probe.flags, slot, rev, words[0]);
     let requester: u64 = |bounds|::child_slot(context.launch.requester);
     let ticket: |main|::Ticket = context.launch.ticket;
     let current: bool = |deferred|::matches(@context.slots[requester].listener, ticket);
@@ -51,6 +55,26 @@ public machine answer(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
     transition current {
         true -> blocks? sent(gate, context, requester, ticket, words),
         _ -> done()
+    }
+    machine trace_answer(gate: @|kernel|::Gate, flags: u64, slot: u64, rev: u64, status: u64) reaches none {
+        transition |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE) {
+            true -> emit_answer(gate, slot, rev, status),
+            _ -> done()
+        }
+    }
+    machine emit_answer(gate: @|kernel|::Gate, slot: u64, rev: u64, status: u64) reaches none {
+        transition status == 0u64 {
+            true -> emit_published(gate, slot, rev),
+            _ -> emit_refused(gate, slot, status)
+        }
+    }
+    machine emit_published(gate: @|kernel|::Gate, slot: u64, rev: u64) reaches none {
+        let lbl: [u8; 23] = "stored-launch-published";
+        |probe|::sample2(gate, @lbl[..], slot, rev);
+    }
+    machine emit_refused(gate: @|kernel|::Gate, slot: u64, status: u64) reaches none {
+        let lbl: [u8; 21] = "stored-launch-refused";
+        |probe|::sample2(gate, @lbl[..], slot, status);
     }
     machine sent(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, requester: u64, ticket: |main|::Ticket, words: [u64; 8]) reaches none requires requester <= 4u64 blocks? terminates? {
         let ignored: u64 = blocks? |responses|::send(gate, context, requester, ticket, words);

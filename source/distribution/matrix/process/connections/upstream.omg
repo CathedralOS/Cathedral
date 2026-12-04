@@ -26,6 +26,8 @@ use parent/connection.omg;
 use parent/calls.omg;
 use {runtime}/time.omg;
 use {shared}/report.omg;
+use {shared}/probe.omg;
+use {shared}/presentation.omg;
 
 // How long each startup handshake with the parent may take, as the Rust host allows.
 public const HANDSHAKE_TICKS: u64 = 300u64;
@@ -94,23 +96,38 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
         let rung: bool = blocks? woken(gate, context, now);
         context.refresh_due = context.refresh_due || rung;
         blocks? |connection|::step(gate, context, now);
-        adopt(context);
+        adopt(gate, context);
         blocks? queued(gate, context);
         0u64
     }
 }
 // Input acceptance can lag the reply: keep that one snapshot until the old
 // recipients have drained cancellation, rather than losing its event.
-machine adopt(context: @mutable |shared_state|::State) {
+machine adopt(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
     transition context.parent_work.poll_ready && |registration|::ready(@mutable context.world) {
-        true -> adopted(context),
+        true -> adopted(gate, context),
         _ -> done()
     }
-    machine adopted(context: @mutable |shared_state|::State) {
+    machine adopted(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
         let snapshot: [u64; 8] = context.parent_work.snapshot;
         context.parent_work.poll_ready = false;
+        trace_scene_input(gate, context, @snapshot);
         let grant: |geometry|::Grant = |upstream|::inherit_poll(@mutable context.world, @snapshot);
         context.refresh_due = context.refresh_due || (|geometry|::valid_grant(grant) && (snapshot[5] & |main|::MORE) != 0u64);
+    }
+    machine trace_scene_input(gate: @|kernel|::Gate, context: @|shared_state|::State, snapshot: @[u64; 8]) reaches none {
+        let active: bool = |probe|::has(context.probe.flags, |probe|::FLAG_SCENE_DELAY | |probe|::FLAG_SELECTION_DELAY)
+            && context.presentation_work.active
+            && context.presentation_work.operation == |presentation|::SceneOperation::Selection
+            && (snapshot[5] & 255u64) == |main|::KEY;
+        transition active {
+            true -> emit_scene_input(gate, context.store.realm, snapshot[6]),
+            _ -> done()
+        }
+    }
+    machine emit_scene_input(gate: @|kernel|::Gate, realm: u64, key: u64) reaches none {
+        let lbl: [u8; 18] = "launch-scene-input";
+        |probe|::sample2(gate, @lbl[..], realm, key);
     }
 }
 machine queued(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
@@ -148,7 +165,7 @@ machine refresh_parent(gate: @|kernel|::Gate, context: @mutable |shared_state|::
     blocks? queued(gate, context);
     transition context.parent_work.poll != 0u64 {
         true -> blocks? refreshing(gate, context),
-        _ -> refreshed(context)
+        _ -> refreshed(gate, context)
     }
 }
 machine refreshing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
@@ -156,14 +173,14 @@ machine refreshing(gate: @|kernel|::Gate, context: @mutable |shared_state|::Stat
     transition tick { |time|::Tick::Read { value } -> blocks? checked(gate, context, value), _ -> (|kernel|::IO_ERROR) }
     machine checked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
         blocks? |connection|::step(gate, context, now);
-        transition context.parent_work.poll_ready { true -> refreshed(context), _ -> blocks? parked(gate, context, now) }
+        transition context.parent_work.poll_ready { true -> refreshed(gate, context), _ -> blocks? parked(gate, context, now) }
     }
     machine parked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
         let status: u64 = blocks? |connection_main|::wait(gate, @context.parent.broker, |time|::after(now, 1u64));
         blocks? refreshing(gate, context)
     }
 }
-machine refreshed(context: @mutable |shared_state|::State) -> u64 { adopt(context); 0u64 }
+machine refreshed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none { adopt(gate, context); 0u64 }
 // Remaining synchronous visual callers share the same request dispatcher.
 public machine exchange(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8]) -> [u64; 8] reaches none blocks? terminates? {
     blocks? |calls|::exchange(gate, context, words, 0u64)

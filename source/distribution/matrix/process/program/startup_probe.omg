@@ -1,0 +1,175 @@
+// Test-only pre-initialization failure probes matching
+// source-rs/distribution/matrix/startup_probe.rs.
+// Absent from ordinary matrix builds; selected only by probes/bootstrap.
+use {runtime}/kernel.omg;
+use {runtime}/server/main.omg as srv;
+use {runtime}/server/opening.omg as opening;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use {shared}/probe.omg;
+
+// Little-endian packing of "wrong" (5 bytes).
+const WRONG_WORD: u64 = 0x000000676e6f7277u64;
+
+public data ProbeOutcome [copy] {
+    case Continue;
+    case Exit(code: u64);
+}
+
+public machine run(gate: @|kernel|::Gate, argument: u64) -> ProbeOutcome
+reaches none blocks? terminates? {
+    let mode: u64 = argument >> 56u64;
+    transition {
+        mode == 0u64 -> (ProbeOutcome::Continue),
+        mode == 1u64 -> (ProbeOutcome::Exit { code: 70u64 }),
+        mode == 5u64 -> blocks? bad_ready(gate),
+        _ -> blocks? raw_bootstrap_probe(gate, mode)
+    }
+
+    machine raw_bootstrap_probe(gate: @|kernel|::Gate, mode: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let recv: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        let send: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+        transition recv < |kernel|::ERROR_BASE && send < |kernel|::ERROR_BASE {
+            true -> blocks? first_receive(gate, recv, send, mode),
+            _ -> (ProbeOutcome::Exit { code: 1u64 })
+        }
+    }
+
+    machine first_receive(gate: @|kernel|::Gate, recv: u64, send: u64, mode: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let mutable buf: [u64; 8];
+        let st: u64 = blocks? |kernel|::Kernel::receive(gate, recv, @mutable buf);
+        transition {
+            st == |kernel|::PEER_CLOSED -> (ProbeOutcome::Exit { code: 0u64 }),
+            st >= |kernel|::ERROR_BASE -> (ProbeOutcome::Exit { code: 1u64 }),
+            _ -> blocks? after_first(gate, recv, send, mode)
+        }
+    }
+
+    machine after_first(gate: @|kernel|::Gate, recv: u64, send: u64, mode: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        transition mode == 3u64 {
+            true -> blocks? send_malformed(gate, recv, send),
+            _ -> blocks? stall_loop(gate, recv)
+        }
+    }
+
+    machine send_malformed(gate: @|kernel|::Gate, recv: u64, send: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let wrong: [u64; 8] = [WRONG_WORD, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let st: u64 = |kernel|::Kernel::send(gate, send, @wrong, 5u64);
+        transition st < |kernel|::ERROR_BASE {
+            true -> blocks? stall_loop(gate, recv),
+            _ -> (ProbeOutcome::Exit { code: 1u64 })
+        }
+    }
+
+    machine stall_loop(gate: @|kernel|::Gate, recv: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let mutable buf: [u64; 8];
+        let st: u64 = blocks? |kernel|::Kernel::receive(gate, recv, @mutable buf);
+        transition {
+            st == |kernel|::PEER_CLOSED -> (ProbeOutcome::Exit { code: 0u64 }),
+            st >= |kernel|::ERROR_BASE -> (ProbeOutcome::Exit { code: 1u64 }),
+            _ -> blocks? stall_loop(gate, recv)
+        }
+    }
+
+    // Complete shared control setup, then reject the first readiness request.
+    machine bad_ready(gate: @|kernel|::Gate) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let clock: u64 = |kernel|::Kernel::clock(gate);
+        let recv: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        let send: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+        transition clock < |kernel|::ERROR_BASE && recv < |kernel|::ERROR_BASE && send < |kernel|::ERROR_BASE {
+            true -> blocks? bad_ready_open(gate, clock, send, recv),
+            _ -> (ProbeOutcome::Exit { code: 1u64 })
+        }
+    }
+
+    machine bad_ready_open(gate: @|kernel|::Gate, clock: u64, send: u64, recv: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? bad_ready_start(gate, clock, send, recv, value),
+            |time|::Tick::Failed { code } -> (ProbeOutcome::Exit { code: 1u64 })
+        }
+    }
+
+    machine bad_ready_start(gate: @|kernel|::Gate, clock: u64, send: u64, recv: u64, now: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let mutable server: |srv|::Server;
+        let st: u64 = |srv|::begin(@mutable server, send, recv, |time|::after(now, 300u64), true);
+        transition st == 0u64 {
+            true -> blocks? bad_ready_loop(gate, clock, @mutable server),
+            _ -> (ProbeOutcome::Exit { code: 1u64 })
+        }
+    }
+
+    machine bad_ready_loop(gate: @|kernel|::Gate, clock: u64, server: @mutable |srv|::Server) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? bad_ready_poll(gate, clock, server, value),
+            |time|::Tick::Failed { code } -> (ProbeOutcome::Exit { code: 1u64 })
+        }
+    }
+
+    machine refresh_open_deadline(server: @mutable |srv|::Server, now: u64) reaches none {
+        transition server.opening.phase {
+            |opening|::Phase::Open -> set_dl(server, now),
+            _ -> done()
+        }
+        machine set_dl(server: @mutable |srv|::Server, now: u64) reaches none {
+            server.opening.deadline = |time|::after(now, 300u64);
+        }
+    }
+
+    machine bad_ready_poll(gate: @|kernel|::Gate, clock: u64, server: @mutable |srv|::Server, now: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        refresh_open_deadline(server, now);
+        let ev: |srv|::Event = blocks? |srv|::poll(gate, server, now);
+        transition ev {
+            |srv|::Event::Pending -> blocks? bad_ready_wait(gate, clock, server, now),
+            |srv|::Event::Request { frame } -> blocks? bad_ready_reply(gate, clock, server),
+            |srv|::Event::Failed { code } -> finish_bad_ready(code)
+        }
+    }
+
+    machine bad_ready_wait(gate: @|kernel|::Gate, clock: u64, server: @mutable |srv|::Server, now: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, |time|::after(now, 100u64));
+        |srv|::watch(server, @mutable set);
+        let ignored: u64 = blocks? |waiting|::wait(gate, @set);
+        blocks? bad_ready_loop(gate, clock, server)
+    }
+
+    machine bad_ready_reply(gate: @|kernel|::Gate, clock: u64, server: @mutable |srv|::Server) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        let msg: [u8; 55] = "Cathedral matrix: bootstrap readiness request received\n";
+        let ignored: u64 = |probe|::write_line(gate, @msg[..]);
+        let wrong: [u64; 8] = [WRONG_WORD, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let st: u64 = blocks? |srv|::reply_bytes(gate, server, @wrong, 5u64);
+        transition st == 0u64 {
+            true -> blocks? bad_ready_loop(gate, clock, server),
+            _ -> blocks? close_and_finish(gate, server, st)
+        }
+    }
+
+    machine close_and_finish(gate: @|kernel|::Gate, server: @mutable |srv|::Server, code: u64) -> ProbeOutcome
+    reaches none blocks? terminates? {
+        blocks? |srv|::close(gate, server);
+        finish_bad_ready(code)
+    }
+
+    machine finish_bad_ready(code: u64) -> ProbeOutcome reaches none {
+        transition code == |kernel|::PEER_CLOSED {
+            true -> (ProbeOutcome::Exit { code: 0u64 }),
+            _ -> (ProbeOutcome::Exit { code: 1u64 })
+        }
+    }
+
+    machine done() reaches none {}
+}
