@@ -28,7 +28,7 @@ def run(args):
     output = harness.BUILD / 'database' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
     shutil.copytree(harness.BUILD / 'database-interactive/esp', output / 'esp')
-    path, original = volume_test.seed(executable, output)
+    path, original = volume_test.seed(executable, output, cow=True)
     qemu = harness.find_qemu()
     command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
     command += harness.firmware_args(qemu, output)
@@ -59,7 +59,9 @@ def run(args):
         print(result.stdout, end='')
     sources = [profile, Path(__file__), ROOT / 'source-rs/Cargo.toml', ROOT / 'source-rs/Cargo.lock',
                ROOT / 'source-rs/platform/libraries/block-device/lib.rs',
-               * (ROOT / 'source-rs/distribution/lab/database').rglob('*.rs'),
+               * (ROOT / 'source/distribution/lab/database').rglob('*.omg'),
+               * (ROOT / 'source/platform/drivers/ata-pio').rglob('*.omg'),
+               * (ROOT / 'source/platform/libraries/storage-engine/disk').rglob('*.omg'),
                * (ROOT / 'source-rs/platform/libraries/user-heap').glob('*.rs'),
                * (ROOT / 'source-rs/platform/libraries/storage-volume').rglob('*.rs')]
     context = {'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),

@@ -96,9 +96,10 @@ def run(args):
     sources = [profile, Path(__file__), HERE / 'disk_image.py', HERE / 'protocol_test.py', HERE / 'run.py',
                * (ROOT / 'source-rs/platform/libraries/storage-volume').glob('*.rs'),
                ROOT / 'source-rs/platform/libraries/storage-volume/Cargo.toml',
-               * (ROOT / 'source-rs/distribution/lab/volume').glob('*.rs'),
-               ROOT / 'source-rs/distribution/lab/volume/Cargo.toml',
-               ROOT / 'source-rs/platform/drivers/ata-pio/lib.rs', ROOT / 'source-rs/platform/libraries/block-device/lib.rs',
+               * (ROOT / 'source/distribution/lab/volume').rglob('*.omg'),
+               * (ROOT / 'source/platform/drivers/ata-pio').rglob('*.omg'),
+               * (ROOT / 'source/platform/libraries/storage-volume').rglob('*.omg'),
+               ROOT / 'source-rs/platform/libraries/block-device/lib.rs',
                ROOT / 'source-rs/Cargo.toml', ROOT / 'source-rs/Cargo.lock', ROOT / 'source-rs/rust-toolchain.toml',
                ROOT / 'source-rs/.cargo/config.toml']
     context = {'revision': command('git', 'rev-parse', 'HEAD').stdout.strip(), 'release': args.release,

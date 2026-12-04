@@ -1,0 +1,504 @@
+// Ordinary synchronous client -> contracts/storage -> platform storage service.
+// Deliberately no database/driver dependency. Distinct fixture bytes expose any
+// accidental root alias; revision checks prevent mixing concurrent range reads.
+use {omega}/language/core/nat.omg;
+use {abi}/user.omg as abi_user;
+use {wire}/storage.omg as wire;
+use {runtime}/kernel.omg;
+use {runtime}/link.omg;
+use {runtime}/ipc/main.omg as ipc_main;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/connection/call.omg as call;
+use {runtime}/time.omg;
+
+public data Client {
+    peer: |conn|::Peer;
+    clock: u64;
+}
+
+public data ExchangeResult [copy] {
+    case Ok(words: [u64; 8], object: u64, has_object: bool);
+    case Failed(code: u64);
+}
+
+public machine write_msg(gate: @|kernel|::Gate, bytes: @[u8]) reaches none {
+    let mutable buf: [u8; 256];
+    let n: u64 = min_u64(bytes.length, 256u64);
+    copy_bytes(@mutable buf, bytes, n, 0u64);
+    let ignored: u64 = |kernel|::Kernel::write_bytes(gate, @buf, n);
+    machine min_u64(a: u64, b: u64) -> u64 ensures result <= a && result <= b reaches none {
+        transition a <= b { true -> (a), _ -> (b) }
+    }
+    machine copy_bytes(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
+    requires n <= 256u64 && n <= src.length && i <= n
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        transition i < n { true -> step(dst, src, n, i), _ -> done() }
+    }
+    machine step(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
+    requires n <= 256u64 && n <= src.length && i < n
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        dst[i] = src[i];
+        copy_bytes(dst, src, n, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine packet(op: u64, object: u64, expected: u64, argument: u64, len: u64) -> [u64; 8] reaches none {
+    [op, object, expected, argument, len, 0u64, 0u64, 0u64]
+}
+
+public machine packet_scoped(op: u64, object: u64, expected: u64, argument: u64, len: u64, s0: u64, s1: u64) -> [u64; 8] reaches none {
+    [op, object, expected, argument, len, s0, s1, 0u64]
+}
+
+public machine open_client(gate: @|kernel|::Gate, client: @mutable Client) -> u64
+reaches none blocks? terminates? {
+    // Client must NOT see ungranted link 1.
+    let bad_link: u64 = |link|::at(gate, 1u64);
+    let good_link: u64 = |link|::at(gate, 0u64);
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition bad_link >= |kernel|::ERROR_BASE
+        && good_link < |kernel|::ERROR_BASE
+        && clock < |kernel|::ERROR_BASE {
+        true -> blocks? read_clock(gate, client, clock, good_link),
+        _ -> (10u64)
+    }
+    machine read_clock(gate: @|kernel|::Gate, client: @mutable Client, clock: u64, lnk: u64) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Failed { code } -> (11u64),
+            |time|::Tick::Read { value } -> blocks? connect_link(gate, client, clock, lnk, |time|::after(value, 300u64))
+        }
+    }
+    machine connect_link(gate: @|kernel|::Gate, client: @mutable Client, clock: u64, lnk: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let opened: |ipc_main|::Opened = |link|::connect(gate, lnk);
+        transition opened {
+            |ipc_main|::Opened::Failed { code } -> (12u64),
+            |ipc_main|::Opened::Ready { channel } -> blocks? do_connect(gate, client, clock, channel.sender, channel.receiver, deadline)
+        }
+    }
+    machine do_connect(gate: @|kernel|::Gate, client: @mutable Client, clock: u64, sender: u64, receiver: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        client.clock = clock;
+        let st: u64 = blocks? |conn|::connect(gate, @mutable client.peer, sender, receiver, deadline);
+        transition st == 0u64 {
+            true -> emit_ready(gate),
+            _ -> (13u64)
+        }
+    }
+    machine emit_ready(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 48] = "Cathedral objects: shared root connection ready\n";
+        write_msg(gate, @msg[..]);
+        0u64
+    }
+}
+
+public machine close_client(gate: @|kernel|::Gate, client: @mutable Client) -> u64
+reaches none blocks? terminates? {
+    blocks? |conn|::close(gate, @mutable client.peer)
+}
+
+public machine exchange(gate: @|kernel|::Gate, client: @mutable Client, req: @[u64; 8], att: u64) -> ExchangeResult
+reaches none blocks? terminates? {
+    let rep: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable client.peer, client.clock, req, att);
+    transition rep {
+        |call|::CallReply::Received { frame, notification } -> check_inline(frame),
+        |call|::CallReply::Object { frame, object } -> check_obj(frame, object),
+        _ -> (ExchangeResult::Failed { code: 1u64 })
+    }
+    machine check_inline(frame: |conn|::Frame) -> ExchangeResult reaches none {
+        transition frame.bytes == 64u64 {
+            true -> (ExchangeResult::Ok { words: frame.payload, object: 0u64, has_object: false }),
+            _ -> (ExchangeResult::Failed { code: 2u64 })
+        }
+    }
+    machine check_obj(frame: |conn|::Frame, obj: u64) -> ExchangeResult reaches none {
+        transition frame.bytes == 64u64 {
+            true -> (ExchangeResult::Ok { words: frame.payload, object: obj, has_object: true }),
+            _ -> (ExchangeResult::Failed { code: 3u64 })
+        }
+    }
+}
+
+public machine call_inline(gate: @|kernel|::Gate, client: @mutable Client, req: @[u64; 8], att: u64) -> ExchangeResult
+reaches none blocks? terminates? {
+    let r: ExchangeResult = blocks? exchange(gate, client, req, att);
+    transition r {
+        ExchangeResult::Ok { words, object, has_object } -> check_no_obj(words, has_object),
+        ExchangeResult::Failed { code } -> (ExchangeResult::Failed { code: code })
+    }
+    machine check_no_obj(words: [u64; 8], has_obj: bool) -> ExchangeResult reaches none {
+        transition !has_obj {
+            true -> (ExchangeResult::Ok { words: words, object: 0u64, has_object: false }),
+            _ -> (ExchangeResult::Failed { code: 4u64 })
+        }
+    }
+}
+
+machine fixture_byte(root: u64, revision: u64, index: u64) -> u8
+requires index < 8192u64 && root <= 1u64
+reaches none {
+    let raw: u64 = (index * 17u64 + (index / 4096u64) * 71u64 + root * 43u64) % 251u64;
+    let b: u8 = raw as u8;
+    transition revision == 2u64 && index == 41u64 {
+        true -> (b ^ 0x80u8),
+        _ -> (b)
+    }
+}
+
+machine words_eq(a: @[u64; 8], b: @[u64; 8]) -> bool reaches none {
+    a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64] && a[3u64] == b[3u64]
+        && a[4u64] == b[4u64] && a[5u64] == b[5u64] && a[6u64] == b[6u64] && a[7u64] == b[7u64]
+}
+
+machine payload_byte(words: @[u64; 8], i: u64) -> u8
+requires i < 32u64
+reaches none {
+    let wi: u64 = 4u64 + (i / 8u64);
+    let shift: u64 = (i & 7u64) * 8u64;
+    ((words[wi] >> shift) & 0xffu64) as u8
+}
+
+machine verify_read(gate: @|kernel|::Gate, client: @mutable Client, revision: u64, root: u64) -> u64
+requires root <= 1u64
+reaches none blocks? terminates? {
+    blocks? loop_off(gate, client, revision, root, 0u64)
+
+    machine loop_off(gate: @|kernel|::Gate, client: @mutable Client, revision: u64, root: u64, off: u64) -> u64
+    requires root <= 1u64 && off <= 8192u64
+    reaches none blocks? terminates? {
+        transition off < 8192u64 {
+            true -> blocks? step_off(gate, client, revision, root, off),
+            _ -> (0u64)
+        }
+    }
+
+    machine step_off(gate: @|kernel|::Gate, client: @mutable Client, revision: u64, root: u64, off: u64) -> u64
+    requires root <= 1u64 && off < 8192u64
+    reaches none blocks? terminates? {
+        let rem: u64 = 8192u64 - off;
+        let len: u64 = min_u64(32u64, rem);
+        let req: [u64; 8] = packet(|wire|::READ, 1u64, revision, off, len);
+        let r: ExchangeResult = blocks? call_inline(gate, client, @req, 0u64);
+        transition r {
+            ExchangeResult::Ok { words, object, has_object } -> blocks? check_chunk(gate, client, revision, root, off, len, @words),
+            ExchangeResult::Failed { code } -> (30u64)
+        }
+        machine min_u64(a: u64, b: u64) -> u64 ensures result <= a && result <= b reaches none {
+            transition a <= b { true -> (a), _ -> (b) }
+        }
+    }
+
+    machine check_chunk(gate: @|kernel|::Gate, client: @mutable Client, revision: u64, root: u64, off: u64, len: u64, words: @[u64; 8]) -> u64
+    requires root <= 1u64 && off < 8192u64 && len <= 32u64 && len <= 8192u64 - off
+    reaches none blocks? terminates? {
+        transition words[0u64] == 0u64 && words[1u64] == 1u64 && words[2u64] == revision && words[3u64] == 8192u64
+            && cmp_chunk(words, root, revision, off, len, 0u64) {
+            true -> blocks? loop_off(gate, client, revision, root, off + len),
+            _ -> (31u64)
+        }
+    }
+
+    machine cmp_chunk(words: @[u64; 8], root: u64, revision: u64, off: u64, len: u64, i: u64) -> bool
+    requires root <= 1u64 && off < 8192u64 && len <= 32u64 && len <= 8192u64 - off && i <= len
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(len) {
+        transition i < len { true -> cmp_one(words, root, revision, off, len, i), _ -> (true) }
+        machine cmp_one(words: @[u64; 8], root: u64, revision: u64, off: u64, len: u64, i: u64) -> bool
+        requires root <= 1u64 && off < 8192u64 && len <= 32u64 && len <= 8192u64 - off && i < len
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(len) {
+            transition payload_byte(words, i) == fixture_byte(root, revision, off + i) {
+                true -> cmp_chunk(words, root, revision, off, len, i + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+}
+
+machine create_fixture_object(gate: @|kernel|::Gate, root: u64, revision: u64) -> u64
+requires root <= 1u64
+reaches none blocks? {
+    let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 2u64);
+    transition h > 0u64 && h < |kernel|::ERROR_BASE {
+        true -> blocks? write_p0(gate, h, root, revision),
+        _ -> (0u64)
+    }
+    machine write_p0(gate: @|kernel|::Gate, h: u64, root: u64, revision: u64) -> u64
+    requires root <= 1u64
+    reaches none blocks? {
+        let mutable page: [u8; 4096];
+        fill_page(@mutable page, root, revision, 0u64, 0u64);
+        let s0: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, @page, 4096u64);
+        transition s0 == 0u64 {
+            true -> blocks? write_p1(gate, h, root, revision, @mutable page),
+            _ -> (0u64)
+        }
+    }
+    machine write_p1(gate: @|kernel|::Gate, h: u64, root: u64, revision: u64, page: @mutable [u8; 4096]) -> u64
+    requires root <= 1u64
+    reaches none blocks? {
+        fill_page(page, root, revision, 4096u64, 0u64);
+        let s1: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 4096u64, page, 4096u64);
+        transition s1 == 0u64 {
+            true -> blocks? freeze_it(gate, h),
+            _ -> (0u64)
+        }
+    }
+    machine freeze_it(gate: @|kernel|::Gate, h: u64) -> u64 reaches none blocks? {
+        let sf: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+        transition sf == 0u64 { true -> (h), _ -> (0u64) }
+    }
+    machine fill_page(page: @mutable [u8; 4096], root: u64, revision: u64, base: u64, i: u64)
+    requires root <= 1u64 && base <= 4096u64 && i <= 4096u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+        transition i < 4096u64 { true -> step(page, root, revision, base, i), _ -> done() }
+        machine step(page: @mutable [u8; 4096], root: u64, revision: u64, base: u64, i: u64)
+        requires root <= 1u64 && base <= 4096u64 && i < 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+            page[i] = fixture_byte(root, revision, base + i);
+            fill_page(page, root, revision, base, i + 1u64)
+        }
+        machine done() reaches none {}
+    }
+}
+
+machine create_filter_object(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+    let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    transition h > 0u64 && h < |kernel|::ERROR_BASE {
+        true -> blocks? write_filter(gate, h),
+        _ -> (0u64)
+    }
+    machine write_filter(gate: @|kernel|::Gate, h: u64) -> u64 reaches none blocks? {
+        let exec_type: [u8; 24] = "application/x-executable";
+        let mutable page: [u8; 4096];
+        copy24(@mutable page, @exec_type, 0u64);
+        let sw: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, @page, 24u64);
+        transition sw == 0u64 {
+            true -> blocks? freeze_it(gate, h),
+            _ -> (0u64)
+        }
+    }
+    machine freeze_it(gate: @|kernel|::Gate, h: u64) -> u64 reaches none blocks? {
+        let sf: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+        transition sf == 0u64 { true -> (h), _ -> (0u64) }
+    }
+    machine copy24(dst: @mutable [u8; 4096], src: @[u8; 24], i: u64)
+    requires i <= 24u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(24u64) {
+        transition i < 24u64 { true -> step(dst, src, i), _ -> done() }
+        machine step(dst: @mutable [u8; 4096], src: @[u8; 24], i: u64)
+        requires i < 24u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(24u64) {
+            dst[i] = src[i];
+            copy24(dst, src, i + 1u64)
+        }
+        machine done() reaches none {}
+    }
+}
+
+machine check_status(gate: @|kernel|::Gate, client: @mutable Client, req: @[u64; 8], obj: u64, expected: u64) -> bool
+reaches none blocks? terminates? {
+    let r: ExchangeResult = blocks? call_inline(gate, client, req, obj);
+    transition r {
+        ExchangeResult::Ok { words, object, has_object } -> (words[0u64] == expected),
+        _ -> (false)
+    }
+}
+
+public machine run(gate: @|kernel|::Gate, root: u64) -> u64
+reaches none blocks? terminates? {
+    transition root <= 1u64 {
+        true -> blocks? start(gate, root),
+        _ -> (40u64)
+    }
+
+    machine start(gate: @|kernel|::Gate, root: u64) -> u64
+    requires root <= 1u64
+    reaches none blocks? terminates? {
+        let mutable client: Client;
+        let st: u64 = blocks? open_client(gate, @mutable client);
+        transition st == 0u64 {
+            true -> blocks? step_list(gate, @mutable client, root),
+            _ -> (st)
+        }
+    }
+
+    machine step_list(gate: @|kernel|::Gate, client: @mutable Client, root: u64) -> u64
+    requires root <= 1u64
+    reaches none blocks? terminates? {
+        let r_list: ExchangeResult = blocks? call_inline(gate, client, @packet(|wire|::LIST, 0u64, 0u64, 0u64, 0u64), 0u64);
+        transition r_list {
+            ExchangeResult::Ok { words, object, has_object } -> blocks? check_list(gate, client, root, @words),
+            _ -> (41u64)
+        }
+    }
+
+    machine check_list(gate: @|kernel|::Gate, client: @mutable Client, root: u64, listing: @[u64; 8]) -> u64
+    requires root <= 1u64
+    reaches none blocks? terminates? {
+        let close_ok: bool = blocks? check_status(gate, client, @packet(|wire|::CLOSE, 0u64, 0u64, 0u64, 0u64), 0u64, |abi_user|::INVALID_ARGUMENT);
+        let old: u64 = listing[1u64];
+        transition listing[0u64] == 0u64 && close_ok && old <= 1u64 {
+            true -> blocks? maybe_verify_old(gate, client, root, old),
+            _ -> (42u64)
+        }
+    }
+
+    machine maybe_verify_old(gate: @|kernel|::Gate, client: @mutable Client, root: u64, old: u64) -> u64
+    requires root <= 1u64 && old <= 1u64
+    reaches none blocks? terminates? {
+        transition old == 1u64 {
+            true -> blocks? do_verify_old(gate, client, root, old),
+            _ -> blocks? publish_next(gate, client, root, old, old + 1u64)
+        }
+    }
+
+    machine do_verify_old(gate: @|kernel|::Gate, client: @mutable Client, root: u64, old: u64) -> u64
+    requires root <= 1u64 && old <= 1u64
+    reaches none blocks? terminates? {
+        let v: u64 = blocks? verify_read(gate, client, 1u64, root);
+        transition v == 0u64 {
+            true -> blocks? publish_next(gate, client, root, old, old + 1u64),
+            _ -> (v)
+        }
+    }
+
+    machine publish_next(gate: @|kernel|::Gate, client: @mutable Client, root: u64, old: u64, next: u64) -> u64
+    requires root <= 1u64 && old <= 1u64 && next == old + 1u64
+    reaches none blocks? terminates? {
+        let obj: u64 = blocks? create_fixture_object(gate, root, next);
+        transition obj != 0u64 {
+            true -> blocks? do_publish(gate, client, root, old, next, obj),
+            _ -> (43u64)
+        }
+    }
+
+    machine do_publish(gate: @|kernel|::Gate, client: @mutable Client, root: u64, old: u64, next: u64, obj: u64) -> u64
+    requires root <= 1u64 && old <= 1u64 && next == old + 1u64
+    reaches none blocks? terminates? {
+        let r: ExchangeResult = blocks? call_inline(gate, client, @packet(|wire|::PUBLISH, old, old, 0u64, 8192u64), obj);
+        transition r {
+            ExchangeResult::Ok { words, object, has_object } -> blocks? check_publish(gate, client, root, old, next, obj, @words),
+            _ -> (44u64)
+        }
+    }
+
+    machine check_publish(gate: @|kernel|::Gate, client: @mutable Client, root: u64, old: u64, next: u64, obj: u64, pub_reply: @[u64; 8]) -> u64
+    requires root <= 1u64 && old <= 1u64 && next == old + 1u64
+    reaches none blocks? terminates? {
+        let r_head: ExchangeResult = blocks? call_inline(gate, client, @packet(|wire|::HEAD, 1u64, 0u64, 0u64, 0u64), 0u64);
+        transition r_head {
+            ExchangeResult::Ok { words, object, has_object } -> blocks? check_head_and_refusals(gate, client, root, old, next, obj, pub_reply, @words),
+            _ -> (45u64)
+        }
+    }
+
+    machine check_head_and_refusals(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        root: u64,
+        old: u64,
+        next: u64,
+        obj: u64,
+        pub_reply: @[u64; 8],
+        accepted: @[u64; 8]
+    ) -> u64
+    requires root <= 1u64 && old <= 1u64 && next == old + 1u64
+    reaches none blocks? terminates? {
+        let r_sc1: ExchangeResult = blocks? call_inline(gate, client, @packet_scoped(|wire|::HEAD, 1u64, 0u64, 0u64, 0u64, 1u64, 0u64), 0u64);
+        let ok_sc2: bool = blocks? check_status(gate, client, @packet_scoped(|wire|::HEAD, 1u64, 0u64, 0u64, 0u64, 1u64, 2u64), 0u64, |abi_user|::DENIED);
+        let ok_stale: bool = blocks? check_status(gate, client, @packet(|wire|::PUBLISH, 1u64, old, 0u64, 8192u64), obj, |abi_user|::WOULD_BLOCK);
+        let ok_big: bool = blocks? check_status(gate, client, @packet(|wire|::PUBLISH, 1u64, next, 0u64, |wire|::MAX_BYTES + 1u64), obj, |wire|::TOO_LARGE);
+        let ok_mismatch: bool = blocks? check_status(gate, client, @packet(|wire|::PUBLISH, 1u64, next, 0u64, 8193u64), obj, |abi_user|::INVALID_ARGUMENT);
+        let ok_h1: bool = blocks? check_status(gate, client, @packet_scoped(|wire|::LOOKUP, 0u64, 0u64, 0u64, 0u64, 1u64, 0u64), obj, |abi_user|::DENIED);
+        let ok_h2: bool = blocks? check_status(gate, client, @packet_scoped(|wire|::FILTER, 0u64, 0u64, 0u64, 0u64, 1u64, 0u64), obj, |abi_user|::DENIED);
+        let ok_h3: bool = blocks? check_status(gate, client, @packet_scoped(|wire|::SET_METADATA, 1u64, 0u64, 0u64, 0u64, 1u64, 0u64), obj, |abi_user|::DENIED);
+        let ok_h4: bool = blocks? check_status(gate, client, @packet_scoped(|wire|::METADATA, 2u64, 0u64, 0u64, 0u64, 1u64, 0u64), obj, |abi_user|::DENIED);
+        let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, obj);
+        transition pub_reply[0u64] == 0u64 && pub_reply[1u64] == 1u64 && pub_reply[2u64] == next && pub_reply[3u64] == 8192u64
+            && words_eq(pub_reply, accepted)
+            && matches_words(r_sc1, accepted)
+            && ok_sc2 && ok_stale && ok_big && ok_mismatch
+            && ok_h1 && ok_h2 && ok_h3 && ok_h4 && rel == 0u64 {
+            true -> blocks? check_filter_and_tail(gate, client, root, next, accepted),
+            _ -> (46u64)
+        }
+        machine matches_words(r: ExchangeResult, expected: @[u64; 8]) -> bool reaches none {
+            transition r {
+                ExchangeResult::Ok { words, object, has_object } -> words_eq(@words, expected),
+                _ -> (false)
+            }
+        }
+    }
+
+    machine check_filter_and_tail(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        root: u64,
+        next: u64,
+        accepted: @[u64; 8]
+    ) -> u64
+    requires root <= 1u64 && next <= 2u64
+    reaches none blocks? terminates? {
+        let filt: u64 = blocks? create_filter_object(gate);
+        transition filt != 0u64 {
+            true -> blocks? run_filter(gate, client, root, next, accepted, filt),
+            _ -> (47u64)
+        }
+    }
+
+    machine run_filter(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        root: u64,
+        next: u64,
+        accepted: @[u64; 8],
+        filt: u64
+    ) -> u64
+    requires root <= 1u64 && next <= 2u64
+    reaches none blocks? terminates? {
+        let r_filt: ExchangeResult = blocks? call_inline(gate, client, @packet_scoped(|wire|::FILTER, 1u64, 0u64, 0u64, 24u64, 1u64, 0u64), filt);
+        let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, filt);
+        let r_head2: ExchangeResult = blocks? call_inline(gate, client, @packet(|wire|::HEAD, 1u64, 0u64, 0u64, 0u64), 0u64);
+        let ok_r1: bool = blocks? check_status(gate, client, @packet(|wire|::READ, 1u64, next, 0xffffffffffffffffu64, 1u64), 0u64, |abi_user|::INVALID_ARGUMENT);
+        let ok_r2: bool = blocks? check_status(gate, client, @packet(|wire|::READ, 1u64, next + 1u64, 0u64, 1u64), 0u64, |abi_user|::WOULD_BLOCK);
+        let ok_h2: bool = blocks? check_status(gate, client, @packet(|wire|::HEAD, 2u64, 0u64, 0u64, 0u64), 0u64, |wire|::MISSING);
+        let zeros: [u64; 8];
+        transition rel == 0u64 && matches_words(r_filt, @zeros) && matches_words(r_head2, accepted)
+            && ok_r1 && ok_r2 && ok_h2 {
+            true -> blocks? finish_verify(gate, client, root, next),
+            _ -> (48u64)
+        }
+        machine matches_words(r: ExchangeResult, expected: @[u64; 8]) -> bool reaches none {
+            transition r {
+                ExchangeResult::Ok { words, object, has_object } -> words_eq(@words, expected),
+                _ -> (false)
+            }
+        }
+    }
+
+    machine finish_verify(gate: @|kernel|::Gate, client: @mutable Client, root: u64, next: u64) -> u64
+    requires root <= 1u64 && next <= 2u64
+    reaches none blocks? terminates? {
+        let v: u64 = blocks? verify_read(gate, client, next, root);
+        let ignored: u64 = blocks? close_client(gate, client);
+        transition v == 0u64 {
+            true -> emit_done(gate, next),
+            _ -> (v)
+        }
+        machine emit_done(gate: @|kernel|::Gate, next: u64) -> u64 reaches none {
+            let msg: [u8; 60] = "Cathedral objects: client content and refusal checks passed\n";
+            write_msg(gate, @msg[..]);
+            next
+        }
+    }
+}
