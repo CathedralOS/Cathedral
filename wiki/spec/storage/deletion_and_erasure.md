@@ -10,20 +10,20 @@
 ## Service boundary
 
 Deletion is a storage-service operation with an explicit retention policy, not a
-kernel syscall or a new Omega construct. The conceptual shape is
-`delete(reference, retention_policy)`; this does not freeze a wire encoding or
-source spelling. The caller must have authority over the reference and over any
-requested removal of its retained recovery paths. An address, object number or
-content hash is not that authority.
+kernel syscall or new Omega construct. Conceptually it has the shape
+`delete(reference, retention_policy)`, though this fixes neither wire encoding
+nor source syntax. The caller needs authority over the reference and over any
+requested removal of its retained recovery paths; an address, object number, or
+content hash grants neither.
 
-The operation acts on the specified authorized reference and declared retention
-scope. It does not search for and destroy all occurrences of the same bytes.
-Independent copies remain independent under the
+The operation acts only on the specified authorized reference and its declared
+retention scope. It never searches for and destroys every occurrence of the same
+bytes. Independent copies stay independent under the
 [copy-on-write contract](realms_and_objects.md).
 
 ## Hidden backing and independent ownership
 
-Physical backing is an implementation detail. Two independently owned files may
+Physical backing is an implementation detail. Two independently owned files can
 share immutable bytes without either owner managing or learning that fact:
 
 ```text
@@ -32,90 +32,91 @@ B retains its independent reference -> B remains usable
 last retained consumer releases backing -> backing becomes reclaimable
 ```
 
-A write through A must not change B. Sharing backing grants no additional access,
-and deleting A cannot revoke B. Identical content is not evidence of shared mutable
-identity or permission to operate on another realm. Each reference may carry its
-own access and retention obligations even when physical storage is shared.
+Writing through A never changes B. Sharing backing grants no extra access, and
+deleting A cannot revoke B. Identical bytes never imply shared mutable identity
+or permission to act on another realm. Each reference can carry its own access
+and retention rules even over shared physical storage.
 
-Deduplication need not introduce a user-visible sharing-domain object. Internally
-it must still preserve encryption, authority, retention and funding obligations;
-this decision does not choose a cross-realm key scheme or promise universal
-deduplication. Hash lookup and placement must not become ambient access APIs.
-No new timing-side-channel guarantee is established here.
+Deduplication needs no user-visible sharing-domain object, but internally it
+must still honor encryption, authority, retention, and funding rules. This
+contract neither chooses a cross-realm key scheme nor promises universal
+deduplication. Hash lookup and placement must never become ambient access APIs.
+No new timing-side-channel guarantee is added here.
 
 ## Retention policies and success
 
-The operation distinguishes these promises:
+The operation offers three distinct guarantees:
 
-- **Ordinary deletion:** remove the reference, honoring the applicable realm's
-  history policy. Retained history may deliberately permit recovery. This is not
-  a default promise of cryptographic destruction.
-- **Deletion without history:** additionally remove the managed recovery paths
-  covered by the request. Independently retained copies remain outside its scope.
-  Logical removal does not itself promise immediate physical overwrite or
-  cryptographic destruction of residual storage.
-- **Cryptographic erasure:** additionally make the specified reference's covered
-  cryptographic access and recovery paths unusable. Success requires actual key
-  machinery that enforces this, not merely deleting a directory entry or checking
-  that no visible file points to the bytes.
+- **Ordinary deletion:** remove the reference while honoring the realm's history
+  policy. Retained history may deliberately allow recovery. This does not
+  promise cryptographic destruction.
+- **Deletion without history:** also remove managed recovery paths covered by
+  the request. Independent copies remain outside its scope. Logical removal
+  alone does not promise immediate physical overwrite or cryptographic
+  destruction of residual storage.
+- **Cryptographic erasure:** also render the reference's covered cryptographic
+  access and recovery paths unusable. Success requires real key machinery that
+  enforces this, not just removing a directory entry or checking that no visible
+  file points to the bytes.
 
-These are policy choices at one service boundary, not three unrelated storage
-subsystems. Default history duration and thinning schedules remain separate policy;
-no fixed schedule is ratified here. The service must identify the scope of an
-erasure promise rather than presenting a partial operation as global destruction.
+These are policy options on one service boundary, not three separate storage
+subsystems. Default history durations and thinning schedules belong to separate
+policy; none is fixed here. The service must state the exact scope of an erasure
+promise instead of presenting a scoped operation as global destruction.
 
-An independently owned surviving file is not failure of scoped erasure. Conversely,
-an old managed copy of the erased reference or its key material that still restores
-the covered access path prevents a cryptographic success claim. Managed snapshots,
-recovery records, key backups and cached material must be accounted for within the
-advertised scope. Plaintext or independent copies already obtained outside that
-scope cannot be recalled by deleting this reference.
+An independently owned surviving file does not break scoped erasure. On the
+other hand, if a managed copy of the erased reference or its key material can
+still restore the covered path, the service cannot claim cryptographic success.
+The advertised scope must account for managed snapshots, recovery records, key
+backups, and cached material. Plaintext or independent copies already taken
+outside that scope cannot be recalled by deleting this reference.
 
-If the requested guarantee cannot be provided, the service refuses it explicitly;
-it must not silently downgrade cryptographic erasure to ordinary deletion. It
-must validate support and authority before destructive work, and report any
-uncertain or incomplete completion honestly rather than claiming success.
-Request identity and outcome reconciliation follow the
+If the service cannot uphold the requested guarantee, it must refuse explicitly
+and never silently downgrade cryptographic erasure to ordinary deletion. It must
+check support and authority before destructive work, and report uncertain or
+incomplete results honestly instead of claiming success. Request identity and
+outcome reconciliation follow the
 [storage commit boundary](atomic_batches.md#outcomes-and-retry).
 
 ## Realm encryption is not per-reference erasure
 
-Realm locking/unlocking controls access to encrypted storage. The existing
+Realm locking and unlocking control access to encrypted storage. The
 [realm-sealing design](../../design/part_1_authority/04_secrets_and_keys.md#realm-sealing-envelope-encryption-with-n-wrapped-keys)
-describes a realm data key with multiple wrapped unlock paths. That alone does not
-give every file reference a separately destroyable cryptographic path. Deleting
-one entry while retaining a key able to recover it establishes logical deletion,
-not the stronger promise.
+describes one realm data key with multiple wrapped unlock paths, which by itself
+does not give every file reference a separately destroyable cryptographic path.
+Deleting an entry while keeping a key that can still recover it is logical
+deletion, not cryptographic erasure.
 
-This contract requires the guarantee, not a particular per-file or per-reference
-key hierarchy. A provider without suitable cryptographic machinery rejects that
-policy. Independent owners may retain their own authorized paths to shared
-backing, provided the erased path cannot itself be restored within its scope.
-Erasing an entire realm and erasing one reference are different scopes; neither
-implies authority to destroy another owner's copy.
+This contract requires the guarantee, not a specific per-file or per-reference
+key hierarchy. A provider without the needed key machinery must reject that
+policy. Independent owners may keep their own authorized paths to shared backing
+so long as the erased path cannot be restored within its scope. Erasing a whole
+realm and erasing one reference are different scopes; neither authorizes
+destroying another owner's copy.
 
 ## Retained readers, audit and reclamation
 
 Deletion cannot silently invalidate independently held live readers or retained
-views. Backing remains funded until its actual consumers release it. If a requested
-erasure scope conflicts with a retention obligation the caller cannot remove, the
-service must refuse that guarantee, not destroy the other consumer's storage.
+views. Backing stays funded until its live consumers release it. If a requested
+erasure scope conflicts with a retention obligation the caller cannot remove,
+the service must refuse that guarantee instead of destroying another consumer's
+storage.
 
-[Mandatory change capture](change_watches.md) remains in force. Deleting a file
-does not erase the audit record of its deletion; change records do not themselves
-promise to retain old file bytes. Deleting audit history requires its separate
-administrative authority and policy. Storage reclamation and cryptographic erasure
-are distinct: neither successful deletion nor key destruction implies immediate
-return of physical space.
+[Mandatory change capture](change_watches.md) stays in force. Deleting a file
+never erases the audit record of its deletion, though change records themselves
+need not keep old file bytes. Removing audit history requires its own
+administrative authority and policy. Storage reclamation and cryptographic
+erasure are separate: neither successful deletion nor key destruction guarantees
+immediate return of physical space.
 
 ## Implementation boundary
 
 The [object storage service](../../../source-rs/platform/services/storage/README.md)
-has deletion and bounded reclamation, not this full retention-policy interface or
-cryptographic guarantee. The current Rust implementation does not provide encrypted
-realms or per-reference key destruction. The
+implements deletion and bounded reclamation, not this full retention-policy
+interface or cryptographic erasure. The current Rust implementation has neither
+encrypted realms nor per-reference key destruction. The
 [deletion outcome](../../../TASKS_RUST.md#reference-deletion-and-scoped-erasure)
-tracks the required service behavior and honest unsupported-policy refusal.
-Key hierarchy, persistent encoding and device-specific erasure mechanisms remain
-engineering work; raise concrete new semantic/trust choices in
-[owner questions](../../../OWNER_QUESTIONS.md) if they arise.
+tracks the remaining service behavior and honest refusal of unsupported
+policies. Key hierarchy, persistent encoding, and device-specific erasure are
+engineering work; raise concrete new semantic or trust questions in
+[owner questions](../../../OWNER_QUESTIONS.md).
