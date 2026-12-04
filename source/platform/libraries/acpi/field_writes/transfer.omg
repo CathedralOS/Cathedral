@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Modified normal-Field do_field_write sequencing from rust-osdev/acpi
 // 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5, src/aml/mod.rs:2612.
-// Copyright 2018 Isaac Woods. One detached payload; no provider or AML execution.
+// Copyright 2018 Isaac Woods. Pure transfer state machine; no provider or AML execution.
 use {aml}/field_model.omg;
 use {access}/geometry.omg;
 use {access}/model.omg;
@@ -17,8 +17,8 @@ machine failed_transfer(reason:|transfer_model|::TransferFailure)->|transfer_mod
  transfer
 }
 
-// Admission checks the complete footprint and exact payload before issuing any
-// relative request. Lock-requiring transfers await a future admitted adapter.
+// Check field bounds and payload before issuing any I/O request.
+// Transfers that require a lock are rejected until a lock adapter exists.
 public machine begin(kind:|field_model|::DeclarationKind,field:@|field_model|::Field,region_bytes:u64,size:|integers|::IntegerSize,payload:@[u8;256],length:u64,correlation:u64)->|transfer_model|::WriteTransfer {
  let planned:|model|::PlanResult=|geometry|::plan(kind,field,region_bytes,size);
  transition planned {
@@ -59,9 +59,9 @@ public machine progress(transfer:@|transfer_model|::WriteTransfer)->|transfer_mo
 public machine same_request(a:|transfer_model|::Request,b:|transfer_model|::Request)->bool {
  a.kind==b.kind && a.correlation==b.correlation && a.serial==b.serial && a.chunk==b.chunk && a.offset==b.offset && a.width==b.width && a.value==b.value
 }
-// Rejected kind, identity, duplicate and closed-transfer responses mutate no
-// state. A matching provider failure is accepted and terminal; prior ack counts
-// remain visible and never imply rollback or absence of effects from a failed call.
+// Ignore mismatched, duplicate, or closed-transfer replies without mutating
+// state. Matching provider errors terminate the transfer; prior read/write
+// counts stay visible and never imply rollback or no side effects.
 public machine complete(transfer:@mutable |transfer_model|::WriteTransfer,completion:|transfer_model|::Completion)->|transfer_model|::Acceptance {
  transition transfer.state==|transfer_model|::TransferState::Reading || transfer.state==|transfer_model|::TransferState::Writing {
   true -> active(transfer,completion),
@@ -133,9 +133,8 @@ machine issue_write(transfer:@mutable |transfer_model|::WriteTransfer,previous:|
  transition count<=257 && index<count && index<257 && transfer.issued<514 && transfer.plan.lock==|model|::LockRequirement::NotRequested {
   true -> chunk(transfer,previous,index), _ -> invalid(transfer)
  }
- // The retained plan/payload were admitted once by begin. Reuse the same
- // package-private merge kernel as bulk/single-chunk assembly; do not re-plan
- // the entire field for each acknowledgement.
+ // begin already validated the plan and payload; reuse chunk_value directly
+ // instead of re-planning the field after each reply.
  machine chunk(transfer:@mutable |transfer_model|::WriteTransfer,previous:|model|::Previous,index:u64) {
   let chunk:|model|::Chunk=transfer.plan.chunks[index];
   let composed:|model|::WordResult=|write|::chunk_value(chunk,transfer.plan.update,@transfer.payload,transfer.length,previous);

@@ -1,5 +1,5 @@
-// Boot-stack work entrance: retire authority/backing first, advance one admission,
-// then advance one memory call. No session borrow survives the caller's yield.
+// Boot-stack work: reclaim dead tasks and memory first, advance one task start,
+// then one memory call. No session borrow survives yielding.
 use super::{Config, Frames, Session, arch, lifecycle};
 use crate::user_tasks::execution::timing::{self, Phase as TimedPhase};
 use crate::user_tasks::{Executable, Program, admission::pool::Code};
@@ -15,8 +15,8 @@ pub(super) unsafe fn step(
     // SAFETY: Boot stack, kernel root, exclusive session and IRQs off throughout.
     unsafe {
         lifecycle::reap(session, source);
-        // Collection can surrender the last executable/escrow reference. Settle
-        // those credits below before trying a new admission against its budget.
+        // Reaping can drop the last executable or escrow ref; settle credits
+        // below before checking budget for a new start.
         if !session.deferred.reclaiming()
             && !session.memory.retirement_pending()
             && !session.ipc.memory_retirement_pending()
@@ -42,7 +42,7 @@ pub(super) unsafe fn step(
                         arguments: [role, 0],
                     }
                 }
-                // Spawn reports refusal when the owner retries consumed code.
+                // Spawn refuses if the owner retries already-consumed object code.
                 Code::Admitted => &Program {
                     executable: Executable::Probe(&[]),
                     arguments: [0, 0],
@@ -56,8 +56,8 @@ pub(super) unsafe fn step(
         }
         crate::user_tasks::memory::process(session, source);
     }
-    // A burst may outlive its triggering trap, including when every user blocks.
-    // Continue it before yielding; no new interrupt is required to finish it.
+    // Deferred work can outlive its trap even if all tasks block; keep draining
+    // before yielding so no extra interrupt is needed.
     if session.waits.pending() {
         super::waits::wake(session, arch::ticks());
     }
@@ -71,8 +71,8 @@ pub(super) fn pending(session: &Session) -> bool {
         || session.memory.retirement_pending()
 }
 
-/// A deliberate boot-stack yield may dispatch a user even with pending work.
-/// Its next trap returns to boot; asynchronous idle IRQs must not skip the work.
+/// An explicit boot-stack yield can run a user task even with pending work.
+/// Its next trap returns to boot; idle IRQs must not skip pending work.
 pub(super) fn return_to_boot(pending: bool, from_user: bool, explicit_yield: bool) -> bool {
     pending && (from_user || !explicit_yield)
 }

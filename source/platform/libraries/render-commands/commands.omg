@@ -1,11 +1,9 @@
 use {omega}/language/core/numeric_policy/numeric_policy.omg;
-// MARKII Platform Render Command Stream & Persistent Slot Ring (100% Pure Omega, ZII).
-//
-// Tier 1 platform essentials (Proposal 0003):
-// - Flat, unopinionated, zero-widget-policy command stream
-// - Persistent 3-slot ring (Writable -> SealedRead -> Released) for zero-PTE-churn
-//   frame submission over shared memory (CPU tile renderer today, GPU fences later)
-// - Strict ZII: all-zero bytes = empty command buffer & writable slot ring.
+// MARKII render command stream and persistent 3-slot ring (Proposal 0003).
+// - Flat draw-command stream with no widget policy
+// - 3-slot shared-memory ring (Writable -> SealedRead -> Released) avoids
+//   per-frame map/unmap overhead (CPU tile renderer now, GPU fences later)
+// - Zero-initialized: all-zero bytes form an empty buffer and writable ring.
 
 public const MAGIC: u32 = 0x4D4B_3243u32; // "MK2C"
 public const VERSION: u16 = 1u16;
@@ -66,8 +64,7 @@ requires cmd_count <= 256u32 && glyph_count <= 512u32
     glyphs: [GlyphInstance; 512];
 }
 
-// Persistent 3-slot shared-memory ring (zero per-frame map/unmap PTE churn).
-// ZII: all 3 slots start in SLOT_WRITABLE (0).
+// 3-slot shared-memory ring avoiding per-frame remapping; zero starts all slots SLOT_WRITABLE.
 public data SlotRing
 requires write_idx < 3u32 && active_idx < 3u32
 {
@@ -276,8 +273,7 @@ public machine make_child_surface(surface_handle: u32, dst_x: i32, dst_y: i32, w
 public const SURFACE_COMMAND_SLOT: u64 = 52u64;
 public const SURFACE_CHILD_LINK: u64 = 53u64;
 
-// Encode a 64-byte (8 x u64) matrix surface update packet submitting a sealed
-// SlotRing slot (slot_idx in 0..3) and its bounding rect for matrix/world/surfaces.omg.
+// Encode an 8-word surface packet submitting sealed SlotRing `slot_idx` (0..3) and bounds.
 public machine encode_command_slot_packet(
     epoch: u64,
     surface_name: u64,
@@ -302,8 +298,7 @@ requires slot_idx < 3u32
     words
 }
 
-// Encode a 64-byte (8 x u64) matrix surface update packet forwarding an
-// OP_CHILD_SURFACE placement through matrix/world/surfaces.omg.
+// Encode an 8-word surface packet forwarding an OP_CHILD_SURFACE placement.
 public machine encode_child_link_packet(
     epoch: u64,
     surface_name: u64,
@@ -327,7 +322,7 @@ requires child_handle != 0u64
     words
 }
 
-// Acquire next writable slot in the persistent 3-slot ring (returns 0..2 or 3 on busy).
+// Claim the next writable ring slot (returns 0..2, or 3 if all busy).
 public machine slot_acquire_writable(ring: @mutable SlotRing) -> u32
 ensures result <= 3u32
 {
@@ -346,7 +341,7 @@ ensures result <= 3u32
     }
 }
 
-// Seal a writable slot for compositor/GPU read custody and advance write cursor.
+// Seal a slot for compositor/GPU reading and advance write_idx.
 public machine slot_seal_submit(ring: @mutable SlotRing, slot: u32) -> u64
 requires slot < 3u32
 {
@@ -370,7 +365,7 @@ requires slot < 3u32
     }
 }
 
-// Mark a sealed slot released after CPU tile worker or GPU fence completion.
+// Mark a sealed slot released after the CPU renderer or GPU fence finishes.
 public machine slot_release(ring: @mutable SlotRing, slot: u32)
 requires slot < 3u32
 {

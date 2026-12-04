@@ -1,7 +1,7 @@
-// Storage authority and lifecycle. Child requests resume in children; exchange
-// is the sole receiver per source; reads retains scoped internal results until
-// their launch continuation takes them. Blocking owner/startup operations temporarily
-// use synchronous, which drives that same exchange rather than reading around it.
+// Storage connections and lifecycle. `children` resumes child requests,
+// `exchange` is the sole receiver per source, and `reads` holds internal reads
+// until a launch consumes them. Blocking owner/startup calls use `synchronous`,
+// which drives the same exchange rather than bypassing it.
 use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {protocol}/storage/scope.omg;
@@ -24,13 +24,11 @@ use storage/synchronous.omg;
 use storage/reads.omg;
 
 public const SOURCES: u64 = 2u64;
-// The link that carries the parent's storage connection; under a parent the
-// children's one source, source zero, travels over it.
+// Link index for the parent's storage connection (serves child source 0 when nested).
 public const UPSTREAM: u64 = 2u64;
-// A child may acquire storage long after admission; its listener's handshake
-// window is the child's lifetime.
+// Children may open storage long after startup, so allow a lifetime handshake window.
 public const OPENING_TICKS: u64 = 0x3fffffffffffffffu64;
-// Supplied provider links make this instance the storage root; nothing else does.
+// Only pre-supplied provider links make this matrix the storage root.
 public machine discover(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
     let first: u64 = |link|::at(gate, 0u64);
     let second: u64 = |link|::at(gate, 1u64);
@@ -44,7 +42,7 @@ public machine discover(gate: @|kernel|::Gate, context: @mutable |shared_state|:
         context.store.handles[1] = second;
     }
 }
-// The parent's storage connection, acquired from its broker at startup.
+// Connect to the parent's storage endpoints acquired at startup.
 public machine connect_upstream(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, sender: u64, receiver: u64) -> u64
  reaches none blocks? terminates? {
     let status: u64 = blocks? |connection_main|::connect(gate, @mutable context.store.links[2], sender, receiver,
@@ -68,7 +66,7 @@ public machine owner(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
     let reply: [u64; 8] = blocks? decide(gate, context, now, frame);
     blocks? |server_main|::reply(gate, @mutable context.owner, @reply)
 }
-// Only the root reports failed sources; a nested matrix's one source is its parent.
+// Only the root reports failed sources; nested matrices use only their parent.
 machine decide(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> [u64; 8] reaches none blocks? terminates? {
     let status: bool = frame.payload[0] == |matrix|::STORAGE_STATUS && |geometry|::zeros_from(@frame.payload, 1u64);
     transition {
@@ -109,10 +107,8 @@ machine granting(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
     let status: u64 = blocks? bind(gate, context, now, slot, source, subtree);
     error(status)
 }
-// Bind a child's live storage connection to a source and scope. The binding
-// also re-establishes the source's link, so one made after provider
-// replacement connects to the fresh incarnation; under a parent it learns
-// this matrix's own binding again.
+// Bind a child's storage slot to a source and scope, reconnecting the source
+// link (for replaced providers) or re-querying the parent's binding first.
 public machine bind(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, source: u64, subtree: u64) -> u64
  reaches none requires slot <= 4u64 blocks? terminates? {
     let available: u64 = available(context);
@@ -143,8 +139,8 @@ public machine bind(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
         0u64
     }
 }
-// The matrix's own read of a whole object over its first source: the sealed
-// program behind a launch. `stamp` narrows a child's launch to its realm.
+// Read a whole object from source 0 (for example, a launch image); `stamp`
+// scopes child launches to their realm.
 public machine read_object(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, object: u64, stamp: u64) -> |storage|::Outcome
  reaches none blocks? terminates? {
     let mutable words: [u64; 8];
@@ -156,8 +152,7 @@ public machine read_object(gate: @|kernel|::Gate, context: @mutable |shared_stat
         _ -> (failed(|kernel|::DENIED))
     }
 }
-// One request of this matrix's own over its first source with no scope of its
-// own: a listing of its realm.
+// Send an unscoped matrix request over source 0 (such as listing the realm).
 public machine request(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, words: [u64; 8]) -> |storage|::Outcome
  reaches none blocks? terminates? {
     let request: [u64; 8] = words;
@@ -166,8 +161,7 @@ public machine request(gate: @|kernel|::Gate, context: @mutable |shared_state|::
         _ -> (failed(|kernel|::DENIED))
     }
 }
-// This matrix's own binding: the store's root at the storage root, or the
-// parent's report, learnt now if it has not been.
+// Ensure this matrix knows its storage binding (no-op at root; query parent once).
 public machine learn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     transition {
         context.store.root -> (0u64),
@@ -176,8 +170,7 @@ public machine learn(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
         _ -> (|kernel|::PEER_CLOSED)
     }
 }
-// The sources children may be bound to: both provider links at the root, the
-// parent's one connection beneath it.
+// Number of bindable sources: 2 at root, 1 under a parent, 0 otherwise.
 machine available(context: @|shared_state|::State) -> u64 {
     transition {
         context.store.root -> (SOURCES),
@@ -185,22 +178,20 @@ machine available(context: @|shared_state|::State) -> u64 {
         _ -> (0u64)
     }
 }
-// Revocation is local: the stale scope simply stops authorizing.
+// Revoke locally; the stale scope immediately stops matching requests.
 machine revoking(context: @mutable |shared_state|::State, slot: u64) -> [u64; 8] requires slot <= 4u64 {
     let ignored: u64 = |scopes|::revoke(@mutable context.store.scopes, slot);
     ok()
 }
-// Make the source current: connect or reconnect its link at the root, or
-// learn this matrix's binding from the parent.
+// Reconnect the source link at root, or re-query our binding from the parent.
 machine refresh(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, source: u64) -> u64 reaches none requires source <= 1u64 blocks? terminates? {
     transition context.store.root {
         true -> blocks? |binding|::relink(gate, context, now, source),
         _ -> blocks? |synchronous|::inform(gate, context, now)
     }
 }
-// Serve an admitted child's storage connection from the pair admission
-// retained. A slot's previous listener was closed; a fresh one keeps only
-// the incarnation count, so no old binding or ticket can match the new child.
+// Start a child's storage listener using the endpoints from startup. Keeps only
+// the previous incarnation count so stale bindings or tickets cannot match.
 public machine listen(context: @mutable |shared_state|::State, slot: u64, now: u64) -> u64 requires slot <= 4u64 {
     let sender: u64 = context.slots[slot].storage.sender;
     let receiver: u64 = context.slots[slot].storage.receiver;
@@ -212,7 +203,7 @@ public machine listen(context: @mutable |shared_state|::State, slot: u64, now: u
     context.store.listeners[slot].incarnation = incarnation;
     |server_main|::begin(@mutable context.store.listeners[slot], sender, receiver, |time|::after(now, OPENING_TICKS), true)
 }
-// The child is gone: drop its listener and binding.
+// Cancel pending work and close the listener and scope for a retiring child.
 public machine retire(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     blocks? |children|::cancel(gate, context, slot);
     blocks? |server_main|::close(gate, @mutable context.store.listeners[slot]);
@@ -225,8 +216,8 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
         |time|::Tick::Failed { code } -> (code)
     }
     machine current(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
-        // Receive only into free child slots, then resume the accepted queue.
-        // An arrival cannot grab a link just freed behind an older waiter.
+        // Accept into free slots first, then advance queued requests so new
+        // arrivals cannot jump ahead of older waiters.
         blocks? |children|::receive(gate, context, now);
         blocks? |children|::advance(gate, context, now);
         blocks? |reads|::step(gate, context, now);

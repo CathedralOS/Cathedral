@@ -1,6 +1,6 @@
-// An explicitly admitted consumer sees one masked crop of the right Notes.
-// Admission selects authority; requests authenticates IPC; progress pins the
-// acknowledged source scene before another publication can replace its readers.
+// Authorized consumer captures one masked crop of the right Notes pane.
+// Setup assigns rights, handlers check IPC, and progress pins the
+// acknowledged scene before a later publish replaces its readers.
 use super::*;
 use cathedral_matrix::capture::{Lease, Participant, Plan, Rect as Crop, Source};
 use cathedral_platform_contracts::capture as wire_capture;
@@ -83,8 +83,8 @@ impl Capture {
         world: &mut World,
         server: &mut Server,
     ) -> Result<(), Error> {
-        // Stop execution before withdrawing services or images it can still use.
-        // Keep custody if cancellation or collection is refused.
+        // Stop child before revoking services or images it still uses.
+        // Keep ownership if cancel or wait fails.
         if let Some(child) = self.child.as_ref() {
             child.task.cancel()?;
             child.task.wait()?;

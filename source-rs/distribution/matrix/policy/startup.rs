@@ -1,4 +1,4 @@
-//! Local startup recovery decisions in source/distribution/matrix/service/children/startup/main.omg.
+//! Startup recovery rules from source/distribution/matrix/service/children/startup/main.omg.
 #[derive(Default)]
 pub struct State {
     words: [u64; 5],
@@ -23,7 +23,7 @@ pub enum Picker {
     Exhausted,
 }
 impl State {
-    /// Returns whether a failed selected user must relinquish the entered state.
+    /// Returns true if a failed selected user must leave the entered state.
     pub fn retired(&mut self, role: Role, failed: bool, context: Context) -> bool {
         self.apply(
             0,
@@ -37,15 +37,15 @@ impl State {
             ],
         ) == 1
     }
-    /// Count an admission attempt and return the stock picker's display mode.
+    /// Counts a start attempt and returns the picker's display mode.
     pub fn picker_started(&mut self) -> u64 {
         self.apply(1, [0; 6])
     }
-    /// The host observed failed admission/placement with the picker already gone.
+    /// Records a failed start or placement after the picker closed.
     pub fn selection_failed(&mut self, owner_recovers: bool) {
         self.apply(2, [owner_recovers.into(), 0, 0, 0, 0, 0]);
     }
-    /// An explicit workspace configuration failed its initial background admission.
+    /// Records that a workspace's initial background launch failed.
     pub fn background_failed(&mut self) {
         self.apply(3, [0; 6]);
     }

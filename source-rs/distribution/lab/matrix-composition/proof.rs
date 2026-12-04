@@ -1,4 +1,4 @@
-//! Test local-only views, source authority and replacement on actual processes.
+//! Tests local-only views, source permissions, and task replacement on real processes.
 use super::*;
 use cathedral_kernel_contracts::user as abi;
 use cathedral_platform_contracts::input;
@@ -7,7 +7,7 @@ use cathedral_user_runtime::{
     task::{Child, Launch, Port},
 };
 
-/// The owner's control link; a slot tag in the high word relays through that peer.
+/// Owner control link; a slot tag in the high word relays through that peer.
 struct Lab {
     owner: Owner,
     matrix: Child,
@@ -19,7 +19,7 @@ impl Lab {
         }
         match self.owner.try_call(words) {
             Ok(reply) => reply,
-            // A dead matrix explains itself through its exit status.
+            // A dead matrix reports its cause via its exit status.
             Err(error) => panic!(
                 "matrix call {words:?} failed: {error:?}; matrix outcome {:?}",
                 self.matrix.wait_until(time::after(300).unwrap())
@@ -43,7 +43,7 @@ fn start() -> (Child, Lab) {
         Launch::at(3).unwrap(),
     ];
     let child = Launch::at(0).unwrap().spawn_tree(0, &[], &loans).unwrap();
-    // Only the matrix owns the children's admission and control authority now.
+    // Only the matrix owns child launch and control rights now.
     assert!(loans[0].spawn(0).is_err());
     assert!(Port::at(1).is_err());
     let owner = Owner::connect(Port::at(0).unwrap().connect().unwrap());
@@ -154,7 +154,7 @@ pub fn run() -> u64 {
     input_model(&mut lab);
     #[cfg(feature = "omega-matrix")]
     delegation(&mut lab, &mut views);
-    // Repeated replacement exercises retained-endpoint teardown and channel reuse.
+    // Repeated replacement tests endpoint teardown and channel reuse.
     for _ in 0..16 {
         assert_eq!(lab.owner([wire::STOP, 1, 0, 0, 0, 0, 0, 0]), [0; 8]);
         assert_eq!(lab.owner([wire::SPAWN, 1, 0, 0, 0, 0, 0, 0]), [0; 8]);
@@ -162,8 +162,8 @@ pub fn run() -> u64 {
         assert_eq!(lab.view(0), views[0]);
         assert_eq!(lab.view(2), views[2]);
     }
-    // Reclaim fully retained and partially transferred offers repeatedly. A VIEW
-    // round trip proves each fixture reached its deliberately interrupted stage.
+    // Repeatedly reclaim full and partial offers; a VIEW round trip confirms
+    // each child reached its intended stop point.
     for _ in 0..16 {
         for mode in [1, 2] {
             assert_eq!(lab.owner([wire::STOP, 2, 0, 0, 0, 0, 0, 0]), [0; 8]);
@@ -175,7 +175,7 @@ pub fn run() -> u64 {
     matrix.cancel().unwrap();
     matrix.wait().unwrap();
     lab.owner.close();
-    // Entire subtree death returns all three loans; a new matrix can own them again.
+    // Subtree death returns all three loans so a new matrix can take them.
     let (matrix, mut lab) = start();
     assert_eq!(lab.view(2)[2], 300);
     matrix.cancel().unwrap();
@@ -187,10 +187,10 @@ pub fn run() -> u64 {
     0
 }
 
-/// Surfaces on the Omega matrix: allowance ranges, child-local names, clipping
-/// and translation, refusals, frame demand, visibility and retirement through
-/// replacement. The proof-only owner words above 900 read the last presented
-/// packet, count flushed erasures and drive the owner side of demand.
+/// Surfaces on the Omega matrix: limits, child-local names, clipping and
+/// translation, refusals, frame demand, visibility, and teardown on restart.
+/// Proof-only owner opcodes > 900 read the last packet, count erasures, and
+/// drive owner frame demand.
 #[cfg(feature = "omega-matrix")]
 fn surfaces(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
     const LAST_PRESENTED: u64 = 900;
@@ -208,7 +208,7 @@ fn surfaces(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
             [0; 8]
         );
     }
-    // Twelve virtual surfaces are fully allotted; a fifth rank has no room.
+    // All 12 virtual surfaces are assigned; a fifth rank will not fit.
     assert_eq!(
         lab.owner([wire::SURFACE_LIMIT, 0, 5, 0, 0, 0, 0, 0]),
         wire::error(abi::NO_MEMORY)
@@ -232,7 +232,7 @@ fn surfaces(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
     }
     assert_eq!(lab.call(Some(2), create(0)), wire::error(abi::NO_MEMORY));
     assert_eq!(lab.call(Some(2), info), [0, 4, 4, 0, 0, 0, 0, 0]);
-    // Paint near the corner: clipped to the view, then offset by the third region.
+    // Paint near the corner: clipped to the view, then offset to region 3.
     assert_eq!(
         lab.call(Some(2), [wire::PAINT, epoch, 1, 290, 190, 50, 50, 0x123456]),
         [0; 8]
@@ -265,8 +265,8 @@ fn surfaces(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
         [wire::ERASE, 1, 10, 0, 0, 0, 0, 0]
     );
     assert_eq!(lab.call(Some(2), info), [0, 4, 3, 0, 0, 0, 0, 0]);
-    // Frame demand: the owner's request shows in the poll until the source
-    // acknowledges that ticket; a stale ticket is refused on both sides.
+    // Frame demand: owner request shows in poll until acknowledged; stale
+    // tickets fail on both sides.
     assert_eq!(poll(lab)[4] & (wire::FRAME_REQUESTED | wire::NO_FRAMES), 0);
     assert_eq!(poll(lab)[4] >> wire::SURFACE_BITS, 4);
     assert_eq!(
@@ -305,7 +305,7 @@ fn surfaces(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
         lab.call(Some(2), [wire::FRAME_DEMAND, epoch, 0, 0, 0, 0, 0, 0]),
         [0, epoch, 0, 0, 0, 0, 0, 0]
     );
-    // Hidden: no demand and no visible output, with the same view and names.
+    // Hidden: no demand or visible output, while keeping the view and names.
     assert_eq!(lab.owner([VISIBLE, 2, 0, 0, 0, 0, 0, 0]), [0; 8]);
     assert_ne!(poll(lab)[4] & wire::NO_FRAMES, 0);
     assert_eq!(wire::poll_view(poll(lab)), views[2]);
@@ -319,7 +319,7 @@ fn surfaces(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
     );
     assert_eq!(lab.owner([VISIBLE, 2, 1, 0, 0, 0, 0, 0]), [0; 8]);
     assert_eq!(poll(lab)[4] & wire::NO_FRAMES, 0);
-    // Replacement retires every surface and the allowance; the owner reissues it.
+    // Replacement clears all surfaces and limits; the owner reassigns them.
     assert_eq!(lab.owner([ERASED, 0, 0, 0, 0, 0, 0, 0]), [0; 8]);
     assert_eq!(lab.owner([wire::STOP, 2, 0, 0, 0, 0, 0, 0]), [0; 8]);
     assert_eq!(lab.owner([wire::SPAWN, 2, 0, 0, 0, 0, 0, 0]), [0; 8]);
@@ -342,11 +342,10 @@ fn surfaces(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
     assert_eq!(&views[2][2..4], &[300, 200]);
 }
 
-/// The input model on the Omega matrix: owner-registered groups and channels,
-/// keyboard selection, the directory and descriptions a recipient may observe,
-/// retirement that waits for every recipient, bounded producer grants, capacity
-/// limits and cursor preferences. The proof-only owner word 906 resolves the
-/// cursor a local stream currently presents.
+/// Input model on the Omega matrix: owner groups and channels, focus selection,
+/// recipient directories and descriptions, retirement waiting on all recipients,
+/// bounded producer grants, capacity caps, and cursor preferences. Proof-only
+/// owner opcode 906 resolves the active cursor for a local stream.
 #[cfg(feature = "omega-matrix")]
 fn input_model(lab: &mut Lab) {
     use cathedral_platform_contracts::input::description::{self, Description};
@@ -357,7 +356,7 @@ fn input_model(lab: &mut Lab) {
     }
     let views = [0, 1, 2].map(|slot| lab.view(slot));
     let epoch = |slot: usize| views[slot][1];
-    // Owner-registered names are local to this world and never reused.
+    // Owner names are local to this world and never repeat.
     let group = created(lab.owner([wire::INPUT_GROUP_CREATE, 0, 0, 0, 0, 0, 0, 0]));
     let channel = created(lab.owner([wire::INPUT_CHANNEL_CREATE, group, 0, 0, 0, 0, 0, 0]));
     assert_eq!(
@@ -381,7 +380,7 @@ fn input_model(lab: &mut Lab) {
         [0; 8]
     );
     assert_eq!(&lab.next(2, epoch(2))[2..6], &[wire::POINTER, 20, 50, 0]);
-    // Keys follow the group's selection; the press selected the third region.
+    // Keys follow the group's focus; the press selected region 3.
     let key = |state: u64| {
         [
             wire::INPUT_KEY,
@@ -401,8 +400,8 @@ fn input_model(lab: &mut Lab) {
             &[wire::KEY, input::ENTER as u64, state as u64]
         );
     }
-    // INPUT_SELECT moves the selection to the first region without a pointer;
-    // the old target sees its queued keys cancelled.
+    // INPUT_SELECT moves focus to region 1 without a pointer; the old target
+    // gets CANCEL_KEYS.
     assert_eq!(
         lab.owner([wire::INPUT_SELECT, group, 4, 0, 0, 0, 0, 0]),
         wire::error(abi::DENIED)
@@ -424,7 +423,7 @@ fn input_model(lab: &mut Lab) {
         );
     }
     assert_eq!(lab.next(2, epoch(2))[2], wire::NONE);
-    // The directory shows each recipient only its own names, one revision per membership.
+    // Directory shows each recipient only its own names, with one revision per change.
     let directory = |lab: &mut Lab, slot: u64, revision: u64, after: u64| {
         lab.call(
             Some(slot),
@@ -457,7 +456,7 @@ fn input_model(lab: &mut Lab) {
         wire::error(abi::DENIED)
     );
     assert_eq!(directory(lab, 1, 0, 0), [0, epoch(1), 1, 0, 0, 0, 0, 0]);
-    // Retirement waits for every recipient; the group cannot go before its channel.
+    // Retirement waits for every recipient; the group stays until its channel drains.
     assert_eq!(
         lab.owner([wire::INPUT_CHANNEL_RETIRE, channel, 0, 0, 0, 0, 0, 0]),
         [0; 8]
@@ -511,7 +510,7 @@ fn input_model(lab: &mut Lab) {
         lab.owner([wire::INPUT_GROUP_RELEASE, fresh, 0, 0, 0, 0, 0, 0]),
         [0; 8]
     );
-    // A producer grant: private channels in a private group, by generation.
+    // Producer grant: private channels in a private group, tracked by generation.
     let info = [wire::PRODUCER_INFO, 0, 0, 0, 0, 0, 0, 0];
     assert_eq!(lab.call(Some(0), info), wire::error(abi::DENIED));
     let grant = |slot: u64, count: u64, rights: u64| {
@@ -627,7 +626,7 @@ fn input_model(lab: &mut Lab) {
     ] {
         assert_eq!(lab.call(Some(0), bad), wire::error(abi::DENIED));
     }
-    // The focus right let that press select; keys follow it.
+    // PRODUCER_FOCUS let that press select focus; keys follow it.
     let producer_key = |generation: u64, state: u64| {
         [
             wire::PRODUCER_KEY,
@@ -647,7 +646,7 @@ fn input_model(lab: &mut Lab) {
             &[wire::KEY, input::ENTER as u64, state as u64, 0, 2, 2]
         );
     }
-    // Without that right a producer delivers pointer events but never selects.
+    // Without PRODUCER_FOCUS, a producer sends pointer events without changing focus.
     assert_eq!(lab.owner(grant(1, 1, 0)), [0; 8]);
     assert_eq!(
         lab.call(Some(1), info),
@@ -669,7 +668,7 @@ fn input_model(lab: &mut Lab) {
     );
     assert_eq!(lab.call(Some(1), pointer(1, 1, 20, 50, 0)), [0; 8]);
     assert_eq!(&lab.next(0, epoch(0))[2..6], &[wire::POINTER, 20, 50, 0]);
-    // Release retires the held channel; capacity returns only as recipients drain.
+    // Release retires the channel; capacity returns only as recipients drain it.
     assert_eq!(
         lab.call(Some(0), [wire::PRODUCER_RELEASE, 1, 0, 0, 0, 0, 0, 0]),
         [0; 8]
@@ -687,7 +686,7 @@ fn input_model(lab: &mut Lab) {
         &lab.next(2, epoch(2))[2..],
         &[wire::GROUP_RETIRED, 0, 0, 0, 0, 2]
     );
-    // Owner revocation ends a grant the same way; the next registration reaps its group.
+    // Owner revoke ends a grant the same way; the next create reaps its group.
     assert_eq!(
         lab.owner([wire::INPUT_PRODUCER_REVOKE, 1, 0, 0, 0, 0, 0, 0]),
         [0; 8]
@@ -699,8 +698,8 @@ fn input_model(lab: &mut Lab) {
         [0; 8]
     );
     assert_eq!(lab.call(Some(0), info), wire::error(abi::DENIED));
-    // Capacity limits are the recipient's own ceiling; the cursor preference
-    // follows the pointer's current target.
+    // Capacity sets the recipient's own cap; cursor preference follows the
+    // pointer's current target.
     let fresh = created(lab.owner([wire::INPUT_GROUP_CREATE, 0, 0, 0, 0, 0, 0, 0]));
     assert_eq!(
         &lab.next(0, epoch(0))[2..],
@@ -778,12 +777,11 @@ fn input_model(lab: &mut Lab) {
     );
 }
 
-/// Delegated authority on the Omega matrix: the layout controller moves every
-/// live view under one validated arrangement, the owner's placement snapshot
-/// reissues the controller's view to its replacement, a management grant lets
-/// one child observe and terminate a sibling's exact task, and launch receipts
-/// stay local to the endpoint that recorded them. Owner words 907 to 913 are
-/// proof-only orchestration; the management and launch words are the platform's.
+/// Delegated rights on the Omega matrix: a layout controller moves all live
+/// views at once, an owner placement snapshot restores the controller's view on
+/// restart, a management grant lets one child inspect and stop a sibling, and
+/// launch receipts stay local to the recording endpoint. Owner opcodes 907..=913
+/// are proof helpers; management and launch opcodes are platform protocol.
 #[cfg(feature = "omega-matrix")]
 fn delegation(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
     const GRANT_LAYOUT: u64 = 907;
@@ -796,8 +794,8 @@ fn delegation(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
     let row = |index: u64, y: u64, height: u64| [LAYOUT_ROW, index, 0, y, 300, height, 0, 0];
     let apply = |epoch: u64| [LAYOUT_APPLY, epoch, 0, 0, 0, 0, 0, 0];
     *views = [0, 1, 2].map(|slot| lab.view(slot));
-    // Swap the first two regions. Nothing moves without the owner's grant, under
-    // another slot or epoch, or when any rectangle fails to fit.
+    // Swap the first two regions. Moves fail without a grant, on another slot
+    // or epoch, or if any rectangle overflows.
     for (index, y) in [(0, 200), (1, 0), (2, 400)] {
         assert_eq!(lab.call(Some(0), row(index, y, 200)), [0; 8]);
     }
@@ -821,8 +819,8 @@ fn delegation(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
     );
     assert_eq!(lab.call(Some(0), row(1, 0, 200)), [0; 8]);
     assert_eq!(lab.call(Some(0), apply(views[0][1])), [0; 8]);
-    // Unchanged extents keep every view; the pointer now finds the second peer
-    // at the top. The first sample only unblocks the source's interrupted hold.
+    // Unchanged sizes keep every view; the pointer now hits peer 2 at the top.
+    // The first sample only clears the source's interrupted hold.
     assert_eq!(lab.view(0), views[0]);
     assert_eq!(lab.view(1), views[1]);
     for _ in 0..2 {
@@ -833,7 +831,7 @@ fn delegation(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
     }
     assert_eq!(&lab.next(1, views[1][1])[2..6], &[wire::POINTER, 20, 50, 0]);
     assert_eq!(lab.next(0, views[0][1])[2], wire::NONE);
-    // A shrunk third region changes only that view's epoch.
+    // Shrinking region 3 bumps only its view epoch.
     assert_eq!(lab.call(Some(0), row(2, 400, 150)), [0; 8]);
     assert_eq!(lab.call(Some(0), apply(views[0][1])), [0; 8]);
     let shrunk = lab.view(2);
@@ -844,8 +842,8 @@ fn delegation(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
     assert_eq!(lab.call(Some(0), apply(views[0][1])), [0; 8]);
     views[2] = lab.view(2);
     assert_eq!(&views[2][2..4], &[300, 200]);
-    // Only the live controller's placed, backed view can be captured; its
-    // replacement receives exactly that view, its surface range and the grant.
+    // Only the live controller's placed view can be saved; its replacement
+    // gets that exact view, surface range, and layout grant.
     assert_eq!(lab.owner([PLACEMENT, 1, 0, 0, 0, 0, 0, 0]), [0; 8]);
     assert_eq!(
         lab.owner([PLACEMENT, 0, 0, 0, 0, 0, 0, 0]),
@@ -867,8 +865,8 @@ fn delegation(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
     );
     assert_eq!(lab.call(Some(0), apply(views[0][1])), [0; 8]);
     assert_eq!(lab.view(1), views[1]);
-    // Management: a grant lets one child observe and terminate a sibling's
-    // exact task. Tickets follow the task, not the slot, and die with the grant.
+    // Management: lets one child observe and stop a sibling's exact task.
+    // Tickets follow the task, not the slot, and end with the grant.
     let task = [wire::MANAGED_TASK, 0, 0, 0, 0, 0, 0, 0];
     let terminate = |ticket: u64| [wire::TERMINATE_TASK, ticket, 0, 0, 0, 0, 0, 0];
     assert_eq!(lab.call(Some(0), task), wire::error(abi::DENIED));
@@ -908,8 +906,8 @@ fn delegation(lab: &mut Lab, views: &mut [wire::Packet; 3]) {
         [0; 8]
     );
     assert_eq!(lab.call(Some(0), task), wire::error(abi::DENIED));
-    // Launch receipts stay local to the endpoint that recorded them and follow
-    // the exact child; a replacement connection starts counting afresh.
+    // Launch receipts stay local to the endpoint and track the exact child; a
+    // new connection starts counting over.
     let status = |receipt: u64| [wire::LAUNCH_STATUS, receipt, 0, 0, 0, 0, 0, 0];
     assert_eq!(lab.call(Some(1), status(1)), wire::error(abi::DENIED));
     assert_eq!(

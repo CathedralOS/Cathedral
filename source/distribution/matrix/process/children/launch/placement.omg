@@ -1,5 +1,5 @@
-// After admission, place and publish the child, or describe the failure.
-// launch/completion retains refusal while lifecycle collects the failed child.
+// Place and activate a newly started child, or return the failure status.
+// launch/completion holds the error while lifecycle reaps the failed child.
 use {omega}/language/core/nat.omg;
 use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
@@ -16,7 +16,7 @@ use workspace.omg;
 use selection.omg;
 use {connections}/presentation.omg;
 
-// The ranks the policy allotted or the slot's standing count; then the owner's placement.
+// Assign surface ranks from the launch plan or slot policy, then place the child.
 public machine place(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, requester: u64, incarnation: u64, slot: u64, object: u64) -> |presentation|::Submission
  reaches none requires requester <= 4u64 && slot <= 4u64 blocks? terminates? {
     let standing: u64 = context.policies[slot].surfaces;
@@ -47,8 +47,8 @@ machine positioned(gate: @|kernel|::Gate, context: @mutable |shared_state|::Stat
         _ -> failed(gate, context, slot, 10u64, status)
     }
 }
-// In a workspace an app joins the catalogue and becomes the active one; a
-// scene that cannot switch takes the new app back down.
+// Add workspace apps to the catalogue and switch to them; fail the launch if
+// the scene switch cannot start.
 machine presented(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, requester: u64, incarnation: u64, slot: u64, object: u64) -> |presentation|::Submission
  reaches none requires requester <= 4u64 && slot <= 4u64 blocks? terminates? {
     let tick: |time|::Tick = |time|::read(gate, context.clock);
@@ -81,7 +81,7 @@ machine failed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, s
     let words: [u64; 8] = unplaced(gate, context, slot, stage, status);
     |presentation|::Submission::Answer { words: words }
 }
-// Called only after the scene barrier releases its backing and identities.
+// Finish launch after the scene update completes and releases its locks.
 public machine finish(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) -> [u64; 8] reaches none {
     let requester: u64 = |bounds|::child_slot(context.launch.requester);
     let incarnation: u64 = context.launch.incarnation;
@@ -102,7 +102,7 @@ machine settled_control(gate: @|kernel|::Gate, context: @mutable |shared_state|:
     }
 }
 machine done_now() {}
-// The requester's receipt names its latest launch on this connection.
+// Record the child task and return a launch receipt to the requester.
 machine receipt(context: @mutable |shared_state|::State, requester: u64, incarnation: u64, slot: u64) -> [u64; 8] requires requester <= 4u64 && slot <= 4u64 {
     let child: u64 = context.slots[slot].task;
     let recorded: |launches|::Recorded = |launches|::record(@mutable context.observations, requester, incarnation, child);
@@ -117,15 +117,11 @@ machine launched(slot: u64, receipt: u64) -> [u64; 8] {
     words[2] = receipt;
     words
 }
-// Sibling stacking puts slot zero at the bottom of the allowance and slot one
-// at the top; a desktop app takes the ranks the policy allotted at the lowest
-// free base above the background's.
-// In a workspace an app takes the stock surface preference over the ranks it
-// was allotted (a host with descendants may have the spare ones), trying each
-// count from the preferred one down to the allotment at the lowest free base
-// below the launcher's ranks. Under this matrix's own login the user takes
-// its standing count from the bottom, below the picker; elsewhere the owner's
-// standing count holds.
+// Assign surface ranks by mode:
+// - Workspace desktop: try counts from preferred down to allotted at the lowest
+//   free base above the background (1) and below the launcher's top ranks.
+// - Local login: give the user its slot-policy count from rank 0 (below picker).
+// - Siblings: slot 0 takes bottom ranks, slot 1 takes top ranks.
 machine range_for(context: @mutable |shared_state|::State, slot: u64, standing: u64, allotted: u64, allowance: u64) -> u64 requires slot <= 4u64 {
     let demand: |surfaces|::Demand = |surfaces|::Demand { requested: allotted, ceiling: standing, has_descendants: |bounds|::descendant_count(context.launch.plan.descendants) != 0u64,
         explicit_profile: context.launch.plan.profiled, backed: allowance };
@@ -175,7 +171,7 @@ machine range_for(context: @mutable |shared_state|::State, slot: u64, standing: 
         }
     }
 }
-// The launcher's ranks at the top of a workspace's allowance.
+// Top surface ranks reserved for the workspace launcher.
 const LAUNCHER_RANKS: u64 = 8u64;
 machine error(code: u64) -> [u64; 8] {
     let mutable words: [u64; 8];

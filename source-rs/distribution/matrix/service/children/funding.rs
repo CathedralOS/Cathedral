@@ -1,6 +1,6 @@
-//! Fund a local admission or a live child's request through its immediate owner.
-//! Kernel transfers are atomic per edge. An upstream grant remains ours until
-//! reused or subtree teardown, even if a later downstream transfer is refused.
+//! Funds a local launch or a live child's request through its immediate owner.
+//! Kernel transfers are atomic per edge; an upstream grant stays ours until
+//! reused or torn down, even if a later downstream transfer fails.
 use super::*;
 use cathedral_matrix::funding::{Grant as Funding, shortfall};
 use cathedral_user_runtime::{resources, task};
@@ -17,8 +17,8 @@ fn available() -> Result<[u64; 5], Error> {
     ])
 }
 
-/// Stock policy: bounded growth for programs admitted with descendant capacity.
-/// A declaration supplies initial demand, never this permission or its ceiling.
+/// Stock policy: bounded growth for tasks started with child-slot capacity.
+/// Declarations give initial demand, never this permission or its ceiling.
 pub(super) fn policy(funded: [u64; 5]) -> Option<Funding> {
     (funded[3] != 0).then(|| Funding {
         funded,
@@ -28,8 +28,8 @@ pub(super) fn policy(funded: [u64; 5]) -> Option<Funding> {
 
 pub(super) fn ensure(parent: &mut Parent, needed: [u64; 5]) -> Result<(), Error> {
     let mut needed = needed;
-    // This process must still receive code and replacement images after lending
-    // to a child. Admission funding cannot consume the forwarding path itself.
+    // Keep reader headroom to receive code and replacement images after lending
+    // to a child; launch funding must not starve the forwarding path.
     if needed[1] != 0 {
         needed[1] += 256;
     }
@@ -64,8 +64,8 @@ impl Children {
             time::storage_sample("funding-policy-refused", &delta);
             return Ok(wire::error(abi::NO_MEMORY));
         };
-        // Transport errors retire this matrix via its service entrance; never
-        // reuse a stream with an unknown late reply. Policy refusals are packets.
+        // Transport errors shut down this matrix so we never reuse a stream
+        // with an unknown late reply. Policy refusals return error packets.
         if let Err(error) = ensure(parent, delta) {
             if error.0 == abi::NO_MEMORY as i64 || error.0 == abi::DENIED as i64 {
                 return Ok(wire::error(abi::NO_MEMORY));
@@ -74,8 +74,8 @@ impl Children {
         }
         let mut result = resources::grow(launch, delta);
         if result == Err(Error(abi::NO_PROCESS_CAPACITY as i64)) && delta[3] != 0 {
-            // A retired picker can leave free slots below this child's ordering
-            // boundary. Request additional capacity once; expose no slot IDs.
+            // A stopped picker can leave free slots below this child's ordering
+            // limit. Ask the parent for extra slots once; hide slot IDs.
             let mut extra = [0; 5];
             extra[3] = delta[3];
             match parent.request_funding(extra) {

@@ -1,18 +1,18 @@
-//! Executable capabilities use process-local non-reused names, never catalogue indices.
-//! Code comes from a boot template, admitted any number of times, or from a
-//! sealed memory object the kernel holds a reference on, admitted once.
+//! Executable handles use process-local, non-reused names, never catalog indices.
+//! Code comes either from a boot template (started any number of times) or from a
+//! sealed memory object pinned by a kernel reference (started once).
 use alloc::vec::Vec;
 use cathedral_kernel_contracts::user as abi;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Code {
-    /// A boot-supplied image by catalogue position.
+    /// Boot-supplied image by catalog index.
     Template(usize),
-    /// A sealed object by region, entered with `role` as its first argument.
-    /// The kernel's read reference keeps the object's frames alive and unaliased
-    /// by writers until the launch is admitted or released.
+    /// Sealed object by region, entered with `role` as its first argument.
+    /// The kernel read reference keeps its frames alive and unaliased by
+    /// writers until the launch starts or is released.
     Object { region: usize, role: u64 },
-    /// An object image already admitted: no code authority remains, so the
-    /// launch cannot be spawned again from frames that may have been reclaimed.
+    /// Object image already started: no code right remains, so this launch
+    /// cannot run again from frames that may have been reclaimed.
     Admitted,
 }
 #[derive(Clone, Copy)]
@@ -32,7 +32,7 @@ impl Executables {
         entries.resize(count, [None; abi::MAX_LAUNCHES]);
         Ok(Self { entries })
     }
-    /// A template is granted once per holder; object grants are each distinct.
+    /// Each template is granted once per holder; object grants are distinct.
     pub fn find(&self, owner: usize, template: usize) -> Option<u64> {
         self.entries[owner]
             .iter()
@@ -61,8 +61,7 @@ impl Executables {
             .map(|g| g.code)
             .ok_or(abi::BAD_HANDLE)
     }
-    /// Consume a single-use grant: the kernel reference it carries moves to the
-    /// launch that reserved it.
+    /// Consumes a single-use grant, moving its kernel reference to the reserving launch.
     pub fn take(&mut self, owner: usize, name: u64) -> Result<Code, u64> {
         let slot = self.entries[owner]
             .iter_mut()
@@ -78,8 +77,7 @@ impl Executables {
             .map(|g| g.name)
             .ok_or(abi::BAD_HANDLE)
     }
-    /// Retire every grant. Returns the regions whose kernel references the
-    /// caller must drop, one entry per unreserved object grant.
+    /// Drops all grants and returns regions whose kernel references the caller must release.
     pub fn close(&mut self, owner: usize) -> [Option<usize>; abi::MAX_LAUNCHES] {
         let mut held = [None; abi::MAX_LAUNCHES];
         for (slot, grant) in self.entries[owner].iter_mut().enumerate() {

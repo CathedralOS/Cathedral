@@ -5,17 +5,15 @@ use {runtime}/time.omg;
 use {shared}/presentation.omg;
 use {connections}/responses.omg;
 use {shared}/report.omg;
-// Requests over the children's owner controls, one pending per child.
-// Owner words routed to a child: the first hop above the operation names the
-// slot, as the stock control policy decodes it; the word goes on with the hop
-// removed, and the child's reply, or the deadline the policy set, answers the
-// owner. The owner's LOSS surveys every child under the stock lifecycle
-// policy: each is asked what stopping it would lose, and the survey answers
-// whether anything might be. A sibling's close of a child asks that child the
-// same, and stops it only if it answered that nothing would be lost. Missing,
-// malformed, busy or late answers never count as permission. A late reply is
-// drained without an answer, and the slot takes no further request until it
-// has been.
+// Manages requests over child owner-control connections (at most one pending
+// per child):
+// - Routed owner commands: strip the top slot hop, forward to the child, and
+//   relay the reply (or TIMED_OUT past deadline) back to the owner.
+// - Owner LOSS survey: query every live child and report whether stopping any
+//   might lose work.
+// - Sibling close: query the target with LOSS and stop it only on a clean
+//   nothing-to-lose reply; missing, malformed, busy, or late replies refuse.
+// Late replies are drained silently before the slot accepts another request.
 use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {shared}/state.omg as shared_state;
@@ -29,13 +27,13 @@ use {policy}/requests/control/operation.omg;
 use {policy}/children/control/main.omg as children_control_main;
 use lifecycle.omg;
 
-// What a pending request's answer settles.
+// Pending forward request kinds.
 const OWNER_WORD: u64 = 0u64;
 const LOSS_QUESTION: u64 = 1u64;
 const CLOSE_QUESTION: u64 = 2u64;
-// The clean LOSS answer was accepted; the exact requester waits for collection.
+// Clean LOSS accepted; waiting to reap the child before replying to the requester.
 const CLOSE_COLLECT: u64 = 3u64;
-// How long a child has to say what stopping it would lose.
+// Deadline (in ticks) for a child to answer LOSS.
 const LOSS_TICKS: u64 = 100u64;
 
 public machine routed(op: u64) -> bool {
@@ -73,7 +71,7 @@ machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, no
             _ -> blocks? reply(gate, context, error(|kernel|::PEER_CLOSED))
         }
     }
-    // The hop this matrix consumed comes off; deeper hops move down for the child.
+    // Strip this matrix's hop and shift deeper hops down for the child.
     machine sending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, words: [u64; 8], slot: u64, ticks: u64) -> u64
  reaches none requires slot <= 4u64 && ticks < 0x8000000000000000u64 blocks? terminates? {
         let mutable request: [u64; 8] = words;
@@ -92,7 +90,7 @@ machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, no
         0u64
     }
 }
-// Each pending word's reply, or its deadline, answers the owner.
+// Advance pending requests on all child owner-control connections.
 public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     blocks? slot_step(gate, context, 0u64, now);
     blocks? slot_step(gate, context, 1u64, now);
@@ -105,16 +103,15 @@ machine slot_step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State
     transition {
         !context.forwards[slot].live -> done(),
         context.forwards[slot].purpose == CLOSE_COLLECT -> blocks? collected_close(gate, context, slot),
-        // LOSS only reads child state. Actual reclamation must still wait for
-        // the retained scene backing; an ordinary repaint is no loss barrier.
+        // LOSS only queries child state; close waits for any active scene update.
         context.presentation_work.active && context.forwards[slot].purpose == CLOSE_QUESTION -> done(),
         !context.slots[slot].live -> blocks? answered(gate, context, slot, error(|kernel|::PEER_CLOSED)),
         _ -> blocks? receive(gate, context, slot, now)
     }
 }
 machine receive(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) reaches none requires slot <= 4u64 blocks? terminates? {
-    // A reply already queued when a scene barrier lifts is not fresh permission.
-    // Settle the expired question first, then drain its response without effects.
+    // Check deadline before reading so a stale queued reply after a scene update
+    // times out and drains without taking effect.
     blocks? pending(gate, context, slot, now);
     let reply: |connection_main|::Reply = blocks? |connection_main|::poll(gate, @mutable context.controls[slot], now);
     transition reply {
@@ -143,8 +140,7 @@ machine stray_endpoint(gate: @|kernel|::Gate, context: @mutable |shared_state|::
     let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
     blocks? answered(gate, context, slot, error(|kernel|::IO_ERROR));
 }
-// Past the deadline the owner hears TIMED_OUT; the child's reply is drained
-// when it comes.
+// Report TIMED_OUT past deadline and mark the slot late to drain the reply.
 machine pending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     let due: bool = |time|::reached(now, context.forwards[slot].deadline);
     transition due && !context.forwards[slot].late {
@@ -169,7 +165,7 @@ machine responding(gate: @|kernel|::Gate, context: @mutable |shared_state|::Stat
     context.forwards[slot].late = false;
     blocks? settled(gate, context, slot, forward, words);
 }
-// The answer settles what the request was for; a late answer is drained later.
+// Deliver the response for the request's purpose.
 machine settle(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, words: [u64; 8]) reaches none requires slot <= 4u64 blocks? terminates? {
     let forward: |shared_state|::Forward = context.forwards[slot];
     blocks? settled(gate, context, slot, forward, words);
@@ -193,7 +189,7 @@ machine respond_to(gate: @|kernel|::Gate, context: @mutable |shared_state|::Stat
     let payload: [u64; 8] = words;
     let status: u64 = blocks? |server_main|::reply_to(gate, @mutable context.owner, issued, @payload);
 }
-// A clean answer is a reply that reports nothing it would lose.
+// Treat only [0, 0, ...] as NothingToLose.
 machine answer_of(words: [u64; 8]) -> |children_control_main|::LossAnswer {
     transition words[0] == 0u64 && words[1] == 0u64 {
         true -> (|children_control_main|::LossAnswer::NothingToLose),
@@ -201,7 +197,7 @@ machine answer_of(words: [u64; 8]) -> |children_control_main|::LossAnswer {
     }
 }
 
-// The owner's LOSS: ask every child at once, then answer once all have.
+// Start an owner LOSS survey across all live children.
 public machine survey(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     let busy: bool = context.surveying || busy(context) || changing(context);
     let started: bool = |children_control_main|::begin_survey(busy, @mutable context.survey);
@@ -238,8 +234,8 @@ public machine survey(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
         blocks? concluded(gate, context)
     }
 }
-// These operations can replace children or their selected scene. Plain
-// images and cursor updates cannot, so they need not serialize a loss survey.
+// Operations that can replace children or switch scenes block a loss survey;
+// plain content updates do not.
 machine changing(context: @|shared_state|::State) -> bool {
     |bounds|::frame_count(context.frame_count) != 0u64 || context.launch.phase != 0u64
         || (context.presentation_work.active && context.presentation_work.operation != |presentation|::SceneOperation::Content)
@@ -271,7 +267,7 @@ machine surveyed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
     let recorded: bool = |children_control_main|::record_answer(@mutable context.survey, slot, answer);
     let status: u64 = blocks? concluded(gate, context);
 }
-// Only a boolean aggregate crosses the boundary: no child, draft or count.
+// Return only a boolean aggregate (0 or 1), hiding per-child details.
 machine concluded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
     let changed: bool = changing(context) || !same_members(context, 0u64);
     let conclusion: |children_control_main|::SurveyConclusion = |children_control_main|::finish_survey(@context.survey, changed);
@@ -292,9 +288,8 @@ machine concluded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State
     }
 }
 
-// A sibling asks to close `target`: ask it what it would lose; its answer
-// decides, and the requester's reply waits with it. False when the question
-// could not be put, which refuses the close.
+// Handle a sibling close request by querying `target` with LOSS and holding
+// the requester's reply until it answers or is reaped.
 public machine close(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, target: u64, requester: u64, request: |server_main|::Ticket) -> u64
  reaches none requires target <= 4u64 blocks? terminates? {
     transition {
@@ -310,7 +305,7 @@ public machine close(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
         }
     }
 }
-// The child goes only if it answered that nothing would be lost.
+// Retire the child only if it reported nothing to lose; otherwise reply BUSY.
 machine closed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, forward: |shared_state|::Forward, answer: |children_control_main|::LossAnswer) reaches none requires slot <= 4u64 blocks? terminates? {
     let decision: |children_control_main|::CloseDecision = |children_control_main|::decide_close(false, answer);
     transition {
@@ -341,15 +336,14 @@ machine collected_close(gate: @|kernel|::Gate, context: @mutable |shared_state|:
         blocks? reply_requester(gate, context, forward, error(0u64));
     }
 }
-// A pipelined requester may already have another answer in its outbox. Keep
-// this close ticket until responses can take custody; never silently drop it.
+// Hold the close reply until the requester's outbox is free; never drop it.
 machine requester_ready(context: @|shared_state|::State, forward: |shared_state|::Forward) -> bool {
     transition forward.requester < 5u64 {
         true -> available(context, forward.requester, forward.request),
         _ -> (true)
     }
     machine available(context: @|shared_state|::State, requester: u64, request: |server_main|::Ticket) -> bool requires requester <= 4u64 {
-        // A replacement's outbox cannot keep an obsolete close ticket alive.
+        // Ignore outbox state if a replacement child now owns this slot.
         !|deferred|::matches(@context.slots[requester].listener, request)
             || !context.answers[requester].active
     }
@@ -364,7 +358,7 @@ machine reply_requester(gate: @|kernel|::Gate, context: @mutable |shared_state|:
         let status: u64 = blocks? |responses|::send(gate, context, requester, request, payload);
     }
 }
-// Ask a child's owner control what stopping it would lose.
+// Send LOSS to a child's owner control.
 machine question(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, purpose: u64, requester: u64, request: |server_main|::Ticket) -> bool
  reaches none requires slot <= 4u64 blocks? terminates? {
     let mutable words: [u64; 8];
@@ -399,7 +393,7 @@ machine cleared(context: @mutable |shared_state|::State, slot: u64) requires slo
     let empty: |shared_state|::Forward;
     context.forwards[slot] = empty;
 }
-// Whether any routed word is in flight.
+// True if any child has an in-flight forwarded request.
 public machine busy(context: @|shared_state|::State) -> bool {
     pending_mask(context, 0u64, 0u64) != 0u64
 }
@@ -418,8 +412,7 @@ machine slot_watch(context: @|shared_state|::State, slot: u64, set: @mutable |wa
     }
 }
 machine collected_watch(context: @|shared_state|::State, slot: u64, set: @mutable |waiting|::Set, now: u64) requires slot <= 4u64 {
-    // The outbox may have cleared after forward::step this turn. The owed
-    // close answer must not wait for some unrelated future input to wake us.
+    // Wake immediately if the outbox cleared after forward::step this turn.
     transition context.forwards[slot].live && !context.retire_after_present[slot]
         && requester_ready(context, context.forwards[slot]) {
         true -> |waiting|::expire_by(set, now),
@@ -446,9 +439,7 @@ machine available_watch(context: @|shared_state|::State, slot: u64, set: @mutabl
         }
     }
 }
-// Host-authenticated facts for the stock decision: the owner itself asks, no
-// loss survey or launch is in flight, storage relays complete within a turn,
-// and the slots pending a routed word, occupied or standing are counted.
+// Build current slot masks and host flags for the control-policy decision.
 machine facts_of(context: @|shared_state|::State) -> |operation|::Facts {
     |operation|::Facts { owner: true, loss: false, launching: false, storing: false,
         occupied: occupied_mask(context, 0u64, 0u64), unavailable: 0u64, pending: pending_mask(context, 0u64, 0u64),

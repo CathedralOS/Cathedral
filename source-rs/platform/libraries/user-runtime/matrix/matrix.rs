@@ -1,11 +1,11 @@
-// Matrix startup connections: parent admission builds them, child entry reads them.
-// These names describe local connections, never global services or disk locations.
-// Parent construction and rollback: admission/admission.rs. Children load this view.
+// Matrix startup connections: parent builds them, child loads them.
+// Handles name local channels, never global services or disk paths.
+// Parent setup and rollback: admission/admission.rs.
 use crate::{Error, abi, ipc::Handle, services::Wake, task::Environment};
 pub use cathedral_platform_contracts::imports;
 
-/// Typed view of a version-1 matrix environment with optional persistence.
-/// An absent storage endpoint is not a dummy connection returning errors.
+/// Typed view of a v1 matrix environment with optional storage.
+/// Missing storage is `None`, never a dummy endpoint that fails calls.
 pub struct OptionalConnections {
     pub interaction: (Handle, Handle),
     pub wake: Wake,

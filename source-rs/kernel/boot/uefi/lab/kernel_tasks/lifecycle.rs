@@ -1,4 +1,4 @@
-//! Admission, allocation-failure rollback, stale IDs and live-peer stress.
+//! Task creation, allocation-failure rollback, stale IDs, and live-peer stress.
 
 use crate::console::Console as SerialPort;
 use crate::{heap::HEAP, memory::PreparedMemory};
@@ -21,8 +21,8 @@ pub fn exercise(memory: &mut PreparedMemory, console: &mut SerialPort) {
     // SAFETY: Boot CPU owns the initialized heap; no session is active.
     let heap = unsafe { HEAP.used() };
     let frames = memory.frames.allocated();
-    // The first stack requires 16 data + 3 table frames. Fail at every allocation
-    // boundary, including after some leaves or only intermediate tables exist.
+    // The first stack needs 16 data + 3 table frames. Fail at every allocation
+    // step, including after partial leaf or intermediate-table allocations.
     for budget in 0..19 {
         let config = Config {
             task_limit: 2,
@@ -34,12 +34,12 @@ pub fn exercise(memory: &mut PreparedMemory, console: &mut SerialPort) {
             unsafe { kernel_tasks::run(&mut memory.frames, config, &[never_run]) }.unwrap_err();
         assert_eq!(error, SpawnError::OutOfFrames);
         assert_eq!(memory.frames.allocated(), frames);
-        // SAFETY: Failed admission returned after complete teardown.
+        // SAFETY: Failed start returned after full teardown.
         assert_eq!(unsafe { HEAP.used() }, heap);
     }
-    // Also roll back an already admitted first task when the second cannot fit.
+    // Roll back the first task too when the second does not fit.
     assert_eq!(
-        // SAFETY: Serialized boot context; neither task runs before admission completes.
+        // SAFETY: Serialized boot context; neither task runs before both start.
         unsafe {
             kernel_tasks::run(
                 &mut memory.frames,
@@ -62,8 +62,8 @@ pub fn exercise(memory: &mut PreparedMemory, console: &mut SerialPort) {
     )
     .ok();
 
-    // The first two stacks consume 36 frames; fail partway through a third while
-    // an existing non-yielding peer remains alive. Rollback must preserve its tree.
+    // Two stacks use 36 frames; fail partway through a third while a
+    // non-yielding peer runs. Rollback must leave the peer's tree intact.
     reset();
     // SAFETY: Owned mappings/allocator, boot context with interrupts masked.
     let stats = unsafe {
@@ -84,7 +84,7 @@ pub fn exercise(memory: &mut PreparedMemory, console: &mut SerialPort) {
     // SAFETY: Failed spawns and live tasks have all been reclaimed.
     assert_eq!(unsafe { HEAP.used() }, heap);
 
-    // Repeated sessions also prove callback/context teardown is complete.
+    // Repeated runs also verify full callback and context teardown.
     for _ in 0..2 {
         reset();
         // SAFETY: Owned mappings and reclaiming allocator, sole CPU, IRQs masked.
@@ -140,7 +140,7 @@ fn frame_failure() {
         kernel_tasks::sleep(1);
         assert!(PEER_PROGRESS.load(Ordering::Acquire) > progress);
         assert_eq!(kernel_tasks::allocated_frames(), frames);
-        // SAFETY: Peer allocations are stable, failed admission has rolled back.
+        // SAFETY: Peer allocations are stable; failed start rolled back.
         assert_eq!(unsafe { HEAP.used() }, heap);
     }
     DONE.store(true, Ordering::Release);
@@ -148,8 +148,8 @@ fn frame_failure() {
 
 fn heap_failure() {
     use core::alloc::{GlobalAlloc, Layout};
-    // Keep the free list inside the allocations, independent of heap size. Fragments below
-    // 256 bytes cannot hold a task context (its floating state alone is 512).
+    // Store the free list inside the allocations regardless of heap size.
+    // 256-byte chunks cannot fit a task context (floating state alone is 512).
     let layout = Layout::from_size_align(256, 16).unwrap();
     let mut blocks: *mut u8 = core::ptr::null_mut();
     let frames = kernel_tasks::allocated_frames();
@@ -181,7 +181,7 @@ fn never_run() {
 fn survivor() {
     let retained: Vec<u64> = (0..512).map(|i| i ^ 0x55aa).collect();
     PEER_READY.store(true, Ordering::Release);
-    // Deliberately never yields: controller and children require timer preemption.
+    // Never yields: controller and children must rely on timer preemption.
     while !DONE.load(Ordering::Acquire) {
         PEER_PROGRESS.fetch_add(1, Ordering::Relaxed);
         core::hint::black_box(&retained);

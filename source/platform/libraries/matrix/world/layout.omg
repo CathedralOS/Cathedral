@@ -1,17 +1,16 @@
 use {omega}/language/core/nat.omg;
 use children.omg;
-// An explicit controller grant permits geometry changes inside this world only.
-// All geometry is validated before any child changes; key masks, revoked views,
-// surface allowances and process identities stay authoritative. The owner's
-// placement snapshot reissues one child's captured view to its replacement; it
-// is never a child-visible capability.
+// Lets the owner-designated controller rearrange child rectangles in this world.
+// Validates all rectangles before changing any child; key masks, revoked views,
+// surface budgets, and process IDs remain owned by the matrix. Placement
+// snapshots restore a replaced controller's view and are never exposed to children.
 use {protocol}/main.omg;
 use level.omg;
 use geometry.omg;
 use surfaces.omg;
 
-// An owner-held proposal. Preparing and previewing it change no grants, routes
-// or retained content. Commit revalidates every captured binding.
+// Pending layout proposal. Preparing and previewing mutate no world state;
+// commit rechecks every captured binding.
 public data Proposal [copy]
 requires self.controller <= 4u64 {
     parent: |geometry|::Grant;
@@ -95,11 +94,10 @@ public machine commit(world: @mutable |level|::World, proposal: @Proposal) -> u6
         _ -> (|main|::DENIED)
     }
 }
-// A changed extent retires the old surface names after acceptance. Stage empty
-// draws first so a late cancellation can restore those names. Apps redraw under
-// fresh grants after commit. Offset-only moves retain their names and translate
-// existing content. Restoration always
-// replays the still-authoritative old World.
+// Resized slots retire old surface names on commit, so preview sends blank
+// draws first and keeps names alive if cancelled; apps redraw after commit.
+// Position-only moves keep names and shift existing content. Restoring always
+// replays the unchanged World.
 public machine preview(world: @|level|::World, proposal: @Proposal, slot: u64, rank: u64, restoring: bool) -> |surfaces|::Retained
     requires slot <= 4u64 && rank <= 63u64 {
     let changed: bool = ((proposal.changed >> slot) & 1u64) != 0u64;
@@ -151,7 +149,7 @@ requires self.slot <= 4u64 && self.surfaces <= 64u64 && self.surface_base <= 64u
     surfaces: u64;
     surface_base: u64;
 }
-// The owner chooses the controller; a child cannot grant this to itself.
+// Assign the layout controller; only the owner can grant this.
 public machine grant(world: @mutable |level|::World, slot: u64, incarnation: u64) -> u64 {
     transition slot < world.slots && slot < 5u64 && incarnation != 0u64 {
         true -> granted(world, slot, incarnation),
@@ -167,8 +165,7 @@ public machine allowed(world: @|level|::World, slot: u64, incarnation: u64, epoc
     let bound: bool = |level|::binding_matches(world, slot, incarnation, epoch);
     slot < 5u64 && |geometry|::plus(slot, 1u64) == world.controller && world.controller_incarnation == incarnation && bound
 }
-// Owner-held snapshot of the controller's current view; nothing when the slot
-// is not the live controller or has no placed, backed view.
+// Snapshot the live controller's placed view, or return an empty Placement.
 public machine placement(world: @|level|::World, slot: u64, incarnation: u64) -> Placement {
     transition slot < 5u64 {
         true -> checked(world, slot, incarnation),
@@ -194,8 +191,8 @@ machine none() -> Placement { let saved: Placement; saved }
 public machine parent_matches(world: @|level|::World, saved: Placement) -> bool {
     |geometry|::same_grant(world.parent, saved.parent) && |geometry|::valid_grant(world.parent) && world.authority == saved.authority
 }
-// Reissue only the captured view. Sibling scenes, epochs, focus, input and
-// surface allowance are untouched; a changed ancestor grant refuses.
+// Restore only the saved view without affecting siblings; rejects if the parent
+// grant changed.
 public machine restore(world: @mutable |level|::World, saved: Placement, incarnation: u64, controls_layout: bool) -> u64 {
     let matches: bool = parent_matches(world, saved);
     transition saved.captured && matches && incarnation != 0u64 && saved.slot < world.slots
@@ -218,8 +215,8 @@ public machine restore(world: @mutable |level|::World, saved: Placement, incarna
         }
     }
 }
-// Apply a whole arrangement at once, validated before any child changes.
-// Revocation is not undone by moving the remaining live views.
+// Validate every rectangle, then apply all layout changes at once. Moving live
+// views never undoes an earlier revocation.
 public machine layout(world: @mutable |level|::World, slot: u64, incarnation: u64, epoch: u64, rects: @[|geometry|::Rect; 5]) -> u64 {
     let permitted: bool = allowed(world, slot, incarnation, epoch);
     let valid: bool = all_fit(world, rects, 0u64);
@@ -258,7 +255,7 @@ machine all_fit(world: @|level|::World, rects: @[|geometry|::Rect; 5], index: u6
         }
     }
 }
-// Inside the parent. A valid rectangle keeps both sums far below overflow.
+// Check that rect fits inside the parent; valid rects cannot overflow.
 machine fits(world: @|level|::World, rect: |geometry|::Rect) -> bool {
     |geometry|::valid_rect(rect) && |geometry|::plus(rect.x, rect.width) <= world.parent.width
         && |geometry|::plus(rect.y, rect.height) <= world.parent.height

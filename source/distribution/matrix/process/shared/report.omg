@@ -1,7 +1,6 @@
 use {omega}/language/core/nat.omg;
 use {runtime}/time.omg;
-// Startup diagnostics on the console, worded as the Rust host's lines so the
-// boot harness can key on them.
+// Console startup logs matching the Rust host format expected by the boot harness.
 use {runtime}/kernel.omg;
 
 public machine handoff_held(gate: @|kernel|::Gate) reaches none {
@@ -79,8 +78,8 @@ public machine picker_restored(gate: @|kernel|::Gate) reaches none {
     let text: [u8; 64] = "Cathedral matrix: local picker restored\n                        ";
     line(gate, @text);
 }
-// Each line is a 64-byte literal written through its first newline in one
-// console write; the spaces after the newline only fill the literal.
+// Write a 64-byte string literal up to its first newline in one console call
+// (trailing spaces only pad the fixed array).
 machine line(gate: @|kernel|::Gate, text: @[u8; 64]) reaches none {
     let mutable words: [u64; 8];
     transition { _ -> pack(gate, text, @mutable words, 0u64) }
@@ -101,9 +100,8 @@ machine line(gate: @|kernel|::Gate, text: @[u8; 64]) reaches none {
         let status: u64 = |kernel|::Kernel::write(gate, words, bytes);
     }
 }
-// A child's retirement on the console: its slot, then the exit's variant and
-// code in hex (1 returned, 2 fault with 2a address and 2b instruction,
-// 3 cancelled, 4 failed).
+// Log a child exit in hex: slot, kind (1 return, 2 fault + 2a addr + 2b rip,
+// 3 cancel, 4 fail), and code.
 public machine child(gate: @|kernel|::Gate, slot: u64, kind: u64, value: u64) reaches none {
     let text: [u8; 24] = "Cathedral matrix: child ";
     let mutable words: [u64; 8];
@@ -129,10 +127,9 @@ public machine child(gate: @|kernel|::Gate, slot: u64, kind: u64, value: u64) re
         let status: u64 = |kernel|::Kernel::write(gate, words, 60u64);
     }
 }
-// Where a child's admission from an image stands: the slot, then the stage
-// (0 admitted, 1 declaration, 2 fit, 3 image grant, 4 reservation, 5 admission, 6
-// binding, 7 funding, 8 release, 9 surface ranks, 10 placement, 11 activation)
-// and the code in hex.
+// Log launch progress in hex: slot, stage (0 started, 1 decl, 2 fit, 3 image,
+// 4 reserve, 5 spawn, 6 bind, 7 fund, 8 release, 9 ranks, 10 place, 11 activate),
+// and status code.
 public machine launch_stage(gate: @|kernel|::Gate, slot: u64, stage: u64, code: u64) reaches none {
     let text: [u8; 25] = "Cathedral matrix: launch ";
     let mutable words: [u64; 8];
@@ -158,15 +155,14 @@ public machine launch_stage(gate: @|kernel|::Gate, slot: u64, stage: u64, code: 
         let status: u64 = |kernel|::Kernel::write(gate, words, 61u64);
     }
 }
-// Funding on the console, in hex: what this matrix asks its owner for, as
-// private pages, reader pages, channels, slots and frames; and why it refused a
-// child's request (1 past the grant's ceiling, 2 not covered upstream, 3 the
-// kernel refused the growth), with the child's slot.
+// Log funding requests in hex (private pages, reader pages, channels, slots,
+// frames) and child refusals by slot and reason (1 over limit, 2 upstream
+// denied, 3 kernel denied).
 public machine funding_asked(gate: @|kernel|::Gate, delta: [u64; 5]) reaches none {
     let text: [u8; 24] = "Cathedral matrix: fund  ";
     funding_vector(gate, @text, delta);
 }
-// The root cannot ask an owner: expose the exact missing dimension on refusal.
+// Root has no owner to ask; log the missing funding amounts on refusal.
 public machine funding_shortfall(gate: @|kernel|::Gate, delta: [u64; 5]) reaches none {
     let text: [u8; 24] = "Cathedral matrix: lack  ";
     funding_vector(gate, @text, delta);
@@ -218,8 +214,7 @@ public machine funding_refused(gate: @|kernel|::Gate, slot: u64, reason: u64) re
         let status: u64 = |kernel|::Kernel::write(gate, words, 37u64);
     }
 }
-// The matrix's own use in hex: private pages, reader pages and channels, as
-// the lab sizes a manifest from the console.
+// Log this matrix's own usage in hex (private pages, reader pages, channels).
 public machine budget(gate: @|kernel|::Gate) reaches none {
     let mutable record: [u64; 8];
     let status: u64 = |kernel|::Kernel::resource_budget(gate, @mutable record);
@@ -250,9 +245,8 @@ public machine budget(gate: @|kernel|::Gate) reaches none {
         let status: u64 = |kernel|::Kernel::write(gate, words, 40u64);
     }
 }
-// This matrix's account once a child's subtree is gone, in hex: the slot, the
-// private and reader pages and frames still charged, and the launch slots
-// free. A soak compares these across cycles, so a leak shows as drift.
+// Log post-reap resource totals in hex (slot, private/reader pages, frames,
+// free launch slots) so soak tests catch leaks as drift.
 public machine reclaimed(gate: @|kernel|::Gate, slot: u64) reaches none {
     let mutable budget: [u64; 8];
     let mutable physical: [u64; 8];
@@ -293,7 +287,7 @@ public machine reclaimed(gate: @|kernel|::Gate, slot: u64) reaches none {
         let status: u64 = |kernel|::Kernel::write(gate, words, 50u64);
     }
 }
-// Four hex digits of a count below 65536.
+// Format a u16-range count as 4 hex digits.
 machine short(words: @mutable [u64; 8], start: u64, value: u64, digit: u64) requires start <= 60u64 && digit <= 4u64 terminates by digit -> |nat|::Nat::IncreasingTo(4u64) {
     transition digit < 4u64 {
         true -> nibble(words, start, value, digit, (value >> (12u64 - 4u64 * digit)) & 15u64),
@@ -311,8 +305,8 @@ machine short(words: @mutable [u64; 8], start: u64, value: u64, digit: u64) requ
         transition { _ -> short(words, start, value, digit + 1u64) }
     }
 }
-// A storage link this matrix retired, which source and why, in hex: a
-// parent's link (2) cannot be remade, so its loss ends this matrix's storage.
+// Log a closed storage link and error in hex; losing the parent link (2) ends
+// storage for this matrix.
 public machine storage_lost(gate: @|kernel|::Gate, link: u64, code: u64) reaches none {
     let text: [u8; 31] = "Cathedral matrix: storage lost ";
     let mutable words: [u64; 8];
@@ -336,7 +330,7 @@ public machine storage_lost(gate: @|kernel|::Gate, link: u64, code: u64) reaches
         let status: u64 = |kernel|::Kernel::write(gate, words, 50u64);
     }
 }
-// A child's launch this matrix refused, with the code in hex.
+// Log a refused child launch and its error code in hex.
 public machine launch_refused(gate: @|kernel|::Gate, code: u64) reaches none {
     let text: [u8; 33] = "Cathedral matrix: launch refused ";
     let mutable words: [u64; 8];
@@ -391,12 +385,10 @@ public machine selection_cancelled(gate: @|kernel|::Gate) reaches none {
     line(gate, @text);
 }
 
-// Sparse control diagnostics: startup stamp, event, child slot, value.
-// Events: 0 survey refusal (1 selection, 2 frames, 3 survey, 4 forwarding,
-// 5 recovery, 6 launch); 1 LOSS sent; 2 reply status; 3 reply loss word; 4 expiry;
-// 5 aggregate loss; 6 close refusal; 7 process cleanup reason.
-// Events 8/9: child request dispatched/queued (value is its opcode).
-// Startup stamps correlate logs in one boot; they are not process authority.
+// Log control events: boot stamp (log correlation only), event ID, slot, value.
+// Events: 0 survey refused (1 select, 2 frames, 3 survey, 4 forward, 5 recovery,
+// 6 launch), 1 LOSS sent, 2 reply status, 3 reply loss, 4 timeout, 5 survey
+// result, 6 close refused, 7 exit reason, 8/9 request dispatched/queued (opcode).
 public machine control(gate: @|kernel|::Gate, clock: u64, owner: u64, event: u64, slot: u64, value: u64) reaches none {
     let sample: |time|::Stamp = |time|::stamp(gate, clock);
     timed(gate, owner, event, slot, sample);
@@ -429,8 +421,8 @@ machine control_value(gate: @|kernel|::Gate, owner: u64, event: u64, slot: u64, 
     }
 }
 
-// Full-width monotonic and caller-CPU microseconds, sampled before either write.
-// Adjacent reply status/loss samples also expose the diagnostic overhead.
+// Log full 64-bit monotonic and caller-CPU microseconds sampled before writing;
+// adjacent status/loss pairs also measure logging overhead.
 machine timed(gate: @|kernel|::Gate, origin: u64, event: u64, slot: u64, sample: |time|::Stamp) reaches none {
     transition sample {
         |time|::Stamp::Read { ticks, micros, cpu } -> packed(gate, origin, event, slot, micros, cpu),

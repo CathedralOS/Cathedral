@@ -1,12 +1,11 @@
-//! MARKII platform render-command stream contract (proposal 0003).
+//! MARKII render-command stream contract (proposal 0003).
 //!
-//! Flat, unopinionated, zero-widget-policy command stream shared between
-//! applications (or thin layout libraries) and the platform compositor/renderer.
-//! Designed for zero-copy submission over a persistent shared-memory slot ring:
+//! Flat command stream shared between apps (or layout libraries) and the
+//! compositor/renderer, built for zero-copy submission in a shared-memory ring:
 //! - Paint commands (`FILL_RECT`, `FILL_ROUNDED_RECT`, `STROKE_RECT`)
-//! - Shared-atlas font runs (`GLYPH_RUN` referencing `(glyph_id, x, y)` table)
-//! - Raw sealed bitmap blits (`IMAGE_BLIT` with sub-rect damage)
-//! - Clip & nested Matrix child-surface references (`PUSH_CLIP`, `POP_CLIP`, `CHILD_SURFACE`)
+//! - Shared-atlas font runs (`GLYPH_RUN` indexing a `(glyph_id, x, y)` table)
+//! - Sealed bitmap blits (`IMAGE_BLIT` with sub-rect damage)
+//! - Clip & nested Matrix child surfaces (`PUSH_CLIP`, `POP_CLIP`, `CHILD_SURFACE`)
 
 pub const MAGIC: u32 = 0x4D4B_3243; // "MK2C"
 pub const VERSION: u16 = 1;
@@ -14,7 +13,7 @@ pub const HEADER_BYTES: usize = 32;
 pub const COMMAND_BYTES: usize = 32;
 pub const GLYPH_INSTANCE_BYTES: usize = 8;
 
-/// Render command opcodes. Zero is reserved as a no-op / ZII sentinel.
+/// Render command opcodes; 0 is a no-op sentinel.
 pub const OP_NOOP: u16 = 0;
 pub const OP_FILL_RECT: u16 = 1;
 pub const OP_FILL_ROUNDED_RECT: u16 = 2;
@@ -25,19 +24,19 @@ pub const OP_PUSH_CLIP: u16 = 6;
 pub const OP_POP_CLIP: u16 = 7;
 pub const OP_CHILD_SURFACE: u16 = 8;
 
-/// Persistent slot-ring ownership states for zero-PTE-churn frame submission.
+/// Slot-ring ownership states so frame submission avoids page-table churn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum SlotState {
-    /// Producer may write commands / pixels into this pre-mapped slot.
+    /// Producer may write commands or pixels into this pre-mapped slot.
     Writable = 0,
-    /// Slot is sealed read-only for the compositor/renderer (CPU or GPU).
+    /// Slot is sealed read-only for the CPU or GPU renderer.
     SealedRead = 1,
-    /// Renderer/GPU fence completed; producer may reclaim without remapping.
+    /// Renderer fence finished; producer can reuse without remapping.
     Released = 2,
 }
 
-/// 32-byte flat header at offset 0 of a MARKII command buffer.
+/// 32-byte header at offset 0 of a MARKII command buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandHeader {
     pub magic: u32,
@@ -119,16 +118,15 @@ impl CommandHeader {
     }
 }
 
-/// 32-byte flat render command record (2 commands per 64-byte cache line).
+/// 32-byte render command (2 commands per 64-byte cache line).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RenderCommand {
     pub op: u16,
-    /// Radius (px) for rounded rect, border width for stroke, font_id for glyph run,
-    /// or resource/surface slot index for image blit / child surface.
+    /// Corner radius (px), stroke width, font_id for glyph run, or slot index for image/child.
     pub param0: u16,
     /// Border width for rounded rect, px_size for glyph run, or source X for image blit.
     pub param1: u16,
-    /// Source Y for image blit, or alpha (0..=255, 0 = opaque 255 for ZII) / flags.
+    /// Source Y for image blit, or alpha (0..=255; 0 means opaque 255) / flags.
     pub param2: u16,
     pub x: i32,
     pub y: i32,

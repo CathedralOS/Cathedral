@@ -1,4 +1,4 @@
-//! Reserve every admission name before mapping; publish only after admission succeeds.
+//! Reserves handle names before mapping; installs them only if start succeeds.
 use super::{Session, abi};
 use crate::user_tasks::admission::pool::Code;
 pub(super) struct Plan {
@@ -29,8 +29,7 @@ impl Plan {
             plan.device = session.names.mint(child)?;
         }
         let mut templates = launch.images;
-        // The selected dynamic template occupies the first child-local grant;
-        // object code is consumed by its own admission and lends nothing.
+        // Selected dynamic template gets slot 0; object code is single-use and grants nothing.
         if launch.dynamic
             && let Some(Code::Template(selected)) = launch.code
         {

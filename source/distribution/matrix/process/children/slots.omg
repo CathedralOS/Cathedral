@@ -1,12 +1,10 @@
 use {shared}/bounds.omg;
 use {shared}/report.omg;
-// One admitted child's listener per turn. A retired listener means the child
-// left: stop, collect and release it and drop its view. Service acquisition goes
-// to the runtime's offer, surface and batch words to presentation (a sealed
-// attachment is accepted only behind an image word), a launch and its receipt
-// query to the stored launches, a request for more funding to the funding,
-// the chrome's app entries and selection to the workspace, every other 64-byte request to the World
-// under the connection's incarnation; shorter requests are denied.
+// Poll each child's service listener once per turn. A closed listener starts
+// child retirement. Routes ACQUIRE to offer, surface/batch commands to
+// presentation (attachments allowed only on SURFACE_IMAGE), launch/status to
+// launch, FUND to funding, chrome commands to workspace, and other 64-byte
+// requests to World; shorter requests return DENIED.
 use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {protocol}/services.omg;
@@ -25,8 +23,7 @@ use launch/launch.omg;
 use funding.omg;
 use {connections}/responses.omg;
 
-// Resume after the last publication's sender, so a constantly repainting child
-// cannot always take the scene before its waiting siblings.
+// Start polling after the last sender so a busy child cannot starve siblings.
 public machine all(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     let first: u64 = |bounds|::child_slot(context.next_child);
     blocks? visit(gate, context, now, first, 0u64)
@@ -75,9 +72,8 @@ machine queued(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, s
     blocks? routed(gate, context, slot, frame, now)
 }
 machine routed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, frame: |connection_main|::Frame, now: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
-    // Polls and acquisition of already-granted rights are independent of scene
-    // publication. In particular, an admitted child must finish its handshake
-    // while an older sibling's publication waits. Other requests retain their input.
+    // Allow POLL and ACQUIRE during active scene updates so new children can
+    // finish handshakes; queue all other requests until the scene finishes.
     transition context.presentation_work.active && frame.payload[0] != |main|::MATRIX_POLL && frame.payload[0] != |main|::POLL_TAGGED
         && frame.payload[0] != |services|::ACQUIRE {
         true -> queued(gate, context, slot, frame),
@@ -135,7 +131,7 @@ machine funding(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
         |presentation|::Submission::Answer { words } -> blocks? answered(gate, context, slot, issued, words)
     }
 }
-// A held close is answered when the target has said what it would lose.
+// Held closes reply after the target answers LOSS and is reaped.
 machine closing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame, incarnation: u64, now: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
     let closing: |workspace|::Closing = blocks? |workspace|::close(gate, context, now, slot, incarnation, issued, frame.payload);
     transition closing {
@@ -161,8 +157,7 @@ machine observing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State
     let reply: [u64; 8] = |launch|::status(context, slot, incarnation, frame.payload[1]);
     blocks? answered(gate, context, slot, issued, reply)
 }
-// The listener holds the sealed attachment until the reply; presentation
-// takes it over, to forward, retain or release.
+// Transfer the sealed image handle from the listener to presentation.
 machine imaging(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame, incarnation: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
     let object: u64 = context.slots[slot].listener.object;
     context.slots[slot].listener.object = 0u64;

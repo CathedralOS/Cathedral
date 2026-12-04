@@ -1,8 +1,8 @@
-//! Root slot 0 alternates between the stored picker and boot-bundled recovery.
-//! Only a real retry request retries admission. A dead picker shows recovery;
-//! a dead recovery screen does not create an automatic restart loop.
+//! Root slot 0 switches between the stored picker and bundled recovery screen.
+//! Only an explicit retry tries starting again. A dead picker falls back to
+//! recovery; a dead recovery screen never loops automatically.
 use super::*;
-// A 32-page card beside its predecessor, plus shared control and interaction writers.
+// 32-page card plus predecessor, shared control, and interaction writers.
 const RECOVERY_PAGES: u64 = 66;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Login {
@@ -15,8 +15,8 @@ impl Login {
     pub(crate) fn start(&mut self, matrix: &mut RootControl, extent: [u64; 2], failed: bool) {
         #[cfg(feature = "login-recovery-probe")]
         {
-            // A transient admission refusal on the first attempt only. Manual
-            // retry must then traverse the real path lookup/admission sequence.
+            // Fail the first attempt only; manual retry must run the real path
+            // lookup and start sequence.
             use core::sync::atomic::{AtomicBool, Ordering};
             static FIRST: AtomicBool = AtomicBool::new(true);
             if FIRST.swap(false, Ordering::Relaxed) {
@@ -48,13 +48,13 @@ impl Login {
         } else {
             protocol::STARTING
         };
-        // A failed lookup leaves the existing recovery screen and its input
-        // state alive. A failed admission may already have retired it.
+        // Failed lookup leaves the existing recovery screen and input alive;
+        // failed start may already have closed it.
         if matches!(*self, Self::Recovery | Self::Starting) && health(matrix)[0] != abi::PEER_CLOSED
         {
             if *self != state {
-                // Retire queued input/focus before enabling a different state.
-                // A click during readiness must not become a later retry.
+                // Clear queued input and focus before switching modes so an
+                // early click does not trigger a later retry.
                 request(matrix, [wire::REVOKE, 0, 0, 0, 0, 0, 0, 0]).unwrap();
                 request(
                     matrix,
@@ -79,9 +79,9 @@ impl Login {
         let reply = health(matrix);
         match *self {
             Self::Picker if reply[0] == abi::PEER_CLOSED => {
-                // The root retires the picker itself once it admits the user
-                // it chose. A live user binding beside a closed picker is an
-                // entry, furnished on the owner's next turn, not a crash.
+                // The root closes the picker once it starts the chosen user.
+                // A live user binding beside a closed picker means sign-in
+                // succeeded (set up next turn), not a crash.
                 if realm_of(matrix, 0) != 0 {
                     *self = Self::Stopped;
                 } else {

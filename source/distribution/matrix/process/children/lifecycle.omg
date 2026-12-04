@@ -2,13 +2,12 @@ use {omega}/language/core/nat.omg;
 use {shared}/bounds.omg;
 use {runtime}/admission/main.omg as admission_main;
 use {runtime}/server/main.omg as server_main;
-// Children this matrix funds and admits itself. RUN_PAGES and RUN_MEMORY stage
-// the next launch's allowances for a slot; RUN reserves a launch for an image
-// from the owner's catalogue under those allowances, admits the child through
-// the runtime's brokered admission with interaction, and the child's listener
-// serves it from then on. Retirement stops and collects the whole subtree,
-// then withdraws its services and returns the reservation. program/stopping owns the owner's STOP
-// reply; stored and launch own admission from realm objects.
+// Manages children that this matrix funds and starts directly. RUN_PAGES and
+// RUN_MEMORY stage resource limits for the next launch in a slot. RUN reserves
+// an image from the owner's catalogue under those limits and starts the child
+// with an interaction connection. Retirement stops and reaps the child subtree,
+// closes its services, and returns its reservation. program/stopping handles
+// the owner's STOP reply; stored and launch handle starting from realm objects.
 use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {protocol}/services.omg;
@@ -31,13 +30,12 @@ use workspace.omg;
 use selection.omg;
 use {policy}/children/launch/resources/funding.omg;
 
-// How long a child has to complete each startup handshake, as the Rust host allows.
+// Ticks allowed for a child to finish each startup handshake, matching the Rust host.
 public const HANDSHAKE_TICKS: u64 = 300u64;
-// The frames the stock host funds per descendant slot and the least it funds
-// a load: below the kernel's bootstrap allowance per slot, so a funder keeps
-// its own frames beside what it lends.
+// Frames funded per child slot and minimum per launch; stays below the kernel's
+// per-slot bootstrap budget so a parent keeps frames for itself.
 public const SLOT_FRAMES: u64 = 256u64;
-// The page tables that map a load, as the kernel's admission ceiling counts them.
+// Page-table frames counted toward the kernel's launch limit.
 public const TABLE_FRAMES: u64 = 48u64;
 public const MAX_IMAGES: u64 = 14u64;
 
@@ -57,7 +55,7 @@ public machine owner(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
             _ -> blocks? reply(gate, context, error(|kernel|::DENIED))
         }
     }
-    // Allowances for the next launch into this slot.
+    // Stage resource limits for the next launch in this slot.
     machine paged(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, private_pages: u64, reader_pages: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
         context.staged_private[slot] = private_pages;
         context.staged_reader[slot] = reader_pages;
@@ -73,12 +71,10 @@ public machine owner(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
         blocks? reply(gate, context, error(status))
     }
 }
-// Reserve and admit: the image grant from the owner's catalogue, the staged
-// allowances (physical frames default to the load plus the private pages, or a
-// whole admission allowance per descendant slot), the CPU ceiling and the
-// images the child may run in turn, then the brokered admission offering
-// interaction and storage, as the Rust host offers every catalogue program.
-// Every failed step leaves no reservation behind.
+// Reserve and start a child from the owner's image catalogue using the staged
+// limits (defaulting physical frames to load + private pages + per-descendant
+// slots), CPU limit, and allowed sub-images, offering interaction and storage
+// just as the Rust host does. Failed steps leave no reservation behind.
 public machine run(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, image: u64, argument: u64, channels: u64,
     descendants: u64, images: u64, cpu: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
     transition !context.retire_after_present[slot] && !context.slots[slot].live && context.slots[slot].pending == 0u64 && images < 16384u64 && descendants < 64u64
@@ -98,7 +94,7 @@ public machine run(gate: @|kernel|::Gate, context: @mutable |shared_state|::Stat
         descendants: u64, images: u64, cpu: u64) -> u64 reaches none requires slot <= 4u64 && images < 16384u64 && descendants < 64u64 blocks? terminates? {
         let private_pages: u64 = context.staged_private[slot];
         let reader_pages: u64 = context.staged_reader[slot];
-        // An image from the owner's catalogue has no size here; it is funded as one slot's load.
+        // Catalogue images have no known size here; fund them as one slot's load.
         let frames: u64 = physical_frames(context.staged_frames[slot], 0u64, 0u64, private_pages, descendants);
         context.staged_private[slot] = 0u64;
         context.staged_reader[slot] = 0u64;
@@ -116,11 +112,10 @@ public machine run(gate: @|kernel|::Gate, context: @mutable |shared_state|::Stat
         blocks? |construction|::start_reserved(gate, context, slot, launch, argument, images, cpu, |services|::INTERACTION | |services|::STORAGE, false)
     }
 }
-// Backing for the load and its private pages, then one slot's frames per
-// descendant slot the child may fill, unless the owner staged an amount. The
-// load is the image's pages, the stack it declares and the tables that map
-// them, never below one slot's frames; the kernel reserves the load itself
-// under its admission ceiling.
+// Compute physical frames: load (image + stack + page tables, at least
+// SLOT_FRAMES) plus private pages and SLOT_FRAMES per descendant slot, unless
+// the owner staged an explicit count. The kernel reserves the load itself under
+// its launch frame limit.
 public machine physical_frames(staged: u64, image_pages: u64, stack_pages: u64, private_pages: u64, descendants: u64) -> u64
  requires descendants < 64u64 {
     let mapped: u64 = |geometry|::plus(|geometry|::plus(image_pages, stack_pages), TABLE_FRAMES);
@@ -133,15 +128,13 @@ public machine physical_frames(staged: u64, image_pages: u64, stack_pages: u64, 
 machine larger(a: u64, b: u64) -> u64 {
     transition a < b { true -> (b), _ -> (a) }
 }
-// Stop and collect the subtree before dropping its service connections,
-// then return its reservation and forget its view and staged batch.
-// Retain retirement behind scene publication, then visit each cancellation once
-// per service turn. The slot remains unavailable until final bookkeeping ends.
+// Wait for any active scene update, then advance each pending retirement once
+// per turn: reap the subtree, close its service connections, return its
+// reservation, and clear its view and batch. Keep the slot busy until done.
 public machine retire_pending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
     transition context.presentation_work.active { true -> done(), _ -> blocks? visit(gate, context, 0u64) }
     machine visit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 5u64 blocks? terminates? {
-        // An earlier retirement in this pass may have started a fallback scene.
-        // Preserve its backing before visiting another child.
+        // Stop if an earlier retirement started a fallback scene update.
         transition {
             context.presentation_work.active -> done(),
             slot < 5u64 -> blocks? one(gate, context, slot),
@@ -163,8 +156,8 @@ public machine request_retirement(context: @mutable |shared_state|::State, slot:
     cancel_launch(context, slot);
     context.retire_after_present[slot] = true;
 }
-// Compatibility for setup and shutdown callers which require collection before
-// returning. Ordinary close uses request_retirement and the turn loop instead.
+// Block until the slot finishes retiring (for setup and shutdown callers).
+// Normal close calls request_retirement and lets the turn loop drive cleanup.
 public machine reclaim(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     request_retirement(context, slot);
     transition context.presentation_work.active {
@@ -192,8 +185,8 @@ machine retirement_turn(gate: @|kernel|::Gate, context: @mutable |shared_state|:
         _ -> blocks? collecting(gate, context, slot)
     }
     machine preparing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
-        // Preserve identity before collection clears Admitted.task. Keep all
-        // connections intact until the kernel has quiesced the whole subtree.
+        // Save the task ID before reaping clears Admitted.task; keep connections
+        // open until the kernel stops the entire subtree.
         context.retirements[slot].task = context.slots[slot].task;
         context.retirements[slot].started = true;
         transition { _ -> blocks? collecting(gate, context, slot) }
@@ -214,8 +207,8 @@ machine retirement_turn(gate: @|kernel|::Gate, context: @mutable |shared_state|:
         finish_retirement(gate, context, slot, outcome);
         settled(gate, context, slot);
     }
-    // A fallback scene still fences the closed slot and its close/STOP replies.
-    // Once it settles, finish without polling the already-consumed task outcome.
+    // Wait for any fallback scene update to finish, then complete cleanup without
+    // re-polling the already-consumed task exit.
     machine settled(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 {
         transition context.presentation_work.active {
             true -> done(),
@@ -235,8 +228,8 @@ machine retirement_turn(gate: @|kernel|::Gate, context: @mutable |shared_state|:
         }
     }
 }
-// Only after collection: closing connections or releasing image backing can
-// park us. A running descendant must never observe this partial withdrawal.
+// Run only after reaping: closing connections or releasing images can block,
+// and no live descendant may see partial teardown.
 machine withdraw(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     context.answers[slot].active = false;
     transition context.retirements[slot].task != 0u64 {
@@ -269,8 +262,7 @@ machine finish_retirement(gate: @|kernel|::Gate, context: @mutable |shared_state
         }
     }
     machine released_unused(gate: @|kernel|::Gate, slot: u64, status: u64) reaches none requires slot <= 4u64 {
-        // No child exit exists to diagnose an unused reservation. Report only
-        // confirmed return; a BUSY reservation remains tracked for later turns.
+        // Log unused reservation release only when confirmed; BUSY retries later.
         transition status == 0u64 { true -> |report|::unused_reservation_released(gate, slot), _ -> done() }
     }
     machine stopped(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, exit: |task_main|::Exit) reaches none requires slot <= 4u64 {
@@ -295,7 +287,7 @@ machine exit_of(outcome: |retirement|::Outcome) -> |task_main|::Exit {
         |retirement|::Outcome::Empty -> (|task_main|::Exit::Failed { code: |kernel|::PEER_CLOSED })
     }
 }
-// What a requester's receipt reports for the ended child.
+// Map a child's exit to the receipt status reported to its requester.
 machine outcome_of(exit: |task_main|::Exit) -> u64 {
     transition exit {
         |task_main|::Exit::Returned { status } -> returned(status),
@@ -310,8 +302,7 @@ machine outcome_of(exit: |task_main|::Exit) -> u64 {
         }
     }
 }
-// The exit goes to the console; the Rust host keeps child exits silent, but a
-// proof over this program reads them there.
+// Log child exits to the console for verification (the Rust host stays silent).
 machine exited(gate: @|kernel|::Gate, slot: u64, exit: |task_main|::Exit) reaches none {
     transition exit {
         |task_main|::Exit::Returned { status } -> |report|::child(gate, slot, 1u64, status),
@@ -325,9 +316,8 @@ machine exited(gate: @|kernel|::Gate, slot: u64, exit: |task_main|::Exit) reache
         |report|::child(gate, slot, 0x2bu64, instruction);
     }
 }
-// A child whose view or queues changed since its last poll is woken through
-// its interaction bell, once it holds the wait right; until then the hint
-// stays with the World.
+// Ring a child's interaction bell if its view or queues changed since its last
+// poll and it already took the wait handle; otherwise keep the hint in World.
 public machine notify(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
     wake(gate, context, 0u64);
     wake(gate, context, 1u64);
@@ -352,9 +342,8 @@ machine wake(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slo
         let status: u64 = |kernel|::Kernel::notify_signal(gate, context.slots[slot].bell.signal);
     }
 }
-// The last publication in a turn can unblock retirement or create a hint after
-// notify already ran. These local obligations cannot depend on another incoming
-// message. A dead child's reservation also needs retries until collection ends.
+// Schedule local wakeups for pending hints, unblocked retirements, and BUSY
+// reservation retries so they do not stall waiting for an incoming message.
 public machine watch(context: @|shared_state|::State, slot: u64, set: @mutable |waiting|::Set, now: u64) requires slot <= 4u64 {
     local_work(context, slot, set, now);
     transition context.slots[slot].live && !context.retire_after_present[slot] {
@@ -408,11 +397,9 @@ machine ok() -> [u64; 8] {
     words
 }
 machine done() {}
-// Finish opening each child's owner control once the child answers; a child
-// that never does within the window is taken back down.
-// Realm setup must not start another blocking operation while a newly admitted
-// child is waiting for us to finish its owner or broker handshake. Returning to
-// the turn loop advances both; their existing deadlines still bound failure.
+// True while any newly started child is still finishing its owner-control or
+// broker handshake. Realm setup yields to the turn loop until they complete or
+// time out, rather than blocking them.
 public machine starting(context: @|shared_state|::State) -> bool {
     opening_child(context, 0u64)
     machine opening_child(context: @|shared_state|::State, slot: u64) -> bool requires slot <= 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
@@ -437,15 +424,13 @@ public machine open_controls(gate: @|kernel|::Gate, context: @mutable |shared_st
     blocks? opening_slot(gate, context, now, 3u64, 1u64);
     blocks? opening_slot(gate, context, now, 4u64, 1u64);
 }
-// A child just admitted gets a short wait for its answer before this matrix
-// starts longer work in the same turn: an ordinary app accepts its owner
-// control at once and holds that handshake to its own window, which a long
-// scene switch here would otherwise outlast. A host that sets up its
-// services first answers on a later turn.
+// Wait briefly for a newly started child to accept its owner control before
+// starting longer work this turn, so a slow scene switch does not expire an
+// app's handshake. Hosts that initialize services first answer on a later turn.
 public machine open_control(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     blocks? opening_slot(gate, context, now, slot, FIRST_ANSWER_TICKS);
 }
-// How long a just-admitted child's first answer is waited for.
+// Initial wait window (in ticks) for a newly started child's first answer.
 const FIRST_ANSWER_TICKS: u64 = 30u64;
 machine opening_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, window: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     let deadline: u64 = context.opening[slot];
@@ -462,10 +447,9 @@ machine opening_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
     }
     machine probed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, deadline: u64, window: u64) reaches none
  requires slot <= 4u64 && window < 0x8000000000000000u64 blocks? terminates? {
-        // `now` belongs to the start of the turn. Other work can spend this
-        // short probe window before we reach it. The kernel checks readiness
-        // before timeout; setup::ready would reject the old deadline without
-        // looking, starving a queued acknowledgement on every busy turn.
+        // `now` is from turn start, so earlier work may have passed this short window.
+        // Wait directly so the kernel checks readiness before timeout; setup::ready
+        // would reject the stale deadline and starve queued replies on busy turns.
         let mutable wait: |waiting|::Set;
         |waiting|::reset(@mutable wait, |time|::after(now, window));
         |waiting|::expire_by(@mutable wait, deadline);
@@ -490,11 +474,9 @@ machine opening_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
         request_retirement(context, slot);
     }
 }
-// An ended child's reservation goes back to this matrix. The kernel refuses
-// while the child's frames are still charged, which retained images and its
-// own deferred reclamation keep for a while after the exit; such a
-// reservation waits in `releasing` and is retried each turn and before any
-// funding is reckoned, so what it held is never stranded.
+// Return an ended child's reservation to this matrix. If the kernel returns
+// BUSY because retained images or deferred cleanup still charge frames, park it
+// in `releasing` and retry each turn and before funding checks so frames never leak.
 machine retire_reservation(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, launch: u64) -> u64 reaches none requires slot <= 4u64 {
     settle_slot(gate, context, slot);
     let released: u64 = |task_main|::release(gate, launch);
@@ -511,10 +493,9 @@ machine retire_reservation(gate: @|kernel|::Gate, context: @mutable |shared_stat
         status
     }
 }
-// An ended host's descendant reservations come back to this matrix under
-// fresh local names. Enumeration also includes our tracked reservations: keep
-// those with their explicit owner, even after the kernel has collected a child.
-// Live/static launches and returned ones still charged are passed over too.
+// Release untracked descendant reservations returned when a child host exits.
+// Skip reservations tracked in our slots (even after reaping), live or static
+// launches, and returned reservations whose frames are still charged.
 public machine sweep_returned(gate: @|kernel|::Gate, context: @|shared_state|::State) reaches none {
     sweeping(gate, context, 0u64, 0u64);
 }
@@ -531,7 +512,7 @@ machine sweeping(gate: @|kernel|::Gate, context: @|shared_state|::State, index: 
             _ -> released_at(gate, context, index, attempts, |task_main|::release(gate, launch))
         }
     }
-    // A released launch's index now names the next one.
+    // Releasing shifts subsequent entries down to this same index.
     machine released_at(gate: @|kernel|::Gate, context: @|shared_state|::State, index: u64, attempts: u64, status: u64) reaches none
  requires index < RETURNED_LAUNCHES && attempts < RETURNED_LAUNCHES terminates by attempts -> |nat|::Nat::IncreasingTo(32u64) {
         transition status == 0u64 {
@@ -552,7 +533,7 @@ machine tracked(context: @|shared_state|::State, launch: u64, slot: u64) -> bool
         }
     }
 }
-// More launches than one process can hold.
+// Upper bound on launches a single process can hold.
 const RETURNED_LAUNCHES: u64 = 32u64;
 public machine settle(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
     settle_slot(gate, context, 0u64);
@@ -578,7 +559,7 @@ machine settle_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
         unreleased(gate, slot, status);
     }
 }
-// Anything else the kernel says about a release goes to the console.
+// Log unexpected release errors to the console.
 machine unreleased(gate: @|kernel|::Gate, slot: u64, status: u64) reaches none {
     transition status == 0u64 {
         true -> done(),
@@ -586,8 +567,8 @@ machine unreleased(gate: @|kernel|::Gate, slot: u64, status: u64) reaches none {
     }
 }
 
-// Stopping the target always cancels pending work. A requester also cancels it
-// until this matrix accepts a login handoff and deliberately retires that picker.
+// Stopping the target cancels a pending launch. Stopping the requester also
+// cancels it unless a login handoff already took over and is retiring the picker.
 machine cancel_launch(context: @mutable |shared_state|::State, slot: u64) requires slot <= 4u64 {
     transition context.launch.phase != 0u64 && (|bounds|::child_slot(context.launch.slot) == slot
         || (|bounds|::child_slot(context.launch.requester) == slot && !context.launch.handoff)) {

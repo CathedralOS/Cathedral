@@ -1,4 +1,4 @@
-//! Host mechanisms requested by the Omega launch workflow.
+//! Host actions called by the Omega launch workflow.
 use super::*;
 impl Children {
     pub(super) fn launch_step(
@@ -25,7 +25,7 @@ impl Children {
         match command {
             Command::RetirePicker => {
                 self.stop(0, server, world, parent)?;
-                // The selected workspace receives the final viewport from admission onward.
+                // Give the selected workspace the full viewport right from startup.
                 self.standing[slot].as_mut().unwrap().surfaces = world.backed_surfaces() as u64;
             }
             Command::Admit => {
@@ -82,8 +82,8 @@ impl Children {
                 )?;
             }
             Command::Publish => {
-                // Admitted-child requests stay held through this command. No
-                // child surface exists yet, so publication needs no replay IPC.
+                // Child requests stay held through this step. No child surface
+                // exists yet, so publishing needs no replay IPC.
                 debug_assert!(
                     (0..wire::MAX_SURFACES)
                         .all(|rank| world.preview_replay(slot, rank, true).is_none())
@@ -100,7 +100,7 @@ impl Children {
             }
             Command::Rollback => {
                 self.restore_launch_scene(l, parent, world, server)?;
-                // Never reclaim a replacement task that happens to occupy the same slot.
+                // Never stop a replacement task that already took the same slot.
                 if self.slots[slot].as_ref().map(|c| c.task.raw()) == l.task && l.task.is_some() {
                     self.stop(slot, server, world, parent)?;
                 }

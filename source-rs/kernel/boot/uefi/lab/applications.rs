@@ -1,4 +1,4 @@
-//! Run independently compiled distribution code through the same user runtime.
+//! Runs separately compiled user binaries through the same user runtime.
 use crate::console::Console as SerialPort;
 use crate::{diagnostics::user_output, heap::HEAP, memory::PreparedMemory};
 use cathedral_arch as arch;
@@ -43,7 +43,7 @@ pub fn exercise(memory: &mut PreparedMemory, console: &mut SerialPort) {
         assert_eq!(unsafe { HEAP.used() }, heap);
         writeln!(console, "Cathedral Rust lab: ELF instances exited {statuses:?}; private data BSS and runtime writes passed").ok();
     }
-    // Reject malformed input even after a valid peer has already been admitted.
+    // Reject malformed input even after a valid peer has already started.
     let mut malformed = [0u8; 64];
     malformed.copy_from_slice(&EXECUTABLE[..64]);
     malformed[0] = 0;
@@ -57,7 +57,7 @@ pub fn exercise(memory: &mut PreparedMemory, console: &mut SerialPort) {
             arguments: [29, 0],
         },
     ];
-    // SAFETY: Admission remains serialized; neither program may run on failure.
+    // SAFETY: Task creation stays serialized; neither program may run on failure.
     let rejected = unsafe {
         user_tasks::run(
             &mut memory.frames,
@@ -75,7 +75,7 @@ pub fn exercise(memory: &mut PreparedMemory, console: &mut SerialPort) {
         ))
     ));
     assert_eq!(memory.frames.allocated(), frames);
-    // SAFETY: Failed admission has returned all allocations.
+    // SAFETY: Failed start returned all allocations.
     assert_eq!(unsafe { HEAP.used() }, heap);
     for budget in 0..admission_frames {
         let programs = [17, 29].map(|status| Program {
@@ -98,7 +98,7 @@ pub fn exercise(memory: &mut PreparedMemory, console: &mut SerialPort) {
             Err(user_tasks::Error::Memory(arch::MemoryError::OutOfFrames))
         ));
         assert_eq!(memory.frames.allocated(), frames);
-        // SAFETY: Failed admission has returned all allocations.
+        // SAFETY: Failed start returned all allocations.
         assert_eq!(unsafe { HEAP.used() }, heap);
     }
     writeln!(console, "Cathedral Rust lab: ELF rejection and {admission_frames} admission failure boundaries reclaimed all memory").ok();

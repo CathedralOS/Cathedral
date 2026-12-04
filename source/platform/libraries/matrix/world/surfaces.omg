@@ -1,9 +1,8 @@
 use {omega}/language/core/nat.omg;
-// Owned surface names, conserving allowances and one-level clipping and
-// translation. Each child draws on ranks inside an owner-chosen range of the
-// world's allowance; the upstream name behind a rank and any stacking offset
-// never cross a child-facing connection. A child may hold the whole
-// allowance, as a nested matrix holding a desktop does.
+// Child surface naming, rank budgets, and single-level clipping/offsetting.
+// Each child gets an owner-assigned slice of the world's surface ranks (up to
+// the full budget for a nested matrix). Upstream surface names and stacking
+// offsets stay hidden from children.
 use {protocol}/main.omg;
 use {protocol}/render_commands.omg;
 use geometry.omg;
@@ -40,7 +39,7 @@ public data Retained [copy] {
     case Packet(words: [u64; 8]);
 }
 
-// The parent's allowance changed: every child's range and content is gone.
+// Parent rank budget changed: clear every child's range and surfaces.
 public machine capacity(world: @mutable |level|::World, allowance: u64) {
     let bounded: u64 = |geometry|::smaller(allowance, WORLD_SURFACES);
     transition bounded <= 64u64 && bounded != world.allowance {
@@ -92,7 +91,7 @@ public machine limit(world: @mutable |level|::World, slot: u64, count: u64) -> u
         }
     }
 }
-// Does [base, base + count) cross another slot's live range?
+// Return true if [base, base + count) overlaps another slot's range.
 machine overlaps(world: @|level|::World, slot: u64, base: u64, count: u64, other: u64) -> bool requires other <= 5u64 && base <= 64u64 && count <= 64u64 terminates by other -> |nat|::Nat::IncreasingTo(5u64) {
     transition other < 5u64 {
         true -> compared(world, slot, base, count, other),
@@ -107,7 +106,7 @@ machine overlaps(world: @|level|::World, slot: u64, base: u64, count: u64, other
         }
     }
 }
-// Owner-selected stacking range. Refuse overlap or relocating live surfaces.
+// Assign a slot's stacking range; reject overlaps or moving live surfaces.
 public machine range(world: @mutable |level|::World, slot: u64, base: u64, count: u64) -> u64 {
     transition slot < 5u64 && count <= CHILD_SURFACES && base <= 64u64 && base + count <= world.allowance {
         true -> clear(world, slot, base, count),
@@ -153,8 +152,7 @@ public machine live_count(child: @|children|::Child, rank: u64, count: u64) -> u
         }
     }
 }
-// Validate a child's creation before upstream allocation; returns only the
-// provider-internal rank the owner should allocate behind it.
+// Check a surface creation request and return the upstream rank to allocate.
 public machine prepare(world: @mutable |level|::World, slot: u64, incarnation: u64, epoch: u64, rank: u64) -> Prepared {
     transition |level|::identify(world, slot, incarnation) && slot < 5u64 {
         true -> viewed(world, slot, epoch, rank),
@@ -177,8 +175,8 @@ public machine prepare(world: @mutable |level|::World, slot: u64, incarnation: u
         }
     }
 }
-// Commit after upstream success; the caller dispatches nothing in between.
-// Returns the child-local name, or zero if the rank cannot be named.
+// Record the surface after upstream allocation succeeds (no calls in between).
+// Returns the child-local name, or 0 if names are exhausted.
 public machine create(world: @mutable |level|::World, slot: u64, rank: u64, upstream: u64) -> u64
     requires slot <= 4u64 && rank <= 63u64 {
     let previous: u64 = world.children[slot].next_surface;
@@ -197,8 +195,8 @@ public machine create(world: @mutable |level|::World, slot: u64, rank: u64, upst
         name
     }
 }
-// A child's draw, erase, image or cursor update, translated for the parent.
-// `commit` retains it; a preview only computes the upstream packet.
+// Validate and translate a child surface update for the parent. When `commit`
+// is true, save it in the world; otherwise return a preview packet only.
 public machine update(world: @mutable |level|::World, slot: u64, incarnation: u64, words: @[u64; 8], commit: bool) -> Updated {
     transition |level|::identify(world, slot, incarnation) && slot < 5u64 {
         true -> viewed(world, slot, words, commit),
@@ -255,7 +253,7 @@ public machine update(world: @mutable |level|::World, slot: u64, incarnation: u6
         Updated::Packet { words: translate(world, slot, words, view, upstream) }
     }
 }
-// The retained update as a packet for `epoch`, before clipping or offset.
+// Rebuild the saved update as an unclipped packet for `epoch`.
 machine retained(surface: Surface, epoch: u64) -> [u64; 8] {
     let mutable words: [u64; 8];
     words[0] = surface.op;
@@ -268,7 +266,7 @@ machine retained(surface: Surface, epoch: u64) -> [u64; 8] {
     words[7] = surface.colour;
     words
 }
-// Rank holding the child-local name, or 16 when none does.
+// Return the rank matching `name`, or 64 if not found.
 machine rank_of(child: @|children|::Child, name: u64, rank: u64) -> u64 requires rank <= 64u64 terminates by rank -> |nat|::Nat::IncreasingTo(64u64) {
     transition rank < 64u64 {
         true -> compared(child, name, rank),
@@ -281,8 +279,7 @@ machine rank_of(child: @|children|::Child, name: u64, rank: u64) -> u64 requires
         }
     }
 }
-// Paint, image, cursor, MARKII command-slot, and child-surface link updates:
-// bounded colour, extent, slot index, and cursor shape.
+// Check opcode, colour, bounds, slot index, and cursor size for an update.
 machine valid_update(words: @[u64; 8]) -> bool {
     let op: u64 = words[0];
     let known: bool = op == |main|::MATRIX_PAINT
@@ -304,8 +301,8 @@ machine valid_update(words: @[u64; 8]) -> bool {
     let extents: bool = words[3] <= 0xffffffffffffffffu64 - words[5] && words[4] <= 0xffffffffffffffffu64 - words[6];
     known && colour && cursor && image && slot_ok && child_ok && extents
 }
-// Clip to the child's view, then offset by its placement; hidden or empty output
-// keeps the operation and colour with a zero rectangle.
+// Clip to the child's view and offset by placement; hidden or empty results
+// keep the opcode and colour with a zero-sized rectangle.
 machine translate(world: @|level|::World, slot: u64, words: @[u64; 8], view: [u64; 8], upstream: u64) -> [u64; 8] requires slot < 5u64 {
     let width: u64 = |geometry|::smaller(words[5], past(view[2], words[3]));
     let height: u64 = |geometry|::smaller(words[6], past(view[3], words[4]));
@@ -330,8 +327,8 @@ machine translate(world: @|level|::World, slot: u64, words: @[u64; 8], view: [u6
 machine past(extent: u64, offset: u64) -> u64 {
     transition extent > offset { true -> (extent - offset), _ -> (0u64) }
 }
-// Owner-only snapshot of a surface in source-local coordinates, independent of
-// visibility. Nothing is returned for an undrawn or fully clipped surface.
+// Snapshot a surface in child-local coordinates regardless of visibility;
+// returns Nothing if undrawn or clipped empty.
 public machine capture(world: @|level|::World, slot: u64, incarnation: u64, epoch: u64, rank: u64) -> Retained {
     transition |level|::binding_matches(world, slot, incarnation, epoch) && slot < 5u64 && rank < 64u64 {
         true -> drawn(world, slot, rank, epoch),
@@ -353,7 +350,7 @@ public machine capture(world: @|level|::World, slot: u64, incarnation: u64, epoc
         }
     }
 }
-// Replay one retained surface for the parent under the current geometry.
+// Re-emit a saved surface packet for the parent using current geometry.
 public machine replay(world: @mutable |level|::World, slot: u64, rank: u64) -> Retained {
     transition slot < 5u64 && rank < 64u64 {
         true -> live(world, slot, rank),
@@ -376,7 +373,7 @@ public machine replay(world: @mutable |level|::World, slot: u64, rank: u64) -> R
         }
     }
 }
-// Preview an owner visibility change without touching routes, demand or content.
+// Preview a visibility change without mutating world state.
 public machine preview_replay(world: @|level|::World, slot: u64, rank: u64, visible: bool) -> Retained {
     transition slot < 5u64 && rank < 64u64 {
         true -> bound(world, slot, rank, visible),
@@ -410,8 +407,8 @@ public machine preview_replay(world: @|level|::World, slot: u64, rank: u64, visi
         moved
     }
 }
-// Queue an ERASE for every live surface of the slot; the owner flushes the
-// queue to its parent between dispatches, so it never fills.
+// Queue ERASE packets for all live surfaces in a slot; the owner flushes them
+// upstream between requests.
 public machine retire(world: @mutable |level|::World, slot: u64) {
     transition slot < 5u64 {
         true -> retiring(world, slot, 0u64),
