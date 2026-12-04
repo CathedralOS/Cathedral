@@ -1,0 +1,1109 @@
+// Atomic multi-region surface presenter matching cathedral_omega_ui::Presenter.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/connection/call.omg;
+use {runtime}/memory/object.omg;
+use {runtime}/memory/staging.omg;
+use {runtime}/services/main.omg as services_main;
+use {matrix}/matrix.omg;
+use {ui_native}/native_state.omg;
+use ui.omg;
+
+public data Presenter {
+    active: bool;
+    epoch: u64;
+    width: u64;
+    height: u64;
+    names: [u64; 8];
+    count: u64;
+    revision: u64;
+    painted: bool;
+    painted_stats: |ui|::Stats;
+    painted_left: u64;
+    painted_top: u64;
+    painted_count: u64;
+    painted_nodes: [i32; 6];
+}
+
+public machine reset(presenter: @mutable Presenter) reaches none {
+    presenter.active = false;
+    presenter.epoch = 0u64;
+    presenter.width = 0u64;
+    presenter.height = 0u64;
+    presenter.count = 0u64;
+    presenter.revision = 0u64;
+    presenter.painted = false;
+    presenter.painted_count = 0u64;
+    zero_names(@mutable presenter.names, 0u64);
+    zero_nodes(@mutable presenter.painted_nodes, 0u64);
+
+    machine zero_names(arr: @mutable [u64; 8], i: u64)
+    requires i <= 8u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+        transition i < 8u64 { true -> step_n(arr, i), _ -> done() }
+        machine step_n(arr: @mutable [u64; 8], i: u64)
+        requires i < 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+            arr[i] = 0u64;
+            zero_names(arr, i + 1u64)
+        }
+    }
+    machine zero_nodes(arr: @mutable [i32; 6], i: u64)
+    requires i <= 6u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(6u64) {
+        transition i < 6u64 { true -> step_d(arr, i), _ -> done() }
+        machine step_d(arr: @mutable [i32; 6], i: u64)
+        requires i < 6u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(6u64) {
+            arr[i] = 0;
+            zero_nodes(arr, i + 1u64)
+        }
+    }
+    machine done() reaches none {}
+}
+
+public machine open(presenter: @mutable Presenter, view: [u64; 8]) -> u64 reaches none {
+    transition view[0] == 0u64 && view[1] != 0u64 && view[2] != 0u64 && view[3] != 0u64 {
+        true -> init_view(presenter, view[1], view[2], view[3]),
+        _ -> (|kernel|::INVALID_ARGUMENT)
+    }
+    machine init_view(presenter: @mutable Presenter, epoch: u64, width: u64, height: u64) -> u64 reaches none {
+        reset(presenter);
+        presenter.active = true;
+        presenter.epoch = epoch;
+        presenter.width = width;
+        presenter.height = height;
+        0u64
+    }
+}
+
+machine call_plain(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, clock: u64, req: @[u64; 8]) -> u64 reaches none blocks? terminates? {
+    let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, services, clock, req);
+    transition reply {
+        |services_main|::Reply::Received { words } -> (words[0]),
+        |services_main|::Reply::Failed { code } -> (code)
+    }
+}
+
+public machine retire(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, clock: u64, presenter: @mutable Presenter) -> u64 reaches none blocks? terminates? {
+    let count: u64 = presenter.count;
+    transition !presenter.active || count == 0u64 || count > 8u64 {
+        true -> (0u64),
+        _ -> blocks? begin_retire(gate, services, clock, presenter, count)
+    }
+    machine begin_retire(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, clock: u64, presenter: @mutable Presenter, count: u64) -> u64
+    requires count >= 1u64 && count <= 8u64
+    reaches none blocks? terminates? {
+        let rev: u64 = presenter.revision;
+        transition rev < 0xffffffffffffffffu64 {
+            true -> blocks? do_begin(gate, services, clock, presenter, count, rev + 1u64),
+            _ -> (|kernel|::INVALID_ARGUMENT)
+        }
+    }
+    machine do_begin(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, clock: u64, presenter: @mutable Presenter, count: u64, rev: u64) -> u64
+    requires count >= 1u64 && count <= 8u64
+    reaches none blocks? terminates? {
+        presenter.revision = rev;
+        let req: [u64; 8] = [|matrix|::PRESENT_BEGIN, presenter.epoch, rev, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s0: u64 = blocks? call_plain(gate, services, clock, @req);
+        transition s0 == 0u64 {
+            true -> blocks? erase_all(gate, services, clock, presenter, 0u64, count),
+            _ -> (s0)
+        }
+    }
+    machine erase_all(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, clock: u64, presenter: @mutable Presenter, i: u64, count: u64) -> u64
+    requires count <= 8u64 && i <= count
+    reaches none blocks? terminates? {
+        transition i < count {
+            true -> blocks? erase_one(gate, services, clock, presenter, i, count),
+            _ -> blocks? finish_commit(gate, services, clock, presenter, 0u64)
+        }
+    }
+    machine erase_one(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, clock: u64, presenter: @mutable Presenter, i: u64, count: u64) -> u64
+    requires count <= 8u64 && i < count
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [|matrix|::ERASE, presenter.epoch, presenter.names[i], 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s: u64 = blocks? call_plain(gate, services, clock, @req);
+        transition s == 0u64 {
+            true -> blocks? erase_all(gate, services, clock, presenter, i + 1u64, count),
+            _ -> blocks? finish_commit(gate, services, clock, presenter, s)
+        }
+    }
+    machine finish_commit(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, clock: u64, presenter: @mutable Presenter, staged: u64) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? finish_batch(gate, services, clock, presenter.epoch, presenter.revision, staged);
+        transition status == 0u64 {
+            true -> clear_after(presenter),
+            _ -> (status)
+        }
+    }
+    machine clear_after(presenter: @mutable Presenter) -> u64 reaches none {
+        reset(presenter);
+        0u64
+    }
+}
+
+machine finish_batch(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, clock: u64, epoch: u64, rev: u64, staged: u64) -> u64 reaches none blocks? terminates? {
+    transition staged == 0u64 {
+        true -> blocks? try_commit(gate, services, clock, epoch, rev),
+        _ -> blocks? do_abort(gate, services, clock, epoch, rev, staged)
+    }
+    machine try_commit(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, clock: u64, epoch: u64, rev: u64) -> u64 reaches none blocks? terminates? {
+        let req: [u64; 8] = [|matrix|::PRESENT_COMMIT, epoch, rev, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s: u64 = blocks? call_plain(gate, services, clock, @req);
+        transition s == 0u64 {
+            true -> (0u64),
+            _ -> blocks? do_abort(gate, services, clock, epoch, rev, s)
+        }
+    }
+    machine do_abort(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, clock: u64, epoch: u64, rev: u64, err: u64) -> u64 reaches none blocks? terminates? {
+        let req: [u64; 8] = [|matrix|::PRESENT_ABORT, epoch, rev, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let ignored: u64 = blocks? call_plain(gate, services, clock, @req);
+        err
+    }
+}
+
+public machine present(
+    gate: @|kernel|::Gate,
+    services: @mutable |services_main|::Services,
+    clock: u64,
+    presenter: @mutable Presenter,
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable |ui|::Stats,
+    nodes: @[i32; 6],
+    node_count: u64,
+    origin_x: u64,
+    origin_y: u64
+) -> u64
+requires node_count <= 6u64
+reaches none blocks? terminates? {
+    transition !presenter.active {
+        true -> (0u64),
+        _ -> blocks? check_unchanged(gate, services, clock, presenter, surface, packet, stats, nodes, node_count, origin_x, origin_y)
+    }
+    machine check_unchanged(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        presenter: @mutable Presenter,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        nodes: @[i32; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64
+    ) -> u64
+    requires node_count <= 6u64
+    reaches none blocks? terminates? {
+        let same: bool = presenter.painted
+            && |ui|::stats_equal(@presenter.painted_stats, stats)
+            && presenter.painted_left == origin_x
+            && presenter.painted_top == origin_y
+            && presenter.painted_count == node_count
+            && nodes_match(@presenter.painted_nodes, nodes, 0u64, node_count);
+        transition same {
+            true -> (0u64),
+            _ -> blocks? collect_bounds(gate, services, clock, presenter, surface, packet, stats, nodes, node_count, origin_x, origin_y)
+        }
+    }
+    machine nodes_match(a: @[i32; 6], b: @[i32; 6], i: u64, count: u64) -> bool
+    requires count <= 6u64 && i <= count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        transition i < count {
+            true -> step_m(a, b, i, count),
+            _ -> (true)
+        }
+        machine step_m(a: @[i32; 6], b: @[i32; 6], i: u64, count: u64) -> bool
+        requires count <= 6u64 && i < count
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count) {
+            transition a[i] == b[i] {
+                true -> nodes_match(a, b, i + 1u64, count),
+                _ -> (false)
+            }
+        }
+    }
+    machine collect_bounds(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        presenter: @mutable Presenter,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        nodes: @[i32; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64
+    ) -> u64
+    requires node_count <= 6u64
+    reaches none blocks? terminates? {
+        let mutable rects: [|ui|::Rect; 6];
+        let b_status: u64 = read_bounds(presenter, surface, packet, stats, nodes, @mutable rects, 0u64, node_count, origin_x, origin_y);
+        transition b_status == 0u64 {
+            true -> blocks? ensure_surfaces(gate, services, clock, presenter, surface, packet, stats, nodes, @rects, node_count, origin_x, origin_y, 0u64),
+            _ -> (b_status)
+        }
+    }
+    machine read_bounds(
+        presenter: @Presenter,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        nodes: @[i32; 6],
+        rects: @mutable [|ui|::Rect; 6],
+        i: u64,
+        count: u64,
+        origin_x: u64,
+        origin_y: u64
+    ) -> u64
+    requires count <= 6u64 && i <= count
+    reaches none terminates? {
+        transition i < count {
+            true -> read_one_bound(presenter, surface, packet, stats, nodes, rects, i, count, origin_x, origin_y),
+            _ -> (0u64)
+        }
+        machine read_one_bound(
+            presenter: @Presenter,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            nodes: @[i32; 6],
+            rects: @mutable [|ui|::Rect; 6],
+            i: u64,
+            count: u64,
+            origin_x: u64,
+            origin_y: u64
+        ) -> u64
+        requires count <= 6u64 && i < count
+        reaches none terminates? {
+            let reply: |ui|::BoundsReply = |ui|::bounds(surface, packet, stats, nodes[i]);
+            transition reply {
+                |ui|::BoundsReply::Ok { rect } -> validate_rect(presenter, surface, packet, stats, nodes, rects, i, count, origin_x, origin_y, rect),
+                |ui|::BoundsReply::Err { code } -> (code)
+            }
+        }
+        machine validate_rect(
+            presenter: @Presenter,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            nodes: @[i32; 6],
+            rects: @mutable [|ui|::Rect; 6],
+            i: u64,
+            count: u64,
+            origin_x: u64,
+            origin_y: u64,
+            rect: |ui|::Rect
+        ) -> u64
+        requires count <= 6u64 && i < count
+        reaches none terminates? {
+            let fits: bool = rect.width >= 1u64 && rect.width <= 3840u64
+                && rect.height >= 1u64 && rect.height <= 2160u64
+                && origin_x <= presenter.width
+                && rect.x <= presenter.width - origin_x
+                && rect.width <= presenter.width - origin_x - rect.x
+                && origin_y <= presenter.height
+                && rect.y <= presenter.height - origin_y
+                && rect.height <= presenter.height - origin_y - rect.y;
+            transition fits {
+                true -> store_rect(presenter, surface, packet, stats, nodes, rects, i, count, origin_x, origin_y, rect),
+                _ -> (|kernel|::INVALID_ARGUMENT)
+            }
+        }
+        machine store_rect(
+            presenter: @Presenter,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            nodes: @[i32; 6],
+            rects: @mutable [|ui|::Rect; 6],
+            i: u64,
+            count: u64,
+            origin_x: u64,
+            origin_y: u64,
+            rect: |ui|::Rect
+        ) -> u64
+        requires count <= 6u64 && i < count
+        reaches none terminates? {
+            rects[i] = rect;
+            read_bounds(presenter, surface, packet, stats, nodes, rects, i + 1u64, count, origin_x, origin_y)
+        }
+    }
+    machine ensure_surfaces(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        presenter: @mutable Presenter,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        nodes: @[i32; 6],
+        rects: @[|ui|::Rect; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64,
+        rank: u64
+    ) -> u64
+    requires node_count <= 6u64 && rank <= node_count + 1u64
+    reaches none blocks? terminates? {
+        transition rank < node_count + 1u64 {
+            true -> blocks? check_surface(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rank),
+            _ -> blocks? begin_present(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y)
+        }
+        machine check_surface(
+            gate: @|kernel|::Gate,
+            services: @mutable |services_main|::Services,
+            clock: u64,
+            presenter: @mutable Presenter,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            nodes: @[i32; 6],
+            rects: @[|ui|::Rect; 6],
+            node_count: u64,
+            origin_x: u64,
+            origin_y: u64,
+            rank: u64
+        ) -> u64
+        requires node_count <= 6u64 && rank < node_count + 1u64
+        reaches none blocks? terminates? {
+            transition presenter.names[rank] != 0u64 {
+                true -> blocks? ensure_surfaces(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rank + 1u64),
+                _ -> blocks? create_surface(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rank)
+            }
+        }
+        machine create_surface(
+            gate: @|kernel|::Gate,
+            services: @mutable |services_main|::Services,
+            clock: u64,
+            presenter: @mutable Presenter,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            nodes: @[i32; 6],
+            rects: @[|ui|::Rect; 6],
+            node_count: u64,
+            origin_x: u64,
+            origin_y: u64,
+            rank: u64
+        ) -> u64
+        requires node_count <= 6u64 && rank < node_count + 1u64
+        reaches none blocks? terminates? {
+            let req: [u64; 8] = [|matrix|::SURFACE_CREATE, presenter.epoch, rank, 0u64, 0u64, 0u64, 0u64, 0u64];
+            let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, services, clock, @req);
+            transition reply {
+                |services_main|::Reply::Received { words } -> blocks? store_surface(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rank, words),
+                |services_main|::Reply::Failed { code } -> (code)
+            }
+        }
+        machine store_surface(
+            gate: @|kernel|::Gate,
+            services: @mutable |services_main|::Services,
+            clock: u64,
+            presenter: @mutable Presenter,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            nodes: @[i32; 6],
+            rects: @[|ui|::Rect; 6],
+            node_count: u64,
+            origin_x: u64,
+            origin_y: u64,
+            rank: u64,
+            words: [u64; 8]
+        ) -> u64
+        requires node_count <= 6u64 && rank < node_count + 1u64
+        reaches none blocks? terminates? {
+            transition words[0] == 0u64 {
+                true -> blocks? created_ok(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rank, words[1]),
+                _ -> (words[0])
+            }
+        }
+        machine created_ok(
+            gate: @|kernel|::Gate,
+            services: @mutable |services_main|::Services,
+            clock: u64,
+            presenter: @mutable Presenter,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            nodes: @[i32; 6],
+            rects: @[|ui|::Rect; 6],
+            node_count: u64,
+            origin_x: u64,
+            origin_y: u64,
+            rank: u64,
+            name: u64
+        ) -> u64
+        requires node_count <= 6u64 && rank < node_count + 1u64
+        reaches none blocks? terminates? {
+            presenter.names[rank] = name;
+            transition presenter.count < rank + 1u64 {
+                true -> blocks? bump_count(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rank),
+                _ -> blocks? ensure_surfaces(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rank + 1u64)
+            }
+        }
+        machine bump_count(
+            gate: @|kernel|::Gate,
+            services: @mutable |services_main|::Services,
+            clock: u64,
+            presenter: @mutable Presenter,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            nodes: @[i32; 6],
+            rects: @[|ui|::Rect; 6],
+            node_count: u64,
+            origin_x: u64,
+            origin_y: u64,
+            rank: u64
+        ) -> u64
+        requires node_count <= 6u64 && rank < node_count + 1u64
+        reaches none blocks? terminates? {
+            presenter.count = rank + 1u64;
+            blocks? ensure_surfaces(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rank + 1u64)
+        }
+    }
+    machine begin_present(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        presenter: @mutable Presenter,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        nodes: @[i32; 6],
+        rects: @[|ui|::Rect; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64
+    ) -> u64
+    requires node_count <= 6u64
+    reaches none blocks? terminates? {
+        let rev: u64 = presenter.revision;
+        transition rev < 0xffffffffffffffffu64 {
+            true -> blocks? do_present(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rev + 1u64),
+            _ -> (|kernel|::INVALID_ARGUMENT)
+        }
+    }
+    machine do_present(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        presenter: @mutable Presenter,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        nodes: @[i32; 6],
+        rects: @[|ui|::Rect; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64,
+        rev: u64
+    ) -> u64
+    requires node_count <= 6u64
+    reaches none blocks? terminates? {
+        presenter.revision = rev;
+        let begin_req: [u64; 8] = [|matrix|::PRESENT_BEGIN, presenter.epoch, rev, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s0: u64 = blocks? call_plain(gate, services, clock, @begin_req);
+        transition s0 == 0u64 {
+            true -> blocks? stage_all(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y),
+            _ -> (s0)
+        }
+    }
+    machine stage_all(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        presenter: @mutable Presenter,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        nodes: @[i32; 6],
+        rects: @[|ui|::Rect; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64
+    ) -> u64
+    requires node_count <= 6u64
+    reaches none blocks? terminates? {
+        let paint_req: [u64; 8] = [|matrix|::PAINT, presenter.epoch, presenter.names[0], 0u64, 0u64, presenter.width, presenter.height, stats.background];
+        let s_bg: u64 = blocks? call_plain(gate, services, clock, @paint_req);
+        transition s_bg == 0u64 {
+            true -> blocks? stage_regions(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, 0u64),
+            _ -> blocks? finish_present(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, s_bg)
+        }
+    }
+    machine stage_regions(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        presenter: @mutable Presenter,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        nodes: @[i32; 6],
+        rects: @[|ui|::Rect; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64,
+        i: u64
+    ) -> u64
+    requires node_count <= 6u64 && i <= node_count
+    reaches none blocks? terminates? {
+        transition i < node_count {
+            true -> blocks? stage_one_region(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, i),
+            _ -> blocks? erase_extra(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, node_count + 1u64)
+        }
+    }
+    machine stage_one_region(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        presenter: @mutable Presenter,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        nodes: @[i32; 6],
+        rects: @[|ui|::Rect; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64,
+        i: u64
+    ) -> u64
+    requires node_count <= 6u64 && i < node_count
+    reaches none blocks? terminates? {
+        let rect: |ui|::Rect = rects[i];
+        let s: u64 = blocks? upload_region(gate, services, clock, presenter.epoch, presenter.names[i + 1u64], surface, packet, stats, rect, origin_x, origin_y);
+        transition s == 0u64 {
+            true -> blocks? stage_regions(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, i + 1u64),
+            _ -> blocks? finish_present(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, s)
+        }
+    }
+    machine erase_extra(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        presenter: @mutable Presenter,
+        stats: @|ui|::Stats,
+        nodes: @[i32; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64,
+        rank: u64
+    ) -> u64
+    requires node_count <= 6u64 && rank <= 8u64
+    reaches none blocks? terminates? {
+        transition rank < presenter.count && rank < 8u64 {
+            true -> blocks? erase_one_extra(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, rank),
+            _ -> blocks? finish_present(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, 0u64)
+        }
+        machine erase_one_extra(
+            gate: @|kernel|::Gate,
+            services: @mutable |services_main|::Services,
+            clock: u64,
+            presenter: @mutable Presenter,
+            stats: @|ui|::Stats,
+            nodes: @[i32; 6],
+            node_count: u64,
+            origin_x: u64,
+            origin_y: u64,
+            rank: u64
+        ) -> u64
+        requires node_count <= 6u64 && rank < 8u64
+        reaches none blocks? terminates? {
+            let req: [u64; 8] = [|matrix|::ERASE, presenter.epoch, presenter.names[rank], 0u64, 0u64, 0u64, 0u64, 0u64];
+            let s: u64 = blocks? call_plain(gate, services, clock, @req);
+            transition s == 0u64 {
+                true -> blocks? erase_extra(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, rank + 1u64),
+                _ -> blocks? finish_present(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, s)
+            }
+        }
+    }
+    machine finish_present(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        presenter: @mutable Presenter,
+        stats: @|ui|::Stats,
+        nodes: @[i32; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64,
+        staged: u64
+    ) -> u64
+    requires node_count <= 6u64
+    reaches none blocks? terminates? {
+        let status: u64 = blocks? finish_batch(gate, services, clock, presenter.epoch, presenter.revision, staged);
+        transition status == 0u64 {
+            true -> record_painted(presenter, stats, nodes, node_count, origin_x, origin_y),
+            _ -> (status)
+        }
+    }
+    machine record_painted(
+        presenter: @mutable Presenter,
+        stats: @|ui|::Stats,
+        nodes: @[i32; 6],
+        node_count: u64,
+        origin_x: u64,
+        origin_y: u64
+    ) -> u64
+    requires node_count <= 6u64
+    reaches none {
+        clear_tail_names(@mutable presenter.names, node_count + 1u64);
+        presenter.count = node_count + 1u64;
+        presenter.painted = true;
+        presenter.painted_stats = $stats;
+        presenter.painted_left = origin_x;
+        presenter.painted_top = origin_y;
+        presenter.painted_count = node_count;
+        copy_nodes(@mutable presenter.painted_nodes, nodes, 0u64, node_count);
+        0u64
+    }
+    machine clear_tail_names(names: @mutable [u64; 8], i: u64)
+    requires i <= 8u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+        transition i < 8u64 { true -> step_t(names, i), _ -> done() }
+        machine step_t(names: @mutable [u64; 8], i: u64)
+        requires i < 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+            names[i] = 0u64;
+            clear_tail_names(names, i + 1u64)
+        }
+    }
+    machine copy_nodes(dst: @mutable [i32; 6], src: @[i32; 6], i: u64, count: u64)
+    requires count <= 6u64 && i <= count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        transition i < count { true -> step_c(dst, src, i, count), _ -> done() }
+        machine step_c(dst: @mutable [i32; 6], src: @[i32; 6], i: u64, count: u64)
+        requires count <= 6u64 && i < count
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count) {
+            dst[i] = src[i];
+            copy_nodes(dst, src, i + 1u64, count)
+        }
+    }
+    machine done() reaches none {}
+}
+
+// Rasterize one widget region in bounded 8 KiB chunks into a sealed object,
+// publish it via SURFACE_IMAGE, and release the local handle immediately.
+machine upload_region(
+    gate: @|kernel|::Gate,
+    services: @mutable |services_main|::Services,
+    clock: u64,
+    epoch: u64,
+    surface_name: u64,
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable |ui|::Stats,
+    rect: |ui|::Rect,
+    origin_x: u64,
+    origin_y: u64
+) -> u64 reaches none blocks? terminates? {
+    transition rect.width >= 1u64 && rect.width <= 3840u64
+        && rect.height >= 1u64 && rect.height <= 2160u64
+        && rect.x <= 3840u64 - rect.width
+        && rect.y <= 2160u64 - rect.height
+        && origin_x <= 0xffffffffu64 - rect.x
+        && origin_y <= 0xffffffffu64 - rect.y
+    {
+        true -> blocks? check_bytes(gate, services, clock, epoch, surface_name, surface, packet, stats, rect, origin_x, origin_y),
+        _ -> (|kernel|::INVALID_ARGUMENT)
+    }
+    machine check_bytes(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        epoch: u64,
+        surface_name: u64,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        rect: |ui|::Rect,
+        origin_x: u64,
+        origin_y: u64
+    ) -> u64
+    requires rect.width >= 1u64 && rect.width <= 3840u64
+        && rect.height >= 1u64 && rect.height <= 2160u64
+        && rect.x <= 3840u64 - rect.width
+        && rect.y <= 2160u64 - rect.height
+        && origin_x <= 0xffffffffu64 - rect.x
+        && origin_y <= 0xffffffffu64 - rect.y
+    reaches none blocks? terminates? {
+        let total_bytes: u64 = rect.width * rect.height * 4u64;
+        transition total_bytes >= 1u64 && total_bytes <= 1048576u64 {
+            true -> blocks? alloc_stage(gate, services, clock, epoch, surface_name, surface, packet, stats, rect, origin_x, origin_y, total_bytes),
+            _ -> (|kernel|::NO_MEMORY)
+        }
+    }
+    machine alloc_stage(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        epoch: u64,
+        surface_name: u64,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        rect: |ui|::Rect,
+        origin_x: u64,
+        origin_y: u64,
+        total_bytes: u64
+    ) -> u64
+    requires rect.width >= 1u64 && rect.width <= 3840u64
+        && rect.height >= 1u64 && rect.height <= 2160u64
+        && rect.x <= 3840u64 - rect.width
+        && rect.y <= 2160u64 - rect.height
+        && origin_x <= 0xffffffffu64 - rect.x
+        && origin_y <= 0xffffffffu64 - rect.y
+        && total_bytes >= 1u64 && total_bytes <= 1048576u64
+    reaches none blocks? terminates? {
+        let alloc: |staging|::Allocation = blocks? |staging|::allocate(gate, total_bytes);
+        transition alloc {
+            |staging|::Allocation::Ready { buffer } -> blocks? fill_and_send(gate, services, clock, epoch, surface_name, surface, packet, stats, rect, origin_x, origin_y, buffer),
+            |staging|::Allocation::Failed { code } -> (code)
+        }
+    }
+    machine fill_and_send(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        epoch: u64,
+        surface_name: u64,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        rect: |ui|::Rect,
+        origin_x: u64,
+        origin_y: u64,
+        mutable buffer: |staging|::Buffer
+    ) -> u64
+    requires rect.width >= 1u64 && rect.width <= 3840u64
+        && rect.height >= 1u64 && rect.height <= 2160u64
+        && rect.x <= 3840u64 - rect.width
+        && rect.y <= 2160u64 - rect.height
+        && origin_x <= 0xffffffffu64 - rect.x
+        && origin_y <= 0xffffffffu64 - rect.y
+    reaches none blocks? terminates? {
+        let mutable chunk: [u64; 1024];
+        let filled: u64 = blocks? fill_rows(gate, @buffer, surface, packet, stats, rect, @mutable chunk, 0u64, 0u64, 0u64);
+        transition filled == 0u64 {
+            true -> blocks? seal_and_send(gate, services, clock, epoch, surface_name, rect, origin_x, origin_y, @mutable buffer),
+            _ -> blocks? abort_stage(gate, @mutable buffer, filled)
+        }
+    }
+    machine abort_stage(gate: @|kernel|::Gate, buffer: @mutable |staging|::Buffer, code: u64) -> u64 reaches none blocks? {
+        let ignored: u64 = blocks? |staging|::release(gate, buffer);
+        code
+    }
+    machine fill_rows(
+        gate: @|kernel|::Gate,
+        buffer: @|staging|::Buffer,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        rect: |ui|::Rect,
+        chunk: @mutable [u64; 1024],
+        row_idx: u64,
+        byte_offset: u64,
+        chunk_pixels: u64
+    ) -> u64
+    requires rect.width >= 1u64 && rect.width <= 3840u64
+        && rect.height >= 1u64 && rect.height <= 2160u64
+        && rect.x <= 3840u64 - rect.width
+        && rect.y <= 2160u64 - rect.height
+        && row_idx <= rect.height
+        && chunk_pixels <= 2048u64
+        && byte_offset <= 1048576u64
+    reaches none blocks? terminates? {
+        transition row_idx < rect.height {
+            true -> blocks? raster_row(gate, buffer, surface, packet, stats, rect, chunk, row_idx, byte_offset, chunk_pixels),
+            _ -> blocks? flush_tail(gate, buffer, chunk, byte_offset, chunk_pixels)
+        }
+    }
+    machine flush_tail(
+        gate: @|kernel|::Gate,
+        buffer: @|staging|::Buffer,
+        chunk: @[u64; 1024],
+        byte_offset: u64,
+        chunk_pixels: u64
+    ) -> u64
+    requires chunk_pixels <= 2048u64
+    reaches none blocks? {
+        transition chunk_pixels > 0u64 {
+            true -> blocks? |staging|::write(gate, buffer, byte_offset, chunk, chunk_pixels * 4u64),
+            _ -> (0u64)
+        }
+    }
+    machine raster_row(
+        gate: @|kernel|::Gate,
+        buffer: @|staging|::Buffer,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        rect: |ui|::Rect,
+        chunk: @mutable [u64; 1024],
+        row_idx: u64,
+        byte_offset: u64,
+        chunk_pixels: u64
+    ) -> u64
+    requires rect.width >= 1u64 && rect.width <= 3840u64
+        && rect.height >= 1u64 && rect.height <= 2160u64
+        && rect.x <= 3840u64 && rect.y <= 2160u64
+        && rect.x <= 3840u64 - rect.width
+        && rect.y <= 2160u64 - rect.height
+        && row_idx < rect.height
+        && chunk_pixels <= 2048u64
+        && byte_offset <= 1048576u64
+    reaches none blocks? terminates? {
+        let s: u64 = |ui|::render_row(surface, packet, stats, (rect.y + row_idx) as i32);
+        transition s == 0u64 {
+            true -> blocks? pack_row(gate, buffer, surface, packet, stats, rect, chunk, row_idx, 0u64, byte_offset, chunk_pixels),
+            _ -> (s)
+        }
+    }
+    machine pack_row(
+        gate: @|kernel|::Gate,
+        buffer: @|staging|::Buffer,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        rect: |ui|::Rect,
+        chunk: @mutable [u64; 1024],
+        row_idx: u64,
+        col: u64,
+        byte_offset: u64,
+        chunk_pixels: u64
+    ) -> u64
+    requires rect.width >= 1u64 && rect.width <= 3840u64
+        && rect.height >= 1u64 && rect.height <= 2160u64
+        && rect.x <= 3840u64 - rect.width
+        && rect.y <= 2160u64 - rect.height
+        && row_idx < rect.height
+        && col <= rect.width
+        && chunk_pixels <= 2048u64
+        && byte_offset <= 1048576u64
+    reaches none blocks? terminates? {
+        transition {
+            col == rect.width -> blocks? fill_rows(gate, buffer, surface, packet, stats, rect, chunk, row_idx + 1u64, byte_offset, chunk_pixels),
+            chunk_pixels == 2048u64 -> blocks? flush_full(gate, buffer, surface, packet, stats, rect, chunk, row_idx, col, byte_offset),
+            _ -> blocks? append_pixel(gate, buffer, surface, packet, stats, rect, chunk, row_idx, col, byte_offset, chunk_pixels)
+        }
+    }
+    machine flush_full(
+        gate: @|kernel|::Gate,
+        buffer: @|staging|::Buffer,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        rect: |ui|::Rect,
+        chunk: @mutable [u64; 1024],
+        row_idx: u64,
+        col: u64,
+        byte_offset: u64
+    ) -> u64
+    requires rect.width >= 1u64 && rect.width <= 3840u64
+        && rect.height >= 1u64 && rect.height <= 2160u64
+        && rect.x <= 3840u64 - rect.width
+        && rect.y <= 2160u64 - rect.height
+        && row_idx < rect.height
+        && col < rect.width
+        && byte_offset <= 1048576u64
+    reaches none blocks? terminates? {
+        transition byte_offset <= 1048576u64 - 8192u64 {
+            true -> blocks? write_full(gate, buffer, surface, packet, stats, rect, chunk, row_idx, col, byte_offset),
+            _ -> (|kernel|::INVALID_ARGUMENT)
+        }
+        machine write_full(
+            gate: @|kernel|::Gate,
+            buffer: @|staging|::Buffer,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            rect: |ui|::Rect,
+            chunk: @mutable [u64; 1024],
+            row_idx: u64,
+            col: u64,
+            byte_offset: u64
+        ) -> u64
+        requires rect.width >= 1u64 && rect.width <= 3840u64
+            && rect.height >= 1u64 && rect.height <= 2160u64
+            && rect.x <= 3840u64 - rect.width
+            && rect.y <= 2160u64 - rect.height
+            && row_idx < rect.height
+            && col < rect.width
+            && byte_offset <= 1040384u64
+        reaches none blocks? terminates? {
+            let s: u64 = blocks? |staging|::write(gate, buffer, byte_offset, chunk, 8192u64);
+            transition s == 0u64 {
+                true -> blocks? pack_row(gate, buffer, surface, packet, stats, rect, chunk, row_idx, col, byte_offset + 8192u64, 0u64),
+                _ -> (s)
+            }
+        }
+    }
+    machine append_pixel(
+        gate: @|kernel|::Gate,
+        buffer: @|staging|::Buffer,
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable |ui|::Stats,
+        rect: |ui|::Rect,
+        chunk: @mutable [u64; 1024],
+        row_idx: u64,
+        col: u64,
+        byte_offset: u64,
+        chunk_pixels: u64
+    ) -> u64
+    requires rect.width >= 1u64 && rect.width <= 3840u64
+        && rect.height >= 1u64 && rect.height <= 2160u64
+        && rect.x <= 3840u64 && rect.y <= 2160u64
+        && rect.x <= 3840u64 - rect.width
+        && rect.y <= 2160u64 - rect.height
+        && row_idx < rect.height
+        && col < rect.width
+        && chunk_pixels < 2048u64
+        && byte_offset <= 1048576u64
+    reaches none blocks? terminates? {
+        let px: u64 = |ui|::rgb_bits(packet[rect.x + col]);
+        let word_idx: u64 = chunk_pixels / 2u64;
+        transition (chunk_pixels % 2u64) == 0u64 {
+            true -> blocks? put_low(gate, buffer, surface, packet, stats, rect, chunk, row_idx, col, byte_offset, chunk_pixels, word_idx, px),
+            _ -> blocks? put_high(gate, buffer, surface, packet, stats, rect, chunk, row_idx, col, byte_offset, chunk_pixels, word_idx, px)
+        }
+        machine put_low(
+            gate: @|kernel|::Gate,
+            buffer: @|staging|::Buffer,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            rect: |ui|::Rect,
+            chunk: @mutable [u64; 1024],
+            row_idx: u64,
+            col: u64,
+            byte_offset: u64,
+            chunk_pixels: u64,
+            word_idx: u64,
+            px: u64
+        ) -> u64
+        requires rect.width >= 1u64 && rect.width <= 3840u64
+            && rect.height >= 1u64 && rect.height <= 2160u64
+            && rect.x <= 3840u64 - rect.width
+            && rect.y <= 2160u64 - rect.height
+            && row_idx < rect.height
+            && col < rect.width
+            && chunk_pixels < 2048u64
+            && word_idx < 1024u64
+            && byte_offset <= 1048576u64
+        reaches none blocks? terminates? {
+            chunk[word_idx] = px;
+            blocks? pack_row(gate, buffer, surface, packet, stats, rect, chunk, row_idx, col + 1u64, byte_offset, chunk_pixels + 1u64)
+        }
+        machine put_high(
+            gate: @|kernel|::Gate,
+            buffer: @|staging|::Buffer,
+            surface: @mutable |native_state|::NativeUiState,
+            packet: @mutable [i32; 4096],
+            stats: @mutable |ui|::Stats,
+            rect: |ui|::Rect,
+            chunk: @mutable [u64; 1024],
+            row_idx: u64,
+            col: u64,
+            byte_offset: u64,
+            chunk_pixels: u64,
+            word_idx: u64,
+            px: u64
+        ) -> u64
+        requires rect.width >= 1u64 && rect.width <= 3840u64
+            && rect.height >= 1u64 && rect.height <= 2160u64
+            && rect.x <= 3840u64 - rect.width
+            && rect.y <= 2160u64 - rect.height
+            && row_idx < rect.height
+            && col < rect.width
+            && chunk_pixels < 2048u64
+            && word_idx < 1024u64
+            && px <= 0x00ffffffu64
+            && byte_offset <= 1048576u64
+        reaches none blocks? terminates? {
+            chunk[word_idx] = chunk[word_idx] | (px << 32u64);
+            blocks? pack_row(gate, buffer, surface, packet, stats, rect, chunk, row_idx, col + 1u64, byte_offset, chunk_pixels + 1u64)
+        }
+    }
+    machine seal_and_send(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        epoch: u64,
+        surface_name: u64,
+        rect: |ui|::Rect,
+        origin_x: u64,
+        origin_y: u64,
+        buffer: @mutable |staging|::Buffer
+    ) -> u64
+    requires rect.x <= 3840u64 && rect.y <= 2160u64 && origin_x <= 0xffffffffu64 - rect.x && origin_y <= 0xffffffffu64 - rect.y
+    reaches none blocks? terminates? {
+        let sealed: |object|::Creation = blocks? |staging|::seal(gate, buffer);
+        transition sealed {
+            |object|::Creation::Ready { object } -> blocks? send_image(gate, services, clock, epoch, surface_name, rect, origin_x, origin_y, object),
+            |object|::Creation::Failed { code } -> (code)
+        }
+    }
+    machine send_image(
+        gate: @|kernel|::Gate,
+        services: @mutable |services_main|::Services,
+        clock: u64,
+        epoch: u64,
+        surface_name: u64,
+        rect: |ui|::Rect,
+        origin_x: u64,
+        origin_y: u64,
+        mutable obj: |object|::Object
+    ) -> u64
+    requires rect.x <= 3840u64 && rect.y <= 2160u64 && origin_x <= 0xffffffffu64 - rect.x && origin_y <= 0xffffffffu64 - rect.y
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [
+            |matrix|::SURFACE_IMAGE,
+            epoch,
+            surface_name,
+            origin_x + rect.x,
+            origin_y + rect.y,
+            rect.width,
+            rect.height,
+            rect.width
+        ];
+        let reply: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable services.broker, clock, @req, obj.handle);
+        let rel: u64 = blocks? |object|::release(gate, @mutable obj);
+        transition reply {
+            |call|::CallReply::Received { frame, notification } -> blocks? check_img_reply(gate, services, frame, notification),
+            |call|::CallReply::Object { frame, object } -> blocks? bad_obj(gate, services, object),
+            |call|::CallReply::Endpoint { frame, endpoint } -> blocks? bad_ep(gate, services, endpoint),
+            |call|::CallReply::Failed { code } -> (code)
+        }
+    }
+    machine check_img_reply(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, frame: |connection_main|::Frame, notification: u64) -> u64 reaches none blocks? terminates? {
+        let checked: |services_main|::Reply = blocks? |services_main|::received(gate, services, frame, notification);
+        transition checked {
+            |services_main|::Reply::Received { words } -> (words[0]),
+            |services_main|::Reply::Failed { code } -> (code)
+        }
+    }
+    machine bad_obj(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, object: u64) -> u64 reaches none blocks? terminates? {
+        let ignored: |services_main|::Reply = blocks? |services_main|::unexpected_object(gate, services, object);
+        |kernel|::IO_ERROR
+    }
+    machine bad_ep(gate: @|kernel|::Gate, services: @mutable |services_main|::Services, endpoint: u64) -> u64 reaches none blocks? terminates? {
+        let ignored: |services_main|::Reply = blocks? |services_main|::unexpected_endpoint(gate, services, endpoint);
+        |kernel|::IO_ERROR
+    }
+}

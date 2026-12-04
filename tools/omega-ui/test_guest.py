@@ -100,7 +100,7 @@ def main():
     composition = json.loads((ROOT / 'source-rs/distribution/profile.json').read_text())
     for program in composition['startup']['realm_programs']:
         if program.get('package') == 'cathedral-omega-ui-demo':
-            program['features'] = ['trace-input']
+            program['entry'] = 'distribution/applications/omega-ui/native-trace/main.omg'
     profile.write_text(json.dumps(composition, indent=2))
     subprocess.run([sys.executable, str(ROOT / 'tools/boot-harness-rs/run.py'),
                     '--release', '--build-only', '--profile', str(profile)], cwd=ROOT, check=True)
