@@ -1398,6 +1398,7 @@ reaches none {
     reaches none {
         let mutable nb: [u8; 4096];
         |branch|::branch_replace_child(old_b, kc, slot, new_child, @mutable nb);
+        |page|::seal_data_page(@mutable nb);
         |page|::store_page_to_backing(backing, new_bp, @nb);
         free_page_staged(engine, bp);
         LevelOutcome::Next {
@@ -1444,9 +1445,19 @@ reaches none {
             old_b, kc, slot, step.left_page, @step.sep_key, step.right_page, @mutable nb
         );
         transition ins {
-            |branch|::BranchInsertOutcome::Done -> commit_single_branch(engine, backing, bp, @nb),
+            |branch|::BranchInsertOutcome::Done -> seal_and_commit_branch(engine, backing, bp, @mutable nb),
             |branch|::BranchInsertOutcome::NeedsSplit -> do_split_branch(engine, backing, bp, slot, old_b, step)
         }
+    }
+
+    machine seal_and_commit_branch(
+        engine: @mutable Engine,
+        backing: @mutable [u8],
+        bp: u64,
+        nb: @mutable [u8; 4096]
+    ) -> LevelOutcome reaches none {
+        |page|::seal_data_page(nb);
+        commit_single_branch(engine, backing, bp, nb)
     }
 
     machine commit_single_branch(
@@ -1571,6 +1582,8 @@ reaches none {
         let sp: |branch|::BranchSplitOutcome = |branch|::branch_split_insert(
             old_b, slot, step.left_page, @step.sep_key, step.right_page, @mutable lb, @mutable rb
         );
+        |page|::seal_data_page(@mutable lb);
+        |page|::seal_data_page(@mutable rb);
         |page|::store_page_to_backing(backing, left_p, @lb);
         |page|::store_page_to_backing(backing, right_p, @rb);
         free_page_staged(engine, bp);
@@ -1684,6 +1697,7 @@ reaches none {
     reaches none {
         let mutable rbuf: [u8; 4096];
         |branch|::branch_init_root(step.left_page, @step.sep_key, step.right_page, @mutable rbuf);
+        |page|::seal_data_page(@mutable rbuf);
         |page|::store_page_to_backing(backing, page_index, @rbuf);
         PropagateOutcome::Done { new_root: page_index }
     }
@@ -1850,6 +1864,7 @@ public machine engine_put(
     reaches none {
         let mutable lbuf: [u8; 4096];
         |leaf|::leaf_init_single(key, desc, val, @mutable lbuf);
+        |page|::seal_data_page(@mutable lbuf);
         |page|::store_page_to_backing(backing, page_index, @lbuf);
         engine.staged.root_page = page_index;
         engine.staged.record_count = 1u64;
@@ -1943,13 +1958,28 @@ public machine engine_put(
         let mutable new_leaf: [u8; 4096];
         let u: |leaf|::LeafUpsertOutcome = |leaf|::leaf_upsert(old_leaf, ec, ub, key, desc, val, @mutable new_leaf);
         transition u {
-            |leaf|::LeafUpsertOutcome::Done { replaced, old_overflow_page } -> commit_single_leaf(
-                engine, backing, pages, path, @new_leaf, replaced, old_overflow_page
+            |leaf|::LeafUpsertOutcome::Done { replaced, old_overflow_page } -> seal_and_commit_leaf(
+                engine, backing, pages, path, @mutable new_leaf, replaced, old_overflow_page
             ),
             |leaf|::LeafUpsertOutcome::NeedsSplit -> do_split_leaf(
                 engine, backing, pages, path, old_leaf, ec, ub, key, val, desc
             )
         }
+    }
+
+    machine seal_and_commit_leaf(
+        engine: @mutable Engine,
+        backing: @mutable [u8],
+        pages: u64,
+        path: TreePath,
+        new_leaf: @mutable [u8; 4096],
+        replaced: bool,
+        old_ov: u64
+    ) -> PutOutcome
+    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+    reaches none {
+        |page|::seal_data_page(new_leaf);
+        commit_single_leaf(engine, backing, pages, path, new_leaf, replaced, old_ov)
     }
 
     machine commit_single_leaf(
@@ -2121,6 +2151,8 @@ public machine engine_put(
         let mutable ll: [u8; 4096];
         let mutable rl: [u8; 4096];
         let sp: |leaf|::LeafSplitOutcome = |leaf|::leaf_split_upsert(old_leaf, ec, ub, key, desc, val, @mutable ll, @mutable rl);
+        |page|::seal_data_page(@mutable ll);
+        |page|::seal_data_page(@mutable rl);
         |page|::store_page_to_backing(backing, left_p, @ll);
         |page|::store_page_to_backing(backing, right_p, @rl);
         free_page_staged(engine, path.leaf_page);
@@ -2300,7 +2332,7 @@ public machine engine_remove(
         transition r {
             |leaf|::LeafRemoveOutcome::NotFound -> (RemoveOutcome::NotFound),
             |leaf|::LeafRemoveOutcome::Removed { empty, old_overflow_page } -> handle_removed(
-                engine, backing, pages, path, @new_leaf, empty, old_overflow_page
+                engine, backing, pages, path, @mutable new_leaf, empty, old_overflow_page
             )
         }
     }
@@ -2310,7 +2342,7 @@ public machine engine_remove(
         backing: @mutable [u8],
         pages: u64,
         path: TreePath,
-        new_leaf: @[u8; 4096],
+        new_leaf: @mutable [u8; 4096],
         empty: bool,
         old_ov: u64
     ) -> RemoveOutcome
@@ -2318,8 +2350,22 @@ public machine engine_remove(
     reaches none {
         transition empty {
             true -> prune_empty_leaf(engine, backing, pages, path, old_ov),
-            _ -> replace_nonempty_leaf(engine, backing, pages, path, new_leaf, old_ov)
+            _ -> seal_and_replace_leaf(engine, backing, pages, path, new_leaf, old_ov)
         }
+    }
+
+    machine seal_and_replace_leaf(
+        engine: @mutable Engine,
+        backing: @mutable [u8],
+        pages: u64,
+        path: TreePath,
+        new_leaf: @mutable [u8; 4096],
+        old_ov: u64
+    ) -> RemoveOutcome
+    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+    reaches none {
+        |page|::seal_data_page(new_leaf);
+        replace_nonempty_leaf(engine, backing, pages, path, new_leaf, old_ov)
     }
 
     machine maybe_free_ov(engine: @mutable Engine, backing: @[u8], old_ov: u64) reaches none {
@@ -2516,10 +2562,24 @@ public machine engine_remove(
             |branch|::BranchRemoveOutcome::Collapsed { sole_child } -> collapse_branch(
                 engine, backing, pages, truncated, bp, sole_child
             ),
-            |branch|::BranchRemoveOutcome::Updated -> commit_pruned_branch(
-                engine, backing, pages, truncated, bp, @nb
+            |branch|::BranchRemoveOutcome::Updated -> seal_and_prune_branch(
+                engine, backing, pages, truncated, bp, @mutable nb
             )
         }
+    }
+
+    machine seal_and_prune_branch(
+        engine: @mutable Engine,
+        backing: @mutable [u8],
+        pages: u64,
+        truncated: TreePath,
+        bp: u64,
+        nb: @mutable [u8; 4096]
+    ) -> RemoveOutcome
+    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+    reaches none {
+        |page|::seal_data_page(nb);
+        commit_pruned_branch(engine, backing, pages, truncated, bp, nb)
     }
 
     machine collapse_branch(
