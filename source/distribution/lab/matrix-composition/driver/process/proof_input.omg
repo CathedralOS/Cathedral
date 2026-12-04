@@ -1,0 +1,318 @@
+// Input model on the Omega matrix: owner groups and channels, focus selection,
+// recipient directories and descriptions, retirement waiting on all recipients,
+// bounded producer grants, capacity caps, and cursor preferences.
+use {runtime}/kernel.omg;
+use {protocol}/main.omg;
+use {protocol}/matrix.omg;
+use util.omg;
+use lab.omg;
+
+const CURSOR: u64 = 906u64;
+// "Virtual input" in little-endian u64 words + (POINTER_CONTROL | KEY_CONTROL).
+const DESC_W0: u64 = 0x206c617574726956u64;
+const DESC_W1: u64 = 0x0000007475706e69u64;
+const DESC_W2: u64 = 3u64;
+
+machine directory(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, slot: u64, ep: u64, rev: u64, after: u64) -> [u64; 8]
+requires slot <= 2u64
+reaches none blocks? terminates? {
+    blocks? |lab|::call_slot(gate, l, slot, |util|::pkt(|main|::INPUT_DIRECTORY, ep, rev, after, 0u64, 0u64, 0u64, 0u64))
+}
+
+public machine check(gate: @|kernel|::Gate, l: @mutable |lab|::Lab) -> u64 reaches none blocks? terminates? {
+    let v0: [u64; 8] = blocks? |lab|::view(gate, l, 0u64);
+    let v1: [u64; 8] = blocks? |lab|::view(gate, l, 1u64);
+    let v2: [u64; 8] = blocks? |lab|::view(gate, l, 2u64);
+    let ep0: u64 = v0[1];
+    let ep1: u64 = v1[1];
+    let ep2: u64 = v2[1];
+    blocks? groups_and_focus(gate, l, ep0, ep1, ep2)
+}
+
+machine groups_and_focus(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, ep0: u64, ep1: u64, ep2: u64) -> u64
+reaches none blocks? terminates? {
+    let ok_p: [u64; 8] = |util|::ok_pkt();
+    let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
+    let g_rep: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_GROUP_CREATE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let group: u64 = g_rep[1];
+    let c_rep: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_CHANNEL_CREATE, group, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let channel: u64 = c_rep[1];
+    let bad_c: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_CHANNEL_CREATE, 99u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let bad_p: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_POINTER, 99u64, 20u64, 450u64, 0u64, 0u64, 0u64, 0u64));
+    let p_down: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_POINTER, channel, 20u64, 450u64, 1u64, 0u64, 0u64, 0u64));
+    let n_down: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let p_up: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_POINTER, channel, 20u64, 450u64, 0u64, 0u64, 0u64, 0u64));
+    let n_up: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let kp: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_KEY, channel, |main|::ENTER, |main|::PRESS, 0u64, 0u64, 0u64, 0u64));
+    let n_kp: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let kr: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_KEY, channel, |main|::ENTER, |main|::RELEASE, 0u64, 0u64, 0u64, 0u64));
+    let n_kr: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let sel_b0: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_SELECT, group, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let sel_b1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_SELECT, 99u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let sel_ok: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_SELECT, group, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let n_ck: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let kp2: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_KEY, channel, |main|::ENTER, |main|::PRESS, 0u64, 0u64, 0u64, 0u64));
+    let n_kp2: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let kr2: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_KEY, channel, |main|::ENTER, |main|::RELEASE, 0u64, 0u64, 0u64, 0u64));
+    let n_kr2: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let n_none: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let ok1: bool = g_rep[0] == 0u64 && c_rep[0] == 0u64
+        && |util|::eq8(@bad_c, @e_denied) && |util|::eq8(@bad_p, @e_denied)
+        && |util|::eq8(@p_down, @ok_p)
+        && n_down[2] == |main|::POINTER && n_down[3] == 20u64 && n_down[4] == 50u64
+        && n_down[5] == 1u64 && n_down[6] == 1u64 && n_down[7] == 1u64
+        && |util|::eq8(@p_up, @ok_p)
+        && n_up[2] == |main|::POINTER && n_up[3] == 20u64 && n_up[4] == 50u64 && n_up[5] == 0u64;
+    let ok2: bool = |util|::eq8(@kp, @ok_p) && n_kp[2] == |main|::KEY && n_kp[3] == |main|::ENTER && n_kp[4] == |main|::PRESS
+        && |util|::eq8(@kr, @ok_p) && n_kr[2] == |main|::KEY && n_kr[3] == |main|::ENTER && n_kr[4] == |main|::RELEASE
+        && |util|::eq8(@sel_b0, @e_denied) && |util|::eq8(@sel_b1, @e_denied) && |util|::eq8(@sel_ok, @ok_p)
+        && n_ck[2] == |main|::CANCEL_KEYS
+        && |util|::eq8(@kp2, @ok_p) && n_kp2[2] == |main|::KEY && n_kp2[3] == |main|::ENTER
+        && n_kp2[4] == |main|::PRESS && n_kp2[5] == 0u64 && n_kp2[6] == 1u64 && n_kp2[7] == 1u64
+        && |util|::eq8(@kr2, @ok_p) && n_kr2[2] == |main|::KEY && n_kr2[3] == |main|::ENTER
+        && n_kr2[4] == |main|::RELEASE && n_kr2[5] == 0u64 && n_kr2[6] == 1u64 && n_kr2[7] == 1u64
+        && n_none[2] == |main|::NONE;
+    transition ok1 && ok2 {
+        true -> blocks? directory_and_retire(gate, l, ep0, ep1, ep2, group, channel),
+        _ -> (|util|::fail(gate, 4001u64))
+    }
+}
+
+machine directory_and_retire(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, ep0: u64, ep1: u64, ep2: u64,
+    group: u64, channel: u64) -> u64
+reaches none blocks? terminates? {
+    let ok_p: [u64; 8] = |util|::ok_pkt();
+    let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
+    let e_busy: [u64; 8] = |util|::err_pkt(|kernel|::BUSY);
+    let row: [u64; 8] = blocks? directory(gate, l, 0u64, ep0, 0u64, 0u64);
+    let rev: u64 = row[2];
+    let row_end: [u64; 8] = blocks? directory(gate, l, 0u64, ep0, rev, 1u64);
+    let row_busy: [u64; 8] = blocks? directory(gate, l, 0u64, ep0, rev +% 1u64, 0u64);
+    let row_bad_a: [u64; 8] = blocks? directory(gate, l, 0u64, ep0, 0u64, 1u64);
+    let row_bad_e: [u64; 8] = blocks? directory(gate, l, 0u64, ep0 +% 1u64, 0u64, 0u64);
+    let row1: [u64; 8] = blocks? directory(gate, l, 1u64, ep1, 0u64, 0u64);
+    let ret: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_CHANNEL_RETIRE, channel, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let k_after: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_KEY, channel, |main|::ENTER, |main|::RELEASE, 0u64, 0u64, 0u64, 0u64));
+    let rel_busy: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_GROUP_RELEASE, group, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let retiring: [u64; 8] = blocks? directory(gate, l, 0u64, ep0, 0u64, 0u64);
+    let n_r0: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let n_r2: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let rel_ok: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_GROUP_RELEASE, group, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let n_g0: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let n_g2: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let n_g1: [u64; 8] = blocks? |lab|::next(gate, l, 1u64, ep1);
+    let row_empty: [u64; 8] = blocks? directory(gate, l, 0u64, ep0, 0u64, 0u64);
+    let bad_cc: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_CHANNEL_CREATE, group, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let bad_pt: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_POINTER, channel, 20u64, 450u64, 0u64, 0u64, 0u64, 0u64));
+    let fg_rep: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_GROUP_CREATE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let fc_rep: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_CHANNEL_CREATE, fg_rep[1], 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let f_ret: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_CHANNEL_RETIRE, fc_rep[1], 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let f_rel: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_GROUP_RELEASE, fg_rep[1], 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let exp_end: [u64; 8] = |util|::pkt(0u64, ep0, rev, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_r1: [u64; 8] = |util|::pkt(0u64, ep1, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let ok1: bool = row[3] == 1u64 && row[4] == 1u64 && row[5] == |main|::CHANNEL_LIVE
+        && row[6] == |main|::KEY_MASK && row[7] == 0u64
+        && |util|::eq8(@row_end, @exp_end) && |util|::eq8(@row_busy, @e_busy)
+        && |util|::eq8(@row_bad_a, @e_denied) && |util|::eq8(@row_bad_e, @e_denied)
+        && |util|::eq8(@row1, @exp_r1) && |util|::eq8(@ret, @ok_p)
+        && |util|::eq8(@k_after, @e_denied) && |util|::eq8(@rel_busy, @e_busy)
+        && retiring[3] == 1u64 && retiring[4] == 1u64 && retiring[5] == |main|::CHANNEL_RETIRING
+        && retiring[2] != rev;
+    let ok2: bool = n_r0[2] == |main|::RETIRED && n_r0[6] == 1u64 && n_r0[7] == 1u64
+        && n_r2[2] == |main|::RETIRED && n_r2[6] == 1u64 && n_r2[7] == 1u64
+        && |util|::eq8(@rel_ok, @ok_p)
+        && n_g0[2] == |main|::GROUP_RETIRED && n_g0[6] == 0u64 && n_g0[7] == 1u64
+        && n_g2[2] == |main|::GROUP_RETIRED && n_g2[6] == 0u64 && n_g2[7] == 1u64
+        && n_g1[2] == |main|::NONE && row_empty[3] == 0u64
+        && |util|::eq8(@bad_cc, @e_denied) && |util|::eq8(@bad_pt, @e_denied)
+        && fg_rep[0] == 0u64 && fg_rep[1] > group
+        && fc_rep[0] == 0u64 && fc_rep[1] > channel
+        && |util|::eq8(@f_ret, @ok_p) && |util|::eq8(@f_rel, @ok_p);
+    transition ok1 && ok2 {
+        true -> blocks? producer_grants(gate, l, ep0, ep1, ep2),
+        _ -> (|util|::fail(gate, 4002u64))
+    }
+}
+
+machine producer_grants(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, ep0: u64, ep1: u64, ep2: u64) -> u64
+reaches none blocks? terminates? {
+    let ok_p: [u64; 8] = |util|::ok_pkt();
+    let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
+    let e_busy: [u64; 8] = |util|::err_pkt(|kernel|::BUSY);
+    let e_inv: [u64; 8] = |util|::err_pkt(|kernel|::INVALID_ARGUMENT);
+    let pinfo: [u64; 8] = |util|::pkt(|matrix|::PRODUCER_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let i_pre: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, pinfo);
+    let g0: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_PRODUCER_GRANT, 0u64, 1u64, |main|::PRODUCER_FOCUS, 0u64, 0u64, 0u64, 0u64));
+    let g0_dup: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_PRODUCER_GRANT, 0u64, 1u64, |main|::PRODUCER_FOCUS, 0u64, 0u64, 0u64, 0u64));
+    let g_b0: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_PRODUCER_GRANT, 1u64, 5u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let g_b1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_PRODUCER_GRANT, 1u64, 1u64, 2u64, 0u64, 0u64, 0u64, 0u64));
+    let i0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, pinfo);
+    let i1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, pinfo);
+    let d0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_DESCRIBE, 1u64, 1u64, DESC_W0, DESC_W1, DESC_W2, 0u64, 0u64));
+    let d1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_DESCRIBE, 1u64, 1u64, DESC_W0, DESC_W1, DESC_W2, 0u64, 0u64));
+    let d_chg: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_DESCRIBE, 1u64, 1u64, DESC_W0, DESC_W1, |main|::POINTER_CONTROL, 0u64, 0u64));
+    let d_bad: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_DESCRIBE, 1u64, 1u64, 0xffu64, 0u64, |main|::POINTER_CONTROL, 0u64, 0u64));
+    let d_o2: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_DESCRIBE, 1u64, 2u64, DESC_W0, DESC_W1, DESC_W2, 0u64, 0u64));
+    let d_g2: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_DESCRIBE, 2u64, 1u64, DESC_W0, DESC_W1, DESC_W2, 0u64, 0u64));
+    let exp_i0: [u64; 8] = |util|::pkt(0u64, 1u64, 300u64, 600u64, |main|::KEY_MASK, 1u64, |main|::PRODUCER_FOCUS, 0u64);
+    transition |util|::eq8(@i_pre, @e_denied) && |util|::eq8(@g0, @ok_p) && |util|::eq8(@g0_dup, @e_busy)
+        && |util|::eq8(@g_b0, @e_denied) && |util|::eq8(@g_b1, @e_denied)
+        && |util|::eq8(@i0, @exp_i0) && |util|::eq8(@i1, @e_denied)
+        && |util|::eq8(@d0, @ok_p) && |util|::eq8(@d1, @ok_p)
+        && |util|::eq8(@d_chg, @e_busy) && |util|::eq8(@d_bad, @e_inv)
+        && |util|::eq8(@d_o2, @e_denied) && |util|::eq8(@d_g2, @e_denied) {
+        true -> blocks? producer_events(gate, l, ep0, ep1, ep2),
+        _ -> (|util|::fail(gate, 4003u64))
+    }
+}
+
+machine producer_events(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, ep0: u64, ep1: u64, ep2: u64) -> u64
+reaches none blocks? terminates? {
+    let ok_p: [u64; 8] = |util|::ok_pkt();
+    let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
+    let pp0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_POINTER, 1u64, 1u64, 20u64, 450u64, 1u64, 0u64, 0u64));
+    let ann: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let np0: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let row: [u64; 8] = blocks? directory(gate, l, 2u64, ep2, 0u64, 0u64);
+    let desc0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::INPUT_DESCRIPTION, ep2, row[2], 2u64, 0u64, 0u64, 0u64, 0u64));
+    let desc_b1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::INPUT_DESCRIPTION, ep2, row[2], 1u64, 0u64, 0u64, 0u64, 0u64));
+    let desc_b2: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::INPUT_DESCRIPTION, ep2, 0u64, 2u64, 0u64, 0u64, 0u64, 0u64));
+    let pp1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_POINTER, 1u64, 1u64, 20u64, 450u64, 0u64, 0u64, 0u64));
+    let np1: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let pb0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_POINTER, 1u64, 1u64, 300u64, 450u64, 0u64, 0u64, 0u64));
+    let pb1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_POINTER, 2u64, 1u64, 20u64, 450u64, 0u64, 0u64, 0u64));
+    let pb2: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_POINTER, 1u64, 2u64, 20u64, 450u64, 0u64, 0u64, 0u64));
+    let pk0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_KEY, 1u64, 1u64, |main|::ENTER, |main|::PRESS, 0u64, 0u64, 0u64));
+    let nk0: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let pk1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_KEY, 1u64, 1u64, |main|::ENTER, |main|::RELEASE, 0u64, 0u64, 0u64));
+    let nk1: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let exp_desc: [u64; 8] = |util|::pkt(0u64, ep2, row[2], 2u64, DESC_W0, DESC_W1, DESC_W2, 0u64);
+    let ok1: bool = |util|::eq8(@pp0, @ok_p)
+        && ann[2] == |main|::DESCRIBED && ann[3] == DESC_W0 && ann[4] == DESC_W1 && ann[5] == DESC_W2
+        && ann[6] == 2u64 && ann[7] == 2u64
+        && np0[2] == |main|::POINTER && np0[3] == 20u64 && np0[4] == 50u64 && np0[5] == 1u64 && np0[6] == 2u64 && np0[7] == 2u64
+        && row[3] == 2u64 && row[4] == 2u64 && row[5] == |main|::CHANNEL_LIVE && row[6] == |main|::KEY_MASK && row[7] == 0u64
+        && |util|::eq8(@desc0, @exp_desc) && |util|::eq8(@desc_b1, @e_denied) && |util|::eq8(@desc_b2, @e_denied);
+    let ok2: bool = |util|::eq8(@pp1, @ok_p)
+        && np1[2] == |main|::POINTER && np1[3] == 20u64 && np1[4] == 50u64 && np1[5] == 0u64
+        && |util|::eq8(@pb0, @e_denied) && |util|::eq8(@pb1, @e_denied) && |util|::eq8(@pb2, @e_denied)
+        && |util|::eq8(@pk0, @ok_p)
+        && nk0[2] == |main|::KEY && nk0[3] == |main|::ENTER && nk0[4] == |main|::PRESS && nk0[5] == 0u64 && nk0[6] == 2u64 && nk0[7] == 2u64
+        && |util|::eq8(@pk1, @ok_p)
+        && nk1[2] == |main|::KEY && nk1[3] == |main|::ENTER && nk1[4] == |main|::RELEASE && nk1[5] == 0u64 && nk1[6] == 2u64 && nk1[7] == 2u64;
+    transition ok1 && ok2 {
+        true -> blocks? producer_no_focus_and_revoke(gate, l, ep0, ep1, ep2),
+        _ -> (|util|::fail(gate, 4004u64))
+    }
+}
+
+machine producer_no_focus_and_revoke(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, ep0: u64, ep1: u64, ep2: u64) -> u64
+reaches none blocks? terminates? {
+    let ok_p: [u64; 8] = |util|::ok_pkt();
+    let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
+    let e_nomem: [u64; 8] = |util|::err_pkt(|kernel|::NO_MEMORY);
+    let pinfo: [u64; 8] = |util|::pkt(|matrix|::PRODUCER_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let g1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_PRODUCER_GRANT, 1u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let i1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, pinfo);
+    let pp_d: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|matrix|::PRODUCER_POINTER, 1u64, 1u64, 20u64, 50u64, 1u64, 0u64, 0u64));
+    let np_d: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let pk_p: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|matrix|::PRODUCER_KEY, 1u64, 1u64, |main|::ENTER, |main|::PRESS, 0u64, 0u64, 0u64));
+    let nk_none: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let pk_r: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|matrix|::PRODUCER_KEY, 1u64, 1u64, |main|::ENTER, |main|::RELEASE, 0u64, 0u64, 0u64));
+    let pp_u: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|matrix|::PRODUCER_POINTER, 1u64, 1u64, 20u64, 50u64, 0u64, 0u64, 0u64));
+    let np_u: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let rel0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|matrix|::PRODUCER_RELEASE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let i0_gone: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, pinfo);
+    let g_nm1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_PRODUCER_GRANT, 0u64, 3u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let nr2: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let g_nm2: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_PRODUCER_GRANT, 0u64, 3u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let g_ok: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_PRODUCER_GRANT, 0u64, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let i0_2: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, pinfo);
+    let ngr2: [u64; 8] = blocks? |lab|::next(gate, l, 2u64, ep2);
+    let rev1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_PRODUCER_REVOKE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let i1_gone: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, pinfo);
+    let nr0: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let rev0: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_PRODUCER_REVOKE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let i0_end: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, pinfo);
+    let exp_i1: [u64; 8] = |util|::pkt(0u64, 1u64, 300u64, 600u64, |main|::KEY_MASK, 1u64, 0u64, 0u64);
+    let exp_i0_2: [u64; 8] = |util|::pkt(0u64, 2u64, 300u64, 600u64, |main|::KEY_MASK, 2u64, 0u64, 0u64);
+    let ok1: bool = |util|::eq8(@g1, @ok_p) && |util|::eq8(@i1, @exp_i1)
+        && |util|::eq8(@pp_d, @ok_p)
+        && np_d[2] == |main|::POINTER && np_d[3] == 20u64 && np_d[4] == 50u64 && np_d[5] == 1u64 && np_d[6] == 2u64 && np_d[7] == 2u64
+        && |util|::eq8(@pk_p, @ok_p) && nk_none[2] == |main|::NONE && |util|::eq8(@pk_r, @ok_p)
+        && |util|::eq8(@pp_u, @ok_p)
+        && np_u[2] == |main|::POINTER && np_u[3] == 20u64 && np_u[4] == 50u64 && np_u[5] == 0u64;
+    let ok2: bool = |util|::eq8(@rel0, @ok_p) && |util|::eq8(@i0_gone, @e_denied)
+        && |util|::eq8(@g_nm1, @e_nomem)
+        && nr2[2] == |main|::RETIRED && nr2[6] == 2u64 && nr2[7] == 2u64
+        && |util|::eq8(@g_nm2, @e_nomem) && |util|::eq8(@g_ok, @ok_p) && |util|::eq8(@i0_2, @exp_i0_2)
+        && ngr2[2] == |main|::GROUP_RETIRED && ngr2[6] == 0u64 && ngr2[7] == 2u64
+        && |util|::eq8(@rev1, @ok_p) && |util|::eq8(@i1_gone, @e_denied)
+        && nr0[2] == |main|::RETIRED && nr0[6] == 2u64 && nr0[7] == 2u64
+        && |util|::eq8(@rev0, @ok_p) && |util|::eq8(@i0_end, @e_denied);
+    transition ok1 && ok2 {
+        true -> blocks? capacity_and_cursor(gate, l, ep0, ep1),
+        _ -> (|util|::fail(gate, 4005u64))
+    }
+}
+
+machine capacity_and_cursor(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, ep0: u64, ep1: u64) -> u64
+reaches none blocks? terminates? {
+    let ok_p: [u64; 8] = |util|::ok_pkt();
+    let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
+    let e_busy: [u64; 8] = |util|::err_pkt(|kernel|::BUSY);
+    let e_nomem: [u64; 8] = |util|::err_pkt(|kernel|::NO_MEMORY);
+    let fg: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_GROUP_CREATE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let ngr0: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let fc: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_CHANNEL_CREATE, fg[1], 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let fch: u64 = fc[1];
+    let cap0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|main|::INPUT_CAPACITY, ep1, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let hv0: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_POINTER, fch, 20u64, 250u64, 0u64, 0u64, 0u64, 0u64));
+    let n_none: [u64; 8] = blocks? |lab|::next(gate, l, 1u64, ep1);
+    let cap_b0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|main|::INPUT_CAPACITY, ep1, 5u64, 1u64, 0u64, 0u64, 0u64, 0u64));
+    let cap_b1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|main|::INPUT_CAPACITY, ep1 +% 1u64, 1u64, 1u64, 0u64, 0u64, 0u64, 0u64));
+    let cap1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|main|::INPUT_CAPACITY, ep1, 1u64, 1u64, 0u64, 0u64, 0u64, 0u64));
+    let hv1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_POINTER, fch, 20u64, 250u64, 0u64, 0u64, 0u64, 0u64));
+    let nh1: [u64; 8] = blocks? |lab|::next(gate, l, 1u64, ep1);
+    let cap_by0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|main|::INPUT_CAPACITY, ep1, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let cap_by1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|main|::INPUT_CAPACITY, ep1, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let pr0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|main|::CURSOR_PREFERENCE, ep1, 1u64, |main|::CURSOR_HIDDEN, 0u64, 0u64, 0u64, 0u64));
+    let pr_b0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|main|::CURSOR_PREFERENCE, ep1, 99u64, |main|::CURSOR_HIDDEN, 0u64, 0u64, 0u64, 0u64));
+    let pr_b1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|main|::CURSOR_PREFERENCE, ep1, 1u64, 2u64, 0u64, 0u64, 0u64, 0u64));
+    let cur0: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(CURSOR, fch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let hv2: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_POINTER, fch, 20u64, 50u64, 0u64, 0u64, 0u64, 0u64));
+    let cur1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(CURSOR, fch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let nh2: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let cur_bad: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(CURSOR, 99u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let ret: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_CHANNEL_RETIRE, fch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let cur2: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(CURSOR, fch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let nr0: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let nr1: [u64; 8] = blocks? |lab|::next(gate, l, 1u64, ep1);
+    let rel: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|main|::INPUT_GROUP_RELEASE, fg[1], 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let ng0: [u64; 8] = blocks? |lab|::next(gate, l, 0u64, ep0);
+    let ng1: [u64; 8] = blocks? |lab|::next(gate, l, 1u64, ep1);
+    let cap4: [u64; 8] = blocks? |lab|::call_slot(gate, l, 1u64, |util|::pkt(|main|::INPUT_CAPACITY, ep1, 4u64, 4u64, 0u64, 0u64, 0u64, 0u64));
+    let exp_cap0: [u64; 8] = |util|::pkt(0u64, ep1, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_cap1: [u64; 8] = |util|::pkt(0u64, ep1, 1u64, 1u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_cap4: [u64; 8] = |util|::pkt(0u64, ep1, 4u64, 4u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_cur0: [u64; 8] = |util|::pkt(0u64, 1u64, fch, 0u64, 1u64, |main|::CURSOR_HIDDEN, 0u64, 0u64);
+    let exp_cur1: [u64; 8] = |util|::pkt(0u64, 1u64, fch, 0u64, 1u64, |main|::CURSOR_DEFAULT, 0u64, 0u64);
+    let ok1: bool = fg[0] == 0u64 && fc[0] == 0u64
+        && ngr0[2] == |main|::GROUP_RETIRED && ngr0[6] == 0u64 && ngr0[7] == 2u64
+        && |util|::eq8(@cap0, @exp_cap0) && |util|::eq8(@hv0, @e_nomem) && n_none[2] == |main|::NONE
+        && |util|::eq8(@cap_b0, @e_denied) && |util|::eq8(@cap_b1, @e_denied)
+        && |util|::eq8(@cap1, @exp_cap1) && |util|::eq8(@hv1, @ok_p)
+        && nh1[2] == |main|::POINTER && nh1[3] == 20u64 && nh1[4] == 50u64 && nh1[5] == 0u64 && nh1[6] == 1u64 && nh1[7] == 1u64
+        && |util|::eq8(@cap_by0, @e_busy) && |util|::eq8(@cap_by1, @e_busy);
+    let ok2: bool = |util|::eq8(@pr0, @ok_p) && |util|::eq8(@pr_b0, @e_denied) && |util|::eq8(@pr_b1, @e_denied)
+        && |util|::eq8(@cur0, @exp_cur0) && |util|::eq8(@hv2, @ok_p) && |util|::eq8(@cur1, @exp_cur1)
+        && nh2[2] == |main|::POINTER && |util|::eq8(@cur_bad, @ok_p)
+        && |util|::eq8(@ret, @ok_p) && |util|::eq8(@cur2, @ok_p)
+        && nr0[2] == |main|::RETIRED && nr1[2] == |main|::RETIRED
+        && |util|::eq8(@rel, @ok_p) && ng0[2] == |main|::GROUP_RETIRED && ng1[2] == |main|::GROUP_RETIRED
+        && |util|::eq8(@cap4, @exp_cap4);
+    transition ok1 && ok2 {
+        true -> (0u64),
+        _ -> (|util|::fail(gate, 4006u64))
+    }
+}
