@@ -18,9 +18,10 @@ def configure(composition, mode, stage="read"):
             for child in value: enable(child)
     enable(composition)
     if mode in ('stop', 'revoke', 'late-revoke', 'late-stop-target'):
-        if mode == 'late-stop-target': composition['startup']['initial']['features'].append('launch-target-stop-probe')
-        else: composition['startup']['initial']['features'].append('launch-read-' + ('revoke' if mode == 'late-revoke' else mode) + '-probe')
-        if stage in ('bind', 'scene'): composition['startup']['initial']['features'].append('launch-pending-loss-probe')
+        import probe_programs
+        desktop_features = ['launch-target-stop-probe'] if mode == 'late-stop-target' else ['launch-read-' + ('revoke' if mode == 'late-revoke' else mode) + '-probe']
+        if stage in ('bind', 'scene'): desktop_features.append('launch-pending-loss-probe')
+        probe_programs.desktop(composition['startup']['initial'], *desktop_features)
 
 
 def exercise(output, click, key, scan, width, height, reboot, mode, stage="read"):

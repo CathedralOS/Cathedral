@@ -1,0 +1,640 @@
+// Session-bounded storage startup, supervision, replacement, and explicit
+// launcher save-retry polling. Healthy intervals never replenish restart budget.
+use {omega}/language/core/nat.omg;
+use {matrix}/matrix.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+use control.omg;
+use diagnostic.omg;
+use protocol.omg;
+use provider.omg;
+use shell.omg;
+
+public data Watchdog [copy] {
+    replacing: bool;
+    has_pending: bool;
+    pending_deadline: u64;
+    next_probe: u64;
+    offline: bool;
+    restarts: u64;
+}
+
+public machine manual_start(watch: @mutable Watchdog) reaches none {
+    watch.offline = false;
+    watch.has_pending = false;
+}
+
+public machine allow_restart(watch: @mutable Watchdog) -> bool reaches none {
+    watch.has_pending = false;
+    transition watch.offline || watch.restarts >= |protocol|::MAX_RESTARTS {
+        true -> mark_offline(watch),
+        _ -> consume_restart(watch)
+    }
+
+    machine mark_offline(watch: @mutable Watchdog) -> bool reaches none {
+        watch.offline = true;
+        false
+    }
+
+    machine consume_restart(watch: @mutable Watchdog) -> bool reaches none {
+        watch.restarts = watch.restarts + 1u64;
+        true
+    }
+}
+
+public machine mark_healthy(watch: @mutable Watchdog, now: u64) reaches none {
+    watch.has_pending = false;
+    watch.next_probe = |time|::after(now, |protocol|::PROBE_INTERVAL);
+}
+
+// Start storage behind an interactive waiting screen. Readiness is polled
+// nonblockingly; failure retires the attempt and waits for one explicit retry.
+public machine startup_begin(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    root_peer: @mutable |conn|::Peer,
+    prov: @mutable |provider|::Provider,
+    watch: @mutable Watchdog,
+    login: @mutable |shell|::LoginState,
+    width: u64,
+    height: u64
+) -> u64
+reaches none blocks? terminates? {
+    let s1: u64 = blocks? |shell|::login_waiting(gate, root_peer, clock, login, width, height);
+    transition s1 == 0u64 {
+        true -> blocks? launch_storage(gate, clock, root_peer, prov, watch, login, width, height),
+        _ -> (s1)
+    }
+
+    machine launch_storage(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        login: @mutable |shell|::LoginState,
+        width: u64,
+        height: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        manual_start(watch);
+        let msg: [u8; 43] = "Cathedral desktop: storage startup attempt\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        let status: u64 = blocks? |provider|::begin(gate, clock, prov);
+        transition status == 0u64 {
+            true -> (0u64),
+            _ -> blocks? startup_failed(gate, clock, root_peer, prov, watch, login, width, height, status)
+        }
+    }
+}
+
+public machine startup_progress(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    root_peer: @mutable |conn|::Peer,
+    prov: @mutable |provider|::Provider,
+    watch: @mutable Watchdog,
+    login: @mutable |shell|::LoginState,
+    width: u64,
+    height: u64
+) -> u64
+reaches none blocks? terminates? {
+    transition watch.replacing || !prov.active || !prov.starting {
+        true -> (0u64),
+        _ -> blocks? poll_startup(gate, clock, root_peer, prov, watch, login, width, height)
+    }
+
+    machine poll_startup(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        login: @mutable |shell|::LoginState,
+        width: u64,
+        height: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let ready: |provider|::ReadyPoll = blocks? |provider|::poll_ready(gate, clock, prov);
+        transition ready {
+            |provider|::ReadyPoll::Pending -> (0u64),
+            |provider|::ReadyPoll::Ready -> blocks? startup_accepted(gate, clock, root_peer, watch, login, width, height),
+            |provider|::ReadyPoll::Failed { code } -> blocks? startup_failed(gate, clock, root_peer, prov, watch, login, width, height, code)
+        }
+    }
+
+    machine startup_accepted(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        watch: @mutable Watchdog,
+        login: @mutable |shell|::LoginState,
+        width: u64,
+        height: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? finish_startup(gate, clock, root_peer, watch, login, width, height, value),
+            |time|::Tick::Failed { code } -> (code)
+        }
+    }
+
+    machine finish_startup(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        watch: @mutable Watchdog,
+        login: @mutable |shell|::LoginState,
+        width: u64,
+        height: u64,
+        now: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        mark_healthy(watch, now);
+        let accepted_msg: [u8; 44] = "Cathedral desktop: storage startup accepted\n";
+        |diagnostic|::write_line(gate, @accepted_msg[..]);
+        let s1: u64 = blocks? |shell|::login_start(gate, root_peer, clock, login, width, height, false);
+        transition s1 == 0u64 {
+            true -> announce_ready(gate),
+            _ -> (s1)
+        }
+    }
+
+    machine announce_ready(gate: @|kernel|::Gate) -> u64 reaches none {
+        let ready_msg: [u8; 40] = "Cathedral desktop: ready; choose a user\n";
+        |diagnostic|::write_line(gate, @ready_msg[..]);
+        0u64
+    }
+}
+
+machine startup_failed(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    root_peer: @mutable |conn|::Peer,
+    prov: @mutable |provider|::Provider,
+    watch: @mutable Watchdog,
+    login: @mutable |shell|::LoginState,
+    width: u64,
+    height: u64,
+    code: u64
+) -> u64
+reaches none blocks? terminates? {
+    blocks? retire_if_active(gate, prov);
+    watch.offline = true;
+    let label: [u8; 22] = "storage-startup-failed";
+    |diagnostic|::sample_1(gate, @label[..], code);
+    blocks? |shell|::login_recover(gate, root_peer, clock, login, width, height, code)
+
+    machine retire_if_active(gate: @|kernel|::Gate, prov: @mutable |provider|::Provider)
+    reaches none blocks? terminates? {
+        transition prov.active {
+            true -> blocks? |provider|::retire(gate, prov),
+            _ -> noop()
+        }
+    }
+
+    machine noop() reaches none {}
+}
+
+// Periodically supervise the active storage provider without blocking normal
+// session work. Revoke root grants and start nonblocking replacement on failure.
+public machine supervise(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    root_peer: @mutable |conn|::Peer,
+    prov: @mutable |provider|::Provider,
+    watch: @mutable Watchdog,
+    user: u64,
+    login: @mutable |shell|::LoginState,
+    width: u64,
+    height: u64
+) -> u64
+reaches none blocks? terminates? {
+    let s1: u64 = blocks? explicit_poll(gate, clock, root_peer, prov, watch, user);
+    transition s1 == 0u64 {
+        true -> blocks? check_state(gate, clock, root_peer, prov, watch, user, login, width, height),
+        _ -> (s1)
+    }
+
+    machine check_state(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        user: u64,
+        login: @mutable |shell|::LoginState,
+        width: u64,
+        height: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        transition {
+            watch.offline -> (0u64),
+            watch.replacing -> blocks? replacement_progress(gate, clock, root_peer, prov, watch, user, login, width, height),
+            !prov.active || prov.starting -> (0u64),
+            _ -> blocks? check_provider(gate, clock, root_peer, prov, watch)
+        }
+    }
+
+    machine check_provider(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog
+    ) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_child(gate, clock, root_peer, prov, watch, value),
+            |time|::Tick::Failed { code } -> (code)
+        }
+    }
+
+    machine check_child(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        now: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let completion: |task|::Completion = |task|::try_wait(gate, prov.child);
+        transition completion {
+            |task|::Completion::Ready { outcome } -> blocks? handle_failure(gate, clock, root_peer, prov, watch, true),
+            |task|::Completion::Pending -> blocks? check_matrix_status(gate, clock, root_peer, prov, watch, now),
+            |task|::Completion::Failed { code } -> (code)
+        }
+    }
+
+    machine check_matrix_status(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        now: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [|matrix|::STORAGE_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @req);
+        transition reply {
+            |control|::PacketResult::Ok { words } -> blocks? inspect_status(gate, clock, root_peer, prov, watch, now, @words),
+            |control|::PacketResult::Failed { code } -> (code)
+        }
+    }
+
+    machine inspect_status(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        now: u64,
+        words: @[u64; 8]
+    ) -> u64
+    reaches none blocks? terminates? {
+        transition {
+            words[0] != 0u64 -> (words[0]),
+            words[1] != 0u64 -> blocks? handle_failure(gate, clock, root_peer, prov, watch, false),
+            _ -> blocks? check_probe(gate, clock, root_peer, prov, watch, now)
+        }
+    }
+
+    machine check_probe(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        now: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        transition {
+            watch.has_pending -> blocks? poll_pending_probe(gate, clock, root_peer, prov, watch, now),
+            |time|::reached(now, watch.next_probe) -> blocks? start_probe(gate, clock, root_peer, prov, watch, now),
+            _ -> (0u64)
+        }
+    }
+
+    machine poll_pending_probe(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        now: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let polled: |provider|::ReadyPoll = blocks? |provider|::poll_health(gate, clock, prov);
+        transition polled {
+            |provider|::ReadyPoll::Ready -> record_healthy(watch, now),
+            |provider|::ReadyPoll::Pending -> blocks? check_probe_timeout(gate, clock, root_peer, prov, watch, now),
+            |provider|::ReadyPoll::Failed { code } -> blocks? handle_failure(gate, clock, root_peer, prov, watch, false)
+        }
+    }
+
+    machine record_healthy(watch: @mutable Watchdog, now: u64) -> u64 reaches none {
+        mark_healthy(watch, now);
+        0u64
+    }
+
+    machine check_probe_timeout(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        now: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        transition |time|::reached(now, watch.pending_deadline) {
+            true -> blocks? handle_failure(gate, clock, root_peer, prov, watch, false),
+            _ -> (0u64)
+        }
+    }
+
+    machine start_probe(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        now: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let status: u64 = blocks? |provider|::begin_health(gate, prov);
+        watch.has_pending = true;
+        watch.pending_deadline = |time|::after(now, |protocol|::PROBE_TIMEOUT);
+        transition status == 0u64 {
+            true -> (0u64),
+            _ -> blocks? handle_failure(gate, clock, root_peer, prov, watch, false)
+        }
+    }
+
+    machine handle_failure(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        dead: bool
+    ) -> u64
+    reaches none blocks? terminates? {
+        blocks? |provider|::retire(gate, prov);
+        log_stalled_if_alive(gate, dead);
+        let rev: u64 = blocks? revoke_both(gate, clock, root_peer);
+        transition rev == 0u64 {
+            true -> blocks? maybe_replace(gate, clock, prov, watch),
+            _ -> (rev)
+        }
+    }
+
+    machine log_stalled_if_alive(gate: @|kernel|::Gate, dead: bool) reaches none {
+        transition !dead {
+            true -> log_stalled(gate),
+            _ -> skip()
+        }
+    }
+
+    machine log_stalled(gate: @|kernel|::Gate) reaches none {
+        let msg: [u8; 64] = "Cathedral matrix desktop: stalled storage cancelled and collecte";
+        let tail: [u8; 2] = "d\n";
+        let mutable out: [u8; 66];
+        copy_stalled(@mutable out, @msg, @tail);
+        |diagnostic|::write_line(gate, @out[..]);
+    }
+
+    machine copy_stalled(out: @mutable [u8; 66], msg: @[u8; 64], tail: @[u8; 2]) reaches none {
+        copy_64(out, msg, 0u64);
+        out[64] = tail[0];
+        out[65] = tail[1];
+
+        machine copy_64(out: @mutable [u8; 66], msg: @[u8; 64], i: u64)
+        requires i <= 64u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            transition i < 64u64 { true -> put(out, msg, i), _ -> done() }
+        }
+        machine put(out: @mutable [u8; 66], msg: @[u8; 64], i: u64)
+        requires i < 64u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            out[i] = msg[i];
+            copy_64(out, msg, i + 1u64)
+        }
+        machine done() reaches none {}
+    }
+
+    machine maybe_replace(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog
+    ) -> u64
+    reaches none blocks? terminates? {
+        transition allow_restart(watch) {
+            true -> blocks? replacement_begin(gate, clock, prov, watch),
+            _ -> log_exhausted(gate)
+        }
+    }
+
+    machine log_exhausted(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 68] = "Cathedral matrix desktop: storage offline; restart budget exhausted\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        0u64
+    }
+
+    machine skip() reaches none {}
+}
+
+machine revoke_both(gate: @|kernel|::Gate, clock: u64, root_peer: @mutable |conn|::Peer) -> u64
+reaches none blocks? terminates? {
+    let r0: [u64; 8] = [|matrix|::STORAGE_REVOKE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let s0: u64 = blocks? |shell|::owner_zero(gate, root_peer, clock, @r0);
+    transition s0 == 0u64 {
+        true -> blocks? revoke_one(gate, clock, root_peer),
+        _ -> (s0)
+    }
+
+    machine revoke_one(gate: @|kernel|::Gate, clock: u64, root_peer: @mutable |conn|::Peer) -> u64
+    reaches none blocks? terminates? {
+        let r1: [u64; 8] = [|matrix|::STORAGE_REVOKE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        blocks? |shell|::owner_zero(gate, root_peer, clock, @r1)
+    }
+}
+
+machine explicit_poll(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    root_peer: @mutable |conn|::Peer,
+    prov: @mutable |provider|::Provider,
+    watch: @mutable Watchdog,
+    user: u64
+) -> u64
+reaches none blocks? terminates? {
+    transition user == 0u64 {
+        true -> (0u64),
+        _ -> blocks? poll_save_retry(gate, clock, root_peer, prov, watch)
+    }
+
+    machine poll_save_retry(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog
+    ) -> u64
+    reaches none blocks? terminates? {
+        let save_state: u64 = current_save_state(watch);
+        let req: [u64; 8] = [|protocol|::SAVE_RECOVERY_POLL, save_state, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @req);
+        transition reply {
+            |control|::PacketResult::Ok { words } -> blocks? maybe_retry(gate, clock, prov, watch, save_state, @words),
+            |control|::PacketResult::Failed { code } -> (code)
+        }
+    }
+
+    machine current_save_state(watch: @Watchdog) -> u64 reaches none {
+        transition {
+            watch.offline -> (|protocol|::SAVES_OFFLINE),
+            watch.replacing -> (|protocol|::SAVES_RESTARTING),
+            _ -> (|protocol|::SAVES_READY)
+        }
+    }
+
+    machine maybe_retry(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog,
+        save_state: u64,
+        words: @[u64; 8]
+    ) -> u64
+    reaches none blocks? terminates? {
+        transition words[0] == 0u64 && words[1] == 1u64 && save_state == |protocol|::SAVES_OFFLINE {
+            true -> blocks? trigger_retry(gate, clock, prov, watch),
+            _ -> (0u64)
+        }
+    }
+
+    machine trigger_retry(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        prov: @mutable |provider|::Provider,
+        watch: @mutable Watchdog
+    ) -> u64
+    reaches none blocks? terminates? {
+        manual_start(watch);
+        let msg: [u8; 39] = "Cathedral desktop: explicit save retry\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        blocks? replacement_begin(gate, clock, prov, watch)
+    }
+}
+
+machine replacement_begin(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    prov: @mutable |provider|::Provider,
+    watch: @mutable Watchdog
+) -> u64
+reaches none blocks? terminates? {
+    let status: u64 = blocks? |provider|::begin(gate, clock, prov);
+    transition status == 0u64 {
+        true -> mark_replacing(gate, watch),
+        _ -> blocks? replacement_failed(gate, prov, watch, status)
+    }
+
+    machine mark_replacing(gate: @|kernel|::Gate, watch: @mutable Watchdog) -> u64 reaches none {
+        watch.replacing = true;
+        let msg: [u8; 48] = "Cathedral desktop: storage replacement starting\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        0u64
+    }
+}
+
+machine replacement_progress(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    root_peer: @mutable |conn|::Peer,
+    prov: @mutable |provider|::Provider,
+    watch: @mutable Watchdog,
+    user: u64,
+    login: @mutable |shell|::LoginState,
+    width: u64,
+    height: u64
+) -> u64
+reaches none blocks? terminates? {
+    let ready: |provider|::ReadyPoll = blocks? |provider|::poll_ready(gate, clock, prov);
+    transition ready {
+        |provider|::ReadyPoll::Pending -> (0u64),
+        |provider|::ReadyPoll::Ready -> blocks? replacement_accepted(gate, clock, root_peer, prov, watch, user, login, width, height),
+        |provider|::ReadyPoll::Failed { code } -> blocks? replacement_failed(gate, prov, watch, code)
+    }
+}
+
+machine replacement_accepted(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    root_peer: @mutable |conn|::Peer,
+    prov: @mutable |provider|::Provider,
+    watch: @mutable Watchdog,
+    user: u64,
+    login: @mutable |shell|::LoginState,
+    width: u64,
+    height: u64
+) -> u64
+reaches none blocks? terminates? {
+    watch.replacing = false;
+    let status: u64 = blocks? |shell|::regrant(gate, root_peer, clock, user, login, width, height);
+    transition status == 0u64 {
+        true -> announce_restored(gate, clock, watch),
+        _ -> blocks? replacement_failed(gate, prov, watch, status)
+    }
+
+    machine announce_restored(gate: @|kernel|::Gate, clock: u64, watch: @mutable Watchdog) -> u64 reaches none {
+        let msg: [u8; 69] = "Cathedral matrix desktop: storage replaced; explicit grants restored\n";
+        |diagnostic|::write_line(gate, @msg[..]);
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> finish_healthy(watch, value),
+            |time|::Tick::Failed { code } -> (code)
+        }
+    }
+
+    machine finish_healthy(watch: @mutable Watchdog, now: u64) -> u64 reaches none {
+        mark_healthy(watch, now);
+        0u64
+    }
+}
+
+machine replacement_failed(
+    gate: @|kernel|::Gate,
+    prov: @mutable |provider|::Provider,
+    watch: @mutable Watchdog,
+    code: u64
+) -> u64
+reaches none blocks? terminates? {
+    let label: [u8; 22] = "storage-restart-failed";
+    |diagnostic|::sample_1(gate, @label[..], code);
+    blocks? retire_if_active(gate, prov);
+    watch.replacing = false;
+    watch.offline = true;
+    let msg: [u8; 62] = "Cathedral matrix desktop: storage offline; replacement failed\n";
+    |diagnostic|::write_line(gate, @msg[..]);
+    0u64
+
+    machine retire_if_active(gate: @|kernel|::Gate, prov: @mutable |provider|::Provider)
+    reaches none blocks? terminates? {
+        transition prov.active {
+            true -> blocks? |provider|::retire(gate, prov),
+            _ -> skip()
+        }
+    }
+
+    machine skip() reaches none {}
+}

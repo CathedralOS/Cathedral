@@ -92,6 +92,16 @@ class ProgramBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown'):
             probe_programs.display_service(display, 'unknown')
 
+    def test_desktop_probe_switches_to_rust_shell_witness(self):
+        initial = dict(self.program, package='cathedral-desktop',
+                       entry='distribution/desktop/shell/native/main.omg')
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            probe_programs.desktop(initial, 'trace-storage')
+        self.assertTrue(initial['entry'].endswith('.omg'))
+        probe_programs.desktop(initial, 'login-recovery-probe')
+        self.assertEqual(initial['entry'], 'distribution/desktop/main.rs')
+        self.assertEqual(initial['features'], ['shell', 'login-recovery-probe'])
+
 
 if __name__ == '__main__':
     unittest.main()

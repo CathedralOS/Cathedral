@@ -128,8 +128,9 @@ def run(source):
         folder = output / mode
         folder.mkdir()
         if mode == 'transient':
+            import probe_programs
             composition = json.loads(profile.read_text())
-            composition['startup']['initial']['features'].append('login-recovery-probe')
+            probe_programs.desktop(composition['startup']['initial'], 'login-recovery-probe')
             transient = output / 'startup-transient.json'
             transient.write_text(json.dumps(composition, indent=2), encoding='utf-8')
             subprocess.run([sys.executable, str(Path(__file__).with_name('run.py')), '--release', '--build-only',

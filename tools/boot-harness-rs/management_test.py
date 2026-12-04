@@ -184,8 +184,9 @@ def run(source):
         folder.mkdir()
         esp = harness.BUILD / 'management-check-interactive/esp'
         if mode == 'revoked':
+            import probe_programs
             composition = json.loads(profile.read_text())
-            composition['startup']['initial']['features'].append('management-revoke-probe')
+            probe_programs.desktop(composition['startup']['initial'], 'management-revoke-probe')
             owner_profile = folder / 'management-revoke.json'
             owner_profile.write_text(json.dumps(composition), encoding='utf-8', newline='\n')
             subprocess.run([sys.executable, str(Path(__file__).with_name('run.py')), '--release', '--build-only',

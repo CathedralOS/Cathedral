@@ -16,7 +16,8 @@ def configure(composition, mode):
             for child in value: enable(child)
     enable(composition)
     if mode in ('stop', 'late-stop'):
-        composition['startup']['initial']['features'].extend(['selection-stop-probe', 'launch-pending-loss-probe'])
+        import probe_programs
+        probe_programs.desktop(composition['startup']['initial'], 'selection-stop-probe', 'launch-pending-loss-probe')
 
 
 def exercise(output, click, key, scan, width, height, reboot, mode):

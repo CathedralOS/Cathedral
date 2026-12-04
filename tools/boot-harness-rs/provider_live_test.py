@@ -212,9 +212,10 @@ def run(source, cases):
         folder = output / mode
         folder.mkdir()
         composition = json.loads((harness.WORKSPACE / 'distribution/profile.json').read_text())
+        import probe_programs
         feature = {'precommit': 'storage-live-probes', 'postcommit': 'storage-live-postcommit',
                    'exhausted': 'storage-live-repeat', 'readiness-stall': 'storage-live-readiness-stall', 'nested': 'storage-live-nested', 'deep': 'storage-live-deep'}[mode]
-        composition['startup']['initial']['features'].append(feature)
+        probe_programs.desktop(composition['startup']['initial'], feature)
         composition['startup']['launches'][3]['entry'] = 'platform/services/storage/native-probes/main.omg'
         composition['startup']['launches'][3].pop('features', None)
         profile = folder / 'provider-live.json'
