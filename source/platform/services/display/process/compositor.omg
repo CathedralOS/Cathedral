@@ -14,6 +14,7 @@ use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg as conn;
 use {runtime}/time.omg;
 use framebuffer.omg as fb;
+use delay_probe.omg;
 use log.omg;
 use scanout.omg;
 use transport.omg;
@@ -30,6 +31,7 @@ data RuntimeState {
     comp: |comp_engine|::CompositorState;
     scratch: |scene|::Scene;
     net: |transport|::Transport;
+    delay: |delay_probe|::DelayGate;
     pending_waits: [PendingWait; 3];
     clock: u64;
 }
@@ -71,30 +73,30 @@ machine unpack_payload(words: @[u64; 8], out: @mutable [u8; 64]) reaches none {
     machine done() reaches none {}
 }
 
-public machine run(gate: @|kernel|::Gate) -> u64
+public machine run(gate: @|kernel|::Gate, delay_enabled: bool) -> u64
 reaches none blocks? terminates? {
     let opened: |fb|::OpenOutcome = |fb|::open(gate);
     transition opened {
-        |fb|::OpenOutcome::Ok { surface } -> blocks? open_clock(gate, surface),
+        |fb|::OpenOutcome::Ok { surface } -> blocks? open_clock(gate, surface, delay_enabled),
         |fb|::OpenOutcome::Failed { code } -> (1u64)
     }
 
-    machine open_clock(gate: @|kernel|::Gate, surface: |fb|::HardwareSurface) -> u64
+    machine open_clock(gate: @|kernel|::Gate, surface: |fb|::HardwareSurface, delay_enabled: bool) -> u64
     reaches none blocks? terminates? {
         let clock: u64 = |kernel|::Kernel::clock(gate);
         transition clock < |kernel|::ERROR_BASE {
-            true -> blocks? read_env(gate, surface, clock),
+            true -> blocks? read_env(gate, surface, clock, delay_enabled),
             _ -> (1u64)
         }
     }
 
-    machine read_env(gate: @|kernel|::Gate, surface: |fb|::HardwareSurface, clock: u64) -> u64
+    machine read_env(gate: @|kernel|::Gate, surface: |fb|::HardwareSurface, clock: u64, delay_enabled: bool) -> u64
     reaches none blocks? terminates? {
         let mutable env_buf: [u64; 8];
         let env_st: u64 = |kernel|::Kernel::environment(gate, @mutable env_buf);
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition env_st < |kernel|::ERROR_BASE {
-            true -> blocks? with_tick(gate, surface, clock, env_buf, tick),
+            true -> blocks? with_tick(gate, surface, clock, env_buf, tick, delay_enabled),
             _ -> (1u64)
         }
     }
@@ -104,10 +106,11 @@ reaches none blocks? terminates? {
         surface: |fb|::HardwareSurface,
         clock: u64,
         env_buf: [u64; 8],
-        tick: |time|::Tick
+        tick: |time|::Tick,
+        delay_enabled: bool
     ) -> u64 reaches none blocks? terminates? {
         transition tick {
-            |time|::Tick::Read { value } -> blocks? check_surface(gate, surface, clock, env_buf, value),
+            |time|::Tick::Read { value } -> blocks? check_surface(gate, surface, clock, env_buf, value, delay_enabled),
             |time|::Tick::Failed { code } -> (1u64)
         }
     }
@@ -117,12 +120,13 @@ reaches none blocks? terminates? {
         surface: |fb|::HardwareSurface,
         clock: u64,
         env_buf: [u64; 8],
-        now: u64
+        now: u64,
+        delay_enabled: bool
     ) -> u64 reaches none blocks? terminates? {
         transition surface.width >= 1u64 && surface.width <= |fb|::MAX_DIM
             && surface.height >= 1u64 && surface.height <= |fb|::MAX_DIM
             && surface.stride <= |fb|::MAX_DIM {
-            true -> blocks? init_state(gate, surface, clock, env_buf, now),
+            true -> blocks? init_state(gate, surface, clock, env_buf, now, delay_enabled),
             _ -> (1u64)
         }
     }
@@ -132,7 +136,8 @@ reaches none blocks? terminates? {
         surface: |fb|::HardwareSurface,
         clock: u64,
         env_buf: [u64; 8],
-        now: u64
+        now: u64,
+        delay_enabled: bool
     ) -> u64
     requires surface.width >= 1u64 && surface.width <= |fb|::MAX_DIM
         && surface.height >= 1u64 && surface.height <= |fb|::MAX_DIM
@@ -142,6 +147,7 @@ reaches none blocks? terminates? {
         st.surface = surface;
         st.comp = |comp_engine|::compositor_new(surface.width, surface.height);
         st.scratch = |scene|::scene_empty();
+        st.delay = |delay_probe|::gate_new(delay_enabled);
         st.pending_waits[0u64] = empty_wait();
         st.pending_waits[1u64] = empty_wait();
         st.pending_waits[2u64] = empty_wait();
@@ -256,8 +262,11 @@ reaches none blocks? terminates? {
     requires st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
         && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
     reaches none blocks? terminates? {
-        let ev: |transport|::TransportEvent = blocks? |transport|::next_event(gate, st.clock, @mutable st.net);
+        let ev: |transport|::TransportEvent = blocks? |delay_probe|::next_event(
+            gate, st.clock, @mutable st.net, @mutable st.delay
+        );
         transition ev {
+            |transport|::TransportEvent::TimedOut -> blocks? event_loop(gate, st),
             |transport|::TransportEvent::ControlClosed { code } -> blocks? shutdown(gate, st, code),
             |transport|::TransportEvent::Disconnected { client, incarnation } -> blocks? on_disconnect(gate, st, client, incarnation),
             |transport|::TransportEvent::Request { is_control, has_client, client, incarnation, req_id, frame, object } -> blocks? on_request(
@@ -268,6 +277,7 @@ reaches none blocks? terminates? {
 
     machine shutdown(gate: @|kernel|::Gate, st: @mutable RuntimeState, code: u64) -> u64
     reaches none blocks? terminates? {
+        blocks? |delay_probe|::release_held_object(gate, @mutable st.delay);
         blocks? release_all_images(gate, @mutable st.comp);
         blocks? |transport|::close_all(gate, @mutable st.net);
         transition code == |kernel|::PEER_CLOSED {

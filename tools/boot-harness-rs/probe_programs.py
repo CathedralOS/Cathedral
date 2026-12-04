@@ -68,15 +68,17 @@ def split(program, variant):
     program.pop('features', None)
 
 
-def display_service(program, feature):
+def display_service(program, variant):
     if program.get('package') != 'cathedral-display-service':
         raise ValueError('Display probe requires a display service entry')
-    if feature not in {'bootstrap-probes', 'presentation-delay'}:
-        raise ValueError(f'Unknown Rust display probe: {feature}')
-    program['entry'] = 'platform/services/display/main.rs'
-    features = program.setdefault('features', [])
-    if feature not in features:
-        features.append(feature)
+    if variant == 'bootstrap-probes':
+        probe = 'bootstrap'
+    elif variant == 'presentation-delay':
+        probe = 'presentation-delay'
+    else:
+        raise ValueError(f'Unknown Omega display probe: {variant}')
+    program['entry'] = f'platform/services/display/probes/{probe}/main.omg'
+    program.pop('features', None)
 
 
 def stock_matrix(program, *features):
