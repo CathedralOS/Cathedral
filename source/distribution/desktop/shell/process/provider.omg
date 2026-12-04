@@ -6,6 +6,7 @@ use {runtime}/ipc/main.omg as ipc;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
 use {runtime}/time.omg;
+use {storage}/storage.omg as store;
 use control.omg;
 use diagnostic.omg;
 use protocol.omg;
@@ -31,28 +32,28 @@ data ControlPoll [copy] {
     case Failed(code: u64);
 }
 
-public machine begin(gate: @|kernel|::Gate, clock: u64, provider: @mutable Provider) -> u64
+public machine begin(gate: @|kernel|::Gate, clock: u64, provider: @mutable Provider, argument: u64) -> u64
 reaches none blocks? terminates? {
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition tick {
-        |time|::Tick::Read { value } -> blocks? start_spawn(gate, provider, |time|::after(value, |protocol|::STARTUP_TIMEOUT)),
+        |time|::Tick::Read { value } -> blocks? start_spawn(gate, provider, argument, |time|::after(value, |protocol|::STARTUP_TIMEOUT)),
         |time|::Tick::Failed { code } -> (code)
     }
 
-    machine start_spawn(gate: @|kernel|::Gate, provider: @mutable Provider, deadline: u64) -> u64
+    machine start_spawn(gate: @|kernel|::Gate, provider: @mutable Provider, argument: u64, deadline: u64) -> u64
     reaches none blocks? terminates? {
         let launch: u64 = |task|::launch(gate, |protocol|::STAGE_STORAGE);
         transition launch < |kernel|::ERROR_BASE {
-            true -> blocks? do_spawn(gate, provider, launch, deadline),
+            true -> blocks? do_spawn(gate, provider, launch, argument, deadline),
             _ -> (launch)
         }
     }
 
-    machine do_spawn(gate: @|kernel|::Gate, provider: @mutable Provider, launch: u64, deadline: u64) -> u64
+    machine do_spawn(gate: @|kernel|::Gate, provider: @mutable Provider, launch: u64, argument: u64, deadline: u64) -> u64
     reaches none blocks? terminates? {
         let empty_ep: [u64; 5] = [0u64, 0u64, 0u64, 0u64, 0u64];
         let empty_loans: [u64; 14] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-        let child: u64 = blocks? |task|::spawn(gate, launch, 0u64, @empty_ep, 0u64, @empty_loans, 0u64);
+        let child: u64 = blocks? |task|::spawn(gate, launch, argument, @empty_ep, 0u64, @empty_loans, 0u64);
         transition child < |kernel|::ERROR_BASE {
             true -> blocks? connect_port(gate, provider, launch, child, deadline),
             _ -> spawn_failed(gate, child)
@@ -203,6 +204,43 @@ reaches none blocks? terminates? {
         transition is_ready_frame(frame) {
             true -> (ReadyPoll::Ready),
             _ -> (ReadyPoll::Failed { code: |kernel|::IO_ERROR })
+        }
+    }
+}
+
+// Test-only storage probe command: arm a fault on the next PUBLISH request
+// (phase 1 = precommit, phase 2 = postcommit) and verify the "armed" reply.
+public machine arm_publish(gate: @|kernel|::Gate, clock: u64, provider: @mutable Provider, phase: u64) -> u64
+reaches none blocks? terminates? {
+    transition !provider.active || provider.opening {
+        true -> (|kernel|::BUSY),
+        _ -> blocks? read_clock(gate, clock, provider, phase)
+    }
+
+    machine read_clock(gate: @|kernel|::Gate, clock: u64, provider: @mutable Provider, phase: u64) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? send_arm(gate, clock, provider, phase, |time|::after(value, |protocol|::READY_TICKS)),
+            |time|::Tick::Failed { code } -> (code)
+        }
+    }
+
+    machine send_arm(gate: @|kernel|::Gate, clock: u64, provider: @mutable Provider, phase: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let word0: u64 = 0xf2u64 | ((phase & 0xffu64) << 8u64) | ((|store|::PUBLISH & 0xffu64) << 16u64);
+        let words: [u64; 8] = [word0, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::CallResult = blocks? |control|::call_until(gate, @mutable provider.peer, clock, @words, 4u64, deadline);
+        transition reply {
+            |control|::CallResult::Ok { frame } -> verify_armed(@frame),
+            |control|::CallResult::Failed { code } -> (code)
+        }
+    }
+
+    machine verify_armed(frame: @|conn|::Frame) -> u64 reaches none {
+        transition frame.bytes == |protocol|::STORAGE_ARMED_BYTES && frame.payload[0] == |protocol|::STORAGE_ARMED_WORD {
+            true -> (0u64),
+            _ -> (|kernel|::IO_ERROR)
         }
     }
 }

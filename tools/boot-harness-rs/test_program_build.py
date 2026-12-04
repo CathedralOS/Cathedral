@@ -120,15 +120,23 @@ class ProgramBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown'):
             probe_programs.chooser(chooser, 'rust-probes')
 
-    def test_desktop_probe_switches_to_rust_shell_witness(self):
+    def test_desktop_probe_switches_to_omega_shell_probe(self):
         initial = dict(self.program, package='cathedral-desktop',
-                       entry='distribution/desktop/shell/native/main.omg')
+                       entry='distribution/desktop/shell/native/main.omg',
+                       features=['stale'])
         with self.assertRaisesRegex(ValueError, 'Unknown'):
             probe_programs.desktop(initial, 'trace-storage')
         self.assertTrue(initial['entry'].endswith('.omg'))
         probe_programs.desktop(initial, 'login-recovery-probe')
-        self.assertEqual(initial['entry'], 'distribution/desktop/main.rs')
-        self.assertEqual(initial['features'], ['shell', 'login-recovery-probe'])
+        self.assertEqual(initial['entry'], 'distribution/desktop/shell/probes/login-recovery/main.omg')
+        self.assertNotIn('features', initial)
+        for features, variant in probe_programs._DESKTOP_VARIANTS.items():
+            entry = dict(self.program, package='cathedral-desktop',
+                         entry='distribution/desktop/shell/native/main.omg')
+            probe_programs.desktop(entry, *sorted(features))
+            self.assertEqual(entry['entry'], f'distribution/desktop/shell/probes/{variant}/main.omg')
+            self.assertNotIn('features', entry)
+            self.assertIsNotNone(program_build.omega_source(entry))
 
 
 if __name__ == '__main__':

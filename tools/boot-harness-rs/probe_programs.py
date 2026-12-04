@@ -120,32 +120,50 @@ def stock_matrix(program, *features):
             selected.append(feature)
 
 
+_DESKTOP_VARIANTS = {
+    **{
+        frozenset(
+            [f'bootstrap-{stage}']
+            + ([] if mode == 'death' else [f'bootstrap-{mode}'])
+            + (['bootstrap-repeat'] if repeat else [])
+        ): f'bootstrap-{stage}-{mode}-{"repeat" if repeat else "once"}'
+        for stage in ('display', 'input', 'root')
+        for mode in ('death', 'stall', 'malformed', 'refusal', 'bad-ready')
+        for repeat in (False, True)
+    },
+    frozenset(('storage-startup-fault',)): 'storage-startup-fault',
+    frozenset(('storage-startup-stall',)): 'storage-startup-stall',
+    frozenset(('storage-startup-bad-ready',)): 'storage-startup-bad-ready',
+    frozenset(('storage-startup-bad-setup',)): 'storage-startup-bad-setup',
+    frozenset(('storage-startup-fault', 'storage-startup-repeat')): 'storage-startup-fault-repeat',
+    frozenset(('storage-live-probes',)): 'storage-live-precommit',
+    frozenset(('storage-live-postcommit',)): 'storage-live-postcommit',
+    frozenset(('storage-live-repeat',)): 'storage-live-repeat',
+    frozenset(('storage-live-readiness-stall',)): 'storage-live-readiness-stall',
+    frozenset(('storage-live-nested',)): 'storage-live-nested',
+    frozenset(('storage-live-deep',)): 'storage-live-deep',
+    frozenset(('notes-probes',)): 'notes-probes',
+    frozenset(('login-recovery-probe',)): 'login-recovery',
+    frozenset(('display-wait-probe',)): 'display-wait',
+    frozenset(('launcher-stop-probe',)): 'launcher-stop',
+    frozenset(('launcher-revoke-probe',)): 'launcher-revoke',
+    frozenset(('management-revoke-probe',)): 'management-revoke',
+    frozenset(('launcher-read-stop-probe',)): 'launcher-read-stop',
+    frozenset(('launcher-read-revoke-probe',)): 'launcher-read-revoke',
+    frozenset(('launch-read-stop-probe',)): 'launch-read-stop',
+    frozenset(('launch-read-revoke-probe',)): 'launch-read-revoke',
+    frozenset(('launch-read-stop-probe', 'launch-pending-loss-probe')): 'launch-read-stop-loss',
+    frozenset(('launch-read-revoke-probe', 'launch-pending-loss-probe')): 'launch-read-revoke-loss',
+    frozenset(('launch-target-stop-probe', 'launch-pending-loss-probe')): 'launch-target-stop-loss',
+    frozenset(('selection-stop-probe', 'launch-pending-loss-probe')): 'selection-stop-loss',
+}
+
+
 def desktop(program, *requested):
     if program.get('package') != 'cathedral-desktop':
         raise ValueError('Desktop probe requires a desktop shell entry')
-    allowed = {
-        'bootstrap-display', 'bootstrap-input', 'bootstrap-root',
-        'bootstrap-stall', 'bootstrap-malformed', 'bootstrap-bad-ready',
-        'bootstrap-refusal', 'bootstrap-repeat',
-        'display-wait-probe', 'login-recovery-probe', 'notes-probes',
-        'launcher-stop-probe', 'launcher-revoke-probe',
-        'launcher-read-revoke-probe', 'launcher-read-stop-probe',
-        'launch-read-revoke-probe', 'launch-read-stop-probe',
-        'launch-pending-loss-probe', 'launch-target-stop-probe',
-        'selection-stop-probe', 'management-revoke-probe',
-        'storage-startup-fault', 'storage-startup-stall',
-        'storage-startup-bad-ready', 'storage-startup-bad-setup',
-        'storage-startup-repeat', 'storage-live-probes',
-        'storage-live-nested', 'storage-live-deep',
-        'storage-live-postcommit', 'storage-live-repeat',
-        'storage-live-readiness-stall',
-    }
-    if not requested or any(feature not in allowed for feature in requested):
-        raise ValueError(f'Unknown Rust desktop probe: {requested}')
-    program['entry'] = 'distribution/desktop/main.rs'
-    features = program.setdefault('features', [])
-    if 'shell' not in features:
-        features.append('shell')
-    for feature in requested:
-        if feature not in features:
-            features.append(feature)
+    variant = _DESKTOP_VARIANTS.get(frozenset(requested)) if requested else None
+    if variant is None:
+        raise ValueError(f'Unknown Omega desktop probe: {requested}')
+    program['entry'] = f'distribution/desktop/shell/probes/{variant}/main.omg'
+    program.pop('features', None)
