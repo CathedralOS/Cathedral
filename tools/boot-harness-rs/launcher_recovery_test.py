@@ -254,8 +254,9 @@ def run(source, selected=None):
                             '--profile', str(fallback_profile)], cwd=harness.REPO, check=True)
             esp = harness.BUILD / 'launcher-fallback-probes-interactive/esp'
         if mode.startswith('owner-'):
+            import probe_programs
             composition = json.loads(profile.read_text())
-            composition['startup']['initial']['features'].append('launcher-' + mode[6:] + '-probe')
+            probe_programs.desktop(composition['startup']['initial'], 'launcher-' + mode[6:] + '-probe')
             owner_profile = folder / ('launcher-' + mode + '.json')
             owner_profile.write_text(json.dumps(composition), encoding='utf-8', newline='\n')
             subprocess.run([sys.executable, str(Path(__file__).with_name('run.py')), '--release', '--build-only',

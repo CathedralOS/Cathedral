@@ -90,18 +90,18 @@ def run(source, selected):
                 folder = output / case
                 folder.mkdir()
                 composition = json.loads((harness.WORKSPACE / 'distribution/profile.json').read_text())
+                import probe_programs
                 initial = composition['startup']['initial']
-                initial['features'].append('bootstrap-' + stage)
+                desktop_features = ['bootstrap-' + stage]
                 if mode != 'death':
-                    initial['features'].append('bootstrap-' + mode)
+                    desktop_features.append('bootstrap-' + mode)
                 if repeat:
-                    initial['features'].append('bootstrap-repeat')
+                    desktop_features.append('bootstrap-repeat')
+                probe_programs.desktop(initial, *desktop_features)
                 launch = composition['startup']['launches'][index]
                 if launch.get('package') == 'cathedral-input-service':
-                    import probe_programs
                     probe_programs.input_service(launch, 'bootstrap-probes')
                 elif launch.get('package') == 'cathedral-display-service':
-                    import probe_programs
                     probe_programs.display_service(launch, 'bootstrap-probes')
                 elif launch.get('package') == 'cathedral-stock-matrix':
                     import probe_programs

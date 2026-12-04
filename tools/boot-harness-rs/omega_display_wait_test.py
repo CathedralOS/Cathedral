@@ -82,13 +82,12 @@ def main():
     output.mkdir(parents=True)
     profile = omega_desktop_test.compose(output)
     composition = json.loads(profile.read_text(encoding='utf-8'))
-    composition['startup']['initial']['features'].append('display-wait-probe')
+    import probe_programs
+    probe_programs.desktop(composition['startup']['initial'], 'display-wait-probe')
     for launch in composition['startup']['launches']:
         if launch.get('package') == 'cathedral-display-service':
-            import probe_programs
             probe_programs.display_service(launch, 'presentation-delay')
         if launch.get('package') == 'cathedral-input-service':
-            import probe_programs
             probe_programs.input_service(launch, 'display-wait-probe')
     profile.write_bytes((json.dumps(composition, indent=2) + '\n').encode())
     desktop_test.run(240, trace_storage=True, source_profile=profile, user_check=exercise)

@@ -1,0 +1,127 @@
+// Distribution-private desktop wire constants and packet helpers matching
+// source-rs/distribution/matrix/contracts/matrix.rs and
+// source/distribution/desktop/recovery/process/protocol.omg.
+use {omega}/language/core/nat.omg;
+use {matrix}/matrix.omg;
+
+// Boot launch indices from source-rs/distribution/profile.json.
+public const STAGE_DISPLAY: u64 = 0u64;
+public const STAGE_INPUT: u64 = 1u64;
+public const STAGE_ROOT: u64 = 2u64;
+public const STAGE_STORAGE: u64 = 3u64;
+
+// Desktop compositor backdrop color behind every matrix tile.
+public const BACKGROUND: u64 = 0x101827u64;
+
+// Root matrix profile ceilings and child slot capacity.
+public const ROOT_CAPACITY: u64 = 26u64;
+public const ROOT_PRIVATE_PAGES: u64 = 1024u64;
+public const ROOT_READER_PAGES: u64 = 16384u64;
+public const ROOT_CHANNELS: u64 = 224u64;
+
+// Sign-in slot allowances.
+public const CHOOSER_PAGES: u64 = 64u64;
+public const CHOOSER_READERS: u64 = 4u64;
+public const RECOVERY_PAGES: u64 = 66u64;
+
+// Distribution matrix extension opcodes and save-recovery states.
+public const CONFIGURE: u64 = 122u64;
+public const LAUNCHER_FALLBACK: u64 = 127u64;
+public const SAVE_RECOVERY_GRANT: u64 = 128u64;
+public const SAVE_RECOVERY_POLL: u64 = 129u64;
+public const SAVES_READY: u64 = 0u64;
+public const SAVES_OFFLINE: u64 = 1u64;
+public const SAVES_RESTARTING: u64 = 2u64;
+
+// Recovery UI control protocol (owner: distribution/desktop/recovery/process/protocol.omg).
+public const RECOVERY_STATUS: u64 = 0xff01u64;
+public const RECOVERY_STARTING: u64 = 0u64;
+public const RECOVERY_FAILED: u64 = 1u64;
+public const RECOVERY_LAUNCHER: u64 = 2u64;
+
+// Bounded startup, polling, and recovery timing (100-Hz monotonic ticks).
+public const READY_TICKS: u64 = 300u64;
+public const IDLE_TICKS: u64 = 10u64;
+public const PROBE_INTERVAL: u64 = 500u64;
+public const PROBE_TIMEOUT: u64 = |matrix|::STORAGE_DEADLINE_TICKS + 100u64;
+public const STARTUP_TIMEOUT: u64 = 3000u64;
+public const MAX_RESTARTS: u64 = 3u64;
+public const CONFIGURE_DEADLINE_TICKS: u64 = 8u64 * |matrix|::STORAGE_DEADLINE_TICKS + 100u64;
+public const RUN_OBJECT_DEADLINE_TICKS: u64 = 3u64 * |matrix|::STORAGE_DEADLINE_TICKS + 200u64;
+
+// Little-endian packed realm path names for RESOLVE_PATH ("Login" and "Users").
+public const PATH_LOGIN: u64 = 0x0000006e69676f4cu64;
+public const PATH_USERS: u64 = 0x0000007372657355u64;
+
+// Little-endian packed storage control frames ("health" and "ready").
+public const STORAGE_HEALTH_WORD: u64 = 0x000068746c616568u64;
+public const STORAGE_HEALTH_BYTES: u64 = 6u64;
+public const STORAGE_READY_WORD: u64 = 0x0000007964616572u64;
+public const STORAGE_READY_BYTES: u64 = 5u64;
+
+public machine launch_argument(role: u64, object: u64) -> u64 reaches none {
+    let low_obj: u64 = object & 0x00ffffffffffffffu64;
+    (low_obj << 8u64) | (role & 0xffu64)
+}
+
+// Route an owner-only command to one direct child slot (0..=4).
+public machine route(words: [u64; 8], child: u64) -> [u64; 8]
+requires child <= 4u64
+reaches none {
+    let mutable out: [u64; 8] = words;
+    let op: u64 = words[0] & 0xffffu64;
+    let prior: u64 = (words[0] >> 16u64) & 0x1fffffffffffu64;
+    let hop: u64 = (prior * 8u64) + child + 1u64;
+    out[0] = op | (hop << 16u64);
+    out
+}
+
+public machine words_all_zero(words: @[u64; 8]) -> bool reaches none {
+    words[0] == 0u64
+        && words[1] == 0u64
+        && words[2] == 0u64
+        && words[3] == 0u64
+        && words[4] == 0u64
+        && words[5] == 0u64
+        && words[6] == 0u64
+        && words[7] == 0u64
+}
+
+public machine display_reply_zero(words: @[u64; 8]) -> bool reaches none {
+    words[0] == 0u64
+        && words[1] == 0u64
+        && words[2] == 0u64
+        && words[3] == 0u64
+        && words[4] == 0u64
+        && words[5] == 0u64
+}
+
+public machine bytes_to_words(src: @[u8], len: u64) -> [u64; 8]
+requires len <= 64u64 && len <= src.length
+reaches none {
+    let mutable out: [u64; 8];
+    pack(src, @mutable out, 0u64, len);
+    out
+
+    machine pack(src: @[u8], dst: @mutable [u64; 8], idx: u64, len: u64)
+    requires idx <= len && len <= 64u64 && len <= src.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+        transition idx < len {
+            true -> put_byte(src, dst, idx, len),
+            _ -> done()
+        }
+    }
+
+    machine put_byte(src: @[u8], dst: @mutable [u64; 8], idx: u64, len: u64)
+    requires idx < len && len <= 64u64 && len <= src.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+        let word_idx: u64 = idx / 8u64;
+        let shift: u64 = (idx % 8u64) * 8u64;
+        dst[word_idx] = dst[word_idx] | ((src[idx] as u64) << shift);
+        pack(src, dst, idx + 1u64, len)
+    }
+
+    machine done() reaches none {}
+}

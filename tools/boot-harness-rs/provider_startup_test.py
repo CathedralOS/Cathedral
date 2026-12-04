@@ -156,8 +156,9 @@ def run(source, cases=None):
         folder = output / mode
         folder.mkdir()
         composition = json.loads((harness.WORKSPACE / 'distribution/profile.json').read_text())
-        composition['startup']['initial']['features'] += features
         if features:
+            import probe_programs
+            probe_programs.desktop(composition['startup']['initial'], *features)
             composition['startup']['launches'][3]['entry'] = 'platform/services/storage/native-probes/main.omg'
             composition['startup']['launches'][3].pop('features', None)
         profile = folder / 'provider-startup.json'

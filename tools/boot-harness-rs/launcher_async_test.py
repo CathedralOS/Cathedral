@@ -16,7 +16,7 @@ def configure(composition, mode):
             for child in value: enable(child)
     enable(composition)
     if mode != 'recover':
-        composition['startup']['initial']['features'].append('launcher-read-' + mode + '-probe')
+        probe_programs.desktop(composition['startup']['initial'], 'launcher-read-' + mode + '-probe')
 
 
 def exercise(output, click, key, scan, width, height, reboot, mode):

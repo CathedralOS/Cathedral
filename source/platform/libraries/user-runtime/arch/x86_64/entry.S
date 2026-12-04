@@ -96,6 +96,8 @@ cathedral_kernel_gate:
     .quad cathedral_legacy_shared_read_bytes
     .quad cathedral_object_read_bytes
     .quad cathedral_private_write_bytes
+    .quad cathedral_ipc_budget
+    .quad cathedral_task_executable
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1234,4 +1236,20 @@ cathedral_private_write_bytes:
 .Lpriv_wb_invalid:
     mov rax, -22
 .Lpriv_wb_done:
+    ret
+
+cathedral_ipc_budget:
+    stage_buffer
+    mov eax, 41                      // IPC_BUDGET
+    mov rdi, rsp
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    finish_buffer 1
+
+cathedral_task_executable:
+    mov eax, 45                      // TASK_EXECUTABLE
+    xor esi, esi
+    xor edx, edx
+    int 0x80
     ret

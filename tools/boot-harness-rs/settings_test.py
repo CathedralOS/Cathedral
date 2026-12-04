@@ -227,7 +227,7 @@ def run(source, recovery=False, render_race=False, source_profile=None):
         if recovery:
             for program in [startup['initial'], *startup['programs']]:
                 if program.get('package') == 'cathedral-desktop':
-                    program['features'].append('notes-probes')
+                    probe_programs.desktop(program, 'notes-probes')
             startup['launches'][3]['entry'] = 'platform/services/storage/native-probes/main.omg'
             startup['launches'][3].pop('features', None)
         else:

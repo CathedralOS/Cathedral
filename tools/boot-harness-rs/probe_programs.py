@@ -102,3 +102,34 @@ def stock_matrix(program, *features):
     for feature in features:
         if feature not in selected:
             selected.append(feature)
+
+
+def desktop(program, *requested):
+    if program.get('package') != 'cathedral-desktop':
+        raise ValueError('Desktop probe requires a desktop shell entry')
+    allowed = {
+        'bootstrap-display', 'bootstrap-input', 'bootstrap-root',
+        'bootstrap-stall', 'bootstrap-malformed', 'bootstrap-bad-ready',
+        'bootstrap-refusal', 'bootstrap-repeat',
+        'display-wait-probe', 'login-recovery-probe', 'notes-probes',
+        'launcher-stop-probe', 'launcher-revoke-probe',
+        'launcher-read-revoke-probe', 'launcher-read-stop-probe',
+        'launch-read-revoke-probe', 'launch-read-stop-probe',
+        'launch-pending-loss-probe', 'launch-target-stop-probe',
+        'selection-stop-probe', 'management-revoke-probe',
+        'storage-startup-fault', 'storage-startup-stall',
+        'storage-startup-bad-ready', 'storage-startup-bad-setup',
+        'storage-startup-repeat', 'storage-live-probes',
+        'storage-live-nested', 'storage-live-deep',
+        'storage-live-postcommit', 'storage-live-repeat',
+        'storage-live-readiness-stall',
+    }
+    if not requested or any(feature not in allowed for feature in requested):
+        raise ValueError(f'Unknown Rust desktop probe: {requested}')
+    program['entry'] = 'distribution/desktop/main.rs'
+    features = program.setdefault('features', [])
+    if 'shell' not in features:
+        features.append('shell')
+    for feature in requested:
+        if feature not in features:
+            features.append(feature)
