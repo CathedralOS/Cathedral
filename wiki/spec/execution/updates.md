@@ -1,15 +1,8 @@
 # Installation and component-owned activation
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | None |
-| Last reviewed | 2026-10-25 |
-
 ## Scope
 
-The owner ratified independent installation and component-owned activation for
+Cathedral uses independent installation and component-owned activation for
 applications, distribution services, platform services, and kernel artifacts.
 Installing a new version does not promise every running instance switches to it,
 and Cathedral requires neither a universal hot-swap engine nor a global
@@ -136,7 +129,7 @@ Moving orchestration out of the kernel does not automatically remove it from the
 TCB. Trust follows the authority held and claims enforced; admission cannot
 treat an unprivileged service's assertion as proof of enforcement. Report kernel
 trust and privileged platform trust separately. Exact provider and ABI shapes
-remain engineering work inside this boundary.
+are left to implementations within this boundary.
 
 Every live replacement must keep old code and backing valid while usable, honor
 consumer contracts, and define a recovery or shutdown path. Traffic redirection,
@@ -148,13 +141,3 @@ updater promises no universal rollback.
 This creates no atomic transaction spanning durable storage and kernel
 authority. Workflows needing one must define their own commit, custody, and
 recovery rules rather than treating separate successful calls as atomic.
-
-## Implementation acceptance
-
-Existing loader, immutable-image admission, notification, and lifecycle work are
-prerequisites, not proof this update workflow runs.
-[The implementation outcome](../../../TASKS_RUST.md#independent-installation-and-component-owned-activation)
-must show a new launch running v2 while v1 stays valid, authorized control
-notification without mandatory acknowledgement, safe old-version reclamation,
-and independent instance deferral. Optional module or kernel live replacement is
-not required to accept this ordinary update path.

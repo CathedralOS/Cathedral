@@ -1,12 +1,5 @@
 # Explicit atomic storage batches
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | None |
-| Last reviewed | 2026-10-25 |
-
 ## Scope and ownership
 
 A caller may submit N explicit revision prerequisites and M storage mutations as
@@ -116,17 +109,5 @@ tracking, or general serializability for arbitrary application logic. Checking
 revisions of every file a query returned does not prove the query would return
 no additional files. Applications need an explicit prerequisite covering that
 dependency or must not claim batch protection. General query-aware transactions
-require a concrete customer and a separate contract, not a silent strengthening
-of this interface. Distributed commit and automatic CRDT conflict resolution are
-also excluded.
-
-## Implementation boundary
-
-The [object library](../../../source-rs/platform/libraries/database-objects/README.md)
-provides revision checks and bounded engine transactions, and the
-[storage service](../../../source-rs/platform/services/storage/README.md) exposes
-individual operations. Those building blocks do not deliver the public
-N-prerequisite/M-mutation contract or durable request reconciliation. The
-[atomic batch outcome](../../../TASKS_RUST.md#explicit-atomic-storage-batches)
-tracks remaining end-to-end acceptance. This ratification changes no runtime
-code.
+require a separate contract, not a silent strengthening of this interface.
+Distributed commit and automatic CRDT conflict resolution are also excluded.

@@ -136,7 +136,7 @@ Preemption needs no source cooperation. The hardware timer is always armed, and 
 Death invalidates the departed instance's authority, but an arena generation
 change is not physical reclamation. Retained resources stay charged until their
 actual custody ends; independently accepted grants do not disappear to refund
-their creator. See [notification funding](../../spec/execution/notifications.md#funding-and-implementation-acceptance).
+their creator. See [notification funding](../../spec/execution/notifications.md#funding).
 
 Global energy and thermal as a true shared budget, with arbitration under contention, belongs to [[power_management]].
 

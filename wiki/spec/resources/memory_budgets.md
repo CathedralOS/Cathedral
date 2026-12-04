@@ -1,21 +1,14 @@
 # Memory budgets and allocator delegation
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-10-26 |
-
 ## Scope and ownership
 
-On 2026-10-25 the owner ratified hierarchical backing budgets, direct bounded
-delegation, and optional allocator interposition. A matrix can divide its memory
-authority among children without routing every allocation through its own
-process. The kernel enforces grants, conservation, mapping rights, and lifetime;
-userspace chooses allocation strategy and admission policy. The 2026-10-26
-ordinary-backing contract below fixes observable allocation guarantees, not
-syscall names, manifest fields, allocator algorithms, or wire protocols.
+Memory accounting uses hierarchical backing budgets, direct bounded delegation,
+and optional allocator interposition. A matrix can divide its memory authority
+among children without routing every allocation through its own process. The
+kernel enforces grants, conservation, mapping rights, and lifetime; userspace
+chooses allocation strategy and admission policy. The ordinary-backing contract
+below fixes observable allocation guarantees, not syscall names, manifest
+fields, allocator algorithms, or wire protocols.
 
 An allocator may live in a local library or in a separate service. A service can
 manage a granted pool of physical backing and delegate slices of it without
@@ -35,7 +28,7 @@ budget. A zero-byte request fails without allocating. Libraries can represent
 empty collections without backing, and this rule does not forbid zero-length
 views or empty residual extents elsewhere in Omega.
 
-The Omega-facing result is the existing linear `Extent`: `base: address` and
+The Omega-facing result is the linear `Extent`: `base: address` and
 `length: u64`, carrying its actual backing, address-space, access, provenance,
 and lifetime qualifications. `length` covers the entire usable range granted to
 the caller, including any exposed rounding; hidden provider slack outside that
@@ -96,8 +89,8 @@ request without borrowing a sibling's grant or raising an ancestor's ceiling.
 A ceiling alone promises neither physically reserved RAM, successful allocation,
 nor bounded latency. A provider that promises a reserved pool must actually hold
 the backing. Other independent limits may still refuse an allocation. This
-partial contract fixes minimum usable size and honest returned geometry; exact
-rounding, replenishment, and shrinking APIs remain out of scope.
+contract fixes minimum usable size and honest returned geometry; exact rounding,
+replenishment, and shrinking APIs remain out of scope.
 
 ## Direct grants and optional interception
 
@@ -160,19 +153,3 @@ refund routing after owner death. None of these mechanisms may reclaim live
 backing or drop its charge without discharging or explicitly transferring the
 obligation. CPU accounting stays under the
 [executing-program rule](execution_budgets.md).
-
-## Implementation evidence and remaining work
-
-The Rust [physical funding owner](../../../source-rs/kernel/core/user_tasks/resources/physical/README.md)
-documents reserved frames, conserved descendant funding, allocation rollback,
-and persistent charges after producer death. Its fixed sizing and arena limits
-are lab policies, not the production allocator ABI. Kernel heap and IPC
-reservations remain separate bounded costs; this does not prove a complete
-total-memory budget.
-
-The [shared-memory contract](../communication/ipc.md) owns grant acceptance,
-mapping, and custody. The [initial root extent](root_extent.md) is an earlier
-Omega boot milestone, not proof of this complete allocator path. The
-[implementation outcome](../../../TASKS_RUST.md#memory-budgets-and-allocator-delegation)
-tracks direct versus interposed execution and bypass/conservation acceptance.
-This ratification requires no specialized malware-lab or optimizer service.

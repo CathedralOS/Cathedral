@@ -1,12 +1,5 @@
 # Coordination and shared-memory IPC
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-10-26 |
-
 ## Scope and ownership
 
 The shipped OS provides self-coordination between related application instances
@@ -20,16 +13,15 @@ The platform owns the common coordination protocol and reusable IPC libraries.
 The distribution chooses grants and application policy. The kernel enforces
 process isolation, endpoint and memory rights, mapping lifetimes, and resource
 accounting; it does not interpret application names, filesystem paths, or
-singleton policy. The owner accepted this model on 2026-10-23; this page does
-not claim the full service is built yet.
+singleton policy. Remote networking and durable capabilities are outside this
+local IPC contract.
 
-On 2026-10-26 the owner narrowed automatic coordination to self-IPC—such as
-finding an existing instance or asking it to open another document. It is not a
-general service registry for unrelated applications, and it stays separate from
-granted service connections and custom environment composition.
+Automatic coordination is scoped to self-IPC—such as finding an existing
+instance or asking it to open another document. It is not a general service
+registry for unrelated applications, and it stays separate from granted service
+connections and custom environment composition.
 
-On 2026-10-24 the owner ratified the transport split: shared memory carries
-local IPC payloads, and capability-controlled
+Shared memory carries local IPC payloads, and capability-controlled
 [notifications and parking](../execution/notifications.md) deliver wakeups.
 Queues, mailboxes, message copying, request/reply, and backpressure live in
 libraries rather than extra kernel message transports. The kernel still handles
@@ -45,14 +37,14 @@ allocator the process cannot yet reach. The userspace broker behind that
 interface handles service selection and import policy, while the kernel enforces
 endpoint, backing, and notification rights without interpreting service names.
 
-On 2026-10-26 the owner scoped that connector to its own versioned Matrix
-bootstrap protocol rather than imposing one transport on every service. Every
-other service owns its own layout, access, and lifecycle protocol. Reusable
-mailbox or ring libraries are optional building blocks, not mandatory wrappers.
-Shared-buffer exchanges do not require a universal header, atomic control field,
-ring slot, acknowledgement counter, request/reply pair, or notification object:
-one-shot immutable buffers, unidirectional streams, and reusable mailboxes all
-use the same resource-grant mechanism.
+That connector uses its own versioned Matrix bootstrap protocol rather than
+imposing one transport on every service. Every other service owns its own
+layout, access, and lifecycle protocol. Reusable mailbox or ring libraries are
+optional building blocks, not mandatory wrappers. Shared-buffer exchanges do not
+require a universal header, atomic control field, ring slot, acknowledgement
+counter, request/reply pair, or notification object: one-shot immutable buffers,
+unidirectional streams, and reusable mailboxes all use the same resource-grant
+mechanism.
 
 The kernel enforces backing, rights, lifetime, and any notification grants; it
 never parses service structures or ring fields. When a protocol uses signals and
@@ -194,8 +186,9 @@ identity or widen authority.
 A matrix may store identity lookup data alongside each direct child's slot and
 connection incarnation at admission. Retiring or replacing that child
 invalidates its registration. This avoids exposing global process or storage
-IDs. Digest algorithms, path canonicalization, rename behavior, and endpoint
-encoding are not yet specified; this tuple requires no shared-secret protocol.
+IDs. This contract leaves digest algorithms, path canonicalization, rename
+behavior, and endpoint encoding unspecified; the tuple requires no
+shared-secret protocol.
 
 ## First participant and introductions
 
@@ -244,27 +237,23 @@ they do not decide who may introduce callers or which provider to trust.
 Self-coordination provides neither a first-registrant-wins namespace nor an
 endpoint-only route.
 
-An authenticated launch-realm association was discussed as another possible
-identity lever, distinct from later storage access (such as a folder picker) and
-without implying exclusive realm ownership. It is not adopted here to replace
-executable or path identity; realm matching and cross-launch-authority
-attestation require their own contract before exposure.
+An authenticated launch-realm association does not replace executable or path
+identity here; realm matching and cross-launch-authority attestation require
+their own contract before exposure.
 
-Pass-through service routing to make nested environments cheaper is still a
-proposal, not an outcome of these IPC primitives. Returning a parent's locator,
-sharing an external provider transparently, filtering its process-list
-visibility, or emulating its lifecycle are not ratified here, and existing
-scoped grants or service composition do not approve that combined design. Any
-future proposal must preserve environment authority and non-disclosure without
-pretending connection closure killed an independently owned process.
+Pass-through service routing across nested environments is outside these IPC
+primitives. Returning a parent's locator, sharing an external provider
+transparently, filtering its process-list visibility, or emulating its lifecycle
+are excluded here; any extension that introduces them must preserve environment
+authority and non-disclosure without pretending connection closure killed an
+independently owned process.
 
 ## Established connections and service authority
 
-On 2026-10-23 the owner fixed this boundary: coordination governs introductions,
-not ongoing control over established peers' work or resources. Revoking
-discovery or join permission does not tear down existing connections or
-independently held rights, and revoking communication permission never undoes
-completed work.
+Coordination governs introductions, not ongoing control over established peers'
+work or resources. Revoking discovery or join permission does not tear down
+existing connections or independently held rights, and revoking communication
+permission never undoes completed work.
 
 The first participant is an ordinary app accepting connections, not a supervisor
 over later participants. It may decline introductions, reject requests, stop
@@ -363,50 +352,3 @@ boundary requires either a private copy followed by validation, or enforced
 removal of write access with the required invalidation before zero-copy use.
 Memory safety and sound custody do not promise fair scheduling, timely replies,
 or peer progress, and failure or reclamation must honor all live obligations.
-
-## Implementation evidence and exclusions
-
-- [Scoped bootstrap](../../../source-rs/platform/contracts/services/README.md)
-  authenticates child connections and transfers approved service rights for
-  interaction and storage; coordination is not wired in yet.
-- [Ordinary app channels](../../../source-rs/distribution/lab/channels/README.md)
-  test channel creation, endpoint transfer, and initial handoff in the Rust lab.
-  Their kernel-copied queues are migration scaffolding, not the production
-  transport.
-- [Page objects](../../../source-rs/kernel/contracts/memory.rs) support private
-  writable storage, frozen objects, and reusable single-writer backing with
-  typed, transferable read-only views. The
-  [platform mailbox proof](../../../source-rs/platform/libraries/user-runtime/memory/shared/README.md)
-  sends bounded payloads over two buffers and notifications on x86-64 and ARM64,
-  testing malformed headers, backpressure, mapping protections, and retained
-  funding. Arbitrary multi-writer mapping is not implemented.
-- The [shared service connection](../../../source-rs/platform/libraries/user-runtime/connection/README.md)
-  carries F5 physical input to the root matrix and root display commands plus
-  immutable image grants to the display provider. It adds explicit setup,
-  request correlation, mixed notification/lifetime waits, and failed-connection
-  retirement. Its immutable attachment extension ties a shared frame to a typed
-  grant, bounds incomplete custody, and keeps backing alive across peer death;
-  display and both root/storage links use yielding clients with mixed readiness.
-  The server multiplexes independently enabled control and data streams,
-  including owner-supplied reconnectable links, carrying scoped storage,
-  immutable bulk replies, and provider replacement. Stock matrices use shared
-  connections for separate parent storage streams, including nested binding
-  refresh and bulk forwarding; dynamic slot replacement rejects old
-  incarnations, and setup-only notification rights release after delegation.
-  Omega-facing app storage and the independent Split host share this boundary
-  with persistent request sequences and funded notifications. An opt-in
-  four-call pipeline exercises out-of-order replies and bounded backpressure,
-  while ordinary clients still issue one call at a time. Recursive interaction,
-  rendering, and other services remain to migrate; this is neither a
-  coordination service nor proof of full desktop migration.
-- [Omega boot](../../../source/kernel/boot/uefi/README.md) tests early memory
-  ownership and mappings, not this cross-process service.
-
-Wire formats, concrete matching and registration APIs, crash recovery,
-shared-buffer layouts, and Omega providers remain engineering work. Exact
-path-identity semantics need specification before implementation freezes. The
-kernel-copied message ABI is not ratified. Notifications have their own accepted
-contract, while individual application protocols still must define publication,
-cancellation, grant acceptance, and recovery. Remote networking and durable
-capabilities sit outside this local IPC contract. See the
-[implementation outcome](../../../TASKS_RUST.md#shared-memory-ipc-and-notification-outcome).

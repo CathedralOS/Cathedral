@@ -1,12 +1,5 @@
 # Shared-buffer audio playback
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | None |
-| Last reviewed | 2026-12-01 |
-
 ## Baseline and ownership
 
 Playback uses caller-funded shared sample buffers admitted by a platform audio
@@ -81,23 +74,17 @@ it to read unchecked data. The stream protocol must define bounded
 underrun/overrun, failure and cleanup behavior. This contract selects no
 concealment algorithm, ring encoding, sample format set or period size.
 
-## Timing and evidence
+## Timing
 
 Shared transport removes per-ancestor copies, not mixing, resampling, effects or
-driver buffering. Deadline guarantees require an admitted workload and
-end-to-end evidence across the device-facing path; real-time scheduling alone
-guarantees neither ready data nor bounded DSP work. No Cathedral round-trip
-latency target or glitch-free guarantee is ratified here.
-
-Validation must separate policy-only nesting from real processing depth and
-independently measure copies, buffering, deadline misses and work. Tests must
-cover hostile producer controls, a stalled source beside a healthy one, and
-buffer custody through teardown. Generic IPC proofs are reusable mechanisms, not
-audio implementation evidence.
+driver buffering. Deadline guarantees require an admitted workload across the
+device-facing path; real-time scheduling alone guarantees neither ready data nor
+bounded DSP work. No Cathedral round-trip latency target or glitch-free
+guarantee is set here.
 
 ## Scoped exclusive playback
 
-On 2026-12-01 the owner settled exclusive playback on the same model as
+Exclusive playback follows the same model as
 [scoped fullscreen](rendering.md#scoped-fullscreen). An app may request
 exclusive playback from its enclosing Matrix or audio host, but the request
 never grants raw hardware control or reveals whether the app runs directly on a
@@ -117,15 +104,3 @@ starts, the service falls back to normal mixing. Passthrough is an internal
 backend optimization, not a caller guarantee. Delegating a raw hardware audio
 device (such as a USB interface) is separate device-capability delegation
 outside the audio playback service.
-
-## Deferred scope and implementation
-
-Outside this partial playback contract: capture/microphone consent, capture
-fan-out, focus assignment, routing UX, retained sample assets and spatial audio.
-Adopting shared buffers does not silently ratify related design documents.
-
-The [audio outcome](../../../TASKS_RUST.md#shared-buffer-audio-playback) tracks
-the service, driver and ordinary consumer path. The
-[audio design](../../design/part_6_human_surface/06_audio.md) and
-[graph investigation](../../drafts/audio_graph_notes.md) keep the rationale and
-unselected alternatives. No runtime implementation exists yet.

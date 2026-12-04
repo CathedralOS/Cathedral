@@ -1,15 +1,8 @@
 # Notifications and parking
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-10-25 |
-
 ## Ownership
 
-The owner selected one capability-controlled notification facility for local and
+Cathedral provides one capability-controlled notification facility for local and
 cross-process parking. Shared memory carries IPC data; kernel notifications wake
 waiters. A notification never delivers an application message, acquires a lock,
 proves a memory invariant, or promises immediate scheduling. Libraries own
@@ -131,7 +124,7 @@ governs whether admitted work finishes or aborts. Committed signals and
 completed application effects are never undone. Safe-language views and backing
 custody follow the mapping contract.
 
-## Funding and implementation acceptance
+## Funding
 
 Notification objects, wait registrations, and retained backing consume
 explicitly funded resources. Charges survive handle transfer, creator death, and
@@ -139,19 +132,3 @@ replacement until the resource is actually released. Transferring funding needs
 explicit funded acceptance rather than moving a handle; an accepting peer must
 know what retention obligations it takes on. Closing a wait never releases
 independent backing pins.
-
-The Rust [notification primitive and ordinary-worker proof](../../../source-rs/kernel/core/notifications/README.md)
-implements bounded notification objects, separate rights, checked grant handoff,
-remembered signals, combined calls, and lifetime completion, with live round
-trips exchanging notifications. The [shared mailbox proof](../../../source-rs/platform/libraries/user-runtime/memory/shared/README.md)
-moves real payloads over those notifications on x86-64 and ARM64. The
-[first service connection](../../../source-rs/platform/libraries/user-runtime/connection/README.md)
-uses non-consuming mixed readiness waits for the F5 physical-input/root-matrix
-link. Broader desktop migration stays open, and old copied-channel tests are not
-evidence for it. Complete implementation must prove early signals,
-signal/register races, coalescing, wake-one/all, combined-call failure phases,
-closure/cancellation/deadline races, denied unrelated signals, stale handles,
-authorized cross-process transfer, and charge conservation through death and
-release. A shared-memory ping-pong must run alongside ordinary desktop services
-without kernel payload copying. Track work in
-[the Rust queue](../../../TASKS_RUST.md#shared-memory-ipc-and-notification-outcome).
