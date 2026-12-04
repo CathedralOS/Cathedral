@@ -9,92 +9,92 @@
 
 ## Executing program pays
 
-The owner accepted on 2026-10-23 that program execution consumes the executing
-program's CPU budget within its enclosing ownership ceilings. Every program's envelope
-bounds its owned execution, including descendants; it does not account for every
-external effect those programs can request.
+On 2026-10-23 the owner decided that running a program spends that program's own
+CPU budget within its enclosing ownership ceilings. Each program's envelope
+bounds execution by itself and its descendants; it does not cover external work
+those programs request from other owners.
 
-Spawning children subdivides the parent's available execution; it does not create
-extra budget outside that envelope. Matrix is a program role, not a privileged
-scheduling category or an automatic priority boost. Enforcement follows the
-ownership hierarchy without prescribing a whole-tree walk at each dispatch.
+Spawning children splits the parent's available budget rather than creating extra
+budget outside that envelope. A matrix is an ordinary program role, not a
+privileged scheduling class or an automatic priority boost. The scheduler
+enforces limits along the ownership hierarchy without having to walk the whole
+tree on every dispatch.
 
-A service is an ordinary program accepting requests. Neither serving requests nor
-being a matrix creates a special scheduling class, extra budget or authority to
-charge another program. Work executed by an independently owned provider consumes
-that provider's allowance, even when the requesting caller is blocked. Forwarding
-a request does not transfer the caller's CPU budget or priority to the recipient.
+A service is an ordinary program that accepts requests. Neither serving requests
+nor acting as a matrix grants a special scheduling class, extra budget, or the
+right to bill another program. Work performed by an independently owned provider
+spends that provider's budget, even while the caller sits blocked. Forwarding a
+request does not transfer the caller's CPU budget or priority.
 
-An external provider may choose to spend its allowance serving a sandbox. This is
-authorized use of the provider's resources, not an expansion of the sandbox's own
-execution ceiling. The provider must remain within its own enclosing ceilings.
-CPU already consumed remains charged when a request is cancelled or its caller
-dies; cancellation does not erase usage.
+An external provider may spend its own budget serving a sandbox. That uses the
+provider's authorized resources within its own ceilings; it does not raise the
+sandbox's ceiling. CPU already spent stays charged if a request is cancelled or
+its caller dies; cancellation never erases past usage.
 
 ## Owner-controlled subtree suspension
 
 On 2026-10-26 the owner accepted suspension as an execution gate on an owned
-program subtree. With the required lifecycle authority, suspending a program
-prevents execution of that program and all its owned descendants. The scheduler
-enforces the gate without relying on those programs to cooperate. This applies
-to every program, not only to programs acting as matrices.
+program subtree. A caller with the required lifecycle authority can suspend a
+program to block execution of that program and all its owned descendants. The
+scheduler enforces the gate without relying on those programs to cooperate. This
+applies to every program, not only matrices.
 
-Resume removes only the corresponding suspension gate. Descendant-local and
-other ancestor gates still apply, as do existing ceilings and accounting; resume
-does not mint a fresh budget or clear debt. The operation must not report the
-subtree suspended while its execution can continue. Multicore enforcement and
-the syscall representation are implementation work, not a different guarantee.
+Resume removes only its matching suspension gate. Descendant gates, other
+ancestor gates, ceilings, and accounting still apply; resume never mints fresh
+budget or clears debt. Suspend must not report a subtree suspended while code in
+that subtree can still run. Multicore enforcement and syscall shape are
+implementation choices, not weaker guarantees.
 
-This is owner-controlled program suspension, not an ordinary task parking on a
-notification or an Omega `suspend` call. A waiting parent task does not implicitly
-suspend its children. Readiness notifications cannot bypass a subtree gate.
+Owner-controlled suspension is separate from a task parking on a notification or
+calling Omega `suspend`. A waiting parent task does not implicitly suspend its
+children, and readiness notifications cannot bypass a subtree gate.
 
-Suspension retains grants, memory and other outstanding custody. It neither
-revokes storage access nor destroys encryption keys. Independently owned services
-remain schedulable under their own trees and may finish already-submitted work;
-using a service does not make it a descendant. Resume does not resurrect a grant
-that independently expired or was revoked. Session policy may select suspension
+Suspension keeps grants, memory, and other held custody intact. It does not
+revoke storage access or destroy encryption keys. Independently owned services
+stay schedulable under their own trees and may finish work already submitted;
+calling a service does not make it a descendant. Resume never revives a grant
+that expired or was revoked in the meantime. Session policy may use suspension
 when [locking interactive access](../human_surface/compositor_and_seat.md#session-locking),
-but neither operation implies realm locking.
+but neither operation locks a realm.
 
 ## Admission belongs to the program
 
-Each program chooses what work to accept and how to share its available capacity
-among connections. It may use quotas, bounded queues, backpressure, rejection or
-its own request scheduling. Accepting excessive work can exhaust its allowance
-and harm its responsiveness; it cannot authorize exceeding its enclosing ceiling.
-The kernel enforces execution budgets without interpreting application requests
-or assigning their causal cost to another program.
+Each program decides what work to accept and how to divide its capacity among
+connections, using quotas, bounded queues, backpressure, rejection, or its own
+request scheduling. Accepting too much work can exhaust its budget and hurt
+responsiveness, but never lets it exceed its enclosing ceiling. The kernel
+enforces execution budgets without interpreting application requests or billing
+their downstream cost to another program.
 
-This rule does not require identifying one payer for an entire interaction. An
-app rendering a large image and a compositor scaling it each spend their own
-allowance for their own execution, including the costs of their chosen policies.
+An interaction need not have a single payer. An app rendering a large image and
+a compositor scaling it each pay for their own execution, including the cost of
+their own policies.
 
 ## Scope and deferred mechanisms
 
-Caller-funded execution and CPU donation are deferred, not prerequisites for the
-shipped coordination service. Any future CPU budget delegation needs a demonstrated
-workload and a separately accepted general capability contract available to
-ordinary programs. It must not depend on a blessed service classification.
+Caller-funded execution and CPU donation are deferred and are not required for
+the shipped coordination service. Any future CPU delegation requires a
+demonstrated workload and a separately accepted general capability contract for
+ordinary programs, never a privileged service class.
 
-This partial contract does not specify fairness, priority inheritance, hard
-real-time guarantees, precise kernel/interrupt cost attribution, or CPU ceiling
-enforcement granularity, or metering of storage, network and device quantities.
-[Memory budgets](memory_budgets.md) separately settle backing conservation,
-retained charging and allocator delegation; they do not imply CPU donation.
+This partial contract leaves out fairness, priority inheritance, hard real-time
+guarantees, exact kernel or interrupt cost attribution, CPU ceiling enforcement
+granularity, and metering of storage, network, or device usage.
+[Memory budgets](memory_budgets.md) separately cover backing conservation,
+retained charges, and allocator delegation; they do not imply CPU donation.
 
 ## Implementation evidence
 
 The [Rust scheduler](../../../source-rs/kernel/core/scheduler/README.md) charges
-measured execution through the executing account's ownership chain and gates
-exhausted branches. An independent provider continues to spend its own tree's
-budget while handling another tree's requests. This matches the accepted baseline;
-the lab's timer granularity, overrun debt and kernel cost attribution remain
-experimental, not a production timing guarantee.
+measured execution up the executing account's ownership chain and blocks
+exhausted branches. Independent providers spend their own tree's budget while
+serving requests from other trees. This matches the accepted baseline; the lab's
+timer granularity, overrun debt, and kernel cost attribution remain
+experimental, not production timing guarantees.
 
-Budget-exhaustion gating alone is not evidence for authorized suspend/resume.
-The [lifecycle outcome](../../../TASKS_RUST.md#next-work-in-recommended-order)
-retains subtree suspension, nested gate composition and session-lock acceptance.
+Budget-exhaustion gating alone does not prove authorized suspend and resume. The
+[lifecycle outcome](../../../TASKS_RUST.md#next-work-in-recommended-order)
+tracks subtree suspension, nested gate composition, and session-lock acceptance.
 
 The broader [scheduler design](../../design/part_2_components/01_scheduler_and_resources.md)
-retains research on scheduling, physical reservations and other resource families.
+holds research on scheduling, physical reservations, and other resource families.

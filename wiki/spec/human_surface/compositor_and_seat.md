@@ -9,91 +9,91 @@
 
 ## Replaceable desktop programs
 
-The owner accepted on 2026-10-23 that everyday chrome, backgrounds and other
-desktop programs are replaceable. Background is a program role; it need not be
-content rendered inside a monolithic chrome. The system realm supplies default
-programs, and users can select custom programs within their granted authority.
-Override slots are a possible configuration mechanism; their names, locations,
-schema and resolution precedence are not prescribed by this contract.
+On 2026-10-23 the owner decided that everyday chrome, backgrounds and other
+desktop programs are replaceable. Background is a program role; a monolithic
+chrome need not render it internally. The system realm provides default
+programs, and users can pick custom replacements within their granted authority.
+Implementations may use override slots for configuration, but this contract sets
+no slot names, locations, schema or precedence rules.
 
-The distribution owns the shipped default programs and presentation. Common
-platform mechanisms enforce display/input authority and the protected recovery
-route. This does not mandate a second platform-owned desktop or prevent a fork
-from replacing the distribution's implementation.
+The distribution owns shipped defaults and presentation. Common platform
+mechanisms enforce display/input authority and the protected recovery route.
+This neither requires a second platform-owned desktop nor prevents a fork from
+replacing the distribution's implementation.
 
 ## Protected outer recovery chrome
 
-The shipped outer desktop retains an OS recovery chrome reachable by a long press
-of the physical OS key. Selecting custom chrome hides the recovery chrome; it
-does not remove it or give the replacement authority to disable its invocation.
-Ordinary background or chrome overrides cannot replace the protected recovery
-target. Recovery chrome need not render while hidden.
+The shipped outer desktop keeps an OS recovery chrome opened by a long press of
+the physical OS key. Selecting custom chrome hides the recovery chrome; it does
+not remove it or let the replacement disable that gesture. Ordinary background
+or chrome overrides cannot replace the protected recovery target. Recovery
+chrome need not render while hidden.
 
-The gesture must be recognized outside the replaceable desktop's input path and
-failure scope. A custom chrome, foreground app or nested matrix cannot consume
-or suppress it. On invocation, the enclosing system presents the recovery chrome
-and routes its interaction independently of the broken replacement. The required
-ownership, execution resources and display/input access must remain available
-when that replacement or its matrix hangs or crashes.
+The enclosing system must detect the long press outside the replaceable
+desktop's input path and failure scope. No custom chrome, foreground app or
+nested matrix can consume or suppress it. On invocation, the enclosing system
+shows the recovery chrome and routes its input independently of the broken
+replacement. Required ownership, execution resources and display/input access
+must stay available when that replacement or its matrix hangs or crashes.
 
-This is recovery from a failed replaceable environment, not a promise to recover
-from failure of the kernel or every underlying input/display provider. Exact
-press duration, recovery controls, restart policy and protected presentation
-mechanisms remain implementation work. The contract requires availability, not
-a particular process residency strategy.
+This recovers from a failed replaceable desktop, not from kernel failure or
+failure of every underlying input/display provider. Press duration, recovery
+controls, restart policy and protected presentation mechanisms remain open. This
+contract requires availability, not a specific process-residency model.
 
 ## Session locking
 
-On 2026-10-26 the owner separated session locking, execution suspension and realm
-locking. Session locking gates interactive access to the session through its
-enclosing seat/input authority. The authorized unlock interface receives the
-interaction needed for re-authentication; the locked session must not receive
-that credential input or regain interaction merely by requesting focus.
+On 2026-10-26 the owner separated session locking, execution suspension and
+realm locking. Session locking blocks interactive access to the session at its
+enclosing seat/input authority. The authorized unlock UI receives the input
+needed to re-authenticate; the locked session must not receive credential input
+or regain interaction by requesting focus.
 
-Locking does not itself end the session, revoke storage grants, discard keys or
-re-seal a realm. The session owner separately chooses whether its programs keep
-running, are throttled, or are suspended within its scheduling authority. No one
-execution policy is mandatory. If it selects suspension, the general
+Locking does not end the session, revoke storage grants, discard keys or re-seal
+a realm. The session owner separately decides whether its programs keep running,
+get throttled or get suspended within its scheduling authority; no single
+execution policy is mandatory. If the owner suspends programs, the general
 [owned-subtree rule](../resources/execution_budgets.md#owner-controlled-subtree-suspension)
 applies to any program; a matrix has no special kernel status.
 
-Unlocking restores authorized interaction and removes any corresponding
-owner-imposed suspension when policy calls for it, without clearing independent
-suspensions or recreating revoked/expired grants. Explicit realm locking remains
-a separate storage-provider operation. This settlement introduces neither a
-temporary storage-grant disable/restore protocol nor an automatic key lifecycle.
-Logout/teardown and deliberate storage sealing must not be inferred from a lock
-screen transition. Concrete authentication and trusted-prompt protocols remain
-separate work.
+Unlocking restores authorized interaction and lifts any owner-imposed lock
+suspension when policy calls for it, without clearing independent suspensions
+or restoring revoked/expired grants. Explicit realm locking is a separate
+storage-provider operation. This rule adds neither a temporary storage-grant
+disable/restore protocol nor an automatic key lifecycle. Never infer logout,
+teardown or storage sealing from a lock-screen transition. Authentication and
+trusted-prompt protocols are separate work.
 
 ## Nested matrices
 
 An inner matrix need not install recovery chrome. It may receive an authorized
-copy of a system realm containing defaults, and choose its own chrome, background
-and other overrides within its authority. Supplying such a copy is optional;
-there is no mandatory global system realm visible to all descendants.
+copy of a system realm containing defaults and pick its own chrome, background
+and overrides within its authority. Supplying that copy is optional; there is no
+mandatory global system realm visible to all descendants.
 
-Program availability does not grant control of physical input or the outer
-recovery route. An inner recovery interface, if supplied, controls only its own
-authorized environment. The outer OS-key escape remains owned by the enclosing
-system regardless of inner configuration.
+Having those programs available grants no control over physical input or the
+outer recovery route. An inner recovery UI, if present, controls only its own
+authorized environment. The enclosing system always owns the outer OS-key escape
+regardless of inner configuration.
 
 ## Evidence and limits
 
-The separate [input contract](input.md) establishes delivery, representations,
-accepted interaction targets and mappings. The [focus contract](focus_routes.md)
-defines exclusive group control, recursive local selection and input transitions.
-The [presentation contract](rendering.md) establishes placement ownership,
-rendering demand and scoped fullscreen. Concrete view APIs and the scene/hit-test
-commit wire mechanisms remain separate. Its accepted baseline uses coherent
-accepted-layout hit-testing rather than exact matching to displayed frames;
-capture serves masked output and cursor preference follows each pointer's target.
+Related contracts cover the rest of the human surface:
+
+- [Input](input.md): delivery, representations, accepted targets and mappings.
+- [Focus](focus_routes.md): exclusive group control, recursive local selection
+  and input transitions.
+- [Presentation](rendering.md): placement ownership, rendering demand, scoped
+  fullscreen, coherent accepted-layout hit-testing (not exact matching to
+  displayed frames), masked capture output and pointer-target cursor preference.
+
+Concrete view APIs and scene/hit-test commit wire protocols are separate work.
 
 The [Rust distribution](../../../source-rs/distribution/README.md) runs separate
-chrome and background programs and recursively hosted desktops. Its current
-launcher recovery and owner-mediated close are partial mechanism evidence; the
-protected OS-key long-press recovery path described here is not implemented.
+chrome and background programs and recursively hosted desktops. Its launcher
+recovery and owner-mediated close prove part of the mechanism, but the protected
+OS-key long-press recovery path is not yet implemented.
 
-This acceptance does not settle general seat/pointer semantics, secure prompt
-and observation-indicator protocols, capture exclusions, or a complete compositor
-interface. These remain distinct from replaceability and the recovery requirement.
+Out of scope here: general seat/pointer semantics, secure-prompt and
+observation-indicator protocols, capture exclusions and a complete compositor
+interface.
