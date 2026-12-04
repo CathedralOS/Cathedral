@@ -92,6 +92,30 @@ class ProgramBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown'):
             probe_programs.display_service(display, 'unknown')
 
+        input_svc = dict(self.program, package='cathedral-input-service',
+                         entry='platform/services/input/native/main.omg',
+                         features=['stale'])
+        probe_programs.input_service(input_svc, 'bootstrap-probes')
+        self.assertEqual(input_svc['entry'], 'platform/services/input/probes/bootstrap/main.omg')
+        self.assertNotIn('features', input_svc)
+        probe_programs.input_service(input_svc, 'display-wait-probe')
+        self.assertEqual(input_svc['entry'], 'platform/services/input/probes/display-wait/main.omg')
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            probe_programs.input_service(input_svc, 'unknown')
+
+        chooser = dict(self.program, package='cathedral-chooser',
+                       entry='distribution/applications/chooser/native/main.omg',
+                       features=['stale'])
+        probe_programs.chooser(chooser, 'recovery-probes')
+        self.assertEqual(chooser['entry'], 'distribution/applications/chooser/probes/recovery/main.omg')
+        self.assertNotIn('features', chooser)
+        probe_programs.chooser(chooser, 'launcher-startup-fault')
+        self.assertEqual(chooser['entry'], 'distribution/applications/chooser/probes/launcher-startup-fault/main.omg')
+        probe_programs.chooser(chooser, 'picker-startup-fault')
+        self.assertEqual(chooser['entry'], 'distribution/applications/chooser/probes/picker-startup-fault/main.omg')
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            probe_programs.chooser(chooser, 'rust-probes')
+
     def test_desktop_probe_switches_to_rust_shell_witness(self):
         initial = dict(self.program, package='cathedral-desktop',
                        entry='distribution/desktop/shell/native/main.omg')

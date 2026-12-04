@@ -8,6 +8,7 @@ use {runtime}/server/main.omg as server_main;
 use {runtime}/storage/main.omg as storage_main;
 use startup.omg;
 use application/application.omg;
+use probe.omg;
 public data Context {
     services: |main|::Services;
     owner: |server_main|::Server;
@@ -21,17 +22,38 @@ public data Context {
 }
 public ProgramProvider satisfies |entry|::Program {
     machine run(gate: @|kernel|::Gate, first: u64, argument: u64) -> u64 reaches none blocks? terminates? {
-        let mutable context: Context;
-        let status: u64 = blocks? |startup|::open(gate, @mutable context);
-        transition status == 0u64 {
-            true -> blocks? started(gate, @mutable context, argument),
-            _ -> blocks? finished(gate, @mutable context, status)
-        }
+        blocks? run_mode(gate, argument, |probe|::NONE)
     }
 }
-machine started(gate: @|kernel|::Gate, context: @mutable Context, argument: u64) -> u64 reaches none blocks? terminates? {
-    let status: u64 = blocks? |application|::run(gate, context, argument);
-    transition { _ -> blocks? finished(gate, context, status) }
+public RecoveryProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, argument: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, argument, |probe|::RECOVERY)
+    }
+}
+public LauncherStartupFaultProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, argument: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, argument, |probe|::LAUNCHER_STARTUP_FAULT)
+    }
+}
+public PickerStartupFaultProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, argument: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, argument, |probe|::PICKER_STARTUP_FAULT)
+    }
+}
+machine run_mode(gate: @|kernel|::Gate, argument: u64, mode: u64) -> u64 reaches none blocks? terminates? {
+    let mutable context: Context;
+    let status: u64 = blocks? |startup|::open(gate, @mutable context);
+    transition status == 0u64 {
+        true -> blocks? started(gate, @mutable context, argument, mode),
+        _ -> blocks? finished(gate, @mutable context, status)
+    }
+}
+machine started(gate: @|kernel|::Gate, context: @mutable Context, argument: u64, mode: u64) -> u64 reaches none blocks? terminates? {
+    let status: u64 = blocks? |application|::run_probe(gate, context, argument, mode);
+    transition mode != |probe|::NONE {
+        true -> (status),
+        _ -> blocks? finished(gate, context, status)
+    }
 }
 machine finished(gate: @|kernel|::Gate, context: @mutable Context, status: u64) -> u64 reaches none blocks? terminates? {
     let image: u64 = blocks? |staging|::release(gate, @mutable context.image);

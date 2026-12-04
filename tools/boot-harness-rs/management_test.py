@@ -13,6 +13,8 @@ import database_image
 import disk_image
 import elf_trim
 import pointer_test
+import probe_programs
+import program_build
 import run as harness
 
 
@@ -170,13 +172,16 @@ def run(source):
     subprocess.run([sys.executable, str(Path(__file__).with_name('run.py')), '--release', '--build-only',
                     '--profile', str(profile)], cwd=harness.REPO, check=True)
     images = {}
-    for target, package, feature in [('notes', 'cathedral-notes', 'management-probes'),
-                                     ('launcher', 'cathedral-chooser', 'recovery-probes')]:
-        subprocess.run(['cargo', 'build', '--locked', '--release', '--target', 'x86_64-unknown-none',
-                        '--target-dir', str(harness.BUILD / 'cargo'), '--package', package,
-                        '--features', feature], cwd=harness.WORKSPACE, check=True)
-        images[target] = output / (target + '.elf')
-        elf_trim.trim(harness.BUILD / 'cargo/x86_64-unknown-none/release' / package, images[target], None)
+    subprocess.run(['cargo', 'build', '--locked', '--release', '--target', 'x86_64-unknown-none',
+                    '--target-dir', str(harness.BUILD / 'cargo'), '--package', 'cathedral-notes',
+                    '--features', 'management-probes'], cwd=harness.WORKSPACE, check=True)
+    images['notes'] = output / 'notes.elf'
+    elf_trim.trim(harness.BUILD / 'cargo/x86_64-unknown-none/release/cathedral-notes', images['notes'], None)
+    launcher_probe = {'package': 'cathedral-chooser', 'target': 'x86_64-unknown-none',
+                      'entry': 'distribution/applications/chooser/native/main.omg'}
+    probe_programs.chooser(launcher_probe, 'recovery-probes')
+    images['launcher'] = output / 'launcher.elf'
+    elf_trim.trim(program_build.build(launcher_probe, True, []), images['launcher'], None)
     oracle = database_image.oracle()
     modes = ('original', 'recovered', 'revoked')
     for mode in modes:
@@ -184,7 +189,6 @@ def run(source):
         folder.mkdir()
         esp = harness.BUILD / 'management-check-interactive/esp'
         if mode == 'revoked':
-            import probe_programs
             composition = json.loads(profile.read_text())
             probe_programs.desktop(composition['startup']['initial'], 'management-revoke-probe')
             owner_profile = folder / 'management-revoke.json'

@@ -14,6 +14,8 @@ import database_image
 import disk_image
 import elf_trim
 import pointer_test
+import probe_programs
+import program_build
 import run as harness
 
 
@@ -116,11 +118,12 @@ def run(source):
     base.write_bytes(source_before)
     database_image.prepare(base, harness.seeded_programs(profile, True),
                            harness.WORKSPACE / 'distribution/migrations/readable-labels.txt', True)
-    subprocess.run(['cargo', 'build', '--locked', '--release', '--target', 'x86_64-unknown-none',
-                    '--target-dir', str(harness.BUILD / 'cargo'), '--package', 'cathedral-chooser',
-                    '--features', 'picker-startup-fault'], cwd=harness.WORKSPACE, check=True)
+    probe = {'package': 'cathedral-chooser', 'target': 'x86_64-unknown-none',
+             'entry': 'distribution/applications/chooser/native/main.omg'}
+    probe_programs.chooser(probe, 'picker-startup-fault')
+    built = program_build.build(probe, True, [])
     fault = output / 'picker-fault.elf'
-    elf_trim.trim(harness.BUILD / 'cargo/x86_64-unknown-none/release/cathedral-chooser', fault, None)
+    elf_trim.trim(built, fault, None)
     bad = output / 'invalid.bin'
     bad.write_bytes(b'Not an executable.')
     oracle = database_image.oracle()
@@ -128,7 +131,6 @@ def run(source):
         folder = output / mode
         folder.mkdir()
         if mode == 'transient':
-            import probe_programs
             composition = json.loads(profile.read_text())
             probe_programs.desktop(composition['startup']['initial'], 'login-recovery-probe')
             transient = output / 'startup-transient.json'

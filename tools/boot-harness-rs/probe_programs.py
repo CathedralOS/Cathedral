@@ -21,24 +21,28 @@ def notes(program, feature):
 def chooser(program, feature):
     if program.get('package') != 'cathedral-chooser':
         raise ValueError('Chooser probe requires a chooser program entry')
-    if feature not in {'rust-probes', 'recovery-probes',
-                       'launcher-startup-fault', 'picker-startup-fault'}:
-        raise ValueError(f'Unknown Rust chooser probe: {feature}')
-    program['entry'] = 'distribution/applications/chooser/main.rs'
-    program.setdefault('features', []).append(feature)
+    variants = {
+        'recovery-probes': 'recovery',
+        'launcher-startup-fault': 'launcher-startup-fault',
+        'picker-startup-fault': 'picker-startup-fault',
+    }
+    if feature not in variants:
+        raise ValueError(f'Unknown Omega chooser probe: {feature}')
+    program['entry'] = f'distribution/applications/chooser/probes/{variants[feature]}/main.omg'
+    program.pop('features', None)
 
 
 def input_service(program, feature):
     if program.get('package') != 'cathedral-input-service':
         raise ValueError('Input probe requires an input service entry')
-    if feature not in {'bootstrap-probes', 'display-wait-probe'}:
-        raise ValueError(f'Unknown Rust input probe: {feature}')
-    program['entry'] = 'platform/services/input/main.rs'
-    features = program.setdefault('features', [])
-    if 'absolute-pointer' not in features:
-        features.append('absolute-pointer')
-    if feature not in features:
-        features.append(feature)
+    variants = {
+        'bootstrap-probes': 'bootstrap',
+        'display-wait-probe': 'display-wait',
+    }
+    if feature not in variants:
+        raise ValueError(f'Unknown Omega input probe: {feature}')
+    program['entry'] = f'platform/services/input/probes/{variants[feature]}/main.omg'
+    program.pop('features', None)
 
 
 def input_demo(program, variant):
