@@ -1,0 +1,68 @@
+// QEMU/VMware virtual mouse transport policy matching
+// source-rs/kernel/arch/board/pc/vmmouse.rs.
+// Protocol reference: QEMU hw/i386/vmmouse.c and hw/i386/vmport.c.
+use events.omg;
+
+public const BACKDOOR_MAGIC: u32 = 0x564d5868u32;
+public const BACKDOOR_PORT: u16 = 0x5658u16;
+public const CPUID_HYPERVISOR_BIT: u32 = 0x80000000u32; // 1 << 31
+
+// Only whitelisted pointer operations may reach the hypervisor backdoor.
+public machine valid(command: u64, payload: u64) -> bool reaches none {
+    transition {
+        command == 10u64 && payload == 0u64 -> (true),
+        command == 39u64 && (payload == 1u64 || payload == 4u64) -> (true),
+        command == 40u64 && payload == 0u64 -> (true),
+        command == 41u64 && (payload == 0xf5u64 || payload == 0x45414552u64 || payload == 0x53424152u64) -> (true),
+        _ -> (false)
+    }
+}
+
+// Check CPUID leaf 1 ECX bit 31 and leaf 0x40000000 EBX/ECX/EDX vendor words
+// ("TCGTCGTCGTCG" or "VMwareVMware") so physical PCs or unrelated hypervisors
+// are never probed.
+public machine supported_hypervisor(
+    cpuid1_ecx: u32,
+    vendor_ebx: u32,
+    vendor_ecx: u32,
+    vendor_edx: u32
+) -> bool reaches none {
+    transition (cpuid1_ecx & CPUID_HYPERVISOR_BIT) == 0u32 {
+        true -> (false),
+        _ -> check_vendor(vendor_ebx, vendor_ecx, vendor_edx)
+    }
+    machine check_vendor(ebx: u32, ecx: u32, edx: u32) -> bool reaches none {
+        // "TCGTCGTCGTCG" in little-endian u32 words:
+        // "TCGT" = 0x54474354, "CGTC" = 0x43544743, "GTCG" = 0x47435447
+        let is_tcg: bool = ebx == 0x54474354u32 && ecx == 0x43544743u32 && edx == 0x47435447u32;
+        // "VMwareVMware" in little-endian u32 words:
+        // "VMwa" = 0x61774d56, "reVM" = 0x4d566572, "ware" = 0x65726177
+        let is_vmware: bool = ebx == 0x61774d56u32 && ecx == 0x4d566572u32 && edx == 0x65726177u32;
+        is_tcg || is_vmware
+    }
+}
+
+public data ExchangeCheckOutcome [copy] {
+    case Allowed(command: u32, payload: u32);
+    case Err(err: |events|::DeviceError);
+}
+
+public machine check_exchange(
+    command: u64,
+    payload: u64,
+    cpuid1_ecx: u32,
+    vendor_ebx: u32,
+    vendor_ecx: u32,
+    vendor_edx: u32
+) -> ExchangeCheckOutcome reaches none {
+    transition valid(command, payload) && supported_hypervisor(cpuid1_ecx, vendor_ebx, vendor_ecx, vendor_edx) {
+        true -> allow(command, payload),
+        _ -> (ExchangeCheckOutcome::Err { err: |events|::DeviceError::InvalidArgument })
+    }
+    machine allow(command: u64, payload: u64) -> ExchangeCheckOutcome reaches none {
+        ExchangeCheckOutcome::Allowed {
+            command: (command & 0xffffffffu64) as u32,
+            payload: (payload & 0xffffffffu64) as u32,
+        }
+    }
+}

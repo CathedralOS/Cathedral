@@ -1,0 +1,358 @@
+// Allocation-free trap context selection, task API request helpers, and idle/
+// completion checks matching source-rs/kernel/core/kernel_tasks/{kernel_tasks.rs,execution/execution.rs,execution/traps.rs}.
+use {omega}/language/core/nat.omg;
+use {cathedral_core_scheduler}/scheduler.omg as sched;
+use {cathedral_core_scheduler}/shares.omg as shares;
+use {cathedral_kernel_memory}/allocator.omg as alloc;
+use {cathedral_arch}/events.omg as events;
+use {cathedral_arch}/isa/x86_64/stacks.omg as arch_stacks;
+use {cathedral_arch}/isa/x86_64/context.omg as ctx;
+use session.omg;
+
+public data ScheduleOutcome [copy] {
+    case Task(slot: u64, context: |ctx|::Context);
+    case Boot(context: |ctx|::Context);
+    case Invalid;
+}
+
+machine slot_outcome_eq(a: |shares|::SlotOutcome, b: |shares|::SlotOutcome) -> bool reaches none {
+    transition a {
+        |shares|::SlotOutcome::None -> is_none(b),
+        |shares|::SlotOutcome::Some { slot } -> is_some(b, slot)
+    }
+    machine is_none(b: |shares|::SlotOutcome) -> bool reaches none {
+        transition b { |shares|::SlotOutcome::None -> (true), _ -> (false) }
+    }
+    machine is_some(b: |shares|::SlotOutcome, want: u64) -> bool reaches none {
+        transition b { |shares|::SlotOutcome::Some { slot } -> (slot == want), _ -> (false) }
+    }
+}
+
+machine service_is_none(req: |session|::ServiceRequest) -> bool reaches none {
+    transition req {
+        |session|::ServiceRequest::None -> (true),
+        _ -> (false)
+    }
+}
+
+machine state_is_ready_or_exited(st: |sched|::TaskState) -> bool reaches none {
+    transition st {
+        |sched|::TaskState::Ready -> (true),
+        |sched|::TaskState::Exited -> (true),
+        _ -> (false)
+    }
+}
+
+machine clamp_limit(limit: u64) -> u64
+ensures result <= |session|::MAX_KERNEL_TASK_SLOTS
+reaches none {
+    transition limit <= |session|::MAX_KERNEL_TASK_SLOTS {
+        true -> (limit),
+        _ -> (|session|::MAX_KERNEL_TASK_SLOTS)
+    }
+}
+
+// Allocation-free trap callback matching execution/traps.rs::schedule.
+public machine session_schedule(
+    s: @mutable |session|::KernelTaskSession,
+    saved: @|ctx|::Context,
+    cause: |events|::SwitchCause,
+    now: u64
+) -> ScheduleOutcome reaches none {
+    let previous: |shares|::SlotOutcome = |sched|::scheduler_current(@s.scheduler);
+    save_previous(s, previous, saved);
+    let req: |session|::Request = take_request(s, cause);
+    dispatch_request(s, previous, cause, now, req)
+    machine save_previous(
+        s: @mutable |session|::KernelTaskSession,
+        previous: |shares|::SlotOutcome,
+        saved: @|ctx|::Context
+    ) reaches none {
+        transition previous {
+            |shares|::SlotOutcome::None -> save_boot(s, saved),
+            |shares|::SlotOutcome::Some { slot } -> save_slot(s, slot, saved)
+        }
+    }
+    machine save_boot(s: @mutable |session|::KernelTaskSession, saved: @|ctx|::Context) reaches none {
+        s.boot = |ctx|::Context {
+            floating: saved.floating,
+            registers: saved.registers,
+            frame: saved.frame,
+        };
+    }
+    machine save_slot(s: @mutable |session|::KernelTaskSession, slot: u64, saved: @|ctx|::Context) reaches none {
+        transition slot < |session|::MAX_KERNEL_TASK_SLOTS {
+            true -> write_slot(s, slot, saved),
+            _ -> noop()
+        }
+    }
+    machine write_slot(s: @mutable |session|::KernelTaskSession, slot: u64, saved: @|ctx|::Context)
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        s.tasks[slot].context = |ctx|::Context {
+            floating: saved.floating,
+            registers: saved.registers,
+            frame: saved.frame,
+        };
+    }
+    machine noop() reaches none {}
+    machine take_request(
+        s: @mutable |session|::KernelTaskSession,
+        cause: |events|::SwitchCause
+    ) -> |session|::Request reaches none {
+        transition |events|::switch_cause_is_timer(cause) {
+            true -> (|session|::Request::Schedule { event: |sched|::Event::Timer }),
+            _ -> take_pending(s)
+        }
+    }
+    machine take_pending(s: @mutable |session|::KernelTaskSession) -> |session|::Request reaches none {
+        let req: |session|::Request = s.pending;
+        s.pending = |session|::Request::Schedule { event: |sched|::Event::Yield };
+        req
+    }
+    machine dispatch_request(
+        s: @mutable |session|::KernelTaskSession,
+        previous: |shares|::SlotOutcome,
+        cause: |events|::SwitchCause,
+        now: u64,
+        req: |session|::Request
+    ) -> ScheduleOutcome reaches none {
+        transition req {
+            |session|::Request::Spawn { entry } -> handle_spawn_req(s, previous, cause, now, entry),
+            |session|::Request::Schedule { event } -> handle_event(s, previous, cause, now, event)
+        }
+    }
+    machine handle_spawn_req(
+        s: @mutable |session|::KernelTaskSession,
+        previous: |shares|::SlotOutcome,
+        cause: |events|::SwitchCause,
+        now: u64,
+        entry: u64
+    ) -> ScheduleOutcome reaches none {
+        transition previous {
+            |shares|::SlotOutcome::None -> (ScheduleOutcome::Invalid),
+            |shares|::SlotOutcome::Some { slot } -> defer_spawn(s, previous, slot, cause, now, entry)
+        }
+    }
+    machine defer_spawn(
+        s: @mutable |session|::KernelTaskSession,
+        previous: |shares|::SlotOutcome,
+        caller: u64,
+        cause: |events|::SwitchCause,
+        now: u64,
+        entry: u64
+    ) -> ScheduleOutcome reaches none {
+        s.service = |session|::ServiceRequest::Spawn { caller: caller, entry: entry };
+        _ = |sched|::scheduler_park(@mutable s.scheduler, |sched|::Event::Yield, now);
+        finish_switch(s, previous, |shares|::SlotOutcome::None, cause)
+    }
+    machine handle_event(
+        s: @mutable |session|::KernelTaskSession,
+        previous: |shares|::SlotOutcome,
+        cause: |events|::SwitchCause,
+        now: u64,
+        event: |sched|::Event
+    ) -> ScheduleOutcome reaches none {
+        transition event {
+            |sched|::Event::Exit -> handle_exit(s, previous, cause, now),
+            _ -> handle_advance(s, previous, cause, now, event)
+        }
+    }
+    machine handle_exit(
+        s: @mutable |session|::KernelTaskSession,
+        previous: |shares|::SlotOutcome,
+        cause: |events|::SwitchCause,
+        now: u64
+    ) -> ScheduleOutcome reaches none {
+        s.stats.exits = s.stats.exits +% 1u64;
+        _ = |sched|::scheduler_park(@mutable s.scheduler, |sched|::Event::Exit, now);
+        finish_switch(s, previous, |shares|::SlotOutcome::None, cause)
+    }
+    machine handle_advance(
+        s: @mutable |session|::KernelTaskSession,
+        previous: |shares|::SlotOutcome,
+        cause: |events|::SwitchCause,
+        now: u64,
+        event: |sched|::Event
+    ) -> ScheduleOutcome reaches none {
+        let next: |shares|::SlotOutcome = |sched|::scheduler_advance(@mutable s.scheduler, event, now, s.config.preempt);
+        finish_switch(s, previous, next, cause)
+    }
+    machine finish_switch(
+        s: @mutable |session|::KernelTaskSession,
+        previous: |shares|::SlotOutcome,
+        next: |shares|::SlotOutcome,
+        cause: |events|::SwitchCause
+    ) -> ScheduleOutcome reaches none {
+        account_switch(s, previous, next, cause);
+        transition next {
+            |shares|::SlotOutcome::None -> (ScheduleOutcome::Boot { context: s.boot }),
+            |shares|::SlotOutcome::Some { slot } -> load_slot(s, slot)
+        }
+    }
+    machine account_switch(
+        s: @mutable |session|::KernelTaskSession,
+        previous: |shares|::SlotOutcome,
+        next: |shares|::SlotOutcome,
+        cause: |events|::SwitchCause
+    ) reaches none {
+        transition !slot_outcome_eq(previous, next) {
+            true -> bump_switch(s, previous, cause),
+            _ -> noop()
+        }
+    }
+    machine bump_switch(
+        s: @mutable |session|::KernelTaskSession,
+        previous: |shares|::SlotOutcome,
+        cause: |events|::SwitchCause
+    ) reaches none {
+        s.stats.switches = s.stats.switches +% 1u64;
+        transition |events|::switch_cause_is_timer(cause) && s.config.preempt {
+            true -> maybe_preempt(s, previous),
+            _ -> noop()
+        }
+    }
+    machine maybe_preempt(s: @mutable |session|::KernelTaskSession, previous: |shares|::SlotOutcome) reaches none {
+        transition previous {
+            |shares|::SlotOutcome::Some { slot } -> bump_preempt(s, slot),
+            _ -> noop()
+        }
+    }
+    machine bump_preempt(s: @mutable |session|::KernelTaskSession, slot: u64) reaches none {
+        transition slot < |session|::MAX_KERNEL_TASK_SLOTS {
+            true -> inc_preempt(s, slot),
+            _ -> noop()
+        }
+    }
+    machine inc_preempt(s: @mutable |session|::KernelTaskSession, slot: u64)
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        s.stats.preemptions[slot] = s.stats.preemptions[slot] +% 1u64;
+    }
+    machine load_slot(s: @|session|::KernelTaskSession, slot: u64) -> ScheduleOutcome reaches none {
+        transition slot < |session|::MAX_KERNEL_TASK_SLOTS {
+            true -> return_slot(s, slot),
+            _ -> (ScheduleOutcome::Invalid)
+        }
+    }
+    machine return_slot(s: @|session|::KernelTaskSession, slot: u64) -> ScheduleOutcome
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        ScheduleOutcome::Task { slot: slot, context: s.tasks[slot].context }
+    }
+}
+
+// Task-side request setters matching kernel_tasks.rs::{yield_now,sleep,spawn,task_entry}.
+public machine session_set_request(
+    s: @mutable |session|::KernelTaskSession,
+    req: |session|::Request
+) -> bool reaches none {
+    transition |sched|::scheduler_current(@s.scheduler) {
+        |shares|::SlotOutcome::None -> (false),
+        |shares|::SlotOutcome::Some { slot } -> write_req(s, req)
+    }
+    machine write_req(s: @mutable |session|::KernelTaskSession, req: |session|::Request) -> bool reaches none {
+        s.pending = req;
+        true
+    }
+}
+
+public machine session_request_yield(s: @mutable |session|::KernelTaskSession) -> bool reaches none {
+    session_set_request(s, |session|::Request::Schedule { event: |sched|::Event::Yield })
+}
+
+public machine session_request_sleep(s: @mutable |session|::KernelTaskSession, ticks: u64) -> bool reaches none {
+    transition ticks < |sched|::HALF_CLOCK {
+        true -> session_set_request(s, |session|::Request::Schedule { event: |sched|::Event::Sleep { delay: ticks } }),
+        _ -> (false)
+    }
+}
+
+public machine session_request_spawn(s: @mutable |session|::KernelTaskSession, entry: u64) -> bool reaches none {
+    session_set_request(s, |session|::Request::Spawn { entry: entry })
+}
+
+public machine session_request_exit(s: @mutable |session|::KernelTaskSession) -> bool reaches none {
+    session_set_request(s, |session|::Request::Schedule { event: |sched|::Event::Exit })
+}
+
+public machine session_take_spawn_reply(s: @mutable |session|::KernelTaskSession) -> |session|::SpawnReply reaches none {
+    transition |sched|::scheduler_current(@s.scheduler) {
+        |shares|::SlotOutcome::None -> (|session|::SpawnReply::None),
+        |shares|::SlotOutcome::Some { slot } -> take_from(s, slot)
+    }
+    machine take_from(s: @mutable |session|::KernelTaskSession, slot: u64) -> |session|::SpawnReply reaches none {
+        transition slot < |session|::MAX_KERNEL_TASK_SLOTS {
+            true -> pop(s, slot),
+            _ -> (|session|::SpawnReply::None)
+        }
+    }
+    machine pop(s: @mutable |session|::KernelTaskSession, slot: u64) -> |session|::SpawnReply
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        let r: |session|::SpawnReply = s.tasks[slot].reply;
+        s.tasks[slot].reply = |session|::SpawnReply::None;
+        r
+    }
+}
+
+// Mirror execution.rs idle check: wait_for_ticks(1) when no deferred service,
+// not finished, and no task is Ready or Exited.
+public machine session_is_idle(s: @|session|::KernelTaskSession) -> bool reaches none {
+    transition service_is_none(s.service) && !|sched|::scheduler_finished(@s.scheduler) {
+        true -> scan(s, 0u64, clamp_limit(s.config.task_limit)),
+        _ -> (false)
+    }
+    machine scan(s: @|session|::KernelTaskSession, i: u64, lim: u64) -> bool
+    requires i <= lim && lim <= |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+        transition i < lim {
+            true -> check_one(s, i, lim),
+            _ -> (true)
+        }
+    }
+    machine check_one(s: @|session|::KernelTaskSession, i: u64, lim: u64) -> bool
+    requires i < lim && lim <= |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+        transition state_is_ready_or_exited(s.scheduler.states[i]) {
+            true -> (false),
+            _ -> scan(s, i + 1u64, lim)
+        }
+    }
+}
+
+public machine session_current_id(s: @|session|::KernelTaskSession) -> |sched|::AdmitOutcome reaches none {
+    transition |sched|::scheduler_current(@s.scheduler) {
+        |shares|::SlotOutcome::None -> (|sched|::AdmitOutcome::Err),
+        |shares|::SlotOutcome::Some { slot } -> |sched|::scheduler_id(@s.scheduler, slot)
+    }
+}
+
+public machine session_is_alive(s: @|session|::KernelTaskSession, id: |sched|::TaskId) -> bool reaches none {
+    |sched|::scheduler_is_alive(@s.scheduler, id)
+}
+
+public machine session_current_stack(s: @|session|::KernelTaskSession) -> |arch_stacks|::StackRangeOutcome reaches none {
+    transition session_current_id(s) {
+        |sched|::AdmitOutcome::Err -> (|arch_stacks|::StackRangeOutcome::InvalidSlot),
+        |sched|::AdmitOutcome::Ok { id } -> |arch_stacks|::task_stack_range(id.slot)
+    }
+}
+
+public machine session_allocated_frames(frames: @|alloc|::FrameAllocator) -> u64 reaches none {
+    |alloc|::frame_allocator_allocated(frames)
+}
+
+// Mirror kernel_tasks.rs::run postconditions: finished, exits == spawned,
+// and all stack/table frames returned to baseline.
+public machine session_is_complete(
+    s: @|session|::KernelTaskSession,
+    frames: @|alloc|::FrameAllocator
+) -> bool reaches none {
+    |sched|::scheduler_finished(@s.scheduler)
+        && s.stats.exits == s.stats.spawned
+        && |alloc|::frame_allocator_allocated(frames) == s.baseline
+        && s.heap_live == 0u64
+}

@@ -1,0 +1,374 @@
+// Admit with frame/heap rollback, then reap retired tasks and service deferred
+// spawns on the boot stack, matching source-rs/kernel/core/kernel_tasks/lifecycle.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_core_scheduler}/scheduler.omg as sched;
+use {cathedral_core_scheduler}/shares.omg as shares;
+use {cathedral_kernel_memory}/allocator.omg as alloc;
+use {cathedral_arch}/events.omg as events;
+use {cathedral_arch}/isa/x86_64/context.omg as ctx;
+use session.omg;
+use stacks.omg;
+
+public data SpawnOutcome [copy] {
+    case Ok(id: |sched|::TaskId);
+    case Err(err: |session|::SpawnError);
+}
+
+public data InitialOutcome [copy] {
+    case Ok;
+    case Err(err: |session|::SpawnError);
+}
+
+machine state_is_exited(st: |sched|::TaskState) -> bool reaches none {
+    transition st {
+        |sched|::TaskState::Exited -> (true),
+        _ -> (false)
+    }
+}
+
+machine clamp_limit(limit: u64) -> u64
+ensures result <= |session|::MAX_KERNEL_TASK_SLOTS
+reaches none {
+    transition limit <= |session|::MAX_KERNEL_TASK_SLOTS {
+        true -> (limit),
+        _ -> (|session|::MAX_KERNEL_TASK_SLOTS)
+    }
+}
+
+machine saturating_sub_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a >= b {
+        true -> (a - b),
+        _ -> (0u64)
+    }
+}
+
+public machine session_spawn(
+    s: @mutable |session|::KernelTaskSession,
+    frames: @mutable |alloc|::FrameAllocator,
+    entry: u64,
+    table_frames_needed: u64
+) -> SpawnOutcome reaches none {
+    transition |sched|::scheduler_vacancy(@s.scheduler) {
+        |shares|::SlotOutcome::None -> (SpawnOutcome::Err { err: |session|::SpawnError::TaskLimit }),
+        |shares|::SlotOutcome::Some { slot } -> check_slot(s, frames, slot, entry, table_frames_needed)
+    }
+    machine check_slot(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        entry: u64,
+        table_frames_needed: u64
+    ) -> SpawnOutcome reaches none {
+        transition slot < |session|::MAX_KERNEL_TASK_SLOTS {
+            true -> admit_slot(s, frames, slot, entry, table_frames_needed),
+            _ -> (SpawnOutcome::Err { err: |session|::SpawnError::TaskLimit })
+        }
+    }
+    machine admit_slot(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        entry: u64,
+        table_frames_needed: u64
+    ) -> SpawnOutcome
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        let used: u64 = saturating_sub_u64(|alloc|::frame_allocator_allocated(frames), s.baseline);
+        let budget: u64 = saturating_sub_u64(s.config.frame_limit, used);
+        s.tasks[slot] = |session|::task_slot_empty();
+        transition |stacks|::stacks_allocate(frames, slot, budget, table_frames_needed, @mutable s.tasks[slot]) {
+            |stacks|::StackAllocOutcome::Err { err } -> (SpawnOutcome::Err { err: err }),
+            |stacks|::StackAllocOutcome::Ok { range } -> check_heap(s, frames, slot, range, entry)
+        }
+    }
+    machine check_heap(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        range: |events|::StackRange,
+        entry: u64
+    ) -> SpawnOutcome
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        transition s.heap_live >= s.heap_limit {
+            true -> rollback_oom(s, frames, slot),
+            _ -> init_context(s, frames, slot, range, entry)
+        }
+    }
+    machine rollback_oom(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64
+    ) -> SpawnOutcome
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        _ = |stacks|::stacks_release(frames, @mutable s.tasks[slot]);
+        s.tasks[slot] = |session|::task_slot_empty();
+        SpawnOutcome::Err { err: |session|::SpawnError::OutOfHeap }
+    }
+    machine init_context(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        range: |events|::StackRange,
+        entry: u64
+    ) -> SpawnOutcome
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        transition |ctx|::context_kernel_init(range, s.trampoline, entry, slot, s.kernel_code, s.kernel_data) {
+            |ctx|::KernelContextOutcome::InvalidStack -> rollback_invalid(s, frames, slot),
+            |ctx|::KernelContextOutcome::Ok { context, poison_address } -> publish(s, frames, slot, entry, context)
+        }
+    }
+    machine rollback_invalid(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64
+    ) -> SpawnOutcome
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        _ = |stacks|::stacks_release(frames, @mutable s.tasks[slot]);
+        s.tasks[slot] = |session|::task_slot_empty();
+        SpawnOutcome::Err { err: |session|::SpawnError::InvalidLimit }
+    }
+    machine publish(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        entry: u64,
+        context: |ctx|::Context
+    ) -> SpawnOutcome
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        transition |sched|::scheduler_admit(@mutable s.scheduler, slot) {
+            |sched|::AdmitOutcome::Err -> rollback_invalid(s, frames, slot),
+            |sched|::AdmitOutcome::Ok { id } -> finish(s, slot, entry, context, id)
+        }
+    }
+    machine finish(
+        s: @mutable |session|::KernelTaskSession,
+        slot: u64,
+        entry: u64,
+        context: |ctx|::Context,
+        id: |sched|::TaskId
+    ) -> SpawnOutcome
+    requires slot < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        s.tasks[slot].occupied = true;
+        s.tasks[slot].entry = entry;
+        s.tasks[slot].context = context;
+        s.tasks[slot].reply = |session|::SpawnReply::None;
+        s.heap_live = s.heap_live +% 1u64;
+        s.stats.spawned = s.stats.spawned +% 1u64;
+        SpawnOutcome::Ok { id: id }
+    }
+}
+
+// Admit initial entries; on any failure roll back all stacks and heap slots so
+// frames.allocated() returns exactly to s.baseline.
+public machine session_initial(
+    s: @mutable |session|::KernelTaskSession,
+    frames: @mutable |alloc|::FrameAllocator,
+    entries: @[u64],
+    table_frames_needed: u64
+) -> InitialOutcome reaches none {
+    transition entries.length > s.config.task_limit {
+        true -> (InitialOutcome::Err { err: |session|::SpawnError::TaskLimit }),
+        _ -> loop_admit(s, frames, entries, table_frames_needed, 0u64)
+    }
+    machine loop_admit(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        entries: @[u64],
+        table_frames_needed: u64,
+        i: u64
+    ) -> InitialOutcome
+    requires i <= entries.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(entries.length) {
+        transition i < entries.length {
+            true -> try_one(s, frames, entries, table_frames_needed, i),
+            _ -> (InitialOutcome::Ok)
+        }
+    }
+    machine try_one(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        entries: @[u64],
+        table_frames_needed: u64,
+        i: u64
+    ) -> InitialOutcome
+    requires i < entries.length
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(entries.length) {
+        transition session_spawn(s, frames, entries[i], table_frames_needed) {
+            SpawnOutcome::Ok { id } -> loop_admit(s, frames, entries, table_frames_needed, i + 1u64),
+            SpawnOutcome::Err { err } -> rollback_all(s, frames, err)
+        }
+    }
+    machine rollback_all(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        err: |session|::SpawnError
+    ) -> InitialOutcome reaches none {
+        let lim: u64 = clamp_limit(s.config.task_limit);
+        release_loop(s, frames, 0u64, lim);
+        s.heap_live = 0u64;
+        s.stats.spawned = 0u64;
+        InitialOutcome::Err { err: err }
+    }
+    machine release_loop(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        lim: u64
+    )
+    requires slot <= lim && lim <= |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(lim) {
+        transition slot < lim {
+            true -> release_one(s, frames, slot, lim),
+            _ -> done()
+        }
+    }
+    machine release_one(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        lim: u64
+    )
+    requires slot < lim && lim <= |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(lim) {
+        transition s.tasks[slot].occupied {
+            true -> clear_slot(s, frames, slot, lim),
+            _ -> release_loop(s, frames, slot + 1u64, lim)
+        }
+    }
+    machine clear_slot(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        lim: u64
+    )
+    requires slot < lim && lim <= |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(lim) {
+        _ = |stacks|::stacks_release(frames, @mutable s.tasks[slot]);
+        s.tasks[slot] = |session|::task_slot_empty();
+        release_loop(s, frames, slot + 1u64, lim)
+    }
+    machine done() reaches none {}
+}
+
+// Reap exited tasks and service any deferred spawn on the boot stack.
+public machine session_service(
+    s: @mutable |session|::KernelTaskSession,
+    frames: @mutable |alloc|::FrameAllocator,
+    table_frames_needed: u64
+) -> bool reaches none {
+    let lim: u64 = clamp_limit(s.config.task_limit);
+    let reap_ok: bool = reap_loop(s, frames, 0u64, lim, true);
+    let req: |session|::ServiceRequest = s.service;
+    s.service = |session|::ServiceRequest::None;
+    transition req {
+        |session|::ServiceRequest::None -> (reap_ok),
+        |session|::ServiceRequest::Spawn { caller, entry } -> handle_spawn(s, frames, caller, entry, table_frames_needed, reap_ok)
+    }
+    machine reap_loop(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        lim: u64,
+        acc: bool
+    ) -> bool
+    requires slot <= lim && lim <= |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(lim) {
+        transition slot < lim {
+            true -> check_reap(s, frames, slot, lim, acc),
+            _ -> (acc)
+        }
+    }
+    machine check_reap(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        lim: u64,
+        acc: bool
+    ) -> bool
+    requires slot < lim && lim <= |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(lim) {
+        transition state_is_exited(s.scheduler.states[slot]) {
+            true -> do_reap(s, frames, slot, lim, acc),
+            _ -> reap_loop(s, frames, slot + 1u64, lim, acc)
+        }
+    }
+    machine do_reap(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        slot: u64,
+        lim: u64,
+        acc: bool
+    ) -> bool
+    requires slot < lim && lim <= |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(lim) {
+        let rel_ok: bool = |stacks|::stacks_release(frames, @mutable s.tasks[slot]);
+        s.tasks[slot] = |session|::task_slot_empty();
+        s.heap_live = saturating_sub_u64(s.heap_live, 1u64);
+        let reaped: bool = |sched|::scheduler_reap(@mutable s.scheduler, slot);
+        reap_loop(s, frames, slot + 1u64, lim, acc && rel_ok && reaped)
+    }
+    machine handle_spawn(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        caller: u64,
+        entry: u64,
+        table_frames_needed: u64,
+        reap_ok: bool
+    ) -> bool reaches none {
+        transition caller < |session|::MAX_KERNEL_TASK_SLOTS {
+            true -> run_spawn(s, frames, caller, entry, table_frames_needed, reap_ok),
+            _ -> (false)
+        }
+    }
+    machine run_spawn(
+        s: @mutable |session|::KernelTaskSession,
+        frames: @mutable |alloc|::FrameAllocator,
+        caller: u64,
+        entry: u64,
+        table_frames_needed: u64,
+        reap_ok: bool
+    ) -> bool
+    requires caller < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        transition session_spawn(s, frames, entry, table_frames_needed) {
+            SpawnOutcome::Ok { id } -> write_ok(s, caller, id, reap_ok),
+            SpawnOutcome::Err { err } -> write_err(s, caller, err, reap_ok)
+        }
+    }
+    machine write_ok(
+        s: @mutable |session|::KernelTaskSession,
+        caller: u64,
+        id: |sched|::TaskId,
+        reap_ok: bool
+    ) -> bool
+    requires caller < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        s.tasks[caller].reply = |session|::SpawnReply::Ok { id: id };
+        reap_ok
+    }
+    machine write_err(
+        s: @mutable |session|::KernelTaskSession,
+        caller: u64,
+        err: |session|::SpawnError,
+        reap_ok: bool
+    ) -> bool
+    requires caller < |session|::MAX_KERNEL_TASK_SLOTS
+    reaches none {
+        s.tasks[caller].reply = |session|::SpawnReply::Err { err: err };
+        reap_ok
+    }
+}

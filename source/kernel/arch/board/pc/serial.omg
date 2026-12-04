@@ -1,0 +1,78 @@
+// Exclusive COM2 register aperture and IRQ3 lifecycle policy matching
+// source-rs/kernel/arch/board/pc/serial.rs; COM1 (0x3f8) remains boot diagnostics.
+use events.omg;
+
+public const COM1_BASE: u16 = 0x3f8u16;
+public const COM2_BASE: u16 = 0x2f8u16;
+public const APERTURE_BYTES: u64 = 8u64;
+public const PIC_MASTER_MASK_PORT: u16 = 0x21u16;
+public const IRQ3_MASK_BIT: u8 = 0x08u8;
+public const IIR_NO_INTERRUPT_BIT: u8 = 0x01u8;
+public const FIFO_DRAIN_LIMIT: u64 = 16u64;
+
+public data SerialPortOutcome [copy] {
+    case Ok(port: u16);
+    case Err(err: |events|::DeviceError);
+}
+
+public data SerialIrqState [copy] {
+    masked: bool;
+    pending: bool;
+}
+
+public data SerialInterruptAction [copy] {
+    case Ignored;
+    case LatchedAndMasked;
+}
+
+public machine serial_irq_state_new() -> SerialIrqState reaches none {
+    SerialIrqState { masked: true, pending: false }
+}
+
+public machine port_for_offset(offset: u64) -> SerialPortOutcome reaches none {
+    transition offset < APERTURE_BYTES {
+        true -> resolve(offset),
+        _ -> (SerialPortOutcome::Err { err: |events|::DeviceError::InvalidArgument })
+    }
+    machine resolve(offset: u64) -> SerialPortOutcome
+    requires offset < APERTURE_BYTES
+    reaches none {
+        SerialPortOutcome::Ok { port: COM2_BASE + (offset as u16) }
+    }
+}
+
+public machine irq3_pic_mask(current_mask: u8, masked: bool) -> u8 reaches none {
+    transition masked {
+        true -> (current_mask | IRQ3_MASK_BIT),
+        _ -> (current_mask & (IRQ3_MASK_BIT ^ 0xffu8))
+    }
+}
+
+public machine serial_reset(state: @mutable SerialIrqState) reaches none {
+    state.masked = true;
+    state.pending = false;
+}
+
+public machine serial_arm(state: @mutable SerialIrqState) reaches none {
+    state.masked = false;
+}
+
+// Mirror serial.rs::interrupt: ignore stale latched edges when IIR bit 0 is set
+// (no active UART interrupt), otherwise mask IRQ3 before PIC EOI and latch pending.
+public machine serial_on_interrupt(state: @mutable SerialIrqState, iir: u8) -> SerialInterruptAction reaches none {
+    transition (iir & IIR_NO_INTERRUPT_BIT) != 0u8 {
+        true -> (SerialInterruptAction::Ignored),
+        _ -> latch(state)
+    }
+    machine latch(state: @mutable SerialIrqState) -> SerialInterruptAction reaches none {
+        state.masked = true;
+        state.pending = true;
+        SerialInterruptAction::LatchedAndMasked
+    }
+}
+
+public machine serial_take_interrupt(state: @mutable SerialIrqState) -> bool reaches none {
+    let was: bool = state.pending;
+    state.pending = false;
+    was
+}
