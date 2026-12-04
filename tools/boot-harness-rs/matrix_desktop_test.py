@@ -51,16 +51,18 @@ def verify(stream, output, serial, pressure=False):
         raise RuntimeError("Missing integrated storage/recovery proof")
     position = [40, 40]
     absolute = "absolute pointer ready" in serial
+    extent = [0, 0]
 
     def send(events):
         capture.command(stream, "input-send-event", {"events": events})
 
     def move(x, y):
         if absolute:
-            width, height, _ = pointer_test.read_scanout(stream, output)
+            width, height = extent
             send([{"type": "abs", "data": {"axis": "x", "value": round(x * 32767 / (width - 1))}},
                   {"type": "abs", "data": {"axis": "y", "value": round(y * 32767 / (height - 1))}}])
-            time.sleep(0.07)
+            position[:] = [x, y]
+            time.sleep(0.05)
             return
         while position != [x, y]:
             dx = max(-70, min(70, x - position[0]))
@@ -86,6 +88,7 @@ def verify(stream, output, serial, pressure=False):
         deadline = time.monotonic() + 5
         while True:
             width, height, data = pointer_test.read_scanout(stream, output)
+            extent[:] = [width, height]
             checks = [(140, 190, left), (510, 190, right),
                       (316, 292, "ffcc44"), (316, 299, "7755dd"),
                       (682, 292, "ffcc44"), (334, 292, "101827"),

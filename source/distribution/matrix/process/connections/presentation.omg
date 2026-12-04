@@ -139,10 +139,18 @@ public machine image(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
 machine prepare_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, object: u64) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
     blocks? prune(gate, context, slot);
-    let preview: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, false);
-    transition preview {
-        |surfaces|::Updated::Packet { words } -> blocks? imaging(gate, context, slot, incarnation, frame, words, object),
-        |surfaces|::Updated::Refused { code } -> blocks? refused(gate, context, slot, code, object)
+    let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
+    transition valid_image(frame.payload[5], frame.payload[6], frame.payload[7], pages) {
+        true -> blocks? validated(gate, context, slot, incarnation, frame, object),
+        _ -> blocks? refused(gate, context, slot, |kernel|::INVALID_ARGUMENT, object)
+    }
+    machine validated(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, object: u64) -> [u64; 8]
+     reaches none requires slot <= 4u64 blocks? terminates? {
+        let preview: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, false);
+        transition preview {
+            |surfaces|::Updated::Packet { words } -> blocks? imaging(gate, context, slot, incarnation, frame, words, object),
+            |surfaces|::Updated::Refused { code } -> blocks? refused(gate, context, slot, code, object)
+        }
     }
     machine refused(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, code: u64, object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         blocks? release(gate, object);
@@ -178,6 +186,19 @@ machine prepare_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
     machine releasing(gate: @|kernel|::Gate, object: u64, status: u64) -> [u64; 8] reaches none blocks? terminates? {
         blocks? release(gate, object);
         error(status)
+    }
+}
+machine valid_image(width: u64, height: u64, stride: u64, pages: u64) -> bool {
+    transition stride >= 1u64 && width <= stride && stride <= 4096u64 && height <= 4096u64 && pages < |kernel|::ERROR_BASE && pages <= 16384u64 {
+        true -> fits(width, height, stride, pages),
+        _ -> (false)
+    }
+    machine fits(width: u64, height: u64, stride: u64, pages: u64) -> bool
+        requires stride >= 1u64 && width <= stride && stride <= 4096u64 && height <= 4096u64 && pages <= 16384u64 {
+        transition height == 0u64 || width == 0u64 {
+            true -> (true),
+            _ -> ((((height - 1u64) * stride) + width) * 4u64 <= pages * 4096u64)
+        }
     }
 }
 // Both child and parent epochs were already verified by the transfer.
@@ -587,7 +608,7 @@ machine selected(op: u64) -> u64 {
 }
 // Flush one pending erasure; drop its retained image even if upstream already removed it.
 public machine flush_turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
-    transition context.presentation_work.active {
+    transition context.presentation_work.active || (!context.has_parent && !context.has_scene) {
         true -> (0u64),
         _ -> idle_flush(gate, context)
     }
@@ -605,7 +626,7 @@ machine idle_flush(gate: @|kernel|::Gate, context: @mutable |shared_state|::Stat
 }
 // Drain all pending erasures before lifecycle callers reuse backing ranks.
 public machine flush(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
-    transition context.presentation_work.active {
+    transition context.presentation_work.active || (!context.has_parent && !context.has_scene) {
         true -> (0u64),
         _ -> blocks? blocking_flush(gate, context)
     }
@@ -626,6 +647,60 @@ machine blocking_flush(gate: @|kernel|::Gate, context: @mutable |shared_state|::
     machine erased(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64) -> u64 reaches none blocks? terminates? {
         blocks? drop_image(gate, context, key);
         transition { _ -> (blocks? flush(gate, context)) }
+    }
+}
+// Replay a slot's retained surfaces using current placement geometry.
+public machine replay(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) -> u64 reaches none requires slot < 5u64 blocks? terminates? {
+    blocks? replay_rank(gate, context, slot, 0u64)
+    machine replay_rank(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, rank: u64) -> u64
+        reaches none requires slot < 5u64 && rank <= 64u64 blocks? terminates? {
+        transition rank < 64u64 {
+            true -> blocks? one(gate, context, slot, rank),
+            _ -> (0u64)
+        }
+    }
+    machine one(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, rank: u64) -> u64
+        reaches none requires slot < 5u64 && rank < 64u64 blocks? terminates? {
+        let replayed: |surfaces|::Retained = |surfaces|::replay(@mutable context.world, slot, rank);
+        transition replayed {
+            |surfaces|::Retained::Packet { words } -> blocks? sent(gate, context, slot, rank, words),
+            |surfaces|::Retained::Nothing -> blocks? replay_rank(gate, context, slot, rank + 1u64)
+        }
+    }
+    machine sent(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, rank: u64, words: [u64; 8]) -> u64
+        reaches none requires slot < 5u64 && rank < 64u64 blocks? terminates? {
+        let payload: u64 = retained_image(context, words);
+        let status: u64 = blocks? send_packet(gate, context, words, payload);
+        transition status == 0u64 {
+            true -> blocks? replay_rank(gate, context, slot, rank + 1u64),
+            _ -> (status)
+        }
+    }
+}
+public machine replay_all(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
+    blocks? replay_slot(gate, context, 0u64)
+    machine replay_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) -> u64
+        reaches none requires slot <= 5u64 blocks? terminates? {
+        transition slot < 5u64 {
+            true -> blocks? one(gate, context, slot),
+            _ -> (0u64)
+        }
+    }
+    machine one(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) -> u64
+        reaches none requires slot < 5u64 blocks? terminates? {
+        let flushed: u64 = blocks? flush(gate, context);
+        transition flushed == 0u64 {
+            true -> blocks? replayed(gate, context, slot),
+            _ -> (flushed)
+        }
+    }
+    machine replayed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) -> u64
+        reaches none requires slot < 5u64 blocks? terminates? {
+        let status: u64 = blocks? replay(gate, context, slot);
+        transition status == 0u64 {
+            true -> blocks? replay_slot(gate, context, slot + 1u64),
+            _ -> (status)
+        }
     }
 }
 public machine error(code: u64) -> [u64; 8] {

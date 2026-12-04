@@ -19,6 +19,8 @@ use {world}/level.omg;
 use {world}/geometry.omg;
 use {world}/upstream.omg;
 use {world}/input/registration.omg;
+use {world}/input/capacity.omg;
+use {world}/input/producer.omg as world_producer;
 use storage/storage.omg;
 use parent/connection.omg;
 use parent/calls.omg;
@@ -168,6 +170,96 @@ public machine exchange(gate: @|kernel|::Gate, context: @mutable |shared_state|:
 }
 public machine exchange_object(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8], image: u64) -> [u64; 8] reaches none blocks? terminates? {
     blocks? |calls|::exchange(gate, context, words, image)
+}
+public machine grant_input_producer(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8]) -> [u64; 8] reaches none blocks? terminates? {
+    let slot: u64 = words[1];
+    let count: u64 = words[2];
+    let rights: u64 = words[3];
+    let min_channels: u64 = words[4];
+    let min_groups: u64 = words[5];
+    transition words[6] == 0u64 && words[7] == 0u64 && slot < 5u64 && count >= 1u64 && count <= 4u64
+        && (rights & ~|main|::PRODUCER_FOCUS) == 0u64 && min_channels <= 4u64 && min_groups <= 4u64 {
+        true -> blocks? ready_check(gate, context, slot, count, rights, min_channels, min_groups),
+        _ -> (|geometry|::error(|kernel|::DENIED))
+    }
+    machine ready_check(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, count: u64, rights: u64, min_ch: u64, min_gr: u64) -> [u64; 8] reaches none blocks? terminates? {
+        transition |registration|::ready(@mutable context.world) {
+            true -> blocks? measure(gate, context, slot, count, rights, min_ch, min_gr),
+            _ -> (|geometry|::error(|kernel|::BUSY))
+        }
+    }
+    machine measure(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, count: u64, rights: u64, min_ch: u64, min_gr: u64) -> [u64; 8] reaches none blocks? terminates? {
+        let room: |capacity|::Headroom = |capacity|::headroom(@mutable context.world, count, 1u64);
+        blocks? measured(gate, context, slot, count, rights, min_ch, min_gr, room)
+    }
+    machine measured(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, count: u64, rights: u64, min_ch: u64, min_gr: u64, room: |capacity|::Headroom) -> [u64; 8] reaches none blocks? terminates? {
+        transition room {
+            |capacity|::Headroom::Free { channels, groups } -> blocks? checked(gate, context, slot, count, rights, min_ch, min_gr, channels, groups),
+            |capacity|::Headroom::Refused { code } -> (|geometry|::error(code))
+        }
+    }
+    machine checked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, count: u64, rights: u64, min_ch: u64, min_gr: u64, channels: u64, groups: u64) -> [u64; 8] reaches none blocks? terminates? {
+        transition channels >= min_ch && groups >= min_gr {
+            true -> blocks? negotiated(gate, context, slot, count, rights, channels, groups),
+            _ -> (|geometry|::error(|kernel|::NO_MEMORY))
+        }
+    }
+    machine negotiated(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, count: u64, rights: u64, channels: u64, groups: u64) -> [u64; 8] reaches none blocks? terminates? {
+        let status: u64 = blocks? limit_input(gate, context, channels, groups);
+        transition status == 0u64 {
+            true -> (|geometry|::error(|world_producer|::grant(@mutable context.world, slot, count, rights, channels, groups))),
+            _ -> (|geometry|::error(status))
+        }
+    }
+}
+public machine restore_input_capacity(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    transition context.has_parent && !context.presentation_work.active && |geometry|::valid_grant(context.world.parent)
+        && |registration|::ready(@mutable context.world) {
+        true -> blocks? measure(gate, context),
+        _ -> done()
+    }
+    machine measure(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+        let room: |capacity|::Headroom = |capacity|::headroom(@mutable context.world, 0u64, 0u64);
+        blocks? measured(gate, context, room);
+    }
+    machine measured(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, room: |capacity|::Headroom) reaches none blocks? terminates? {
+        transition room {
+            |capacity|::Headroom::Free { channels, groups } -> blocks? widened(gate, context, channels, groups),
+            |capacity|::Headroom::Refused { code } -> done()
+        }
+    }
+    machine widened(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, channels: u64, groups: u64) reaches none blocks? terminates? {
+        let want_ch: u64 = larger(channels, context.input_capacity[0]);
+        let want_gr: u64 = larger(groups, context.input_capacity[1]);
+        transition want_ch != context.input_capacity[0] || want_gr != context.input_capacity[1] {
+            true -> blocks? requested(gate, context, want_ch, want_gr),
+            _ -> done()
+        }
+    }
+    machine requested(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, want_ch: u64, want_gr: u64) reaches none blocks? terminates? {
+        let status: u64 = blocks? limit_input(gate, context, want_ch, want_gr);
+        transition status == |kernel|::DENIED || status == |kernel|::BUSY {
+            true -> refresh_later(context),
+            _ -> done()
+        }
+    }
+    machine refresh_later(context: @mutable |shared_state|::State) { context.refresh_due = true; }
+    machine larger(a: u64, b: u64) -> u64 { transition a < b { true -> (b), _ -> (a) } }
+}
+machine limit_input(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, channels: u64, groups: u64) -> u64 reaches none blocks? terminates? {
+    let epoch: u64 = context.world.parent.epoch;
+    let request: [u64; 8] = [|main|::INPUT_CAPACITY, epoch, channels, groups, 0u64, 0u64, 0u64, 0u64];
+    let reply: [u64; 8] = blocks? |calls|::exchange(gate, context, request, 0u64);
+    transition {
+        reply[0] != 0u64 -> (reply[0]),
+        reply[1] == epoch && reply[2] == channels && reply[3] == groups && |geometry|::zeros_from(@reply, 4u64) -> accepted(context, channels, groups),
+        _ -> (|kernel|::IO_ERROR)
+    }
+    machine accepted(context: @mutable |shared_state|::State, channels: u64, groups: u64) -> u64 {
+        context.input_capacity[0] = channels;
+        context.input_capacity[1] = groups;
+        0u64
+    }
 }
 public machine watch(context: @|shared_state|::State, set: @mutable |waiting|::Set) {
     |connection|::watch(context, set);

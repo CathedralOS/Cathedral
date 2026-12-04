@@ -60,14 +60,36 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
 }
 machine idle_step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     let pending: bool = context.startup.picker_pending || context.startup.background_pending;
-    let unhosted: bool = context.has_parent && !context.hosted;
+    let unhosted: bool = context.has_parent && !context.hosted && |geometry|::valid_grant(context.world.parent);
     transition {
         |bounds|::frame_count(context.frame_count) != 0u64 -> blocks? advance(gate, context, now),
         context.configure_queued -> blocks? queued(gate, context),
-        unhosted || pending -> (discovering(context)),
+        unhosted -> blocks? discovering(gate, context, now),
+        pending -> (recovering(context)),
         _ -> (0u64)
     }
-    machine discovering(context: @mutable |shared_state|::State) -> u64 {
+    machine discovering(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+        let started: bool = push(context, DISCOVERY);
+        transition started {
+            true -> blocks? drain_discovery(gate, context, now, 0u64),
+            _ -> (0u64)
+        }
+    }
+    machine drain_discovery(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, steps: u64) -> u64 reaches none requires steps <= 5u64 blocks? terminates? {
+        let count: u64 = |bounds|::frame_count(context.frame_count);
+        transition steps < 5u64 && count == 1u64 && context.frames[0].job == DISCOVERY {
+            true -> blocks? step_discovery(gate, context, now, steps),
+            _ -> (0u64)
+        }
+    }
+    machine step_discovery(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, steps: u64) -> u64 reaches none requires steps < 5u64 blocks? terminates? {
+        let status: u64 = blocks? advance(gate, context, now);
+        transition status == 0u64 {
+            true -> blocks? drain_discovery(gate, context, now, steps + 1u64),
+            _ -> (status)
+        }
+    }
+    machine recovering(context: @mutable |shared_state|::State) -> u64 {
         let started: bool = push(context, DISCOVERY);
         0u64
     }

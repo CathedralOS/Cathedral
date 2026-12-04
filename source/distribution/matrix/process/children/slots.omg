@@ -17,6 +17,7 @@ use {runtime}/connection/main.omg as connection_main;
 use {runtime}/admission/offer.omg;
 use {world}/main.omg as world_main;
 use {world}/geometry.omg;
+use {world}/input/producer.omg as world_producer;
 use lifecycle.omg;
 use management.omg;
 use recovery.omg;
@@ -45,15 +46,15 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
         context.retire_after_present[slot] -> (0u64),
         context.launch.phase == 2u64 && context.launch.cancelled && |bounds|::child_slot(context.launch.slot) == slot -> (0u64),
         !context.slots[slot].live -> (0u64),
-        context.slots[slot].listener.peer.fault != 0u64 -> departed(context, slot),
+        context.slots[slot].listener.peer.fault != 0u64 -> departed(context, slot, now),
         context.answers[slot].active -> blocks? |responses|::step(gate, context, slot),
         context.scene_children[slot].active && !context.presentation_work.active -> blocks? queued(gate, context, slot, now),
         context.slots[slot].listener.pending != 0u64 -> blocks? held(gate, context, slot, now),
         _ -> blocks? receive(gate, context, slot, now)
     }
 }
-machine departed(context: @mutable |shared_state|::State, slot: u64) -> u64 requires slot <= 4u64 {
-    |lifecycle|::request_retirement(context, slot);
+machine departed(context: @mutable |shared_state|::State, slot: u64, now: u64) -> u64 requires slot <= 4u64 {
+    |lifecycle|::request_departure(context, slot, now);
     0u64
 }
 machine held(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
@@ -65,7 +66,7 @@ machine receive(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
     transition event {
         |server_main|::Event::Request { frame } -> blocks? routed(gate, context, slot, frame, now),
         |server_main|::Event::Pending -> (0u64),
-        |server_main|::Event::Failed { code } -> departed(context, slot)
+        |server_main|::Event::Failed { code } -> departed(context, slot, now)
     }
 }
 machine queued(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
@@ -211,8 +212,15 @@ machine updating(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
     transition result { |presentation|::Submission::Pending -> (0u64), |presentation|::Submission::Answer { words } -> blocks? answered(gate, context, slot, issued, words) }
 }
 machine asked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame, incarnation: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
-    let reply: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @frame.payload);
-    blocks? answered(gate, context, slot, issued, reply)
+    let separate: bool = (context.slots[slot].granted & |services|::INPUT_PRODUCER) != 0u64 && |world_producer|::producer_word(frame.payload[0]);
+    transition separate {
+        true -> blocks? answered(gate, context, slot, issued, error(|kernel|::DENIED)),
+        _ -> blocks? world_asked(gate, context, slot, issued, frame, incarnation)
+    }
+    machine world_asked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame, incarnation: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+        let reply: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @frame.payload);
+        blocks? answered(gate, context, slot, issued, reply)
+    }
 }
 machine answered(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, reply: [u64; 8]) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
     blocks? |responses|::send(gate, context, slot, issued, reply)

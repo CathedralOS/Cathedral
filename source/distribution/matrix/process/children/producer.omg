@@ -1,0 +1,97 @@
+// Per-slot brokered input-producer listeners: authenticate producer commands by
+// the dedicated producer endpoint, never allowing them on the interaction channel
+// when a separate producer endpoint was granted. Disconnect revokes only the
+// producer grant and closes its listener; the child task stays alive.
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use {runtime}/server/main.omg as server_main;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/admission/main.omg as admission_main;
+use {world}/main.omg as world_main;
+use {world}/input/producer.omg as world_producer;
+
+// Children may acquire producer long after startup, matching storage::OPENING_TICKS.
+const OPENING_TICKS: u64 = 0x3fffffffffffffffu64;
+
+public machine listen(context: @mutable |shared_state|::State, slot: u64, now: u64) -> u64 requires slot <= 4u64 {
+    let sender: u64 = context.slots[slot].producer.sender;
+    let receiver: u64 = context.slots[slot].producer.receiver;
+    context.slots[slot].producer.sender = 0u64;
+    context.slots[slot].producer.receiver = 0u64;
+    let fresh: |server_main|::Server;
+    context.producers[slot] = fresh;
+    transition sender != 0u64 && receiver != 0u64 {
+        true -> |server_main|::begin(@mutable context.producers[slot], sender, receiver, |time|::after(now, OPENING_TICKS), false),
+        _ -> (0u64)
+    }
+}
+
+public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+    blocks? slot_step(gate, context, 0u64, now);
+    blocks? slot_step(gate, context, 1u64, now);
+    blocks? slot_step(gate, context, 2u64, now);
+    blocks? slot_step(gate, context, 3u64, now);
+    blocks? slot_step(gate, context, 4u64, now);
+}
+
+machine slot_step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+    transition {
+        !context.slots[slot].live -> done(),
+        context.producers[slot].peer.receiver == 0u64 -> done(),
+        context.producers[slot].peer.fault != 0u64 -> blocks? disconnected(gate, context, slot),
+        !|admission_main|::producer_ready(@context.slots[slot]) -> done(),
+        context.producers[slot].pending != 0u64 -> blocks? held(gate, context, slot, now),
+        _ -> blocks? receive(gate, context, slot, now)
+    }
+    machine held(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+        let ignored: u64 = blocks? |server_main|::maintain(gate, @mutable context.producers[slot], now);
+    }
+    machine receive(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+        let event: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable context.producers[slot], now);
+        transition event {
+            |server_main|::Event::Request { frame } -> blocks? served(gate, context, slot, frame),
+            |server_main|::Event::Pending -> done(),
+            |server_main|::Event::Failed { code } -> blocks? disconnected(gate, context, slot)
+        }
+    }
+    machine served(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, frame: |connection_main|::Frame) reaches none requires slot <= 4u64 blocks? terminates? {
+        let issued: |server_main|::Ticket = |server_main|::ticket(@context.producers[slot]);
+        let incarnation: u64 = context.slots[slot].listener.incarnation;
+        let allowed: bool = frame.bytes == 64u64 && frame.attachment == 0u64 && |world_producer|::producer_word(frame.payload[0]);
+        transition allowed {
+            true -> blocks? routed(gate, context, slot, issued, incarnation, frame),
+            _ -> blocks? answered(gate, context, slot, issued, denied())
+        }
+    }
+    machine routed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, incarnation: u64, frame: |connection_main|::Frame) reaches none requires slot <= 4u64 blocks? terminates? {
+        let reply: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @frame.payload);
+        blocks? answered(gate, context, slot, issued, reply);
+    }
+    machine answered(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, issued: |server_main|::Ticket, reply: [u64; 8]) reaches none requires slot <= 4u64 blocks? terminates? {
+        let ignored: u64 = blocks? |server_main|::reply_to(gate, @mutable context.producers[slot], issued, @reply);
+    }
+    machine disconnected(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+        |world_producer|::revoke(@mutable context.world, slot);
+        blocks? close(gate, context, slot);
+    }
+    machine denied() -> [u64; 8] {
+        let mutable words: [u64; 8];
+        words[0] = |kernel|::DENIED;
+        words
+    }
+}
+
+public machine close(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+    blocks? |server_main|::close(gate, @mutable context.producers[slot]);
+}
+
+public machine watch(context: @|shared_state|::State, slot: u64, set: @mutable |waiting|::Set) requires slot <= 4u64 {
+    transition context.slots[slot].live && context.producers[slot].peer.receiver != 0u64 && |admission_main|::producer_ready(@context.slots[slot]) {
+        true -> |server_main|::watch(@context.producers[slot], set),
+        _ -> done()
+    }
+}
+
+machine done() {}

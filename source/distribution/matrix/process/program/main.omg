@@ -25,6 +25,7 @@ use {omega}/language/core/nat.omg;
 use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
 use {shared}/report.omg;
+use {world}/input/registration.omg;
 use startup.omg;
 use commands.omg;
 use {children}/forward.omg;
@@ -34,6 +35,7 @@ use {connections}/source.omg;
 use {connections}/scene.omg;
 use {connections}/cursors.omg;
 use {children}/slots.omg;
+use {children}/producer.omg;
 use {children}/selection.omg;
 use {children}/arrangement/arrangement.omg;
 use {children}/launch/launch.omg;
@@ -79,7 +81,7 @@ machine turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now
     blocks? |selection|::step(gate, context);
     blocks? |arrangement|::step(gate, context);
     blocks? |transfer|::step(gate, context);
-    blocks? |lifecycle|::retire_pending(gate, context);
+    blocks? |lifecycle|::retire_pending(gate, context, now);
     let retired: u64 = blocks? |presentation|::flush_turn(gate, context);
     blocks? |recovery|::step(gate, context, now);
     let settled: u64 = blocks? |jobs|::step(gate, context, now);
@@ -89,6 +91,7 @@ machine turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now
     let sourced: u64 = blocks? |source|::step(gate, context, now);
     let erasures: u64 = blocks? |presentation|::flush_turn(gate, context);
     let children: u64 = blocks? |slots|::all(gate, context, now);
+    blocks? |producer|::step(gate, context, now);
     blocks? |selection|::step(gate, context);
     blocks? |arrangement|::step(gate, context);
     blocks? |transfer|::step(gate, context);
@@ -96,13 +99,15 @@ machine turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now
     blocks? |funding|::step(gate, context);
     blocks? |launch|::step(gate, context);
     blocks? |owner_launch|::step(gate, context, now);
+    blocks? |upstream|::restore_input_capacity(gate, context);
+    |registration|::reap(@mutable context.world);
     |lifecycle|::notify(gate, context);
     let flushed: u64 = blocks? |presentation|::flush_turn(gate, context);
     let pointed: u64 = blocks? |cursors|::step(gate, context);
     |maintenance|::pointer(context);
     blocks? |transfer|::step(gate, context);
     |lifecycle|::settle(gate, context);
-    transition (context.has_parent || context.has_scene) && polled == 0u64 && settled == 0u64 && commanded == 0u64 && relayed == 0u64 && sourced == 0u64 && children == 0u64 && stored == 0u64 && context.launch.failure == 0u64 && context.retirement_failure == 0u64 && flushed == 0u64 && pointed == 0u64 {
+    transition (context.has_parent || context.has_scene || context.headless_root) && polled == 0u64 && settled == 0u64 && commanded == 0u64 && relayed == 0u64 && sourced == 0u64 && children == 0u64 && stored == 0u64 && context.launch.failure == 0u64 && context.retirement_failure == 0u64 && flushed == 0u64 && pointed == 0u64 {
         true -> blocks? parked(gate, context, now),
         _ -> blocks? cleanup(gate, context, 403u64)
     }
@@ -165,9 +170,12 @@ machine cleanup(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
     blocks? |main|::close(gate, @mutable context.owner);
     blocks? |upstream|::close(gate, context);
     transition context.has_scene {
-        true -> blocks? scene_closed(gate, context, status),
-        _ -> (status)
+        true -> blocks? scene_closed(gate, context, exit_code(status)),
+        _ -> (exit_code(status))
     }
+}
+machine exit_code(status: u64) -> u64 {
+    transition status == 0u64 { true -> (0u64), _ -> (1u64) }
 }
 machine scene_closed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) -> u64 reaches none blocks? terminates? {
     let ignored: u64 = blocks? |connection_main|::close(gate, @mutable context.scene);
