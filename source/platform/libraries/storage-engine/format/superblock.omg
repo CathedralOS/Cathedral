@@ -169,155 +169,25 @@ public machine bytes16_is_zero(id: @[u8; 16]) -> bool reaches none {
 
 public machine superblock_encode(sb: @Superblock, out: @mutable [u8; 4096]) reaches none {
     |page|::zero_page(out);
-    copy_magic(out, 0u64);
+    |page|::copy_slice_to_page(out, 0u64, @SUPER_MAGIC[..], 16u64);
     |page|::put_u64_le(out, 16u64, ENGINE_VERSION);
-    copy_id(out, @sb.volume_id, 0u64);
+    |page|::copy_slice_to_page(out, 24u64, @sb.volume_id[..], 16u64);
     |page|::put_u64_le(out, 40u64, sb.generation);
     |page|::put_u64_le(out, 48u64, sb.page_count);
     |page|::put_u64_le(out, 56u64, sb.root_page);
     |page|::put_u64_le(out, 64u64, sb.record_count);
-    copy_bm(out, @sb.bitmap, 0u64);
+    |page|::copy_slice_to_page(out, BITMAP_OFFSET, @sb.bitmap[..], BITMAP_BYTES);
     |page|::seal_page(@|page|::DOMAIN_SUPER[..], out);
-
-    machine copy_magic(out: @mutable [u8; 4096], idx: u64)
-    requires idx <= 16u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
-        transition idx < 16u64 { true -> step_m(out, idx), _ -> done() }
-    }
-    machine step_m(out: @mutable [u8; 4096], idx: u64)
-    requires idx < 16u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
-        out[idx] = SUPER_MAGIC[idx];
-        copy_magic(out, idx + 1u64)
-    }
-    machine copy_id(out: @mutable [u8; 4096], id: @[u8; 16], idx: u64)
-    requires idx <= 16u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
-        transition idx < 16u64 { true -> step_id(out, id, idx), _ -> done() }
-    }
-    machine step_id(out: @mutable [u8; 4096], id: @[u8; 16], idx: u64)
-    requires idx < 16u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
-        out[24u64 + idx] = id[idx];
-        copy_id(out, id, idx + 1u64)
-    }
-    machine copy_bm(out: @mutable [u8; 4096], bm: @[u8; 2048], idx: u64)
-    requires idx <= BITMAP_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(BITMAP_BYTES) {
-        transition idx < BITMAP_BYTES { true -> step_bm(out, bm, idx), _ -> done() }
-    }
-    machine step_bm(out: @mutable [u8; 4096], bm: @[u8; 2048], idx: u64)
-    requires idx < BITMAP_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(BITMAP_BYTES) {
-        out[BITMAP_OFFSET + idx] = bm[idx];
-        copy_bm(out, bm, idx + 1u64)
-    }
-    machine done() reaches none {}
 }
 
 public machine superblock_decode(bytes: @[u8; 4096]) -> SuperDecodeOutcome reaches none {
-    transition |page|::verify_page_digest(@|page|::DOMAIN_SUPER[..], bytes) {
-        true -> check_magic(bytes),
-        _ -> (SuperDecodeOutcome::Damaged)
+    let mutable sb: Superblock;
+    let r: u64 = superblock_decode_into(bytes, @mutable sb);
+    transition {
+        r == 0u64 -> (SuperDecodeOutcome::Valid { sb: sb }),
+        r == 1u64 -> (SuperDecodeOutcome::Damaged),
+        _ -> (SuperDecodeOutcome::Err { error: |error|::EngineError::Corrupt })
     }
-    machine check_magic(bytes: @[u8; 4096]) -> SuperDecodeOutcome reaches none {
-        transition magic_ok(bytes, 0u64) {
-            true -> check_fields(bytes),
-            _ -> (SuperDecodeOutcome::Err { error: |error|::EngineError::Corrupt })
-        }
-    }
-    machine magic_ok(bytes: @[u8; 4096], idx: u64) -> bool
-    requires idx <= 16u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
-        transition idx < 16u64 { true -> cmp_m(bytes, idx), _ -> (true) }
-    }
-    machine cmp_m(bytes: @[u8; 4096], idx: u64) -> bool
-    requires idx < 16u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
-        transition bytes[idx] == SUPER_MAGIC[idx] {
-            true -> magic_ok(bytes, idx + 1u64),
-            _ -> (false)
-        }
-    }
-    machine check_fields(bytes: @[u8; 4096]) -> SuperDecodeOutcome reaches none {
-        let ver: u64 = |page|::get_u64_le(bytes, 16u64);
-        let gen: u64 = |page|::get_u64_le(bytes, 40u64);
-        let pages: u64 = |page|::get_u64_le(bytes, 48u64);
-        let root: u64 = |page|::get_u64_le(bytes, 56u64);
-        let recs: u64 = |page|::get_u64_le(bytes, 64u64);
-        transition ver != ENGINE_VERSION || gen == 0u64 || pages < MIN_PAGES || pages > MAX_PAGES {
-            true -> (SuperDecodeOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> check_root(bytes, gen, pages, root, recs)
-        }
-    }
-    machine check_root(bytes: @[u8; 4096], gen: u64, pages: u64, root: u64, recs: u64) -> SuperDecodeOutcome
-    requires pages >= MIN_PAGES && pages <= MAX_PAGES
-    reaches none {
-        let bad_root: bool = root != 0u64 && (root < 2u64 || root >= pages);
-        let empty_mismatch: bool = (root == 0u64 && recs != 0u64) || (root != 0u64 && recs == 0u64);
-        transition bad_root || empty_mismatch {
-            true -> (SuperDecodeOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> extract(bytes, gen, pages, root, recs)
-        }
-    }
-    machine extract(bytes: @[u8; 4096], gen: u64, pages: u64, root: u64, recs: u64) -> SuperDecodeOutcome
-    requires pages >= MIN_PAGES && pages <= MAX_PAGES
-    reaches none {
-        let mutable vid: [u8; 16];
-        let mutable bm: [u8; 2048];
-        read_id(bytes, @mutable vid, 0u64);
-        read_bm(bytes, @mutable bm, 0u64);
-        let reserved_ok: bool = bitmap_is_allocated(@bm, 0u64) && bitmap_is_allocated(@bm, 1u64);
-        let root_ok: bool = root == 0u64 || (root < MAX_PAGES && bitmap_is_allocated(@bm, root));
-        transition bytes16_is_zero(@vid) || !reserved_ok || !root_ok {
-            true -> (SuperDecodeOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> (SuperDecodeOutcome::Valid {
-                sb: Superblock {
-                    volume_id: vid,
-                    generation: gen,
-                    page_count: pages,
-                    root_page: root,
-                    record_count: recs,
-                    bitmap: bm,
-                }
-            })
-        }
-    }
-    machine read_id(bytes: @[u8; 4096], dst: @mutable [u8; 16], idx: u64)
-    requires idx <= 16u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
-        transition idx < 16u64 { true -> step_id(bytes, dst, idx), _ -> done() }
-    }
-    machine step_id(bytes: @[u8; 4096], dst: @mutable [u8; 16], idx: u64)
-    requires idx < 16u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
-        dst[idx] = bytes[24u64 + idx];
-        read_id(bytes, dst, idx + 1u64)
-    }
-    machine read_bm(bytes: @[u8; 4096], dst: @mutable [u8; 2048], idx: u64)
-    requires idx <= BITMAP_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(BITMAP_BYTES) {
-        transition idx < BITMAP_BYTES { true -> step_bm(bytes, dst, idx), _ -> done() }
-    }
-    machine step_bm(bytes: @[u8; 4096], dst: @mutable [u8; 2048], idx: u64)
-    requires idx < BITMAP_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(BITMAP_BYTES) {
-        dst[idx] = bytes[BITMAP_OFFSET + idx];
-        read_bm(bytes, dst, idx + 1u64)
-    }
-    machine done() reaches none {}
 }
 
 public machine superblock_select(
@@ -326,45 +196,12 @@ public machine superblock_select(
     expected_volume_id: @[u8; 16],
     expected_pages: u64
 ) -> SuperSelectOutcome reaches none {
-    let d0: SuperDecodeOutcome = superblock_decode(slot0);
-    let d1: SuperDecodeOutcome = superblock_decode(slot1);
-    transition d0 {
-        SuperDecodeOutcome::Err { error } -> (SuperSelectOutcome::Err { error: error }),
-        SuperDecodeOutcome::Damaged -> only_second(d1, expected_volume_id, expected_pages),
-        SuperDecodeOutcome::Valid { sb } -> with_first(sb, d1, expected_volume_id, expected_pages)
-    }
-    machine only_second(d1: SuperDecodeOutcome, vid: @[u8; 16], pages: u64) -> SuperSelectOutcome reaches none {
-        transition d1 {
-            SuperDecodeOutcome::Err { error } -> (SuperSelectOutcome::Err { error: error }),
-            SuperDecodeOutcome::Damaged -> (SuperSelectOutcome::Err { error: |error|::EngineError::Corrupt }),
-            SuperDecodeOutcome::Valid { sb } -> validate_one(sb, vid, pages)
-        }
-    }
-    machine with_first(a: Superblock, d1: SuperDecodeOutcome, vid: @[u8; 16], pages: u64) -> SuperSelectOutcome reaches none {
-        transition d1 {
-            SuperDecodeOutcome::Err { error } -> (SuperSelectOutcome::Err { error: error }),
-            SuperDecodeOutcome::Damaged -> validate_one(a, vid, pages),
-            SuperDecodeOutcome::Valid { sb } -> pick_both(a, sb, vid, pages)
-        }
-    }
-    machine validate_one(sb: Superblock, vid: @[u8; 16], pages: u64) -> SuperSelectOutcome reaches none {
-        transition {
-            !bytes16_equal(@sb.volume_id, vid) -> (SuperSelectOutcome::Err { error: |error|::EngineError::VolumeMismatch }),
-            sb.page_count != pages -> (SuperSelectOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> (SuperSelectOutcome::Selected { sb: sb })
-        }
-    }
-    machine pick_both(a: Superblock, b: Superblock, vid: @[u8; 16], pages: u64) -> SuperSelectOutcome reaches none {
-        let same_id: bool = bytes16_equal(@a.volume_id, @b.volume_id);
-        let id_ok: bool = bytes16_equal(@a.volume_id, vid);
-        let conflict: bool = !same_id || a.page_count != pages || b.page_count != pages
-            || (a.generation == b.generation && (a.root_page != b.root_page || a.record_count != b.record_count));
-        transition {
-            !id_ok -> (SuperSelectOutcome::Err { error: |error|::EngineError::VolumeMismatch }),
-            conflict -> (SuperSelectOutcome::Err { error: |error|::EngineError::Corrupt }),
-            a.generation >= b.generation -> (SuperSelectOutcome::Selected { sb: a }),
-            _ -> (SuperSelectOutcome::Selected { sb: b })
-        }
+    let mutable sb: Superblock;
+    let r: u64 = superblock_select_into(slot0, slot1, expected_volume_id, expected_pages, @mutable sb);
+    transition {
+        r == 0u64 -> (SuperSelectOutcome::Selected { sb: sb }),
+        r == 1u64 -> (SuperSelectOutcome::Err { error: |error|::EngineError::VolumeMismatch }),
+        _ -> (SuperSelectOutcome::Err { error: |error|::EngineError::Corrupt })
     }
 }
 
@@ -373,35 +210,8 @@ public machine superblock_copy(dst: @mutable Superblock, src: @Superblock) reach
     dst.page_count = src.page_count;
     dst.root_page = src.root_page;
     dst.record_count = src.record_count;
-    copy_vid(@mutable dst.volume_id, @src.volume_id, 0u64);
-    copy_bm(@mutable dst.bitmap, @src.bitmap, 0u64);
-    machine copy_vid(d: @mutable [u8; 16], s: @[u8; 16], i: u64)
-    requires i <= 16u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
-        transition i < 16u64 { true -> step_vid(d, s, i), _ -> done() }
-    }
-    machine step_vid(d: @mutable [u8; 16], s: @[u8; 16], i: u64)
-    requires i < 16u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
-        d[i] = s[i];
-        copy_vid(d, s, i + 1u64)
-    }
-    machine copy_bm(d: @mutable [u8; 2048], s: @[u8; 2048], i: u64)
-    requires i <= BITMAP_BYTES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(BITMAP_BYTES) {
-        transition i < BITMAP_BYTES { true -> step_bm(d, s, i), _ -> done() }
-    }
-    machine step_bm(d: @mutable [u8; 2048], s: @[u8; 2048], i: u64)
-    requires i < BITMAP_BYTES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(BITMAP_BYTES) {
-        d[i] = s[i];
-        copy_bm(d, s, i + 1u64)
-    }
-    machine done() reaches none {}
+    dst.volume_id = src.volume_id;
+    dst.bitmap = src.bitmap;
 }
 
 // 0 = valid (written to `out`), 1 = damaged digest, 2 = corrupt fields.
@@ -455,8 +265,8 @@ public machine superblock_decode_into(bytes: @[u8; 4096], out: @mutable Superblo
     machine extract(bytes: @[u8; 4096], out: @mutable Superblock, gen: u64, pages: u64, root: u64, recs: u64) -> u64
     requires pages >= MIN_PAGES && pages <= MAX_PAGES
     reaches none {
-        read_id(bytes, @mutable out.volume_id, 0u64);
-        read_bm(bytes, @mutable out.bitmap, 0u64);
+        |page|::copy_page_to_slice(@mutable out.volume_id[..], 0u64, bytes, 24u64, 16u64);
+        |page|::copy_page_to_slice(@mutable out.bitmap[..], 0u64, bytes, BITMAP_OFFSET, BITMAP_BYTES);
         out.generation = gen;
         out.page_count = pages;
         out.root_page = root;
@@ -468,33 +278,6 @@ public machine superblock_decode_into(bytes: @[u8; 4096], out: @mutable Superblo
             _ -> (0u64)
         }
     }
-    machine read_id(bytes: @[u8; 4096], dst: @mutable [u8; 16], idx: u64)
-    requires idx <= 16u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
-        transition idx < 16u64 { true -> step_id(bytes, dst, idx), _ -> done() }
-    }
-    machine step_id(bytes: @[u8; 4096], dst: @mutable [u8; 16], idx: u64)
-    requires idx < 16u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
-        dst[idx] = bytes[24u64 + idx];
-        read_id(bytes, dst, idx + 1u64)
-    }
-    machine read_bm(bytes: @[u8; 4096], dst: @mutable [u8; 2048], idx: u64)
-    requires idx <= BITMAP_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(BITMAP_BYTES) {
-        transition idx < BITMAP_BYTES { true -> step_bm(bytes, dst, idx), _ -> done() }
-    }
-    machine step_bm(bytes: @[u8; 4096], dst: @mutable [u8; 2048], idx: u64)
-    requires idx < BITMAP_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(BITMAP_BYTES) {
-        dst[idx] = bytes[BITMAP_OFFSET + idx];
-        read_bm(bytes, dst, idx + 1u64)
-    }
-    machine done() reaches none {}
 }
 
 // 0 = selected (written to `out`), 1 = VolumeMismatch, 2 = Corrupt.

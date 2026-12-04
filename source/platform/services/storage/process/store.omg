@@ -19,14 +19,13 @@ public data MetadataHeadOutcome [copy] {
     case Err(error: |error|::StoreError);
 }
 
-machine abort_obj(engine: @mutable |eng|::Engine, error: |error|::StoreError) -> |ops|::ObjectOutcome reaches none {
-    _ = |eng|::engine_abort(engine);
+machine abort_obj(engine: @mutable |eng|::Engine, vol: @mutable |volume|::DiskVolume, error: |error|::StoreError) -> |ops|::ObjectOutcome reaches none {
+    _ = |eng|::engine_abort(engine, vol);
     |ops|::ObjectOutcome::Err { error: error }
 }
 
-machine abort_unit(engine: @mutable |eng|::Engine, error: |error|::StoreError) -> |ops|::UnitOutcome reaches none {
-    _ = |eng|::engine_abort(engine);
-    |ops|::UnitOutcome::Err { error: error }
+machine abort_unit(engine: @mutable |eng|::Engine, vol: @mutable |volume|::DiskVolume, error: |error|::StoreError) -> |ops|::UnitOutcome reaches none {
+    |ops|::abort_unit(engine, vol, error)
 }
 
 // Commit failures have an uncertain outcome; never report a definite capacity refusal.
@@ -110,11 +109,7 @@ machine commit_unit(
     engine: @mutable |eng|::Engine,
     gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume
 ) -> |ops|::UnitOutcome reaches none blocks? terminates? {
-    let r: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
-    transition r {
-        |eng|::TxOutcome::Ok -> (|ops|::UnitOutcome::Ok),
-        |eng|::TxOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Engine })
-    }
+    blocks? |ops|::commit_unit(engine, gate, clock, vol)
 }
 
 public machine store_head(
@@ -320,7 +315,7 @@ public machine store_set_metadata(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let hr: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, id);
         transition hr {
-            |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
+            |records|::HeadOutcome::Err { error } -> abort_obj(engine, vol, error),
             |records|::HeadOutcome::Valid { head } -> blocks? check_rev(engine, gate, clock, vol, root, id, expected, @head, value)
         }
     }
@@ -334,8 +329,8 @@ public machine store_set_metadata(
         value: @|metadata|::Metadata
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         transition {
-            head.revision != expected -> abort_obj(engine, |error|::StoreError::Conflict),
-            head.revision == 0xffffffffffffffffu64 -> abort_obj(engine, |error|::StoreError::Capacity),
+            head.revision != expected -> abort_obj(engine, vol, |error|::StoreError::Conflict),
+            head.revision == 0xffffffffffffffffu64 -> abort_obj(engine, vol, |error|::StoreError::Capacity),
             _ -> blocks? load_quota(engine, gate, clock, vol, root, id, head, value)
         }
     }
@@ -351,7 +346,7 @@ public machine store_set_metadata(
     reaches none blocks? terminates? {
         let qr: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
         transition qr {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::U64Outcome::Ok { value } -> blocks? apply_edit(engine, gate, clock, vol, root, id, head, meta, value)
         }
     }
@@ -369,7 +364,7 @@ public machine store_set_metadata(
         let mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
         let w: |ops|::UnitOutcome = blocks? |ops|::write_entry_meta(engine, gate, clock, vol, root, id, head.parent, value, @mutable charged);
         transition w {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? write_event_and_head(engine, gate, clock, vol, root, id, head, @mutable charged)
         }
     }
@@ -393,7 +388,7 @@ public machine store_set_metadata(
         let ek: [u8; 18] = |records|::event_key(root, id, next_head.revision);
         let r1: |ops|::UnitOutcome = blocks? |ops|::retain_small(engine, gate, clock, vol, @ek[..], @hbytes[..], charged);
         transition r1 {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? put_head(engine, gate, clock, vol, root, id, @next_head, @hbytes, charged.bytes)
         }
     }
@@ -409,7 +404,7 @@ public machine store_set_metadata(
         let hk: [u8; 10] = |records|::head_key(root, id);
         let r2: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, @hk[..], @hbytes[..]);
         transition r2 {
-            |eng|::PutOutcome::Err { error } -> abort_obj(engine, |ops|::map_engine_err(error)),
+            |eng|::PutOutcome::Err { error } -> abort_obj(engine, vol, |ops|::map_engine_err(error)),
             _ -> blocks? finish_quota(engine, gate, clock, vol, root, |ops|::ObjectSummary { id: id, revision: next_head.revision, len: next_head.len, parent: next_head.parent }, final_q)
         }
     }
@@ -422,7 +417,7 @@ public machine store_set_metadata(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let r3: |ops|::UnitOutcome = blocks? |ops|::write_quota(engine, gate, clock, vol, root, final_q);
         transition r3 {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? commit_obj(engine, gate, clock, vol, obj)
         }
     }
@@ -773,43 +768,15 @@ machine write_manifest_header(out: @mutable [u8; 16689], mode: u8, len: u64, chu
 machine copy_digest_into(dst: @mutable [u8; 16689], base: u64, d: @[u8; 32])
 requires base <= 16689u64 - 32u64
 reaches none {
-    loop_c(dst, base, d, 0u64)
-    machine loop_c(dst: @mutable [u8; 16689], base: u64, d: @[u8; 32], idx: u64)
-    requires idx <= 32u64 && base <= 16689u64 - 32u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
-        transition idx < 32u64 { true -> step(dst, base, d, idx), _ -> done() }
-    }
-    machine step(dst: @mutable [u8; 16689], base: u64, d: @[u8; 32], idx: u64)
-    requires idx < 32u64 && base <= 16689u64 - 32u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
-        dst[base + idx] = d[idx];
-        loop_c(dst, base, d, idx + 1u64)
-    }
-    machine done() reaches none {}
+    |ops|::copy_bytes(@mutable dst[..], base, @d[..], 0u64, 32u64);
 }
 
 machine read_digest_from(src: @[u8; 16689], base: u64) -> [u8; 32]
 requires base <= 16689u64 - 32u64
 reaches none {
     let mutable out: [u8; 32];
-    loop_r(@mutable out, src, base, 0u64);
+    |ops|::copy_bytes(@mutable out[..], 0u64, @src[..], base, 32u64);
     out
-    machine loop_r(out: @mutable [u8; 32], src: @[u8; 16689], base: u64, idx: u64)
-    requires idx <= 32u64 && base <= 16689u64 - 32u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
-        transition idx < 32u64 { true -> step(out, src, base, idx), _ -> done() }
-    }
-    machine step(out: @mutable [u8; 32], src: @[u8; 16689], base: u64, idx: u64)
-    requires idx < 32u64 && base <= 16689u64 - 32u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
-        out[idx] = src[base + idx];
-        loop_r(out, src, base, idx + 1u64)
-    }
-    machine done() reaches none {}
 }
 
 // Retain a manifest (up to 16689 bytes); only allocates the 16689-byte compare
@@ -827,7 +794,7 @@ reaches none blocks? terminates? {
     transition existing {
         |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> blocks? verify_existing(engine, gate, clock, vol, key, bytes, len),
-        |eng|::GetOutcome::NotFound -> blocks? insert_new(engine, gate, clock, vol, key, bytes, charged)
+        |eng|::GetOutcome::NotFound -> blocks? |ops|::charge_and_put_record(engine, gate, clock, vol, key, bytes, charged)
     }
     machine verify_existing(
         engine: @|eng|::Engine,
@@ -864,50 +831,6 @@ reaches none blocks? terminates? {
         transition len == bl && |ops|::slices_equal(got, expected) {
             true -> (|ops|::UnitOutcome::Ok),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
-        }
-    }
-    machine insert_new(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        key: @[u8],
-        bytes: @[u8],
-        charged: @mutable |ops|::Charged
-    ) -> |ops|::UnitOutcome reaches none blocks? terminates? {
-        let kl: u64 = key.length;
-        let bl: u64 = bytes.length;
-        transition kl > 0xffffffffffffffffu64 - bl {
-            true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Capacity }),
-            _ -> blocks? charge_and_write(engine, gate, clock, vol, key, bytes, charged, kl + bl)
-        }
-    }
-    machine charge_and_write(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        key: @[u8],
-        bytes: @[u8],
-        acc: @mutable |ops|::Charged,
-        delta: u64
-    ) -> |ops|::UnitOutcome reaches none blocks? terminates? {
-        let q: |records|::QuotaOutcome = |records|::charge_quota(acc.bytes, delta);
-        transition q {
-            |records|::QuotaOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
-            |records|::QuotaOutcome::Updated { charged } -> blocks? do_write(engine, gate, clock, vol, key, bytes, acc, charged)
-        }
-    }
-    machine do_write(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        key: @[u8],
-        bytes: @[u8],
-        charged: @mutable |ops|::Charged,
-        next: u64
-    ) -> |ops|::UnitOutcome reaches none blocks? terminates? {
-        charged.bytes = next;
-        let r: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, key, bytes);
-        transition r {
-            |eng|::PutOutcome::Inserted -> (|ops|::UnitOutcome::Ok),
-            |eng|::PutOutcome::Replaced -> (|ops|::UnitOutcome::Ok),
-            |eng|::PutOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) })
         }
     }
 }
@@ -1279,7 +1202,7 @@ machine publish_impl(
     reaches none blocks? terminates? {
         let chk: |ops|::UnitOutcome = blocks? |ops|::check_parent(engine, gate, clock, vol, root, parent);
         transition chk {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? tx_load_quota(
                 engine, gate, clock, vol, root, 0u64, expected, true, parent, obj_handle, payload_offset, blen, has_meta, meta,
                 manifest_buf, mlen, cc, manifest_digest
@@ -1306,7 +1229,7 @@ machine publish_impl(
     reaches none blocks? terminates? {
         let hr: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, id);
         transition hr {
-            |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
+            |records|::HeadOutcome::Err { error } -> abort_obj(engine, vol, error),
             |records|::HeadOutcome::Valid { head } -> blocks? verify_tx_rev(
                 engine, gate, clock, vol, root, id, expected, @head, obj_handle, payload_offset, blen, has_meta, meta,
                 manifest_buf, mlen, cc, manifest_digest
@@ -1333,7 +1256,7 @@ machine publish_impl(
         && mlen <= |records|::MAX_MANIFEST_BYTES && cc <= 521u64
     reaches none blocks? terminates? {
         transition old_head.revision != expected {
-            true -> abort_obj(engine, |error|::StoreError::Conflict),
+            true -> abort_obj(engine, vol, |error|::StoreError::Conflict),
             _ -> blocks? tx_load_quota(
                 engine, gate, clock, vol, root, id, expected, false, old_head.parent, obj_handle, payload_offset, blen, has_meta, meta,
                 manifest_buf, mlen, cc, manifest_digest
@@ -1362,7 +1285,7 @@ machine publish_impl(
     reaches none blocks? terminates? {
         let qr: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
         transition qr {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::U64Outcome::Ok { value } -> blocks? tx_resolve_id(
                 engine, gate, clock, vol, root, id, expected, is_new, eff_parent, obj_handle, payload_offset, blen, has_meta, meta,
                 manifest_buf, mlen, cc, manifest_digest, value
@@ -1423,7 +1346,7 @@ machine publish_impl(
     reaches none blocks? terminates? {
         let a: |ops|::U64Outcome = blocks? |ops|::allocate_id(engine, gate, clock, vol, root, charged);
         transition a {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::U64Outcome::Ok { value } -> blocks? write_chunks_and_meta(
                 engine, gate, clock, vol, root, value, expected, true, eff_parent, obj_handle, payload_offset, blen, has_meta, meta,
                 manifest_buf, mlen, cc, manifest_digest, charged
@@ -1584,7 +1507,7 @@ machine publish_impl(
             engine, gate, clock, vol, root, obj_handle, payload_offset, blen, manifest_buf, 0u64, cc, charged, @mutable chunk_scratch
         );
         transition r {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? write_manifest_and_head(
                 engine, gate, clock, vol, root, obj_id, expected + 1u64, is_new, eff_parent, blen, has_meta, meta,
                 manifest_buf, mlen, manifest_digest, charged
@@ -1612,7 +1535,7 @@ machine publish_impl(
         let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @manifest_digest);
         let rm: |ops|::UnitOutcome = blocks? retain_manifest(engine, gate, clock, vol, @mk[..], @manifest_buf[0..mlen], charged);
         transition rm {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? write_event_head_edge(
                 engine, gate, clock, vol, root, obj_id,
                 |records|::Head { revision: new_rev, manifest: manifest_digest, len: blen, parent: eff_parent },
@@ -1635,7 +1558,7 @@ machine publish_impl(
         let ek: [u8; 18] = |records|::event_key(root, obj_id, head.revision);
         let r1: |ops|::UnitOutcome = blocks? |ops|::retain_small(engine, gate, clock, vol, @ek[..], @hbytes[..], charged);
         transition r1 {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? write_h(engine, gate, clock, vol, root, obj_id, head, @hbytes, is_new, has_meta, meta, charged)
         }
     }
@@ -1654,7 +1577,7 @@ machine publish_impl(
         let hk: [u8; 10] = |records|::head_key(root, obj_id);
         let r2: |ops|::UnitOutcome = blocks? |ops|::ensure_record(engine, gate, clock, vol, @hk[..], @hbytes[..], charged);
         transition r2 {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? maybe_edge(engine, gate, clock, vol, root, obj_id, head, is_new, has_meta, meta, charged)
         }
     }
@@ -1688,7 +1611,7 @@ machine publish_impl(
         let empty: [u8; 0] = [];
         let r3: |ops|::UnitOutcome = blocks? |ops|::ensure_record(engine, gate, clock, vol, @tk[..], @empty[..], charged);
         transition r3 {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? maybe_meta(engine, gate, clock, vol, root, obj_id, head, has_meta, meta, charged)
         }
     }
@@ -1718,7 +1641,7 @@ machine publish_impl(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let r4: |ops|::UnitOutcome = blocks? |ops|::write_entry_meta(engine, gate, clock, vol, root, obj_id, head.parent, meta, charged);
         transition r4 {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? charge_quota_key(engine, gate, clock, vol, root, obj_id, head, charged)
         }
     }
@@ -1733,7 +1656,7 @@ machine publish_impl(
         let qk: [u8; 2] = |records|::quota_key(root);
         let g: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, @qk[..]);
         transition g {
-            |eng|::GetOutcome::Err { error } -> abort_obj(engine, |ops|::map_engine_err(error)),
+            |eng|::GetOutcome::Err { error } -> abort_obj(engine, vol, |ops|::map_engine_err(error)),
             |eng|::GetOutcome::Found { len } -> blocks? finish_quota(engine, gate, clock, vol, root, obj_id, head, charged.bytes),
             |eng|::GetOutcome::NotFound -> blocks? add_q_bytes(engine, gate, clock, vol, root, obj_id, head, charged.bytes)
         }
@@ -1748,7 +1671,7 @@ machine publish_impl(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let next_q: |records|::QuotaOutcome = |records|::charge_quota(q, 10u64);
         transition next_q {
-            |records|::QuotaOutcome::Err { error } -> abort_obj(engine, error),
+            |records|::QuotaOutcome::Err { error } -> abort_obj(engine, vol, error),
             |records|::QuotaOutcome::Updated { charged } -> blocks? finish_quota(engine, gate, clock, vol, root, obj_id, head, charged)
         }
     }
@@ -1762,7 +1685,7 @@ machine publish_impl(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let rw: |ops|::UnitOutcome = blocks? |ops|::write_quota(engine, gate, clock, vol, root, final_q);
         transition rw {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? commit_obj_observed(engine, gate, clock, vol, |ops|::ObjectSummary { id: obj_id, revision: head.revision, len: head.len, parent: head.parent })
         }
     }
@@ -1847,29 +1770,13 @@ reaches none blocks? terminates? {
         && src_off <= 0x0000ffffffffffffu64
     reaches none blocks? terminates? {
         let mutable sbuf: [u8; 4096];
-        copy_to_sbuf(@mutable sbuf, src, src_off, 0u64, count);
+        |ops|::copy_bytes(@mutable sbuf[..], 0u64, @src[src_off..src_off + count], 0u64, count);
         let st: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, staging_handle, dst_off, @sbuf, count);
         transition st == 0u64 {
             true -> (|ops|::UnitOutcome::Ok),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Engine })
         }
     }
-    machine copy_to_sbuf(dst: @mutable [u8; 4096], src: @[u8], src_off: u64, i: u64, count: u64)
-    requires i <= count && count <= 4032u64 && src_off <= src.length && count <= src.length - src_off
-        && src_off <= 0x0000ffffffffffffu64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(count) {
-        transition i < count { true -> step_sb(dst, src, src_off, i, count), _ -> done() }
-    }
-    machine step_sb(dst: @mutable [u8; 4096], src: @[u8], src_off: u64, i: u64, count: u64)
-    requires i < count && count <= 4032u64 && src_off <= src.length && count <= src.length - src_off
-        && src_off <= 0x0000ffffffffffffu64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(count) {
-        dst[i] = src[src_off + i];
-        copy_to_sbuf(dst, src, src_off, i + 1u64, count)
-    }
-    machine done() reaches none {}
 }
 
 // Authenticate event, manifest, and intersecting chunks for `head`, copying
@@ -2501,7 +2408,7 @@ public machine store_copy_named(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let hr: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, source);
         transition hr {
-            |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
+            |records|::HeadOutcome::Err { error } -> abort_obj(engine, vol, error),
             |records|::HeadOutcome::Valid { head } -> blocks? verify_src(engine, gate, clock, vol, root, source, expected, parent, copy_name, @head)
         }
     }
@@ -2516,7 +2423,7 @@ public machine store_copy_named(
         src: @|records|::Head
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         transition src.revision != expected {
-            true -> abort_obj(engine, |error|::StoreError::Conflict),
+            true -> abort_obj(engine, vol, |error|::StoreError::Conflict),
             _ -> blocks? check_p(engine, gate, clock, vol, root, source, parent, copy_name, src)
         }
     }
@@ -2531,7 +2438,7 @@ public machine store_copy_named(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let chk: |ops|::UnitOutcome = blocks? |ops|::check_parent(engine, gate, clock, vol, root, parent);
         transition chk {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? check_manifest_exists(engine, gate, clock, vol, root, source, parent, copy_name, src)
         }
     }
@@ -2547,8 +2454,8 @@ public machine store_copy_named(
         let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @src.manifest);
         let gm: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, @mk[..]);
         transition gm {
-            |eng|::GetOutcome::NotFound -> abort_obj(engine, |error|::StoreError::Corrupt),
-            |eng|::GetOutcome::Err { error } -> abort_obj(engine, |ops|::map_engine_err(error)),
+            |eng|::GetOutcome::NotFound -> abort_obj(engine, vol, |error|::StoreError::Corrupt),
+            |eng|::GetOutcome::Err { error } -> abort_obj(engine, vol, |ops|::map_engine_err(error)),
             |eng|::GetOutcome::Found { len } -> blocks? load_q(engine, gate, clock, vol, root, source, parent, copy_name, src)
         }
     }
@@ -2563,7 +2470,7 @@ public machine store_copy_named(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let qr: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
         transition qr {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::U64Outcome::Ok { value } -> blocks? do_place(engine, gate, clock, vol, root, source, parent, copy_name, src, value)
         }
     }
@@ -2586,7 +2493,7 @@ public machine store_copy_named(
         };
         let pr: |ops|::ObjectOutcome = blocks? |ops|::place_object(engine, gate, clock, vol, root, @new_head, @mutable charged);
         transition pr {
-            |ops|::ObjectOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::ObjectOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::ObjectOutcome::Ok { object } -> blocks? copy_meta(engine, gate, clock, vol, root, source, src, object, copy_name, @mutable charged)
         }
     }
@@ -2602,7 +2509,7 @@ public machine store_copy_named(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let mr: |ops|::MetaReadOutcome = blocks? |ops|::read_entry_meta(engine, gate, clock, vol, root, source, src.parent);
         transition mr {
-            |ops|::MetaReadOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::MetaReadOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::MetaReadOutcome::Ok { metadata } -> blocks? write_copied_meta(engine, gate, clock, vol, root, object, copy_name, metadata.media_type, charged)
         }
     }
@@ -2621,7 +2528,7 @@ public machine store_copy_named(
         };
         let wr: |ops|::UnitOutcome = blocks? |ops|::write_entry_meta(engine, gate, clock, vol, root, object.id, object.parent, @new_meta, charged);
         transition wr {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? finish(engine, gate, clock, vol, root, object, charged.bytes)
         }
     }
@@ -2634,7 +2541,7 @@ public machine store_copy_named(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let rq: |ops|::UnitOutcome = blocks? |ops|::write_quota(engine, gate, clock, vol, root, final_q);
         transition rq {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? commit_obj(engine, gate, clock, vol, object)
         }
     }
@@ -2693,7 +2600,7 @@ public machine store_copy_tree_named(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let hr: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, source);
         transition hr {
-            |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
+            |records|::HeadOutcome::Err { error } -> abort_obj(engine, vol, error),
             |records|::HeadOutcome::Valid { head } -> blocks? verify_src(engine, gate, clock, vol, root, source, expected, parent, copy_name, @head)
         }
     }
@@ -2708,7 +2615,7 @@ public machine store_copy_tree_named(
         src: @|records|::Head
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         transition src.revision != expected {
-            true -> abort_obj(engine, |error|::StoreError::Conflict),
+            true -> abort_obj(engine, vol, |error|::StoreError::Conflict),
             _ -> blocks? check_p(engine, gate, clock, vol, root, source, parent, copy_name, src)
         }
     }
@@ -2723,7 +2630,7 @@ public machine store_copy_tree_named(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let chk: |ops|::UnitOutcome = blocks? |ops|::check_parent(engine, gate, clock, vol, root, parent);
         transition chk {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? check_self_copy(engine, gate, clock, vol, root, source, parent, copy_name, src)
         }
     }
@@ -2738,7 +2645,7 @@ public machine store_copy_tree_named(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let w: |ops|::BoolOutcome = blocks? |ops|::within_ancestry(engine, gate, clock, vol, root, parent, source);
         transition w {
-            |ops|::BoolOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::BoolOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::BoolOutcome::Ok { value } -> blocks? guard_self(engine, gate, clock, vol, root, source, parent, copy_name, src, value)
         }
     }
@@ -2753,7 +2660,7 @@ public machine store_copy_tree_named(
         inside: bool
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         transition inside {
-            true -> abort_obj(engine, |error|::StoreError::Invalid),
+            true -> abort_obj(engine, vol, |error|::StoreError::Invalid),
             _ -> blocks? enumerate_tree(engine, gate, clock, vol, root, source, parent, copy_name, src)
         }
     }
@@ -2772,7 +2679,7 @@ public machine store_copy_tree_named(
         src_heads[0] = src;
         let count_res: |ops|::U64Outcome = blocks? bfs_loop(engine, gate, clock, vol, root, @mutable src_ids, @mutable src_heads, 0u64, 1u64);
         transition count_res {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::U64Outcome::Ok { value } -> blocks? copy_all(engine, gate, clock, vol, root, source, parent, copy_name, @src_ids, @src_heads, value)
         }
     }
@@ -3103,7 +3010,7 @@ public machine store_copy_tree_named(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         transition total >= 1u64 && total <= 64u64 {
             true -> blocks? load_q(engine, gate, clock, vol, root, source, parent, copy_name, src_ids, src_heads, total),
-            _ -> abort_obj(engine, |error|::StoreError::Corrupt)
+            _ -> abort_obj(engine, vol, |error|::StoreError::Corrupt)
         }
     }
     machine load_q(
@@ -3121,7 +3028,7 @@ public machine store_copy_tree_named(
     reaches none blocks? terminates? {
         let qr: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
         transition qr {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::U64Outcome::Ok { value } -> blocks? run_copy(engine, gate, clock, vol, root, source, parent, copy_name, src_ids, src_heads, total, value)
         }
     }
@@ -3152,7 +3059,7 @@ public machine store_copy_tree_named(
             @mutable copy_ids, 0u64, total, dummy_obj, @mutable charged
         );
         transition res {
-            |ops|::ObjectOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::ObjectOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::ObjectOutcome::Ok { object } -> blocks? commit_copy(engine, gate, clock, vol, root, object, charged.bytes)
         }
     }
@@ -3241,7 +3148,7 @@ public machine store_copy_tree_named(
     ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
         let rq: |ops|::UnitOutcome = blocks? |ops|::write_quota(engine, gate, clock, vol, root, final_q);
         transition rq {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? commit_obj(engine, gate, clock, vol, object)
         }
     }
@@ -3268,7 +3175,7 @@ public machine store_delete(
     ) -> |ops|::UnitOutcome reaches none blocks? terminates? {
         let hr: |records|::HeadOutcome = blocks? |ops|::head_of(engine, gate, clock, vol, root, id);
         transition hr {
-            |records|::HeadOutcome::Err { error } -> abort_unit(engine, error),
+            |records|::HeadOutcome::Err { error } -> abort_unit(engine, vol, error),
             |records|::HeadOutcome::Valid { head } -> blocks? check_del(engine, gate, clock, vol, root, id, expected, @head)
         }
     }
@@ -3281,7 +3188,7 @@ public machine store_delete(
         head: @|records|::Head
     ) -> |ops|::UnitOutcome reaches none blocks? terminates? {
         transition head.revision != expected {
-            true -> abort_unit(engine, |error|::StoreError::Conflict),
+            true -> abort_unit(engine, vol, |error|::StoreError::Conflict),
             _ -> blocks? check_empty(engine, gate, clock, vol, root, id, head)
         }
     }
@@ -3295,7 +3202,7 @@ public machine store_delete(
         let mutable one: [u64; 1];
         let listed: |ops|::U64Outcome = blocks? |ops|::list_children(engine, gate, clock, vol, root, id, 0u64, @mutable one[..]);
         transition listed {
-            |ops|::U64Outcome::Err { error } -> abort_unit(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_unit(engine, vol, error),
             |ops|::U64Outcome::Ok { value } -> blocks? guard_empty(engine, gate, clock, vol, root, id, head, value)
         }
     }
@@ -3308,7 +3215,7 @@ public machine store_delete(
         child_count: u64
     ) -> |ops|::UnitOutcome reaches none blocks? terminates? {
         transition child_count != 0u64 {
-            true -> abort_unit(engine, |error|::StoreError::NotEmpty),
+            true -> abort_unit(engine, vol, |error|::StoreError::NotEmpty),
             _ -> blocks? load_q(engine, gate, clock, vol, root, id, head)
         }
     }
@@ -3321,7 +3228,7 @@ public machine store_delete(
     ) -> |ops|::UnitOutcome reaches none blocks? terminates? {
         let qr: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
         transition qr {
-            |ops|::U64Outcome::Err { error } -> abort_unit(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_unit(engine, vol, error),
             |ops|::U64Outcome::Ok { value } -> blocks? remove_records(engine, gate, clock, vol, root, id, head, value)
         }
     }
@@ -3336,7 +3243,7 @@ public machine store_delete(
         let mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
         let c: |ops|::UnitOutcome = blocks? |ops|::clear_entry_meta(engine, gate, clock, vol, root, id, head.parent, @mutable charged);
         transition c {
-            |ops|::UnitOutcome::Err { error } -> abort_unit(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_unit(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? remove_head(engine, gate, clock, vol, root, id, @mutable charged)
         }
     }
@@ -3350,7 +3257,7 @@ public machine store_delete(
         let hk: [u8; 10] = |records|::head_key(root, id);
         let rh: |ops|::UnitOutcome = blocks? |ops|::remove_if_present(engine, gate, clock, vol, @hk[..], charged);
         transition rh {
-            |ops|::UnitOutcome::Err { error } -> abort_unit(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_unit(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? write_q(engine, gate, clock, vol, root, charged.bytes)
         }
     }
@@ -3362,7 +3269,7 @@ public machine store_delete(
     ) -> |ops|::UnitOutcome reaches none blocks? terminates? {
         let rq: |ops|::UnitOutcome = blocks? |ops|::write_quota(engine, gate, clock, vol, root, final_q);
         transition rq {
-            |ops|::UnitOutcome::Err { error } -> abort_unit(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_unit(engine, vol, error),
             |ops|::UnitOutcome::Ok -> blocks? commit_unit(engine, gate, clock, vol)
         }
     }

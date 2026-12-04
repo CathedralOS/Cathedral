@@ -3,6 +3,7 @@
 // every committed page stays immutable during an active write transaction,
 // abort/crash discards uncommitted pages with zero recovery replay, and commit
 // publishes a single sealed superblock in alternating slot `generation & 1`.
+use {omega}/language/core/nat.omg;
 use {eng}/error.omg as error;
 use {eng}/page.omg as page;
 use {eng}/superblock.omg as superblock;
@@ -63,9 +64,12 @@ data WriteOvOutcome [copy] {
 
 data UpStep [copy] {
     is_split: bool;
+    done_in_place: bool;
     left_page: u64;
     sep_key: |page|::KeyBuf;
     right_page: u64;
+    freed_count: u64;
+    freed: [u64; 5];
 }
 
 data PropagateOutcome [copy] {
@@ -184,14 +188,15 @@ public machine engine_begin_write(engine: @mutable Engine) -> TxOutcome reaches 
     }
 }
 
-public machine engine_abort(engine: @mutable Engine) -> TxOutcome reaches none {
+public machine engine_abort(engine: @mutable Engine, vol: @mutable |volume|::DiskVolume) -> TxOutcome reaches none {
     transition {
         engine.poisoned -> (TxOutcome::Err { error: |error|::EngineError::Poisoned }),
         !engine.in_tx -> (TxOutcome::Err { error: |error|::EngineError::NoTransaction }),
-        _ -> drop_tx(engine)
+        _ -> drop_tx(engine, vol)
     }
-    machine drop_tx(engine: @mutable Engine) -> TxOutcome reaches none {
+    machine drop_tx(engine: @mutable Engine, vol: @mutable |volume|::DiskVolume) -> TxOutcome reaches none {
         |superblock|::superblock_copy(@mutable engine.staged, @engine.committed);
+        |volume|::vol_discard_unallocated_dirty(vol, @engine.committed.bitmap);
         engine.in_tx = false;
         TxOutcome::Ok
     }
@@ -218,8 +223,9 @@ public machine engine_commit(engine: @mutable Engine, gate: @|kernel|::Gate, clo
     machine publish(engine: @mutable Engine, gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume) -> TxOutcome
     requires engine.committed.generation < 0xfffffffffffffffeu64
     reaches none blocks? terminates? {
+        let d1: u64 = blocks? |volume|::vol_flush_dirty(gate, clock, vol);
         let f1: u64 = blocks? |volume|::vol_flush(gate, clock, vol);
-        transition f1 != 0u64 || vol.fault != 0u64 {
+        transition d1 != 0u64 || f1 != 0u64 || vol.fault != 0u64 {
             true -> poison(engine),
             _ -> blocks? write_super(engine, gate, clock, vol)
         }
@@ -525,29 +531,9 @@ reaches none blocks? terminates? {
         && total_len <= |page|::MAX_VALUE_BYTES && written <= total_len && out_val.length >= total_len
         && hops < |page|::MAX_OVERFLOW_PAGES
     reaches none blocks? terminates?{
-        transition chunk_len == 0u64 || chunk_len > |overflow|::OVERFLOW_PAYLOAD_CAPACITY || chunk_len > total_len - written {
-            true -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> blocks? do_copy_ov(gate, clock, vol, pages, next_page, chunk_len, written, total_len, hops, ov_buf, out_val)
-        }
-    }
-    machine do_copy_ov(
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        next_page: u64,
-        chunk_len: u64,
-        written: u64,
-        total_len: u64,
-        hops: u64,
-        ov_buf: @mutable [u8; 4096],
-        out_val: @mutable [u8]
-    ) -> GetOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        && total_len <= |page|::MAX_VALUE_BYTES && written <= total_len && out_val.length >= total_len
-        && chunk_len >= 1u64 && chunk_len <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY && chunk_len <= total_len - written
-        && hops < |page|::MAX_OVERFLOW_PAGES
-    reaches none blocks? terminates?{
-        transition written <= out_val.length && chunk_len <= out_val.length - written {
-            true -> blocks? copy_and_next(gate, clock, vol, pages, next_page, chunk_len, written, total_len, hops, ov_buf, out_val),
+        transition {
+            chunk_len == 0u64 || chunk_len > |overflow|::OVERFLOW_PAYLOAD_CAPACITY || chunk_len > total_len - written -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
+            written <= out_val.length && chunk_len <= out_val.length - written -> blocks? copy_and_next(gate, clock, vol, pages, next_page, chunk_len, written, total_len, hops, ov_buf, out_val),
             _ -> (GetOutcome::Err { error: |error|::EngineError::Capacity })
         }
     }
@@ -953,6 +939,106 @@ machine free_page_staged(engine: @mutable Engine, page_index: u64) reaches none 
     machine done() reaches none {}
 }
 
+// True when `page_index` belongs to the currently committed snapshot (must NEVER be overwritten in place).
+machine is_committed_page(engine: @Engine, page_index: u64) -> bool reaches none {
+    transition page_index < |superblock|::MAX_PAGES {
+        true -> (|superblock|::bitmap_is_allocated(@engine.committed.bitmap, page_index)),
+        _ -> (true)
+    }
+}
+
+// Stage an unsealed tree page (leaf or branch) into the write-back cache, reusing `old_page`
+// in place when allowed and `old_page` was allocated in the current uncommitted transaction.
+machine write_cow_tree_page(
+    engine: @mutable Engine,
+    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    old_page: u64,
+    allow_reuse: bool,
+    buf: @[u8; 4096]
+) -> |superblock|::AllocOutcome reaches none blocks? terminates? {
+    transition allow_reuse && old_page >= 2u64 && old_page < |superblock|::MAX_PAGES && !is_committed_page(engine, old_page) {
+        true -> blocks? write_at(gate, clock, vol, old_page, buf),
+        _ -> blocks? alloc_and_write(engine, gate, clock, vol, buf)
+    }
+    machine alloc_and_write(
+        engine: @mutable Engine,
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        buf: @[u8; 4096]
+    ) -> |superblock|::AllocOutcome reaches none blocks? terminates? {
+        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        transition a {
+            |superblock|::AllocOutcome::Full -> (|superblock|::AllocOutcome::Full),
+            |superblock|::AllocOutcome::Page { page_index } -> blocks? check_and_write(gate, clock, vol, page_index, buf)
+        }
+    }
+    machine check_and_write(
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        page_index: u64,
+        buf: @[u8; 4096]
+    ) -> |superblock|::AllocOutcome reaches none blocks? terminates? {
+        transition page_index >= 2u64 && page_index < |superblock|::MAX_PAGES {
+            true -> blocks? write_at(gate, clock, vol, page_index, buf),
+            _ -> (|superblock|::AllocOutcome::Full)
+        }
+    }
+    machine write_at(
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        page_index: u64,
+        buf: @[u8; 4096]
+    ) -> |superblock|::AllocOutcome
+    requires page_index >= 2u64 && page_index < |superblock|::MAX_PAGES
+    reaches none blocks? terminates? {
+        _ = blocks? |volume|::vol_write_tree_page(gate, clock, vol, page_index, buf);
+        |superblock|::AllocOutcome::Page { page_index: page_index }
+    }
+}
+
+machine record_freed(step: @mutable UpStep, p: u64) reaches none {
+    let idx: u64 = step.freed_count;
+    transition idx < 5u64 && p >= 2u64 {
+        true -> push(step, idx, p),
+        _ -> done()
+    }
+    machine push(step: @mutable UpStep, idx: u64, p: u64)
+    requires idx < 5u64
+    reaches none {
+        step.freed[idx] = p;
+        step.freed_count = idx + 1u64;
+    }
+    machine done() reaches none {}
+}
+
+machine flush_freed(engine: @mutable Engine, vol: @mutable |volume|::DiskVolume, step: @UpStep) reaches none {
+    let limit: u64 = |page|::min_u64(step.freed_count, 5u64);
+    loop_f(engine, step, 0u64, limit);
+    |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
+    machine loop_f(engine: @mutable Engine, step: @UpStep, idx: u64, limit: u64)
+    requires idx <= limit && limit <= 5u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit) {
+        transition idx < limit {
+            true -> step_f(engine, step, idx, limit),
+            _ -> done()
+        }
+    }
+    machine step_f(engine: @mutable Engine, step: @UpStep, idx: u64, limit: u64)
+    requires idx < limit && limit <= 5u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit) {
+        free_page_staged(engine, step.freed[idx]);
+        loop_f(engine, step, idx + 1u64, limit)
+    }
+    machine done() reaches none {}
+}
+
+machine maybe_free_ov(engine: @mutable Engine, gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume, old_ov: u64) reaches none blocks? terminates? {
+    transition old_ov != 0u64 {
+        true -> blocks? free_overflow_chain(engine, gate, clock, vol, old_ov),
+        _ -> done()
+    }
+    machine done() reaches none {}
+}
+
 // Free every page in an old overflow chain in `staged.bitmap` (leaving committed.bitmap intact!).
 machine free_overflow_chain(engine: @mutable Engine, gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume, first_page: u64) reaches none blocks? terminates? {
     let pages: u64 = engine.staged.page_count;
@@ -1221,54 +1307,9 @@ reaches none blocks? terminates? {
     ) -> TxOutcome
     requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
     reaches none blocks? terminates? {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
-        transition a {
-            |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? store_replaced(
-                engine, gate, clock, vol, bp, slot, kc, old_b, step, page_index
-            )
-        }
-    }
-
-    machine store_replaced(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        bp: u64,
-        slot: u64,
-        kc: u64,
-        old_b: @[u8; 4096],
-        step: @mutable UpStep,
-        new_bp: u64
-    ) -> TxOutcome
-    requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
-    reaches none blocks? terminates? {
-        transition new_bp < |superblock|::MAX_PAGES {
-            true -> blocks? write_replaced(engine, gate, clock, vol, bp, slot, kc, old_b, step, new_bp),
-            _ -> (TxOutcome::Err { error: |error|::EngineError::Corrupt })
-        }
-    }
-
-    machine write_replaced(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        bp: u64,
-        slot: u64,
-        kc: u64,
-        old_b: @[u8; 4096],
-        step: @mutable UpStep,
-        new_bp: u64
-    ) -> TxOutcome
-    requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
-        && new_bp < |superblock|::MAX_PAGES
-    reaches none blocks? terminates? {
         let mutable nb: [u8; 4096];
         |branch|::branch_replace_child(old_b, kc, slot, step.left_page, @mutable nb);
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, new_bp, @nb);
-        free_page_staged(engine, bp);
-        step.is_split = false;
-        step.left_page = new_bp;
-        step.right_page = 0u64;
-        TxOutcome::Ok
+        blocks? commit_single_branch(engine, gate, clock, vol, bp, @nb, step)
     }
 
     machine insert_or_split(
@@ -1317,43 +1358,29 @@ reaches none blocks? terminates? {
         nb: @[u8; 4096],
         step: @mutable UpStep
     ) -> TxOutcome reaches none blocks? terminates? {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, bp, true, nb);
         transition a {
             |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? store_single_branch(engine, gate, clock, vol, bp, nb, page_index, step)
+            |superblock|::AllocOutcome::Page { page_index } -> finish_single_branch(bp, page_index, step)
         }
     }
 
-    machine store_single_branch(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        bp: u64,
-        nb: @[u8; 4096],
-        new_bp: u64,
-        step: @mutable UpStep
-    ) -> TxOutcome reaches none blocks? terminates? {
-        transition new_bp < |superblock|::MAX_PAGES {
-            true -> blocks? write_single_branch(engine, gate, clock, vol, bp, nb, new_bp, step),
-            _ -> (TxOutcome::Err { error: |error|::EngineError::Corrupt })
+    machine finish_single_branch(bp: u64, new_bp: u64, step: @mutable UpStep) -> TxOutcome reaches none {
+        transition new_bp == bp {
+            true -> mark_in_place(step),
+            _ -> mark_cow(bp, new_bp, step)
         }
-    }
-
-    machine write_single_branch(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        bp: u64,
-        nb: @[u8; 4096],
-        new_bp: u64,
-        step: @mutable UpStep
-    ) -> TxOutcome
-    requires new_bp < |superblock|::MAX_PAGES
-    reaches none blocks? terminates? {
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, new_bp, nb);
-        free_page_staged(engine, bp);
-        step.is_split = false;
-        step.left_page = new_bp;
-        step.right_page = 0u64;
-        TxOutcome::Ok
+        machine mark_in_place(step: @mutable UpStep) -> TxOutcome reaches none {
+            step.done_in_place = true;
+            TxOutcome::Ok
+        }
+        machine mark_cow(bp: u64, new_bp: u64, step: @mutable UpStep) -> TxOutcome reaches none {
+            record_freed(step, bp);
+            step.is_split = false;
+            step.left_page = new_bp;
+            step.right_page = 0u64;
+            TxOutcome::Ok
+        }
     }
 
     machine do_split_branch(
@@ -1366,74 +1393,44 @@ reaches none blocks? terminates? {
     ) -> TxOutcome
     requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
     reaches none blocks? terminates? {
-        let a1: |superblock|::AllocOutcome = alloc_page(engine);
-        transition a1 {
-            |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? alloc_second(
-                engine, gate, clock, vol, bp, slot, old_b, step, page_index
-            )
-        }
-    }
-
-    machine alloc_second(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        bp: u64,
-        slot: u64,
-        old_b: @[u8; 4096],
-        step: @mutable UpStep,
-        left_p: u64
-    ) -> TxOutcome
-    requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
-    reaches none blocks? terminates? {
-        let a2: |superblock|::AllocOutcome = alloc_page(engine);
-        transition a2 {
-            |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? store_split_branches(
-                engine, gate, clock, vol, bp, slot, old_b, step, left_p, page_index
-            )
-        }
-    }
-
-    machine store_split_branches(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        bp: u64,
-        slot: u64,
-        old_b: @[u8; 4096],
-        step: @mutable UpStep,
-        left_p: u64,
-        right_p: u64
-    ) -> TxOutcome
-    requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
-    reaches none blocks? terminates? {
-        transition left_p < |superblock|::MAX_PAGES && right_p < |superblock|::MAX_PAGES {
-            true -> blocks? write_split_branches(engine, gate, clock, vol, bp, slot, old_b, step, left_p, right_p),
-            _ -> (TxOutcome::Err { error: |error|::EngineError::Corrupt })
-        }
-    }
-
-    machine write_split_branches(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        bp: u64,
-        slot: u64,
-        old_b: @[u8; 4096],
-        step: @mutable UpStep,
-        left_p: u64,
-        right_p: u64
-    ) -> TxOutcome
-    requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
-        && left_p < |superblock|::MAX_PAGES && right_p < |superblock|::MAX_PAGES
-    reaches none blocks? terminates? {
         let mutable lb: [u8; 4096];
         let mutable rb: [u8; 4096];
         let sp: |branch|::BranchSplitOutcome = |branch|::branch_split_insert(
             old_b, slot, step.left_page, @step.sep_key, step.right_page, @mutable lb, @mutable rb
         );
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, left_p, @lb);
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, right_p, @rb);
-        free_page_staged(engine, bp);
+        let a1: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, @lb);
+        transition a1 {
+            |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
+            |superblock|::AllocOutcome::Page { page_index } -> blocks? write_right_branch(
+                engine, gate, clock, vol, bp, @rb, step, page_index, sp
+            )
+        }
+    }
+
+    machine write_right_branch(
+        engine: @mutable Engine,
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        bp: u64,
+        rb: @[u8; 4096],
+        step: @mutable UpStep,
+        left_p: u64,
+        sp: |branch|::BranchSplitOutcome
+    ) -> TxOutcome reaches none blocks? terminates? {
+        let a2: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, rb);
+        transition a2 {
+            |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
+            |superblock|::AllocOutcome::Page { page_index } -> finish_split_branch(bp, step, left_p, page_index, sp)
+        }
+    }
+
+    machine finish_split_branch(
+        bp: u64,
+        step: @mutable UpStep,
+        left_p: u64,
+        right_p: u64,
+        sp: |branch|::BranchSplitOutcome
+    ) -> TxOutcome reaches none {
+        record_freed(step, bp);
         transition sp {
             |branch|::BranchSplitOutcome::Split { promoted_key } -> set_split(step, left_p, promoted_key, right_p)
         }
@@ -1498,7 +1495,25 @@ reaches none blocks? terminates? {
         let res: TxOutcome = blocks? step_one_level(engine, gate, clock, vol, pages, bp, slot, step);
         transition res {
             TxOutcome::Err { error } -> (PropagateOutcome::Err { error: error }),
-            TxOutcome::Ok -> blocks? climb(engine, gate, clock, vol, pages, path, orig_depth, lvl, step)
+            TxOutcome::Ok -> blocks? after_level(engine, gate, clock, vol, pages, path, orig_depth, lvl, step)
+        }
+    }
+
+    machine after_level(
+        engine: @mutable Engine,
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        pages: u64,
+        path: @TreePath,
+        orig_depth: u64,
+        lvl: u64,
+        step: @mutable UpStep
+    ) -> PropagateOutcome
+    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        && lvl < MAX_TREE_DEPTH
+    reaches none blocks? terminates? {
+        transition step.done_in_place {
+            true -> (PropagateOutcome::Done { new_root: engine.staged.root_page }),
+            _ -> blocks? climb(engine, gate, clock, vol, pages, path, orig_depth, lvl, step)
         }
     }
 
@@ -1529,29 +1544,44 @@ reaches none blocks? terminates? {
     machine do_new_root(engine: @mutable Engine, gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume, step: @UpStep) -> PropagateOutcome
     requires step.sep_key.len <= |page|::MAX_KEY_BYTES
     reaches none blocks? terminates? {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
-        transition a {
-            |superblock|::AllocOutcome::Full -> (PropagateOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? store_root(gate, clock, vol, page_index, step)
-        }
-    }
-
-    machine store_root(gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume, page_index: u64, step: @UpStep) -> PropagateOutcome
-    requires step.sep_key.len <= |page|::MAX_KEY_BYTES
-    reaches none blocks? terminates? {
-        transition page_index < |superblock|::MAX_PAGES {
-            true -> blocks? write_root(gate, clock, vol, page_index, step),
-            _ -> (PropagateOutcome::Err { error: |error|::EngineError::Corrupt })
-        }
-    }
-
-    machine write_root(gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume, page_index: u64, step: @UpStep) -> PropagateOutcome
-    requires step.sep_key.len <= |page|::MAX_KEY_BYTES && page_index < |superblock|::MAX_PAGES
-    reaches none blocks? terminates? {
         let mutable rbuf: [u8; 4096];
         |branch|::branch_init_root(step.left_page, @step.sep_key, step.right_page, @mutable rbuf);
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, page_index, @rbuf);
-        PropagateOutcome::Done { new_root: page_index }
+        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, @rbuf);
+        transition a {
+            |superblock|::AllocOutcome::Full -> (PropagateOutcome::Err { error: |error|::EngineError::Capacity }),
+            |superblock|::AllocOutcome::Page { page_index } -> (PropagateOutcome::Done { new_root: page_index })
+        }
+    }
+}
+
+// Propagate a CoW step to root, then free superseded pages and any old overflow chain.
+machine finish_tree_update(
+    engine: @mutable Engine,
+    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    pages: u64,
+    path: @TreePath,
+    start_depth: u64,
+    step: @mutable UpStep,
+    old_ov: u64
+) -> TxOutcome
+requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+reaches none blocks? terminates? {
+    let prop: PropagateOutcome = blocks? propagate_up(engine, gate, clock, vol, pages, path, start_depth, step);
+    transition prop {
+        PropagateOutcome::Err { error } -> (TxOutcome::Err { error: error }),
+        PropagateOutcome::Done { new_root } -> blocks? commit_state(engine, gate, clock, vol, step, new_root, old_ov)
+    }
+    machine commit_state(
+        engine: @mutable Engine,
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        step: @UpStep,
+        new_root: u64,
+        old_ov: u64
+    ) -> TxOutcome reaches none blocks? terminates? {
+        flush_freed(engine, vol, step);
+        blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
+        engine.staged.root_page = new_root;
+        TxOutcome::Ok
     }
 }
 
@@ -1600,13 +1630,14 @@ public machine engine_put(
         |superblock|::superblock_copy(@mutable saved, @engine.staged);
         let res: PutOutcome = blocks? run_put(engine, gate, clock, vol, pages, key, val);
         transition res {
-            PutOutcome::Err { error } -> rollback_put(engine, @saved, error),
+            PutOutcome::Err { error } -> rollback_put(engine, vol, @saved, error),
             _ -> (res)
         }
     }
 
-    machine rollback_put(engine: @mutable Engine, saved: @|superblock|::Superblock, error: |error|::EngineError) -> PutOutcome reaches none {
+    machine rollback_put(engine: @mutable Engine, vol: @mutable |volume|::DiskVolume, saved: @|superblock|::Superblock, error: |error|::EngineError) -> PutOutcome reaches none {
         |superblock|::superblock_copy(@mutable engine.staged, saved);
+        |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
         PutOutcome::Err { error: error }
     }
 
@@ -1679,45 +1710,16 @@ public machine engine_put(
     requires key.length <= |page|::MAX_KEY_BYTES && desc.total_len <= |page|::MAX_VALUE_BYTES
         && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
     reaches none blocks? terminates? {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
-        transition a {
-            |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? store_first_leaf(engine, gate, clock, vol, key, val, desc, page_index)
-        }
-    }
-
-    machine store_first_leaf(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc,
-        page_index: u64
-    ) -> PutOutcome
-    requires key.length <= |page|::MAX_KEY_BYTES && desc.total_len <= |page|::MAX_VALUE_BYTES
-        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-    reaches none blocks? terminates? {
-        transition page_index < |superblock|::MAX_PAGES {
-            true -> blocks? write_first_leaf(engine, gate, clock, vol, key, val, desc, page_index),
-            _ -> (PutOutcome::Err { error: |error|::EngineError::Corrupt })
-        }
-    }
-
-    machine write_first_leaf(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc,
-        page_index: u64
-    ) -> PutOutcome
-    requires key.length <= |page|::MAX_KEY_BYTES && desc.total_len <= |page|::MAX_VALUE_BYTES
-        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-        && page_index < |superblock|::MAX_PAGES
-    reaches none blocks? terminates? {
         let mutable lbuf: [u8; 4096];
         |leaf|::leaf_init_single(key, desc, val, @mutable lbuf);
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, page_index, @lbuf);
+        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, @lbuf);
+        transition a {
+            |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
+            |superblock|::AllocOutcome::Page { page_index } -> finish_first_leaf(engine, page_index)
+        }
+    }
+
+    machine finish_first_leaf(engine: @mutable Engine, page_index: u64) -> PutOutcome reaches none {
         engine.staged.root_page = page_index;
         engine.staged.record_count = 1u64;
         PutOutcome::Inserted
@@ -1831,55 +1833,77 @@ public machine engine_put(
     ) -> PutOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none blocks? terminates? {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        transition !replaced && engine.staged.record_count >= 0xfffffffffffffffeu64 {
+            true -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
+            _ -> blocks? write_single_leaf(engine, gate, clock, vol, pages, path, new_leaf, replaced, old_ov)
+        }
+    }
+
+    machine write_single_leaf(
+        engine: @mutable Engine,
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        pages: u64,
+        path: @TreePath,
+        new_leaf: @[u8; 4096],
+        replaced: bool,
+        old_ov: u64
+    ) -> PutOutcome
+    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+    reaches none blocks? terminates? {
+        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, path.leaf_page, true, new_leaf);
         transition a {
             |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? store_single_leaf(
-                engine, gate, clock, vol, pages, path, new_leaf, page_index, replaced, old_ov
+            |superblock|::AllocOutcome::Page { page_index } -> blocks? after_single_leaf(
+                engine, gate, clock, vol, pages, path, page_index, replaced, old_ov
             )
         }
     }
 
-    machine store_single_leaf(
+    machine after_single_leaf(
         engine: @mutable Engine,
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        new_leaf: @[u8; 4096],
         new_p: u64,
         replaced: bool,
         old_ov: u64
     ) -> PutOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none blocks? terminates? {
-        transition new_p < |superblock|::MAX_PAGES {
-            true -> blocks? finish_single_leaf(engine, gate, clock, vol, pages, path, new_leaf, new_p, replaced, old_ov),
-            _ -> (PutOutcome::Err { error: |error|::EngineError::Corrupt })
+        transition new_p == path.leaf_page {
+            true -> blocks? finish_in_place(engine, gate, clock, vol, replaced, old_ov),
+            _ -> blocks? finish_cow(engine, gate, clock, vol, pages, path, new_p, replaced, old_ov)
         }
-    }
-
-    machine finish_single_leaf(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        path: @TreePath,
-        new_leaf: @[u8; 4096],
-        new_p: u64,
-        replaced: bool,
-        old_ov: u64
-    ) -> PutOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        && new_p < |superblock|::MAX_PAGES
-    reaches none blocks? terminates? {
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, new_p, new_leaf);
-        free_page_staged(engine, path.leaf_page);
-        blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
-        let mutable step: UpStep;
-        step.is_split = false;
-        step.left_page = new_p;
-        step.right_page = 0u64;
-        let prop: PropagateOutcome = blocks? propagate_up(engine, gate, clock, vol, pages, path, path.depth, @mutable step);
-        finish_propagate(engine, prop, replaced)
+        machine finish_in_place(
+            engine: @mutable Engine,
+            gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+            replaced: bool,
+            old_ov: u64
+        ) -> PutOutcome reaches none blocks? terminates? {
+            blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
+            finish_count(engine, replaced)
+        }
+        machine finish_cow(
+            engine: @mutable Engine,
+            gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+            pages: u64,
+            path: @TreePath,
+            new_p: u64,
+            replaced: bool,
+            old_ov: u64
+        ) -> PutOutcome
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        reaches none blocks? terminates? {
+            let mutable step: UpStep;
+            step.is_split = false;
+            step.done_in_place = false;
+            step.left_page = new_p;
+            step.right_page = 0u64;
+            step.freed_count = 0u64;
+            record_freed(@mutable step, path.leaf_page);
+            let res: TxOutcome = blocks? finish_tree_update(engine, gate, clock, vol, pages, path, path.depth, @mutable step, old_ov);
+            finish_tx_put(engine, res, replaced)
+        }
     }
 
     machine do_split_leaf(
@@ -1900,161 +1924,120 @@ public machine engine_put(
         && key.length <= |page|::MAX_KEY_BYTES && desc.total_len <= |page|::MAX_VALUE_BYTES
         && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
     reaches none blocks? terminates? {
-        let a1: |superblock|::AllocOutcome = alloc_page(engine);
-        transition a1 {
-            |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? alloc_right_leaf(
-                engine, gate, clock, vol, pages, path, old_leaf, ec, ub, key, val, desc, page_index
-            )
-        }
-    }
-
-    machine alloc_right_leaf(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        path: @TreePath,
-        old_leaf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
-        key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc,
-        left_p: u64
-    ) -> PutOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        && ec >= 1u64 && ec <= |leaf|::MAX_LEAF_ENTRIES
-        && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE
-        && key.length <= |page|::MAX_KEY_BYTES && desc.total_len <= |page|::MAX_VALUE_BYTES
-        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-    reaches none blocks? terminates? {
-        let a2: |superblock|::AllocOutcome = alloc_page(engine);
-        transition a2 {
-            |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? store_split_leaves(
-                engine, gate, clock, vol, pages, path, old_leaf, ec, ub, key, val, desc, left_p, page_index
-            )
-        }
-    }
-
-    machine store_split_leaves(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        path: @TreePath,
-        old_leaf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
-        key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc,
-        left_p: u64,
-        right_p: u64
-    ) -> PutOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        && ec >= 1u64 && ec <= |leaf|::MAX_LEAF_ENTRIES
-        && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE
-        && key.length <= |page|::MAX_KEY_BYTES && desc.total_len <= |page|::MAX_VALUE_BYTES
-        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-    reaches none blocks? terminates? {
-        transition left_p < |superblock|::MAX_PAGES && right_p < |superblock|::MAX_PAGES {
-            true -> blocks? write_split_leaves(engine, gate, clock, vol, pages, path, old_leaf, ec, ub, key, val, desc, left_p, right_p),
-            _ -> (PutOutcome::Err { error: |error|::EngineError::Corrupt })
-        }
-    }
-
-    machine write_split_leaves(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        path: @TreePath,
-        old_leaf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
-        key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc,
-        left_p: u64,
-        right_p: u64
-    ) -> PutOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        && ec >= 1u64 && ec <= |leaf|::MAX_LEAF_ENTRIES
-        && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE
-        && key.length <= |page|::MAX_KEY_BYTES && desc.total_len <= |page|::MAX_VALUE_BYTES
-        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
-        && left_p < |superblock|::MAX_PAGES && right_p < |superblock|::MAX_PAGES
-    reaches none blocks? terminates? {
         let mutable ll: [u8; 4096];
         let mutable rl: [u8; 4096];
         let sp: |leaf|::LeafSplitOutcome = |leaf|::leaf_split_upsert(old_leaf, ec, ub, key, desc, val, @mutable ll, @mutable rl);
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, left_p, @ll);
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, right_p, @rl);
-        free_page_staged(engine, path.leaf_page);
         transition sp {
-            |leaf|::LeafSplitOutcome::Split { sep_key, replaced, old_overflow_page } -> blocks? after_leaf_split(
-                engine, gate, clock, vol, pages, path, left_p, right_p, sep_key, replaced, old_overflow_page
+            |leaf|::LeafSplitOutcome::Split { sep_key, replaced, old_overflow_page } -> blocks? alloc_left_leaf(
+                engine, gate, clock, vol, pages, path, @ll, @rl, sep_key, replaced, old_overflow_page
             )
         }
     }
 
-    machine after_leaf_split(
+    machine alloc_left_leaf(
         engine: @mutable Engine,
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        left_p: u64,
-        right_p: u64,
+        ll: @[u8; 4096],
+        rl: @[u8; 4096],
         sep_key: |page|::KeyBuf,
         replaced: bool,
         old_ov: u64
     ) -> PutOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none blocks? terminates? {
-        blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
-        let mutable step: UpStep;
-        step.is_split = true;
-        step.left_page = left_p;
-        step.sep_key = sep_key;
-        step.right_page = right_p;
-        let prop: PropagateOutcome = blocks? propagate_up(engine, gate, clock, vol, pages, path, path.depth, @mutable step);
-        finish_propagate(engine, prop, replaced)
-    }
-
-    machine maybe_free_ov(engine: @mutable Engine, gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume, old_ov: u64) reaches none blocks? terminates? {
-        transition old_ov != 0u64 {
-            true -> blocks? free_overflow_chain(engine, gate, clock, vol, old_ov),
-            _ -> done()
+        transition !replaced && engine.staged.record_count >= 0xfffffffffffffffeu64 {
+            true -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
+            _ -> blocks? write_pair(engine, gate, clock, vol, pages, path, ll, rl, sep_key, replaced, old_ov)
         }
-        machine done() reaches none {}
-    }
-
-    machine finish_propagate(engine: @mutable Engine, prop: PropagateOutcome, replaced: bool) -> PutOutcome reaches none {
-        transition prop {
-            PropagateOutcome::Err { error } -> (PutOutcome::Err { error: error }),
-            PropagateOutcome::Done { new_root } -> set_root_and_count(engine, new_root, replaced)
+        machine write_pair(
+            engine: @mutable Engine,
+            gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+            pages: u64,
+            path: @TreePath,
+            ll: @[u8; 4096],
+            rl: @[u8; 4096],
+            sep_key: |page|::KeyBuf,
+            replaced: bool,
+            old_ov: u64
+        ) -> PutOutcome
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        reaches none blocks? terminates? {
+            let a1: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, ll);
+            transition a1 {
+                |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
+                |superblock|::AllocOutcome::Page { page_index } -> blocks? write_right(
+                    engine, gate, clock, vol, pages, path, rl, page_index, sep_key, replaced, old_ov
+                )
+            }
+        }
+        machine write_right(
+            engine: @mutable Engine,
+            gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+            pages: u64,
+            path: @TreePath,
+            rl: @[u8; 4096],
+            left_p: u64,
+            sep_key: |page|::KeyBuf,
+            replaced: bool,
+            old_ov: u64
+        ) -> PutOutcome
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        reaches none blocks? terminates? {
+            let a2: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, rl);
+            transition a2 {
+                |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
+                |superblock|::AllocOutcome::Page { page_index } -> blocks? prop_split(
+                    engine, gate, clock, vol, pages, path, left_p, page_index, sep_key, replaced, old_ov
+                )
+            }
+        }
+        machine prop_split(
+            engine: @mutable Engine,
+            gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+            pages: u64,
+            path: @TreePath,
+            left_p: u64,
+            right_p: u64,
+            sep_key: |page|::KeyBuf,
+            replaced: bool,
+            old_ov: u64
+        ) -> PutOutcome
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        reaches none blocks? terminates? {
+            let mutable step: UpStep;
+            step.is_split = true;
+            step.done_in_place = false;
+            step.left_page = left_p;
+            step.sep_key = sep_key;
+            step.right_page = right_p;
+            step.freed_count = 0u64;
+            record_freed(@mutable step, path.leaf_page);
+            let res: TxOutcome = blocks? finish_tree_update(engine, gate, clock, vol, pages, path, path.depth, @mutable step, old_ov);
+            finish_tx_put(engine, res, replaced)
         }
     }
 
-    machine set_root_and_count(engine: @mutable Engine, new_root: u64, replaced: bool) -> PutOutcome reaches none {
-        engine.staged.root_page = new_root;
-        transition replaced {
-            true -> (PutOutcome::Replaced),
-            _ -> inc_count(engine)
+    machine finish_tx_put(engine: @mutable Engine, res: TxOutcome, replaced: bool) -> PutOutcome reaches none {
+        transition res {
+            TxOutcome::Err { error } -> (PutOutcome::Err { error: error }),
+            TxOutcome::Ok -> finish_count(engine, replaced)
         }
     }
 
-    machine inc_count(engine: @mutable Engine) -> PutOutcome reaches none {
-        transition engine.staged.record_count < 0xfffffffffffffffeu64 {
-            true -> do_inc(engine),
+    machine finish_count(engine: @mutable Engine, replaced: bool) -> PutOutcome reaches none {
+        transition {
+            replaced -> (PutOutcome::Replaced),
+            engine.staged.record_count < 0xfffffffffffffffeu64 -> do_inc(engine),
             _ -> (PutOutcome::Err { error: |error|::EngineError::Capacity })
         }
-    }
-
-    machine do_inc(engine: @mutable Engine) -> PutOutcome
-    requires engine.staged.record_count < 0xfffffffffffffffeu64
-    reaches none {
-        engine.staged.record_count = engine.staged.record_count + 1u64;
-        PutOutcome::Inserted
+        machine do_inc(engine: @mutable Engine) -> PutOutcome
+        requires engine.staged.record_count < 0xfffffffffffffffeu64
+        reaches none {
+            engine.staged.record_count = engine.staged.record_count + 1u64;
+            PutOutcome::Inserted
+        }
     }
 }
 
@@ -2070,6 +2053,7 @@ public machine engine_remove(
         key.length > |page|::MAX_KEY_BYTES -> (RemoveOutcome::Err { error: |error|::EngineError::Invalid }),
         pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt }),
         engine.staged.root_page == 0u64 -> (RemoveOutcome::NotFound),
+        engine.staged.record_count == 0u64 -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt }),
         _ -> blocks? check_backing(engine, gate, clock, vol, pages, key)
     }
 
@@ -2091,13 +2075,14 @@ public machine engine_remove(
         |superblock|::superblock_copy(@mutable saved, @engine.staged);
         let res: RemoveOutcome = blocks? run_remove(engine, gate, clock, vol, pages, key);
         transition res {
-            RemoveOutcome::Err { error } -> rollback_rm(engine, @saved, error),
+            RemoveOutcome::Err { error } -> rollback_rm(engine, vol, @saved, error),
             _ -> (res)
         }
     }
 
-    machine rollback_rm(engine: @mutable Engine, saved: @|superblock|::Superblock, error: |error|::EngineError) -> RemoveOutcome reaches none {
+    machine rollback_rm(engine: @mutable Engine, vol: @mutable |volume|::DiskVolume, saved: @|superblock|::Superblock, error: |error|::EngineError) -> RemoveOutcome reaches none {
         |superblock|::superblock_copy(@mutable engine.staged, saved);
+        |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
         RemoveOutcome::Err { error: error }
     }
 
@@ -2189,14 +2174,6 @@ public machine engine_remove(
         }
     }
 
-    machine maybe_free_ov(engine: @mutable Engine, gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume, old_ov: u64) reaches none blocks? terminates? {
-        transition old_ov != 0u64 {
-            true -> blocks? free_overflow_chain(engine, gate, clock, vol, old_ov),
-            _ -> done()
-        }
-        machine done() reaches none {}
-    }
-
     machine replace_nonempty_leaf(
         engine: @mutable Engine,
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
@@ -2207,53 +2184,57 @@ public machine engine_remove(
     ) -> RemoveOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none blocks? terminates? {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, path.leaf_page, true, new_leaf);
         transition a {
             |superblock|::AllocOutcome::Full -> (RemoveOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? store_rm_leaf(
-                engine, gate, clock, vol, pages, path, new_leaf, page_index, old_ov
+            |superblock|::AllocOutcome::Page { page_index } -> blocks? after_rm_leaf(
+                engine, gate, clock, vol, pages, path, page_index, old_ov
             )
         }
     }
 
-    machine store_rm_leaf(
+    machine after_rm_leaf(
         engine: @mutable Engine,
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        new_leaf: @[u8; 4096],
         new_p: u64,
         old_ov: u64
     ) -> RemoveOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none blocks? terminates? {
-        transition new_p < |superblock|::MAX_PAGES {
-            true -> blocks? finish_rm_leaf(engine, gate, clock, vol, pages, path, new_leaf, new_p, old_ov),
-            _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
+        transition new_p == path.leaf_page {
+            true -> blocks? finish_in_place(engine, gate, clock, vol, old_ov),
+            _ -> blocks? propagate_rm_leaf(engine, gate, clock, vol, pages, path, new_p, old_ov)
         }
-    }
-
-    machine finish_rm_leaf(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        path: @TreePath,
-        new_leaf: @[u8; 4096],
-        new_p: u64,
-        old_ov: u64
-    ) -> RemoveOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        && new_p < |superblock|::MAX_PAGES
-    reaches none blocks? terminates? {
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, new_p, new_leaf);
-        free_page_staged(engine, path.leaf_page);
-        blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
-        let mutable step: UpStep;
-        step.is_split = false;
-        step.left_page = new_p;
-        step.right_page = 0u64;
-        let prop: PropagateOutcome = blocks? propagate_up(engine, gate, clock, vol, pages, path, path.depth, @mutable step);
-        finish_rm_prop(engine, prop)
+        machine finish_in_place(
+            engine: @mutable Engine,
+            gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+            old_ov: u64
+        ) -> RemoveOutcome reaches none blocks? terminates? {
+            blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
+            dec_count_only(engine)
+        }
+        machine propagate_rm_leaf(
+            engine: @mutable Engine,
+            gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+            pages: u64,
+            path: @TreePath,
+            new_p: u64,
+            old_ov: u64
+        ) -> RemoveOutcome
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        reaches none blocks? terminates? {
+            let mutable step: UpStep;
+            step.is_split = false;
+            step.done_in_place = false;
+            step.left_page = new_p;
+            step.right_page = 0u64;
+            step.freed_count = 0u64;
+            record_freed(@mutable step, path.leaf_page);
+            let res: TxOutcome = blocks? finish_tree_update(engine, gate, clock, vol, pages, path, path.depth, @mutable step, old_ov);
+            finish_tx_rm(engine, res)
+        }
     }
 
     machine prune_empty_leaf(
@@ -2265,33 +2246,25 @@ public machine engine_remove(
     ) -> RemoveOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none blocks? terminates? {
-        free_page_staged(engine, path.leaf_page);
-        blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
-        transition path.depth == 0u64 {
-            true -> clear_tree(engine),
-            _ -> blocks? check_prune_parent(engine, gate, clock, vol, pages, path)
+        transition {
+            path.depth == 0u64 -> blocks? clear_tree(engine, gate, clock, vol, path.leaf_page, old_ov),
+            path.depth <= MAX_TREE_DEPTH -> blocks? prune_parent(engine, gate, clock, vol, pages, path, path.depth - 1u64, old_ov),
+            _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
 
-    machine clear_tree(engine: @mutable Engine) -> RemoveOutcome reaches none {
+    machine clear_tree(
+        engine: @mutable Engine,
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        leaf_page: u64,
+        old_ov: u64
+    ) -> RemoveOutcome reaches none blocks? terminates? {
+        free_page_staged(engine, leaf_page);
+        |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
+        blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
         engine.staged.root_page = 0u64;
         engine.staged.record_count = 0u64;
         RemoveOutcome::Removed
-    }
-
-    machine check_prune_parent(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        path: @TreePath
-    ) -> RemoveOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        && path.depth >= 1u64
-    reaches none blocks? terminates? {
-        transition path.depth <= MAX_TREE_DEPTH {
-            true -> blocks? prune_parent(engine, gate, clock, vol, pages, path, path.depth - 1u64),
-            _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
-        }
     }
 
     machine prune_parent(
@@ -2299,7 +2272,8 @@ public machine engine_remove(
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        lvl: u64
+        lvl: u64,
+        old_ov: u64
     ) -> RemoveOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && lvl < MAX_TREE_DEPTH
@@ -2307,7 +2281,7 @@ public machine engine_remove(
         let bp: u64 = path.branch_pages[lvl];
         let slot: u64 = path.child_slots[lvl];
         transition bp >= 2u64 && bp < pages {
-            true -> blocks? load_prune_parent(engine, gate, clock, vol, pages, path, lvl, bp, slot),
+            true -> blocks? load_prune_parent(engine, gate, clock, vol, pages, path, lvl, bp, slot, old_ov),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -2319,7 +2293,8 @@ public machine engine_remove(
         path: @TreePath,
         lvl: u64,
         bp: u64,
-        slot: u64
+        slot: u64,
+        old_ov: u64
     ) -> RemoveOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && bp >= 2u64 && bp < pages && lvl < MAX_TREE_DEPTH
@@ -2331,7 +2306,7 @@ public machine engine_remove(
         transition v {
             |branch|::BranchValidateOutcome::Err { error } -> (RemoveOutcome::Err { error: error }),
             |branch|::BranchValidateOutcome::Valid { key_count } -> blocks? do_prune(
-                engine, gate, clock, vol, pages, path, lvl, bp, slot, key_count, @old_b
+                engine, gate, clock, vol, pages, path, lvl, bp, slot, key_count, @old_b, old_ov
             )
         }
     }
@@ -2345,13 +2320,14 @@ public machine engine_remove(
         bp: u64,
         slot: u64,
         kc: u64,
-        old_b: @[u8; 4096]
+        old_b: @[u8; 4096],
+        old_ov: u64
     ) -> RemoveOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && lvl < MAX_TREE_DEPTH
     reaches none blocks? terminates? {
         transition kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc {
-            true -> blocks? run_branch_rm(engine, gate, clock, vol, pages, path, lvl, bp, slot, kc, old_b),
+            true -> blocks? run_branch_rm(engine, gate, clock, vol, pages, path, lvl, bp, slot, kc, old_b, old_ov),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -2365,7 +2341,8 @@ public machine engine_remove(
         bp: u64,
         slot: u64,
         kc: u64,
-        old_b: @[u8; 4096]
+        old_b: @[u8; 4096],
+        old_ov: u64
     ) -> RemoveOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         && lvl < MAX_TREE_DEPTH && kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
@@ -2373,33 +2350,13 @@ public machine engine_remove(
         let mutable nb: [u8; 4096];
         let br: |branch|::BranchRemoveOutcome = |branch|::branch_remove_child(old_b, kc, slot, @mutable nb);
         transition br {
-            |branch|::BranchRemoveOutcome::Collapsed { sole_child } -> blocks? collapse_branch(
-                engine, gate, clock, vol, pages, path, lvl, bp, sole_child
+            |branch|::BranchRemoveOutcome::Collapsed { sole_child } -> blocks? propagate_pruned(
+                engine, gate, clock, vol, pages, path, lvl, bp, sole_child, old_ov
             ),
             |branch|::BranchRemoveOutcome::Updated -> blocks? commit_pruned_branch(
-                engine, gate, clock, vol, pages, path, lvl, bp, @nb
+                engine, gate, clock, vol, pages, path, lvl, bp, @nb, old_ov
             )
         }
-    }
-
-    machine collapse_branch(
-        engine: @mutable Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        path: @TreePath,
-        lvl: u64,
-        bp: u64,
-        sole_child: u64
-    ) -> RemoveOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-    reaches none blocks? terminates? {
-        free_page_staged(engine, bp);
-        let mutable step: UpStep;
-        step.is_split = false;
-        step.left_page = sole_child;
-        step.right_page = 0u64;
-        let prop: PropagateOutcome = blocks? propagate_up(engine, gate, clock, vol, pages, path, lvl, @mutable step);
-        finish_rm_prop(engine, prop)
     }
 
     machine commit_pruned_branch(
@@ -2409,79 +2366,91 @@ public machine engine_remove(
         path: @TreePath,
         lvl: u64,
         bp: u64,
-        nb: @[u8; 4096]
+        nb: @[u8; 4096],
+        old_ov: u64
     ) -> RemoveOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none blocks? terminates? {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, bp, true, nb);
         transition a {
             |superblock|::AllocOutcome::Full -> (RemoveOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? store_pruned(
-                engine, gate, clock, vol, pages, path, lvl, bp, nb, page_index
+            |superblock|::AllocOutcome::Page { page_index } -> blocks? after_pruned_branch(
+                engine, gate, clock, vol, pages, path, lvl, bp, page_index, old_ov
             )
         }
     }
 
-    machine store_pruned(
+    machine after_pruned_branch(
         engine: @mutable Engine,
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
         bp: u64,
-        nb: @[u8; 4096],
-        new_bp: u64
+        new_bp: u64,
+        old_ov: u64
     ) -> RemoveOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     reaches none blocks? terminates? {
-        transition new_bp < |superblock|::MAX_PAGES {
-            true -> blocks? write_pruned(engine, gate, clock, vol, pages, path, lvl, bp, nb, new_bp),
-            _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
+        transition new_bp == bp {
+            true -> blocks? finish_in_place_prune(engine, gate, clock, vol, path.leaf_page, old_ov),
+            _ -> blocks? propagate_pruned(engine, gate, clock, vol, pages, path, lvl, bp, new_bp, old_ov)
         }
     }
 
-    machine write_pruned(
+    machine finish_in_place_prune(
+        engine: @mutable Engine,
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        leaf_page: u64,
+        old_ov: u64
+    ) -> RemoveOutcome reaches none blocks? terminates? {
+        free_page_staged(engine, leaf_page);
+        |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
+        blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
+        dec_count_only(engine)
+    }
+
+    machine propagate_pruned(
         engine: @mutable Engine,
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
         lvl: u64,
         bp: u64,
-        nb: @[u8; 4096],
-        new_bp: u64
+        next_child: u64,
+        old_ov: u64
     ) -> RemoveOutcome
     requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
-        && new_bp < |superblock|::MAX_PAGES
     reaches none blocks? terminates? {
-        _ = blocks? |volume|::vol_write_page(gate, clock, vol, new_bp, nb);
-        free_page_staged(engine, bp);
         let mutable step: UpStep;
         step.is_split = false;
-        step.left_page = new_bp;
+        step.done_in_place = false;
+        step.left_page = next_child;
         step.right_page = 0u64;
-        let prop: PropagateOutcome = blocks? propagate_up(engine, gate, clock, vol, pages, path, lvl, @mutable step);
-        finish_rm_prop(engine, prop)
+        step.freed_count = 0u64;
+        record_freed(@mutable step, path.leaf_page);
+        record_freed(@mutable step, bp);
+        let res: TxOutcome = blocks? finish_tree_update(engine, gate, clock, vol, pages, path, lvl, @mutable step, old_ov);
+        finish_tx_rm(engine, res)
     }
 
-    machine finish_rm_prop(engine: @mutable Engine, prop: PropagateOutcome) -> RemoveOutcome reaches none {
-        transition prop {
-            PropagateOutcome::Err { error } -> (RemoveOutcome::Err { error: error }),
-            PropagateOutcome::Done { new_root } -> dec_count(engine, new_root)
+    machine finish_tx_rm(engine: @mutable Engine, res: TxOutcome) -> RemoveOutcome reaches none {
+        transition res {
+            TxOutcome::Err { error } -> (RemoveOutcome::Err { error: error }),
+            TxOutcome::Ok -> dec_count_only(engine)
         }
     }
 
-    machine dec_count(engine: @mutable Engine, new_root: u64) -> RemoveOutcome reaches none {
-        engine.staged.root_page = new_root;
+    machine dec_count_only(engine: @mutable Engine) -> RemoveOutcome reaches none {
         transition engine.staged.record_count >= 1u64 {
             true -> do_dec(engine),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
-    }
-
-    machine do_dec(engine: @mutable Engine) -> RemoveOutcome
-    requires engine.staged.record_count >= 1u64
-    reaches none {
-        engine.staged.record_count = engine.staged.record_count - 1u64;
-        RemoveOutcome::Removed
+        machine do_dec(engine: @mutable Engine) -> RemoveOutcome
+        requires engine.staged.record_count >= 1u64
+        reaches none {
+            engine.staged.record_count = engine.staged.record_count - 1u64;
+            RemoveOutcome::Removed
+        }
     }
 }

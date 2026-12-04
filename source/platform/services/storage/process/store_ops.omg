@@ -71,6 +71,22 @@ public machine map_engine_err(e: |eng_err|::EngineError) -> |error|::StoreError 
     }
 }
 
+public machine abort_unit(engine: @mutable |eng|::Engine, vol: @mutable |volume|::DiskVolume, error: |error|::StoreError) -> UnitOutcome reaches none {
+    _ = |eng|::engine_abort(engine, vol);
+    UnitOutcome::Err { error: error }
+}
+
+public machine commit_unit(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume
+) -> UnitOutcome reaches none blocks? terminates? {
+    let r: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
+    transition r {
+        |eng|::TxOutcome::Ok -> (UnitOutcome::Ok),
+        |eng|::TxOutcome::Err { error } -> (UnitOutcome::Err { error: |error|::StoreError::Engine })
+    }
+}
+
 public machine put_u64_be_slice(out: @mutable [u8], offset: u64, value: u64)
 requires out.length >= 8u64 && offset <= out.length - 8u64 && offset <= 0xfffffffffffffff7u64
 reaches none {
@@ -245,33 +261,32 @@ public machine write_quota(
     }
 }
 
-// Insert a fixed-size structural record, charging it only on first creation.
-public machine ensure_record(
+public machine put_record(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    key: @[u8],
+    bytes: @[u8]
+) -> UnitOutcome reaches none blocks? terminates? {
+    let r: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, key, bytes);
+    transition r {
+        |eng|::PutOutcome::Inserted -> (UnitOutcome::Ok),
+        |eng|::PutOutcome::Replaced -> (UnitOutcome::Ok),
+        |eng|::PutOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
+    }
+}
+
+public machine charge_and_put_record(
     engine: @mutable |eng|::Engine,
     gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
     key: @[u8],
     bytes: @[u8],
     charged: @mutable Charged
 ) -> UnitOutcome reaches none blocks? terminates? {
-    let existing: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, key);
-    transition existing {
-        |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> blocks? put_now(engine, gate, clock, vol, key, bytes),
-        |eng|::GetOutcome::NotFound -> blocks? charge_and_put(engine, gate, clock, vol, key, bytes, charged)
-    }
-    machine charge_and_put(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        key: @[u8],
-        bytes: @[u8],
-        charged: @mutable Charged
-    ) -> UnitOutcome reaches none blocks? terminates? {
-        let kl: u64 = key.length;
-        let bl: u64 = bytes.length;
-        transition kl > 0xffffffffffffffffu64 - bl {
-            true -> (UnitOutcome::Err { error: |error|::StoreError::Capacity }),
-            _ -> blocks? apply_charge(engine, gate, clock, vol, key, bytes, charged, kl + bl)
-        }
+    let kl: u64 = key.length;
+    let bl: u64 = bytes.length;
+    transition kl > 0xffffffffffffffffu64 - bl {
+        true -> (UnitOutcome::Err { error: |error|::StoreError::Capacity }),
+        _ -> blocks? apply_charge(engine, gate, clock, vol, key, bytes, charged, kl + bl)
     }
     machine apply_charge(
         engine: @mutable |eng|::Engine,
@@ -296,20 +311,23 @@ public machine ensure_record(
         next: u64
     ) -> UnitOutcome reaches none blocks? terminates? {
         charged.bytes = next;
-        blocks? put_now(engine, gate, clock, vol, key, bytes)
+        blocks? put_record(engine, gate, clock, vol, key, bytes)
     }
-    machine put_now(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        key: @[u8],
-        bytes: @[u8]
-    ) -> UnitOutcome reaches none blocks? terminates? {
-        let r: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, key, bytes);
-        transition r {
-            |eng|::PutOutcome::Inserted -> (UnitOutcome::Ok),
-            |eng|::PutOutcome::Replaced -> (UnitOutcome::Ok),
-            |eng|::PutOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
-        }
+}
+
+// Insert a fixed-size structural record, charging it only on first creation.
+public machine ensure_record(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    key: @[u8],
+    bytes: @[u8],
+    charged: @mutable Charged
+) -> UnitOutcome reaches none blocks? terminates? {
+    let existing: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, key);
+    transition existing {
+        |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> blocks? put_record(engine, gate, clock, vol, key, bytes),
+        |eng|::GetOutcome::NotFound -> blocks? charge_and_put_record(engine, gate, clock, vol, key, bytes, charged)
     }
 }
 
@@ -329,7 +347,7 @@ reaches none blocks? terminates? {
     transition existing {
         |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
         |eng|::GetOutcome::Found { len } -> blocks? verify_same(engine, gate, clock, vol, key, bytes, len, scratch),
-        |eng|::GetOutcome::NotFound -> blocks? charge_and_put(engine, gate, clock, vol, key, bytes, charged)
+        |eng|::GetOutcome::NotFound -> blocks? charge_and_put_record(engine, gate, clock, vol, key, bytes, charged)
     }
     machine verify_same(
         engine: @|eng|::Engine,
@@ -367,50 +385,6 @@ reaches none blocks? terminates? {
         transition len == bl && slices_equal(got, expected) {
             true -> (UnitOutcome::Ok),
             _ -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt })
-        }
-    }
-    machine charge_and_put(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        key: @[u8],
-        bytes: @[u8],
-        charged: @mutable Charged
-    ) -> UnitOutcome reaches none blocks? terminates? {
-        let kl: u64 = key.length;
-        let bl: u64 = bytes.length;
-        transition kl > 0xffffffffffffffffu64 - bl {
-            true -> (UnitOutcome::Err { error: |error|::StoreError::Capacity }),
-            _ -> blocks? apply_charge(engine, gate, clock, vol, key, bytes, charged, kl + bl)
-        }
-    }
-    machine apply_charge(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        key: @[u8],
-        bytes: @[u8],
-        acc: @mutable Charged,
-        delta: u64
-    ) -> UnitOutcome reaches none blocks? terminates? {
-        let q: |records|::QuotaOutcome = |records|::charge_quota(acc.bytes, delta);
-        transition q {
-            |records|::QuotaOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-            |records|::QuotaOutcome::Updated { charged } -> blocks? do_put(engine, gate, clock, vol, key, bytes, acc, charged)
-        }
-    }
-    machine do_put(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        key: @[u8],
-        bytes: @[u8],
-        charged: @mutable Charged,
-        next: u64
-    ) -> UnitOutcome reaches none blocks? terminates? {
-        charged.bytes = next;
-        let r: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, key, bytes);
-        transition r {
-            |eng|::PutOutcome::Inserted -> (UnitOutcome::Ok),
-            |eng|::PutOutcome::Replaced -> (UnitOutcome::Ok),
-            |eng|::PutOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
         }
     }
 }
