@@ -8,6 +8,43 @@ tables, stacks, and context. This qualifies a single-CPU kernel boot milestone;
 scheduling, persistent kernel mappings, a desktop, SMP, and real hardware are
 still unfinished.
 
+## Direct `uefi_x86_64::PhysicalEntry` on current Omega, 2026-12-04 UTC
+
+Omega `5c002ccf75663b89d55b87967f5bd4f639aa236d` (including `CathedralOS/Omega#8492`)
+built the migrated [firmware-arrival fixture](../../tools/boot-harness/firmware-arrival/main.omg)
+bound directly to `uefi_x86_64::PhysicalEntry` (no `UefiPhysicalEntry` adapter or dummy
+`ProgramEntry` continuation) as a 4,096-byte x86-64 PE32+ EFI application (SHA-256:
+`9d1d47aea52e616fd713ef6d6232876e214ac1485a864e89568e5d7d41c78fc6`).
+QEMU 11.0.50 booted that image on Q35 with one CPU using OVMF (code SHA-256:
+`33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a`).
+
+`efi_main` received `EfiBootSession in Active` and `@EfiSystemTable in FirmwareArrival`,
+validated the System Table header, revision, CRC, and nonzero `boot_services` and
+`console_out` pointers, and consumed the linear session via `return_to_firmware` into
+`EfiReturn in PreExitReturn`. OVMF reported the expected `EFI_NOT_READY` status for the
+booted disk:
+
+```text
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: failed to start Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0): Not Ready
+```
+
+All eight hosted boot policy fixtures (`tools/boot-harness/policy_test.py`) also passed
+both Psi (`Psi exit 0`) and native `windows_x86_64` execution on the same compiler.
+
+Migrating the full 18-milestone + 8-timer-wake boot kernel in `source/kernel/boot/uefi/`
+onto `uefi_x86_64::PhysicalEntry` remains blocked on Omega's ratified
+`FREESTANDING-TABLE-VIEWS` work (`CathedralOS/Omega#8537`) to turn `system_table.console_out`
+and `system_table.boot_services` into checked views accepted by `FunctionFieldBinding`:
+
+- Stage 05 placed accessors currently reject observing `address` function-pointer fields
+  (`placed accessor scalar has no fixed width`) and nested `CLayout<EfiTableHeader>`
+  fields under `FieldAccess::External` (`placed structural value requires stable storage`),
+  while `|access|::view_extent` rejects observation-free `AccessPlan` views.
+- Native binding verification (`function_field.rs::check_table_issuers`) does not yet
+  trace `FunctionFieldBinding` table provenance through `|access|::view_extent` over a
+  domain-gated `Extent in Granted` derived from `EfiSystemTable in FirmwareArrival`.
+
 ## Physical entry on current Omega, 2026-11-28 UTC
 
 Omega `115110a7f27762f672e95686aca36d03cfb464f6` built the
