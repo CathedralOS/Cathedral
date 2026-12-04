@@ -62,7 +62,6 @@ def run(args):
                * (ROOT / 'source/distribution/lab/database').rglob('*.omg'),
                * (ROOT / 'source/platform/drivers/ata-pio').rglob('*.omg'),
                * (ROOT / 'source/platform/libraries/storage-engine/disk').rglob('*.omg'),
-               * (ROOT / 'source-rs/platform/libraries/user-heap').glob('*.rs'),
                * (ROOT / 'source-rs/platform/libraries/storage-volume').rglob('*.rs')]
     context = {'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                'release': args.release,

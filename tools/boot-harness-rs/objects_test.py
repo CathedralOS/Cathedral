@@ -82,7 +82,6 @@ def run(args):
                * (ROOT / 'source/distribution/lab/objects').rglob('*.omg'),
                * (ROOT / 'source/platform/drivers/ata-pio').rglob('*.omg'),
                * (ROOT / 'source/platform/libraries/storage-engine/disk').rglob('*.omg'),
-               * (ROOT / 'source-rs/platform/libraries/user-heap').glob('*.rs'),
                * (ROOT / 'source-rs/platform/libraries/storage-volume').rglob('*.rs'),
                * (ROOT / 'source-rs/platform/libraries/content-layout').rglob('*.rs'),
                * (ROOT / 'source-rs/platform/libraries/database-objects').rglob('*.rs'),

@@ -5,16 +5,6 @@ mod admission;
 mod connection;
 mod delivery;
 mod notifications;
-#[cfg(feature = "omega-background")]
-mod omega_background;
-#[cfg(feature = "omega-chooser")]
-mod omega_chooser;
-#[cfg(feature = "omega-colors")]
-mod omega_colors;
-#[cfg(feature = "omega-notes")]
-mod omega_notes;
-#[cfg(feature = "omega-peer")]
-mod omega_peer;
 mod replies;
 mod resources;
 mod scenario;
@@ -31,26 +21,6 @@ use cathedral_user_runtime::{
 };
 cathedral_user_runtime::entry_with_environment!(main);
 fn main(role: u64, mode: u64, environment: cathedral_user_runtime::task::Environment) -> u64 {
-    #[cfg(feature = "omega-chooser")]
-    if role == 0 {
-        return omega_chooser::run();
-    }
-    #[cfg(feature = "omega-notes")]
-    if role == 0 {
-        return omega_notes::run();
-    }
-    #[cfg(feature = "omega-colors")]
-    if role == 0 {
-        return omega_colors::run();
-    }
-    #[cfg(feature = "omega-background")]
-    if role == 0 {
-        return omega_background::run();
-    }
-    #[cfg(feature = "omega-peer")]
-    if role <= 1 {
-        return omega_peer::run(role, mode, environment);
-    }
     if role != 0 && (50..=103).contains(&mode) {
         return connection::worker(mode, environment);
     }

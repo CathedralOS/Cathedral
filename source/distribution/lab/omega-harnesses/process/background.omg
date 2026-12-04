@@ -1,0 +1,314 @@
+// Pure-Omega harness replacing source-rs/distribution/lab/channels/omega_background/background.rs.
+// Hold a real Background broker request while querying its installed owner link.
+// A presentation dependency must not prevent the app from answering safe-close.
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/ipc/main.omg as ipc_main;
+use {runtime}/notification/main.omg as notif_main;
+use {runtime}/task/main.omg as task_main;
+use {runtime}/connection/main.omg as conn_main;
+use {runtime}/connection/call.omg as conn_call;
+use {runtime}/server/main.omg as server_main;
+use {protocol}/services.omg;
+use {matrix_contracts}/matrix.omg;
+use common.omg;
+
+const SUITE: u64 = 1u64;
+
+data OwnerState [copy] {
+    open: bool;
+}
+
+public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition clock < |kernel|::ERROR_BASE {
+        true -> blocks? round(gate, clock, false),
+        _ -> (1u64)
+    }
+    machine round(gate: @|kernel|::Gate, clock: u64, retire_owner: bool) -> u64 reaches none blocks? terminates? {
+        let before: |common|::Budgets = |common|::snapshot_budgets(gate);
+        let st: u64 = blocks? exercise(gate, clock, retire_owner);
+        let after: |common|::Budgets = |common|::snapshot_budgets(gate);
+        transition {
+            st != 0u64 -> (st),
+            !|common|::budgets_equal(@before, @after) -> (|common|::fail_code(gate, SUITE, 2u64, 0u64, 2u64)),
+            !retire_owner -> blocks? round(gate, clock, true),
+            _ -> finish(gate)
+        }
+    }
+    machine finish(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 42] = "Omega Background independent control PASS\n";
+        |common|::marker(gate, @msg[..]);
+        0u64
+    }
+}
+
+machine exercise(gate: @|kernel|::Gate, clock: u64, retire_owner: bool) -> u64 reaches none blocks? terminates? {
+    let c0: |ipc_main|::Opened = |ipc_main|::open(gate);
+    let c1: |ipc_main|::Opened = |ipc_main|::open(gate);
+    transition c0 {
+        |ipc_main|::Opened::Ready { channel } -> blocks? opened1(gate, clock, retire_owner, channel, c1),
+        _ -> (10u64)
+    }
+    machine opened1(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+        ch0: |ipc_main|::Channel, c1: |ipc_main|::Opened) -> u64 reaches none blocks? terminates? {
+        transition c1 {
+            |ipc_main|::Opened::Ready { channel } -> blocks? spawned(gate, clock, retire_owner, ch0.sender, ch0.receiver, channel.sender, channel.receiver),
+            _ -> (11u64)
+        }
+    }
+}
+
+machine spawned(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+    send: u64, input: u64, output: u64, receive: u64) -> u64 reaches none blocks? terminates? {
+    let launch: u64 = |task_main|::launch(gate, 0u64);
+    let mutable eps: [u64; 5];
+    eps[0u64] = send;
+    eps[1u64] = receive;
+    let loans: [u64; 14];
+    let child: u64 = blocks? |task_main|::spawn(gate, launch, 0u64, @eps, 2u64, @loans, 0u64);
+    transition child < |kernel|::ERROR_BASE {
+        true -> blocks? connect_owner(gate, clock, retire_owner, launch, child, input, output),
+        _ -> (|common|::fail_code(gate, SUITE, 12u64, child, 12u64))
+    }
+}
+
+machine connect_owner(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+    launch: u64, child: u64, input: u64, output: u64) -> u64 reaches none blocks? terminates? {
+    let ctrl: |task_main|::Control = |task_main|::control(gate, launch);
+    transition ctrl {
+        |task_main|::Control::Ready { channel } -> blocks? open_owner(gate, clock, retire_owner, child, channel.sender, channel.receiver, input, output),
+        _ -> (13u64)
+    }
+    machine open_owner(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+        child: u64, osend: u64, orecv: u64, input: u64, output: u64) -> u64 reaches none blocks? terminates? {
+        let mutable owner: |conn_main|::Peer;
+        let now: u64 = |common|::read_now(gate, clock);
+        let ost: u64 = blocks? |conn_main|::connect(gate, @mutable owner, osend, orecv, |time|::after(now, 300u64));
+        transition ost == 0u64 {
+            true -> blocks? open_server(gate, clock, retire_owner, child, @mutable owner, input, output),
+            _ -> (|common|::fail_code(gate, SUITE, 14u64, ost, 14u64))
+        }
+    }
+}
+
+machine open_server(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+    child: u64, owner: @mutable |conn_main|::Peer, input: u64, output: u64) -> u64 reaches none blocks? terminates? {
+    let mutable s0: |server_main|::Server;
+    let mutable s1: |server_main|::Server;
+    let now: u64 = |common|::read_now(gate, clock);
+    let sst: u64 = |server_main|::begin(@mutable s0, output, input, |time|::after(now, 1000u64), false);
+    let bres: |notif_main|::Creation = |notif_main|::create(gate);
+    transition bres {
+        |notif_main|::Creation::Ready { bell } -> blocks? run_loop(gate, clock, retire_owner, child, owner, @mutable s0, @mutable s1, bell, sst),
+        _ -> (15u64)
+    }
+    machine run_loop(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+        child: u64, owner: @mutable |conn_main|::Peer,
+        s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+        bell: |notif_main|::Bell, sst: u64) -> u64 reaches none blocks? terminates? {
+        let mutable b: |notif_main|::Bell = bell;
+        let mutable os: OwnerState = OwnerState { open: true };
+        transition sst == 0u64 {
+            true -> blocks? exec_and_teardown(gate, clock, retire_owner, child, owner, @mutable os, s0, s1, @mutable b),
+            _ -> (16u64)
+        }
+        machine exec_and_teardown(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+            child: u64, owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+            s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+            bell: @mutable |notif_main|::Bell) -> u64 reaches none blocks? terminates? {
+            let st: u64 = blocks? loop_step(gate, clock, retire_owner, owner, os, s0, s1, bell, 0u64);
+            blocks? teardown(gate, child, owner, os, s0, bell, st)
+        }
+    }
+    machine teardown(gate: @|kernel|::Gate, child: u64, owner: @mutable |conn_main|::Peer,
+        os: @mutable OwnerState, s0: @mutable |server_main|::Server,
+        bell: @mutable |notif_main|::Bell, st: u64) -> u64 reaches none blocks? terminates? {
+        let cst: u64 = blocks? |task_main|::cancel(gate, child);
+        let exit: |task_main|::Exit = blocks? |task_main|::wait(gate, child);
+        blocks? close_owner(gate, owner, os);
+        blocks? |server_main|::close(gate, s0);
+        let bst: u64 = |notif_main|::close(gate, bell);
+        transition {
+            st != 0u64 -> (st),
+            cst != 0u64 -> (17u64),
+            bst != 0u64 -> (18u64),
+            _ -> check_cancelled(exit)
+        }
+        machine close_owner(gate: @|kernel|::Gate, owner: @mutable |conn_main|::Peer, os: @mutable OwnerState) reaches none blocks? terminates? {
+            transition os.open {
+                true -> blocks? do_close(gate, owner, os),
+                _ -> done()
+            }
+            machine do_close(gate: @|kernel|::Gate, owner: @mutable |conn_main|::Peer, os: @mutable OwnerState) reaches none blocks? terminates? {
+                os.open = false;
+                let ignored: u64 = blocks? |conn_main|::close(gate, owner);
+            }
+            machine done() {}
+        }
+        machine check_cancelled(exit: |task_main|::Exit) -> u64 {
+            transition exit {
+                |task_main|::Exit::Cancelled -> (0u64),
+                _ -> (19u64)
+            }
+        }
+    }
+}
+
+machine loop_step(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+    owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+    s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+    bell: @|notif_main|::Bell, polls: u64) -> u64 reaches none blocks? terminates? {
+    let ev: |common|::MuxEvent = blocks? |common|::wait_servers(gate, clock, s0, false, s1, false, 0u64);
+    transition ev {
+        |common|::MuxEvent::Client0 { frame } -> blocks? handle(gate, clock, retire_owner, owner, os, s0, s1, bell, polls, frame),
+        |common|::MuxEvent::Failed0 { code } -> (|common|::fail_code(gate, SUITE, 20u64, code, 20u64)),
+        _ -> (21u64)
+    }
+}
+
+machine handle(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+    owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+    s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+    bell: @|notif_main|::Bell, polls: u64, frame: |conn_main|::Frame) -> u64 reaches none blocks? terminates? {
+    let req_inter: [u64; 8] = |services|::request(|services|::INTERACTION, 1u64, 1u64, 0u64);
+    let req_stor: [u64; 8] = |services|::request(|services|::STORAGE, 1u64, 1u64, 0u64);
+    let words: [u64; 8] = frame.payload;
+    transition {
+        frame.bytes != 64u64 -> (22u64),
+        |common|::words_equal(@words, @req_inter) -> blocks? reply_inter(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+        |common|::words_equal(@words, @req_stor) -> blocks? reply_stor(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+        words[0u64] == |matrix|::POLL -> blocks? handle_poll(gate, clock, retire_owner, owner, os, s0, s1, bell, polls +% 1u64),
+        words[0u64] == |matrix|::SURFACE_CREATE -> blocks? reply_surface(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+        words[0u64] == |matrix|::PAINT -> blocks? handle_paint(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+        _ -> (|common|::fail_code(gate, SUITE, 23u64, words[0u64], 23u64))
+    }
+    machine reply_inter(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+        owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+        s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+        bell: @|notif_main|::Bell, polls: u64) -> u64 reaches none blocks? terminates? {
+        let rep: [u64; 8] = [0u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let t: |server_main|::Ticket = |server_main|::ticket(s0);
+        let st: u64 = blocks? |server_main|::reply_notification_to(gate, s0, t, @rep, bell.wait);
+        transition st == 0u64 {
+            true -> blocks? loop_step(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+            _ -> (24u64)
+        }
+    }
+    machine reply_stor(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+        owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+        s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+        bell: @|notif_main|::Bell, polls: u64) -> u64 reaches none blocks? terminates? {
+        let rep: [u64; 8] = [|services|::UNAVAILABLE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let st: u64 = blocks? |server_main|::reply(gate, s0, @rep);
+        transition st == 0u64 {
+            true -> blocks? loop_step(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+            _ -> (25u64)
+        }
+    }
+    machine reply_surface(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+        owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+        s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+        bell: @|notif_main|::Bell, polls: u64) -> u64 reaches none blocks? terminates? {
+        let rep: [u64; 8] = [0u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let st: u64 = blocks? |server_main|::reply(gate, s0, @rep);
+        transition st == 0u64 {
+            true -> blocks? loop_step(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+            _ -> (26u64)
+        }
+    }
+    machine handle_poll(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+        owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+        s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+        bell: @|notif_main|::Bell, polls: u64) -> u64 reaches none blocks? terminates? {
+        transition polls == 3u64 {
+            true -> check_retire_break(retire_owner),
+            _ -> blocks? check_owner_queries(gate, clock, retire_owner, owner, os, s0, s1, bell, polls)
+        }
+        machine check_retire_break(retire_owner: bool) -> u64 {
+            transition retire_owner { true -> (0u64), _ -> (27u64) }
+        }
+        machine check_owner_queries(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+            owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+            s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+            bell: @|notif_main|::Bell, polls: u64) -> u64 reaches none blocks? terminates? {
+            let s_loss: u64 = blocks? owner_check(gate, clock, owner, |matrix|::LOSS, 0u64, 0u64);
+            let s_health: u64 = blocks? owner_check(gate, clock, owner, |matrix|::HEALTH, 0u64, 0u64);
+            let s_denied: u64 = blocks? owner_check(gate, clock, owner, |matrix|::LOSS, 1u64, |kernel|::DENIED);
+            transition s_loss == 0u64 && s_health == 0u64 && s_denied == 0u64 {
+                true -> blocks? after_queries(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+                _ -> (28u64)
+            }
+        }
+        machine after_queries(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+            owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+            s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+            bell: @|notif_main|::Bell, polls: u64) -> u64 reaches none blocks? terminates? {
+            transition {
+                polls == 2u64 && !retire_owner -> (0u64),
+                polls == 2u64 && retire_owner -> blocks? retire_then_reply(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+                _ -> blocks? reply_poll(gate, clock, retire_owner, owner, os, s0, s1, bell, polls)
+            }
+        }
+        machine retire_then_reply(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+            owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+            s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+            bell: @|notif_main|::Bell, polls: u64) -> u64 reaches none blocks? terminates? {
+            os.open = false;
+            let ignored: u64 = blocks? |conn_main|::close(gate, owner);
+            blocks? reply_poll(gate, clock, retire_owner, owner, os, s0, s1, bell, polls)
+        }
+        machine reply_poll(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+            owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+            s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+            bell: @|notif_main|::Bell, polls: u64) -> u64 reaches none blocks? terminates? {
+            let rep: [u64; 8] = [0u64, 77u64, 640u64, 480u64, 0u64, 0u64, 0u64, 0u64];
+            let st: u64 = blocks? |server_main|::reply(gate, s0, @rep);
+            transition st == 0u64 {
+                true -> blocks? loop_step(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+                _ -> (29u64)
+            }
+        }
+    }
+    machine handle_paint(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+        owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+        s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+        bell: @|notif_main|::Bell, polls: u64) -> u64 reaches none blocks? terminates? {
+        let rep: [u64; 8];
+        let st: u64 = blocks? |server_main|::reply(gate, s0, @rep);
+        let now: u64 = |common|::read_now(gate, clock);
+        let idle: |common|::MuxEvent = blocks? |common|::wait_servers(gate, clock, s0, false, s1, true, |time|::after(now, 20u64));
+        transition idle {
+            |common|::MuxEvent::TimedOut -> blocks? wake_and_continue(gate, clock, retire_owner, owner, os, s0, s1, bell, polls, st),
+            _ -> (|common|::fail_code(gate, SUITE, 30u64, 0u64, 30u64))
+        }
+        machine wake_and_continue(gate: @|kernel|::Gate, clock: u64, retire_owner: bool,
+            owner: @mutable |conn_main|::Peer, os: @mutable OwnerState,
+            s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
+            bell: @|notif_main|::Bell, polls: u64, st: u64) -> u64 reaches none blocks? terminates? {
+            let sig: u64 = |kernel|::Kernel::notify_signal(gate, bell.signal);
+            transition st == 0u64 && sig == 0u64 {
+                true -> blocks? loop_step(gate, clock, retire_owner, owner, os, s0, s1, bell, polls),
+                _ -> (31u64)
+            }
+        }
+    }
+}
+
+machine owner_check(gate: @|kernel|::Gate, clock: u64, owner: @mutable |conn_main|::Peer,
+    op: u64, tail: u64, expected_status: u64) -> u64 reaches none blocks? terminates? {
+    let req: [u64; 8] = [op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, tail];
+    let exp: [u64; 8] = [expected_status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let reply: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @req, 0u64, 1000u64);
+    transition reply {
+        |conn_call|::CallReply::Received { frame, notification } -> check_frame(frame, notification, @exp),
+        |conn_call|::CallReply::Failed { code } -> (|common|::fail_code(gate, SUITE, 32u64, code, 32u64)),
+        _ -> (33u64)
+    }
+    machine check_frame(frame: |conn_main|::Frame, notification: u64, exp: @[u64; 8]) -> u64 {
+        transition notification == 0u64 && frame.bytes == 64u64 && |common|::words_equal(@frame.payload, exp) {
+            true -> (0u64),
+            _ -> (34u64)
+        }
+    }
+}
