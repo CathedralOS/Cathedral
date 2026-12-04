@@ -483,21 +483,21 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
                 else:
                     entry.setdefault('features', []).append('render-demand-probe')
             if masked_capture and entry.get('path') == 'Split/Capture':
-                entry.setdefault('features', []).append('capture-probe')
+                probe_programs.capture_demo(entry, 'verify')
     if capture_case and capture_case != 'ordinary':
         for entry in composition['startup']['realm_programs']:
             if entry.get('path') == 'Split/Notes':
                 probe_programs.notes(entry, 'capture-source-exit' if capture_case == 'source' else 'capture-source-stall')
             if entry.get('path') == 'Split/Capture' and capture_case != 'source':
-                entry.setdefault('features', []).append('capture-recipient-exit' if capture_case == 'recipient' else 'capture-timeout')
+                probe_programs.capture_demo(entry, 'recipient-exit' if capture_case == 'recipient' else 'timeout')
     if cursor_producer:
         for entry in composition['startup']['realm_programs']:
             if entry.get('path') == 'Split/Producer':
-                entry.setdefault('features', []).append('cursor-probe')
+                probe_programs.input_demo(entry, 'cursor')
     if participant_fault:
         for entry in composition['startup']['realm_programs']:
             if entry.get('package') == 'cathedral-input-demo':
-                entry.setdefault('features', []).append(participant_fault + '-probe')
+                probe_programs.input_demo(entry, participant_fault)
             if entry.get('path') == 'Split/Notes':
                 probe_programs.notes(entry, 'input-receiver-probe')
     if input_producer:

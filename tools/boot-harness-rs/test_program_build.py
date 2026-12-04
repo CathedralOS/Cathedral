@@ -59,6 +59,21 @@ class ProgramBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Notes program'):
             probe_programs.notes(self.program, 'control-delay-probe')
 
+    def test_omega_demo_probes_select_native_packages(self):
+        producer = dict(self.program, package='cathedral-input-demo',
+                        entry='distribution/applications/input-demo/native/main.omg')
+        probe_programs.input_demo(producer, 'pressure')
+        self.assertEqual(producer['entry'], 'distribution/applications/input-demo/probes/pressure/main.omg')
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            probe_programs.input_demo(producer, 'unknown')
+
+        viewer = dict(self.program, package='cathedral-capture-demo',
+                      entry='distribution/applications/capture-demo/native/main.omg')
+        probe_programs.capture_demo(viewer, 'verify')
+        self.assertEqual(viewer['entry'], 'distribution/applications/capture-demo/probes/verify/main.omg')
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            probe_programs.capture_demo(viewer, 'unknown')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,180 @@
+// Disposable fault variants. No test control or extra authority is offered by
+// Split: each probe uses the same acquired production pair as the normal app.
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {input}/input.omg;
+use main.omg;
+use control.omg;
+use diagnostic.omg;
+use participant.omg;
+
+machine delay(gate: @|kernel|::Gate, clock: u64, ticks: u64) -> u64
+requires ticks <= 9223372036854775807u64
+reaches none blocks? {
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? park(gate, |time|::after(value, ticks)),
+        |time|::Tick::Failed { code } -> (code)
+    }
+    machine park(gate: @|kernel|::Gate, deadline: u64) -> u64 reaches none blocks? {
+        let status: u64 = blocks? |time|::park_until(gate, deadline);
+        transition status == |kernel|::TIMED_OUT {
+            true -> (0u64),
+            _ -> (status)
+        }
+    }
+}
+
+public machine run(gate: @|kernel|::Gate, context: @mutable |main|::Context, info: [u64; 8], mode: |main|::Mode) -> u64 reaches none blocks? terminates? {
+    let generation: u64 = info[1];
+    let label: [u8; 19] = "producer-generation";
+    let ignored: u64 = |diagnostic|::storage_sample(gate, @label[..], generation);
+    transition info[2] > 0x3fffffffu64 {
+        true -> (|kernel|::DENIED),
+        _ -> blocks? start_probe(gate, context, generation, |participant|::three_quarters(info[2]), info[3] / 2u64, mode)
+    }
+    machine start_probe(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64, mode: |main|::Mode) -> u64 reaches none blocks? terminates? {
+        let s0: u64 = blocks? |participant|::send_pointer(gate, context, generation, x, y, 0u64);
+        transition s0 == 0u64 {
+            true -> blocks? press_btn(gate, context, generation, x, y, mode),
+            _ -> (s0)
+        }
+    }
+    machine press_btn(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64, mode: |main|::Mode) -> u64 reaches none blocks? terminates? {
+        let s1: u64 = blocks? |participant|::send_pointer(gate, context, generation, x, y, 1u64);
+        transition s1 == 0u64 {
+            true -> blocks? choose_probe(gate, context, generation, x, y, mode),
+            _ -> (s1)
+        }
+    }
+    machine choose_probe(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64, mode: |main|::Mode) -> u64 reaches none blocks? terminates? {
+        transition mode {
+            |main|::Mode::PressureProbe -> blocks? pressure(gate, context, generation, x, y),
+            |main|::Mode::DisconnectProbe -> blocks? hold(gate, context, generation, true),
+            _ -> blocks? hold(gate, context, generation, false)
+        }
+    }
+}
+
+machine pressure(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64) -> u64 reaches none blocks? terminates? {
+    let s0: u64 = blocks? |participant|::send_key(gate, context, generation, |input|::F8 as u64, |input|::PRESS as u64);
+    transition s0 == 0u64 {
+        true -> blocks? wait_stall(gate, context, generation, x, y),
+        _ -> (s0)
+    }
+    machine wait_stall(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64) -> u64 reaches none blocks? terminates? {
+        let d0: u64 = blocks? delay(gate, context.clock, 100u64);
+        transition d0 == 0u64 {
+            true -> blocks? start_flood(gate, context, generation, x, y),
+            _ -> (d0)
+        }
+    }
+    machine start_flood(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64) -> u64 reaches none blocks? terminates? {
+        let msg: [u8; 50] = "Cathedral participant probe: flooding one channel\n";
+        let written: u64 = |diagnostic|::write_line(gate, @msg[..]);
+        transition written == 50u64 {
+            true -> blocks? flood_loop(gate, context, generation, x, y, 0u64),
+            _ -> (written)
+        }
+    }
+    machine flood_loop(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64, count: u64) -> u64
+    requires count <= 64u64
+    reaches none blocks? terminates? {
+        transition count < 64u64 {
+            true -> blocks? flood_one(gate, context, generation, x, y, count),
+            _ -> blocks? release_f8(gate, context, generation, x, y)
+        }
+        machine flood_one(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64, count: u64) -> u64
+        requires count < 64u64
+        reaches none blocks? terminates? {
+            let status: u64 = blocks? |participant|::send_key(gate, context, generation, |input|::F8 as u64, |input|::REPEAT as u64);
+            transition status == 0u64 {
+                true -> blocks? flood_loop(gate, context, generation, x, y, count + 1u64),
+                _ -> (status)
+            }
+        }
+    }
+    machine release_f8(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? |participant|::send_key(gate, context, generation, |input|::F8 as u64, |input|::RELEASE as u64);
+        transition status == 0u64 {
+            true -> blocks? log_done(gate, context, generation, x, y),
+            _ -> (status)
+        }
+    }
+    machine log_done(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64) -> u64 reaches none blocks? terminates? {
+        let msg: [u8; 44] = "Cathedral participant probe: flood complete\n";
+        let written: u64 = |diagnostic|::write_line(gate, @msg[..]);
+        transition written == 44u64 {
+            true -> blocks? wait_resume(gate, context, generation, x, y),
+            _ -> (written)
+        }
+    }
+    machine wait_resume(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64) -> u64 reaches none blocks? terminates? {
+        let d1: u64 = blocks? delay(gate, context.clock, 300u64);
+        transition d1 == 0u64 {
+            true -> blocks? fresh_key(gate, context, generation, x, y),
+            _ -> (d1)
+        }
+    }
+    machine fresh_key(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? |participant|::send_key_tap(gate, context, generation, |input|::A as u64);
+        transition status == 0u64 {
+            true -> blocks? release_pointer(gate, context, generation, x, y),
+            _ -> (status)
+        }
+    }
+    machine release_pointer(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, x: u64, y: u64) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? |participant|::send_pointer(gate, context, generation, x, y, 0u64);
+        transition status == 0u64 {
+            true -> blocks? log_fresh(gate, context),
+            _ -> (status)
+        }
+    }
+    machine log_fresh(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> u64 reaches none blocks? terminates? {
+        let msg: [u8; 56] = "Cathedral participant probe: fresh input after pressure\n";
+        let written: u64 = |diagnostic|::write_line(gate, @msg[..]);
+        transition written == 56u64 {
+            true -> blocks? |control|::serve_forever(gate, @context.control),
+            _ -> (written)
+        }
+    }
+}
+
+machine hold(gate: @|kernel|::Gate, context: @mutable |main|::Context, generation: u64, disconnect: bool) -> u64 reaches none blocks? terminates? {
+    let s0: u64 = blocks? |participant|::send_key(gate, context, generation, |input|::A as u64, |input|::PRESS as u64);
+    transition s0 == 0u64 {
+        true -> blocks? log_hold(gate, context, disconnect),
+        _ -> (s0)
+    }
+    machine log_hold(gate: @|kernel|::Gate, context: @mutable |main|::Context, disconnect: bool) -> u64 reaches none blocks? terminates? {
+        let msg: [u8; 53] = "Cathedral participant probe: holding pointer and key\n";
+        let written: u64 = |diagnostic|::write_line(gate, @msg[..]);
+        transition written == 53u64 {
+            true -> blocks? finish(gate, context, disconnect),
+            _ -> (written)
+        }
+    }
+    machine finish(gate: @|kernel|::Gate, context: @mutable |main|::Context, disconnect: bool) -> u64 reaches none blocks? terminates? {
+        transition disconnect {
+            true -> blocks? do_disconnect(gate, context),
+            _ -> blocks? |control|::serve_forever(gate, @context.control)
+        }
+    }
+    machine do_disconnect(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> u64 reaches none blocks? terminates? {
+        let d0: u64 = blocks? delay(gate, context.clock, 150u64);
+        transition d0 == 0u64 {
+            true -> blocks? close_endpoint(gate, context),
+            _ -> (d0)
+        }
+    }
+    machine close_endpoint(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> u64 reaches none blocks? terminates? {
+        let closed: u64 = blocks? |connection_main|::close(gate, @mutable context.producer);
+        let msg: [u8; 54] = "Cathedral participant probe: producer endpoint closed\n";
+        let written: u64 = |diagnostic|::write_line(gate, @msg[..]);
+        transition written == 54u64 {
+            true -> (0u64),
+            _ -> (written)
+        }
+    }
+}

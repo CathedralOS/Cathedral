@@ -214,7 +214,7 @@ retains the same funded image. The source, crop and masks are provider policy an
 cannot be replaced through request fields.
 
 The installed [Split provider](../../../distribution/applications/split/session/capture/capture.rs)
-selects one Notes leaf and fixed mask. Its [viewer](../../../distribution/applications/capture-demo/main.rs)
-uses [runtime capture](../../libraries/user-runtime/capture.rs) after acquisition.
+selects one Notes leaf and fixed mask. Its [viewer](../../../../source/distribution/applications/capture-demo/native/main.omg)
+uses [capture client](../../../../source/distribution/applications/capture-demo/process/capture.omg) after acquisition.
 This is a bounded experimental service; recursive source readiness, app-published
 mask metadata, remote capture and GPU completion are not implemented here.

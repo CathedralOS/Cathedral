@@ -88,6 +88,8 @@ cathedral_kernel_gate:
     .quad cathedral_disk_register_read
     .quad cathedral_disk_register_write
     .quad cathedral_disk_transfer
+    .quad cathedral_write_bytes
+    .quad cathedral_memory_pages
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1011,4 +1013,30 @@ cathedral_disk_transfer:
     mov r12, qword ptr [rbp - 8]
     mov rsp, rbp
     pop rbp
+    ret
+
+cathedral_write_bytes:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 512
+    and rsp, -256
+    mov r9, rsi
+    mov rsi, rdi
+    mov rdi, rsp
+    mov ecx, 32
+    rep movsq
+    xor eax, eax                     // WRITE
+    mov rdi, rsp
+    mov rsi, r9
+    xor edx, edx
+    int 0x80
+    mov rsp, rbp
+    pop rbp
+    ret
+
+cathedral_memory_pages:
+    mov eax, 32                      // MEMORY_PAGES
+    xor esi, esi
+    xor edx, edx
+    int 0x80
     ret
