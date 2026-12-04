@@ -1,0 +1,657 @@
+// Present startup or launcher failure, observe local input, and report an
+// explicit user-requested retry to the owner control link (sign-in) or the
+// matrix's launcher-retry grant. Silence or process death never requests retry.
+use {omega}/language/core/nat.omg;
+use {input}/input.omg;
+use {matrix}/matrix.omg;
+use {service_imports}/types.omg as import_types;
+use {services_contracts}/services.omg as services_wire;
+use {runtime}/kernel.omg;
+use {runtime}/main.omg as runtime_main;
+use {runtime}/server/main.omg as server_main;
+use {runtime}/server/owner.omg;
+use {runtime}/services/endpoints.omg;
+use {runtime}/services/main.omg as services_main;
+use {runtime}/task/main.omg as task_main;
+use {runtime}/time.omg;
+use pointers.omg;
+use protocol.omg;
+use screen.omg;
+
+data State {
+    services: |services_main|::Services;
+    owner: |server_main|::Server;
+    clock: u64;
+    pointers: |pointers|::Pointers;
+    launcher: bool;
+    probes: bool;
+    failed: bool;
+    retry: bool;
+    has_painted: bool;
+    painted_failed: bool;
+    epoch: u64;
+    surface: u64;
+}
+
+machine write_chunk(gate: @|kernel|::Gate, text: @[u8]) -> u64
+requires text.length <= 64u64
+reaches none {
+    let mutable words: [u64; 8];
+    pack_bytes(text, @mutable words, 0u64);
+    let written: u64 = |kernel|::Kernel::write(gate, @words, text.length);
+    transition written == text.length {
+        true -> (0u64),
+        _ -> (|kernel|::IO_ERROR)
+    }
+
+    machine pack_bytes(src: @[u8], dst: @mutable [u64; 8], idx: u64)
+    requires src.length <= 64u64 && idx <= src.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+        transition idx < src.length {
+            true -> put_byte(src, dst, idx),
+            _ -> done()
+        }
+    }
+
+    machine put_byte(src: @[u8], dst: @mutable [u64; 8], idx: u64)
+    requires src.length <= 64u64 && idx < src.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+        let word_idx: u64 = idx / 8u64;
+        let shift: u64 = (idx % 8u64) * 8u64;
+        dst[word_idx] = dst[word_idx] | ((src[idx] as u64) << shift);
+        pack_bytes(src, dst, idx + 1u64)
+    }
+
+    machine done() reaches none {}
+}
+
+machine log_ready(gate: @|kernel|::Gate) -> u64 reaches none {
+    let part1: [u8; 64] = "Cathedral recovery: shared interaction and notification wake rea";
+    let part2: [u8; 3] = "dy\n";
+    let s1: u64 = write_chunk(gate, @part1[..]);
+    transition s1 == 0u64 {
+        true -> write_chunk(gate, @part2[..]),
+        _ -> (s1)
+    }
+}
+
+machine log_visible(gate: @|kernel|::Gate, failed: bool, launcher: bool) -> u64 reaches none {
+    transition {
+        launcher -> write_launcher(gate),
+        failed -> write_signin(gate),
+        _ -> write_starting(gate)
+    }
+    machine write_launcher(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 45] = "Cathedral desktop: launcher recovery visible\n";
+        write_chunk(gate, @msg[..])
+    }
+    machine write_signin(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 44] = "Cathedral desktop: sign-in recovery visible\n";
+        write_chunk(gate, @msg[..])
+    }
+    machine write_starting(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 44] = "Cathedral desktop: storage starting visible\n";
+        write_chunk(gate, @msg[..])
+    }
+}
+
+machine log_fallback_panic(gate: @|kernel|::Gate) -> u64 reaches none {
+    let msg: [u8; 59] = "Cathedral user panic:\ndeliberate launcher fallback failure\n";
+    write_chunk(gate, @msg[..])
+}
+
+machine is_denied_reply(reply_words: [u64; 8]) -> bool reaches none {
+    reply_words[0u64] == |kernel|::DENIED
+        && reply_words[1u64] == 0u64 && reply_words[2u64] == 0u64 && reply_words[3u64] == 0u64
+        && reply_words[4u64] == 0u64 && reply_words[5u64] == 0u64 && reply_words[6u64] == 0u64
+        && reply_words[7u64] == 0u64
+}
+
+machine is_empty_tail(req_words: [u64; 8]) -> bool reaches none {
+    req_words[1u64] == 0u64 && req_words[2u64] == 0u64 && req_words[3u64] == 0u64
+        && req_words[4u64] == 0u64 && req_words[5u64] == 0u64 && req_words[6u64] == 0u64
+        && req_words[7u64] == 0u64
+}
+
+machine expect_denied(gate: @|kernel|::Gate, state: @mutable State, probe_words: [u64; 8]) -> u64
+reaches none blocks? terminates? {
+    let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, @mutable state.services, state.clock, @probe_words);
+    transition reply {
+        |services_main|::Reply::Received { words } -> check_denied_words(words),
+        |services_main|::Reply::Failed { code } -> (code)
+    }
+    machine check_denied_words(reply_words: [u64; 8]) -> u64 reaches none {
+        transition is_denied_reply(reply_words) {
+            true -> (0u64),
+            _ -> (|kernel|::DENIED)
+        }
+    }
+}
+
+machine send_control_reply(gate: @|kernel|::Gate, state: @mutable State, reply_words: [u64; 8]) -> u64
+reaches none blocks? terminates? {
+    blocks? |server_main|::reply(gate, @mutable state.owner, @reply_words)
+}
+
+machine effective_deadline(owner: @|server_main|::Server, limit: u64) -> u64 reaches none {
+    transition owner.peer.partial && |time|::reached(limit, owner.peer.partial_deadline) {
+        true -> (owner.peer.partial_deadline),
+        _ -> (limit)
+    }
+}
+
+machine cleanup_and_exit(gate: @|kernel|::Gate, state: @mutable State, code: u64) -> u64
+reaches none blocks? terminates? {
+    blocks? |services_main|::close(gate, @mutable state.services);
+    blocks? |server_main|::close(gate, @mutable state.owner);
+    code
+}
+
+public machine run(gate: @|kernel|::Gate, argument: u64, probes: bool) -> u64
+reaches none blocks? terminates? {
+    let mutable state: State;
+    state.clock = |kernel|::Kernel::clock(gate);
+    state.launcher = argument == |protocol|::LAUNCHER;
+    state.failed = argument != |protocol|::STARTING;
+    state.probes = probes;
+    transition state.clock < |kernel|::ERROR_BASE {
+        true -> blocks? read_env(gate, @mutable state),
+        _ -> (255u64)
+    }
+
+    machine read_env(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let startup: |runtime_main|::Startup = |runtime_main|::start(gate);
+        transition startup {
+            |runtime_main|::Startup::Ready { environment } -> blocks? check_brokered(gate, state, environment),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine check_brokered(gate: @|kernel|::Gate, state: @mutable State, environment: |runtime_main|::Environment) -> u64
+    reaches none blocks? terminates? {
+        transition environment.count == 2u64 {
+            true -> blocks? open_owner_time(gate, state, environment),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine open_owner_time(gate: @|kernel|::Gate, state: @mutable State, environment: |runtime_main|::Environment) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, state.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? open_owner(gate, state, environment, value),
+            |time|::Tick::Failed { code } -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine open_owner(gate: @|kernel|::Gate, state: @mutable State, environment: |runtime_main|::Environment, now: u64) -> u64
+    reaches none blocks? terminates? {
+        let status: u64 = blocks? |owner|::open(gate, @mutable state.owner, |time|::after(now, 300u64));
+        transition status == 0u64 {
+            true -> blocks? open_broker_time(gate, state, environment),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine open_broker_time(gate: @|kernel|::Gate, state: @mutable State, environment: |runtime_main|::Environment) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, state.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? open_broker(gate, state, environment, value),
+            |time|::Tick::Failed { code } -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine open_broker(gate: @|kernel|::Gate, state: @mutable State, environment: |runtime_main|::Environment, now: u64) -> u64
+    reaches none blocks? terminates? {
+        let status: u64 = blocks? |services_main|::open(gate, @mutable state.services, @environment, |time|::after(now, 300u64));
+        transition status == 0u64 {
+            true -> blocks? acquire_interaction(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine acquire_interaction(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let status: u64 = blocks? |services_main|::interaction(gate, @mutable state.services, state.clock, 1u64, 1u64);
+        transition status == 0u64 && state.services.wake != 0u64 {
+            true -> blocks? check_launcher_storage(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine check_launcher_storage(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        transition state.launcher {
+            true -> blocks? probe_storage_unavailable(gate, state),
+            _ -> blocks? announce_ready(gate, state)
+        }
+    }
+
+    machine probe_storage_unavailable(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let part: |endpoints|::Part = blocks? |endpoints|::acquire(gate, @mutable state.services, state.clock, |import_types|::STORAGE, 0u64);
+        transition part {
+            |endpoints|::Part::Refused { code } -> blocks? check_storage_code(gate, state, code),
+            |endpoints|::Part::Granted { endpoint } -> blocks? close_unexpected_storage(gate, state, endpoint)
+        }
+    }
+
+    machine check_storage_code(gate: @|kernel|::Gate, state: @mutable State, code: u64) -> u64
+    reaches none blocks? terminates? {
+        transition code == |services_wire|::UNAVAILABLE {
+            true -> blocks? announce_ready(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine close_unexpected_storage(gate: @|kernel|::Gate, state: @mutable State, endpoint: u64) -> u64
+    reaches none blocks? terminates? {
+        let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+        blocks? cleanup_and_exit(gate, state, 255u64)
+    }
+
+    machine announce_ready(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let logged: u64 = log_ready(gate);
+        transition logged == 0u64 {
+            true -> blocks? check_launcher_attenuation(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine check_launcher_attenuation(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        transition state.launcher {
+            true -> blocks? verify_no_extra_exec(gate, state),
+            _ -> blocks? loop_poll(gate, state)
+        }
+    }
+
+    machine verify_no_extra_exec(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let extra_image: u64 = |task_main|::image_at(gate, 1u64);
+        let slots: u64 = |kernel|::Kernel::pool_available(gate);
+        transition extra_image >= |kernel|::ERROR_BASE && slots == 0u64 {
+            true -> blocks? probe_managed_task(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine probe_managed_task(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let pkt: [u64; 8] = [|matrix|::MANAGED_TASK, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let status: u64 = blocks? expect_denied(gate, state, pkt);
+        transition status == 0u64 {
+            true -> blocks? probe_apply_layout(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine probe_apply_layout(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let pkt: [u64; 8] = [|protocol|::APPLY_LAYOUT, 0u64, 24u64, 192u64, 16u64, 0u64, 0u64, 0u64];
+        let status: u64 = blocks? expect_denied(gate, state, pkt);
+        transition status == 0u64 {
+            true -> blocks? probe_storage_info(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine probe_storage_info(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let pkt: [u64; 8] = [|matrix|::STORAGE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let status: u64 = blocks? expect_denied(gate, state, pkt);
+        transition status == 0u64 {
+            true -> blocks? loop_poll(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine loop_poll(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [|matrix|::POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, @mutable state.services, state.clock, @req);
+        transition reply {
+            |services_main|::Reply::Received { words } -> blocks? handle_snapshot(gate, state, words),
+            |services_main|::Reply::Failed { code } -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine handle_snapshot(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let view: [u64; 8] = |matrix|::poll_view(snapshot);
+        let event: [u64; 8] = |matrix|::poll_event(snapshot);
+        let clicked: bool = |pointers|::update_left_pressed(@mutable state.pointers, event);
+        transition view[0u64] == 0u64 {
+            true -> blocks? ensure_surface(gate, state, snapshot, view, event, clicked),
+            _ -> blocks? after_view(gate, state, snapshot)
+        }
+    }
+
+    machine ensure_surface(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool) -> u64
+    reaches none blocks? terminates? {
+        transition state.epoch != view[1u64] {
+            true -> blocks? create_surface(gate, state, snapshot, view, event, clicked),
+            _ -> blocks? ensure_painted(gate, state, snapshot, view, event, clicked)
+        }
+    }
+
+    machine create_surface(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool) -> u64
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [|matrix|::SURFACE_CREATE, view[1u64], 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, @mutable state.services, state.clock, @req);
+        transition reply {
+            |services_main|::Reply::Received { words } -> blocks? surface_created(gate, state, snapshot, view, event, clicked, words),
+            |services_main|::Reply::Failed { code } -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine surface_created(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool, reply_words: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        transition reply_words[0u64] == 0u64 {
+            true -> blocks? record_surface(gate, state, snapshot, view, event, clicked, reply_words[1u64]),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine record_surface(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool, new_surface: u64) -> u64
+    reaches none blocks? terminates? {
+        state.surface = new_surface;
+        state.epoch = view[1u64];
+        state.has_painted = false;
+        blocks? ensure_painted(gate, state, snapshot, view, event, clicked)
+    }
+
+    machine ensure_painted(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool) -> u64
+    reaches none blocks? terminates? {
+        transition !state.has_painted || state.painted_failed != state.failed {
+            true -> blocks? do_paint(gate, state, snapshot, view, event, clicked),
+            _ -> blocks? check_probes(gate, state, snapshot, view, event, clicked)
+        }
+    }
+
+    machine do_paint(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool) -> u64
+    reaches none blocks? terminates? {
+        let status: u64 = blocks? |screen|::paint(gate, @mutable state.services, state.clock, view, state.surface, state.failed, state.launcher);
+        transition status == 0u64 {
+            true -> blocks? finish_paint(gate, state, snapshot, view, event, clicked),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine finish_paint(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool) -> u64
+    requires true
+    reaches none blocks? terminates? {
+        let current_failed: bool = state.failed;
+        let current_launcher: bool = state.launcher;
+        state.has_painted = true;
+        state.painted_failed = current_failed;
+        let logged: u64 = log_visible(gate, current_failed, current_launcher);
+        transition logged == 0u64 {
+            true -> blocks? check_probes(gate, state, snapshot, view, event, clicked),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine check_probes(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool) -> u64
+    reaches none blocks? terminates? {
+        transition state.probes && state.launcher && event[2u64] == |matrix|::KEY && event[4u64] == (|input|::PRESS as u64) {
+            true -> blocks? handle_probe_key(gate, state, snapshot, view, event, clicked),
+            _ -> blocks? handle_input(gate, state, snapshot, view, event, clicked)
+        }
+    }
+
+    machine handle_probe_key(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool) -> u64
+    reaches none blocks? terminates? {
+        let key_byte: u64 = event[3u64] & 255u64;
+        transition {
+            key_byte == (|input|::F7 as u64) -> blocks? cleanup_and_exit(gate, state, 0u64),
+            key_byte == (|input|::F8 as u64) -> blocks? trigger_fallback_panic(gate, state),
+            _ -> blocks? handle_input(gate, state, snapshot, view, event, clicked)
+        }
+    }
+
+    machine trigger_fallback_panic(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let ignored: u64 = log_fallback_panic(gate);
+        blocks? cleanup_and_exit(gate, state, 255u64)
+    }
+
+    machine handle_input(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool) -> u64
+    reaches none blocks? terminates? {
+        let event_kind: u64 = event[2u64];
+        transition {
+            event_kind == |matrix|::POINTER -> blocks? handle_pointer(gate, state, snapshot, view, event, clicked),
+            event_kind == |matrix|::KEY -> blocks? handle_key(gate, state, snapshot, event),
+            _ -> blocks? after_view(gate, state, snapshot)
+        }
+    }
+
+    machine handle_pointer(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], view: [u64; 8], event: [u64; 8], clicked: bool) -> u64
+    reaches none blocks? terminates? {
+        transition state.failed && clicked && |screen|::button(view, event[3u64], event[4u64], state.launcher) {
+            true -> blocks? set_retry(gate, state, snapshot),
+            _ -> blocks? after_view(gate, state, snapshot)
+        }
+    }
+
+    machine handle_key(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], event: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        transition state.failed && event[3u64] == (|input|::ENTER as u64) && event[4u64] == (|input|::PRESS as u64) {
+            true -> blocks? set_retry(gate, state, snapshot),
+            _ -> blocks? after_view(gate, state, snapshot)
+        }
+    }
+
+    machine set_retry(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        state.retry = true;
+        blocks? after_view(gate, state, snapshot)
+    }
+
+    machine after_view(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        transition state.launcher && state.retry {
+            true -> blocks? send_retry_launcher(gate, state, snapshot),
+            _ -> blocks? check_more(gate, state, snapshot)
+        }
+    }
+
+    machine send_retry_launcher(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        state.retry = false;
+        let req: [u64; 8] = [|protocol|::RETRY_LAUNCHER, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, @mutable state.services, state.clock, @req);
+        transition reply {
+            |services_main|::Reply::Received { words } -> blocks? retry_launcher_reply(gate, state, snapshot, words),
+            |services_main|::Reply::Failed { code } -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine retry_launcher_reply(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8], reply_words: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        transition reply_words[0u64] == 0u64 {
+            true -> blocks? await_retirement(gate, state),
+            _ -> blocks? check_more(gate, state, snapshot)
+        }
+    }
+
+    machine check_more(gate: @|kernel|::Gate, state: @mutable State, snapshot: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        transition (snapshot[5u64] & |matrix|::MORE) != 0u64 {
+            true -> blocks? loop_poll(gate, state),
+            _ -> blocks? begin_wait(gate, state)
+        }
+    }
+
+    machine begin_wait(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, state.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? wait_cycle(gate, state, |time|::after(value, 100u64)),
+            |time|::Tick::Failed { code } -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine wait_cycle(gate: @|kernel|::Gate, state: @mutable State, limit: u64) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, state.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? poll_owner(gate, state, value, limit),
+            |time|::Tick::Failed { code } -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine poll_owner(gate: @|kernel|::Gate, state: @mutable State, now: u64, limit: u64) -> u64
+    reaches none blocks? terminates? {
+        let ev: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable state.owner, now);
+        transition ev {
+            |server_main|::Event::Request { frame } -> blocks? handle_control_request(gate, state, frame.bytes, frame.payload),
+            |server_main|::Event::Failed { code } -> blocks? cleanup_and_exit(gate, state, 255u64),
+            |server_main|::Event::Pending -> blocks? check_wake_or_park(gate, state, now, limit)
+        }
+    }
+
+    machine handle_control_request(gate: @|kernel|::Gate, state: @mutable State, bytes: u64, req_words: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        transition bytes == 64u64 {
+            true -> blocks? dispatch_control(gate, state, req_words),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine dispatch_control(gate: @|kernel|::Gate, state: @mutable State, req_words: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let op: u64 = req_words[0u64];
+        transition {
+            op == |protocol|::STATUS && req_words[1u64] <= |protocol|::FAILED -> blocks? control_status(gate, state, req_words[1u64]),
+            op == |matrix|::HEALTH -> blocks? control_health(gate, state),
+            op == |matrix|::LOSS -> blocks? control_reply_continue(gate, state, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            _ -> blocks? control_reply_continue(gate, state, |matrix|::error(|kernel|::DENIED))
+        }
+    }
+
+    machine control_status(gate: @|kernel|::Gate, state: @mutable State, mode: u64) -> u64
+    reaches none blocks? terminates? {
+        state.failed = mode != |protocol|::STARTING;
+        state.retry = false;
+        blocks? control_reply_continue(gate, state, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+    }
+
+    machine control_health(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let requested: u64 = take_retry(state);
+        blocks? control_reply_continue(gate, state, [0u64, requested, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+    }
+
+    machine take_retry(state: @mutable State) -> u64 reaches none {
+        let was_set: bool = state.retry;
+        state.retry = false;
+        transition was_set {
+            true -> (1u64),
+            _ -> (0u64)
+        }
+    }
+
+    machine control_reply_continue(gate: @|kernel|::Gate, state: @mutable State, reply_words: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let status: u64 = blocks? send_control_reply(gate, state, reply_words);
+        transition status == 0u64 {
+            true -> blocks? loop_poll(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine check_wake_or_park(gate: @|kernel|::Gate, state: @mutable State, now: u64, limit: u64) -> u64
+    reaches none blocks? terminates? {
+        let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, state.services.wake, now, 1u64);
+        transition {
+            hint == |kernel|::NOTIFY_SIGNALED -> blocks? loop_poll(gate, state),
+            hint != |kernel|::NOTIFY_TIMED_OUT -> blocks? cleanup_and_exit(gate, state, 255u64),
+            |time|::reached(now, limit) -> blocks? loop_poll(gate, state),
+            _ -> blocks? park_wait(gate, state, limit)
+        }
+    }
+
+    machine park_wait(gate: @|kernel|::Gate, state: @mutable State, limit: u64) -> u64
+    reaches none blocks? terminates? {
+        let mutable interests: [u64; 8];
+        interests[0u64] = 2u64;
+        interests[1u64] = state.services.wake;
+        interests[2u64] = 2u64;
+        interests[3u64] = state.owner.peer.bell.wait;
+        interests[5u64] = state.owner.peer.receiver;
+        let deadline: u64 = effective_deadline(@state.owner, limit);
+        let status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 3u64, deadline);
+        transition status < 3u64 || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
+            true -> blocks? wait_cycle(gate, state, limit),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine await_retirement(gate: @|kernel|::Gate, state: @mutable State) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, state.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? retire_poll(gate, state, value),
+            |time|::Tick::Failed { code } -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine retire_poll(gate: @|kernel|::Gate, state: @mutable State, now: u64) -> u64
+    reaches none blocks? terminates? {
+        let ev: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable state.owner, now);
+        transition ev {
+            |server_main|::Event::Request { frame } -> blocks? retire_request(gate, state, frame.bytes, frame.payload),
+            |server_main|::Event::Failed { code } -> blocks? cleanup_and_exit(gate, state, 0u64),
+            |server_main|::Event::Pending -> blocks? retire_park(gate, state, now)
+        }
+    }
+
+    machine retire_request(gate: @|kernel|::Gate, state: @mutable State, bytes: u64, req_words: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let op: u64 = req_words[0u64];
+        transition bytes == 64u64 && (op == |matrix|::HEALTH || op == |matrix|::LOSS) && is_empty_tail(req_words) {
+            true -> blocks? retire_reply(gate, state, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            _ -> blocks? retire_reply(gate, state, |matrix|::error(|kernel|::DENIED))
+        }
+    }
+
+    machine retire_reply(gate: @|kernel|::Gate, state: @mutable State, reply_words: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let status: u64 = blocks? send_control_reply(gate, state, reply_words);
+        transition status == 0u64 {
+            true -> blocks? await_retirement(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine retire_park(gate: @|kernel|::Gate, state: @mutable State, now: u64) -> u64
+    reaches none blocks? terminates? {
+        let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, state.services.wake, now, 1u64);
+        transition hint <= 1u64 {
+            true -> blocks? retire_wait(gate, state, |time|::after(now, 300u64)),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine retire_wait(gate: @|kernel|::Gate, state: @mutable State, limit: u64) -> u64
+    reaches none blocks? terminates? {
+        let mutable interests: [u64; 8];
+        interests[0u64] = 2u64;
+        interests[1u64] = state.services.wake;
+        interests[2u64] = 2u64;
+        interests[3u64] = state.owner.peer.bell.wait;
+        interests[5u64] = state.owner.peer.receiver;
+        let deadline: u64 = effective_deadline(@state.owner, limit);
+        let status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 3u64, deadline);
+        transition status < 3u64 || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
+            true -> blocks? await_retirement(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+}

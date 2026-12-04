@@ -234,7 +234,7 @@ def run(source, selected=None):
         esp = harness.BUILD / 'launcher-recovery-interactive/esp'
         if mode.startswith('fallback-'):
             composition = json.loads(profile.read_text())
-            composition['startup']['executables'][0]['features'] = ['fallback-probes']
+            composition['startup']['executables'][0]['entry'] = 'distribution/desktop/recovery/native-probes/main.omg'
             fallback_profile = folder / 'launcher-fallback-probes.json'
             fallback_profile.write_text(json.dumps(composition), encoding='utf-8', newline='\n')
             subprocess.run([sys.executable, str(Path(__file__).with_name('run.py')), '--release', '--build-only',
