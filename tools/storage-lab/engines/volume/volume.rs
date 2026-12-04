@@ -14,16 +14,26 @@ const ID_KEY: &[u8] = b"volume-id";
 pub fn run(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         Some("install") => install::run(&args[1..]),
-        Some("capacity-fixture") if args.len() == 4 => capacity::fill(Path::new(&args[1]), args[2].parse()?, args[3].parse()?),
-        Some("failure-fixture") if args.len() == 6 => failure::prepare(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, &args[4], &std::fs::read(&args[5])?),
-        Some("startup-path-fixture") if args.len() == 5 => failure::rename(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, &args[4]),
+        Some("capacity-fixture") if args.len() == 4 => cow::edit_via_redb(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, capacity::fill),
+        Some("failure-fixture") if args.len() == 6 => {
+            let content = std::fs::read(&args[5])?;
+            cow::edit_via_redb(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, |p, o, b| failure::prepare(p, o, b, &args[4], &content))
+        }
+        Some("startup-path-fixture") if args.len() == 5 => cow::edit_via_redb(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, |p, o, b| failure::rename(p, o, b, &args[4])),
         Some("verify-unchanged") if args.len() == 5 => difference::unchanged(Path::new(&args[1]), Path::new(&args[2]), args[3].parse()?, args[4].parse()?),
         Some("compact") if args.len() == 4 => compact::run(Path::new(&args[1]), args[2].parse()?, args[3].parse()?),
         Some("grow") if args.len() == 5 => compact::grow(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, args[4].parse()?),
-        Some("configure-fixture") if args.len()==5 => configuration::prepare(Path::new(&args[1]),args[2].parse()?,args[3].parse()?,match args[4].as_str(){"missing"=>true,"renamed"=>false,_=>return Err("fixture mode".into())}),
+        Some("configure-fixture") if args.len()==5 => {
+            let missing = match args[4].as_str(){"missing"=>true,"renamed"=>false,_=>return Err("fixture mode".into())};
+            cow::edit_via_redb(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, |p, o, b| configuration::prepare(p, o, b, missing))
+        }
         Some("inspect-hierarchy") if args.len()==4 => hierarchy::inspect(Path::new(&args[1]),args[2].parse()?,args[3].parse()?),
-        Some("upgrade-hierarchy") if args.len()>=4 => hierarchy::upgrade(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, &args[4..]),
-        Some("upgrade-labels" | "upgrade-app-close") if args.len() == 5 => labels::upgrade(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, &labels::legacy(Path::new(&args[4]))?, args[0] == "upgrade-app-close"),
+        Some("upgrade-hierarchy") if args.len()>=4 => cow::edit_via_redb(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, |p, o, b| hierarchy::upgrade(p, o, b, &args[4..])),
+        Some("upgrade-labels" | "upgrade-app-close") if args.len() == 5 => {
+            let leg = labels::legacy(Path::new(&args[4]))?;
+            let app_close = args[0] == "upgrade-app-close";
+            cow::edit_via_redb(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, |p, o, b| labels::upgrade(p, o, b, &leg, app_close))
+        }
         Some("verify-desktop") if args.len() >= 16 => desktop::verify(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, &seed::load(&args[4..16])?, &args[16..]),
         Some("verify-colors") | Some("verify-notes") if args.len() == 6 => {
             let last = [args[4].parse()?, args[5].parse()?];
@@ -32,8 +42,21 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         Some("verify-objects") | Some("verify-retention") if args.len() == 5 => objects::verify(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, args[4].parse()?, args[0] == "verify-retention"),
         Some("verify-guest") if args.len() == 5 => guest::verify(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, args[4].parse()?),
-        Some("seed") if args.len() >= 6 => seed::seed(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, &seed::load(&args[4..])?),
+        Some("seed") if args.len() >= 6 => {
+            let progs = seed::load(&args[4..])?;
+            cow::edit_via_redb(Path::new(&args[1]), args[2].parse()?, args[3].parse()?, |p, o, b| seed::seed(p, o, b, &progs))
+        }
         Some("prove") if args.len() == 2 => proof::run(Path::new(&args[1])),
+        Some("format-cow") if args.len() == 4 => {
+            let bytes = args[2].parse()?;
+            geometry(bytes)?;
+            let id = u128::from_str_radix(&args[3], 16)?.to_be_bytes();
+            if id == [0; 16] { return Err("volume ID must be nonzero".into()); }
+            let image = Arc::new(Image::create(Path::new(&args[1]), bytes)?);
+            cow::format_cow(Region::new(image, 0, bytes)?, id)?;
+            println!("FORMATTED CoW volume; bytes={bytes} id={}", args[3]);
+            Ok(())
+        }
         Some("format") if args.len() == 4 => {
             let bytes = args[2].parse()?;
             geometry(bytes)?;
@@ -48,7 +71,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let image = Arc::new(Image::open(Path::new(&args[1]))?);
             let region = Region::new(image, args[2].parse()?, args[3].parse()?)?;
             let header = region.headers()?;
-            if args[0] == "open" { let _db = open(region)?; }
+            if args[0] == "open" { let _rows = cow::read_region_records(&region)?; }
             println!("VOLUME ready={} generation={} capacity={} logical_length={} id={:032x}", header.ready, header.generation, header.capacity(), header.length, u128::from_be_bytes(header.id));
             Ok(())
         }

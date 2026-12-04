@@ -3,6 +3,7 @@ mod capacity;
 mod colors;
 mod compact;
 mod configuration;
+mod cow;
 mod install;
 use cathedral_storage_volume::header;
 mod desktop;

@@ -21,7 +21,7 @@ pub fn unchanged(reference: &Path, actual: &Path, offset: u64, bytes: u64) -> Re
     let read = |path: &Path| -> Result<_> {
         let region = Region::new(Arc::new(Image::open(path)?), offset, bytes)?;
         let header = region.headers()?;
-        let rows = compact::records(&open(region)?)?;
+        let rows = cow::read_region_records(&region)?;
         Ok((header.id, header.region_bytes, header.ready, rows))
     };
     if read(reference)? != read(actual)? {

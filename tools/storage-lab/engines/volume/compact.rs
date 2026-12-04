@@ -103,14 +103,24 @@ fn rewrite_extent(
     let source = Arc::new(redb::backends::InMemoryBackend::new());
     source.set_len(bytes)?;
     source.write(0, &original[offset as usize..(offset + bytes) as usize])?;
-    let db = open(Region::new(source, 0, bytes)?)
+    let source_region = Region::new(source, 0, bytes)?;
+    let is_cow = cow::is_cow_region(&source_region)?;
+    let before = cow::read_region_records(&source_region)
         .map_err(|e| format!("opening source copy for maintenance: {e}"))?;
-    let before = records(&db)?;
-    drop(db);
     let before = edit(before, &header)?;
     let mut target_header = header.clone();
     target_header.region_bytes = target;
-    let rebuilt = rebuild(&before, &target_header).map_err(|e| {
+    let rebuilt = if is_cow {
+        target_header.generation = header
+            .generation
+            .checked_add(1)
+            .ok_or("generation exhausted")?;
+        let rows = before.get(cow::OBJECTS_TABLE).cloned().unwrap_or_default();
+        cow::build_volume(&rows, &target_header)
+    } else {
+        rebuild(&before, &target_header)
+    }
+    .map_err(|e| {
         format!(
             "rebuilding {} records: {e}",
             before.values().map(BTreeMap::len).sum::<usize>()
@@ -124,11 +134,14 @@ fn rewrite_extent(
         let region = Region::new(image.clone(), offset, target)?;
         region.write(0, &rebuilt)?;
         region.sync()?;
-        let db = open(region.clone())?;
-        if records(&db)? != before {
+        let observed = cow::read_region_records(&region)?;
+        if is_cow {
+            if observed.get(cow::OBJECTS_TABLE) != before.get(cow::OBJECTS_TABLE) {
+                return Err("rebuilt CoW volume changed records".into());
+            }
+        } else if observed != before {
             return Err("rebuilt volume changed records".into());
         }
-        drop(db);
         let after = region.headers()?;
         if after.id != header.id || after.region_bytes != target {
             return Err("rebuild changed volume identity or assigned extent".into());
@@ -158,6 +171,10 @@ fn rewrite_extent(
         after.length
     );
     Ok(())
+}
+
+pub(super) fn rebuild_redb(before: &Records, header: &Header) -> Result<Vec<u8>> {
+    rebuild(before, header)
 }
 
 /// Rebuild in bounded host scratch space. Only a result fitting the original

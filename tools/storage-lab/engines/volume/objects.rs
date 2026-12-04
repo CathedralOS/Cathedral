@@ -3,7 +3,6 @@
 //! chunks; don't let the guest's reader implementation verify itself.
 use super::*;
 use crate::chunks::{Layout, Policy, Store};
-use redb::ReadableTable;
 use std::collections::BTreeMap;
 pub fn verify(path: &Path, offset: u64, bytes: u64, revision: u64, retention: bool) -> Result<()> {
     if !(if retention {
@@ -13,14 +12,7 @@ pub fn verify(path: &Path, offset: u64, bytes: u64, revision: u64, retention: bo
     }) {
         return Err("invalid fixture revision".into());
     }
-    let db = open(Region::new(Arc::new(Image::open(path)?), offset, bytes)?)?;
-    let tx = db.begin_read()?;
-    let table = tx.open_table(TableDefinition::<&[u8], &[u8]>::new("private-objects-v3"))?;
-    let mut actual = BTreeMap::new();
-    for row in table.iter()? {
-        let (key, value) = row?;
-        actual.insert(key.value().to_vec(), value.value().to_vec());
-    }
+    let actual = cow::read_private_objects(path, offset, bytes)?;
     let mut expected = BTreeMap::new();
     for root in [0u8, 1] {
         let mut store = Store::new(Policy {

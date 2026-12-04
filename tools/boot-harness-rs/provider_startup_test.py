@@ -158,7 +158,8 @@ def run(source, cases=None):
         composition = json.loads((harness.WORKSPACE / 'distribution/profile.json').read_text())
         composition['startup']['initial']['features'] += features
         if features:
-            composition['startup']['launches'][3]['features'] = ['startup-probes']
+            composition['startup']['launches'][3]['entry'] = 'platform/services/storage/native-probes/main.omg'
+            composition['startup']['launches'][3].pop('features', None)
         profile = folder / 'provider-startup.json'
         profile.write_text(json.dumps(composition, indent=2), encoding='utf-8')
         subprocess.run([sys.executable, str(Path(__file__).with_name('run.py')), '--release', '--build-only',

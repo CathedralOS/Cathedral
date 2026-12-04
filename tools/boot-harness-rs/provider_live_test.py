@@ -202,7 +202,8 @@ def run(source, cases):
         feature = {'precommit': 'storage-live-probes', 'postcommit': 'storage-live-postcommit',
                    'exhausted': 'storage-live-repeat', 'readiness-stall': 'storage-live-readiness-stall', 'nested': 'storage-live-nested', 'deep': 'storage-live-deep'}[mode]
         composition['startup']['initial']['features'].append(feature)
-        composition['startup']['launches'][3]['features'] = ['recovery-lab', 'startup-probes', 'trace-storage']
+        composition['startup']['launches'][3]['entry'] = 'platform/services/storage/native-probes/main.omg'
+        composition['startup']['launches'][3].pop('features', None)
         profile = folder / 'provider-live.json'
         profile.write_text(json.dumps(composition, indent=2), encoding='utf-8', newline='\n')
         subprocess.run([sys.executable, str(Path(__file__).with_name('run.py')), '--release', '--build-only',

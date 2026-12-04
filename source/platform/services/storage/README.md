@@ -1,12 +1,21 @@
 # Storage Service
 
-Pure-Omega private object storage service dispatcher matching
-`source-rs/platform/services/storage/{service,hierarchy,bulk,listing}.rs`,
-wired directly onto `cathedral_database_objects` and `cathedral_storage_engine`.
+Pure-Omega private object storage service wired onto `cathedral_storage_volume`,
+`cathedral_storage_engine` (CoW B+tree), `cathedral_database_objects`, and
+`cathedral_user_runtime`.
 
-- `service.omg`:
-  - `handle_control`: `HEALTH` (`"ready"`) and `CLOSE` control messages.
-  - `deadline_reached`: wrap-safe monotonic tick deadline admission.
-  - `check_scope`: stamped scope ancestry authorization (preventing scoped clients from overwriting/deleting their own scope root or probing outside their subtree).
-  - `status_code`: exact errno mapping from `StoreError` (`INVALID_ARGUMENT`, `TOO_LARGE`, `WOULD_BLOCK`, `NO_MEMORY`, `MISSING`, `BUSY`, plus explicit `Fatal` retirement on uncertain `Corrupt`/`Engine` failures).
-  - `handle_request`: full 18-opcode client request dispatcher (`HEAD`, `READ`, `PUBLISH`, `CREATE_NAMED`, `COPY`, `COPY_TREE`, `DELETE`, `LIST`, `ENTRIES`, `BULK`, `BULK_PIN`, `METADATA`, `SET_METADATA`, `LOOKUP`, `FILTER`, `PIN`, `RELEASE`, `COLLECT`) with automatic `collect_under_pressure` (gracefully skipping `StoreError::Workspace`) before mutations.
+## Packages
+
+- `service.omg` / `build.omg`: In-memory host-testable 18-opcode dispatcher over
+  `cathedral_database_objects` and `cathedral_storage_engine`.
+- `process/`: Standalone userspace storage process — LBA28 ATA PIO block
+  adapter (`ata.omg`), 2-copy BLAKE3 volume envelope with 32-page write-through
+  cache (`volume.omg`), disk-backed CoW B+tree engine (`engine.omg`), streaming
+  object store and mark/sweep retention (`store_ops.omg`, `store.omg`,
+  `collection.omg`), 18-opcode dispatcher (`dispatch.omg`), multi-root server
+  event loop (`server.omg`), allocation-free metrics logging (`log.omg`), and
+  opt-in recovery-lab fault gate / startup probes (`gate.omg`,
+  `startup_probe.omg`).
+- `native/`: Production standalone ELF entry (`ProgramProvider`, probes off).
+- `native-probes/`: Lab standalone ELF entry (`ProbeProgramProvider`, enabling
+  the owner-controlled fault gate and startup-probe modes).

@@ -76,10 +76,7 @@ pub(super) fn expect(
     expected.insert(key(b'q', &[]), (charge as u64).to_le_bytes().to_vec());
 }
 pub fn verify(path: &Path, offset: u64, bytes: u64, last: [u64; 2]) -> Result<()> {
-    let db = open(Region::new(Arc::new(Image::open(path)?), offset, bytes)?)?;
-    let tx = db.begin_read()?;
-    let table = tx.open_table(TableDefinition::<&[u8], &[u8]>::new("private-objects-v3"))?;
-    let actual = records(&table)?;
+    let actual = cow::read_private_objects(path, offset, bytes)?;
     let mut expected = BTreeMap::new();
     for root in 0..2u8 {
         expect(&mut expected, root, last[root as usize], |revision| {
