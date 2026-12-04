@@ -1,58 +1,20 @@
 # Independent Omega matrix
 
-Start at [process/main.omg](process/main.omg): a standalone Omega process that
-admits three peers from lent launches, gives each a third of its granted area,
-offers them services and routes attenuated input. One turn serves the owner,
-each slot and the relay probe, then parks on every live interest. No stock
-desktop, launcher, configuration object, taskbar or filesystem is involved; the
-program depends only on the [process runtime](../../../platform/libraries/user-runtime/README.md),
-the [World](../../../platform/libraries/matrix/world/README.md) and the
-reference protocol contracts. The [native consumer](native/main.omg) links it
-the same way as the installed apps.
+Start at [process/main.omg](process/main.omg): a standalone Omega matrix that spawns three peers from lent launches, gives each a third of its area, offers services, and routes attenuated input. Each turn serves owner control, one slot, and the relay probe, then parks on all live handles. It needs no desktop, launcher, config object, taskbar, or filesystem—only [process runtime](../../../platform/libraries/user-runtime/README.md), [World](../../../platform/libraries/matrix/world/README.md), and reference protocol contracts. [native consumer](native/main.omg) links it like any installed app.
 
-Descend by responsibility:
+Modules by responsibility:
 
-- [startup.omg](process/startup.omg): accept owner control first, learn the
-  granted area (a fixed 300 by 600 region, or a real parent's poll), admit the
-  three peers from launches zero to two and place them. Slot two alone is offered
-  storage. Mode zero starts a slot's ordinary peer; modes one and two start its
-  interrupted-handoff variants.
-- [commands.omg](process/commands.omg): owner words. A nonzero high word relays
-  the packet through that peer's control link; STOP and SPAWN change slots; source
-  words inject input; everything else is a World owner command. A SPAWN
-  replacement is not placed, so a new occupant never inherits the old view.
-- [slots.omg](process/slots.omg): one slot per turn. Acquisition goes to the
-  runtime's offer; other 64-byte requests are World requests under the listener's
-  incarnation; shorter requests are denied. A retired listener reclaims the slot
-  and drops its view.
-- [probe.omg](process/probe.omg): the proof-only relay. One probe at a time; an
-  expired probe or one to an empty slot ends the program. It is not a runtime or
-  application API.
-- [rollback.omg](process/rollback.omg): sixteen admissions that must fail the
-  same way while channel, page and notification budgets stay exactly as they
-  were. Launch zero is busy after the first peer; once all three listeners hold
-  their bells, two channels remain and the bundle's bell cannot be created.
-- [upstream.omg](process/upstream.omg): with a supplied parent, one synchronous
-  poll before each local decision, adopted through the World's upstream
-  inheritance. The top-level proof has no parent.
-- [presentation.omg](process/presentation.omg): a peer's surface creation and
-  updates. Creation validates locally, allocates upstream (the parent's own
-  creation, or a virtual name at the top level) and publishes the child-local
-  name; updates are previewed into the parent's coordinates, forwarded or
-  recorded, and committed only after the upstream accepts them. Erasures owed
-  for retired surfaces are flushed between turns the same way.
-- [delegation.omg](process/delegation.omg): authority a child exercises
-  beyond its view. MANAGEMENT_GRANT, MANAGED_TASK, TERMINATE_TASK and
-  LAUNCH_STATUS are the platform's words; the words above 906 grant layout
-  control, capture and reissue a placement, stage and apply an arrangement
-  row by row, and record launch observations this lab has no launcher to make.
-- [inspection.omg](process/inspection.omg): proof-only owner words above 900
-  that read the last presented packet, count flushed erasures, drive the owner
-  side of frame demand and visibility, and resolve the cursor a local stream
-  presents. Lab orchestration, not a protocol.
+- [startup.omg](process/startup.omg): accepts owner control first, reads its area (fixed 300x600 or a real parent's poll), spawns three peers on launches 0..2, and places them (only slot 2 gets storage; mode 0 starts ordinary peers, modes 1–2 start interrupted-handoff peers).
+- [commands.omg](process/commands.omg): handles owner commands—nonzero high words relay over the peer's control link, STOP/SPAWN manage slots (replacements start unplaced so they never inherit old views), source words inject input, and all other commands go to World.
+- [slots.omg](process/slots.omg): serves one child per turn—acquisition goes to runtime offers, 64-byte requests go to World under the listener's incarnation, shorter packets fail, and departed listeners reclaim their slot and drop their view.
+- [probe.omg](process/probe.omg): test-only relay (one active at a time; timeout or empty slot ends the program; not a real API).
+- [rollback.omg](process/rollback.omg): runs 16 admissions that must fail cleanly with unchanged channel, page, and notification counts (launch 0 is busy; after three listeners take their bells, only two channels remain and the next bell fails).
+- [upstream.omg](process/upstream.omg): polls a parent synchronously before local decisions and adopts the view via World (top-level run has no parent).
+- [presentation.omg](process/presentation.omg): validates surface creation locally, allocates upstream (or virtual names at top level), clips/translates updates, commits only after upstream accepts, and flushes owed erasures between turns.
+- [delegation.omg](process/delegation.omg): handles MANAGEMENT_GRANT, MANAGED_TASK, TERMINATE_TASK, LAUNCH_STATUS, plus test words >906 for layout control, placement snapshots, arrangement staging, and synthetic launch receipts.
+- [inspection.omg](process/inspection.omg): test-only owner commands >900 to inspect last presented packets, erasure counts, frame demand/visibility, and active cursors.
 
-Run the live IPC proof against the Omega matrix and against the original Rust
-program, which remains the comparison path:
+Run the live IPC tests against both the Omega matrix and the Rust comparison matrix:
 
 ```powershell
 python tools/boot-harness-rs/matrix_composition_test.py --omega
@@ -60,34 +22,6 @@ python tools/boot-harness-rs/matrix_composition_test.py --upstream
 python tools/boot-harness-rs/matrix_composition_test.py
 ```
 
-The Omega profiles select this native package directly and build the Rust
-fixtures with their `omega-matrix` feature, which speaks the shared v4 protocol
-the runtime's server and client use; the Rust comparison matrix keeps copied
-requests. The matrix declares a 24-page stack in
-[native/link.json](native/link.json) for its five-slot World. It is funded with
-seventeen channel reservations at the top level and eighteen under a parent: three children's channels and bells, their
-listeners' bells, the owner bell, the parent client's bell, and two spare for
-the exhaustion probe. The [Rust fixtures](../../../../source-rs/distribution/lab/matrix-composition/README.md)
-describe what the guest proof checks: service transfers, forged and forbidden
-requests, sibling isolation, stale views, repeated replacement, interrupted
-transfers, failed-admission rollback and whole-subtree reclamation; surface
-allowances and ranges, child-local names, clipped and translated paint, every
-creation and update refusal, the frame-demand handshake, visibility, and the
-erasures a replacement owes; owner-registered channels and groups, selection,
-the directory and descriptions a recipient sees, retirement that waits for
-every recipient, producer grants by generation, capacity limits and cursor
-preferences; a layout controller moving every live view at once, a placement
-reissued to the controller's replacement, management of a sibling's exact task
-and launch receipts local to one endpoint; under a parent, coordinate translation, queued key edges, withheld
-keys, shrink, revoke and regrant, old-epoch rejection, a paint that reaches the
-parent clipped and placed, withdrawn demand reaching the leaf, an erasure that
-precedes revocation, and a described channel registered above that reaches the
-leaf described, then retires and drains its group through the matrix.
+Omega profiles build Rust peers with `omega-matrix` (shared v4 transport; the Rust comparison matrix keeps copied IPC). [native/link.json](native/link.json) requests a 24-page stack for the 5-slot World, funded with 17 channels at top level or 18 nested (child channels/bells, listener bells, owner bell, parent bell, plus two spare for exhaustion tests). [Rust fixtures](../../../../source-rs/distribution/lab/matrix-composition/README.md) detail every check: service transfers, forged/bad requests, sibling isolation, stale views, restarts, interrupted handoffs, rollback, subtree reclaim, surface quotas/clipping/erasures, frame demand, input groups/descriptions/retirement/producers/capacity/cursors, layout control/reissue, sibling management, launch receipts, and nested coordinate translation, key attenuation, resize/revoke/regrant, and upstream channel lifecycle.
 
-This proves a matrix program in Omega over the common runtime. Its storage grant
-exercises endpoint custody only; it does not serve a filesystem or distinguish
-persistent realms. It has a virtual input space and twelve virtual surfaces at
-the top level, no framebuffer and no rendering. The upstream refresh is
-synchronous on local requests, so a slow parent delays local dispatch; the stock
-desktop's asynchronous parent handling must be preserved when that program
-moves. The stock F5 matrix still runs its Rust host.
+This proves an Omega matrix on the common runtime, but its storage grant tests endpoint ownership only (no filesystem or realms), its top-level display is 12 virtual surfaces with no framebuffer, and its synchronous parent poll would block local work behind a slow parent (unlike the stock desktop's async parent handling). Normal F5 still runs the Rust matrix host.

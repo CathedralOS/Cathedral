@@ -1,287 +1,54 @@
 # Omega process runtime
 
-Start at [main.omg](main.omg): read and validate the process's installed endpoint
-names. [ipc/main.omg](ipc/main.omg) owns ordinary channel creation, bounded copied
-messages, receive results and explicit pair cleanup. [time.omg](time.omg) owns
-tick reads, wrapping deadlines and deadline-only parking. Its separate `stamp`
-read returns ticks, monotonic microseconds and this account's measured CPU time
-through the same caller-bound clock grant; it exposes no other account. The
-ordinary tick read keeps its eight-byte fast path. Elapsed minus CPU includes
-waiting and preemption, while CPU includes any other work the caller did during
-the interval; neither isolates a handler's cost by itself.
-[memory/main.omg](memory/main.omg) owns live shared writers, accepted readers and
-explicit release. [notification/main.omg](notification/main.omg) owns wake rights
-and typed handoff. Both distinguish local custody from the peer's independent
-rights; releasing a producer never remotely removes an accepted reader.
+Start at [main.omg](main.omg) to read and validate the process's installed endpoint names. [ipc/main.omg](ipc/main.omg) owns channel creation, bounded copied messages, receive results, and pair cleanup. [time.omg](time.omg) owns tick reads, wrapping deadlines, and deadline-only parking; its `stamp` read returns ticks, monotonic microseconds, and this account's CPU time using the caller's clock grant without exposing other accounts. Ordinary tick reads keep their 8-byte fast path. Elapsed minus CPU time includes waiting and preemption, while CPU time includes all other work by the caller—neither isolates one handler alone. [memory/main.omg](memory/main.omg) owns shared writers, accepted readers, and explicit release; [notification/main.omg](notification/main.omg) owns wake rights and typed handoff. Both separate local ownership from the peer's independent rights, so releasing a producer never revokes an accepted reader remotely.
 
-[connection/main.omg](connection/main.omg) owns a v4 client connection: setup,
-bounded outstanding requests, mailbox/notification reconciliation and final cleanup.
-The existing `begin` helpers permit one unanswered request. `connect_pipeline`
-negotiates Rust's existing `cathedral.shared.pipeline.v4` hello; the provider
-must opt in before setup. `submit` (or `submit_bytes`) then permits two,
-returning an exact request ID, backpressure with nothing published, or failure.
-On an ordinary connection `submit` remains bounded to one unanswered request;
-it cannot silently widen what that provider accepted. Replies may complete in either order; the
-caller dispatches by `Frame.id`. A full mailbox is checked before an
-attached submission delegates a reader, leaving the link and source intact for
-a retry. A full typed-grant slot also reports backpressure before handing off
-the right. The server preserves its ticket and backing on either refusal.
-Failures once frame writes start are terminal; a possibly exposed handoff is
-never retried. [requests.omg](connection/requests.omg) owns
-that two-slot ledger. Completing a request frees its slot, never its ID.
-Consuming a complete pipelined reply also signals the provider: releasing the
-mailbox without a wake can strand its next reply when no new request follows.
-That hint is best-effort; a complete final reply remains valid after peer closure.
-Do
-not mix the blocking exchange helpers into an overlapping connection: its event
-loop must dispatch all replies. A provider must explicitly support overlap.
-Ordinary setup also opens in two steps for a caller that keeps serving while the peer
-gets round to answering: the hello goes out without waiting, and the handshake
-resumes once the peer's first reply is ready.
-Descend into `setup.omg` for the existing Rust-compatible handshake,
-`mailbox.omg` for sequence/acknowledgement publication, `incoming.omg` for typed
-grant correlation and bounded partial replies, and `custody.omg` for release.
-The mailbox copies fixed blocks of up to eight words: length and payload are prepared in
-two writes before a separate release publication, while receive copies a fixed
-prefix and tail before rechecking the sequence. This keeps the Rust wire layout
-and removes one checked write and one checked read per message. The current
-x86 adapter validates/maps each access, so those two saved calls remove five
-kernel traps; no address is cached across release or handle reuse.
-Requests carry 64 bytes, or fewer through `begin_bytes` for a peer whose frames
-have another fixed size, such as the display's six words; replies carry up to
-64 bytes and optionally one notification right, transferred endpoint or sealed
-object reader. The typed reply distinguishes
-these authorities; unsupported attachment kinds retire the connection.
-Outgoing requests may delegate one sealed object after mailbox backpressure is
-checked. A failure after delegation retires the connection without replay.
-The caller supplies a fresh zero-initialized `Peer` and closes it before disposal;
-reconnection uses a fresh value. An error never replays a published operation.
+[connection/main.omg](connection/main.omg) manages a v4 client connection: setup, bounded in-flight requests, mailbox/notification sync, and cleanup. `begin` helpers allow one unanswered request. `connect_pipeline` negotiates Rust's `cathedral.shared.pipeline.v4` hello when the provider opts in; `submit` (or `submit_bytes`) then allows two in-flight requests, returning a request ID, backpressure (nothing published), or failure. On a non-pipelined link, `submit` stays capped at one unanswered request. Replies may arrive out of order and are dispatched by `Frame.id`. Both mailbox fullness and typed-grant slot fullness return backpressure before delegating a reader, keeping the link and source intact for retry while the server keeps its ticket and backing. Failures after frame writes begin are terminal and never retried. [requests.omg](connection/requests.omg) tracks that two-slot table; finishing a request frees its slot, never its ID. Reading a pipelined reply also wakes the provider so releasing the mailbox cannot strand its next reply when no new request follows (best-effort; a complete final reply still succeeds after peer close). Never mix blocking call helpers onto an overlapping link; the caller's loop must dispatch all replies. Ordinary setup also supports a nonblocking two-step handshake so callers can keep serving until the peer replies.
 
-[services/main.omg](services/main.omg) opens the supplied matrix broker, acquires
-the interaction notification, and keeps subsequent requests on that same peer.
-The provider decides authority; the request only names an interface/version.
-`acquire.omg` checks the complete reply and wait-right kind before retaining it.
-[endpoints.omg](services/endpoints.omg) acquires an explicitly selected endpoint
-part; a caller owns and must release a half pair if the second part fails.
-Its reply validators also support app-owned multiplexed waits.
-A refusal leaves the broker usable. A malformed grant retires it and releases
-received rights. Callers supply a fresh zero-initialized `Services` and close it
-before disposal, including after a failed call. Repeated successful acquisition
-uses the retained grant; a failed broker cannot return cached success.
+Descend into `setup.omg` for the Rust-compatible handshake, `mailbox.omg` for sequence/ack writes, `incoming.omg` for typed-grant pairing and partial-reply timeouts, and `custody.omg` for teardown. The mailbox copies up to eight words per call: length and payload write in two steps before release publication, and receive copies prefix and tail before rechecking sequence numbers. This matches the Rust wire layout while cutting one checked write and one checked read per message (saving five kernel traps on the current x86 adapter, with no cached addresses across release or handle reuse). Requests carry up to 64 bytes (`begin_bytes` supports fixed smaller frames like the display's six words); replies carry up to 64 bytes plus an optional notification right, moved endpoint, or sealed object reader. Unsupported attachment types close the link. Outgoing requests can delegate one sealed object after checking mailbox space; failure after delegation closes the link without replay. Callers pass a fresh zero-initialized `Peer`, close it before drop, and create a new one to reconnect.
 
-[connection/call.omg](connection/call.omg) publishes once and parks until a reply
-or terminal failure. Its wake interval is not a request expiry: a live slow
-provider does not trigger a replay or retirement. Incomplete typed reply pairs
-still expire at the transport's bounded deadline. This synchronous convenience
-does not dispatch owner-control requests while waiting; callers needing that
-must drive the existing begin/poll/wait operations in their event loop.
-[Background's exchange](../../../distribution/applications/background/process/exchange.omg)
-does that while keeping its independent owner-control connection responsive;
-`services::received` applies the same plain-reply validation to its completed call.
+[services/main.omg](services/main.omg) opens the matrix broker, acquires the interaction notification, and reuses that peer for later calls. The provider grants permission; requests only name an interface and version. `acquire.omg` validates the reply and wait-right kind before saving it. [endpoints.omg](services/endpoints.omg) acquires one endpoint half at a time (callers must release the first half if the second fails) and exports reply validators for app-owned multiplexed waits. Refusal leaves the broker usable; malformed grants close it and free received rights. Callers supply a zero-initialized `Services` and close it even after errors. Repeat calls return the cached grant; a failed broker never returns cached success.
 
-[server/main.omg](server/main.omg) owns each accepted v4 connection. The provider
-stores one `Server` per client and chooses its own dispatch order and admission
-limits; the runtime has no global client registry or matrix policy.
+[connection/call.omg](connection/call.omg) sends once and parks until reply or terminal error. Its wake interval is not a request timeout, so a slow live provider never triggers replay or close (incomplete typed reply pairs still time out). This blocking helper does not serve owner control while waiting; callers that need responsiveness must drive begin/poll/wait in their own loop, as [Background's exchange](../../../distribution/applications/background/process/exchange.omg) does using `services::received` for reply validation.
 
-- `begin` takes endpoint custody on success and starts setup without waiting for
-  the peer's next message. `begin_pipeline`, or `enable_pipeline` immediately
-  after `begin`, allows the explicit pipeline hello. An ordinary hello still
-  selects a single-request connection. `poll` advances [opening.omg](server/opening.omg) one
-  available handshake message at a time. Existing `accept` is the synchronous
-  convenience over that same state machine.
-- [incoming.omg](server/incoming.omg) joins a mailbox request with its optional
-  sealed-object grant in either arrival order. Attachments require explicit
-  opt-in at `begin`. Wrong kinds, duplicate/mismatched grants and incomplete
-  pairs retire that connection and release its retained rights.
-- A request remains pending until its exact reply. Its `Ticket` binds the local
-  receiver endpoint, connection incarnation and request ID; delayed work uses `reply_to`,
-  `reply_object_to`, `reply_endpoint_to` or `reply_notification_to`. A reply may
-  carry one sealed object, move one endpoint, or delegate one wait right; the
-  typed grant is sent before the frame that names it. Reuse the **closed Server
-  value** for a replacement so its incarnation advances. Do not reset that value
-  while old tickets remain live.
-- [deferred.omg](server/deferred.omg) holds one exact request ticket and its
-  sealed input while `poll` accepts another request. `hold` requires negotiated
-  pipeline mode and refuses a second held request. The existing reply
-  helpers settle only the ticket they answer, preserving the other request.
-  Borrow held input through `deferred::object`; reply or retirement releases it.
-  While only held work remains, drive `poll` to accept more work or detect closure.
-- `Server.object` is borrowed current-request backing: it stays valid until reply or
-  close, and must not be independently released by the application. A reply may
-  delegate it; the recipient then owns an independent reader. Publication failure
-  after a possible object handoff retires the link without replay.
-- `maintain` checks liveness while application work holds a request. `watch`
-  contributes IPC, notification and partial/setup deadlines to a caller-owned
-  [waiting::Set](waiting.omg). One kernel wait accepts up to 48 interests;
-  overflowing the set fails explicitly. It does not silently omit a client.
+[server/main.omg](server/main.omg) manages each accepted v4 client. Providers hold one `Server` per client and choose their own dispatch order and limits; the runtime has no global registry or matrix policy.
 
-A caller starts with a zero-initialized `Server` and explicitly closes it before
-disposal. Protocol failure already closes its retained resources. Requests carry
-up to 64 bytes; replies carry 64 bytes plus at most one attachment. There are
-at most two whole requests and one partially paired incoming attachment/frame.
-The wire still uses one acknowledged mailbox per direction, not an unbounded
-queue. Unsolicited extra requests while the provider retains its current request,
-endpoint or notification attachments on requests, and copied-request fallback
-remain unsupported. [owner.omg](server/owner.omg) selects only
-kernel-installed owner endpoints, independently of the app's service
-environment; ordinary owner control continues to accept plain requests only.
+- `begin` takes endpoint ownership and starts setup without blocking. `begin_pipeline` (or `enable_pipeline` right after `begin`) opts into pipelining; a plain hello still selects single-request mode. `poll` steps [opening.omg](server/opening.omg) one handshake message at a time; `accept` wraps it synchronously.
+- [incoming.omg](server/incoming.omg) pairs a mailbox frame with its optional sealed-object grant in either order (attachments require opt-in at `begin`). Wrong kinds, duplicates, mismatches, or incomplete pairs close the link and release retained rights.
+- Each pending request carries a `Ticket` bound to receiver endpoint, connection incarnation, and request ID. Delayed replies use `reply_to`, `reply_object_to`, `reply_endpoint_to`, or `reply_notification_to` and may attach one sealed object, moved endpoint, or wait right (sent before the frame). Reuse the **closed Server value** for replacement clients so its incarnation advances; never reset it while old tickets exist.
+- [deferred.omg](server/deferred.omg) holds one request ticket and sealed input while `poll` accepts a second request. `hold` requires pipelined mode and refuses a second held request. Reply helpers settle only the named ticket, leaving the other intact. Borrow held input via `deferred::object`; replying or closing releases it. Keep calling `poll` while work is held to accept new requests or detect close.
+- `Server.object` borrows current-request backing until reply or close; apps must never release it directly. Delegating it in a reply gives the peer an independent reader; publish errors after handoff close the link without replay.
+- `maintain` checks liveness while holding a request. `watch` adds IPC, notification, and setup/partial deadlines to a caller-owned [waiting::Set](waiting.omg). One kernel wait holds up to 48 interests and fails explicitly on overflow.
 
-[task/main.omg](task/main.omg) names the child-task mechanisms over lent launch
-authority: index a launch, spawn a child with up to five startup endpoints and
-fourteen further loans, accept its owner control pair, cancel it and collect its
-exit. It also names funded reservations for children a task admits itself: an
-image grant from the owner's catalogue or a sealed object, a reservation over
-quotas, child slots, the per-load admission ceiling and physical frames, its
-release, and the idle launch's pool, allowed images, CPU and absolute limits.
-A funder grows a launch, idle or live, by five increments all or nothing, and
-reads what it can still lend in the same five amounts: its own private pages,
-reader pages and channels left, its unused process slots and its reserved
-frames not yet charged.
-[link.omg](link.omg) names the boot-approved provider links the composition
-supplied: the link at an index, and a client connection over it.
-The task API also offers `cancel_begin` and `try_wait`. The first requests abrupt
-retirement of the exact owned child; the second returns `Pending`, `Ready` with
-its exit outcome, or `Failed`. Neither parks nor needs a clock grant. Poll once
-per service turn and arrange a wake while cleanup remains pending. Keep the
-ticket and backing until collection succeeds. These primitives do not make
-`admission::stop` or `pending::drain` nonblocking; those are explicit blocking
-conveniences over the retained retirement path below.
+Start with a zero-initialized `Server` and close it explicitly; protocol errors already release its resources. Requests carry up to 64 bytes; replies carry 64 bytes plus at most one attachment. Up to two full requests and one partial frame/grant pair can exist at once over one acknowledged mailbox per direction. Unsolicited extra requests, endpoint/notification attachments on requests, and copied-request fallback remain unsupported. [owner.omg](server/owner.omg) selects only kernel-installed owner endpoints, separate from app services, and accepts plain requests only.
 
-[admission/main.omg](admission/main.omg) sequences one brokered admission:
-allocate the request/reply channels, the optional storage pair and the
-interaction bell, move the two broker endpoints into the child, accept owner
-control, then begin the child's listener on the retained provider ends. Every
-failed phase releases exactly what this task still holds; a child that exists
-when a later phase fails is cancelled and collected first. `stop` cancels,
-collects and releases; `release` drains construction before closing the bundle.
-If construction cannot be observed, or a live child remains, it retains that
-bundle. Stop or collect the child before releasing its provider resources. The caller
-chooses the launch, argument, loans, granted services, and the clock and window
-of the child's service handshake, which start once the child exists, so loading a
-large image does not eat into them.
+[task/main.omg](task/main.omg) exposes child-task operations over lent launch authority: index a launch, spawn a child (up to five startup endpoints and fourteen loans), accept owner control, cancel, and collect exit status. It also exposes funded reservations for self-admitted children: catalogue or sealed-object image grants, quota/slot/load-cap/frame reservations and release, and idle launch pool, image allowlist, CPU, and limit setup. A funder can grow a launch (idle or live) atomically across five counts and query its remaining private pages, reader pages, channels, process slots, and uncharged frames. [link.omg](link.omg) opens boot-approved provider links by index. `cancel_begin` requests abrupt retirement of an owned child, and `try_wait` returns `Pending`, `Ready` (with exit status), or `Failed` without blocking or needing a clock; poll once per turn, schedule a wake while pending, and keep ticket and backing until collection succeeds. `admission::stop` and `pending::drain` remain explicit blocking wrappers over that path.
 
-[admission/pending.omg](admission/pending.omg) splits that operation into `begin`
-and `poll`. The provider retains the startup bundle beside an owner-scoped
-kernel receipt and keeps serving other connections between polls. `Ready` means
-the child was published and its listener was installed. `Failed` may still retain
-a published child or an unconsumed receipt: stop serving that slot, advance
-`retirement::poll` across turns, then release its bundle after `Ready`, before reuse.
-[Publication setup](admission/publication.omg) preserves the real task ticket,
-control and remaining endpoints on failure; it never waits to collect the child.
-A completed pre-publication failure releases its bundle, so retirement then finds
-an empty slot. Loading remains charged to the same parent and child.
-`release` and `stop` remain explicit blocking abandonment conveniences. There is no
-receipt wait right yet: the caller must arrange a bounded timer wake while either
-admission or retirement remains pending.
+[admission/main.omg](admission/main.omg) runs brokered child admission: allocates request/reply channels, optional storage pair, and interaction bell, moves both broker ends to the child, accepts owner control, and starts the listener. Failure in any phase frees everything still held (cancelling and collecting the child if already spawned). `stop` cancels, collects, and releases; `release` drains construction before closing the bundle, keeping it if construction cannot be observed or a live child remains. Handshake deadlines start only after spawn so loading large images never eats into them.
 
-[admission/retirement.omg](admission/retirement.omg) owns cancellation and collection
-for both submitted construction and live children. `poll` makes one visit without
-parking: `Pending` retains the bundle; `Ready` distinguishes an empty slot, aborted
-construction with its status, and a collected child with its original exit.
-If publication won, it retains the real task ticket and clears the moved endpoint
-names before requesting cancellation. A rejected observation returns `Failed`
-without forgetting custody. The caller must stop serving/admitting that slot and
-arrange another turn while pending; after `Ready`, it may release the bundle.
-`wait` is the explicit blocking convenience used by `stop` and `pending::drain`.
-Closing the final listener and mailbox backing still uses blocking memory calls.
+[admission/pending.omg](admission/pending.omg) splits admission into `begin` and `poll`, keeping the startup bundle beside an owner-scoped kernel receipt so other connections keep running. `Ready` means the child is published and its listener is installed. `Failed` can still leave a published child or unconsumed receipt: stop serving that slot, drive `retirement::poll` across turns, and release the bundle only after `Ready`. [Publication setup](admission/publication.omg) keeps the task ticket, control, and remaining endpoints on failure without waiting to collect; pre-publication failures free the bundle immediately so retirement sees an empty slot. Loading still charges the same parent and child. `release` and `stop` remain blocking helpers. Because receipts have no wait right yet, callers must schedule bounded timer wakes while admission or retirement is pending.
 
-At the lower level, `task::begin_spawn` and `task::poll_spawn` expose the same
-mechanism without service policy. A completed result is consumed once; `Rejected`
-means the observation failed without consuming a result, whereas `Failed` carries
-the consumed construction failure. A pending
-cancellation waits for private rollback; if publication already won, the result
-still returns the actual child, which the caller must stop/collect if unwanted.
-`admission::release` drains a pending receipt and handles that race before
-dropping its bundle. Owner death withdraws the receipt and the whole subtree.
+[admission/retirement.omg](admission/retirement.omg) cancels and collects both submitted construction and live children. `poll` makes one nonblocking check: `Pending` keeps the bundle; `Ready` distinguishes empty slot, aborted construction with status, and collected child with exit status. If publication beat cancellation, it keeps the task ticket, clears moved endpoints, and requests cancellation. Rejected observations return `Failed` without dropping ownership. Release the bundle only after `Ready`. `wait` is the blocking helper used by `stop` and `pending::drain`. Closing the final listener and mailbox still calls blocking memory syscalls.
 
-Interaction is required and storage is the only other service; input producers
-and capture are not offered here. [admission/offer.omg](admission/offer.omg)
-answers a child's acquisition from the rights preallocated at admission, using
-the [shared selection](../../contracts/reference/services.omg): the wait right is
-delegated once and then dropped locally, each storage endpoint moves once, and a
-repeated request finds the right taken. Selection never widens a grant and takes
-no caller identity from the message; the listener that received the request is
-the authenticated child.
+Below that, `task::begin_spawn` and `task::poll_spawn` expose the raw mechanism without service policy. Completed results are consumed once: `Rejected` means observation failed without consuming; `Failed` carries the consumed failure. Pending cancellations wait for private rollback; if publication won, the result still returns the live child for the caller to stop and collect. `admission::release` drains pending receipts and handles that race before dropping the bundle. Owner death cancels the receipt and entire subtree.
 
-[entry.omg](entry.omg) describes the temporary process entry:
-`Program::run(gate, first, second)`. The two kernel arguments remain ordinary
-data. Endpoint names come from the kernel's environment snapshot, and reading
-them again never reinstalls a closed or transferred capability.
+Interaction is mandatory and storage is the only optional service (no input producers or capture). [admission/offer.omg](admission/offer.omg) answers acquisition from preallocated rights using the [shared selection](../../contracts/reference/services.omg): wait right delegates once then drops locally, each storage end moves once, and repeat requests find the right gone. Offers never widen grants or read caller ID from packets; the receiving listener identifies the child.
 
-The [kernel boundary](kernel.omg) describes the native calls. Its immutable
-function table is part of the executable, not a matrix service bundle or a
-global service locator. A selected matrix connection will still come from
-installed authority. Calls neither infer a PID nor trust a PID in a packet.
+[entry.omg](entry.omg) defines the temporary entry `Program::run(gate, first, second)`. Both kernel arguments are plain data; endpoint names come from the kernel environment snapshot, and re-reading never revives closed or transferred capabilities.
 
-The x86-64 realization is under [arch/x86_64/gate.omg](arch/x86_64/gate.omg).
-[entry.S](arch/x86_64/entry.S) supplies process arrival, the table and the
-reference kernel's `INT 0x80` leaves. Native buffer leaves stage 64-byte messages or 80-byte typed packets
-into page-contained scratch; read-only inputs are never written back. Output
-leaves retain the input tail, copy back before returning, and do not retain a
-borrow. The 176-byte spawn record and 40-byte exit record are staged the same
-way, as are the own-account resource and notification budget snapshots a program
-can compare around an operation that must leave nothing behind. Counts are
-checked Omega ranges. Operations that can park declare blocking and their callers
-acknowledge it; admission/cancellation submission and outcome polling do not.
-Launch, port and child values are kernel tickets scoped to the
-calling task; scalar names alone grant no authority.
+The [kernel boundary](kernel.omg) declares the native call table embedded in the executable (not a matrix service bundle or global locator). Matrix links still arrive as installed capabilities; calls never infer or trust packet PIDs.
 
-[storage/main.omg](storage/main.omg) retains a child-local binding revision and
-realm, encoding scoped requests with the existing end-to-end deadline. The
-[reference timing contract](../../contracts/reference/storage/timing.omg) gives
-clients 2,400 ticks while the root caps provider work at 1,200, leaving room for
-a failure reply to return without retiring every nested connection. It
-does not choose objects, schemas, retries or application save policy.
+The x86-64 implementation lives under [arch/x86_64/gate.omg](arch/x86_64/gate.omg) and [entry.S](arch/x86_64/entry.S), providing process startup, the gate table, and `INT 0x80` wrappers. Buffer wrappers stage 64-byte messages, 80-byte typed packets, 176-byte spawn records, 40-byte exit records, and account resource/notification snapshots through page-contained scratch without writing back read-only inputs or keeping borrows (output wrappers preserve unused tails). Counts are checked Omega ranges. Blocking calls declare blocking; spawn/cancel submission and polling do not. Launch, port, and child handles are task-scoped kernel tickets—numeric values alone grant nothing.
 
-[memory/object.omg](memory/object.omg) creates bounded immutable backing from
-one private buffer (up to 16 KiB). The adapter copies the declared bytes into
-fresh zeroed pages, seals and unmaps before returning a handle. It releases
-failed allocations, and exposes no raw mapping. The caller retains its source
-right through request completion; remote readers have independent lifetimes.
-Incoming sealed replies transfer explicit custody to the caller. `object::read`
-checks the authenticated handle, sealed mode and complete word span before
-copying up to eight words; it preserves the unused output tail. A reader remains
-valid after producer release or connection closure, until its own release.
-Plain service, interaction and endpoint acquisition paths reject an unexpected
-object and release it before retiring their connection.
+[storage/main.omg](storage/main.omg) holds a child's binding revision and realm and encodes scoped requests with the end-to-end deadline. The [reference timing contract](../../contracts/reference/storage/timing.omg) gives clients 2,400 ticks while capping root provider work at 1,200 so error replies return without collapsing nested links. It owns no schemas, retries, or app save policy.
 
-[memory/staging.omg](memory/staging.omg) constructs larger immutable objects
-without keeping their contents on the stack. Allocate an exact logical byte
-length, copy chunks of at most 8 KiB, then seal and unmap before handing off the
-resulting `Object`. The writer checks the logical extent; the native boundary
-independently checks the full physical span and current private-owner authority
-through `MEMORY_PRIVATE_ADDRESS`. Shared, sealed and expired names cannot write.
-Fresh allocation tails stay zero. Sealing consumes staging custody on success
-and failure; abandonment explicitly releases it. This is the same funded page
-mechanism, not a second allocator or a new way to bypass memory grants.
+[memory/object.omg](memory/object.omg) builds bounded immutable objects (up to 16 KiB) from one private buffer by copying into fresh zeroed pages, sealing, and unmapping before returning a handle (freeing failed allocations and exposing no raw pointers). Callers keep their source right through completion while remote readers live independently. Sealed replies transfer ownership to callers; `object::read` checks the handle, sealed mode, and full word span before copying up to eight words and preserving the tail. Readers stay valid after producer release or link close until released. Plain service, interaction, and endpoint acquisition reject and release unexpected objects before closing the link.
 
-This small platform runtime replaces the Rust app host for the installed
-chooser, Background, Colors and Notes. It has no general allocator.
-Owner-control transport works; the app owns control policy and its event loop.
-In particular, copied IPC is the
-setup/grant mechanism; it must not become a fallback for the desktop's shared
-service protocol. Child admission and service offers are proven by the
-[admission witness](../../../distribution/lab/user-entry/README.md#child-admission);
-the standalone Omega stock matrix also uses it to admit installed programs in
-the Omega desktop composition. Normal F5 still selects the Rust matrix host
-while the Omega implementation closes its remaining parity gaps.
-The runtime has only been qualified on x86-64.
+[memory/staging.omg](memory/staging.omg) builds larger immutable objects off-stack: allocate exact logical byte length, copy chunks up to 8 KiB, then seal and unmap into an `Object`. The writer checks logical bounds while the native layer checks full physical span and private-owner rights via `MEMORY_PRIVATE_ADDRESS`; shared, sealed, and expired handles cannot write. Tails stay zero. Sealing consumes staging ownership on both success and failure; abandonment releases it. This uses the same funded page mechanism, not a separate allocator.
 
-The [process witness](../../../distribution/lab/user-entry/README.md) exercises
-these operations against the real kernel. [The builder](../../../../tools/omega-user/README.md)
-links the checked Omega component with this native adapter, without a Rust
-application. The compiler's `linux_x86_64` output supplies the SysV component
-container; its Linux executable entry and runtime are not included or executed.
+This runtime replaces the Rust app host for chooser, Background, Colors, and Notes, with no general allocator. Owner-control transport works while apps own their policy and event loops. Copied IPC is for setup and grants only, never a fallback for shared desktop rendering. Child admission and offers are tested by the [admission witness](../../../distribution/lab/user-entry/README.md#child-admission) and used by the standalone Omega stock matrix; normal F5 keeps the Rust matrix until parity finishes. Only x86-64 is qualified.
 
-Shared access copies one to eight aligned words through an authenticated handle;
-it never exposes a raw mapping address to Omega. Each call checks the full span
-before touching shared bytes. Writes verify producer authority and live mutable
-mode, so even a forged writer containing a reader handle is refused. Each word
-has x86 acquire/release ordering; multiword consistency belongs to the mailbox
-protocol. The current one-lane-per-task kernel prevents concurrent local unmap.
-A threaded runtime will need explicit mapping pinning across these operations.
+The [process witness](../../../distribution/lab/user-entry/README.md) tests these calls on the real kernel. [The builder](../../../../tools/omega-user/README.md) links the Omega component with this native adapter without Rust, using `linux_x86_64` output only as a SysV container without Linux entry or runtime code.
 
-This initial adapter pays kernel queries/map validation per word batch. It is
-not a claim of efficient retained mappings, nor a reason to replace desktop
-rendering with per-pixel syscalls. A later checked mapping boundary can remove
-those calls without changing the ownership or mailbox protocol.
+Shared reads/writes copy one to eight aligned words through authenticated handles without exposing raw addresses, verifying full bounds and (for writes) live mutable producer rights so forged reader handles fail. Each word uses x86 acquire/release ordering; multiword consistency belongs to the mailbox protocol. Because the current kernel runs one thread per task, local unmap cannot race; a threaded runtime will need explicit mapping pinning.
+
+This adapter pays kernel map/validation calls per word batch rather than caching mappings, and is not meant for per-pixel syscalls. A future checked mapping boundary can eliminate those traps without changing ownership or the mailbox protocol.

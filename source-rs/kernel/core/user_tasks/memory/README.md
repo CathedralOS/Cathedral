@@ -1,117 +1,111 @@
 # Page objects and local mappings
 
-Start at [memory.rs](memory.rs): traps defer mapping/allocation work to the boot
-stack. [Regions](regions/regions.rs) own names, quotas and object lifetime;
-[readers](regions/readers.rs) separate read capabilities from virtual mappings.
-[Objects](objects.rs) perform freeze/map/unmap;
-[retirement](retirement.rs) removes aliases before refunding physical frames.
-[References](references.rs) settle surrendered executable references;
-[escrow](escrow.rs) retains custody of discarded IPC attachments.
+Start at [memory.rs](memory.rs): traps defer mapping and allocation work to the boot
+stack. [Regions](regions/regions.rs) own names, quotas, and object lifetime;
+[readers](regions/readers.rs) separate read rights from virtual mappings.
+[Objects](objects.rs) handle freeze, map, and unmap; [retirement](retirement.rs) removes
+aliases before freeing physical frames. [References](references.rs) clean up dropped
+executable references; [escrow](escrow.rs) holds discarded IPC attachments until cleanup.
 
-`SHARE_MUTABLE` permanently distinguishes live single-writer backing from frozen
-objects. The producer retains RW/NX; typed shared-view transfers install only
-RO/NX rights and cannot be received as immutable images. Both modes reuse the
-same funded lifetime/escrow arena. Map checks the mode before returning even an
-existing mapping; freeze and executable admission reject mutable backing.
-Follow the [runtime and mailbox](../../../../platform/libraries/user-runtime/memory/shared/README.md)
-for publication and hostile-writer rules. This slice does not add multi-writer
-authority or replace ordinary service transport.
+`SHARE_MUTABLE` permanently marks live single-writer backing as distinct from frozen
+objects. The producer keeps RW/NX; typed shared-view transfers install only RO/NX rights
+and cannot be received as immutable images. Both modes share one funded lifetime and
+escrow arena. Mapping checks the mode even for an existing mapping; freeze and executable
+loading reject mutable backing. See the
+[runtime and mailbox](../../../../platform/libraries/user-runtime/memory/shared/README.md)
+for publication and hostile-writer rules. This does not add multi-writer sharing or
+replace ordinary service transport.
 
-[Allocation](allocation.rs) reserves funding once and zeros at most eight pages
-per boot-stack step. The caller stays blocked and the region unmapped until all
-pages are ready. Cancellation refunds the unfinished reservation and backing
-before slot reuse. Follow the [deferred-work entrance](../execution/deferred/README.md)
-for selection, interrupt windows and the remaining non-preemptible operations.
+[Allocation](allocation.rs) reserves funding once and zeroes at most eight pages per
+boot-stack step. The caller stays blocked and the region stays unmapped until every page
+is ready. Cancellation refunds the unbacked reservation and frees allocated pages before
+slot reuse. See [deferred work](../execution/deferred/README.md) for scheduling,
+interrupt windows, and remaining non-preemptible paths.
 
-Backing retirement returns at most eight frames per path visit. Explicit release
-removes the caller's alias first and keeps it blocked until any final backing
-refund completes. Death inherits a pending release; allocation refusal/death
-refunds the unbacked reservation once and retires initialized pages in batches.
-The retiring region keeps its metadata slot and whole-object logical quota
-until completion, while physical funding returns to its sponsor batch by batch.
-Other tasks can continue memory operations between visits.
+Backing cleanup frees at most eight frames per visit. Explicit release removes the
+caller's mapping first and blocks until final frame cleanup finishes. Task exit inherits
+any pending release; allocation failure or exit refunds the unbacked reservation once and
+frees initialized pages in batches. A retiring region keeps its metadata slot and full
+logical quota until finished, while physical funding returns to its sponsor batch by
+batch. Other tasks can run memory calls between visits.
 
-Executable-reference settlement rotates among pending objects. IPC discard takes
-a finite snapshot and advances one object at a time; later discards wait in IPC.
-Both sets retain their unpublished reader slots through receiver death, preventing
-a stale discard bit from consuming a newly reused slot. A consumed slot can be
-reused while its old object's backing finishes retirement. These are separate
-paths, each with an eight-frame allowance, not an eight-frame total per boot turn.
-Mapping removal remains atomic and precedes every backing refund.
+Executable-reference cleanup rotates across pending objects. IPC discard takes a finite
+snapshot and cleans one object at a time while later discards wait in IPC. Both paths
+keep unpublished reader slots reserved across receiver exit so a stale discard bit cannot
+hit a reused slot. Once a slot is consumed, it can be reused while the old object's
+backing finishes freeing. Each path has its own eight-frame budget per visit, not a
+shared eight-frame cap per boot turn. Unmapping stays atomic and always finishes before
+frames are freed.
 
 ## Transfer contract
 
-`Private::freeze` consumes writable access and returns an immutable `Object`.
-`Handle::send_memory` sends up to 64 metadata bytes plus a copied read capability
-on an ordinary channel. The sender keeps its right. The receiver gains a fresh,
-caller-local handle, initially unmapped, through `receive_memory` or
-`try_receive_memory`. Holding and forwarding this handle never maps or copies
-its backing. `Object::map` installs RO/NX pages; `unmap` removes only that local
-mapping; dropping the object releases the capability. Neither unmap nor sender
-death withdraws another holder's authority. Only the last reference frees backing.
+`Private::freeze` consumes write access and returns an immutable `Object`.
+`Handle::send_memory` sends up to 64 metadata bytes plus a copied read right on an
+ordinary channel while the sender keeps its own right. The receiver gets a fresh,
+unmapped local handle through `receive_memory` or `try_receive_memory`. Holding or
+forwarding that handle never maps or copies backing bytes. `Object::map` installs RO/NX
+pages; `unmap` removes only the local mapping; dropping the object releases the read
+right. Neither unmap nor sender exit revokes other holders' rights. Only the last
+reference frees backing.
 
-[The syscall transaction](../syscalls/ipc/capabilities.rs) checks the full user
-packet, endpoint and vacant queue before reserving recipient capacity. Commit is
-then infallible under the single-CPU kernel lockstep. The queue holds an escrow
-reference, inaccessible to the receiver until successful checked copyout.
-Wrong attachment types and bad destinations preserve the queued message.
-[IPC teardown](../../ipc/lifecycle.rs) reports discarded escrow to the deferred
-memory owner, including discard through an escrowed endpoint chain.
+[The syscall transaction](../syscalls/ipc/capabilities.rs) checks the user packet,
+endpoint, and free queue slot before reserving recipient quota. Commit is then infallible
+on the single-CPU kernel. The queue holds an escrow reference that the receiver cannot
+access until checked copyout succeeds. Wrong attachment types and bad output buffers keep
+the message queued. [IPC teardown](../../ipc/lifecycle.rs) hands discarded escrow to the
+deferred memory owner, including discards along an escrowed endpoint chain.
 
-The wire packet is the endpoint-transfer layout: length and local handle as two
-little-endian u64 words, followed by 64 bytes. Memory and endpoint attachments
-use distinct receive operations; plain messages work with either. A raw numeric
-handle in message bytes conveys no authority. These are experimental syscalls
-56 through 61 in [the shared ABI](../../../contracts/user.rs), not stable OS APIs.
+The wire packet matches endpoint transfer: length and local handle as two little-endian
+u64 words, then 64 payload bytes. Memory and endpoint transfers use separate receive
+calls; plain messages work with either. A raw handle integer in message bytes grants
+nothing. These are experimental syscalls 56 through 61 in
+[the shared ABI](../../../contracts/user.rs), not stable OS APIs.
 
 ## Funding and limits
 
-Backing remains charged to its original persistent account, including after its
-producer exits or releases its handle. Each copied read right charges the
-recipient's reader-page quota and a reader-capability slot, whether
-queued, mapped or unmapped. Multiple rights to the same object are individually
-charged. Unmapping returns a virtual slot, not the capability/page reservation.
-An object holds up to 128 pages; private and reader budgets can fund several
-objects, since a matrix hub pins images and lends budget downward. Current
-per-task and global arena bounds live in the [memory contract](../../../contracts/memory.rs).
-No extra frames are allocated by forwarding.
-A retained reader can prevent returning or reassigning its sponsor's funding.
+Backing stays charged to its original persistent account even after the producer exits or
+drops its handle. Each copied read right charges the recipient's reader-page quota and
+one reader-capability slot whether queued, mapped, or unmapped. Multiple rights to the
+same object each carry their own charge. Unmapping frees only a virtual slot, not the
+capability or page reservation. An object holds up to 128 pages; private and reader
+budgets cover multiple objects so matrices can pin images and lend budget downward.
+Current per-task and global limits live in the
+[memory contract](../../../contracts/memory.rs). Forwarding allocates no extra frames. A
+retained reader can block returning or reassigning its sponsor's funding.
 
-Copying read authority permits further forwarding. This does not implement
-revocable reads, writable sharing, ownership transfer, or sponsorship migration.
-Existing boot-link `seal`/`accept_from` remains a compatibility path for older
-storage/rendering fixtures, with its original single-reader completion rule.
+Read rights can be forwarded further. This does not implement revocable reads, writable
+sharing, ownership transfer, or sponsor migration. Boot-link `seal`/`accept_from` remains
+only as a compatibility path for older storage and rendering fixtures, keeping its
+single-reader completion rule.
 
 ## Evidence and consumers
 
-[Host transaction tests](regions/transfer_test.rs) cover lifetime, sponsor charges,
-recipient quota exhaustion, unpublished handles, independent mappings, type
-mismatch and nested queue discard. The shared [boot proof](../../../boot/uefi/lab/shared_memory.rs)
-runs [three ordinary programs](../../../../distribution/lab/shared-memory/main.rs)
-on both x86-64 and ARM64. A produces one page, B forwards without mapping, and C
-maps after both A and B have exited. Repeated map/unmap, invalid copyout, queued
-discard, reader write faults and final frame/heap reclamation are checked.
+[Host transaction tests](regions/transfer_test.rs) verify lifetime, sponsor charges,
+recipient quota exhaustion, unpublished handles, independent mappings, type mismatches,
+and nested queue discard. The [boot proof](../../../boot/uefi/lab/shared_memory.rs) runs
+[three ordinary programs](../../../../distribution/lab/shared-memory/main.rs) on x86-64
+and ARM64: A produces one page, B forwards it unmapped, and C maps it after A and B exit.
+It checks repeated map/unmap, invalid copyout, queued discard, reader write faults, and
+full frame and heap cleanup.
 
-The [retirement suite](retirement_tests/retirement_tests.rs) checks maximum-size
-release, death during release, competing allocation, two pending discard batches,
-receiver death and reader-slot reuse against real frames on both ISAs. Every
-cleanup visit checks its frame allowance and physical funding conservation.
-The [allocation sweep](rollback.rs) refuses every frame allowance and cancels at
-each partial batch; [reference retirement](references_test.rs) drains 140
-references across 70 objects while preserving a live owner's sealed mapping.
-The allocation sweep also seals/unmaps maximum-size aliases in every guarded
-slot, including slots spanning leaf tables. [ISA range edits](../../../arch/README.md)
-walk each leaf table once; translation writes and the core ledger update remain
-atomic, with backing retained throughout. This changes neither capability
-publication nor the ordering of final refunds.
-Runtime mapping installation validates the complete range before writing any
-leaf, then publishes the core ledger only on success. The shared
-[mapping refusal proof](../address_space/regions_test.rs) sweeps every possible
-collision across a maximum-size range spanning two tables and rejects invalid
-backing, checking successful retry and unchanged ledger state on both CPUs.
+The [retirement suite](retirement_tests/retirement_tests.rs) tests max-size release,
+death during release, competing allocation, two pending discard batches, receiver exit,
+and reader-slot reuse against real frames on both ISAs, verifying frame limits and
+funding conservation on every visit. The [allocation sweep](rollback.rs) fails every
+frame limit and cancels at every partial batch;
+[reference retirement](references_test.rs) drains 140 references across 70 objects while
+keeping a live owner's sealed mapping. The sweep also seals and unmaps max-size aliases
+in every guarded slot, including slots crossing leaf tables.
+[ISA range edits](../../../arch/README.md) walk each leaf table once; PTE updates and the
+core ledger update remain atomic with backing pinned throughout, keeping publication and
+refund order unchanged. Runtime mapping checks the full range before writing any leaf and
+updates the core ledger only on success. The
+[mapping refusal proof](../address_space/regions_test.rs) tests every collision across a
+max-size range spanning two tables and rejects invalid backing, verifying clean retry and
+an unchanged ledger on both CPUs.
 
-The integrated [matrix image path](../../../../platform/libraries/matrix/world/surface/README.md)
-uses the same API for retained bitmaps. Matrices clip metadata and keep unmapped
-read rights; the final compositor maps the original backing. The app owns the
-content and funds its lifetime; process-local pixel storage is not copied at each
-ancestor. Software rasterization still reads pixels and writes the final scanout.
+The [matrix image path](../../../../platform/libraries/matrix/world/surface/README.md)
+uses this API for retained bitmaps. Matrices clip metadata and hold unmapped read rights;
+only the root compositor maps the pixels. The app owns the content and funds its
+lifetime without pixel copies at intermediate matrices. Software rasterization still
+reads pixels and writes scanout.

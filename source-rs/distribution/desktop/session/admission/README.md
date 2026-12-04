@@ -1,72 +1,67 @@
 # Bootstrap admission
 
-[admission.rs](admission.rs) shows the F5 retry boundary, then display admission,
-root admission/policy and physical input. The catalogue lab calls
-the same admission and input mechanisms, with its own storage-first proof setup.
+[admission.rs](admission.rs) defines the F5 retry loop, display startup, root matrix
+startup and policy, and physical input startup. The catalogue lab calls the same helpers
+with its own storage-first setup.
 
-Follow [display.rs](display.rs) for the initial INFO exchange, dimensions and
-background, then [root.rs](root.rs) for funding and the endpoint handoff.
-Both desktop compositions use the display's bootstrap port for a short-lived shared configuration
-connection. The presentation pair passed to the root is separate and untouched;
-the root opens its own shared stream. [Attempt](attempt.rs) retains configuration
-through root readiness and drops it on commit, or after collecting failed tasks.
-The [display configuration dispatcher](../../../../platform/services/display/compositor/configuration.rs)
-permits INFO, background, cursor enable and text on that boot port, not scene
-publication, input injection or client grants. No request identity is rewritten
-for reply dispatch. Positional labs paint static labels through this same port
-before root admission. Root budgets and code authority are explicit in [funding.rs](funding.rs).
-Each composition opens one [shared root control](../control.rs), validates HEALTH and moves that
-owner into the admitted Session. The connector owns its raw endpoints on success
-and failure; the partial-attempt raw inventory never also owns them. Setup can
-park here because the boot owner serves nothing the root needs; the root's display
-peer runs independently. Setup and first HEALTH share the original 300-tick bound.
-Later shell/persistence requests borrow that retained client. Its failures retire
-the stream without replaying mutations. Positional lab operations borrow this
-same owner, including failure probes and provider replacement. Idle probes wait
-on its lifetime endpoint, never consume replies outside the shared dispatcher.
-[state.rs](state.rs) retains an optional untouched source pair. Successful driver
-spawn removes it; failed spawn retains it for rollback. A lab can instead take it
-into a retained shared client, after which driver admission refuses without a task.
-The stall fixture retires that client and collects/rebuilds its disposable tree
-before starting physical input on a fresh connection. No negotiated transport is
-handed across a process boundary as raw endpoint aliases.
-[input.rs](input.rs) transfers untouched source endpoints, opens an independent
-shared readiness connection and checks an exact input HEALTH reply. The
-[driver](../../../../platform/services/input/matrix.rs) checks denied SPAWN,
-READ_PIXEL and BIND on its own shared source connection, initializes hardware and
-publishes the initial pointer before serving HEALTH. Its
-[startup control](../../../../platform/services/input/readiness.rs) flushes replies
-until owner closure (bounded to 300 ticks), releases custody, then leaves physical
-delivery on the independent source stream. No startup polling enters the input loop.
-Both F5 and positional matrix labs use this readiness protocol.
-All readiness/request waits here are bounded by
-300 guest ticks. Stored program lookup and volume recovery have their own longer
-deadlines in the shell and persistence subsystems.
+Read [display.rs](display.rs) for the INFO handshake, screen dimensions, and background,
+then [root.rs](root.rs) for funding and endpoint transfers. Both desktops use display's
+bootstrap port for a short-lived shared configuration stream while leaving the root's
+presentation endpoints untouched so the root opens its own stream. [Attempt](attempt.rs)
+holds that configuration stream until root readiness, then drops it on commit or after
+collecting failed tasks. The
+[display configuration dispatcher](../../../../platform/services/display/compositor/configuration.rs)
+allows only INFO, background, cursor enable, and text on the boot port—no scene
+publication, input injection, or client grants—and replies using the original client ID.
+Positional labs draw static labels over this port before starting the root. Root budgets
+and code grants live in [funding.rs](funding.rs).
 
-[attempt.rs](attempt.rs) holds partial admission. Successful spawn removes moved
-endpoints from that inventory; failed spawn retains them. Cleanup collects input,
-root and display in that order, then closes only the endpoints still held by the
-owner. [state.rs](state.rs) owns the admitted session and its later teardown.
+Each setup opens one [shared root control](../control.rs), checks HEALTH, and moves that
+client into Session. The connector owns its raw endpoints on both success and failure so
+`Attempt` never double-owns them. Setup can block here because the boot owner serves
+nothing the root needs and display runs independently; setup and first HEALTH share one
+300-tick deadline. Later shell, persistence, and positional-lab calls (including fault
+probes and restarts) borrow that client, retiring it on failure without replaying writes.
+Idle probes watch its lifetime endpoint without pulling replies out from under the shared
+client. [state.rs](state.rs) keeps an optional untouched source pair: spawning the input
+driver consumes it, while a failed spawn keeps it for rollback. Labs can instead turn it
+into a shared client, after which driver startup refuses without launching a task; the
+stall test drops that client and rebuilds its disposable tree before starting physical
+input on a fresh pair. Negotiated transports never cross process boundaries as raw
+endpoints.
 
-F5 gets two attempts before storage or users start. Rollback restores root process
-and physical reservations and its fixed page/channel allowance. The page/channel
-allowance cannot all be merged into the owner: the combined total exceeds its
-per-account ceiling. The owner compares process slots, physical funding/charges,
-page/channel limits, page/reader charges, dynamic handles and notification
-objects/rights against its baseline.
-Failed cleanup is an invariant failure, not permission to start another attempt.
+[input.rs](input.rs) passes untouched source endpoints, opens a separate shared readiness
+link, and checks an exact HEALTH reply. The
+[driver](../../../../platform/services/input/matrix.rs) verifies that SPAWN, READ_PIXEL,
+and BIND fail on its source stream, initializes hardware, and sends the initial pointer
+before answering HEALTH. Its
+[startup control](../../../../platform/services/input/readiness.rs) flushes replies until
+owner closure (capped at 300 ticks), releases setup resources, and leaves delivery on the
+source stream with no startup polling in the main loop. Both F5 and positional labs use
+this flow. All waits here have a 300-tick cap; stored-program reads and volume recovery
+use longer deadlines in shell and persistence.
 
-On exhaustion, input/root failures can still use the original display launch
-grant and shared bootstrap configuration to show a static restart message,
-without a matrix, input or storage. That
-owner blocks while the display serves. If display cannot start, the diagnostic is
-serial-only and the initial program exits. A driver replacement for a live user
-is a different recovery operation; this path never destroys a live session.
+[attempt.rs](attempt.rs) tracks partial startup: successful spawns remove moved endpoints
+from its inventory while failed spawns keep them. Rollback collects input, root, and
+display in order, then closes only remaining owner endpoints. [state.rs](state.rs) owns
+the live session and its later teardown.
 
-The `bootstrap-*` features and service `startup_probe.rs` files are fault fixtures
-only. `bootstrap_test.py` drives pre-initialization exits, stalls, malformed
-replies and a refusal after staging but before a successful endpoint move. Display/root/input fixtures distinguish malformed setup from bad INFO/HEALTH after
-valid shared setup; successful probe boots also check refused scene publication
-and input injection on bootstrap display control. None
-is part of the ordinary distribution profile. Hardware initialization itself is
-not exhaustively fault-injected by these tests.
+F5 gets two attempts before storage or users start. Rollback restores root process slots,
+physical frames, and fixed page/channel budgets (the page/channel total exceeds the
+owner's own per-account cap, so it cannot all merge back). The owner checks process
+slots, physical funding/charges, page/channel limits, page/reader charges, dynamic
+handles, and notification objects/rights against baseline; failed cleanup is a fatal
+invariant error, not permission to retry.
+
+If retries run out on root or input failure, the owner can still use the display launch
+grant and bootstrap port to show a static restart message without a matrix, input, or
+storage, blocking while display stays up. If display itself fails, the error logs only
+to serial and init exits. Replacing a driver for a live user is handled separately and
+never tears down a running session here.
+
+`bootstrap-*` features and `startup_probe.rs` files exist only for fault testing.
+`bootstrap_test.py` tests early exits, stalls, bad replies, and post-staging refusals
+before endpoint moves. Display, root, and input fixtures separate bad setup from bad
+INFO/HEALTH after setup, and successful probes verify that scene publication and input
+injection fail on bootstrap display control. Ordinary builds exclude all of these, and
+hardware initialization itself is not exhaustively fault-injected.

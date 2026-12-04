@@ -1,114 +1,47 @@
 # Port provenance workflow
 
-`tools/ports/` owns host-side support for the
-[rust-osdev queue](../../TASKS_OMEGA_PORTS.md). These tools never ship to
-Cathedral. The [porting policy](../../wiki/architecture/prior_art_and_hardware_facts.md)
-owns provenance and authority rules; source packages retain their usual owners.
+`tools/ports/` holds host-side tooling for the [rust-osdev queue](../../TASKS_OMEGA_PORTS.md); none of it ships in Cathedral. The [porting policy](../../wiki/architecture/prior_art_and_hardware_facts.md) sets origin and authority rules, while source packages keep their normal owners.
 
-The 2026-10-09 layout migration moves kernel code beneath `source/kernel/` and
-drivers/libraries beneath `source/platform/`. Current inventories and host build
-paths follow those locations. Historical verification/receipt JSON remains
-verbatim: it binds the old tool/build inputs, and is not a fresh certification
-of relocated manifests or harnesses. Replaying those receipts requires their
-recorded source revision and toolchain; fresh runs should produce new receipts.
+The 2026-10-09 layout move placed kernel code under `source/kernel/` and drivers/libraries under `source/platform/`. Current inventories and build paths use those locations. Keep historical verification/receipt JSON verbatim: it binds old tool/build inputs (replaying requires the original commit and toolchain), while new runs should emit fresh receipts.
 
-Start a port by copying [PORT.template.md](PORT.template.md) to `PORT.md` beside
-the destination package. Define the exact upstream slice and inventory its
-files/public symbols before claiming a translation. Use the queue's full commit
-pin, review the license and notices at that revision, retain the applicable
-texts, and link the root `THIRD_PARTY_NOTICES.md` entry. Record source mapping,
-modified files, specification citations, deviations, tests, and authority seams.
+To start a port, copy [PORT.template.md](PORT.template.md) to `PORT.md` beside the target package. Define the exact upstream slice, inventory its files and public symbols first, use the full commit SHA, check licenses and notices at that commit, keep required texts, and link `THIRD_PARTY_NOTICES.md`. Document source maps, edited files, spec citations, deviations, tests, and authority boundaries.
 
-The optional pinned checkout belongs in gitignored
-`reference_code/rust-osdev/<project>/`. It is reading and host-verification
-input, never a committed Rust vendor tree or Cathedral dependency. Checks that
-require it must fail clearly when it is absent. A pin update is a separate
-reviewed change: compare source/symbol coverage and licensing, refresh mappings
-and vectors, rerun available checks, and record any new blockers.
+Optional upstream checkouts live in gitignored `reference_code/rust-osdev/<project>/` for reading and host verification only (never vendored or depended on by Cathedral); checks requiring it fail clearly when missing. Updating a pin is its own reviewed change: re-check symbol coverage and licensing, refresh maps and vectors, rerun checks, and log any new blockers.
 
-A port advances through `inventoried`, `transcribed`, `typechecked`, `tested`,
-and `integrated` only with the evidence defined in the template. Record mixed
-slice states rather than applying a small test's success to the whole package.
-Fixtures awaiting an Omega consumer are unexecuted expectations. Host checks,
-upstream Rust tests, Omega tests, hardware execution, and Cathedral integration
-remain separate evidence. Untypeable packages stay out of production build
-roots. Update the task checkbox and `PORT.md` alongside each completed slice.
+Ports advance through `inventoried`, `transcribed`, `typechecked`, `tested`, and `integrated` only with the evidence listed in the template. Record mixed per-file progress honestly rather than promoting a whole package from one small test. Unexecuted fixtures stay marked unexecuted, host/Rust/Omega/hardware checks stay distinct, untypeable packages stay out of production builds, and task checkboxes update alongside `PORT.md`.
 
-Use `PORT-BLOCKED[omega:<short-name>]: <required behavior>` at unresolved source
-seams. Document an actual language implementation gap or unsettled design with
-current Omega specification/implementation evidence. Ordinary port engineering
-remains work to complete; missing local setup does not by itself establish a
-language blocker.
+Mark real compiler or language gaps with `PORT-BLOCKED[omega:<short-name>]: <required behavior>` and cite current Omega spec/code evidence; normal porting work and missing local setup are not language blockers.
 
 ## Inventory checks
 
-Requires Python 3.9+ and Git; the same scripts work on macOS and Windows
-(use `python` instead of `python3` where appropriate). No Python packages are
-required. Run from the repository root:
+Needs Python 3.9+ and Git (no third-party packages; use `python` instead of `python3` on Windows). Run from the repository root:
 
 ```sh
 python3 tools/ports/inventory.py check tools/ports/fixtures/uefi-header.inventory.json --checkout reference_code/rust-osdev/uefi-rs --require-transcribed
 python3 -m unittest discover -s tools/ports -p 'test_*.py'
 ```
 
-`inventory.py snapshot --checkout PATH --revision FULL_SHA --url URL ROOT...`
-prints a deterministic `cathedral-port-inventory-v1` JSON candidate. Review it
-before saving it beside the port. Each `upstream.roots` entry names a tracked
-file or directory; all Rust files below it must appear in `files`. The tool
-requires the checkout HEAD and source bytes to equal the full pin, checks every
-SHA-256, and rebuilds a conservative lexical symbol index. This includes named
-Rust declarations (including private methods for deliberate review), public
-fields, reexports, and assigned enum/flag members. It does not expand macros,
-resolve reexports, interpret cfgs, or replace the human public-API inventory.
-Full source hashes bind unsupported syntax too; reviewers must map generated
-APIs and implicit traits explicitly in `PORT.md`. A hash alone is not evidence
-that a symbol was translated.
+`inventory.py snapshot --checkout PATH --revision FULL_SHA --url URL ROOT...` generates a deterministic `cathedral-port-inventory-v1` JSON candidate for review. Each `upstream.roots` entry names a tracked file or directory, and every Rust file under it must appear in `files`. The tool verifies HEAD and file SHA-256s against the pin and builds a lexical symbol index (declarations, private methods, public fields, reexports, enum/flag members) without expanding macros, resolving reexports, or evaluating cfgs—map generated APIs and implicit traits manually in `PORT.md`. A file hash alone never proves translation.
 
-Each file and indexed symbol has `disposition` (`pending`, `translated`,
-`omitted`, or `blocked`). Untranslated entries require a specific `reason`.
-Translated entries require `targets`, each with a repository-relative `path`
-and exact source `anchor`; missing files/anchors fail. An anchor is a navigation
-check, not semantic equivalence. `--require-transcribed` rejects pending and
-blocked entries; ordinary checks report their counts so an inventoried or
-partially transcribed package can be checked honestly. Omission reasons remain
-review obligations, never automatic permission to omit required behavior.
+Every file and symbol carries a `disposition` (`pending`, `translated`, `omitted`, or `blocked`). Untranslated entries require a `reason`; translated entries require `targets` with repo-relative `path` and exact source `anchor` (a navigation check, not semantic proof). `--require-transcribed` rejects pending and blocked entries, while normal checks report counts. Omission reasons require review and never auto-approve dropping required behavior.
 
-The checked-in header fixture exercises the existing Cathedral `EfiTableHeader`
-source mapping, including its different field names. It proves neither complete
-UEFI coverage nor compiled ABI agreement.
+The header fixture exercises Cathedral's `EfiTableHeader` mapping (with renamed fields); it proves neither full UEFI coverage nor compiled ABI match.
 
 ## Layout and value vectors
 
-`cathedral-port-vectors-v1` JSON retains an exact `target` object (`abi`,
-`pointer_bits`, `endian`), `provenance` (`kind`, `description`, `sources`), and
-nonempty named `measurements`. Every measurement has a `kind` and `value`:
+`cathedral-port-vectors-v1` JSON stores `target` (`abi`, `pointer_bits`, `endian`), `provenance` (`kind`, `description`, `sources`), and nonempty `measurements`, each with `kind` and `value`:
 
-- `size`, `alignment`, `offset`: nonnegative integer byte counts; alignment is
-  a positive power of two.
-- `value`: an exact JSON integer (including signed values), never a float.
-- `bytes`: lowercase hex pairs in address order, suitable for GUID/fixture bytes.
+- `size`, `alignment`, `offset`: nonnegative integer byte counts (alignment is a power of two).
+- `value`: exact JSON integer (signed allowed, no floats).
+- `bytes`: lowercase hex pairs in address order (for GUIDs/fixtures).
 
-Names identify the source type/member or constant, for example
-`EfiTableHeader.crc32.offset`. Use sorted JSON object keys and a final newline
-when writing checked-in vectors. Endianness and pointer width must be explicit;
-never compare unrelated targets or substitute host pointer width implicitly.
+Use type/member names like `EfiTableHeader.crc32.offset`, sorted JSON keys, and a trailing newline. Always specify endianness and pointer width; never compare mismatched targets.
 
 ```sh
 python3 tools/ports/vectors.py tools/ports/fixtures/uefi-header.vectors.json
 python3 tools/ports/vectors.py expected.json --observed omega-observed.json
 ```
 
-The first command validates expectations and explicitly reports **Omega
-comparison NOT RUN**. The second requires identical target and measurement
-coverage, kinds, and values. Observation provenance must say `omega-inspection`
-and identify `compiler_revision` (full Git SHA) and `artifact_sha256`. Those
-identifiers aid review; the tool does not authenticate an observation. The
-independent producer must inspect actual Omega layout/output and retain its
-command/artifact. Copying expectations into an observation is not verification.
+The first command validates expectations and prints **Omega comparison NOT RUN**. The second requires identical target, names, kinds, and values; observed files must set provenance `omega-inspection` with full `compiler_revision` SHA and `artifact_sha256` from real compiler inspection (never copy expectations into observed output).
 
-**Current state:** expected vectors and comparator available; a current Omega
-inspection adapter is not implemented. Omega no longer emits the old optional
-JSON dumps. No placeholder adapter fabricates observed values. A future adapter
-must consume actual supported compiler inspection and bind its artifact before
-this comparison can count as Omega ABI evidence. This limitation does not block
-landing reviewed expectations under PORT-004.
+**Current state:** expectations and comparator work, but no current Omega inspection adapter exists because Omega dropped the old JSON dumps. No fake adapter is used; a future adapter must read real compiler inspection output before counting as ABI evidence. Reviewed expectations can still land under PORT-004.

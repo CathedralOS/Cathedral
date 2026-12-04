@@ -1,9 +1,9 @@
 # Follow the running distribution
 
-The accepted [desktop and recovery contract](../../wiki/spec/human_surface/compositor_and_seat.md)
-keeps chrome/background programs replaceable while retaining protected outer
-recovery chrome. The OS-key long-press escape is not implemented in this lab;
-ordinary launcher restart and child close do not yet supply that guarantee.
+The [desktop and recovery contract](../../wiki/spec/human_surface/compositor_and_seat.md)
+keeps taskbar and background apps replaceable while keeping protected outer recovery
+chrome. The OS-key long-press escape is not implemented in this lab; launcher restarts
+and child close do not yet provide that guarantee.
 
 Press **F5** at the repository root, or run:
 
@@ -11,123 +11,107 @@ Press **F5** at the repository root, or run:
 python tools/boot-harness-rs/run.py --release --window
 ```
 
-F5 opens a full-screen user picker with a horizontal row of avatar tiles.
-**NEW USER** copies the hidden template; click a user to enter its workspace.
-The user gets an bottom taskbar with **Notes**, **Colors**, **Split** and **Nested** tiles and the rest of
-the display for its app. Click the app to focus it. Notes and Colors have an **X**;
-Notes asks **Save / Discard / Cancel** for unsaved work. There is no storage test
-toggle, launcher entry or permanent status text in the ordinary UI.
+F5 boots to a full-screen user picker with avatar tiles. **NEW USER** copies the hidden
+template; clicking a user opens its workspace. The user gets a bottom taskbar with
+**Notes**, **Colors**, **Split**, and **Nested** tiles and the rest of the screen for the
+active app. Click an app to focus it. Notes and Colors each have an **X**; Notes prompts
+**Save / Discard / Cancel** for unsaved work. Ordinary UI has no storage test toggle,
+extra launcher entry, or permanent status bar.
 
-[Split](applications/split/README.md) runs two persistent Notes in its own matrix.
-**DEEPER** asks them about unsaved work, then runs the same matrix beneath a
-separate saved realm. Both levels own their layout and attenuate their children's
-services. An unfunded further level reports **NO ROOM** without losing drafts.
+[Split](applications/split/README.md) runs two persistent Notes side by side in its own
+matrix. **DEEPER** checks both for unsaved work, then starts another Split under a
+separate saved realm. Both levels manage their own layout and narrow child services; an
+unfunded deeper level shows **NO ROOM** without losing drafts.
 
-**Nested** starts a scoped copy of the same login/desktop flow inside the app
-area. Create and select an inner user, then run Notes or Colors there. Its files
-stay inside that Nested program's realm. Close it using the outer task-row X;
-any unsaved descendant refuses that close. Owner-mediated funding supports four nested desktops inside the outer one,
-with a leaf app at the deepest level. Further launches remain subject to finite
-process, surface and memory grants; refusal reports **NO ROOM**. Close other
-outer apps before launching Nested. This is a bounded composition proof, without
-authentication, encryption or hardware virtualization.
+**Nested** launches a scoped copy of the same login and desktop inside the app area. You
+can create and enter an inner user and run Notes or Colors whose files stay inside that
+Nested realm. Close it from the outer taskbar X; any unsaved descendant blocks closing.
+Owner-mediated funding supports four nested desktops inside the outer one with a leaf app
+at the bottom; hitting process, surface, or memory limits shows **NO ROOM** (close other
+outer apps first). This is a bounded composition proof, without authentication,
+encryption, or hardware virtualization.
 
-Notes holds up to eight notes of 240 characters: **F1** saves or reconciles,
-**F2** reloads, **F3** duplicates the saved note, **F4** switches notes. Colors
-changes on **Enter**. Arrows and Enter also navigate a focused picker/launcher.
-Installed [Colors](../../source/distribution/applications/colors/README.md) and
-[Notes](../../source/distribution/applications/notes/README.md) behavior is authored
-in Omega and now runs in standalone Omega processes, alongside Background.
-Their ordinary controls and scoped storage remain the same. The chooser and
-matrix still use Rust process hosts.
-There is no logout yet; restart QEMU to select another user. The picker handles
-up to three users without scrolling and hides New User at its limit.
+Notes stores up to eight 240-character notes: **F1** saves or reconciles, **F2** reloads,
+**F3** duplicates a saved note, **F4** switches notes. Colors cycles on **Enter**. Arrow
+keys and Enter navigate a focused picker or launcher. Installed
+[Colors](../../source/distribution/applications/colors/README.md),
+[Notes](../../source/distribution/applications/notes/README.md), and Background run as
+standalone Omega processes with the same controls and scoped storage; chooser and matrix
+still use Rust hosts. Logout is not implemented yet—restart QEMU to switch users. The
+picker shows up to three users without scrolling and hides New User at three.
 
-Click **SETTINGS** at the bottom of the user's bottom taskbar to adjust its height and
-outer spacing. **SAVE** persists and applies the layout to running apps; **CANCEL**
-discards local edits and returns to apps. Apps keep their document state while
-rebuilding their local views. A saved layout survives reboot. If applying is
-refused, SAVED; RESTART distinguishes the durable save from live placement.
-A refused program shows **CANNOT OPEN**; an admitted program that fails shows
-**APP STOPPED**. The launcher stays available for another choice. A user matrix
-that fails while loading its arrangement returns to the user picker. Normal app
-close does not display a crash message.
+Click **SETTINGS** on the bottom taskbar to adjust bar height and outer margin. **SAVE**
+persists and applies the layout to live apps; **CANCEL** discards edits. Apps keep their
+document state while rebuilding their views, and saved layouts survive reboot. If live
+resize fails, SAVED; RESTART separates the persisted save from placement. A refused launch
+shows **CANNOT OPEN**; a crashed app shows **APP STOPPED**, leaving the launcher ready. A
+user matrix that fails while loading its config returns to the user picker. Normal close
+shows no crash message.
 
-For an app that cannot close itself, **END APP** appears above Settings while an
-app is running. It warns **UNSAVED WORK MAY BE LOST** and defaults to **CANCEL**.
-Confirming ends that exact app and its descendants; saved work remains. With
-launcher focus, **F3** opens this warning, arrows choose, and Enter activates.
-The restarted launcher can manage an already-running app. This is ordinary
-delegated launcher authority; it cannot recover a failed matrix or input service.
+For a hung app, **END APP** appears above Settings while an app is running, warns
+**UNSAVED WORK MAY BE LOST**, and defaults to **CANCEL**. Confirming ends that exact app
+and its descendants while keeping saved data. With launcher focus, **F3** opens the
+dialog, arrows pick, and Enter confirms. A restarted launcher can manage an existing app.
+This is ordinary delegated launcher authority, not recovery from a failed matrix or input
+service.
 
-If `Login` or `Users` cannot be resolved, the login executable is rejected, or
-the picker dies, the startup owner shows **SIGN-IN UNAVAILABLE / TRY AGAIN**.
-The [recovery screen](../../source/distribution/desktop/recovery/process/main.omg) comes from boot media, so it
-does not need another readable stored program. Click the button, or press Enter
-with focus, to retry. Display/input come up before storage; while the volume opens,
-the same screen shows **STARTING...**. A failed, malformed or timed-out storage
-startup becomes retryable after its task and endpoints are collected. It does not
-repair or overwrite data. Earlier display/input/root admission gets one bounded
-retry after full cleanup. If root or input still cannot start, display alone shows
-**COULD NOT START / PLEASE RESTART**. If display itself cannot start, the launch
-terminal reports the failed stage and error. These failures never open storage.
+If `Login` or `Users` is missing, picker code is rejected, or the picker crashes, the
+startup owner shows **SIGN-IN UNAVAILABLE / TRY AGAIN** using a boot-bundled
+[recovery screen](../../source/distribution/desktop/recovery/process/main.omg) that needs no stored binary. Click the button
+or press Enter to retry. Display and input start before storage, showing **STARTING...**
+while the volume opens; failed, malformed, or timed-out storage startup becomes retryable
+after cleanup without repairing or overwriting disk data. Earlier display, input, and
+root startup gets one full retry after cleanup; persistent root or input failure shows
+**COULD NOT START / PLEASE RESTART** on display alone, and persistent display failure
+logs to the launch terminal without opening storage.
 
-If the configured bottom taskbar crashes, its matrix attempts one local restart,
-preserving the running app and its draft. The replacement keeps the current
-layout. A second crash, or failure to read/admit its replacement, shows
-**LAUNCHER UNAVAILABLE / TRY AGAIN** within the bar. Click Try Again, or focus
-that screen and press Enter, to request one more attempt. It preserves the app's
-draft and current layout, and does not replenish automatic retries. A broken
-recovery screen does not restart itself. Apps can still save and close themselves.
+If the bottom taskbar crashes, its matrix retries once locally while keeping the running
+app, its draft, and current layout. A second crash or load failure shows
+**LAUNCHER UNAVAILABLE / TRY AGAIN** in the bar; clicking Try Again (or pressing Enter)
+requests one more attempt without replenishing automatic retries. A broken recovery
+screen does not restart itself, and apps can still save and close themselves.
 
-Initial stock defaults live in [matrix.conf](matrix.conf);
-installation preserves saved configuration. Legacy vertical arrangements decode
-as an 80-pixel bottom bar with compact spacing; authority fields stay unchanged.
-Existing inner users/templates retain their executable snapshots. The normal
-**Cathedral: Build & Run in QEMU** launch entry passes `--fresh`: it sets the lab
-disk aside and seeds the current recursive desktop, so users are recreated each
-launch. **Cathedral: Resume Saved Lab in QEMU** keeps the disk for persistence
-work. Recursive migration of old lab snapshots is not required.
+Default settings live in [matrix.conf](matrix.conf); installation preserves existing
+configs. Legacy vertical layouts decode as an 80-pixel bottom bar with compact spacing,
+leaving authority fields unchanged. Inner users and templates keep their saved code
+snapshots. **Cathedral: Build & Run in QEMU** passes `--fresh`, moving the old disk aside
+and seeding a new desktop; **Cathedral: Resume Saved Lab in QEMU** keeps the disk across
+launches. Recursive migration of old lab snapshots is not required.
 
-The default input service negotiates QEMU's absolute virtual mouse so the guest
-cursor follows the host pointer within the window. It falls back to relative
-PS/2 input when that interface is unavailable. The explicit
-[stock-program upgrades](migrations/README.md) refresh existing recognized user
-launchers/apps while preserving saved data and customized programs.
+The input service negotiates QEMU's absolute virtual mouse so the guest pointer tracks
+the host cursor, falling back to relative PS/2 if unavailable.
+[Stock-program upgrades](migrations/README.md) refresh recognized user launchers and apps
+while preserving saved data and customized binaries.
 
-State lives in `build/boot-harness-rs/cathedral-storage.raw`: the users you
-made, their notes and colors. A fresh launch sets that disk aside and seeds a
-new one; Resume Saved Lab reuses it across launches and QEMU restarts, creating
-it only when missing and reinstalling only programs whose bytes changed. Earlier lab images remain separate and untouched. Every program's
-state nests under its own object, and a user is a subtree copy of the template,
-so a new user costs a few records until its notes diverge.
+State lives in `build/boot-harness-rs/cathedral-storage.raw`. Fresh launches archive and
+reseed it; Resume Saved Lab reuses it, creating it if missing and updating only changed
+programs, leaving earlier lab disks untouched. Each program's data nests under its own
+object, and a new user is a cheap subtree copy of the template until notes diverge.
 
-The installed [Split](applications/split/README.md) also supplies an explicit
-[capture viewer](../../source/distribution/applications/capture-demo/native/main.omg). Follow Split's
+[Split](applications/split/README.md) also includes a
+[capture viewer](../../source/distribution/applications/capture-demo/native/main.omg): follow Split's
 [capture entrance](applications/split/session/capture/capture.rs) through the
 [platform protocol](../platform/contracts/capture.rs) to the viewer's
-[client loop](../../source/distribution/applications/capture-demo/process/preview.omg). This is a fixed masked-crop
-demonstration; ordinary applications are not granted capture.
+[client loop](../../source/distribution/applications/capture-demo/process/preview.omg). This is a fixed masked-crop demo;
+ordinary apps get no capture rights.
 
 ## Executable route
 
-Start at [desktop/main.rs](desktop/main.rs), then the
+Start at [desktop/main.rs](desktop/main.rs), then
 [session entrance](desktop/session/session.rs) and
-[shell policy](desktop/session/shell/shell.rs). Admission starts providers and a
-funded root matrix. The desktop runs the chooser in the root's first slot,
-shown only the folder of users, and opens the second slot with a standing
-launch policy: whatever the chooser launches lands there with that budget and
-placement. It resolves `Login` and `Users` by path. When a user matrix appears,
-the desktop retires the picker and requests `CONFIGURE`. The
+[shell policy](desktop/session/shell/shell.rs). Admission launches providers and a funded
+root matrix. The desktop runs the chooser in root slot 0 over `Users`, resolves `Login`
+and `Users` by path, and opens slot 1 with a standing launch policy for whatever user the
+chooser selects. Once the user matrix starts, the desktop stops the picker and sends
+`CONFIGURE`. The
 [user matrix](../distribution/matrix/service/children/configuration/configuration.rs)
-loads its own `Matrix` object and resolves the saved launcher path, then sets
-its child budgets and placement. The outer owner supervises storage and restores
-the user's binding after provider replacement; that matrix restores its own
-child bindings. Each level of this stock tree runs the same distribution matrix
-program over shared platform mechanisms. The independent
-[three-peer matrix proof](lab/matrix-composition/README.md) uses a different program.
+reads its `Matrix` object, resolves its launcher, and sets child budgets and layout. The
+outer owner supervises storage and restores the user's binding after provider restarts;
+the user matrix restores its own children. Every stock level runs the same matrix binary
+over shared platform libraries; the
+[three-peer matrix proof](lab/matrix-composition/README.md) uses a separate binary.
 
-The process tree is distinct from the executable/package tree:
+The process tree differs from the package tree:
 
 ```mermaid
 flowchart TD
@@ -141,34 +125,28 @@ flowchart TD
     user --> app[Up to three Notes / Colors / Split instances]
 ```
 
-The root matrix admits the selected user as the picker's sibling. The startup
-owner then stops/collects the picker before asking the user to load its launcher;
-that wait can take time and must not leave the picker visible or interactive.
-The app launcher is a different process using the chooser executable, not a
-mode switch of the old picker. Colors has its own application executable and
-runs in a separately confined app process.
+The root matrix launches the user beside the picker, and the startup owner stops and
+collects the picker before asking the user to load its launcher so the picker never stays
+visible or interactive during startup. The app launcher is a new chooser process, not a
+mode switch, and Colors runs in its own confined process.
 
-The [login design](../../wiki/design/part_1_authority/07_sessions_and_login.md)
-already specifies a transient credential broker: it receives verification
-authority, root arranges authorized access to the unlocked realm and transfers
-the seat, and the broker exits. Neither broker nor matrix receives the realm
-key; the broker does not host the session. See the accepted
-[matrix authority boundary](../../wiki/spec/execution/components_and_matrices.md). The Rust picker only exercises selection, sibling
-admission and lifecycle; it has no Warden, authentication or sealed realms and
-currently holds broader unencrypted storage access than that future broker.
+The [login design](../../wiki/design/part_1_authority/07_sessions_and_login.md) specifies
+a transient credential broker that verifies credentials, hands the unlocked realm and
+seat over via root, and exits without holding realm keys or hosting the session (see
+[matrix authority boundary](../../wiki/spec/execution/components_and_matrices.md)). This
+Rust picker only tests selection, sibling launch, and lifecycle—it has no Warden,
+authentication, or encrypted realms, and holds broader unencrypted storage access than
+the future broker.
 
-[profile.json](profile.json) is the executable composition shared by F5,
-ordinary CLI boot and [the desktop test](../../tools/boot-harness-rs/desktop_test.py).
-The harness builds the boot launches and supplies their ELF artifacts to
-[kernel startup](../kernel/boot/uefi/startup.rs); it trims the `programs` to
-their loadable bytes, appends the optional `display_title` footer, and installs
-them into the storage image as objects of
-the notes root, in order and nested as the profile says, with `folder` entries
-as empty containers. The kernel sees supplied code and grants; the distribution
-assigns budgets and placement, and the choosers launch programs from their
-realms by object number. The UI hides the template/launcher and shows user avatars at boot and
-NOTES / COLORS tiles inside the user. See the
-[chooser](applications/chooser/README.md) for the bounded display-title format.
+[profile.json](profile.json) defines the composition shared by F5, CLI boots, and
+[the desktop test](../../tools/boot-harness-rs/desktop_test.py). The harness builds boot
+programs for [kernel startup](../kernel/boot/uefi/startup.rs), trims `programs` to
+loadable bytes, appends optional `display_title` footers, and installs them into the
+notes root in profile order (with `folder` entries as empty containers). The kernel sees
+only code and grants; the distribution sets budgets and layout, and choosers launch realm
+objects by ID. The UI hides the template and launcher and shows user avatars at boot and
+NOTES / COLORS tiles inside a user; see [chooser](applications/chooser/README.md) for the
+display-title format.
 
 | Role | Composition entry | Entrance / receiving implementation |
 | --- | --- | --- |
@@ -185,18 +163,14 @@ NOTES / COLORS tiles inside the user. See the
 | Notes | Program 5, inside the template | [notes main](applications/notes/main.rs), [editing/storage/view](applications/notes/session/session.rs) |
 | Colors | Program 6, inside the template | [Colors main](applications/colors/main.rs), [session](applications/colors/session/session.rs) |
 
-A chooser queries executable entries in its realm and asks its host to run an entry with `LAUNCH`. The
-host reads the object through the chooser's own binding, so only what the
-chooser can see can run, starts it as the chooser's sibling in the slot its
-owner opened, grants it the entry's subtree, and names the slot in the reply.
-`CLOSE` asks the host to stop that sibling; the host first asks the sibling
-with `LOSS` what it would lose and stops it only on an answer of nothing. A
-chooser holds no other launch authority and writes to its realm only to copy
-the named template on NEW in user-picker mode. Apps see local geometry and input, not global
-placement, other apps or an ancestor's services. The
+A chooser lists executable entries in its realm and sends `LAUNCH`. The host reads the
+object through the chooser's binding (confining launches to what it can see), starts it
+as a sibling in the open slot with the entry's subtree, and returns the slot ID. `CLOSE`
+asks the host to stop that sibling after a clean `LOSS` check. Choosers hold no other
+launch rights and write to storage only when copying the template on NEW. Apps see only
+local geometry and input, never global layout, siblings, or ancestor services. See
 [matrix contract](../platform/contracts/matrix.rs) and
-[child launches](../distribution/matrix/service/children/children.rs)
-connect this distribution policy to the platform mechanism.
+[child launches](../distribution/matrix/service/children/children.rs).
 
 ## Engineering proofs
 
@@ -204,72 +178,49 @@ connect this distribution policy to the platform mechanism.
 python tools/boot-harness-rs/desktop_test.py
 ```
 
-This builds the default composition, copies a user from the template, launches
-its programs with physical mouse and keyboard input, checks exact note glyphs
-and status, protects unsaved drafts, duplicates and switches notes, checks
-optional storage and required-service refusal, repeatedly
-replaces apps, checks the boot picker disappears and cannot receive input,
-cold-boots the same disposable disk to check saved state, and
-has an independent host model verify the retained records. It never touches
-the interactive disk.
+This builds F5, copies a user, drives apps with physical mouse and keyboard input, checks
+note glyphs and status, tests dirty-close protection, duplication, note switching,
+optional/required storage checks, repeated app replacement, picker removal, cold reboot,
+and host-model verification of retained records on a disposable disk.
 
-Recursive whole-user LOSS and teardown/recreation remain covered by the
-headless `--matrix-test` fixture; they are not a logout workflow in this desktop.
+Recursive whole-user LOSS and teardown/relaunch stay tested in `--matrix-test`, not as a
+desktop logout UI. Other profiles are focused mechanism and fault tests; see
+[the desktop guide](desktop/README.md). `--smoke` runs `user_programs` kernel tests. The
+[implementation map](../STATUS.md) lists remaining limits (this is a bounded three-app
+desktop, not a package manager, full window manager, or production filesystem).
 
-Other profiles remain focused mechanism and fault tests, not competing default
-OS entry points. [The desktop guide](desktop/README.md) describes its recursive
-matrix, storage and provider-recovery proofs. `--smoke` selects the profile's
-`user_programs` for exhaustive kernel exercises.
+[Split](applications/split/README.md) is also on the bottom taskbar as an alternative
+matrix with two Notes realms, its own layout and close rules, and AUTO/STOP for a private
+input participant with a yellow cursor typing in the right note while physical input
+edits the left. Stock desktop still owns user login, launcher, and outer layout.
 
-The [implementation map](../STATUS.md) tracks remaining restrictions. In
-particular this is a bounded desktop with up to three ordinary app instances,
-not a package installer, general desktop window manager or production filesystem.
-
-[Split](applications/split/README.md) is also installed in the ordinary bottom taskbar.
-It demonstrates a different matrix program: two persistent Notes instances with
-separate storage realms, its own arrangement and close policy. AUTO admits a
-separate participant with a private input group and an owner-funded yellow cursor;
-STOP retires it. The participant types in the right note while physical input can
-edit the left. The
-stock desktop still owns user selection, its launcher and saved outer layout.
-
-The app tiles launch new instances. Rows below them switch running instances; each
-row's X requests a loss-checked close. Private drafts survive switching. The app's
-own X offers save/discard choices. The background and configured chrome are separate
-replaceable programs; see [stock matrix roles](matrix/CHARTER.md#desktop-roles-and-instances).
-Split demonstrates a custom two-pane matrix; Nested runs the stock picker and
-desktop recursively. The platform owns neither this app limit nor these desktop roles.
+App tiles launch instances; rows beneath them switch running instances, and each row's X
+requests a loss-checked close while drafts survive switching and each app's X offers
+save/discard. Background and taskbar are replaceable programs; see
+[stock matrix roles](matrix/CHARTER.md#desktop-roles-and-instances). Neither app limits
+nor desktop roles are fixed by the platform.
 
 ## Nested startup and scene switching
 
-The Nested tile is the [stock matrix](matrix/main.rs) itself, launched like any
-app and granted its own object's subtree. A hosted matrix reads that realm to
-learn what it is: a `Matrix` configuration makes it a workspace running the
-launcher it names, a `Login` picker beside a `Users` folder makes it a desktop
-offering those users, and a realm with neither leaves it to its owner's
-commands. No launch argument or build selects this; the `desktop-host` build
-only declares the funding a desktop needs when launched into an app slot. Its
-[startup coordinator](matrix/service/children/startup/startup.rs) runs the
-picker over `Users`, retires it on selection, and lets the selected user matrix
-run the same saved CONFIGURE path as the outer desktop. The nested realm is
-prebuilt by the installer five levels deep, so a first launch copies nothing;
-each level's template holds its own chrome, Notes, Colors, configuration and
-the next Nested, the four nested desktops the lab exercises each offer a
-NESTED tile, and the fifth template holds no Nested. Creating a user at any
-level is one subtree copy: 52 objects beneath the new user for the outer
-template, 42 for the first nested one, and fewer at each level below. The
-shared scope machinery retains bounded successful ancestry proofs, so repeated
-storage requests need not recursively re-prove the same intersection. None of
-this grants a child a direct provider connection.
+The Nested tile is the [stock matrix](matrix/main.rs) launched as an app with its own
+subtree. A hosted matrix inspects its realm to pick behavior: `Matrix` starts a workspace
+with its configured launcher; `Login` plus `Users` starts a desktop with that user
+picker; neither leaves it waiting for owner commands. `desktop-host` only declares the
+funding a desktop needs in an app slot. Its
+[startup coordinator](matrix/service/children/startup/startup.rs) runs the picker over
+`Users`, retires it on selection, and runs `CONFIGURE` on the chosen user. The installer
+prebuilds nested realms five levels deep (so first launch copies nothing; four levels
+offer NESTED and the fifth has none). Creating a user at any level is one subtree copy
+(52 objects at the outer level, 42 at the first nested level, fewer below). Shared scope
+logic caches bounded containment proofs so repeated storage calls skip redundant ancestry
+checks without ever giving a child a direct provider link.
 
-[Admission](matrix/service/children/admission.rs) checks declared resource needs
-against owner ceilings before spawn. Surface ranges are allocated without moving
-live siblings. The existing storage forwarding chain supplies every scope stamp;
-there is no direct provider or ancestor-realm connection in the nested program.
-The nested seed copier is distribution policy, not a platform filesystem operation.
+[Admission](matrix/service/children/admission.rs) checks declared resource needs against
+owner limits before spawn. Surface ranges allocate without shifting live siblings, and
+storage forwarding stamps every hop. Nested seeding is distribution policy, not a
+platform filesystem feature.
 
-[Workspace selection](matrix/service/children/workspace.rs) stages changed app
-visibility through [scene publication](matrix/service/parent/scene.rs). The upstream
-matrix chain validates and commits the retained scene together, so switching cannot
-publish a half-hidden old app beside half of the new one. Rejection aborts the batch
-and preserves selection. This is scene atomicity, not display-vblank synchronization.
+[Workspace selection](matrix/service/children/workspace.rs) batches visibility changes
+through [scene publication](matrix/service/parent/scene.rs) so upstream matrices commit
+the old and new apps together (aborting cleanly on rejection). This gives atomic scenes,
+not display-vblank sync.

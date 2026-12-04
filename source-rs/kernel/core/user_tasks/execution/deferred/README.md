@@ -1,226 +1,178 @@
 # Deferred kernel work
 
-Start at [deferred.rs](deferred.rs): advance reclamation, advance at most one
-child admission when cleanup is complete, then at most one memory call and a
-pending [wait-completion batch](../waits/README.md).
-[The boot loop](../execution.rs) provides the suspension boundary after that
-step returns. [Traps](../traps.rs) only route to boot; they never use the frame
-bank or construct an address space on an interrupt stack.
+Start at [deferred.rs](deferred.rs): each step advances cleanup, then (once cleanup is
+done) at most one child admission, one memory call, and one pending
+[wait-completion batch](../waits/README.md). [The boot loop](../execution.rs) supplies
+the yield boundary after each step. [Traps](../traps.rs) only route to boot—they never
+touch the frame bank or build page tables on an interrupt stack.
 
 ## Pending work and lifetime
 
-[Pending](pending.rs) contains fixed bitmaps for admissions, memory calls,
-cancellations, retired tasks, abandoned drafts, collection and launch returns. Successful syscall acceptance
-enqueues the corresponding task/launch. Close removes its memory call and queued
-admissions before reuse; it queues physical retirement and cancellation of live
-children. Cancellation drains newly added descendants before the first reclamation pause.
-Collection and loan return wait until all physical retirement steps finish. Cached child-to-launch routes are fixed by composition, including
-reserved dynamic slots; lending changes owners, not those child identities.
-Admission rechecks peer consent after queueing: if that incarnation died during
-another step, the blocked owner receives `PEER_CLOSED` before image construction
-or endpoint publication. Restarting the peer slot does not revive old consent.
+[Pending](pending.rs) keeps fixed bitmaps for admissions, memory calls, cancellations,
+retired tasks, abandoned drafts, collection, and launch returns. Accepted syscalls set
+their task/launch bit. Close clears pending memory calls and queued admissions before
+slot reuse, and queues physical cleanup plus cancellation of live children. Cancellation
+drains newly queued descendants before the first cleanup pause. Collection and loan
+return wait until physical cleanup finishes. Child-to-launch routes stay fixed by
+composition (including dynamic slots); lending changes owners, not child identities.
+Admission rechecks peer consent after queueing: if that peer instance exited during
+another step, the blocked owner gets `PEER_CLOSED` before building tables or moving
+endpoints, and restarting the peer slot never revives old consent.
 
-Admission and memory selection rotate across set bits, so a low-numbered task
-cannot monopolize steps by requeueing. Physical retirement rotates too; withdrawal and final collection preserve
-increasing slot order. Queues are selection indexes; capability and lifecycle models remain
-authoritative. The task arena is still limited to 31 slots.
+Admission, memory, and physical retirement rotate across set bits so low-numbered tasks
+cannot starve others by requeueing; withdrawal and final collection keep increasing slot
+order. Bitmaps are selection indexes only—capability and lifecycle tables remain the
+source of truth. The task arena still caps at 31 slots.
 
-Trap-side pending detection checks maintained flags/sets, without scanning tasks,
-launches or retired memory words. Escrow retirement and deferred executable
-reference release iterate set bits within their bounded word arrays. Expensive
-whole-session conservation assertions run during actual reclamation, not every
-ordinary return to the boot loop.
+Traps check maintained flags and bitmaps without scanning tasks, launches, or retired
+memory words. Escrow cleanup and deferred executable-reference drops scan set bits in
+bounded word arrays. Full-session conservation checks run during cleanup, not on every
+return to the boot loop.
 
-The waiter registry retains overflow candidates from a completion burst. Those
-sets also keep boot work pending; a boot step retries at most eight candidates
-when a batch remains. No extra interrupt is needed to finish a burst. Other
-paths, including task closure, may invoke wait completion independently within
-the same boot turn, so this allowance does not bound the whole turn.
+The waiter registry keeps overflow candidates from completion bursts, keeping boot work
+pending so each step retries up to eight candidates without needing another interrupt.
+Other paths (like task close) can also trigger wait completion in the same boot turn, so
+eight is per call rather than a whole-turn cap.
 
 ## Consistent suspension
 
-The step returns with no exclusive session borrow, unpublished stack-local
-transaction, or allocator lock outstanding. If work remains, the ISA provides a
-short maskable-interrupt window before the boot loop explicitly yields to an
-eligible user. An asynchronous IRQ in the boot context returns there while work
-remains. An explicit boot yield may dispatch a user; that user's next trap returns
-to boot for another step. Thus runnable peers cannot indefinitely skip deferred
-work, and pending work need not drain completely before any peer runs.
+Each step returns with no exclusive session borrow, stack-local transaction, or heap lock
+held. While work remains, the ISA opens a brief IRQ window before the boot loop yields to
+an eligible user task. An IRQ in boot context returns to boot while work stays pending; a
+boot yield may run a user task whose next trap returns to boot for the next step. Thus
+runnable peers cannot starve deferred work, and deferred work need not finish before
+peers run.
 
-The interrupt window returns masked and does not promise that every pending
-interrupt was serviced. It also avoids sleeping for an entire timer tick merely
-to continue work when every user is blocked. The pinned session is accessed
-through the existing raw-pointer suspension contract; the frame bank stays
-exclusively on the boot stack, outside trap callbacks.
+The IRQ window returns masked without guaranteeing every pending IRQ ran, and avoids
+sleeping a full timer tick when all users are blocked. The pinned session uses the raw
+`ACTIVE` pointer across suspension while the frame bank stays on the boot stack outside
+trap handlers.
 
-[Startup](../../startup/startup.rs) returns an owned heap session;
-[arena construction](../../startup/arena.rs) initializes it in place before
-publication. Scheduler, deadline, diagnostic and IPC startup storage is reserved
-fallibly. Startup/result frames carry the owner pointer instead of whole session
-copies. The owner stays alive at that address until execution removes the switch
-handler and clears `ACTIVE`; ordinary drop then reclaims its arenas.
+[Startup](../../startup/startup.rs) returns a heap-allocated session initialized in place
+by [arena construction](../../startup/arena.rs) with fallible scheduler, deadline,
+diagnostic, and IPC buffers, passing pointers instead of copying whole sessions on the
+stack. The owner stays pinned until execution removes the switch handler and clears
+`ACTIVE`, then drops its arenas normally.
 
 ## Incremental private allocation
 
-[Allocation](../../memory/allocation.rs) reserves quota, physical funding and a
-private region once, then acquires/zeros at most eight pages per step. It retains
-progress in session-owned state and requeues the blocked caller. No user mapping
-is installed and no handle returned until every page is initialized. The caller
-cannot run during staging, and other tasks have no authority over that region.
+[Allocation](../../memory/allocation.rs) reserves quota, physical frames, and a private
+region once, then acquires and zeroes at most eight pages per step, keeping progress in
+session state and requeueing the blocked caller. No mapping or handle publishes until all
+pages finish; the caller stays blocked and no other task can see the region.
 
-Physical funding counts both allocated frames and the unbacked reservation;
-conservation assertions include both. Each batch is charged to the requester.
-On failure or caller death, cleanup refunds the unbacked part once and releases
-at most eight allocated frames per visit. A dead caller's staging is settled before its
-address space, funding or slot can be reused. Final mapping still commits as one
-operation, with complete rollback on failure.
+Physical accounting tracks both allocated frames and unbacked reservations, and
+conservation checks verify both. Each batch charges the requester. On failure or caller
+exit, cleanup refunds the unbacked part once and frees up to eight allocated frames per
+visit, finishing before the dead caller's address space, funding, or slot can be reused.
+Final mapping commits atomically with full rollback on error.
 
 ## Incremental executable admission
 
-[Spawn](../../lifecycle/spawn.rs) revalidates the owner, original peer consent and
-initial endpoint bundle, then advances a private [construction](../../admission/construction.rs).
-The first step decodes the executable through [image.rs](../../admission/image.rs)
-and allocates an inactive root. Supervisor entry mappings are then prepared in
-batches: x86 copies at most 64 kernel image/heap/stack leaves per step, preserving
-their boot permissions. ARM64 already borrows its permanent supervisor branch
-and completes this phase immediately. The ISA retains owned range/cursor values,
-never a page-table borrow across suspension. The x86 root accessor refuses an
-unfinished supervisor tree. Later steps copy, zero and map at most eight image
-or stack pages and copy at most 8 KiB of file bytes. The cursor leaves a page for
-the next turn if its file prefix would exceed the remaining byte allowance;
-BSS and stack pages spend only the page allowance. Each page copies its prefix
-and zeroes its tail once before cache publication or mapping. After loading,
-construction reserves runtime mapping tables. An approved framebuffer is
-mapped in batches of at most 64 leaves through
-[framebuffer.rs](../../address_space/framebuffer.rs). Core retains only its byte
-offset; the ISA validates each slice and encodes device permissions/cache policy.
-Only table frames enter the owned ledger, never device backing. No context or
-device route is published during this construction. The generic image cursor
-knows segments, not ELF.
-Initial boot admission remains synchronous because no users are runnable yet.
-It runs the same mapping engine to completion before loading the user image.
-As with image batching, extra yields can lengthen admission under contention;
-they provide other tasks an opportunity to run, not a faster-launch guarantee.
+[Spawn](../../lifecycle/spawn.rs) rechecks the owner, peer consent, and startup endpoints,
+then steps a private [construction](../../admission/construction.rs). Step one decodes
+the image via [image.rs](../../admission/image.rs) and allocates an inactive root. Next,
+x86 copies up to 64 supervisor image/heap/stack leaves per step (keeping boot flags)
+while ARM64 borrows its permanent supervisor branch immediately; the ISA stores owned
+ranges/cursors with no held page-table borrows, and x86 refuses to activate an unfinished
+root. Later steps copy, zero, and map up to eight image/stack pages and at most 8 KiB of
+file bytes per turn (a page exceeding the byte budget waits for the next turn; BSS and
+stack spend only the page budget), initializing every byte once before cache sync or
+mapping. Construction then reserves runtime mapping tables and maps any approved
+framebuffer in batches of up to 64 leaves via
+[framebuffer.rs](../../address_space/framebuffer.rs) (core tracks only the byte offset;
+the ISA validates slices and sets device/cache flags, tracking only table frames). No
+context or device route publishes mid-build, and the generic cursor knows segments, not
+ELF. Initial boot admission runs this same engine synchronously because no users are
+runnable yet. Yielding can lengthen launch latency under load—it gives peers a chance to
+run rather than speeding up launches.
 
-The launch retains the immutable executable source across steps; a draft owns
-its segment plan, page cursor, root and frame ledger without retaining borrowed
-source pointers. Frames are charged to the child's funding as acquired; each
-step's CPU work is charged to its owner. No task root, runnable context or moved
-endpoint is published until the final serialized commit. Delegation/grant plans
-and the epoch are prepared after the last yield. A queued message can make an
-initial receive right unmovable while loading; refusal leaves the message and
-right with the owner and rolls back the draft.
+The launch keeps the immutable code source across steps, and the draft owns its segment
+plan, cursor, root, and frame ledger with no borrowed pointers. Frames charge the child
+as allocated; CPU charges the owner per step. Root, context, and moved endpoints publish
+only at the final serialized commit, with delegation plans and epochs prepared after the
+last yield. If a queued message makes an initial receive handle unmovable mid-load,
+refusal keeps the message and handle with the owner and rolls back the draft.
 
-A refusal retains its first error and private draft in the launch account.
-Later admission turns release at most eight frames, charging cleanup to the
-requester and refunding the child as frames return. The parent stays blocked and
-the launch stays busy until the last frame is gone; only then is the error
-returned. A changing peer or newly transferable right cannot restart a refused
-construction. If the parent dies during rollback, close removes its queued
-admission and transfers the remaining draft to ordinary abandonment. The retained
-executable reference follows the existing owner/loan cleanup rules.
+On refusal, the launch keeps the first error and draft, freeing up to eight frames per
+later turn (charging cleanup CPU to the requester and refunding the child) while keeping
+the parent blocked and the launch busy until the last frame returns. Changing peers or
+transferable handles never restart a refused draft. If the parent exits mid-rollback,
+close clears the queued admission and moves the draft to ordinary abandonment, dropping
+or keeping the code reference per normal loan cleanup rules.
 
-Failure and owner/peer death release every private frame exactly once. Owner
-return aborts drafts before returning launch capacity to a surviving ancestor.
-When no lender survives, it also drops the launch's executable source reference;
-otherwise that reference remains available to the surviving owner. Conservation
-assertions count both published roots and unfinished drafts.
+Failure and owner/peer death free every private frame once. Owner exit aborts drafts
+before returning launch capacity to a surviving ancestor (dropping the code reference
+only if no lender survives). Conservation checks count both live roots and drafts.
 
 ## Incremental subtree reclamation
 
-[Lifecycle](../../lifecycle/lifecycle.rs) withdraws authority, advances one cleanup
-step, then checks conservation. [Reclamation](../../lifecycle/reclamation.rs)
-stops every newly canceled descendant before yielding: none may run with a dead
-owner. Endpoints, waits and device routes close immediately. This authority pass
-still handles the whole bounded task arena in one operation.
+[Lifecycle](../../lifecycle/lifecycle.rs) withdraws authority, advances one cleanup step,
+and checks conservation. [Reclamation](../../lifecycle/reclamation.rs) stops every newly
+canceled descendant before yielding so none runs under a dead owner, closing endpoints,
+waits, and device routes immediately (this authority pass still scans the bounded arena
+atomically).
 
-[Task withdrawal](../../lifecycle/withdrawal.rs) removes one stopped task's
-authority and queues newly affected descendants without retrying waiters.
-The cancellation sweep drains those descendants first, then runs one completion
-batch for surviving observers. Canceled descendants cannot dequeue data or copy
-into their buffers partway through that sweep. Standalone task close retains its
-own completion batch; final collection and the boot step can also retry waiters.
+[Task withdrawal](../../lifecycle/withdrawal.rs) strips one stopped task's rights and
+queues affected descendants without retrying waiters. The cancellation sweep drains all
+descendants first, then runs one completion batch for surviving observers so canceled
+descendants cannot dequeue data mid-sweep. Standalone close runs its own completion
+batch, and final collection or boot steps retry any overflow.
 
-Physical retirement rotates between dead tasks. [Alias cleanup](../../memory/closing.rs)
-scans at most 32 reader/region entries and removes at most one page object's
-mappings/references per step. Live readers retain backing after producer death.
-Dropping a dead reader's last reference removes its mapping atomically, then
-returns at most eight backing frames per visit. A cursor retains the object index
-and logical quota until completion. Unfinished private allocation cancellation
-and a release interrupted by death follow the same physical batch allowance.
-After aliases disappear, at most eight private image/stack/table frames are
-returned per step, in reverse allocation order. Abandoned admission drafts also
-return at most eight frames per step. Every freed frame refunds its owning
-account; retirement CPU work is charged to the dead task, draft cleanup to its
-requester. No partly retired root can execute or serve checked user copies.
+Physical cleanup rotates across dead tasks. [Alias cleanup](../../memory/closing.rs)
+scans up to 32 reader/region entries and removes at most one page object's mappings and
+references per step (live readers keep backing after producer death). Dropping a dead
+reader's last reference unmaps atomically and frees up to eight backing frames per visit,
+keeping its cursor, index, and logical quota until done; canceled allocations and
+interrupted releases share that eight-frame cap. After aliases clear, private image,
+stack, and table frames free up to eight per step in reverse order, and abandoned drafts
+also free up to eight per step. Freed frames refund their owning accounts; retirement CPU
+charges the dead task and draft cleanup charges its requester. Half-retired roots can
+never execute or serve checked copies.
 
-Dead slots remain `Exited` and child outcomes stay unpublished until the cleanup
-wave finishes. A final metadata commit collects tasks, returns launch loans and
-completes cancellation callers. New admission waits throughout the wave, so
-capacity cannot be recycled early and newly launched tasks cannot keep extending
-the same wave indefinitely. Other users and their memory/IPC work can continue.
-The boot loop drains pending work even when the scheduler has no live users.
-Final collection and whole-session conservation assertions are still atomic.
+Dead slots stay `Exited` and outcomes stay hidden until the cleanup wave ends. Final
+commit collects tasks, returns launch loans, and wakes cancel callers. New admissions
+wait during the wave so slots cannot recycle early or extend the wave forever, while
+other tasks' memory and IPC continue. The boot loop drains work even when no user is
+runnable. Final collection and conservation checks remain atomic.
 
 ## Limits and evidence
 
-This is not a bounded-time kernel: executable decoding, bare-root allocation, runtime
-table reservation, final authority commit, subtree
-authority withdrawal, final collection, initial-boot/bare-root rollback, final page-object mapping,
-sealing/unmapping and heap operations still run uninterrupted. Waiter retries
-advance in eight-candidate visits, but due-timer extraction, scheduler deadlines,
-direct device/keyboard wakes and the full authority sweep remain atomic work.
-Subtree and single-object backing retirement are staged. Executable references
-rotate among pending objects; IPC escrow drains finite discard snapshots, keeping
-unconsumed reader slots reserved across receiver death. Each path returns at most
-eight frames per visit; several paths can advance within one boot step.
-Eight pages is an engineering work allowance, not a measured or certified latency limit. No new priority,
-reservation or application ABI is introduced.
+This is not a bounded-time kernel: image decoding, bare-root allocation, runtime table
+reservation, final commit, authority withdrawal, final collection, initial/bare-root
+rollback, final object mapping, sealing/unmapping, and heap calls still run
+uninterrupted. Waiter retries batch at eight, while due-timer extraction, scheduler
+deadlines, direct device wakes, and authority sweeps stay atomic. Subtree and object
+backing cleanup, executable references, and IPC discard snapshots each free up to eight
+frames per visit (several paths can run in one boot step). Eight pages is a practical
+work slice, not a certified latency bound, and adds no priority, reservation, or ABI.
 
-Smoke builds buffer phase observations in [execution timing](../timing/timing.rs),
-reporting only after a session stops. The [timing audit](../../../scheduler/timing.md)
-describes the competing-memory workload, report command and measurement limits.
-Page-object seal/unmap use one ledger traversal; they remain atomic and preserve
-all unrelated mappings before refunding any backing.
+Smoke buffers phase timings in [execution timing](../timing/timing.rs) and prints them
+after exit; see [timing audit](../../../scheduler/timing.md). Seal and unmap walk the
+ledger once atomically, keeping unrelated mappings intact before refunding backing.
 
-[Host tests](tests.rs) cover queue coalescing, fair requeueing, cancellation and
-reuse, dynamically added descendants, and boot/user routing. The real-frame
-[rollback fixture](../../memory/rollback.rs) fails allocation at every frame
-boundary and cancels at every partial batch of a maximum-size object, checking
-absence of mappings and exact funding/frame refunds. The
-[admission fixture](../../admission/rollback/rollback.rs) builds a multi-batch image,
-fails at every physical-frame allowance, cancels at every phase boundary and
-checks unpublished task/IPC state, zeroed BSS, final permissions and exact refunds.
-On x86 it also maps the real reserved framebuffer, checks the batch count and
-aborts at every device-mapping boundary. Display probes still verify guard/NX
-faults and rejection by RAM checked-copy helpers. A
-[reference burst fixture](../../memory/references_test.rs) settles 140 kernel
-references across 70 objects, checks exact backing/funding refunds and preserves
-a sealed live owner mapping, checking the frame allowance at every visit.
-The [object retirement suite](../../memory/retirement_tests/retirement_tests.rs)
-checks release/death, competing allocation and reader-slot custody through two
-discard batches and receiver teardown. The admission fixture also exercises
-owner/peer death, newly busy initial rights and abandonment of
-an object-backed executable through the production lifecycle on both ISAs.
-[Refusal tests](../../admission/rollback/refusal.rs) check late allocation and
-authority errors, the eight-frame bound, a blocked parent and selectable peer
-between cleanup turns, unchanged rights/messages, retry and owner death mid-rollback.
-[Authority tests](../../admission/rollback/authority.rs) also retain an object-backed
-executable through partial rollback before withdrawing its owner. A
-committed parent/child teardown checks the eight-frame allowance on every step,
-endpoint withdrawal before the first pause, an unaffected ready peer, unavailable
-slots/outcomes throughout cleanup and exact final refunds.
-The [lent-subtree fixture](../../lifecycle/withdrawal_test.rs) fills all 31 task
-slots through production admission/loan commits: an initial owner, an unrelated
-survivor and 29 descendants in two branches. Each spawn respects the wire's loan
-limit. On owner death it
-checks one completion batch for the sweep, no canceled child receive/copy,
-complete authority withdrawal before the first pause, an unaffected receiver
-and exact final reclamation on both ISAs.
-IPC task closure visits the shared boot grants and only that task's dynamic
-range, including unpublished transfers. Full-arena
-[host policy tests](../../../ipc/tests/withdrawal.rs) separately cover 192 live
-dynamic channels, a 48-grant escrow chain, discarded memory, unrelated queues and
-restart. Escrow chains and launch/link scans still complete atomically.
-Existing smoke and desktop fixtures exercise IPC, deadlines, repeated task
-replacement and subtree teardown.
+[Host tests](tests.rs) verify coalescing, fair requeueing, cancellation, reuse, dynamic
+descendants, and boot/user routing. Real-frame [rollback](../../memory/rollback.rs) fails
+every frame step and cancels every batch of a max-size object, verifying no mappings and
+exact refunds. [Admission rollback](../../admission/rollback/rollback.rs) tests
+multi-batch images, every frame cap, every phase cancel, unpublished state, zeroed BSS,
+final permissions, exact refunds, and (on x86) framebuffer batching and aborts while
+keeping guard/NX/RAM-copy checks. [Reference burst](../../memory/references_test.rs)
+frees 140 references across 70 objects while preserving a live sealed mapping and
+checking the eight-frame cap each visit.
+[Object retirement](../../memory/retirement_tests/retirement_tests.rs) tests release,
+death, competing allocation, two discard batches, and reader-slot reuse. Admission tests
+cover owner/peer death, busy initial rights, and object-code abandonment on both ISAs.
+[Refusal tests](../../admission/rollback/refusal.rs) test late errors, the eight-frame
+cap, blocked parents with runnable peers between turns, intact rights/messages, retry, and
+owner death mid-rollback; [authority tests](../../admission/rollback/authority.rs) keep
+object code alive through partial rollback before owner withdrawal. Parent/child teardown
+checks the eight-frame cap, early endpoint removal, unaffected peers, locked slots, and
+exact refunds. [Lent-subtree](../../lifecycle/withdrawal_test.rs) fills all 31 slots (1
+owner, 1 survivor, 29 descendants in two branches respecting loan caps) and checks one
+completion batch, no canceled-child copies, upfront authority withdrawal, surviving
+delivery, and full cleanup on both ISAs. IPC close scans only boot grants and the task's
+dynamic slots; [host tests](../../../ipc/tests/withdrawal.rs) cover 192 dynamic channels,
+a 48-grant escrow chain, discarded memory, unrelated queues, and restarts (escrow chains
+and launch/link scans stay atomic). Existing smoke and desktop suites also cover IPC,
+deadlines, restarts, and subtree teardown.
