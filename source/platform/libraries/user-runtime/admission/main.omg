@@ -28,6 +28,12 @@ public data Admitted {
     storage: |main|::Channel;
     // Child-side storage endpoints held until the child acquires them.
     offers: [u64; 2];
+    // Provider-side input-producer pair and child-side offer; zero unless granted.
+    producer: |main|::Channel;
+    producer_offers: [u64; 2];
+    // Provider-side capture pair and child-side offer; zero unless granted.
+    capture: |main|::Channel;
+    capture_offers: [u64; 2];
     // Interaction bell: wait handle is offered once; signal/control stay here.
     bell: |notification_main|::Bell;
     // Staging endpoints before transfer to the listener and child.
@@ -35,10 +41,21 @@ public data Admitted {
     handoff: [u64; 2];
 }
 
+public machine interaction_ready(child: @Admitted) -> bool reaches none {
+    child.bell.wait == 0u64
+}
+public machine producer_ready(child: @Admitted) -> bool reaches none {
+    child.producer_offers[0] == 0u64 && child.producer_offers[1] == 0u64
+}
+public machine capture_ready(child: @Admitted) -> bool reaches none {
+    child.capture_offers[0] == 0u64 && child.capture_offers[1] == 0u64
+}
+
 // Start a child with `argument`, lent launches, and two broker endpoints.
-// Interaction is required; storage is optional. `window` ticks on `clock`
-// starts after spawn so image loading does not shrink the handshake timeout.
-// `objects` allows sealed request attachments.
+// Interaction is required; storage, input-producer, and capture are optional
+// preallocated pairs. `window` ticks on `clock` starts after spawn so image
+// loading does not shrink the handshake timeout. `objects` allows sealed
+// request attachments.
 public machine admit(gate: @|kernel|::Gate, child: @mutable Admitted, launch: u64, argument: u64,
     loans: @[u64; 14], loan_count: u64, granted: u64, clock: u64, window: u64, objects: bool) -> u64 requires loan_count <= 14u64 && window <= 9223372036854775807u64 reaches none blocks? terminates? {
     let status: u64 = blocks? prepare_bundle(gate, child, granted);
@@ -49,9 +66,10 @@ public machine admit(gate: @|kernel|::Gate, child: @mutable Admitted, launch: u6
 }
 // Shared channel setup for blocking admit and pending::begin.
 public machine prepare_bundle(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64) -> u64 reaches none blocks? terminates? {
+    let supported: u64 = |services|::INTERACTION | |services|::STORAGE | |services|::INPUT_PRODUCER | |services|::CAPTURE;
     transition !child.live && child.pending == 0u64
         && child.listener.peer.sender == 0u64 && child.listener.peer.receiver == 0u64
-        && (granted == |services|::INTERACTION || granted == (|services|::INTERACTION | |services|::STORAGE)) {
+        && (granted & |services|::INTERACTION) != 0u64 && (granted & ~supported) == 0u64 {
         true -> blocks? allocate(gate, child, granted),
         _ -> (|kernel|::INVALID_ARGUMENT)
     }
@@ -84,29 +102,83 @@ machine bundle(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64) ->
         child.handoff[1] = replies.receiver;
         child.transport.sender = replies.sender;
         transition (granted & |services|::STORAGE) != 0u64 {
-            true -> storage_sender(gate, child),
-            _ -> bell(gate, child)
+            true -> storage_sender(gate, child, granted),
+            _ -> producer_check(gate, child, granted)
         }
     }
-    machine storage_sender(gate: @|kernel|::Gate, child: @mutable Admitted) -> u64 reaches none {
+    machine storage_sender(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64) -> u64 reaches none {
         let opened: |main|::Opened = |main|::open(gate);
         transition opened {
-            |main|::Opened::Ready { channel } -> storage_receiver(gate, child, channel),
+            |main|::Opened::Ready { channel } -> storage_receiver(gate, child, granted, channel),
             |main|::Opened::Failed { code } -> (code)
         }
     }
-    machine storage_receiver(gate: @|kernel|::Gate, child: @mutable Admitted, outbound: |main|::Channel) -> u64 reaches none {
+    machine storage_receiver(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64, outbound: |main|::Channel) -> u64 reaches none {
         child.offers[0] = outbound.sender;
         child.storage.receiver = outbound.receiver;
         let opened: |main|::Opened = |main|::open(gate);
         transition opened {
-            |main|::Opened::Ready { channel } -> storage_retained(gate, child, channel),
+            |main|::Opened::Ready { channel } -> storage_retained(gate, child, granted, channel),
             |main|::Opened::Failed { code } -> (code)
         }
     }
-    machine storage_retained(gate: @|kernel|::Gate, child: @mutable Admitted, inbound: |main|::Channel) -> u64 reaches none {
+    machine storage_retained(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64, inbound: |main|::Channel) -> u64 reaches none {
         child.offers[1] = inbound.receiver;
         child.storage.sender = inbound.sender;
+        transition { _ -> producer_check(gate, child, granted) }
+    }
+    machine producer_check(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64) -> u64 reaches none {
+        transition (granted & |services|::INPUT_PRODUCER) != 0u64 {
+            true -> producer_sender(gate, child, granted),
+            _ -> capture_check(gate, child, granted)
+        }
+    }
+    machine producer_sender(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64) -> u64 reaches none {
+        let opened: |main|::Opened = |main|::open(gate);
+        transition opened {
+            |main|::Opened::Ready { channel } -> producer_receiver(gate, child, granted, channel),
+            |main|::Opened::Failed { code } -> (code)
+        }
+    }
+    machine producer_receiver(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64, outbound: |main|::Channel) -> u64 reaches none {
+        child.producer_offers[0] = outbound.sender;
+        child.producer.receiver = outbound.receiver;
+        let opened: |main|::Opened = |main|::open(gate);
+        transition opened {
+            |main|::Opened::Ready { channel } -> producer_retained(gate, child, granted, channel),
+            |main|::Opened::Failed { code } -> (code)
+        }
+    }
+    machine producer_retained(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64, inbound: |main|::Channel) -> u64 reaches none {
+        child.producer_offers[1] = inbound.receiver;
+        child.producer.sender = inbound.sender;
+        transition { _ -> capture_check(gate, child, granted) }
+    }
+    machine capture_check(gate: @|kernel|::Gate, child: @mutable Admitted, granted: u64) -> u64 reaches none {
+        transition (granted & |services|::CAPTURE) != 0u64 {
+            true -> capture_sender(gate, child),
+            _ -> bell(gate, child)
+        }
+    }
+    machine capture_sender(gate: @|kernel|::Gate, child: @mutable Admitted) -> u64 reaches none {
+        let opened: |main|::Opened = |main|::open(gate);
+        transition opened {
+            |main|::Opened::Ready { channel } -> capture_receiver(gate, child, channel),
+            |main|::Opened::Failed { code } -> (code)
+        }
+    }
+    machine capture_receiver(gate: @|kernel|::Gate, child: @mutable Admitted, outbound: |main|::Channel) -> u64 reaches none {
+        child.capture_offers[0] = outbound.sender;
+        child.capture.receiver = outbound.receiver;
+        let opened: |main|::Opened = |main|::open(gate);
+        transition opened {
+            |main|::Opened::Ready { channel } -> capture_retained(gate, child, channel),
+            |main|::Opened::Failed { code } -> (code)
+        }
+    }
+    machine capture_retained(gate: @|kernel|::Gate, child: @mutable Admitted, inbound: |main|::Channel) -> u64 reaches none {
+        child.capture_offers[1] = inbound.receiver;
+        child.capture.sender = inbound.sender;
         transition { _ -> bell(gate, child) }
     }
     machine bell(gate: @|kernel|::Gate, child: @mutable Admitted) -> u64 reaches none {
@@ -190,10 +262,18 @@ machine release_bundle(gate: @|kernel|::Gate, child: @mutable Admitted) reaches 
     close_endpoint(gate, child.transport.receiver);
     close_endpoint(gate, child.storage.sender);
     close_endpoint(gate, child.storage.receiver);
+    close_endpoint(gate, child.producer.sender);
+    close_endpoint(gate, child.producer.receiver);
+    close_endpoint(gate, child.capture.sender);
+    close_endpoint(gate, child.capture.receiver);
     close_endpoint(gate, child.handoff[0]);
     close_endpoint(gate, child.handoff[1]);
     close_endpoint(gate, child.offers[0]);
     close_endpoint(gate, child.offers[1]);
+    close_endpoint(gate, child.producer_offers[0]);
+    close_endpoint(gate, child.producer_offers[1]);
+    close_endpoint(gate, child.capture_offers[0]);
+    close_endpoint(gate, child.capture_offers[1]);
     let bell: u64 = |notification_main|::close(gate, @mutable child.bell);
     child.control.sender = 0u64;
     child.control.receiver = 0u64;
@@ -201,10 +281,18 @@ machine release_bundle(gate: @|kernel|::Gate, child: @mutable Admitted) reaches 
     child.transport.receiver = 0u64;
     child.storage.sender = 0u64;
     child.storage.receiver = 0u64;
+    child.producer.sender = 0u64;
+    child.producer.receiver = 0u64;
+    child.capture.sender = 0u64;
+    child.capture.receiver = 0u64;
     child.handoff[0] = 0u64;
     child.handoff[1] = 0u64;
     child.offers[0] = 0u64;
     child.offers[1] = 0u64;
+    child.producer_offers[0] = 0u64;
+    child.producer_offers[1] = 0u64;
+    child.capture_offers[0] = 0u64;
+    child.capture_offers[1] = 0u64;
     child.task = 0u64;
     child.launch = 0u64;
     child.granted = 0u64;

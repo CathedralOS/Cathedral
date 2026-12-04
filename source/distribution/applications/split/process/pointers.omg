@@ -1,0 +1,161 @@
+// Per-stream pointer button edge tracking matching cathedral_matrix::reception::Pointers.
+use {omega}/language/core/nat.omg;
+use {protocol}/main.omg as wire;
+
+public data Pointers {
+    epoch: u64;
+    names: [u64; 4];
+    buttons: [u8; 4];
+}
+
+public machine reset(state: @mutable Pointers) reaches none {
+    state.epoch = 0u64;
+    clear_slots(state, 0u64);
+    machine clear_slots(state: @mutable Pointers, slot: u64)
+    requires slot <= 4u64
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(4u64) {
+        transition slot < 4u64 {
+            true -> clear_one(state, slot),
+            _ -> done()
+        }
+    }
+    machine clear_one(state: @mutable Pointers, slot: u64)
+    requires slot < 4u64
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(4u64) {
+        state.names[slot] = 0u64;
+        state.buttons[slot] = 0u8;
+        clear_slots(state, slot + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+// Decode a POLL snapshot into the 8-word poll_event representation matching
+// cathedral_platform_contracts::matrix::poll_event.
+public machine poll_event(snapshot: @[u64; 8]) -> [u64; 8] reaches none {
+    let mutable event: [u64; 8];
+    event[0] = snapshot[0];
+    event[1] = snapshot[1];
+    event[2] = snapshot[5] & 255u64;
+    event[3] = snapshot[6];
+    event[4] = snapshot[7];
+    event[5] = (snapshot[5] >> 8u64) & 7u64;
+    event[6] = snapshot[5] >> 32u64;
+    event[7] = (snapshot[5] >> 17u64) & 0x7fffu64;
+    event
+}
+
+// Update pointer state and return true iff this event is a new left-button press edge.
+public machine left_pressed(state: @mutable Pointers, event: @[u64; 8]) -> bool reaches none {
+    transition event[0u64] != 0u64 || event[1u64] == 0u64 {
+        true -> reset_false(state),
+        _ -> check_epoch(state, event)
+    }
+    machine reset_false(state: @mutable Pointers) -> bool reaches none {
+        reset(state);
+        false
+    }
+    machine check_epoch(state: @mutable Pointers, event: @[u64; 8]) -> bool reaches none {
+        transition state.epoch != event[1u64] {
+            true -> switch_epoch(state, event),
+            _ -> check_kind(state, event)
+        }
+    }
+    machine switch_epoch(state: @mutable Pointers, event: @[u64; 8]) -> bool reaches none {
+        reset(state);
+        state.epoch = event[1u64];
+        check_kind(state, event)
+    }
+    machine check_kind(state: @mutable Pointers, event: @[u64; 8]) -> bool reaches none {
+        let kind: u64 = event[2u64];
+        transition kind == |wire|::POINTER || kind == |wire|::CANCEL || kind == |wire|::RETIRED {
+            true -> check_name(state, event),
+            _ -> (false)
+        }
+    }
+    machine check_name(state: @mutable Pointers, event: @[u64; 8]) -> bool reaches none {
+        let stream_name: u64 = event[6u64];
+        transition stream_name != 0u64 && stream_name <= 0xffffffffu64 {
+            true -> dispatch(state, event, stream_name),
+            _ -> (false)
+        }
+    }
+    machine dispatch(state: @mutable Pointers, event: @[u64; 8], stream_name: u64) -> bool reaches none {
+        let existing: u64 = find_stream(@state.names, stream_name, 0u64);
+        let kind: u64 = event[2u64];
+        transition {
+            kind == |wire|::RETIRED -> retire_slot(state, existing),
+            kind == |wire|::CANCEL -> cancel_slot(state, existing),
+            _ -> pointer_event(state, event[5u64], stream_name, existing)
+        }
+    }
+    machine retire_slot(state: @mutable Pointers, slot: u64) -> bool reaches none {
+        transition slot < 4u64 {
+            true -> do_retire(state, slot),
+            _ -> (false)
+        }
+    }
+    machine do_retire(state: @mutable Pointers, slot: u64) -> bool requires slot < 4u64 reaches none {
+        state.names[slot] = 0u64;
+        state.buttons[slot] = 0u8;
+        false
+    }
+    machine cancel_slot(state: @mutable Pointers, slot: u64) -> bool reaches none {
+        transition slot < 4u64 {
+            true -> do_cancel(state, slot),
+            _ -> (false)
+        }
+    }
+    machine do_cancel(state: @mutable Pointers, slot: u64) -> bool requires slot < 4u64 reaches none {
+        state.buttons[slot] = 0u8;
+        false
+    }
+    machine pointer_event(state: @mutable Pointers, raw_buttons: u64, stream_name: u64, existing: u64) -> bool reaches none {
+        transition raw_buttons <= 7u64 {
+            true -> choose_slot(state, raw_buttons as u8, stream_name, existing),
+            _ -> (false)
+        }
+    }
+    machine choose_slot(state: @mutable Pointers, buttons: u8, stream_name: u64, existing: u64) -> bool reaches none {
+        transition existing < 4u64 {
+            true -> apply_buttons(state, buttons, stream_name, existing),
+            _ -> try_empty(state, buttons, stream_name)
+        }
+    }
+    machine try_empty(state: @mutable Pointers, buttons: u8, stream_name: u64) -> bool reaches none {
+        let empty: u64 = find_stream(@state.names, 0u64, 0u64);
+        transition empty < 4u64 {
+            true -> apply_buttons(state, buttons, stream_name, empty),
+            _ -> (false)
+        }
+    }
+    machine apply_buttons(state: @mutable Pointers, buttons: u8, stream_name: u64, slot: u64) -> bool requires slot < 4u64 reaches none {
+        let prior: u8 = state.buttons[slot];
+        state.names[slot] = stream_name;
+        state.buttons[slot] = buttons;
+        let pressed: u8 = buttons & (7u8 ^ prior);
+        (pressed & 1u8) != 0u8
+    }
+}
+
+machine find_stream(names: @[u64; 4], target: u64, slot: u64) -> u64
+requires slot <= 4u64
+ensures result <= 4u64
+reaches none
+terminates by slot -> |nat|::Nat::IncreasingTo(4u64) {
+    transition slot < 4u64 {
+        true -> inspect(names, target, slot),
+        _ -> (4u64)
+    }
+    machine inspect(names: @[u64; 4], target: u64, slot: u64) -> u64
+    requires slot < 4u64
+    ensures result <= 4u64
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(4u64) {
+        transition names[slot] == target {
+            true -> (slot),
+            _ -> find_stream(names, target, slot + 1u64)
+        }
+    }
+}

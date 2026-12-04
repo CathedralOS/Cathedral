@@ -1,0 +1,202 @@
+// One owner-granted capture lease: authenticate, demand a fresh frame, retain a
+// completed masked object handle until transfer, then release.
+// Mirrors source-rs/platform/libraries/matrix/capture/capture.rs.
+use geometry.omg;
+
+public const ERR_OK: u64 = 0u64;
+public const ERR_DENIED: u64 = 1u64;
+public const ERR_INVALID: u64 = 2u64;
+public const ERR_BUSY: u64 = 3u64;
+public const ERR_EXHAUSTED: u64 = 4u64;
+public const ERR_PENDING: u64 = 5u64;
+public const ERR_EXPIRED: u64 = 6u64;
+
+public const WORK_IDLE: u64 = 0u64;
+public const WORK_WAITING: u64 = 1u64;
+public const WORK_READY: u64 = 2u64;
+public const WORK_EXPIRED: u64 = 3u64;
+
+const MAX_INTERVAL: u64 = 0x7fffffffffffffffu64;
+
+public data Participant [copy] {
+    slot: u64;
+    incarnation: u64;
+}
+
+public data Source [copy] {
+    participant: Participant;
+    epoch: u64;
+}
+
+public data Lease [copy] {
+    granted: bool;
+    source: Source;
+    receiver: Participant;
+    plan: |geometry|::Plan;
+    last: u64;
+    state: u64;
+    ticket: u64;
+    start: u64;
+    lifetime: u64;
+    payload: u64;
+}
+
+public data BeginOutcome [copy] {
+    case Started(ticket: u64);
+    case Refused(error: u64);
+}
+
+public data ReadyOutcome [copy] {
+    case Object(handle: u64);
+    case Refused(error: u64);
+}
+
+public machine same_participant(a: Participant, b: Participant) -> bool reaches none {
+    a.slot == b.slot && a.incarnation == b.incarnation
+}
+
+public machine same_source(a: Source, b: Source) -> bool reaches none {
+    same_participant(a.participant, b.participant) && a.epoch == b.epoch
+}
+
+// Install a new owner grant. Returns any displaced retained payload handle (or 0).
+public machine grant(lease: @mutable Lease, source: Source, receiver: Participant, plan: |geometry|::Plan) -> u64 reaches none {
+    transition source.participant.incarnation != 0u64 && source.epoch != 0u64 && receiver.incarnation != 0u64 {
+        true -> apply(lease, source, receiver, plan),
+        _ -> (0xffffffffffffffffu64)
+    }
+    machine apply(lease: @mutable Lease, source: Source, receiver: Participant, plan: |geometry|::Plan) -> u64 reaches none {
+        let displaced: u64 = take_payload(lease);
+        lease.state = WORK_IDLE;
+        lease.ticket = 0u64;
+        lease.start = 0u64;
+        lease.lifetime = 0u64;
+        lease.granted = true;
+        lease.source = source;
+        lease.receiver = receiver;
+        lease.plan = plan;
+        displaced
+    }
+}
+
+// Revoke the grant and return any retained payload handle (or 0) for caller release.
+public machine revoke(lease: @mutable Lease) -> u64 reaches none {
+    let displaced: u64 = take_payload(lease);
+    lease.granted = false;
+    lease.state = WORK_IDLE;
+    lease.ticket = 0u64;
+    lease.start = 0u64;
+    lease.lifetime = 0u64;
+    displaced
+}
+
+public machine advance(lease: @mutable Lease, now: u64) reaches none {
+    transition lease.state == WORK_WAITING && (now -% lease.start) >= lease.lifetime {
+        true -> expire(lease),
+        _ -> done()
+    }
+    machine expire(lease: @mutable Lease) reaches none {
+        lease.state = WORK_EXPIRED;
+    }
+    machine done() reaches none {}
+}
+
+public machine begin(lease: @mutable Lease, receiver: Participant, now: u64, lifetime: u64) -> BeginOutcome reaches none {
+    transition lease.granted && same_participant(lease.receiver, receiver) {
+        true -> check_life(lease, now, lifetime),
+        _ -> (BeginOutcome::Refused { error: ERR_DENIED })
+    }
+    machine check_life(lease: @mutable Lease, now: u64, lifetime: u64) -> BeginOutcome reaches none {
+        transition lifetime != 0u64 && lifetime <= MAX_INTERVAL {
+            true -> check_busy(lease, now, lifetime),
+            _ -> (BeginOutcome::Refused { error: ERR_INVALID })
+        }
+    }
+    machine check_busy(lease: @mutable Lease, now: u64, lifetime: u64) -> BeginOutcome reaches none {
+        advance(lease, now);
+        transition lease.state == WORK_WAITING || lease.state == WORK_READY {
+            true -> (BeginOutcome::Refused { error: ERR_BUSY }),
+            _ -> issue(lease, now, lifetime)
+        }
+    }
+    machine issue(lease: @mutable Lease, now: u64, lifetime: u64) -> BeginOutcome reaches none {
+        let prev: u64 = lease.last;
+        transition prev < 0xffffffffffffffffu64 {
+            true -> issued(lease, now, lifetime, prev + 1u64),
+            _ -> (BeginOutcome::Refused { error: ERR_EXHAUSTED })
+        }
+    }
+    machine issued(lease: @mutable Lease, now: u64, lifetime: u64, ticket: u64) -> BeginOutcome reaches none {
+        lease.last = ticket;
+        lease.state = WORK_WAITING;
+        lease.ticket = ticket;
+        lease.start = now;
+        lease.lifetime = lifetime;
+        lease.payload = 0u64;
+        BeginOutcome::Started { ticket: ticket }
+    }
+}
+
+// Publish a completed masked result handle. On error, the caller still owns `payload`.
+public machine publish(lease: @mutable Lease, source: Source, ticket: u64, now: u64, payload: u64) -> u64 reaches none {
+    transition lease.granted && same_source(lease.source, source) {
+        true -> apply(lease, ticket, now, payload),
+        _ -> (ERR_DENIED)
+    }
+    machine apply(lease: @mutable Lease, ticket: u64, now: u64, payload: u64) -> u64 reaches none {
+        advance(lease, now);
+        transition {
+            lease.state == WORK_WAITING && lease.ticket == ticket -> commit(lease, ticket, payload),
+            lease.state == WORK_EXPIRED && lease.ticket == ticket -> (ERR_EXPIRED),
+            _ -> (ERR_DENIED)
+        }
+    }
+    machine commit(lease: @mutable Lease, ticket: u64, payload: u64) -> u64 reaches none {
+        lease.state = WORK_READY;
+        lease.ticket = ticket;
+        lease.payload = payload;
+        ERR_OK
+    }
+}
+
+public machine ready(lease: @Lease, receiver: Participant, ticket: u64) -> ReadyOutcome reaches none {
+    transition lease.granted && same_participant(lease.receiver, receiver) {
+        true -> inspect(lease, ticket),
+        _ -> (ReadyOutcome::Refused { error: ERR_DENIED })
+    }
+    machine inspect(lease: @Lease, ticket: u64) -> ReadyOutcome reaches none {
+        transition {
+            lease.state == WORK_READY && lease.ticket == ticket -> (ReadyOutcome::Object { handle: lease.payload }),
+            lease.state == WORK_WAITING && lease.ticket == ticket -> (ReadyOutcome::Refused { error: ERR_PENDING }),
+            lease.state == WORK_EXPIRED && lease.ticket == ticket -> (ReadyOutcome::Refused { error: ERR_EXPIRED }),
+            _ -> (ReadyOutcome::Refused { error: ERR_DENIED })
+        }
+    }
+}
+
+// Cancel or acknowledge a transfer. Returns (status == ERR_OK, released_payload_handle).
+public data ReleaseOutcome [copy] {
+    case Released(payload: u64);
+    case Denied;
+}
+
+public machine release(lease: @mutable Lease, receiver: Participant, ticket: u64) -> ReleaseOutcome reaches none {
+    transition lease.granted && same_participant(lease.receiver, receiver) && lease.state != WORK_IDLE && lease.ticket == ticket {
+        true -> clear(lease),
+        _ -> (ReleaseOutcome::Denied)
+    }
+    machine clear(lease: @mutable Lease) -> ReleaseOutcome reaches none {
+        let payload: u64 = take_payload(lease);
+        lease.state = WORK_IDLE;
+        lease.ticket = 0u64;
+        lease.start = 0u64;
+        lease.lifetime = 0u64;
+        ReleaseOutcome::Released { payload: payload }
+    }
+}
+
+machine take_payload(lease: @mutable Lease) -> u64 reaches none {
+    let handle: u64 = lease.payload;
+    lease.payload = 0u64;
+    handle
+}

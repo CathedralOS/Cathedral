@@ -243,7 +243,7 @@ keeps one persistent shared Client per stock matrix's parent storage stream (yie
 forwards/refreshes, borrowing for Scope), with preselected child storage slots surviving
 replacement. [Omega host](../../omega-app/host/host.rs) owns a shared storage link
 without changing the app ABI;
-[Split](../../../../distribution/applications/split/session/session.rs) uses shared child
+[Split](../../../../../source/distribution/applications/split/process/session.omg) uses shared child
 storage and one upstream storage client alongside its shared Services link. Headless
 matrix/storage tests use the same separate transports; direct labs and positional wakes
 still await migration, with no copied fallback after setup.

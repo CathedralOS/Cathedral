@@ -18,7 +18,7 @@ active app. Click an app to focus it. Notes and Colors each have an **X**; Notes
 **Save / Discard / Cancel** for unsaved work. Ordinary UI has no storage test toggle,
 extra launcher entry, or permanent status bar.
 
-[Split](applications/split/README.md) runs two persistent Notes side by side in its own
+[Split](../../source/distribution/applications/split/README.md) runs two persistent Notes side by side in its own
 matrix. **DEEPER** checks both for unsaved work, then starts another Split under a
 separate saved realm. Both levels manage their own layout and narrow child services; an
 unfunded deeper level shows **NO ROOM** without losing drafts.
@@ -88,9 +88,9 @@ reseed it; Resume Saved Lab reuses it, creating it if missing and updating only 
 programs, leaving earlier lab disks untouched. Each program's data nests under its own
 object, and a new user is a cheap subtree copy of the template until notes diverge.
 
-[Split](applications/split/README.md) also includes a
+[Split](../../source/distribution/applications/split/README.md) also includes a
 [capture viewer](../../source/distribution/applications/capture-demo/native/main.omg): follow Split's
-[capture entrance](applications/split/session/capture/capture.rs) through the
+[capture entrance](../../source/distribution/applications/split/process/capture.omg) through the
 [platform protocol](../platform/contracts/capture.rs) to the viewer's
 [client loop](../../source/distribution/applications/capture-demo/process/preview.omg). This is a fixed masked-crop demo;
 ordinary apps get no capture rights.
@@ -189,7 +189,7 @@ desktop logout UI. Other profiles are focused mechanism and fault tests; see
 [implementation map](../STATUS.md) lists remaining limits (this is a bounded three-app
 desktop, not a package manager, full window manager, or production filesystem).
 
-[Split](applications/split/README.md) is also on the bottom taskbar as an alternative
+[Split](../../source/distribution/applications/split/README.md) is also on the bottom taskbar as an alternative
 matrix with two Notes realms, its own layout and close rules, and AUTO/STOP for a private
 input participant with a yellow cursor typing in the right note while physical input
 edits the left. Stock desktop still owns user login, launcher, and outer layout.

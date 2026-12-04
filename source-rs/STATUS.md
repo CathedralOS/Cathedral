@@ -43,7 +43,7 @@ channel quotas, isolate groups, and clean up on disconnect; nested hosts negotia
 upstream caps before reserving local producers and widen them again after retirement.
 Manifest/owner offers allow separate producer endpoint acquisition with interrupted
 handoff and disconnect cleanup (ordinary apps unchanged).
-[Split](distribution/applications/split/README.md) runs a producer via AUTO with its own
+[Split](../source/distribution/applications/split/README.md) runs a producer via AUTO with its own
 focus and cursor (ended by STOP or resize). Disposable variants verify held-input
 retirement, producer loss, per-channel overflow isolation, fresh input afterward, and
 non-reused IDs across cold reboot. A scoped input directory lists only channels routed to

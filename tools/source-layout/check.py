@@ -24,7 +24,10 @@ def check_edge(source, target):
     # never import the stock distribution's policy or contracts.
     independent = within(source, 'distribution/lab/matrix-composition')
     split = within(source, 'distribution/applications/split')
-    same_proof = independent and within(target, 'distribution/lab/matrix-composition')
+    same_proof = (
+        (independent and within(target, 'distribution/lab/matrix-composition'))
+        or (split and within(target, 'distribution/applications/split'))
+    )
     if (independent or split) and dependency == 'distribution' and not same_proof:
         raise ValueError(f'Independent matrix proof imports distribution code: {source} -> {target}')
 

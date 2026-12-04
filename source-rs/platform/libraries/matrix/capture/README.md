@@ -7,7 +7,7 @@ and retains that result until transfer succeeds or the lease is retired.
 [Rasterization](raster.rs) produces packed RGBX output from stable source layers.
 
 These provider mechanisms are exercised by the installed
-[Split provider](../../../../distribution/applications/split/session/capture/capture.rs)
+[Split provider](../../../../../source/distribution/applications/split/process/capture.omg)
 and a separate [capture viewer](../../../../../source/distribution/applications/capture-demo/native/main.omg).
 The [capture protocol](../../../contracts/capture.rs) and
 [recipient client](../../user-runtime/capture.rs) define their IPC boundary.

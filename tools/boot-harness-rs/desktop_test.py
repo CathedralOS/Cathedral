@@ -481,7 +481,7 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
                 if entry.get('package') == 'cathedral-notes':
                     probe_programs.notes(entry, 'render-demand-probe')
                 else:
-                    entry.setdefault('features', []).append('render-demand-probe')
+                    probe_programs.split(entry, 'render-demand')
             if masked_capture and entry.get('path') == 'Split/Capture':
                 probe_programs.capture_demo(entry, 'verify')
     if capture_case and capture_case != 'ordinary':
