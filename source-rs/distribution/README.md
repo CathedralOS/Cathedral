@@ -62,7 +62,7 @@ delegated launcher authority; it cannot recover a failed matrix or input service
 
 If `Login` or `Users` cannot be resolved, the login executable is rejected, or
 the picker dies, the startup owner shows **SIGN-IN UNAVAILABLE / TRY AGAIN**.
-The [recovery screen](desktop/recovery/main.rs) comes from boot media, so it
+The [recovery screen](../../source/distribution/desktop/recovery/process/main.omg) comes from boot media, so it
 does not need another readable stored program. Click the button, or press Enter
 with focus, to retry. Display/input come up before storage; while the volume opens,
 the same screen shows **STARTING...**. A failed, malformed or timed-out storage
@@ -177,7 +177,7 @@ NOTES / COLORS tiles inside the user. See the
 | Input | Launch 1 | [input main](../platform/services/input/main.rs), [matrix source](../platform/services/input/matrix.rs) |
 | Root matrix | Launch 2 | [matrix main](../distribution/matrix/main.rs), [service loop](../distribution/matrix/service/service.rs) |
 | Object storage | Launch 3 | [storage main](../platform/services/storage/main.rs), [object contract](../platform/contracts/storage.rs) |
-| Sign-in recovery | Catalogue executable 0 | [recovery main](desktop/recovery/main.rs), controlled by [login phases](desktop/session/shell/login.rs) |
+| Sign-in recovery | Catalogue executable 0 | [recovery main](../../source/distribution/desktop/recovery/process/main.omg), controlled by [login phases](desktop/session/shell/login.rs) |
 | Chooser | Program 1 | [chooser](applications/chooser/session/session.rs), shown the folder of users |
 | Users | Program 2, a folder | Holds the template and every user copied from it |
 | Template user | Program 3, inside Users | Same matrix service; a user matrix hosts its chrome and one app |
