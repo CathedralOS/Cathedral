@@ -16,7 +16,6 @@ def configure(composition, mode):
             for child in value: enable(child)
     enable(composition)
     if mode in ('stop', 'late-stop'):
-        import probe_programs
         probe_programs.desktop(composition['startup']['initial'], 'selection-stop-probe', 'launch-pending-loss-probe')
 
 

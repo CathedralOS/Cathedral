@@ -15,6 +15,7 @@ use {runtime}/time.omg;
 use control.omg;
 use diagnostic.omg;
 use funding.omg;
+use probes.omg;
 use protocol.omg;
 
 public data Admitted {
@@ -51,19 +52,19 @@ data AttemptResult [copy] {
 }
 
 // Run up to two complete pre-user bootstrap attempts. Never loops.
-public machine interactive(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted) -> bool
+public machine interactive(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted, probe: @|probes|::ProbeConfig) -> bool
 reaches none blocks? terminates? {
     let r0: u64 = |funding|::reset(gate);
     transition r0 == 0u64 {
-        true -> blocks? capture_baseline(gate, clock, admitted),
+        true -> blocks? capture_baseline(gate, clock, admitted, probe),
         _ -> (false)
     }
 
-    machine capture_baseline(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted) -> bool
+    machine capture_baseline(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted, probe: @|probes|::ProbeConfig) -> bool
     reaches none blocks? terminates? {
         let snap: |funding|::SnapshotResult = |funding|::snapshot(gate);
         transition snap {
-            |funding|::SnapshotResult::Ok { snapshot } -> blocks? run_attempt(gate, clock, admitted, snapshot, 0u64),
+            |funding|::SnapshotResult::Ok { snapshot } -> blocks? run_attempt(gate, clock, admitted, probe, snapshot, 0u64),
             |funding|::SnapshotResult::Failed { code } -> (false)
         }
     }
@@ -72,13 +73,14 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         admitted: @mutable Admitted,
+        probe: @|probes|::ProbeConfig,
         baseline: |funding|::Snapshot,
         number: u64
     ) -> bool
     requires number <= 2u64
     reaches none blocks? terminates? {
         transition number < 2u64 {
-            true -> blocks? try_one(gate, clock, admitted, baseline, number),
+            true -> blocks? try_one(gate, clock, admitted, probe, baseline, number),
             _ -> (false)
         }
     }
@@ -87,6 +89,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         admitted: @mutable Admitted,
+        probe: @|probes|::ProbeConfig,
         baseline: |funding|::Snapshot,
         number: u64
     ) -> bool
@@ -94,10 +97,10 @@ reaches none blocks? terminates? {
     reaches none blocks? terminates? {
         let msg: [u8; 37] = "Cathedral desktop: bootstrap attempt\n";
         |diagnostic|::write_line(gate, @msg[..]);
-        let res: AttemptResult = blocks? admit_once(gate, clock, admitted);
+        let res: AttemptResult = blocks? admit_once(gate, clock, admitted, probe, number);
         transition res {
-            AttemptResult::Ok -> blocks? configure_and_input(gate, clock, admitted, baseline, number),
-            AttemptResult::Failed { stage, code } -> blocks? handle_failure(gate, clock, admitted, baseline, number, stage, code)
+            AttemptResult::Ok -> blocks? configure_and_input(gate, clock, admitted, probe, baseline, number),
+            AttemptResult::Failed { stage, code } -> blocks? handle_failure(gate, clock, admitted, probe, baseline, number, stage, code)
         }
     }
 
@@ -105,6 +108,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         admitted: @mutable Admitted,
+        probe: @|probes|::ProbeConfig,
         baseline: |funding|::Snapshot,
         number: u64
     ) -> bool
@@ -112,8 +116,8 @@ reaches none blocks? terminates? {
     reaches none blocks? terminates? {
         let cfg: u64 = blocks? root_configure(gate, clock, @mutable admitted.root_peer, admitted.width, admitted.height);
         transition cfg == 0u64 {
-            true -> blocks? try_input(gate, clock, admitted, baseline, number),
-            _ -> blocks? abort_admitted(gate, clock, admitted, baseline, number, |protocol|::STAGE_ROOT, cfg)
+            true -> blocks? try_input(gate, clock, admitted, probe, baseline, number),
+            _ -> blocks? abort_admitted(gate, clock, admitted, probe, baseline, number, |protocol|::STAGE_ROOT, cfg)
         }
     }
 
@@ -121,15 +125,16 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         admitted: @mutable Admitted,
+        probe: @|probes|::ProbeConfig,
         baseline: |funding|::Snapshot,
         number: u64
     ) -> bool
     requires number < 2u64
     reaches none blocks? terminates? {
-        let inp_status: u64 = blocks? input_start(gate, clock, admitted);
+        let inp_status: u64 = blocks? input_start(gate, clock, admitted, probe, number);
         transition inp_status == 0u64 {
             true -> accept_bootstrap(gate),
-            _ -> blocks? abort_admitted(gate, clock, admitted, baseline, number, |protocol|::STAGE_INPUT, inp_status)
+            _ -> blocks? abort_admitted(gate, clock, admitted, probe, baseline, number, |protocol|::STAGE_INPUT, inp_status)
         }
     }
 
@@ -143,6 +148,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         admitted: @mutable Admitted,
+        probe: @|probes|::ProbeConfig,
         baseline: |funding|::Snapshot,
         number: u64,
         stage: u64,
@@ -151,13 +157,14 @@ reaches none blocks? terminates? {
     requires number < 2u64
     reaches none blocks? terminates? {
         blocks? stop_admitted(gate, admitted);
-        blocks? handle_failure(gate, clock, admitted, baseline, number, stage, code)
+        blocks? handle_failure(gate, clock, admitted, probe, baseline, number, stage, code)
     }
 
     machine handle_failure(
         gate: @|kernel|::Gate,
         clock: u64,
         admitted: @mutable Admitted,
+        probe: @|probes|::ProbeConfig,
         baseline: |funding|::Snapshot,
         number: u64,
         stage: u64,
@@ -169,7 +176,7 @@ reaches none blocks? terminates? {
         |diagnostic|::sample_3(gate, @fail_label[..], number, stage, code);
         let reset_status: u64 = |funding|::reset(gate);
         transition reset_status == 0u64 {
-            true -> blocks? check_reclaimed(gate, clock, admitted, baseline, number, stage),
+            true -> blocks? check_reclaimed(gate, clock, admitted, probe, baseline, number, stage),
             _ -> (false)
         }
     }
@@ -178,6 +185,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         admitted: @mutable Admitted,
+        probe: @|probes|::ProbeConfig,
         baseline: |funding|::Snapshot,
         number: u64,
         stage: u64
@@ -186,7 +194,7 @@ reaches none blocks? terminates? {
     reaches none blocks? terminates? {
         let snap: |funding|::SnapshotResult = |funding|::snapshot(gate);
         transition snap {
-            |funding|::SnapshotResult::Ok { snapshot } -> blocks? verify_and_continue(gate, clock, admitted, baseline, snapshot, number, stage),
+            |funding|::SnapshotResult::Ok { snapshot } -> blocks? verify_and_continue(gate, clock, admitted, probe, baseline, snapshot, number, stage),
             |funding|::SnapshotResult::Failed { code } -> (false)
         }
     }
@@ -195,6 +203,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         admitted: @mutable Admitted,
+        probe: @|probes|::ProbeConfig,
         baseline: |funding|::Snapshot,
         reclaimed: |funding|::Snapshot,
         number: u64,
@@ -203,7 +212,7 @@ reaches none blocks? terminates? {
     requires number < 2u64
     reaches none blocks? terminates? {
         transition |funding|::snapshots_equal(@reclaimed, @baseline) {
-            true -> blocks? log_reclaimed_and_next(gate, clock, admitted, baseline, reclaimed, number, stage),
+            true -> blocks? log_reclaimed_and_next(gate, clock, admitted, probe, baseline, reclaimed, number, stage),
             _ -> (false)
         }
     }
@@ -212,6 +221,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         admitted: @mutable Admitted,
+        probe: @|probes|::ProbeConfig,
         baseline: |funding|::Snapshot,
         reclaimed: |funding|::Snapshot,
         number: u64,
@@ -241,34 +251,35 @@ reaches none blocks? terminates? {
             reclaimed.values[11]
         );
         transition number == 1u64 {
-            true -> blocks? exhausted(gate, clock, stage),
-            _ -> blocks? run_attempt(gate, clock, admitted, baseline, number + 1u64)
+            true -> blocks? exhausted(gate, clock, probe, stage),
+            _ -> blocks? run_attempt(gate, clock, admitted, probe, baseline, number + 1u64)
         }
     }
 
-    machine exhausted(gate: @|kernel|::Gate, clock: u64, stage: u64) -> bool
+    machine exhausted(gate: @|kernel|::Gate, clock: u64, probe: @|probes|::ProbeConfig, stage: u64) -> bool
     reaches none blocks? terminates? {
         let msg: [u8; 58] = "Cathedral desktop: bootstrap exhausted; restart Cathedral\n";
         |diagnostic|::write_line(gate, @msg[..]);
         transition stage != |protocol|::STAGE_DISPLAY {
-            true -> blocks? show_failure_and_stop(gate, clock),
+            true -> blocks? show_failure_and_stop(gate, clock, probe),
             _ -> (false)
         }
     }
 
-    machine show_failure_and_stop(gate: @|kernel|::Gate, clock: u64) -> bool
+    machine show_failure_and_stop(gate: @|kernel|::Gate, clock: u64, probe: @|probes|::ProbeConfig) -> bool
     reaches none blocks? terminates? {
-        blocks? display_failure_screen(gate, clock);
+        blocks? display_failure_screen(gate, clock, probe);
         false
     }
 }
 
-machine admit_once(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted) -> AttemptResult
+machine admit_once(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted, probe: @|probes|::ProbeConfig, number: u64) -> AttemptResult
 reaches none blocks? terminates? {
     let mutable attempt: Attempt;
-    let disp_res: DisplayStart = blocks? display_start(gate, clock, @mutable attempt);
+    let disp_arg: u64 = |probes|::bootstrap_argument(probe, |protocol|::STAGE_DISPLAY, number, 0u64);
+    let disp_res: DisplayStart = blocks? display_start(gate, clock, @mutable attempt, probe, disp_arg);
     transition disp_res {
-        DisplayStart::Ok { send, recv, width, height } -> blocks? start_root_stage(gate, clock, @mutable attempt, admitted, send, recv, width, height),
+        DisplayStart::Ok { send, recv, width, height } -> blocks? start_root_stage(gate, clock, @mutable attempt, admitted, probe, number, send, recv, width, height),
         DisplayStart::Failed { code } -> blocks? fail_attempt(gate, @mutable attempt, |protocol|::STAGE_DISPLAY, code)
     }
 
@@ -277,13 +288,16 @@ reaches none blocks? terminates? {
         clock: u64,
         attempt: @mutable Attempt,
         admitted: @mutable Admitted,
+        probe: @|probes|::ProbeConfig,
+        number: u64,
         display_send: u64,
         display_recv: u64,
         width: u64,
         height: u64
     ) -> AttemptResult
     reaches none blocks? terminates? {
-        let root_res: RootStart = blocks? root_start(gate, clock, attempt, display_send, display_recv, @mutable admitted.root_peer);
+        let root_arg: u64 = |probes|::bootstrap_argument(probe, |protocol|::STAGE_ROOT, number, 0u64);
+        let root_res: RootStart = blocks? root_start(gate, clock, attempt, display_send, display_recv, @mutable admitted.root_peer, probe, root_arg);
         transition root_res {
             RootStart::Ok { source_send, source_recv } -> blocks? commit_attempt(gate, attempt, admitted, source_send, source_recv, width, height),
             RootStart::Failed { code } -> blocks? fail_attempt(gate, attempt, |protocol|::STAGE_ROOT, code)
@@ -336,28 +350,48 @@ reaches none blocks? terminates? {
     machine skip() reaches none {}
 }
 
-machine display_start(gate: @|kernel|::Gate, clock: u64, attempt: @mutable Attempt) -> DisplayStart
+machine display_start(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    attempt: @mutable Attempt,
+    probe: @|probes|::ProbeConfig,
+    argument: u64
+) -> DisplayStart
 reaches none blocks? terminates? {
     let launch0: u64 = |task|::launch(gate, |protocol|::STAGE_DISPLAY);
     transition launch0 < |kernel|::ERROR_BASE {
-        true -> blocks? check_no_exec(gate, clock, attempt, launch0),
+        true -> blocks? check_no_exec(gate, clock, attempt, probe, argument, launch0),
         _ -> (DisplayStart::Failed { code: launch0 })
     }
 
-    machine check_no_exec(gate: @|kernel|::Gate, clock: u64, attempt: @mutable Attempt, launch0: u64) -> DisplayStart
+    machine check_no_exec(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
+        launch0: u64
+    ) -> DisplayStart
     reaches none blocks? terminates? {
         let ex: u64 = |kernel|::Kernel::task_executable(gate, launch0);
         transition ex == |kernel|::DENIED {
-            true -> blocks? open_first_channel(gate, clock, attempt, launch0),
+            true -> blocks? open_first_channel(gate, clock, attempt, probe, argument, launch0),
             _ -> (DisplayStart::Failed { code: |kernel|::IO_ERROR })
         }
     }
 
-    machine open_first_channel(gate: @|kernel|::Gate, clock: u64, attempt: @mutable Attempt, launch0: u64) -> DisplayStart
+    machine open_first_channel(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
+        launch0: u64
+    ) -> DisplayStart
     reaches none blocks? terminates? {
         let ch1: |ipc|::Opened = |ipc|::open(gate);
         transition ch1 {
-            |ipc|::Opened::Ready { channel } -> blocks? track_first(gate, clock, attempt, launch0, channel),
+            |ipc|::Opened::Ready { channel } -> blocks? track_first(gate, clock, attempt, probe, argument, launch0, channel),
             |ipc|::Opened::Failed { code } -> (DisplayStart::Failed { code: code })
         }
     }
@@ -366,6 +400,8 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
         launch0: u64,
         ch1: |ipc|::Channel
     ) -> DisplayStart
@@ -375,7 +411,7 @@ reaches none blocks? terminates? {
         track_pair(attempt, send, input_ep);
         let ch2: |ipc|::Opened = |ipc|::open(gate);
         transition ch2 {
-            |ipc|::Opened::Ready { channel } -> blocks? spawn_display(gate, clock, attempt, launch0, send, input_ep, channel),
+            |ipc|::Opened::Ready { channel } -> blocks? spawn_display(gate, clock, attempt, probe, argument, launch0, send, input_ep, channel),
             |ipc|::Opened::Failed { code } -> (DisplayStart::Failed { code: code })
         }
     }
@@ -384,6 +420,8 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
         launch0: u64,
         send: u64,
         input_ep: u64,
@@ -394,9 +432,9 @@ reaches none blocks? terminates? {
         let recv: u64 = ch2.receiver;
         track_pair(attempt, output_ep, recv);
         let moved: [u64; 5] = [input_ep, output_ep, 0u64, 0u64, 0u64];
-        let s: u64 = blocks? attempt_spawn(gate, attempt, |protocol|::STAGE_DISPLAY, launch0, 0u64, @moved, 2u64);
+        let s: u64 = blocks? attempt_spawn(gate, attempt, |protocol|::STAGE_DISPLAY, launch0, probe, argument, @moved, 2u64);
         transition s == 0u64 {
-            true -> blocks? connect_display(gate, clock, attempt, launch0, send, recv),
+            true -> blocks? connect_display(gate, clock, attempt, probe, launch0, send, recv),
             _ -> (DisplayStart::Failed { code: s })
         }
     }
@@ -405,6 +443,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
         launch0: u64,
         send: u64,
         recv: u64
@@ -412,7 +451,7 @@ reaches none blocks? terminates? {
     reaches none blocks? terminates? {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? open_port(gate, clock, attempt, launch0, send, recv, |time|::after(value, |protocol|::READY_TICKS)),
+            |time|::Tick::Read { value } -> blocks? open_port(gate, clock, attempt, probe, launch0, send, recv, |time|::after(value, |protocol|::READY_TICKS)),
             |time|::Tick::Failed { code } -> (DisplayStart::Failed { code: code })
         }
     }
@@ -421,6 +460,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
         launch0: u64,
         send: u64,
         recv: u64,
@@ -429,7 +469,7 @@ reaches none blocks? terminates? {
     reaches none blocks? terminates? {
         let port: |task|::Control = |task|::control(gate, launch0);
         transition port {
-            |task|::Control::Ready { channel } -> blocks? handshake_display(gate, clock, attempt, send, recv, channel, deadline),
+            |task|::Control::Ready { channel } -> blocks? handshake_display(gate, clock, attempt, probe, send, recv, channel, deadline),
             |task|::Control::Failed { code } -> (DisplayStart::Failed { code: code })
         }
     }
@@ -438,6 +478,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
         send: u64,
         recv: u64,
         channel: |ipc|::Channel,
@@ -447,7 +488,7 @@ reaches none blocks? terminates? {
         |control|::reset_peer(@mutable attempt.display_control);
         let status: u64 = blocks? |conn|::connect(gate, @mutable attempt.display_control, channel.sender, channel.receiver, deadline);
         transition status == 0u64 {
-            true -> blocks? query_info(gate, clock, attempt, send, recv, deadline),
+            true -> blocks? query_info(gate, clock, attempt, probe, send, recv, deadline),
             _ -> (DisplayStart::Failed { code: status })
         }
     }
@@ -456,6 +497,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
         send: u64,
         recv: u64,
         deadline: u64
@@ -465,7 +507,7 @@ reaches none blocks? terminates? {
         let req: [u64; 8] = [|disp|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let reply: |control|::CallResult = blocks? |control|::call_until(gate, @mutable attempt.display_control, clock, @req, |disp|::REQUEST_BYTES, deadline);
         transition reply {
-            |control|::CallResult::Ok { frame } -> blocks? validate_info(gate, clock, attempt, send, recv, frame),
+            |control|::CallResult::Ok { frame } -> blocks? validate_info(gate, clock, attempt, probe, send, recv, frame),
             |control|::CallResult::Failed { code } -> (DisplayStart::Failed { code: code })
         }
     }
@@ -474,6 +516,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
         send: u64,
         recv: u64,
         frame: |conn|::Frame
@@ -485,7 +528,7 @@ reaches none blocks? terminates? {
             frame.bytes != |disp|::REQUEST_BYTES -> (DisplayStart::Failed { code: |kernel|::IO_ERROR }),
             frame.payload[0] != 0u64 -> (DisplayStart::Failed { code: frame.payload[0] }),
             w < 1u64 || w > |matrix|::MAX_EXTENT || h < 1u64 || h > |matrix|::MAX_EXTENT -> (DisplayStart::Failed { code: |kernel|::IO_ERROR }),
-            _ -> blocks? configure_display(gate, clock, attempt, send, recv, w, h)
+            _ -> blocks? configure_display(gate, clock, attempt, probe, send, recv, w, h)
         }
     }
 
@@ -493,6 +536,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
         send: u64,
         recv: u64,
         w: u64,
@@ -502,7 +546,7 @@ reaches none blocks? terminates? {
         let bg: [u64; 8] = [|disp_comp|::BACKGROUND, |protocol|::BACKGROUND, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let s1: u64 = blocks? display_request(gate, clock, @mutable attempt.display_control, @bg);
         transition s1 == 0u64 {
-            true -> blocks? enable_pointer(gate, clock, attempt, send, recv, w, h),
+            true -> blocks? enable_pointer(gate, clock, attempt, probe, send, recv, w, h),
             _ -> (DisplayStart::Failed { code: s1 })
         }
     }
@@ -511,6 +555,7 @@ reaches none blocks? terminates? {
         gate: @|kernel|::Gate,
         clock: u64,
         attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
         send: u64,
         recv: u64,
         w: u64,
@@ -520,8 +565,61 @@ reaches none blocks? terminates? {
         let ptr: [u64; 8] = [|disp_ptr|::ENABLE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let s2: u64 = blocks? display_request(gate, clock, @mutable attempt.display_control, @ptr);
         transition s2 == 0u64 {
-            true -> announce_display(gate, send, recv, w, h),
+            true -> blocks? maybe_check_denied(gate, clock, attempt, probe, send, recv, w, h),
             _ -> (DisplayStart::Failed { code: s2 })
+        }
+    }
+
+    machine maybe_check_denied(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable Attempt,
+        probe: @|probes|::ProbeConfig,
+        send: u64,
+        recv: u64,
+        w: u64,
+        h: u64
+    ) -> DisplayStart
+    reaches none blocks? terminates? {
+        transition probe.bootstrap_enabled {
+            true -> blocks? check_denied_matrix(gate, clock, attempt, send, recv, w, h),
+            _ -> announce_display(gate, send, recv, w, h)
+        }
+    }
+
+    machine check_denied_matrix(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable Attempt,
+        send: u64,
+        recv: u64,
+        w: u64,
+        h: u64
+    ) -> DisplayStart
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [|disp_comp|::MATRIX_BEGIN, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s: u64 = blocks? display_expect_denied(gate, clock, @mutable attempt.display_control, @req);
+        transition s == 0u64 {
+            true -> blocks? check_denied_device(gate, clock, attempt, send, recv, w, h),
+            _ -> (DisplayStart::Failed { code: s })
+        }
+    }
+
+    machine check_denied_device(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        attempt: @mutable Attempt,
+        send: u64,
+        recv: u64,
+        w: u64,
+        h: u64
+    ) -> DisplayStart
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [|disp_ptr|::DEVICE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s: u64 = blocks? display_expect_denied(gate, clock, @mutable attempt.display_control, @req);
+        transition s == 0u64 {
+            true -> announce_display(gate, send, recv, w, h),
+            _ -> (DisplayStart::Failed { code: s })
         }
     }
 
@@ -529,6 +627,31 @@ reaches none blocks? terminates? {
         let msg: [u8; 50] = "Cathedral desktop: shared bootstrap display ready\n";
         |diagnostic|::write_line(gate, @msg[..]);
         DisplayStart::Ok { send: send, recv: recv, width: w, height: h }
+    }
+}
+
+machine display_expect_denied(gate: @|kernel|::Gate, clock: u64, peer: @mutable |conn|::Peer, words: @[u64; 8]) -> u64
+reaches none blocks? terminates? {
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? call_denied(gate, clock, peer, words, |time|::after(value, |protocol|::READY_TICKS)),
+        |time|::Tick::Failed { code } -> (code)
+    }
+
+    machine call_denied(gate: @|kernel|::Gate, clock: u64, peer: @mutable |conn|::Peer, words: @[u64; 8], deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let reply: |control|::CallResult = blocks? |control|::call_until(gate, peer, clock, words, |disp|::REQUEST_BYTES, deadline);
+        transition reply {
+            |control|::CallResult::Ok { frame } -> check_denied_reply(frame),
+            |control|::CallResult::Failed { code } -> (code)
+        }
+    }
+
+    machine check_denied_reply(frame: |conn|::Frame) -> u64 reaches none {
+        transition frame.bytes == |disp|::REQUEST_BYTES && frame.payload[0] == |kernel|::DENIED {
+            true -> (0u64),
+            _ -> (|kernel|::IO_ERROR)
+        }
     }
 }
 
@@ -563,12 +686,14 @@ machine root_start(
     attempt: @mutable Attempt,
     display_send: u64,
     display_recv: u64,
-    root_peer: @mutable |conn|::Peer
+    root_peer: @mutable |conn|::Peer,
+    probe: @|probes|::ProbeConfig,
+    argument: u64
 ) -> RootStart
 reaches none blocks? terminates? {
     let ch1: |ipc|::Opened = |ipc|::open(gate);
     transition ch1 {
-        |ipc|::Opened::Ready { channel } -> blocks? open_second(gate, clock, attempt, display_send, display_recv, root_peer, channel),
+        |ipc|::Opened::Ready { channel } -> blocks? open_second(gate, clock, attempt, display_send, display_recv, root_peer, probe, argument, channel),
         |ipc|::Opened::Failed { code } -> (RootStart::Failed { code: code })
     }
 
@@ -579,6 +704,8 @@ reaches none blocks? terminates? {
         display_send: u64,
         display_recv: u64,
         root_peer: @mutable |conn|::Peer,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
         ch1: |ipc|::Channel
     ) -> RootStart
     reaches none blocks? terminates? {
@@ -587,7 +714,7 @@ reaches none blocks? terminates? {
         track_pair(attempt, source_send, source_input);
         let ch2: |ipc|::Opened = |ipc|::open(gate);
         transition ch2 {
-            |ipc|::Opened::Ready { channel } -> blocks? fund_and_spawn(gate, clock, attempt, display_send, display_recv, root_peer, source_send, source_input, channel),
+            |ipc|::Opened::Ready { channel } -> blocks? fund_and_spawn(gate, clock, attempt, display_send, display_recv, root_peer, probe, argument, source_send, source_input, channel),
             |ipc|::Opened::Failed { code } -> (RootStart::Failed { code: code })
         }
     }
@@ -599,6 +726,8 @@ reaches none blocks? terminates? {
         display_send: u64,
         display_recv: u64,
         root_peer: @mutable |conn|::Peer,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
         source_send: u64,
         source_input: u64,
         ch2: |ipc|::Channel
@@ -609,7 +738,7 @@ reaches none blocks? terminates? {
         track_pair(attempt, source_output, source_recv);
         let launch2: u64 = |task|::launch(gate, |protocol|::STAGE_ROOT);
         transition launch2 < |kernel|::ERROR_BASE {
-            true -> blocks? assign_and_spawn(gate, clock, attempt, launch2, display_send, display_recv, root_peer, source_send, source_input, source_output, source_recv),
+            true -> blocks? assign_and_spawn(gate, clock, attempt, launch2, display_send, display_recv, root_peer, probe, argument, source_send, source_input, source_output, source_recv),
             _ -> (RootStart::Failed { code: launch2 })
         }
     }
@@ -622,6 +751,8 @@ reaches none blocks? terminates? {
         display_send: u64,
         display_recv: u64,
         root_peer: @mutable |conn|::Peer,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
         source_send: u64,
         source_input: u64,
         source_output: u64,
@@ -630,7 +761,7 @@ reaches none blocks? terminates? {
     reaches none blocks? terminates? {
         let fstatus: u64 = |funding|::assign(gate, launch2);
         transition fstatus == 0u64 {
-            true -> blocks? spawn_root(gate, clock, attempt, launch2, display_send, display_recv, root_peer, source_send, source_input, source_output, source_recv),
+            true -> blocks? spawn_root(gate, clock, attempt, launch2, display_send, display_recv, root_peer, probe, argument, source_send, source_input, source_output, source_recv),
             _ -> (RootStart::Failed { code: fstatus })
         }
     }
@@ -643,6 +774,8 @@ reaches none blocks? terminates? {
         display_send: u64,
         display_recv: u64,
         root_peer: @mutable |conn|::Peer,
+        probe: @|probes|::ProbeConfig,
+        argument: u64,
         source_send: u64,
         source_input: u64,
         source_output: u64,
@@ -650,7 +783,7 @@ reaches none blocks? terminates? {
     ) -> RootStart
     reaches none blocks? terminates? {
         let moved: [u64; 5] = [display_send, display_recv, source_input, source_output, 0u64];
-        let s: u64 = blocks? attempt_spawn(gate, attempt, |protocol|::STAGE_ROOT, launch2, 0u64, @moved, 4u64);
+        let s: u64 = blocks? attempt_spawn(gate, attempt, |protocol|::STAGE_ROOT, launch2, probe, argument, @moved, 4u64);
         transition s == 0u64 {
             true -> blocks? connect_root(gate, clock, launch2, root_peer, source_send, source_recv),
             _ -> (RootStart::Failed { code: s })
@@ -787,27 +920,31 @@ reaches none blocks? terminates? {
     }
 }
 
-machine input_start(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted) -> u64
+machine input_start(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted, probe: @|probes|::ProbeConfig, number: u64) -> u64
 reaches none blocks? terminates? {
-    transition admitted.source_send == 0u64 || admitted.source_recv == 0u64 {
-        true -> (|kernel|::DENIED),
-        _ -> blocks? spawn_input(gate, clock, admitted)
+    let w: u64 = admitted.width & 0xffffffffu64;
+    let h: u64 = admitted.height & 0xffffffffu64;
+    let arg: u64 = |probes|::bootstrap_argument(probe, |protocol|::STAGE_INPUT, number, w | (h << 32u64));
+    transition {
+        |probes|::bootstrap_refused(probe, arg) -> (|kernel|::NO_MEMORY),
+        admitted.source_send == 0u64 || admitted.source_recv == 0u64 -> (|kernel|::DENIED),
+        _ -> blocks? spawn_input(gate, clock, admitted, arg)
     }
 
-    machine spawn_input(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted) -> u64
+    machine spawn_input(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted, arg: u64) -> u64
     reaches none blocks? terminates? {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? do_spawn_input(gate, clock, admitted, |time|::after(value, |protocol|::READY_TICKS)),
+            |time|::Tick::Read { value } -> blocks? do_spawn_input(gate, clock, admitted, arg, |time|::after(value, |protocol|::READY_TICKS)),
             |time|::Tick::Failed { code } -> (code)
         }
     }
 
-    machine do_spawn_input(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted, deadline: u64) -> u64
+    machine do_spawn_input(gate: @|kernel|::Gate, clock: u64, admitted: @mutable Admitted, arg: u64, deadline: u64) -> u64
     reaches none blocks? terminates? {
         let launch1: u64 = |task|::launch(gate, |protocol|::STAGE_INPUT);
         transition launch1 < |kernel|::ERROR_BASE {
-            true -> blocks? launch_input_child(gate, clock, admitted, launch1, deadline),
+            true -> blocks? launch_input_child(gate, clock, admitted, launch1, arg, deadline),
             _ -> (launch1)
         }
     }
@@ -817,12 +954,10 @@ reaches none blocks? terminates? {
         clock: u64,
         admitted: @mutable Admitted,
         launch1: u64,
+        arg: u64,
         deadline: u64
     ) -> u64
     reaches none blocks? terminates? {
-        let w: u64 = admitted.width & 0xffffffffu64;
-        let h: u64 = admitted.height & 0xffffffffu64;
-        let arg: u64 = w | (h << 32u64);
         let moved: [u64; 5] = [admitted.source_send, admitted.source_recv, 0u64, 0u64, 0u64];
         let empty_loans: [u64; 14] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let child: u64 = blocks? |task|::spawn(gate, launch1, arg, @moved, 2u64, @empty_loans, 0u64);
@@ -899,10 +1034,10 @@ reaches none blocks? terminates? {
 
 // Re-admit display alone to render the static restart screen when root or input
 // admission exhausts both pre-user bootstrap attempts.
-machine display_failure_screen(gate: @|kernel|::Gate, clock: u64)
+machine display_failure_screen(gate: @|kernel|::Gate, clock: u64, probe: @|probes|::ProbeConfig)
 reaches none blocks? terminates? {
     let mutable attempt: Attempt;
-    let started: DisplayStart = blocks? display_start(gate, clock, @mutable attempt);
+    let started: DisplayStart = blocks? display_start(gate, clock, @mutable attempt, probe, 0u64);
     transition started {
         DisplayStart::Ok { send, recv, width, height } -> blocks? paint_restart(gate, clock, @mutable attempt, width, height),
         DisplayStart::Failed { code } -> blocks? retire_attempt(gate, @mutable attempt)
@@ -1196,17 +1331,35 @@ machine attempt_spawn(
     attempt: @mutable Attempt,
     stage: u64,
     launch: u64,
+    probe: @|probes|::ProbeConfig,
     argument: u64,
     moved: @[u64; 5],
     count: u64
 ) -> u64
 requires stage < 3u64 && count <= 5u64
 reaches none blocks? {
-    let empty_loans: [u64; 14] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    let child: u64 = blocks? |task|::spawn(gate, launch, argument, moved, count, @empty_loans, 0u64);
-    transition child < |kernel|::ERROR_BASE {
-        true -> record_child(attempt, stage, child, moved, count),
-        _ -> (child)
+    transition |probes|::bootstrap_refused(probe, argument) {
+        true -> (|kernel|::NO_MEMORY),
+        _ -> blocks? do_spawn(gate, attempt, stage, launch, argument, moved, count)
+    }
+
+    machine do_spawn(
+        gate: @|kernel|::Gate,
+        attempt: @mutable Attempt,
+        stage: u64,
+        launch: u64,
+        argument: u64,
+        moved: @[u64; 5],
+        count: u64
+    ) -> u64
+    requires stage < 3u64 && count <= 5u64
+    reaches none blocks? {
+        let empty_loans: [u64; 14] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let child: u64 = blocks? |task|::spawn(gate, launch, argument, moved, count, @empty_loans, 0u64);
+        transition child < |kernel|::ERROR_BASE {
+            true -> record_child(attempt, stage, child, moved, count),
+            _ -> (child)
+        }
     }
 
     machine record_child(

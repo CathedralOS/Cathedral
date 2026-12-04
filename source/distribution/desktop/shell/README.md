@@ -25,7 +25,10 @@ table into [process/main.omg](process/main.omg) and [process/session.omg](proces
 - [process/protocol.omg](process/protocol.omg) and
   [process/diagnostic.omg](process/diagnostic.omg) define desktop wire
   constants and bounded serial diagnostic records.
+- [process/probes.omg](process/probes.omg) and `probes/<case>/` provide the
+  standalone pure-Omega fault-injection and observation probe wrappers selected
+  by `tools/boot-harness-rs/probe_programs.py::desktop`; the shipping F5 entry
+  at [native/main.omg](native/main.omg) stays probe-free.
 
-The Rust crate under `source-rs/distribution/desktop/` stays only as an
-explicit probe and lab witness selected by `tools/boot-harness-rs/probe_programs.py`
-and headless/lab profiles.
+The Rust crate under `source-rs/distribution/desktop/` stays only for legacy
+non-shell lab profiles (`tools/boot-harness-rs/profiles/{matrix*,notes*}.json`).

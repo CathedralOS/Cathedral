@@ -4,8 +4,10 @@
 use {matrix}/matrix.omg;
 use {runtime}/connection/main.omg as conn;
 use {runtime}/kernel.omg;
+use {runtime}/time.omg;
 use control.omg;
 use diagnostic.omg;
+use probes.omg;
 use protocol.omg;
 
 public const LOGIN_STOPPED: u64 = 0u64;
@@ -456,13 +458,45 @@ public machine login_start(
     login: @mutable LoginState,
     width: u64,
     height: u64,
-    failed: bool
+    failed: bool,
+    probe: @|probes|::ProbeConfig,
+    probe_state: @mutable |probes|::ProbeState
 ) -> u64
 reaches none blocks? terminates? {
-    let status: u64 = blocks? start_chooser(gate, root_peer, clock, login, width, height, failed);
-    transition status == 0u64 {
-        true -> mark_picker(login),
-        _ -> blocks? login_recover(gate, root_peer, clock, login, width, height, status)
+    transition probe.login_recovery_once && !probe_state.login_recovery_used {
+        true -> blocks? inject_login_failure(gate, root_peer, clock, login, width, height, probe_state),
+        _ -> blocks? try_start_chooser(gate, root_peer, clock, login, width, height, failed)
+    }
+
+    machine inject_login_failure(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        probe_state: @mutable |probes|::ProbeState
+    ) -> u64
+    reaches none blocks? terminates? {
+        probe_state.login_recovery_used = true;
+        blocks? login_recover(gate, root_peer, clock, login, width, height, |kernel|::IO_ERROR)
+    }
+
+    machine try_start_chooser(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        failed: bool
+    ) -> u64
+    reaches none blocks? terminates? {
+        let status: u64 = blocks? start_chooser(gate, root_peer, clock, login, width, height, failed);
+        transition status == 0u64 {
+            true -> mark_picker(login),
+            _ -> blocks? login_recover(gate, root_peer, clock, login, width, height, status)
+        }
     }
 
     machine mark_picker(login: @mutable LoginState) -> u64 reaches none {
@@ -630,15 +664,80 @@ reaches none blocks? terminates? {
         let limit: [u64; 8] = [|matrix|::SURFACE_LIMIT, 1u64, |matrix|::MAX_SURFACES, 0u64, 0u64, 0u64, 0u64, 0u64];
         let s2: u64 = blocks? request_status(gate, root_peer, clock, @limit);
         transition s2 == 0u64 {
-            true -> blocks? install_fallback(gate, root_peer, clock),
+            true -> blocks? announce_and_wait(gate, root_peer, clock),
             _ -> (s2)
         }
     }
 
-    machine install_fallback(gate: @|kernel|::Gate, root_peer: @mutable |conn|::Peer, clock: u64) -> u64
+    machine announce_and_wait(gate: @|kernel|::Gate, root_peer: @mutable |conn|::Peer, clock: u64) -> u64
     reaches none blocks? terminates? {
         let msg: [u8; 57] = "Cathedral desktop: picker stopped; loading user launcher\n";
         |diagnostic|::write_line(gate, @msg[..]);
+        blocks? wait_user_ready(gate, root_peer, clock, 100u64)
+    }
+
+    // A user matrix may still be completing its initial realm self-configure
+    // when the picker retires; wait for it to answer a forwarded HEALTH before
+    // sending LAUNCHER_FALLBACK (whose root-matrix forwarding deadline is 100 ticks).
+    machine wait_user_ready(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        remaining: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let health: [u64; 8] = |protocol|::route([|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 1u64);
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @health);
+        transition reply {
+            |control|::PacketResult::Ok { words } -> blocks? check_user_health(gate, root_peer, clock, remaining, words[0]),
+            |control|::PacketResult::Failed { code } -> (code)
+        }
+    }
+
+    machine check_user_health(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        remaining: u64,
+        status: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        transition {
+            status == 0u64 -> blocks? install_fallback(gate, root_peer, clock),
+            (status == |kernel|::TIMED_OUT || status == |kernel|::BUSY) && remaining > 0u64 ->
+                blocks? pause_user_ready(gate, root_peer, clock, remaining - 1u64),
+            _ -> (status)
+        }
+    }
+
+    machine pause_user_ready(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        remaining: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? idle_user_ready(gate, root_peer, clock, remaining, |time|::after(value, |protocol|::IDLE_TICKS)),
+            |time|::Tick::Failed { code } -> (code)
+        }
+    }
+
+    machine idle_user_ready(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        remaining: u64,
+        deadline: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |control|::idle(gate, root_peer, deadline);
+        blocks? wait_user_ready(gate, root_peer, clock, remaining)
+    }
+
+    machine install_fallback(gate: @|kernel|::Gate, root_peer: @mutable |conn|::Peer, clock: u64) -> u64
+    reaches none blocks? terminates? {
         let fb: [u64; 8] = |protocol|::route(
             [|protocol|::LAUNCHER_FALLBACK, 1u64, |protocol|::RECOVERY_LAUNCHER, 0u64, 0u64, 0u64, 0u64, 0u64],
             1u64

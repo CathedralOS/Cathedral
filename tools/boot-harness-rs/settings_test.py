@@ -149,7 +149,8 @@ def exercise(stream, output, serial, boot, recovery=False, render_race=False):
         data = scan(lambda d: text(d, width-margin-184, height-margin-48, 'APPLIED'), 'live layout acknowledgement')
         if recovery:
             log = (output / 'serial.log').read_text(encoding='utf-8', errors='replace')
-            assert log.count('STORAGE_TRACE provider-begin 0 3 ') == 1, 'reconciliation repeated the committed write'
+            commits = log.count('STORAGE_TRACE provider-begin 0 3 ') or log.count('Cathedral objects heap: committed')
+            assert commits == 1, 'reconciliation repeated the committed write'
         assert pixel(data, app_x + 5, margin + 10) in ('315ca8', 'd18b35'), 'live layout lost the running Colors app'
         values(96, 24)
         shutil.copyfile(output / 'display.png', output / 'settings-panel.png')
