@@ -1,18 +1,8 @@
 # Design Gap Register
 
-A checkable backlog of "named but not yet mechanized" holes: places where a
-design chapter says what happens but not how. Generated from a design-gap
-audit (2026-06-15) and maintained as a living checklist. This is historical
-design inventory, not the current contract-coverage map. That map lives in
-the [specification index](../spec/README.md).
+A checkable backlog of "named but not yet mechanized" holes where a design chapter says *what* happens without saying *how*. Created from a 2026-06-15 audit as historical design inventory; current normative contract coverage lives in the [specification index](../spec/README.md).
 
-**How to use:** check an item off when its design mechanism lands (a
-`### The decided mechanism` section in the chapter, or the hole otherwise
-closed) and note the commit. That does not make the mechanism normative. An
-accepted contract is separately extracted into `wiki/spec/`. The biggest
-cross-cutting unknowns also live in
-[appendix_open_questions.md](appendix_open_questions.md), the prose "ripple"
-view. This register is the granular per-chapter design list.
+**How to use:** check an item off once its mechanism lands (`### The decided mechanism` in the chapter) and note the commit. Checking an item off does not make it normative — accepted contracts are extracted separately into `wiki/spec/`. Big cross-cutting unknowns also appear in [appendix_open_questions.md](appendix_open_questions.md), the prose "ripple" view.
 
 Legend: `[ ]` open · `[x]` closed.
 
@@ -22,19 +12,8 @@ Legend: `[ ]` open · `[x]` closed.
 
 - [x] **Kernel architecture** — proved-SAS core, caged-or-proved dichotomy, IOMMU mandate (`62f5ca5`, `dbb29ec`)
 - [x] **Driver model** — user-mode contained-not-trusted, capability manifest, interrupt=message, restart + device-reset ladder, coverage strategy (`ea96c1b`, `62f5ca5`)
-- [x] **Hot-swap / versioned-state semantics** — a component is a selected
-  provider realization plus its owned closure; candidate resource demand is
-  admitted against current provision; era-safe publication and complete
-  disposition precede cohort reclamation. Concrete era binding, ledger/receipt
-  encoding, migration interfaces, and loader implementation remain runtime
-  work. No `replace`, `slot`, or package-equals-component semantics.
-- [x] **Authority-evidence package admission semantics** — Omega records public
-  authority-value shape, boundary-domain permission, checked transformations,
-  and receipt-backed fact origins; Cathedral admits the final resolved
-  artifact's transitive reachable-authority set. Complete manifests remain
-  machine-readable and human diffs rank severity so local checked tokens stay
-  quiet while new system authority blocks. Exact Omega domain/transformation
-  spelling and Cathedral manifest/UI encoding remain engineering.
+- [x] **Hot-swap / versioned-state semantics** — a component is a selected provider implementation plus its owned closure; candidate resource demands check against current provision; era-safe publication and full disposition precede cohort reclamation. Era binding, ledger/receipt formats, migration interfaces, and loader code remain runtime work. No `replace`, `slot`, or package-equals-component semantics.
+- [x] **Authority-evidence package admission semantics** — Omega tracks public authority shapes, boundary-domain permissions, checked transforms, and receipt-backed origins; Cathedral admits each resolved artifact's transitive reachable authority. Full manifests stay machine-readable, while human diffs rank severity so inert local tokens stay quiet and new system authority blocks. Exact Omega spelling and Cathedral manifest/UI formats remain engineering work.
 - [x] **TCB minimization** — bootstrap seed + checker + verified translation; trusting-trust resistance canon (`7bb4e69`)
 - [x] **Side channels** — parity posture + `IsolationClass` ladder, core-enforced (`008343e`)
 - [x] **Compatibility (core)** — sandbox→VM continuum, recursive-provider, bridge-not-home (`197059b`)
@@ -51,52 +30,12 @@ Legend: `[ ]` open · `[x]` closed.
 - [ ] **The Matrix-architecture cluster — SPINE RESOLVED + banked; residual parked.** A Matrix is an app that hosts children and mediates their cap requests (forward/synthesize/deny); the cross-Matrix mechanism is banked (endpoints, broker-discovery, launch-as-sibling-spawn, compositing-as-nested, root-as-minter, forgery substrates). RESOLVED SPINE (banked this session). Manifest vs grant: manifest = static ceiling in the artifact (auditable-before-download), grant = dynamic held subset in the realm (accreted by gesture/expand-on-use), grant ≤ manifest, both authoritative (`capability_model`); a broad manifest is a legibility smell, not a threat; hot-swap widening the manifest needs re-consent. The OS-default-Matrix dilemma DISSOLVES: a generic data-driven mediator is NOT over-privileged because an instance holds only what is delegated at spawn (blast radius = delegated-not-code), so one generic audited mediator + attenuated delegation, no bespoke compile-per-sandbox (`security_policy_and_sandboxing`). Runtime compile-on-the-fly is rejected. Specialized Matrices/containers receive tight AOT artifacts at package/update time through ordinary validation and admission; bespoke Matrices are apps with their own manifests; apps ship as prebuilt closures, so the compiler is never a byte-to-host-code runtime service. Blast-radius scales with REAL authority forwarded: a synthesizing Matrix is low-value, a thin-forwarding Matrix hosting everything is high-value; defenses = small audited mediator + prefer-synthesis + attenuate. Fulfillment is the host's prerogative (auto-grant / picker / synthesize / escalate-to-outer-host; picker = one strategy; cross-Matrix resource = outer-host-mints-delegates-down-through-the-mediator). Grants persist-or-lease by sensitivity (picked files persist = the cache, sensitive devices lease, one-shots never; `human_permission_ux`). UX is largely the existing world-chooser (fidelity slots + presets + live per-app panel) + invisible-by-default (auto-sandbox + permission gestures) + composable CLI; never expose the nested mediation tree. BOOT/STRUCTURE RESOLVED (banked in `security_policy_and_sandboxing` "A Matrix is an object owning its world-realm"): a Matrix IS an object (content = the stock generic mediator by hash, parameterized not rewritten; children = the world's state: typed boot-manifest config object + system overlay + hosted app instances + accreted grants); browsing a Matrix = browsing that tree (files-are-folders); boot = mediator reads manifest → spawns resident set → mediates; creation = instantiate a template closure (right-click → New World → preset; a fresh realm references stock system objects by hash: refcount++, zero bytes, divergence only for overridden entries, so a new world ≈ one manifest object; delete = refcount-GC, throwaway free); per-component settings = typed config objects nested UNDER each instance (never tags-on-exe / dotfile siblings, which would resurrect env vars) and configuring never forks code (code identity = shared CA object, state identity = instance realm); ship = the closure (portable world). STILL PARKED (small): the exact manifest schema (impl detail, discovered at dev); whether power-user "Worlds" are first-class from day one; the static-vs-dynamic-manifest auditability tradeoff for general Matrices.
 - [x] **Data-class / IFC — DESCOPED off load-bearing.** The privacy guarantee is confinement (no channel = no leak) + operation-capabilities (secrets/wallet/login never hold the value), both already core. IFC (propagating `Secret<T>` labels) is the opt-in fine-grained residual (holds-data-AND-channel case), a language-level feature, deferred/to-explore (incl. a less-verbose-than-classical-IFC scheme). Recorded in [[data_model_and_privacy]].
 - [x] **Minimal trusted broker — pattern decided.** Route tickets, never hold authority (a ticket only redeems in the target's arena); shrink the trusted part to the one routing invariant, push processing to untrusted endpoints, seal payloads (sealer/unsealer), don't trust the driver, lean on hardware steering. Recorded as a pattern in [[kernel_architecture]]; per-broker instances (demux, audit-query) follow it.
-- [x] **Borrow vs. hot-swap — safety resolved; liveness is policy.**
-  Reclamation waits while an old-era borrow or loan can still address its
-  lifetime cohort. Ordinary short borrows often drain at lexical/graph exits,
-  but suspension-safe loans, DMA, foreign retention, callbacks, and parked
-  activations may pin an era indefinitely. Before publication the
-  replacement plan therefore admits either a real cancellation/revocation
-  protocol or coexistence with provisioned retention cost. Safety is
-  never purchased by assuming a bounded drain.
+- [x] **Borrow vs. hot-swap — safety resolved; liveness is policy.** Reclamation waits while any old-era borrow or loan can still reach its lifetime cohort. Short borrows drain at exits, whereas suspension-safe loans, DMA, foreign retention, callbacks, and parked tasks can pin an era indefinitely. Replacement plans therefore require either a real cancellation/revocation path or provisioned coexistence — never assuming bounded drains for safety.
 
 ---
 
 ## Part 0 — Foundations
-- [ ] **First x86 exception/interrupt vertical slice — POLICY RESOLVED.**
-  Pure source facts bind the four v1 stack-analysis classes to their hardware
-  IST indices and compose the initial fault/timer vectors with those records.
-  Cathedral's source policy now also makes all exception slots 0–31 total:
-  NMI/double fault/machine check select their coupled dedicated class/IST,
-  while every other slot selects the current stack with IST zero, and every
-  bootstrap disposition remains fatal-diagnostic. A pure Cathedral validator
-  now derives that policy internally for the requested table slot and rejects
-  drift in those fields plus the fixed ring-0 interrupt-gate attributes and
-  reserved-zero field, producing only an ordinary policy-consistent candidate;
-  its table-level form scans one fixed 32-entry candidate and accepts only when
-  every slot passes, so no partial exception floor escapes. Entry identity and
-  selector evidence still await the admitted resolver/source carrier
-  integration and boot segment facts.
-  The legacy QEMU timer's authored vector/shared-IST route and fixed 100 Hz PIT
-  choice now also travel together as ordinary source policy, without claiming
-  controller state, installation, or acknowledgement.
-  The first legacy timer root publishes its exact entry and selected provider;
-  its checked PIC body now emits the master EOI before consuming normalized
-  acknowledgement completion. Omega now independently verifies that terminal
-  closure and derives its exact five-unit fixed-fuel certificate. Omega's
-  canonical terminal installation record now seals emitter-derived
-  per-function and per-call stack facts and reproduces the internal artifact
-  bound after decode. A nonzero decoded demand can now bind exact installed
-  bytes and entry, compose with the selected provider, and survive in the
-  general installed-root report. The next blocker is emitting that record from
-  this source path and accounting for the interrupt entry adapter; zero-byte
-  internal closures remain inadmissible until that adapter demand exists. After
-  that, materialize every
-  exception entry, provision the distinct
-  fault and shared maskable-IRQ ISTs, connect checked `lidt`, validate final
-  save-all-GPR/no-SIMD code, and bring up PIT/PIC then LAPIC. The hard root never
-  drains timer registrations and proves finite structural work, not WCET. See
-  [[hardware_foundation_profile]].
+- [ ] **First x86 exception/interrupt vertical slice — POLICY RESOLVED.** Pure source facts pair the four v1 stack classes with hardware IST indices and initial fault/timer vectors, covering all exception slots 0–31 (NMI, double fault, and machine check on dedicated ISTs; all others on current stack with IST 0; all fatal-diagnostic). Single-slot and 32-slot validators reject field, gate-flag, and reserved-bit drift without conferring authority; entry IDs and code selectors wait for Omega's admitted resolver and boot segment facts. The legacy QEMU timer bundles its vector/shared-IST route and 100 Hz PIT policy, emits master EOI before completing acknowledgement, and receives an independently verified five-unit fixed-fuel certificate from Omega. Omega's terminal installation record now seals per-function and per-call stack facts across decode; next steps are emitting that record from this source path, accounting for the interrupt entry adapter (zero-byte closures stay rejected until then), materializing every exception entry, provisioning fault and shared IRQ ISTs, wiring checked `lidt`, validating save-all-GPR/no-SIMD code, and bringing up PIT/PIC then LAPIC. The hard root proves finite structural work (not WCET) and never drains timer registrations. See [[hardware_foundation_profile]].
 - [ ] **`omega_substrate`** — no decision rule for *which* ZII shape each construct adopts.
 - [ ] **`vocabulary`** — stub; "which terms deserve a domain vs. doc" unframed.
 
@@ -158,19 +97,7 @@ Legend: `[ ]` open · `[x]` closed.
 ## Part 8 — Developer
 - [x] **`developer_experience`** — decided: stable tooling inputs are the frozen tier-1 contracts (manifest, numbered external schemas and selected codec policies, proof certificates, historical data/conversions, and source state graphs) while compiler internals may churn. Every report is a typed schema-encoded artifact over one fact base; IDE, CI, and LLM agents are lenses over it. Facts and admission gates are opinionated and rechecked; presentation is replaceable. Runnable entry is a conventional interface rather than a binary-kind bit, and a package may contain a reusable core plus thin frontends. Dependencies are exact pinned closures with content deduplication, never ambient namespace search. Additive schema evolution is the default; breaks use version coexistence and bounded deprecation.
 - [x] **`debugging_and_tracing`** — decided (see chapter): debug authority = "become X"; full `Debug<X>` is write/inject running as X, inheriting all of X's caps, bounded only by X's authority and not containable (debugging needs write); defense is governance not sandbox: an attach-time consent gesture enumerating the inherited bundle, danger legible (= what X holds), `Observe<X::Events>` the attenuated read-only tier. Fast path = in-process predicate eval (GDB fast-tracepoint / in-process-agent prior art, UDB ~1000×); only escalate to the debugger on a true hit; foreign code lowers the condition to a portable bytecode VM, native Omega inlines it. Fleury's "user-level int3" plea = two costs: the cross-process round-trip (OS software, removed by the in-process agent, which owns the loader) vs the ring transition (hardware, irreducible on stock x86/ARM). Trap-free runtime breakpoints = runtime in-place patching, NOT pre-baked probes (de-wishcast: can't pre-reserve every site, BPs set at runtime); the compiler supplies safe-patch metadata, not probes. ISA-dominated matrix: ARM64 fixed-width → clean in-place branch patch, trap-free even for foreign code, no kernel entry on the hot path; x86 variable-width → 5-byte-jmp hazard → `int3` (one kernel entry, in-process handled) is the default, trap-free only via DBI / recompile-and-hot-swap; custom ISA = user-mode exception vector → literal user-level int3, zero ring transition incl. on a true stop. Stop = stop time (debugger-as-Matrix owns the clock): all-stop default, a pending hot-swap is frozen-requested, resume re-binds/invalidates BPs, host-revokes-the-Matrix is the critical-patch valve. Live peek (no freeze) = best-effort consistent cut (Chandy–Lamport over the message graph, well-defined because there is no shared mutable memory; stragglers flagged, never stall). Debugger-as-Matrix unifies replay (recorded inputs) / time-travel/what-if (modified) / testing (hostile); record the bounded nondeterministic input stream, not all state (deterministic-given-effects); prod = light trace + full-record armed by the grant. Cross-version BPs ride the migration's field-correspondence (stable field numbers); restructuring needs a debug projection; the versioned debug-info format is a debugger-author follow-up (study RAD's RDI), not an OS deliverable. Residual open: on x86, is per-BP recompile-and-hot-swap worth it vs accepting the one `int3` entry on a hot loop. SAS-debugging tension RESOLVED (see "Native code in the SAS"): raw byte-patching (int3/trampolines) is FORBIDDEN in the SAS (only checker-verified code is admitted; an unchecked trampoline = universal SAS escape), so SAS-native trap-free debugging installs checked instrumentation (recompile-and-hot-swap or a toolchain-generated checker-verified patch), never raw bytes; because it's checked, the checker confines it to X's refs/caps → `Debug<X>` stays bounded to X, SAS doesn't die. Raw int3/trampolines = walled-only. Practical: debug an app by temporarily walling it (cheap raw path in the wall, slower walled exec during the session); only the un-wallable SAS core pays checker-verified instrumentation per-BP (proof-caching mitigates). This is a real data point in the MMU→CHERI vs SAS-via-PCC lean (cheap in-place debugging is free in the walled/CHERI world, worked-for in the SAS).
-- [x] **`testing_and_simulation`** — decided: simulability is the existing
-  no-ambient-effects property. A synthetic-world Matrix supplies deterministic
-  scheduler, clock, storage, network, input, and fault providers. Simulation is
-  reproducible guided/randomized testing and emits counterexample traces; it
-  never publishes a contract property, no matter how many bounded states it
-  searched. Published guarantees come from structural checking or an authored
-  proof over the shipping machine. Bounded theorems remain valid
-  because the bound is part of the statement. Cathedral prioritizes small
-  inductive certificates that consumers can cheaply recheck; large verified
-  proof trails remain sound but operationally unsuitable for ordinary package
-  admission, and cryptographic proof arguments remain a separate trust/cost
-  trade. Banked in Omega `proof_caching.md` and
-  `totality_and_bounded_computation.md`.
+- [x] **`testing_and_simulation`** — decided: simulability falls out of no-ambient-effects. A synthetic Matrix provides deterministic scheduler, clock, storage, network, input, and fault providers for reproducible guided/randomized testing and counterexample traces — never publishing contract proofs from bounded search alone. Published guarantees come from structural checking or authored proofs over the shipping machine (bounded theorems stay valid because the bound is stated). Cathedral favors small inductive certificates cheap to recheck over huge verified proof trails; cryptographic proof arguments remain a separate trust/cost trade. Banked in Omega `proof_caching.md` and `totality_and_bounded_computation.md`.
 - [x] **`compatibility_and_legacy`** — SOLID core; residual: sandbox "knee," authority-shim mechanism, legacy-box graph visibility.
 
 ---
@@ -180,32 +107,6 @@ Legend: `[ ]` open · `[x]` closed.
 - [ ] **Constant-time verification** (provable discipline + DIT-safe codegen; wall-clock is a hardware fact).
 - [ ] **Verified-gated ML-native optimizer** (`design_briefs/verified_gated_ml_optimizer.md`).
 - [ ] **The standing pre-boot asks**: programmable external schemas/codecs, historical data conversion, separate compilation, and a freestanding target.
-- [ ] **Concurrency / atomics** — now scoped: real-atomic RMW + a verified
-  memory model (one IR model → verified x86/ARM lowerings; device/MMIO uses a
-  separate `AccessPlan`/placed-view observation model), ownership plus
-  sanctioned shared-access contracts, four-axis carry checking, independent
-  `suspends`/`blocks` ceilings and call-site acknowledgements, fixed `StackPlan`
-  derivation, and ordinary start/scheduling requirements Cathedral implements.
-  Ownership, sharing protocols, and CPU/thread/address carry remain
-  independent. Ownership and sanctioned access prove race freedom without a
-  scheduler premise. Whole-composition deadlock, starvation, memory, and
-  response properties depend on the selected topology, scheduler, timing, and
-  provider evidence. The eventual bridge is a compiler-issued sealed
-  composition model consumed by proof machines; it is recorded but deferred
-  for lack of a current customer. Engineering now prioritizes the portable
-  memory model, target refinement, runtime backend, carry/scheduling admission,
-  and suspension-safe loans.
-- [ ] **Normalized work and response plans** — WCSU supplies fixed stack space,
-  not execution work. Cathedral needs loop/ranking-aware work composition,
-  `block` wait ceilings, attributed unbounded paths, and semantic-
-  safe-point distance for cancellation/replacement promises. Wall-clock
-  conversion remains an admitted target fact.
-- [ ] **Foreign entry and hosted FFI** — registered callback entry is settled:
-  a named static machine satisfies a `Calling<C>` callback requirement, the
-  binding emits its private thunk, and a durable protocol returns a linear
-  registration value. Target entry plans choose provider-stack continuation,
-  capacity preflight, or a supported owned stack. Cathedral's UEFI boot can
-  over-provision directly. A hosted blocking executor is an optional ordinary
-  package built from activations, bounded queues, moved custody, suspension,
-  and provider selection, not a language FFI mode. Opaque in-process binaries
-  remain part of the partition TCB; safety profiles isolate or reject them.
+- [ ] **Concurrency / atomics** — scoped: real-atomic RMW plus a verified IR memory model lowered to x86/ARM (device/MMIO stays in `AccessPlan`/placed views), ownership and sanctioned sharing contracts, four-axis carry checks, independent `suspends`/`blocks` ceilings, fixed `StackPlan` sizing, and Cathedral's start/scheduling providers. Ownership and sanctioned access prove race freedom under any scheduler; whole-composition deadlock, starvation, memory, and response bounds depend on deployment topology, scheduler, timing, and provider evidence (to consume a deferred compiler-issued sealed composition model later). Priorities now: portable memory model, target refinement, runtime backend, carry/scheduling admission, and suspension-safe loans.
+- [ ] **Normalized work and response plans** — WCSU gives stack size, not CPU work. Cathedral needs loop/ranking-aware work composition, `block` wait ceilings, attributed unbounded paths, and safe-point distance for cancellation/replacement promises; wall-clock conversion stays an admitted target fact.
+- [ ] **Foreign entry and hosted FFI** — callbacks settled: a named static machine satisfies `Calling<C>`, the binding emits its private thunk, and durable registration returns a linear handle. Entry plans pick provider-stack continuation, preflight, or owned stack; UEFI boot over-provisions directly. A hosted blocking executor is an optional ordinary package over activations, bounded queues, moved custody, and suspension — not an FFI mode. Opaque in-process binaries join the partition TCB and are isolated or rejected by safety profiles.

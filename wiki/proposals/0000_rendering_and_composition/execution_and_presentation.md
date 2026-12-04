@@ -1,138 +1,133 @@
 # Rendering execution and presentation
 
-Rendering computes pixels. Presentation selects which completed images reach an
-output. The scene contract should preserve that separation across software and
-GPU backends.
+Rendering draws pixels; presentation puts finished images on screen. The scene
+contract keeps those two steps separate across software and GPU backends.
 
-The accepted [presentation contract](../../spec/human_surface/rendering.md) now
-owns backend-independent forwarding, completion and fullscreen boundaries.
-The concrete mechanisms below remain alternatives under
-[rendering and composition](../0000_rendering_and_composition.md).
-This page owns backend and presentation choices. Resource accounting and release
-are owned by [resource custody](resource_custody.md).
+The accepted [presentation contract](../../spec/human_surface/rendering.md)
+owns backend-independent forwarding, completion, and fullscreen rules. The
+mechanisms below are candidate options under
+[rendering and composition](../0000_rendering_and_composition.md). This page
+covers backends and scanout; resource budgets and lifetimes live in
+[resource custody](resource_custody.md).
 
 ## Cost by path
 
 | Path | Pixel work and authority |
 | --- | --- |
-| Bounded drawing descriptions | Trusted renderer writes its target under validated clips; no app raster buffer is required |
-| Finished image in compatible shared backing | Import avoids transport copying; composition still samples or copies into a target when needed |
-| Pixel bytes in copied IPC | Moves bulk pixels through the transport before target writes |
-| Image at every ancestor | Repeats composition for each materialized subtree |
-| Eligible direct scanout | Display controller reads the completed image; no intermediate composition image required |
-| Hardware planes | Device combines eligible images within its placement, format and plane limits |
+| Bounded drawing descriptions | Trusted renderer writes the target under checked clips; apps need no raster buffer |
+| Finished image in compatible shared backing | Import skips IPC copying; compositing still samples or copies into a target when needed |
+| Pixel bytes in copied IPC | Copies bulk pixel bytes across IPC before drawing |
+| Image at every ancestor | Re-composites once per intermediate subtree buffer |
+| Eligible direct scanout | Display hardware reads the finished image directly; no composition buffer needed |
+| Hardware planes | Display hardware blends eligible images within its plane, format, and placement limits |
 
-Zero transport copies, zero intermediate images and zero composition work are
-different claims. A copy does not rerun a game's geometry and lighting, but still
-costs bandwidth and time. GPU composition also does work even when it uses the
-producer's existing image without a CPU readback.
+Zero IPC copies, zero intermediate images, and zero compositing are separate
+things. Copying a game's finished image does not re-run its 3D rendering, but
+still burns memory bandwidth; GPU compositing still runs shaders even without a
+CPU readback.
 
 ## Software execution
 
 The accepted [final-target writer boundary](../../spec/human_surface/rendering.md#final-target-writers)
-keeps independent producers on commands or their own images. Row partitioning
-below is internal renderer work, not a pending ordinary-app admission choice.
+keeps independent apps on drawing commands or their own images. Row splitting
+below is internal renderer work, not an app API.
 
-The trusted software renderer can execute resolved commands into a common back
-buffer. It can delegate checked row borrows internally while retaining control
-of target custody. A failed frame can be withheld without modifying the visible
-frame when the presentation path provides a separate back buffer.
+The trusted software renderer can draw resolved commands into a shared back
+buffer, handing out checked row slices internally while keeping ownership of
+the target. With a separate back buffer, a failed frame can be dropped without
+corrupting what is on screen.
 
-Native code with a writable page can address bytes outside an advertised
-sub-page row span. Drawing order cannot fix ownership: the last hostile writer
-can corrupt earlier output, and later drawing cannot undo a prior unauthorized
-read. A trusted correction pass needs authoritative source content and adds work.
+Any native code holding a writable page can touch bytes outside a sub-page row
+span. Draw order cannot fix that: a hostile last writer can overwrite earlier
+content, and later draws cannot undo an unauthorized read. A trusted fixup pass
+needs the original source data and costs extra work.
 
-The current Rust framebuffer path copies into the firmware-provided GOP target.
-It has no production back-buffer swap or direct-scanout protocol. Its row lab is
-an offscreen computation test, not a safe lease of visible scanout.
+Today's Rust framebuffer path copies straight into the firmware GOP buffer,
+with no production swapchain or direct scanout. Its row lab tests offscreen
+math, not safe leasing of live scanout memory.
 
 ### Whole-page leases versus pixel rectangles
 
 The accepted [IPC mapping boundary](../../spec/communication/ipc.md#shared-regions-and-capacity)
-permits disjoint whole-page mappings within a larger allocation. The compositor
-could see the full allocation while each writer sees only its authorized pages.
-This remains an optional research mechanism, not an accepted surface ABI or a
-blocker for the ordinary command/image route. It cannot justify writable sub-page
-leases to independent apps.
+allows disjoint whole-page mappings inside a larger buffer, so a compositor
+could see the whole buffer while each writer maps only its own pages. That is
+an optional research path — not an accepted ABI or a blocker for commands and
+images, and it never justifies sub-page write leases to untrusted apps.
 
-For example, with 4 KiB pages, a page-aligned linear image of 1,024 four-byte
-pixels per row and no row padding has one page per row. Exclusive whole-row
-leases fit that layout; independent left/right half-row leases do not. Ordinary
-rectangles can share pages with unrelated pixels. Guard pages do not solve that
-sub-page boundary. Padding or page-sized tiles may help ownership, but their
-layout must also suit the renderer and display provider or require conversion.
+With 4 KiB pages, a page-aligned linear buffer of 1,024 4-byte pixels per row
+with no padding puts one row per page: whole-row leases fit, but left/right
+half-row leases do not. General rectangles share pages with unrelated pixels,
+and guard pages cannot fix sub-page sharing. Padding or page-sized tiles solve
+ownership, at the cost of layouts the renderer and display hardware must also
+accept or convert.
 
-Separate page-isolated surfaces can instead be forwarded as authorized references
-with placement and clipping, without materializing an image at every ancestor.
-This forwarding route is accepted: some effects require intermediate targets, and sharing
-backing avoids transport copies without eliminating final composition work.
+Instead, page-isolated surfaces forward as authorized references with placement
+and clips, without baking an image at every parent. That forwarding model is
+accepted: some effects still need intermediate buffers, and shared backing
+avoids transport copies without eliminating final compositing.
 
-Spatial ownership and temporal custody are independent. Double buffering alone
-does not stop a hostile producer modifying a submitted image. Stable presentation
-requires enforceable publication and reuse rules covering all writable aliases
-and device access. The page-lease route is not implemented by the current row lab.
+Spatial isolation and temporal ownership are separate. Double buffering alone
+does not stop a hostile app from mutating a submitted frame; stable output
+requires enforceable write lockouts across every writable mapping and device
+user. Today's row lab does not implement page leases.
 
 ## GPU execution
 
-Drawing descriptions can feed a GPU backend without exposing GPU command buffers
-to ordinary UI clients. The backend chooses tessellation or compute work, glyph
-representation, image sampling and clipping. The public rights remain about
-resources and drawing scope rather than physical row addresses.
+Drawing commands can drive a GPU backend without handing raw GPU command
+buffers to UI apps. The backend picks tessellation or compute passes, glyph
+atlases, sampling, and clipping; public rights stay about resources and drawing
+bounds, never physical addresses.
 
-GPU images may use implementation-specific tiled storage rather than linear
-rows. [Vulkan's tiling definitions](https://docs.vulkan.org/refpages/latest/refpages/source/VkImageTiling.html)
-make this distinction explicit. A backend may require conversion or staging when
-an imported image's format, layout or device is incompatible. A portable protocol
-should report supported routes instead of promising zero-copy import everywhere.
+GPU textures often use tiled layouts rather than linear rows (see
+[Vulkan's tiling definitions](https://docs.vulkan.org/refpages/latest/refpages/source/VkImageTiling.html)).
+Importing an incompatible format or layout may require staging or conversion,
+so a portable protocol reports supported fast paths instead of promising
+zero-copy everywhere.
 
-A trusted backend can use scissors, stencil or shader logic to enforce its
-drawing clips. A [scissor command](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdSetScissor.html)
-is not by itself a sandbox for arbitrary GPU programs. A caller controlling
-unrestricted commands can change that state; other resource writes also need
-confinement. Validated command/resource access and device memory isolation are
-separate obligations from clipping ordinary drawing.
+A trusted backend can enforce clips with scissors, stencils, or shaders, but a
+[scissor command](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdSetScissor.html)
+is not a sandbox for arbitrary GPU shaders: unrestricted GPU commands can
+change scissor state or write other memory. Validating GPU commands and
+isolating device memory are separate requirements from clipping ordinary UI.
 
-Custom engines retain a completed-image path. They render through an admitted
-GPU provider into their own authorized resources, then present a version under
-the same lifetime model. No child receives the root target merely because it
-uses the GPU. Neither CPU proof checking nor a process label implies GPU safety.
+Custom engines keep a finished-image path: they render through an admitted GPU
+provider into their own buffers and submit a version under the same lifetime
+rules. Using the GPU never gives a child the root framebuffer, and neither CPU
+proofs nor process labels imply GPU safety.
 
 ## Scheduling and completion
 
-Ready resources become eligible for rendering. Render completion makes their
-output eligible for presentation. Presentation completion and the end of all
-other readers determine when storage can be reused. A queued command submission
-is not a completion signal.
+Ready resources unlock rendering; finished rendering unlocks presentation;
+finished presentation plus the last reader exiting unlocks buffer reuse.
+Queueing work is not completion.
 
-Hardware work needs an enforceable custody interval plus synchronization.
+Hardware pipelines need both enforced write lockouts and synchronization.
 DMA-BUF's [buffer/fence separation](https://docs.kernel.org/driver-api/dma-buf.html)
-is a reference model, not a selected Cathedral ABI. Merely promising to wait on
-a fence does not contain a malicious producer that can still overwrite backing.
+is a useful reference, not a chosen Cathedral ABI: promising to wait on a fence
+does not stop a hostile producer that still has write access to the buffer.
 
-The platform admits bounded outstanding work and preserves progress for other
-clients. Hard GPU deadlines depend on the chosen device's preemption, fault
-isolation and reset behavior. The proposal does not infer those guarantees from
-a software work estimate or claim a GPU implementation exists.
+The platform bounds in-flight work so no client starves others. Hard GPU
+deadlines depend on hardware preemption, fault isolation, and reset behavior;
+software cost estimates cannot guarantee them, and no GPU backend exists yet.
 
-Resource waits happen before final drawing. Late frames may be skipped under a
-defined presentation policy without dropping dependent scene updates or releasing
-resources still in use. Secure hide/lock and cancellation outcomes need their
-own semantics, identified in [evidence and acceptance](evidence_and_acceptance.md).
+Resource waits happen before final rendering. A presentation policy may skip
+late frames without dropping dependent scene updates or freeing in-use buffers.
+Lock/hide and cancellation rules are tracked in
+[evidence and acceptance](evidence_and_acceptance.md).
 
 ## Presentation and protected output
 
-The display provider can select direct scanout, hardware planes or a composed
-target according to hardware support and current scene requirements.
-[DRM/KMS](https://docs.kernel.org/gpu/drm-kms.html) describes framebuffer/plane
-composition and validation of modes, formats, placement and shared resources.
-Fullscreen alone does not establish eligibility.
+The display provider picks direct scanout, hardware planes, or compositing
+based on hardware limits and the active scene.
+[DRM/KMS](https://docs.kernel.org/gpu/drm-kms.html) shows how modes, formats,
+planes, and shared framebuffers are validated; fullscreen alone does not qualify
+for direct scanout.
 
-Protected prompts, capture policy, multiple outputs, effects or color conversion
-can require another route. A low-latency grant cannot remove the platform's
-protected interaction boundary. Direct scanout hands an eligible image to the
-display provider; it need not hand unrestricted display-device authority to the app.
+Protected prompts, screen capture, multi-monitor output, effects, or color
+conversion can force compositing. A low-latency grant never overrides protected
+prompts. Direct scanout hands a finished image to the display provider without
+giving the app direct control of the display hardware.
 
-Software fallback is an architectural goal, not evidence that CPU and GPU targets
-are interchangeable. Display-controller recovery, GPU loss and trusted prompt
-availability remain questions for the device/trust profile in [[media_and_graphics]].
+Software fallback is a design goal, not proof that CPU and GPU paths are
+interchangeable. Display recovery, GPU resets, and trusted-prompt availability
+belong to the device/trust profile in [[media_and_graphics]].

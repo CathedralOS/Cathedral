@@ -1,48 +1,47 @@
 # Input sources and scoped pointer leases
 
 The accepted [input foundation](../spec/human_surface/input.md),
-[channel contract](../spec/human_surface/input_channels.md) and
-[focus contract](../spec/human_surface/focus_routes.md) own delivery, registration,
-exclusive group control, channel association and recursive local selection.
-They supersede conflicting seat or focus assumptions below. The accepted
+[channel contract](../spec/human_surface/input_channels.md), and
+[focus contract](../spec/human_surface/focus_routes.md) govern delivery,
+registration, exclusive group control, channel links, and nested selection,
+overriding any conflicting seat or focus text below. The accepted
 [input provenance rule](../spec/human_surface/input.md#upstream-provenance-is-not-input-metadata)
-also supersedes the earlier mandatory-attribution proposal: upstream source details
-are private unless explicitly disclosed. Remaining material explores protocol
-details, not an app-visible physical/synthetic distinction.
-The [presentation contract](../spec/human_surface/rendering.md) now also owns
-accepted-layout hit-testing and pointer-target cursor preference/suppression.
+also supersedes mandatory attribution: upstream source details stay private
+unless explicitly disclosed. The rest of this proposal works out protocol
+details without adding an app-visible physical-vs.-synthetic split. The
+[presentation contract](../spec/human_surface/rendering.md) now covers
+accepted-layout hit-testing and per-target cursor preferences.
 
-The platform should route input through logical pointers that can be driven by
-authorized sources. A hardware mouse is one source. A Matrix can delegate a
-pointer within its own subtree without handing an app the operator's mouse or
-keyboard focus.
+Input should flow through logical pointers driven by authorized sources — a
+hardware mouse is just one source. A Matrix can delegate a pointer inside its
+subtree without handing an app the operator's mouse or keyboard focus.
 
 | Status | Scope |
 | --- | --- |
-| Proposed | Candidate architecture, not an accepted Cathedral contract |
-| Specification owners | Partial [input](../spec/human_surface/input.md) and [compositor/seat](../spec/human_surface/compositor_and_seat.md) contracts; this proposal's remaining choices are not accepted |
-| Implementation evidence | [Rust pointer lab](../../source-rs/distribution/lab/compositor/POINTERS.md) exercises one physical and one scoped synthetic pointer; production seats, multiplexing and recursive leases are absent |
+| Proposed | Candidate design, not an accepted contract |
+| Specification owners | Partial [input](../spec/human_surface/input.md) and [compositor/seat](../spec/human_surface/compositor_and_seat.md) contracts; remaining choices here stay proposed |
+| Implementation evidence | [Rust pointer lab](../../source-rs/distribution/lab/compositor/POINTERS.md) tests one physical and one scoped synthetic pointer; seats, multiplexing, and nested leases are unbuilt |
 
 ## Separate the objects
 
 The [windowing design](../design/part_6_human_surface/00_windowing_and_compositor.md)
-already anticipates multiple labeled cursors, agents and remote collaboration.
-The accepted contracts separate motion, visual presence, keyboard selection
-and permission to act; a cursor does not require a mandatory full seat.
+already expects multiple cursors, agents, and remote collaboration. Accepted
+specs split motion, cursor visuals, keyboard focus, and action rights so a
+cursor never requires a full seat.
 
 | Object | Responsibility |
 | --- | --- |
-| Input source | Produces normalized events from a device, agent, remote participant or replay |
-| Source binding | Grants source control over a logical pointer; keeps enforcement evidence private to authorized owners |
-| Logical pointer | Tracks identity, position, button state and capture within an authorized coordinate space |
-| Cursor visual | Presents the pointer's sprite, hotspot and visibility; no automatic upstream attribution |
-| Pointer lease | Delegates specified control or observation rights within a Matrix subtree and lifetime |
-| Focus group | Accepted local association of channels and selection; see the [focus contract](../spec/human_surface/focus_routes.md) |
+| Input source | Emits normalized events from hardware, an agent, a remote peer, or replay |
+| Source binding | Lets a source drive a logical pointer; keeps enforcement details private to owners |
+| Logical pointer | Tracks ID, position, button state, and capture inside an allowed coordinate space |
+| Cursor visual | Draws the pointer sprite, hotspot, and visibility with no automatic origin tag |
+| Pointer lease | Grants bounded control or observation inside a Matrix subtree and lifetime |
+| Focus group | Local channel grouping and selection; see the [focus contract](../spec/human_surface/focus_routes.md) |
 
-A pointer's identifier is not a capability. Knowing it does not grant motion,
-button injection, observation or capture. A visual-only collaboration marker
-needs no authority to activate controls. Permission to move an actionable
-pointer need not include keyboard focus or the right to drive another pointer.
+A pointer ID is not a capability: knowing it grants no motion, click injection,
+observation, or capture. A visual-only collaborator cursor needs no right to
+click buttons, and moving an active pointer does not automatically grant
+keyboard focus or control of another pointer.
 
 ```mermaid
 flowchart LR
@@ -55,138 +54,133 @@ flowchart LR
     assets[App cursor resource] --> visual
 ```
 
-The platform owns binding, routing and disclosure enforcement. A distribution supplies
-the default device profile and presentation choices within those rules. The
-kernel supplies isolation, device access and IPC mechanisms; it need not know
-cursor names, pointer acceleration or which child is under a cursor.
+The platform enforces binding, routing, and disclosure rules. Distributions set
+default device profiles and visuals within those rules. The kernel handles
+isolation, device access, and IPC — it never knows cursor names, acceleration
+curves, or which child sits under the pointer.
 
 ## Default pointer and multiplexing
 
-Startup policy can create an operator pointer and permit local mouse devices to
-drive it. Another profile can give each device its own pointer. A remote session
-or app can receive a separate lease without replacing that default binding.
+Startup policy can create an operator pointer driven by local mice, or give
+each device its own pointer. A remote session or app can receive a separate
+lease without replacing that default binding.
 
-ZII describes a useful empty state, not an ambient grant. A zero or absent pointer
-lease is inert. Creating the default pointer and attaching hardware requires
-established authority, consistent with the
+ZII gives an inert empty state, not ambient authority: a zero or missing
+pointer lease does nothing. Creating the default pointer and binding hardware
+takes explicit authority, matching the
 [substrate's zero-state rule](../design/part_0_foundations/01_omega_substrate.md).
 
-Multiplexing belongs above normalized device input. Keep source identity and
-held-button state until the binding policy combines them. If two sources share
-a pointer, one source releasing a button must not erase the other source's held
-state. Device removal must retire that source's contribution. The contract must
-choose an aggregation or exclusive-control policy and define event ordering.
+Multiplexing sits above normalized device events. Track each source's identity
+and held buttons until the binding combines them: if two sources share one
+pointer, releasing a button on one must not clear the other's held button, and
+unplugging a device must drop its held state. The contract must pick a merge or
+exclusive-control rule and define event order.
 
-Hardware origin may be retained privately by the owner enforcing a protected
-physical recovery path. A child cannot manufacture that authority by naming a
-pointer "operator". This does not create an app-visible physical-origin flag or
-query: authorized logical input is consumed without learning whether its upstream
-source is human, software, remote or supplied by an analysis environment.
+The owner enforcing physical recovery may track hardware origin privately. A
+child cannot forge that right by naming a pointer "operator", and apps get no
+physical-origin flag or query: they consume authorized input without knowing
+whether it came from a human, software, a remote user, or an analysis harness.
 
 ## Delegation inside a Matrix
 
-A host can delegate pointer rights only within authority it holds. A child lease
-names its subtree, coordinate space, permitted operations and lifetime. Moving
-outside its bounds, reaching siblings or targeting the root's protected prompts
-requires authority that the child lease does not supply.
+A host can only delegate pointer rights it already holds. A child lease scopes
+the subtree, coordinate space, allowed actions, and lifetime — it cannot reach
+outside its bounds, hit siblings, or click root protected prompts.
 
-Each hosting level applies its transforms and routing restrictions. Flattening
-the scene for drawing does not bypass input interception, clipping or occlusion.
-The [accepted-layout rule](../spec/human_surface/rendering.md#hit-testing-and-displayed-state)
-permits displayed pixels to lag hit-testing. Each local decision uses coherent
-geometry and keeps its target fixed; exact presented-frame matching and strict
-screenshot-context rejection are not required.
+Each host applies its own transforms and routing rules; flattening the scene
+for drawing never skips input interception, clipping, or occlusion. Under the
+[accepted-layout rule](../spec/human_surface/rendering.md#hit-testing-and-displayed-state),
+displayed pixels may lag hit-testing: each routing step uses coherent layout
+geometry and fixes its target without requiring exact displayed-frame matching
+or screenshot-context checks.
 
-Capture belongs to a particular pointer, target and grant. A pointer lease alone
-does not hide the operator's cursor, capture another pointer or transfer keyboard
-focus. Focus-on-click can be an authorized policy; it is not an automatic power
-of every cursor visible within a Matrix.
+Capture is scoped to one pointer, target, and grant. A pointer lease does not
+hide the operator's cursor, hijack another pointer, or move keyboard focus.
+Click-to-focus can be an explicit policy, not an automatic power of every
+cursor.
 
-For example, a collaborative editor could host three participant pointers and
-one agent pointer. A participant might receive a visual marker only, while the
-agent receives bounded motion and activation within the document. The local
-operator keeps an independent pointer and the reserved escape path.
+For example, a collaborative editor can host three participant pointers and one
+agent pointer: participants get visual markers only, the agent gets bounded
+motion and clicks inside the document, and the local operator keeps their own
+pointer and reserved escape path.
 
 ## Cursor attribution and indicators
 
 The [presentation contract](../spec/human_surface/rendering.md#cursor-presentations)
-now owns bounded cursor surfaces, per-pointer target preferences, no-cursor
-requests and recursive owner-controlled handoff. Hiding does not imply pointer
-lock or capture, and keyboard selection does not determine cursor preference.
+covers bounded cursor surfaces, per-target cursor choices, hide requests, and
+owner-controlled handoff. Hiding a cursor does not lock or capture the pointer,
+and keyboard focus does not pick the cursor shape.
 
-An enclosing owner may display session information it is authorized to know in its
-own UI. That is separate from child cursor presentation and confers no observation
-right on the child. No mandatory agent label, remote badge or hidden-target
-attribution fallback is required. Apps can request custom assets or hiding without
-knowing how the pointer is driven; app-supplied text is not authenticated identity.
+A host may display session info it already knows in its own chrome without
+granting observation rights to children. No mandatory agent label, remote
+badge, or hidden-target tag is required. Apps can supply custom cursors or ask
+to hide the cursor without learning what drives it; app text is never trusted
+identity.
 
-Cursor assets follow the accepted [resource lifetime](../spec/human_surface/rendering_resources.md).
-Decorative pixels confer no input authority or right to cover protected output.
+Cursor assets follow [resource lifetime](../spec/human_surface/rendering_resources.md).
+Cursor pixels never grant input rights or cover protected prompts.
 
 ## Lifetime and bounded work
 
-Pointer state and queued events must distinguish lease incarnations. Reusing an
-identifier after app death must not deliver old motion or clicks to its successor.
-Revocation, source loss, target loss and host death need defined capture release
-and cancellation behavior. Clearing a drag must not synthesize a successful click
-on a different target.
+Pointer state and queued events must separate lease generations so reusing an
+ID after a crash never delivers stale clicks to the replacement app.
+Revocation, source disconnect, target exit, and host death all need clean
+capture release and cancellation; aborting a drag must never turn into a click
+on another window.
 
-The current focus chapter says already-queued events drain. Pointer revocation
-needs that reconciled with cancellation and the
+The current focus doc says already-queued events drain; pointer revocation must
+reconcile that with cancellation and the
 [pending-IPC question](../../OWNER_QUESTIONS.md#endpoint-transport-and-revocation-of-pending-ipc).
-This proposal does not decide that revocation undoes committed input. The final
-contract must identify the commitment point and how held state is cleared on
-both sides without authorizing new actions.
+This proposal does not make revocation undo already-committed input — the final
+spec must pin the commit point and how both sides clear held state without
+triggering new actions.
 
-Bound pointer count, event queues, update work and cursor-resource residency
-separately. A large shared bitmap is not permission to create unlimited cursors.
-Motion can be coalesced only where the chosen event mode permits it; button and
-capture transitions need ordered delivery or an explicit reset protocol. Reserve
-enough platform capacity for operator recovery under a flooding source. Exact
-ceilings and fair scheduling are implementation choices within that guarantee.
+Cap pointer count, event queues, update rates, and cursor memory separately.
+Holding a big shared bitmap is not permission to spawn unlimited cursors.
+Motion may coalesce where event mode allows, while button and capture changes
+need strict order or an explicit reset. Always reserve platform capacity so a
+flooding source cannot block operator recovery.
 
 ## Accepted topology and remaining presentation choices
 
-The [focus contract](../spec/human_surface/focus_routes.md) replaces the earlier
-mandatory-seat alternatives with explicit channel association and privately
-controlled groups. The [channel contract](../spec/human_surface/input_channels.md)
-already defines channel-tagged delivery and application-owned role assignment.
-Cursor handoff is settled by the [presentation contract](../spec/human_surface/rendering.md#cursor-presentations);
-upstream disclosure is settled by the
+The [focus contract](../spec/human_surface/focus_routes.md) replaces
+mandatory-seat designs with explicit channel links and private groups. The
+[channel contract](../spec/human_surface/input_channels.md) defines
+channel-tagged delivery and app-owned roles. Cursor handoff is settled in
+[presentation contract](../spec/human_surface/rendering.md#cursor-presentations),
+and upstream privacy in the
 [input provenance rule](../spec/human_surface/input.md#upstream-provenance-is-not-input-metadata).
-Compatibility adapters must preserve the accepted authority and channel boundaries.
+Compatibility adapters must preserve those boundaries.
 
 ## Acceptance evidence
 
-Before promoting this proposal to a contract, establish:
+Before accepting this proposal, prove:
 
-- Two physical sources sharing a pointer, and two independent pointers, with
-  ordered button handling across disconnect and source rebinding.
-- A visual-only lease that cannot activate controls, and an actionable child
-  lease that cannot reach siblings, ancestors or protected prompts.
-- Nested transforms, clipping, occlusion and scene changes with matching visible
-  cursor position and routed targets.
-- Capture cancellation, source/target/host death and stale queued events without
-  stuck state, inherited authority or a click on a replacement target.
-- App-provided shared cursor assets, bounded resources and owner restoration on
-  target loss, without mandatory origin labels or per-ancestor redraws.
-- Equivalent supplied input from physical, remote and software sources exposes
-  no automatic origin flag to the child; it still cannot forge the upstream
-  physical recovery gesture or gain unrelated observation rights.
-- Explicit seat/focus and compatibility-adapter rules, with budgets that keep
-  an abusive source from monopolizing routing and cursor updates.
+- Two hardware sources sharing one pointer, and two separate pointers, with
+  clean button state across disconnects and rebinds.
+- A visual-only lease that cannot click controls, and a child lease that cannot
+  hit siblings, parents, or protected prompts.
+- Nested transforms, clips, occlusion, and scene edits with matching cursor
+  position and hit targets.
+- Capture cancel, source/target/host crashes, and stale queues with no stuck
+  buttons, leaked rights, or stray clicks on replacement targets.
+- Shared app cursor assets, bounded memory, and owner restore on target exit
+  without forced origin badges or per-parent redraws.
+- Identical input from hardware, remote, and software sources exposes no origin
+  flag to children, while blocking children from forging physical recovery
+  gestures or reading unrelated state.
+- Explicit seat/focus and compatibility rules, with quotas stopping a noisy
+  source from starving routing or cursor updates.
 
 The [Rust pointer lab](../../source-rs/distribution/lab/compositor/POINTERS.md)
-supplies bounded evidence for separate physical/synthetic identities, clipping,
-capture, cancellation and app/source failure. Its two app scopes, fixed cursor
-visuals and boot-approved source connection do not establish production seat
-semantics, multiple physical devices, protected prompts or recursive delegation.
-The [session lab](../../source-rs/distribution/lab/compositor/SESSION.md) adds
-separate host/child processes, explicit input regions, event waits and attenuated
-keyboard-focus grants. Its child receives only Enter; synthetic clicks cannot
-acquire keyboard focus, and parent loss revokes descendant input. Focus-change
-queue cancellation supplies partial evidence for the accepted
+tests separate physical/synthetic IDs, clipping, capture, cancellation, and
+app/source crashes, but its two app slots, fixed cursors, and boot-wired source
+do not prove production seats, multi-device input, protected prompts, or nested
+delegation. The [session lab](../../source-rs/distribution/lab/compositor/SESSION.md)
+adds separate host/child processes, input regions, waits, and narrowed keyboard
+focus (the child gets only Enter, synthetic clicks cannot steal focus, and host
+death revokes child input). Queue cancellation on focus change gives partial
+evidence for
 [focus transitions](../spec/human_surface/focus_routes.md#selection-changes-and-outstanding-input),
-not a general multi-group implementation.
-The list above remains the acceptance bar. Acceptance updates the compositor/seat specification,
-affected source contracts and the conflicting seat and agent design prose.
+not full multi-group support. Acceptance updates the compositor/seat spec,
+contracts, and conflicting seat/agent design prose.

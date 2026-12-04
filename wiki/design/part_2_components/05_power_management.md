@@ -4,11 +4,11 @@
 
 ## The Legacy Model
 
-Power management on legacy systems is a set of side mechanisms around a scheduler that does not treat energy as a resource it governs. Wake locks are ambient strings any app can hold. Background execution is a privilege granted coarsely. Battery drain is attributed after the fact by heuristic, if at all. The device sleeps and wakes through a tangle of timers, alarms, network triggers, and vendor daemons, and the user's only real lever is to force-stop an app. The power to keep the device awake, and to run while the user is not looking, is not modeled as authority. It leaks in through timers, push notifications, and background services that nobody had to grant. Below the OS, firmware and on-die power controllers make the real clock and power decisions opaquely, and the OS is a downstream client of registers it cannot observe or veto.
+Legacy power management sits bolted beside a scheduler that ignores energy. Wake locks are ambient strings, background execution is coarse, and battery drain gets guessed after the fact. Timers, push notifications, and vendor daemons wake the machine at will while users can only force-stop apps. Below the OS, opaque firmware and power controllers make the real clock and power calls with no OS veto.
 
 ## The Cathedral Model
 
-Wakefulness and background execution are capabilities, never ambient. If a component can keep the screen or CPU awake, run while backgrounded, read energy, or hold a clock frequency, it is because it holds something that says so, with a reason and a budget the user can see and revoke:
+Wakefulness, background execution, energy reads, and clock floors are all explicit capabilities with visible budgets and live revocation:
 
 ```omega
 Capability<Power::PreventSleep(duration, reason)>   // a bounded, justified wake lock
@@ -20,103 +20,97 @@ Capability<Power::Budget(domain, joules_or_watts)>   // a per-domain energy/powe
 Capability<Power::FrequencyFloor(class)>             // a guaranteed clock floor for critical work
 ```
 
-`Background::Run` is the load-bearing one, because background execution must not be ambient. A backgrounded component runs only under a policy the OS enforces (on charger, on wifi, within a maintenance window, within an energy budget), and every joule it spends is attributed to it.
+`Background::Run` carries the most weight: backgrounded code runs only under OS-enforced conditions (charger, wifi, maintenance window, energy cap), with every joule attributed back to it.
 
 ### Arbitration among competing holders
 
-Competing wake and background claims are arbitrated by lease, by scheduling class, and by shedding. A wake lock is the presence of a valid lease: the device stays awake while any held, unexpired lease exists, the holder pays the attributed energy, and the user sees the lease and can revoke it live ([[human_permission_ux]]). `realtime` versus `power_saving` is the scheduling-class gradient, where a held class beats an advisory intent and the cost is attributed either way. The shared envelope is arbitrated by class-shedding, described below.
+Competing claims settle by lease, scheduling class, and shedding. A wake lock is simply an active lease: the device stays awake while any unexpired lease holds, the holder pays the attributed cost, and the user can revoke it live ([[human_permission_ux]]). Held scheduling classes (`realtime` vs. `power_saving`) outrank advisory hints, and class-shedding arbitrates the shared power envelope.
 
 ## Enforced quiescence by deprivation of means
 
-Quiescence is enforced by the OS, not proved by the app, and it is enforced two ways. Neither is asking the app nicely. First, a component holding no clock and no wake capability has no mechanism to schedule itself. Arming a timer or registering a wake source is a gated primitive, so without the capability there is no syscall to demand a future wakeup. Second, backgrounding a component means the OS stops dispatching its domain. Even a foreign blob that busy-loops instead of yielding is quiescent when backgrounded, because the scheduler gives it zero timeslices. The app is contained, not trusted: the OS deprives it of the means and declines to run it.
+Cathedral enforces quiescence in the OS rather than trusting apps:
 
-What is provable is therefore a theorem about the OS, not the app: a component holding no clock or wake capability is never dispatched. It is quantified over the proved-Omega scheduler and capability core, the part of the system that carries proofs. Because it is an OS property it holds for foreign code too, with no app-side proof required. The OS can therefore answer the question no production OS can, "is this component quiescent, and if not, who is keeping it awake", and never needs to kill or statistically police a component to trust that it is idle. Legacy systems spend enormous effort failing to approximate this property. A single parked-car ECU or aftermarket accessory drains the battery because nothing can enforce that the bus actually sleeps. A decade of mobile retrofitting (wake locks, then doze, then app standby, then vendors silently killing apps) exists because wakefulness was ambient. Datacenters carry a large fraction of powered-but-idle servers nobody can prove are doing nothing. On implants the wake path becomes a battery-drain attack surface.
+1. Without a clock or wake capability, a component has no syscall to schedule a future wakeup.
+2. When a domain is backgrounded, the scheduler stops dispatching it — freezing even a busy-looping foreign binary.
 
-Bounded active background work is the harder case, and it is where proof enters. A component that runs while backgrounded under `Background::Run(policy)` must be held to a declared energy, wakeup, and CPU bound, and the code class decides how. Proved-Omega code carries the bound as a certificate, a bounded handler with a worst-case energy-and-time proof, and runs without reactive policing. This is the proven tier, and it is where the OS's own background work lives. Foreign or unproved code runs under reactive metering with a hard cutoff: the scheduler measures the proxies and suspends on overspend. That is contained and after the fact, with no silent trust, but it is not a proof. Quiescence is enforced for everyone. Staying within a bound while active is proven for native code and reactively capped for foreign code, the same split as the rest of the kernel ([[kernel_architecture]]).
+That gives an OS theorem over the proved scheduler and capability core: a component without clock or wake capabilities is never dispatched, even if it is foreign code. The OS can answer "is this component quiescent, and if not, who is keeping it awake" without resorting to Android-style app killing, leaking parked-car ECUs, comatose servers, or implant battery-drain attacks.
 
-Two limits keep enforced quiescence from being magic:
+Active background work under `Background::Run(policy)` splits by code class (matching [[kernel_architecture]]): proved Omega carries a static energy/time certificate and runs without policing, while foreign code runs under reactive proxy metering with a hard suspend cutoff on overspend.
 
-- **Quiescent is not zero watts.** Static leakage is an irreducible floor on real silicon, a large share of total power at advanced nodes, and a powered-but-idle core still dissipates. "Provably quiescent" means provably not active. Approaching near-zero needs power-gating (cutting the rail), not just clock-gating (stopping the clock), and even then a floor remains. This is physics, not a design choice.
-- **Power-cycling is itself a consumable.** Waking and sleeping stresses hardware through thermal-cycle fatigue and wear, so quiescing aggressively to save joules trades against device lifetime. The energy model therefore charges the quiesce/wake transition, not only the on-state. A wake costs even when the run that follows is short, which is part of why maintenance windows batch wakeups.
+Two physical limits remain:
+
+- **Quiescent is not zero watts.** Silicon leaks even when idle. "Provably quiescent" means provably inactive; approaching zero requires power-gating rails, not just clock-gating.
+- **Power-cycling is itself a consumable.** Repeated wake/sleep cycles cause thermal fatigue and wear, so the energy model charges the transition itself — one reason maintenance windows batch wakeups.
 
 ## Energy attribution: by proxy, and metering is authority
 
-Per-component joules are not measurable on commodity hardware, so energy is attributed by a model over measurable proxies. There are no per-task power rails, and worst-case energy is provably intractable to bound tightly. The sharper statement is that the data often exists in firmware but is withheld by policy: per-rail energy accumulators ship on some platforms behind unexposed interfaces. A Cathedral-owned platform dissolves that policy gap. The physics gap, no per-task meter on commodity parts, remains. Energy is therefore attributed by a model over the measurable proxies the OS already governs (CPU cycles, radio-on time, GPU-on time, screen-on time, coprocessor-on time) and surfaced as the user-visible "what drained my battery" ([[observability_and_introspection]]). This is not a Cathedral compromise. Every power-constrained domain independently arrived at the same posture. Capabilities improve on the commodity version by making the proxy boundaries visible and the attribution trustworthy rather than reverse-engineered after the fact.
+Commodity hardware exposes no per-task power rails, and tight worst-case energy bounds are intractable. Some platforms even have per-rail accumulators hidden in firmware by policy (a gap an owned platform closes, though per-task meters still do not exist). Like every power-constrained domain, Cathedral attributes energy via measurable proxies the OS already governs — CPU cycles, radio-on, GPU-on, screen-on, and coprocessor-on time — powering a trustworthy "what drained my battery" view ([[observability_and_introspection]]).
 
-Two rules keep the proxies accurate:
+Two rules keep proxies honest:
 
-- **Charge the trigger, not the bystander (tail energy).** A radio tail, a GPS fix, or a flash write stays high-power after the code that caused it returns; for a radio, the tail is the majority of the energy. The cost is charged to the capability that triggered the high-power state, not to whatever happens to be running during the tail.
-- **Offloaded work is not free, it is elsewhere.** Work pushed to a sensor hub, DSP, or accelerator is often what dominates standby draw, and it is invisible to a CPU-cycle proxy. A separate coprocessor-on proxy attributes it. The offload that saves energy must not vanish from the accounting.
+- **Charge the trigger, not the bystander (tail energy).** Radio, GPS, and flash tails stay high-power after the caller returns; bill the triggering capability, not whatever runs next.
+- **Offloaded work is not free, it is elsewhere.** Sensor-hub, DSP, and accelerator work often dominates standby draw and hides from CPU-cycle counters, so a separate coprocessor-on proxy bills it.
 
-Metering is a governed, confidentiality-sensitive capability, not an ambient number. Reading fine-grained energy or power is a side channel into what a component is computing. Unprivileged energy reads have been turned into cryptographic-key and address-layout leaks, and frequency scaling that tracks data-dependent power has been turned into a remote timing attack against otherwise constant-time code. `Power::Meter` is therefore non-ambient and attenuates by coarsening. A component meters itself, or what it holds authority over, at fine grain. Broadly shared readings are coarse, aggregated, and delayed (per-component totals, the safe battery-screen surface), never per-operation. This is better than the commodity world's all-or-nothing response, which removed the interface that green-power tooling needs, because the read is a capability with a gradient. What a capability check does not close is the physical channel: a confined-but-untrusted neighbor inducing voltage droop on a shared power rail to spy on or crash the host. That needs hardware power-domain isolation ([[security_policy_and_sandboxing]]), because confinement is not isolation when the substrate is shared.
+Metering is a confidentiality-sensitive capability, not an ambient number: fine-grained power and frequency reads leak keys and break constant-time code. `Power::Meter` therefore attenuates by coarsening — fine-grained only over yourself or your subtree, coarse and delayed for shared battery screens — instead of ripping out energy telemetry altogether. Capabilities still cannot block a physical shared-rail voltage-droop attack from an untrusted neighbor; that requires hardware power-domain isolation ([[security_policy_and_sandboxing]]).
 
 ## The power envelope: a shared commons with four edges
 
-Thermal headroom is not a single ceiling. It is a **shared power envelope** the OS governs as a commons, with four edges:
+Thermal and power headroom form a **shared power envelope** with four edges:
 
-- **A sustained ceiling.** The maximum power or temperature the package or chassis can hold.
-- **A rate limit.** How fast load may swing (dP/dt). Large synchronized swings damage power delivery and, at scale, the grid, so transitions are slew-bounded, and a component can declare its power profile ahead of a surge so the OS shapes the ramp rather than absorbing a step.
-- **A floor.** Sometimes the binding constraint is a minimum draw, for a component that must spend energy to stay alive or warm, so the envelope has a bottom as well as a top.
-- **An enclosure cap.** For handhelds and wearables the limit is the temperature a human-touchable surface may reach, a low single-digit-watt budget, distinct from and below the silicon's junction limit.
+- **A sustained ceiling:** maximum package or chassis power/temperature.
+- **A rate limit:** slew-bounded dP/dt so sudden load steps do not destabilize power delivery or grids; components can announce upcoming surges so the OS shapes the ramp.
+- **A floor:** minimum draw when a subsystem must spend power to stay warm or alive.
+- **An enclosure cap:** skin-temperature wattage limits on handhelds and wearables, well below silicon junction limits.
 
-Allocation across the envelope uses the same scheduling-class gradient as CPU ([[scheduler_and_resources]]). Under pressure the OS sheds best-effort and `power_saving` work first and protects foreground and real-time, with the heat and power attributed to the component that caused it. Two properties make the commons real rather than nominal:
+Allocation follows [[scheduler_and_resources]] classes, shedding best-effort and `power_saving` first to protect foreground and real-time work. Two physical constraints apply:
 
-- **Heat is an interference channel, not only a budget.** One component's heat raises a neighbor's temperature, which changes the neighbor's timing, since silicon runs slower hot. Thermal coupling is a cross-component interference the scheduler must account for, not merely a heat budget to divide. An innocent high-priority task can miss a deadline because of an unrelated hot neighbor.
-- **Shedding must de-energize.** A shed that only de-schedules a component does not lower power if the device keeps running. The shed capability must actually idle or gate the underlying device.
+- **Heat is an interference channel, not only a budget.** A hot neighbor slows adjacent silicon and can make an innocent real-time task miss its deadline.
+- **Shedding must de-energize.** Stopping dispatch does not save power if a device stays active; shedding must idle or power-gate the hardware.
 
 ## The frequency floor: real-time and constant-time on one primitive
 
-The most-wished-for missing primitive across safety-critical and real-time computing is a **guaranteed clock floor**: critical work reserves a frequency it keeps while everything else scales down. Without it the field gives up. Dynamic frequency scaling is disabled in certified avionics, because a frequency change invalidates worst-case timing analysis, and general-purpose schedulers run all real-time tasks pinned at maximum frequency, burning worst-case power continuously. Cathedral makes the floor a reservation: `Power::FrequencyFloor` is a held guarantee that composes with the [[scheduler_and_resources]] gradient and the worst-case-execution-time story.
+Safety-critical and real-time systems sorely miss a **guaranteed clock floor**: `Power::FrequencyFloor` lets critical work reserve a minimum clock while everything else scales down, avoiding both avionics' blanket DVFS ban and pinning all RT work at max frequency. Fixing the frequency also closes data-dependent frequency side channels against constant-time code.
 
-It pays a second debt. A fixed frequency also closes the frequency side channel: when the clock cannot track data-dependent power, the remote timing attack on constant-time code disappears. One reservation serves both real-time determinism and constant-time security.
+Three caveats apply:
 
-Three limits apply:
-
-- **On commodity silicon the floor cannot be guaranteed.** Firmware and the on-die power controller can legitimately undershoot a requested frequency, and an autonomous thermal trip overrides everything. The reservation degrades to best-effort, and the design says so. Only a Cathedral-owned ISA and firmware, with an honored floor and no invisible override, make it a hard contract.
-- **A slower clock does not mean proportionally more time for memory-bound code.** Memory latency does not scale with the core clock, so the reservation composes with a frequency-invariant cycle bound, not a naive scaling of wall-clock timing.
-- **Slowing down is not always the win.** For leaky silicon, race-to-idle then deep-sleep can beat holding a low clock, so the floor composes with the quiescence model rather than assuming a slowdown always saves energy.
+- **Commodity silicon cannot hard-guarantee the floor.** Platform firmware and autonomous thermal trips can still throttle below the request, degrading the reservation to best-effort until Cathedral owns the ISA and firmware.
+- **Memory-bound code does not scale linearly with clock speed,** so reservations compose with frequency-invariant cycle bounds rather than naive wall-clock scaling.
+- **Slowing down does not always save energy.** On leaky silicon, race-to-idle plus deep sleep can beat running slow.
 
 ## Energy as a budget per domain
 
-Energy is a budgetable, isolatable resource per protection domain: a per-component, per-partition, per-tenant joule-or-watt budget the scheduler enforces and sheds against, entering the same authority graph as every other capability. This answers a live industry gap. Software-defined-vehicle containers, cloud tenants, partitioned avionics, and network slices all isolate CPU but have no per-domain energy isolation, and bolt power apportionment on by hand. The caveat from above applies. A budget bounds a domain's accounted spend; it does not by itself stop a shared-rail physical droop or a power-hammering denial of service, which needs hardware power-domain isolation.
-
-Budgets and limits sit on different axes. The measurable proxies are spent budgets, checked on the scheduler's budget-check path. Wake, meter, and frequency floor are held ceilings. The per-domain `Power::Budget` is an enforced allocation the scheduler sheds against.
+Per-domain energy isolation (`Power::Budget`, in joules or watts) enters the same capability graph, closing a gap across SDV containers, cloud tenants, avionics partitions, and network slices that isolate CPU but not energy. As above, budgets bound accounted spend, while physical rail droop still requires hardware isolation. Proxies track spent budgets on the budget-check path; wake, meter, and frequency floor act as ceilings; `Power::Budget` drives shedding.
 
 ## Boundaries: what a capability OS does not fix
 
-Power management has a hard floor the OS cannot cross, and naming it is part of the design:
-
-- **Below-SoC physics.** Battery state-of-charge and state-of-health estimation drift, balancing-resistor heat, power-amplifier inefficiency, the RF idle floor, and cell chemistry are electrochemistry and analog electronics below the OS. A capability model does not improve them.
-- **Commodity firmware keeps the steering wheel.** On stock parts the platform power controllers, management engine, embedded controller, and battery gas-gauge make the final power and clock decisions below any OS. Cathedral inherits every silent override and cannot honor a floor or prove zero watts. The Smart Battery specification even places authority above the host: the OS is the battery pack's child. This is consistent with the sandbox stance ([[security_policy_and_sandboxing]]), where a host owns its children's reality; here the platform is our host. Only an owned platform reclaims the wheel.
-- **Fleet and grid scale live above the node.** Megawatt oversubscription, grid resonance from synchronized datacenter loads, facility cooling, and cross-node job-power budgets are above a single-node OS. Cathedral's contribution is to define how per-node power capabilities compose into a facility authority ([[distributed_boundary]]), not to solve grid physics.
-- **Intermittent and batteryless operation** needs a forward-progress and checkpoint-atomicity story, surviving arbitrary power loss without livelock or corrupt state, that lives with the error and persistence model ([[error_model_and_recovery]], [[memory_and_persistence]]), plus a power-failure-survivable clock so freshness and deadlines stay defined across an outage.
+- **Below-SoC physics.** Battery SOC/SOH drift, balancing resistors, RF/PA efficiency, and cell chemistry sit below the OS.
+- **Commodity firmware keeps the steering wheel.** Power controllers, management engines, embedded controllers, and Smart Battery gas gauges sit above the OS on commodity hardware — making the platform our host (consistent with [[security_policy_and_sandboxing]]). Only owned hardware reclaims control.
+- **Fleet and grid scale live above the node.** Datacenter power oversubscription and grid resonance sit above one node; Cathedral defines how node capabilities compose upward into facility authority ([[distributed_boundary]]).
+- **Intermittent and batteryless operation** depends on checkpoint atomicity and forward progress across arbitrary power loss ([[error_model_and_recovery]], [[memory_and_persistence]]) plus a power-loss-survivable clock.
 
 ## Concerns & Design Space
 
-- **Sleep states & device power states.** The system and each device move through power states. Transitions are scheduling decisions, modeled as a `state` graph, gated by who holds wake authority.
-- **Wake locks as bounded capabilities.** `PreventSleep` carries a duration and a reason, expires by lease ([[capability_lifecycle]]), and shows up in the authority graph, so there are no infinite, anonymous locks. The `reason` is legibility and audit only, never trusted. The OS cannot verify it, so enforcement is the lease bound, the attribution, and revocation. An advisory layer flags an implausible reason (a calculator claiming a media wake lock), and no component's reason is privileged.
-- **Maintenance windows & wake coalescing.** The OS batches deferred work across components into shared wake windows to amortize the fixed cost of waking at all. Coalescing is opportunistic (flush deferred work when the device is already awake) plus declared windows. Predictive coalescing that models user behavior carries a privacy cost and is opt-in, not core.
-- **Network wake & activation triggers.** Being woken by an inbound packet or push is a capability (`Power::Wake`), so the set of things that can rouse the device is enumerable ([[networking]]). A demand-activation trigger ([[service_activation]]) that would rouse a sleeping device is gated by `Power::Wake` and defers into a maintenance window, so wake-and-spawn stays bounded.
-- **Crash/consistency under power loss.** Sudden power loss is a failure cause ([[error_model_and_recovery]]); durable state must survive it ([[memory_and_persistence]]).
+- **Sleep states & device power states.** System and device power transitions form a scheduled `state` graph gated by wake authority.
+- **Wake locks as bounded capabilities.** `PreventSleep` carries a lease ([[capability_lifecycle]]) and an audit-only `reason`. Enforcement comes from the lease, attribution, and live revocation, with an advisory layer flagging absurd claims (like a calculator asking for a media wake lock).
+- **Maintenance windows & wake coalescing.** Batch deferred work into opportunistic or scheduled windows to amortize wake wear; behavior-based predictive coalescing stays opt-in for privacy.
+- **Network wake & activation triggers.** Packet/push wakeups require `Power::Wake` ([[networking]]), and demand-activation triggers ([[service_activation]]) defer into maintenance windows without it.
+- **Crash/consistency under power loss.** Sudden loss is a typed failure cause ([[error_model_and_recovery]]) over crash-consistent storage ([[memory_and_persistence]]).
 
 ## Key Questions
 
-- Is the frequency floor's best-effort degradation on commodity silicon acceptable for the real-time classes Cathedral targets, or does hard real-time gate on owned hardware?
-- Can proxy-based attribution stay accurate enough under noisy-neighbor and NUMA effects to drive capability decisions, or only to inform the user?
+- Is best-effort frequency-floor degradation acceptable on commodity silicon, or does hard real-time require owned hardware?
+- Can proxy attribution stay accurate enough under noisy-neighbor and NUMA effects to enforce budgets, or only to inform users?
 
 ## Omega Leverage
 
-- Wakefulness, background, metering, budgets, and frequency floors are capabilities (values plus domains) in the same authority graph as every other power ([Omega Chapter 19: Capabilities, Reach, And Boundaries](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
-- Leasing ([[capability_lifecycle]]) makes bounded, expiring wake locks the default rather than the exception.
-- A component with no clock or wake capability has no means to schedule itself, and the OS provably never dispatches it when backgrounded. Quiescence is an enforced OS property, not an app-carried proof ([[time_and_clocks]]).
-- Power-state transitions are an Omega `state` graph the OS schedules over.
-- The frequency floor composes with the worst-case-execution-time and totality story (a frequency-invariant cycle bound), and metering is a confidentiality-sensitive capability that ties to Omega's constant-time and side-channel work.
-- Omega does not model energy quantities, thermal envelopes, or device power states. These are Cathedral runtime accounting and policy over Omega values.
+- Wakefulness, background execution, metering, budgets, and frequency floors are ordinary capabilities plus domains ([Omega Chapter 19: Capabilities, Reach, And Boundaries](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)), with expiring wake locks coming from [[capability_lifecycle]].
+- Quiescence is an OS theorem over no-clock/no-wake domains ([[time_and_clocks]]); power states form an Omega `state` graph; frequency floors and metering tie into WCET and constant-time proofs.
+- Energy accounting, thermal envelopes, and device power states remain Cathedral runtime policy.
 
 ## Open Questions
 
-- What is the exact node-level form of the power-profile or ramp declaration (a component announcing a coming surge so the OS shapes the slew), and how does it compose upward into a fleet or facility power authority ([[distributed_boundary]])?
-- How is predictive wake coalescing's privacy cost bounded, if it is offered at all?
+- What is the node-level schema for ramp/surge declarations, and how does it compose into fleet or facility power authority ([[distributed_boundary]])?
+- How do we bound the privacy cost of predictive wake coalescing if offered?
 
 ## Related
 - [[scheduler_and_resources]] — energy, the power envelope, and the frequency floor as governed resources.

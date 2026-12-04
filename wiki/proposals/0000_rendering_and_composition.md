@@ -1,29 +1,29 @@
 # Rendering, composition and resource custody
 
-Rendering should preserve the Matrix authority tree without requiring an image
-and a pixel copy at every ancestor. This proposal separates retained scene
-descriptions, resource backing, execution and presentation.
+Rendering must respect the Matrix authority tree without forcing an offscreen
+image and pixel copy at every parent. This proposal splits retained scene
+descriptions, resource backing, rendering execution, and display presentation.
 
 | Status | Scope |
 | --- | --- |
-| Partially incorporated | Accepted boundaries live in the specification; detailed protocols remain proposed |
-| Specification coverage | Partial [presentation contract](../spec/human_surface/rendering.md); drawing vocabulary and resource-policy alternatives remain proposed |
-| Implementation evidence | Bounded Rust drawing, shared pages and a two-client retained compositor experiment; no production scene contract or GPU backend |
+| Partially incorporated | Accepted rules live in the spec; wire protocols remain proposed |
+| Specification coverage | Partial [presentation contract](../spec/human_surface/rendering.md); drawing ops and cache policies remain proposed |
+| Implementation evidence | Bounded Rust drawing, shared pages, and a two-client retained compositor lab; no production scene contract or GPU backend |
 
-The accepted presentation contract now owns placement, rendering demand, scoped
-fullscreen and backend-independent forwarding/custody boundaries. It supersedes
-conflicting assumptions here without selecting the proposed drawing vocabulary,
-exact residency guarantees or GPU mechanisms. Optional drawing alongside images
-and prepared glyph rasterization are accepted. The accepted
-[resource contract](../spec/human_surface/rendering_resources.md) owns local/remote
-backing, destination-host sponsorship, submission-specific miss feedback and
-reclamation. Read those accepted rules first; remaining proposal
-sections are rationale and candidate mechanisms within those boundaries.
+The accepted presentation contract already covers placement, rendering demand,
+scoped fullscreen, and backend-independent forwarding. It overrides anything
+conflicting here, without locking in drawing opcodes, cache residency rules, or
+GPU internals. Optional drawing commands alongside images and prepared glyph
+rasterization are accepted. The accepted
+[resource contract](../spec/human_surface/rendering_resources.md) covers
+local/remote backing, destination-host funding, per-submission miss reports,
+and reclamation. Read those specs first; the rest of this proposal explains the
+rationale and open options within them.
 
 ## Read by responsibility
 
-This page owns the problem, architectural split and alternatives. Descend into
-the page that owns the next question:
+This page covers the problem, ownership split, and tradeoffs. Follow the links
+for each area:
 
 | Question | Owner |
 | --- | --- |
@@ -34,40 +34,40 @@ the page that owns the next question:
 
 ## Problem and boundary
 
-Existing graphics systems distinguish drawing APIs, shared image resources and
-presentation. A shared buffer can cross a process boundary by reference, while
-composition still reads its pixels into another image. Linux's
-[DMA-BUF model](https://docs.kernel.org/driver-api/dma-buf.html) separates buffer
-exporters, importers and completion synchronization. Neither sharing nor a small
-drawing command guarantees cheap rendering.
+Graphics stacks separate drawing APIs, shared image buffers, and presentation.
+A shared buffer crosses processes by reference, though compositing still reads
+its pixels into an output target. Linux's
+[DMA-BUF model](https://docs.kernel.org/driver-api/dma-buf.html) separates
+buffer exporters, importers, and completion fences. Neither buffer sharing nor
+small drawing commands guarantees cheap rendering by itself.
 
-Cathedral adds recursive hosts. An app can implement its children's compositor,
-control their placement and input, and present them upward. Requiring each host
-to rasterize its subtree would tie pixel traffic to Matrix depth. Giving every
-host writable access to the final target would instead join their trust domains.
-The design needs a route between those choices.
+Cathedral adds nested hosts: any app can act as its children's compositor,
+control their layout and input, and pass them upward. Making every host
+rasterize its own subtree ties pixel bandwidth to Matrix depth, while giving
+every host write access to the final framebuffer merges their trust domains. We
+need a middle path.
 
 ## Proposed ownership
 
-The platform owns common drawing and presentation mechanisms. Distribution and
-application code choose appearance, layout, widgets and behavior, subject to
-the platform's protected interaction boundary.
+The platform owns shared drawing and presentation. Distributions and apps pick
+appearance, layout, widgets, and behavior inside the platform's protected
+interaction rules.
 
 | Owner | Responsibility |
 | --- | --- |
-| App or nested Matrix | Local scene, child placement, resource production and delegated presentation rights |
-| Platform scene service | Accepted scene revisions, authority checks, resource references and scheduling |
-| Platform renderer | Validated drawing execution, derived caches and target writes |
-| Display/GPU provider | Device access, image import, hardware completion and presentation |
-| Kernel | Isolation, memory custody, IPC and scheduling mechanisms; no glyph, path or window policy |
+| App or nested Matrix | Local scene, child placement, resources, and delegated presentation rights |
+| Platform scene service | Accepted scene revisions, authority checks, resource refs, and scheduling |
+| Platform renderer | Validated drawing, derived caches, and final target writes |
+| Display/GPU provider | Hardware access, image import, completion fences, and scanout |
+| Kernel | Isolation, memory tracking, IPC, and scheduling; no glyph, path, or window logic |
 
-These are responsibility boundaries. They do not require one process per row.
-Being a Cathedral system process does not grant access to all output memory.
-Any process holding such access belongs to the relevant display trust boundary.
+These are roles, not a requirement to split into five processes. Running as a
+system service does not grant access to every framebuffer; any process that can
+touch output memory joins that display's trust boundary.
 
-The app remains authoritative for its desired content. The scene service owns
-the accepted presentation state within its output domain. That bookkeeping does
-not imply ownership of every resource allocation or permission to read app memory.
+Each app decides what it wants drawn; the scene service owns the accepted scene
+for its output. Tracking scene state does not grant the scene service ownership
+of app allocations or raw access to app memory.
 
 ```mermaid
 flowchart LR
@@ -80,46 +80,43 @@ flowchart LR
     target --> display
 ```
 
-The diagram omits input routing and protected prompt policy, which remain owned
-by [[windowing_and_compositor]]. Flattening drawing work does not bypass a host's
-delegation, observation or interception rights.
+Input routing and protected prompts are left out of this diagram and stay in
+[[windowing_and_compositor]]. Flattening drawing work never bypasses a host's
+delegation, observation, or interception rights.
 
-The [input and pointer proposal](0001_input_and_pointer_leases.md) develops
-source bindings, scoped pointer authority and cursor attribution. Cursor assets
-use this proposal's resource custody; permission to draw a cursor does not grant
-permission to deliver input through it.
+The [input and pointer proposal](0001_input_and_pointer_leases.md) covers input
+sources, pointer leases, and cursors. Cursor assets use this proposal's
+resource rules; permission to draw a cursor never grants permission to inject
+input.
 
 ## Alternatives and tradeoffs
 
 | Route | Benefit | Cost or limitation |
 | --- | --- | --- |
-| Every app submits finished images | Supports arbitrary rendering stacks | Usually needs final composition; materializing every ancestor adds more work |
-| Every app submits bounded drawing descriptions | Platform controls target writes and can combine work | Adds drawing semantics, validation and resource management to the platform |
-| Both descriptions and completed images | Ordinary UI can share rendering machinery while custom engines retain control | Requires a common lifetime/presentation model and an image-import path |
-| Native writers share arbitrary target spans | Can remove intermediate storage for cooperating code | Ordinary page mappings cannot enforce arbitrary sub-page spans |
-| Proved or sandboxed direct writers | Could enforce finer write authority | Requires a defined admission, access and termination model; absent from the Rust lab |
+| Every app submits finished images | Works with any rendering stack | Usually needs final composition; rendering at every parent multiplies work |
+| Every app submits bounded drawing descriptions | Platform controls target writes and merges work | Puts drawing ops, validation, and resource tracking in the platform |
+| Both descriptions and completed images | Ordinary UI shares rendering while custom engines stay flexible | Needs one lifetime/presentation model plus image import |
+| Native writers share arbitrary target spans | Avoids intermediate buffers for cooperating code | Hardware page tables cannot isolate sub-page spans |
+| Proved or sandboxed direct writers | Could enforce finer write bounds | Needs a full admission, access, and kill model; absent in the Rust lab |
 
-The proposed direction is descriptions plus completed-image presentation. Row
-borrows remain a possible internal renderer technique. No requirement here makes
-all apps use a platform toolkit, adopts full SVG, or guarantees zero copies.
+We propose supporting both drawing descriptions and finished images. Row
+borrows stay an internal renderer option. Nothing here forces all apps onto one
+UI toolkit, adopts full SVG, or promises zero copies.
 
 ## Contract ownership and acceptance
 
-The partial [rendering contract](../spec/human_surface/rendering.md) owns accepted rules.
-Compositor/seat authority remains at `spec/human_surface/compositor_and_seat.md`.
-Shared-resource and revocation semantics also depend on the authority, IPC and
-component specifications listed in the index. This proposal introduces no
-production wire schema.
+Accepted rules live in the partial [rendering contract](../spec/human_surface/rendering.md);
+compositor and seat authority stay in `spec/human_surface/compositor_and_seat.md`.
+Shared-resource and revocation rules also rely on the authority, IPC, and
+component specs. This proposal defines no production wire format.
 
-Any remaining owner choices live in [OWNER_QUESTIONS.md](../../OWNER_QUESTIONS.md).
-The accepted rendering and resource contracts keep row partitioning internal,
-command and resource backing owned by their original allocator, and renderer
-derived caches inside the renderer's own bounded memory with no cross-frame
-residency guarantee. The
-[evidence page](0000_rendering_and_composition/evidence_and_acceptance.md) links
-each conflict and separates experiments from acceptance requirements.
+Open owner questions live in [OWNER_QUESTIONS.md](../../OWNER_QUESTIONS.md).
+The accepted contracts keep row splitting internal, keep command and resource
+backing charged to the original allocator, and keep derived caches inside the
+renderer's bounded memory with no cross-frame residency promise. The
+[evidence page](0000_rendering_and_composition/evidence_and_acceptance.md) lists
+conflicts and separates lab experiments from acceptance bars.
 
-Acceptance records the chosen rules in their specification owners and updates
-affected machine-readable contracts and design chapters. Material not accepted
-remains proposed. Incorporated or superseded proposal text is removed, with Git
-retaining its history.
+When accepted, rules move into their specs, machine-readable contracts, and
+design docs; anything unaccepted stays proposed. Once superseded or merged,
+delete the proposal text (Git keeps history).

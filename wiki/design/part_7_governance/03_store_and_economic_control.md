@@ -1,14 +1,14 @@
 # Chapter 03: Distribution & Revocation
 
-> Who may let an app run, and who may stop it. The answer, mechanically, is the host chain: you can see or kill only what you host. A store recommends, warns, and curates its own shelf. The machine owner decides what runs and what dies. Commercial policy is out of scope.
+> Who may let an app run, and who may stop it. Mechanically, the host chain decides: you can see or kill only what you host. A store recommends, warns, and curates its own shelf; the machine owner decides what runs and what dies. Commercial policy is out of scope.
 
 ## The Legacy Model
 
-Legacy "can this run?" is answered by provenance, not behavior. A signature says who shipped a binary, not what it does. After that comes a trust-on-first-use prompt, an antivirus heuristic, and, once installed, almost no ongoing handle. Revocation is weak: a certificate revocation list clients may never consult, or a kill-bit that needs the program to phone home. And because the store is the mandatory single gate, one company holds both buttons, let it run and remotely kill it, for every machine. That is exactly what produces the walled garden and the delist-equals-dead power.
+Legacy OSes answer "can this run?" using provenance instead of behavior. A signature identifies who shipped a binary, not what it does. After that come a trust-on-first-use prompt, an antivirus heuristic, and almost no ongoing control once installed. Revocation is weak: a certificate revocation list clients may ignore, or a kill-bit that works only if the program phones home. And because one store acts as the mandatory gate, one company holds both buttons (let it run and remotely kill it) for every machine. That produces the walled garden and delist-equals-dead power.
 
 ## The Cathedral Model
 
-Admission and revocation are not a store subsystem. They fall out of two primitives already in the system, the **host chain** and capabilities, so this chapter is thin by design.
+Admission and revocation are not a store subsystem. Both fall directly out of two existing primitives, the **host chain** and capabilities, so this chapter is intentionally thin.
 
 ### Kill and visibility both follow the host chain
 
@@ -16,53 +16,53 @@ The one rule:
 
 > *X may see or kill Y iff X is in Y's host chain* (X hosts Y, transitively).
 
-A Matrix sees and kills only its own children. To reach anything outside, it sends a request up to its host, which honors or refuses it through a held capability. The root sees and kills the whole tree because it hosts everything transitively, which gives the owner a nested task tree to inspect. A child that forwards a query upward only ever gets back what its host chooses to hand it, so seeing "beyond the Matrix" is cooperative disclosure by the parent, never a breach. It cannot be forced.
+A Matrix sees and kills only its own children. To reach anything outside, it sends a request up to its host, which honors or refuses it through a held capability. Root sees and kills the whole tree because it transitively hosts everything, giving the owner a nested task tree to inspect. A child querying upward gets only what its host chooses to return, so seeing "beyond the Matrix" is cooperative disclosure by a parent, never a forced breach.
 
-"Kill" is concrete: stop the running instances (the supervisor tears the tasks down, [[service_activation]]) and revoke the capabilities they held (an authority-graph operation, [[capability_lifecycle]]), so a restart cannot restore what was withdrawn.
+"Kill" means two concrete steps: the supervisor stops the running instances ([[service_activation]]) and the authority graph revokes every capability they held ([[capability_lifecycle]]), so restarting the app cannot regain withdrawn authority.
 
 ### A store kills only what it hosts
 
-"Can the store kill it?" is not a special question. It is the host-chain rule. If the store launched the app into a store-owned Matrix (the **Steam model**, where Steam runs your game as its child), the store is in the host chain and may kill it, like any host. If you merely installed from a store and run the app in your own realm, the store is not in the host chain and cannot touch it. It can de-list the app from its own catalog, its shelf, so new users cannot get it there, while installed copies are untouched and other sources unaffected. It can publish an advisory ("this version is malicious"), and you, or a policy you opted into, choose whether to act on it. There is no delist-equals-dead and no remote kill of your sovereign realm. The monopoly is structurally absent, because there is no mandatory single host-of-everything.
+"Can the store kill it?" follows the same host-chain rule. If a store launches an app inside a store-owned Matrix (the **Steam model**, where Steam runs your game as its child), the store sits in the host chain and can kill it like any host. If you merely installed the app from a store and run it in your own realm, the store is not in the host chain and cannot touch it. It can delist the app from its own catalog so new users cannot fetch it there, leaving installed copies and other sources untouched. It can publish an advisory ("this version is malicious"), and you, or a policy you opted into, decide whether to act. There is no delist-equals-dead and no remote kill over your sovereign realm. With no mandatory single host-of-everything, the walled-garden monopoly cannot form.
 
 ### Admission is a mechanical, sovereign gate
 
-Because a package is proof-carrying ([[package_system]]), admission is a cheap re-check of the declared contract: the capability manifest against policy, the reach ceilings, the proof certs (de-Bruijn cheap, since proving happened at build), and the provenance binding. It runs once at install, not per run. The gate is held by the machine owner, layered by an org ceiling over the work realm ([[configuration_and_policy]], [[multi_user_and_org_control]]). A store is a provider of attested packages, not the mandatory gate. That single choice, admission authority being sovereign rather than central, is what prevents the walled-garden monopoly, and it is the only "economic" decision here. Commercial terms (revenue splits, curation as a business) are out of scope.
+Because packages carry proofs ([[package_system]]), admission is a cheap mechanical check of the declared contract: compare the capability manifest against policy, check reach ceilings, re-verify the proof certs (de-Bruijn cheap since proving happened at build time), and verify provenance. It runs once at install, not per run. The machine owner holds the gate, with an optional org ceiling over the work realm ([[configuration_and_policy]], [[multi_user_and_org_control]]). A store supplies attested packages; it is never the mandatory gate. Keeping admission sovereign rather than central prevents the walled-garden monopoly, the only "economic" decision in scope here. Commercial terms (revenue splits, curation as a business) are out of scope.
 
 ### Re-evaluation after admission
 
-Continuous re-evaluation of a running component is the live reach ceiling doing the work. A tightened policy clamps the component's authority ([[configuration_and_policy]]). The admission gate is not re-run. Revocation mid-migration is clean because migration is an atomic transaction ([[package_system]]).
+Running components need no second admission check: live reach ceilings handle ongoing policy changes. Tightening a policy clamps the component's authority immediately ([[configuration_and_policy]]), and revoking authority mid-migration stays clean because migrations run as atomic transactions ([[package_system]]).
 
 ## The one thing that does not derive: trusting the advisory
 
-Everything mechanical falls out of the host chain plus capabilities. The single residual is the information layer: is this app actually evil? Acting on that verdict is derived, since kill follows the host chain. Believing it, meaning trusting "this app is spyware" and its source, is the first-pin / trust-bootstrap problem, and it sits in the security bucket with every other cold-trust question. A store, a security vendor, the community, or your org may each publish an advisory. Which sources you trust and whether to auto-act is your opt-in policy, and grounding that trust is the keystone that remains open.
+Everything mechanical falls out of the host chain and capabilities. One hard piece remains at the information layer: is this app actually malicious? Acting on that verdict is already solved (kill follows the host chain), but deciding to believe "this app is spyware" and trusting its publisher is the cold-trust / first-pin problem shared across security. A store, security vendor, community, or org may each publish advisories. Your opt-in policy decides which sources you trust and whether to auto-act; grounding that initial trust remains open.
 
-The rest of Part 7 governance is the same shape: the host chain, capabilities, and the authority graph applied to a new noun. These chapters are thin by design, and that they derive without new primitives is evidence the primitives are complete.
+The rest of Part 7 follows the same shape: apply the host chain, capabilities, and the authority graph to a new domain. These chapters stay thin because the core primitives already do the work.
 
 ## Concerns & Design Space
 
-- **Admission is a re-check, not a review.** The gate mechanically re-verifies the manifest, reach ceilings, and proof certs against policy before first run. No human source review, and cheap enough to sit at install.
-- **Admission authority is sovereign.** The machine owner holds the gate. The org holds a scoped ceiling over the work realm. A store is a provider, never the mandatory gate, so no single party can be the walled-garden bottleneck.
-- **Kill is stop plus revoke, along the host chain.** Stop the instances (supervisor) and withdraw the grants (authority graph). Who may do it is host-chain membership.
-- **Revocation cost.** Lazy by default (an O(1) generation bump, then failure on next authority use) plus active teardown for the kill case. The same machinery as any capability ([[capability_lifecycle]]).
-- **Staged rollout & health.** A new version reaches a subset first, and health is observed before wider admission ([[updates_and_hot_swap]]).
-- **Advisories are information, not enforcement.** Anyone may publish "this app is evil". Acting is the owner's policy. Trusting the source is the open first-pin question.
-- **Zero value.** A zero capability manifest passes the gate trivially and runs fully sandboxed. It is the least-privilege baseline every other component is measured against ([[omega_substrate]]).
+- **Admission is a re-check, not a review.** Before first run, the gate mechanically re-verifies the manifest, reach ceilings, and proof certs against policy: no human source review, and fast enough to run at install.
+- **Admission authority is sovereign.** The machine owner holds the gate, and an org holds a scoped ceiling over the work realm. Stores supply packages rather than acting as a mandatory bottleneck.
+- **Kill is stop plus revoke, along the host chain.** The supervisor stops instances and the authority graph withdraws grants; host-chain membership decides who may trigger it.
+- **Revocation cost.** Lazy by default (an O(1) generation bump that fails on next use) plus active teardown for kills, using the same mechanism as any capability ([[capability_lifecycle]]).
+- **Staged rollout & health.** Roll new versions to a subset first and check health before wider admission ([[updates_and_hot_swap]]).
+- **Advisories are information, not enforcement.** Anyone may publish "this app is evil"; the owner's policy decides whether to act, while trusting the source stays the open first-pin question.
+- **Zero value.** A zero capability manifest passes the gate trivially and runs fully sandboxed, setting the least-privilege baseline against which every other component is measured ([[omega_substrate]]).
 
 ## Key Questions
 
-- What does the gate check, and how fast is it? A mechanical re-check of the manifest against policy, the reach ceilings, the re-verified proof certs, and the provenance. Cheap because it re-checks rather than re-proves, and run once at install.
-- Is revocation eager or lazy? Lazy by default, an O(1) bump and failure on next use, with active teardown for the kill case ([[capability_lifecycle]]).
-- How is kill-switch abuse prevented? Kill authority is host-chain membership, so a remote store can kill only what it hosts (the Steam model) and never your sovereign realm. It holds advisories and shelf-withdrawal. You hold the kill.
+- What does the gate check, and how fast is it? Once at install, it mechanically checks the manifest against policy, reach ceilings, proof certs, and provenance. It stays cheap because it re-checks rather than re-proves.
+- Is revocation eager or lazy? Lazy by default (O(1) generation bump, failure on next use), with active teardown for kills ([[capability_lifecycle]]).
+- How is kill-switch abuse prevented? Host-chain membership bounds kill authority: a store kills only what it hosts (the Steam model), never your sovereign realm. It holds advisories and shelf delisting; you hold the kill.
 
 ## Omega Leverage
 
-- Capability manifests plus proof artifacts make admission a mechanical check over the package's own contract, not a trust heuristic.
-- The authority graph makes revocation a real operation. The system knows every grant a component holds, so a kill withdraws all of them.
-- Effect ceilings plus authority-flow reports are the exact artifacts the admission policy evaluates.
+- Capability manifests and proof artifacts turn admission into a mechanical check over the package's contract rather than a trust heuristic.
+- Because the authority graph tracks every grant a component holds, a kill withdraws all of them.
+- Effect ceilings and authority-flow reports give the admission policy exact inputs to evaluate.
 
 ## Open Questions
 
-- Trusting an "app is evil" advisory. Acting is derived (a host-chain kill). Grounding trust in the claim's source is the first-pin / trust-bootstrap keystone, held in the security bucket.
+- Trusting an "app is evil" advisory. Acting on it is a host-chain kill, but grounding trust in the source remains the open first-pin / trust-bootstrap problem.
 
 ## Related
 - [[package_system]] — the proof-carrying package the gate evaluates.

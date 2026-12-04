@@ -1,101 +1,103 @@
 # Chapter 02: Media & Graphics
 
 The accepted [presentation contract](../../spec/human_surface/rendering.md)
-owns placement, rendering demand, scoped fullscreen and backend-independent image
-forwarding/completion boundaries, optional bounded drawing and prepared glyph
-rasterization alongside completed images. Concrete GPU mechanisms, drawing
-encodings and internal renderer cache policy below remain design work, not device guarantees.
+defines surface placement, render demand, scoped fullscreen, backend-independent
+image forwarding and completion, optional bounded drawing, and prepared glyph
+rasterization alongside completed images. Concrete GPU paths, drawing encodings,
+and internal renderer cache policies below remain design work, not device
+guarantees.
 
 > The low-level pipeline beneath the window manager: display server, GPU, decode, and audio. Each is capability-gated and kept narrow, because graphics stacks are historically a major source of OS complexity and instability.
 
 ## The Legacy Model
 
-The media stack is the least-contained part of a legacy OS. GPU access means a giant, vendor-specific userspace driver mapped into the app with broad DMA reach. Video decode and audio mixing run through sprawling frameworks (VA-API, V4L2, PulseAudio, PipeWire, DRM-KMS), each with its own ad hoc permission model. Screen capture is frequently all-or-nothing. DRM and content protection drag in opaque, attestation-hungry blobs. The result is enormous attack surface, poor isolation between apps sharing the GPU, and a pipeline so complex that clean-slate OS projects routinely founder trying to reimplement it.
+The media stack is the least-contained part of a legacy OS. GPU access means mapping a massive, vendor-specific userspace driver with broad DMA reach straight into the app. Video decode and audio mixing run through sprawling frameworks (VA-API, V4L2, PulseAudio, PipeWire, DRM-KMS), each with its own ad hoc permission rules. Screen capture is often all-or-nothing, and DRM pulls in opaque, attestation-hungry blobs. The result is an enormous attack surface, weak isolation between apps sharing a GPU, and a stack so complex that clean-slate OS projects routinely stall trying to rebuild it.
 
 ## The Cathedral Model
 
-Every media facility is a capability-gated device-service boundary over a defined pipeline, and the first target is narrow: enough to play video, render UI, and mix audio on one class of device, not a universal graphics platform on day one. The display server and compositor pipeline here sits beneath the window management of [[windowing_and_compositor]]. This chapter owns the bytes-and-frames layer; that chapter owns windows and trust. GPU, decode, and screen capture are all held capabilities, never ambient. An app renders because it holds a rendering capability, and it captures the screen because it holds a capture capability, which is rare and attributed.
+Every media service sits behind a capability-gated device boundary with a narrow first target: enough to play video, draw UI, and mix audio on one class of hardware—not a universal graphics platform on day one. This pipeline sits below [[windowing_and_compositor]]; this chapter owns bytes and frames while that chapter owns windows and trust. GPU access, video decode, and screen capture are all held capabilities, never ambient. An app renders only because it holds a rendering capability, and captures the screen only with a rare, attributed capture capability.
 
-The discipline is to say no early. Pick one GPU path, one decode path, and one audio graph for the initial target. Gate each behind a capability. Route everything through the driver model ([[driver_model]]) so the untrusted vendor blob is isolated rather than mapped into apps.
+The rule is to say no early. Pick one GPU path, one decode path, and one audio graph for the first target, gate each behind a capability, and route everything through [[driver_model]] so untrusted vendor code stays isolated instead of mapped into apps.
 
 The [rendering and composition proposal](../../proposals/0000_rendering_and_composition.md)
-develops the scene, resource and execution split beneath window management. Start
-there for retained drawing commands, image backing, leases, budgets and the
-software-to-GPU boundary. These remain candidate mechanisms, not a platform ABI.
+explores how scenes, pixel resources, and execution split beneath window
+management—including retained drawing commands, image backing, leases, budgets,
+and the software-to-GPU handoff. Those remain candidate designs, not a platform
+ABI.
 
 ## Why the GPU is the minimized concern
 
-GPUs are the least standardized hardware in the machine, which is why they sit at the edge of the design rather than the center. The pain has two separable sources, and only one of them is the OS's to solve.
+GPUs are the least standardized hardware in the machine, so they sit at the edge of the design rather than the center. The difficulty has two distinct causes, and the OS can solve only one.
 
-The first is vendor opacity. A discrete GPU's command interface and instruction set are undocumented and change every hardware generation. The driver is millions of lines of closed vendor code. It includes a runtime compiler that turns shader bytecode (SPIR-V, PTX) into the GPU's secret instruction set and then runs that untrusted shader code on a separate processor. Standardization exists at the API level (Vulkan, SPIR-V, Metal) but not at the hardware level, so the layer the OS must drive stays proprietary. This is the opposite of the small, known, capability-confined driver the driver model wants, and it is why a clean GPU driver is not something an OS project can sit down and write.
+First is vendor opacity. A discrete GPU's command format and instruction set are undocumented and change every generation. The driver is millions of lines of closed vendor code, including a runtime compiler that turns shaders (SPIR-V, PTX) into secret machine code and runs untrusted shaders on a separate processor. APIs are standardized (Vulkan, SPIR-V, Metal), not hardware, so what the OS must drive stays proprietary. That clashes with the small, capability-confined driver model and explains why an OS project cannot simply write a clean GPU driver from scratch.
 
-The second is hardware hardness, opaque or not. A GPU is a bus-master DMA engine that reaches all of system memory without an IOMMU. Its preemption is coarse, so a long-running kernel can hog the device between submissions. Context isolation between clients has historically leaked video memory. Virtualization, the synthetic-device path from [[driver_model]], is the hardest nesting case there is, and it is vendor-locked where it exists at all.
+Second is hardware behavior, open or closed. A GPU is a bus-master DMA engine that reaches all system memory unless an IOMMU confines it. Preemption is coarse, so a long kernel can hog the device between submissions. Context isolation between clients has repeatedly leaked video memory, and GPU virtualization—the synthetic-device path from [[driver_model]]—is the hardest nesting case and often vendor-locked.
 
-The stance is to treat the heavy GPU as a large opaque boundary provider behind the hardware-isolation wall, on the application side of the two-walls model in [[kernel_architecture]]. It is confined by the IOMMU, by capabilities over which clients it serves and which memory it may touch, and by a scheduling budget, but it is not proven. It is the canonical big foreign blob the OS walls off rather than verifies, the same treatment a C++ binary gets. This also fits how GPU drivers are already built: mostly in userspace (the Mesa or vendor userspace stack) with a smaller kernel piece for command submission, memory management, and modesetting, which matches the user-mode-driver preference in [[driver_model]].
+Cathedral treats the heavy GPU as an opaque boundary provider behind the hardware-isolation wall on the application side of [[kernel_architecture]]'s two-walls model. The OS confines it with an IOMMU, capabilities limiting which clients it serves and which memory it touches, and a scheduling budget—without pretending to prove it. It gets the same quarantine as any large foreign C++ binary. That matches modern GPU drivers anyway: most of the stack lives in userspace (Mesa or vendor code), with a smaller kernel driver handling command submission, memory management, and modesetting, fitting [[driver_model]]'s user-mode preference.
 
-The useful separation is between the display controller and the render engine. Getting the compositor's framebuffer onto the screen is scanout and modesetting, a far simpler and more separable job than the 3D and compute engine, and it can be driven by a comparatively clean display-controller driver. A working composited desktop then needs only scanout plus CPU or software rendering, with the heavy GPU as an optional, confined accelerator that graphics, compute, and ML clients reach through a budget. That decouples "the system boots and shows a trustworthy UI" from "the full GPU stack works". The compositor and its trusted path must never depend on the messiest component in the machine.
+The key split is between the display controller and the render engine. Scanning out the compositor's framebuffer and setting display modes is far simpler than running a 3D and compute engine, and needs only a relatively clean display-controller driver. A working composited desktop therefore needs only scanout plus CPU rendering, keeping the heavy GPU as an optional, confined accelerator reached through a budget by graphics, compute, and ML clients. That separates "the system boots and shows a trustworthy UI" from "the full GPU stack works". The compositor and trusted path must never depend on the messiest component in the machine.
 
-Cathedral cannot prove the vendor's shader compiler, cannot make coarse hardware preemption schedule fairly, and cannot dissolve the opacity. A clean GPU answer is partly a hardware-control decision, targeting a documented or open GPU. That is a hardware-strategy question this design stays out of.
+Cathedral cannot prove a vendor shader compiler, make coarse hardware preemption fair, or open closed hardware. Getting a truly clean GPU stack is partly a hardware-selection decision (targeting a documented or open GPU), which sits outside this OS design.
 
 ## Text and fonts
 
-The owner accepted optional platform drawing alongside completed images on
-2026-10-25; see [drawing and image submission](../../spec/human_surface/rendering.md#drawing-commands-and-completed-images).
-App libraries own shaping, layout and positioned glyph selection. Apps may
-rasterize their own images, or submit prepared glyphs and shapes for the platform
-renderer to draw. Custom engines retain the image path. File parsing/resource
-preparation stays isolated from final target writes; prepared inputs still need
-validation, work budgets and backing custody. The kernel interprets neither
-fonts nor drawing commands.
+On 2026-10-25 the owner accepted optional platform drawing alongside completed
+images; see [drawing and image submission](../../spec/human_surface/rendering.md#drawing-commands-and-completed-images).
+App libraries own shaping, layout, and glyph selection. Apps can either
+rasterize their own images or submit prepared glyphs and shapes for the platform
+renderer to draw, while custom engines keep the image path. File parsing and
+resource preparation stay isolated from writing the final output, though
+prepared inputs still require validation, work budgets, and clear backing
+ownership. The kernel interprets neither fonts nor drawing commands.
 
-Glyph drawing does not implicitly publish source strings or grant accessibility
-or capture rights. The annotation mechanisms below remain a separate design.
+Drawing glyphs does not publish source strings or grant accessibility or capture
+rights. The annotation design below is separate.
 
-The text stack is a possible producer of separately authorized **text-run annotations**: ordinary records under a selected wire codec carrying the source string, visibility, and run and ordering ids. The proposed records are retained: a run is announced once, updated when its string changes, and removed when it dies. This can avoid retransmitting unchanged text each frame; it does not make storage, geometry queries or access checks free.
+The text stack can optionally produce separately authorized **text-run annotations**: wire records carrying the source string, visibility, and run and ordering IDs. Runs are retained—announced once, updated when text changes, and removed when gone. That avoids resending unchanged text every frame, though storage, geometry queries, and access checks are still not free.
 
-Geometry is pulled, never pushed. "Where is this run right now" is a query the renderer answers from the transforms it already holds, and the answer is what the draw call computed, not screen boxes. The general form of that answer is per-cluster placement: every glyph cluster with its own position and orientation. That is exactly the data any layout produces in order to draw at all, so text on an arc or along a path answers as naturally as a flat label. A run whose clusters share one plane collapses to the compact form, the string plus a single transform of its line box. That is the common case, an optimization rather than the model. Only text whose final geometry never exists CPU-side (warped in a shader after submission) falls back to a coarse hull with an approximate flag, and the pixel tier supplies exact geometry if anyone needs it. For reading, the string and rough location were always the payload.
+Geometry is pulled, never pushed. When asked "Where is this run right now", the renderer answers from the transforms it already holds—the same layout data it used to draw, not guessed screen boxes. In general, each glyph cluster reports its own position and orientation, so curved or path-aligned text works as naturally as a flat label. Runs lying on one plane collapse to a compact optimization: the string plus one transform for its line box. Only text warped on the GPU after submission falls back to a coarse hull with an approximate flag, leaving the pixel tier to supply exact bounds if needed. For reading, the string and rough location are the main payload anyway.
 
-The OS owns the schema, not the library. The standard text crate emits by default as a byproduct of rendering, so the annotation cannot drift from the pixels it describes. A custom stack (a game engine's own font pipeline, text projected onto a 3D surface) emits the same schema if it wants its text legible. The renderer already holds the string and the transform, so emission is cheap and voluntary. Secure text entry emits nothing: a masked field never produces a run, so the secret is absent from the annotation stream rather than guarded inside it. The compositor brokers annotations without interpreting them. Who may read them, and the tiers above text runs, live in [[windowing_and_compositor]]. The record shape and emission mechanism here are a sketch, not a specification. The commitments are opt-in, one standardized schema, retained rather than streamed, and geometry answered on request.
+The OS owns the annotation schema, not one blessed library. The default text crate emits annotations automatically during rendering so text cannot drift from pixels. Custom stacks—a game engine's font pipeline or text on a 3D surface—can emit the same schema if they want legibility; because the renderer already has the string and transform, emission is cheap and optional. Secure text entry emits nothing at all, keeping secrets out of the annotation stream instead of filtering them later. The compositor brokers annotations without interpreting them; permissions and higher tiers live in [[windowing_and_compositor]]. The exact record layout here is a sketch, not a spec—the commitments are opt-in emission, one shared schema, retained state, and on-demand geometry.
 
-Fonts and locale data are content-addressed shared assets ([[filesystem_as_database]]), not a special subsystem. The system ships a core UI font plus a broad Unicode coverage floor, open-licensed, with large scripts and emoji as on-demand content-addressed packs. The chrome pins its own fonts by hash so the trusted path always renders. An app declares the fonts it renders in by hash, so the system set is a dedup cache and a coverage floor rather than an ambient dependency. A font the system already holds is shared for free, one it does not is shipped by the app, and either way the result is reproducible. This is why shipping fonts does not reintroduce the implicit-host-dependency problem that realms otherwise kill.
+Fonts and locale data are content-addressed shared assets ([[filesystem_as_database]]), not a special subsystem. The system ships an open-licensed core UI font and broad Unicode baseline, with large scripts and emoji as on-demand content-addressed packs. System chrome pins its fonts by hash so the trusted path always renders. Apps declare their fonts by hash too, turning the system font set into a deduplication cache and coverage floor instead of an ambient dependency: fonts the system already has are shared for free, missing ones ship with the app, and rendering stays reproducible without reviving implicit host dependencies.
 
-Installing a font adds it to the user's font collection in the user realm, discoverable by querying font-typed objects, and is never a write into the immutable system realm. Changing the system set is a versioned update or an org policy ([[multi_user_and_org_control]]) rather than a drop into a global folder. Parser containment depends on actual process/memory authority and validation, not on calling a library pure. Preparing resources outside the final target writer reduces that writer's input responsibilities; it does not prove a parser cannot compromise its own host.
+Installing a font adds it to the user's realm, discoverable by querying font-typed objects—never by writing into the immutable system realm. Changing the system set takes a versioned update or org policy ([[multi_user_and_org_control]]), not dropping files into a global folder. Keeping font parsing out of the final renderer narrows what the renderer must trust, though real containment still depends on process and memory isolation plus input validation—calling a parser pure never proves it cannot compromise its own host.
 
 ## Concerns & Design Space
 
-- **Display server / compositor pipeline.** The frame-composition and scanout layer beneath window management, and the boundary to GPU scanout hardware.
-- **GPU access.** Capability-gated command submission with isolation between principals sharing the device. No ambient DMA reach.
-- **Display controller vs render engine.** Scanout and modesetting are a separable, comparatively clean driver; the 3D and compute GPU is the opaque blob. A composited desktop can run on scanout plus software rendering, with the heavy GPU as an optional confined accelerator, so the trusted display path never depends on the vendor GPU stack.
-- **Video decode.** A capability over a decode-session provider, not a mapped library with the run of memory.
-- **Audio graph.** A routed graph of capability-held nodes. Mixing and capture are distinct and separately granted.
-- **DRM / content protection.** Quarantine the attestation blob behind a narrow boundary, and decide whether to support it at all in the first target.
-- **Screen capture.** A capability ([[capability_model]]) that is rare, attributed, and visibly indicated, never silent.
-- **Window isolation & input routing.** Defer to [[windowing_and_compositor]]. The pipeline must not leak one principal's frames or input to another.
-- **Accessibility & color management.** Both are full consumers of the pipeline. Accessibility needs a privileged but audited read path.
-- **Frame scheduling / GPU budget.** GPU time and frame deadlines are scheduled resources ([[scheduler_and_resources]]).
-- **Low-latency media & power-aware rendering.** Latency and energy are budgets, and rendering backs off under power policy ([[power_management]]).
-- **Zero value.** A zero decode or render session is the inert null-object ([[omega_substrate]] ZII). Submitting buffers to it is accepted and produces no output, so a zeroed session is a valid no-op pipeline that drains cleanly rather than faulting, and it never maps the vendor blob or touches real device memory.
+- **Display server / compositor pipeline.** Frame composition, scanout, and the boundary to display hardware beneath window management.
+- **GPU access.** Capability-gated command submission with isolation between principals sharing the device and no ambient DMA.
+- **Display controller vs render engine.** Scanout and modesetting use a relatively clean driver while the 3D/compute GPU stays an opaque, optional, confined accelerator, so the trusted display path never depends on the vendor GPU stack.
+- **Video decode.** A capability over a decode-session provider, never a mapped library with broad memory access.
+- **Audio graph.** A routed graph of capability-held nodes where mixing and capture are granted separately.
+- **DRM / content protection.** Quarantine any attestation blob behind a narrow boundary, and decide whether the first target supports it at all.
+- **Screen capture.** A rare, attributed capability ([[capability_model]]) with a visible indicator, never silent.
+- **Window isolation & input routing.** Owned by [[windowing_and_compositor]]; the pipeline must never leak one principal's frames or input to another.
+- **Accessibility & color management.** First-class pipeline consumers; accessibility gets a privileged, audited read path.
+- **Frame scheduling / GPU budget.** Frame deadlines and GPU time are scheduled resources ([[scheduler_and_resources]]).
+- **Low-latency media & power-aware rendering.** Latency and energy are explicit budgets, and rendering backs off under power policy ([[power_management]]).
+- **Zero value.** A zero decode or render session is an inert null object ([[omega_substrate]] ZII): submitted buffers succeed with no output, draining cleanly without faulting, mapping vendor blobs, or touching device memory.
 
 ## Key Questions
 
-- What is the single narrow GPU, decode, and audio target for the first device, and what is out of scope?
-- How is the untrusted vendor GPU and decode driver isolated so a bug there does not become app or kernel compromise ([[driver_model]])?
-- How is screen capture surfaced as a capability with an unspoofable in-use indicator?
-- How do frame deadlines and GPU budget integrate with the general scheduler rather than living in a private real-time silo?
+- What single narrow GPU, decode, and audio path defines the first target device, and what stays out of scope?
+- How does [[driver_model]] isolate untrusted vendor GPU and decode drivers so a driver bug cannot compromise apps or the kernel?
+- How does screen capture expose an unspoofable in-use indicator?
+- How do frame deadlines and GPU budgets fit into the general scheduler instead of a separate real-time silo?
 
 ## Omega Leverage
 
-- GPU, decode, capture, and audio are capabilities plus reach to their boundary services, audited on the same axes as any other boundary ([capabilities & effects](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
-- The pipeline is a set of boundary providers wrapping firmware and vendor code, so the audited edge is visible.
-- Decode and render sessions are machines with states ([machines](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_3_machines.md)): configured → running → flushing → drained.
-- Frame and audio buffer descriptors crossing a boundary use ordinary numbered schemas and selected layout and codec policies ([wire protocols](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#wire-protocols)).
-- Omega gives no GPU memory-isolation model for shared devices. That isolation guarantee is a Cathedral plus hardware obligation.
+- GPU, decode, capture, and audio are capabilities plus service reach, audited on the same axes as every other boundary ([capabilities & effects](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
+- The pipeline wraps firmware and vendor drivers as explicit boundary providers, keeping the audited edge visible.
+- Decode and render sessions map cleanly to state machines ([machines](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_3_machines.md)): configured → running → flushing → drained.
+- Frame and audio buffer descriptors cross boundaries using numbered wire schemas and codecs ([wire protocols](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#wire-protocols)).
+- Omega does not provide GPU memory isolation; Cathedral and hardware mechanisms (such as the IOMMU) enforce that boundary.
 
 ## Open Questions
 
-- Is a clean capability model achievable over today's monolithic vendor GPU stacks, or does the first target need a simpler or software path until drivers cooperate?
-- Does Cathedral support hardware DRM at all in v1, given the trust it demands?
-- Can the display controller be driven cleanly enough that the compositor and its trusted path never depend on the heavy GPU stack, even when no accelerated GPU driver is present?
+- Can today's monolithic vendor GPU stacks support a clean capability boundary, or does the first target need a simpler or software path until drivers cooperate?
+- Should Cathedral support hardware DRM in v1, given the trust it demands?
+- Can we drive the display controller cleanly enough that the compositor and trusted path never depend on the heavy GPU stack, even without an accelerated driver?
 
 ## Related
 - [[windowing_and_compositor]] — window management above this pipeline.

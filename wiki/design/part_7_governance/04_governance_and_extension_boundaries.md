@@ -1,14 +1,14 @@
 # Chapter 04: Governance & Extension Boundaries
 
-> The decision of what can be replaced: developers build inside stable contracts. They cannot redefine what an app, service, driver, or component *means*.
+> What you can replace and what you cannot: developers build inside stable contracts, without redefining what an app, service, driver, or component *means*.
 
 ## The Legacy Model
 
-Legacy systems answer "what is replaceable" by accident, not by design. Linux is the cautionary tale. The package manager, init and service manager, display stack, filesystem semantics, and even the C library are all forkable at the platform level, so the "platform" is really N mutually incompatible variants. Forking the core contracts this way destroys any single-contract guarantee: a component built against one variant cannot be assumed to run on another. The opposite legacy failure, a locked monolith, forbids the good extensibility too. You cannot add a driver or a service without vendor blessing. Neither system ever drew a principled line between extending inside a contract and redefining the contract.
+Legacy OSes decide "what is replaceable" by accident. Linux shows the cost: the package manager, init and service manager, display stack, filesystem semantics, and even the C library can all be forked at the platform level, splitting the "platform" into N incompatible variants. A component built for one variant cannot assume it will run on another. Locked monoliths fail the other way by blocking useful extensibility: you cannot add a driver or service without vendor approval. Neither approach drew a clear line between extending inside a contract and redefining the contract itself.
 
 ## The Cathedral Model
 
-Cathedral fixes what can be replaced up front, as a design decision rather than an accident. Some extension points are too load-bearing to open, because forking them forks the meaning of the platform:
+Cathedral fixes up front what can be replaced. Seven load-bearing contracts stay closed because forking them splits what the platform means:
 
 - the package manager and install model ([[package_system]])
 - the UI toolkit and compositor contract
@@ -18,67 +18,67 @@ Cathedral fixes what can be replaced up front, as a design decision rather than 
 - the IPC protocol model
 - filesystem semantics
 
-If these are forkable at the platform level, the core contracts fragment into mutually incompatible variants and Cathedral stops being one system. The rule:
+Forking these at the platform level fragments Cathedral into incompatible variants. The rule:
 
 > Developers can build apps, services, drivers, and components. They cannot redefine what an app, service, driver, or component *means*.
 
-Extensibility happens inside stable contracts. A driver is wildly flexible in what hardware it speaks to and fully rigid in what a driver is and how it binds authority. This is the same non-goal the vision commits to, that Cathedral is not infinitely forkable ([[vision_and_non_goals]]), and the same contract the store leans on to keep certification meaningful ([[store_and_economic_control]]).
+Extensibility happens inside stable contracts. A driver can talk to any hardware, but what a driver is and how it binds authority stays fixed. This matches the vision's commitment against infinite forkability ([[vision_and_non_goals]]) and gives store certification a stable target ([[store_and_economic_control]]).
 
 ## The decided mechanism
 
-"What can be replaced" sorts into three tiers by one question: does anything else interoperate through you?
+"What can be replaced" splits into three tiers based on one question: does anything else interoperate through you?
 
 ### Tier 1: frozen semantics, the platform ABI
 
-Tier 1 is the contract everything is written against, served by root and the trusted core: the **capability model semantics** (what a capability is; delegation, attenuation, revocation, arena behavior), the **component/Matrix model** (what a component is; the manifest shape; start and lifecycle; host-chain semantics), the **IPC primitive** (shared region plus endpoints plus ordinary numbered protocol schemas and selected codecs), the **realm/filesystem semantics** (object model, CoW commit, sealing), the **package unit** (closure plus manifest), the **compositor/seat contract**, the **driver contract**, and the **checker's admission requirements**.
+Root and the trusted core serve Tier 1, the contracts everything builds against: **capability model semantics** (delegation, attenuation, revocation, arena behavior), the **component/Matrix model** (manifest shape, startup, lifecycle, host-chain rules), the **IPC primitive** (shared regions, endpoints, numbered protocol schemas, and selected codecs), **realm/filesystem semantics** (object model, CoW commits, sealing), the **package unit** (closure plus manifest), the **compositor/seat contract**, the **driver contract**, and the **checker's admission requirements**.
 
-These are singular and stable the way the Win32 or Linux syscall ABI is stable. This is the anti-fragmentation commitment. The legacy failure being avoided is the Linux userland disease: N competing incompatible implementations of core interfaces (init systems, display protocols, package formats) until "runs on Linux" means nothing and apps target distros.
+These stay singular and stable the way the Win32 or Linux syscall ABI does, avoiding Linux's userland fragmentation, where competing init systems, display protocols, and package formats make "runs on Linux" meaningless and force apps to target distros.
 
-Frozen semantics evolve only by the versioned-interface discipline (support N and N+1, migrate), never by in-place redefinition. A contract's identity is a content-hash, and a component's manifest declares which contract versions it targets. Compatibility is therefore ordinary dependency versioning, and there is no separate "fork detection" problem. A system either serves the contracts a component declares or it does not.
+Frozen contracts evolve only through versioned interfaces (support N and N+1, migrate), never by in-place redefinition. Each contract is identified by content hash, and each component manifest declares the contract versions it targets. Compatibility reduces to ordinary dependency versioning, leaving no separate "fork detection" problem: a system either serves the declared contracts or it does not.
 
 ### Tier 2: frozen contracts, open implementations
 
-Where components interoperate through an interface, the interface shape is fixed and the implementation swaps freely behind it. Drivers behind the driver contract, the compositor implementation behind the surface/seat protocol, the network stack, and stores are all this tier. This is ordinary provider replacement.
+When components interoperate across an interface, the interface stays fixed while implementations swap freely behind it. Drivers behind the driver contract, the compositor behind the surface/seat protocol, the network stack, and stores all sit here. This is ordinary provider replacement.
 
 ### Tier 3: frozen capability bundles, freely swappable binaries
 
-Most of the visible OS surface has no contract at all, because nothing calls into it. It is a leaf role defined purely by held authority. The file explorer is the canonical case. Its role is a capability bundle (enumerate-without-content-read, execute/launch, mint-open-with-by-gesture, [[human_permission_ux]]), and nothing is behind any ABI. Swap in any binary granted the same bundle and you get identical behavior, identical safety, and a blast radius bounded by the bundle itself. The shell, the login broker, the task manager, and the legibility agent are the same shape. This is the mechanism that makes no-blessed-apps work: a role defined by what it holds rather than what it serves is structurally un-blessable and trivially replaceable.
+Most of the visible OS has no interface contract at all because nothing calls into it; it is a leaf role defined purely by the capabilities it holds. The file explorer is the canonical case: it holds a capability bundle (enumerate-without-content-read, execute/launch, mint-open-with-by-gesture, [[human_permission_ux]]) with no ABI behind it. Swap in any binary holding the same bundle and you get identical behavior, identical safety, and the same bounded blast radius. The shell, login broker, task manager, and legibility agent work the same way. Defining a role by what it holds rather than what it serves makes no-blessed-apps work: nothing is privileged, and any leaf binary is trivially replaceable.
 
 ### Enforcement and the experimentation valve
 
-Enforcement is nothing new. The type system does half of it: to be a driver you implement the driver boundary contract, and there is no way to mint a new kind the system must learn, because kinds are the tier-1 shapes. The host chain does the other half: you cannot redefine a contract you do not serve, root serves the platform contracts to everyone, and nothing below root alters what root provides.
+Enforcement reuses existing rules. The type system handles half: writing a driver means implementing the driver boundary contract, and you cannot mint a new component kind because Tier 1 fixes the kinds. The host chain handles the other half: you cannot redefine a contract you do not serve. Root serves the platform contracts to everyone, and nothing below root can alter what root provides.
 
-The experimentation valve is your own Matrix. Inside it you synthesize whatever contracts you like for your children. That is contained redefinition, honoring the sandbox, and it forks nothing, because you only host your own subtree.
+Your own Matrix is the experimentation valve. Inside it, you can invent whatever contracts you like for your children. That redefinition stays sandboxed inside your subtree and forks nothing outside it.
 
-The consequence is that Cathedral can be radically customizable without fragmenting. Customization lives in tiers 2 and 3 (swap any implementation, re-grant any role), while platform identity lives in tier 1. Governance authority over the tier-1 contracts rests with whoever ships the OS, constrained by the versioning discipline: evolution is additive and migrated, never a rug-pull. Closed source makes the multi-steward question moot for now.
+Cathedral stays deeply customizable without fragmenting: customization lives in Tiers 2 and 3 (swap implementations, reassign roles), while platform identity stays fixed in Tier 1. Whoever ships the OS governs Tier 1, bound by versioned evolution: additive changes and migrations, never rug-pulls. While closed source, multi-steward governance does not arise.
 
 ## Concerns & Design Space
 
-- **Fixed vs. open, drawn on purpose.** A published list of which contracts are frozen (semantics) and which surfaces are open (behavior inside them), so the boundary is a design decision, not an emergent accident.
-- **Extension as implementation, not redefinition.** You implement the component contract, the driver contract, the protocol. You do not get to mint a new kind of thing the rest of the system must learn.
-- **Capability discipline for extensions.** Every extension point is itself governed by capabilities. "Register a driver" or "provide a service" is a held, reviewable authority ([[capability_model]]), not an ambient hook.
-- **Versioning the contracts.** Stable contracts still evolve. How they version without becoming a fork vector ([[versioned_state_and_migration]]).
+- **Fixed vs. open, drawn on purpose.** Publish which contracts stay frozen (semantics) and which surfaces stay open (implementations), making the boundary deliberate rather than accidental.
+- **Extension as implementation, not redefinition.** Developers implement the component contract, driver contract, and protocols; they cannot invent new kinds the rest of the system must learn.
+- **Capability gates on extensions.** Every extension point requires a capability: "Register a driver" or "provide a service" is a held, reviewable grant ([[capability_model]]), never an ambient hook.
+- **Versioning the contracts.** Evolve stable contracts through versioning without opening a path to forks ([[versioned_state_and_migration]]).
 - **Component model as the universal shape.** Apps, services, and drivers are all components: one meaning, many behaviors ([[component_model]]).
-- **Escape valves.** What controlled, sandboxed mechanism exists for real experimentation without it becoming a back door to redefinition.
+- **Escape valves.** Allow contained experimentation inside a sandbox without creating a back door to platform redefinition.
 
 ## Key Questions
 
-- Which contracts are frozen? The tier-1 list: capability semantics, component/Matrix model, IPC primitive, realm semantics, package unit, compositor/seat contract, driver contract, checker admission. The bar to change one is the versioned-interface discipline: additive, migrated, never redefined in place.
-- How do contracts evolve without de facto forks? Contracts are content-hashed and versioned, components declare targets in their manifests, and compatibility is ordinary dependency versioning.
-- Who holds governance authority? Whoever ships the OS holds tier 1, constrained by the versioning discipline so there are no rug-pulls.
-- Can extension be told from fork mechanically? There is nothing to detect. A component either implements the contracts it declares or it does not, "redefining a kind" fails to type-check, redefining root's contracts is impossible below root, and inside your own Matrix redefinition is contained and legitimate.
+- Which contracts are frozen? The Tier 1 list: capability semantics, component/Matrix model, IPC primitive, realm semantics, package unit, compositor/seat contract, driver contract, and checker admission. Changes must be additive and migrated through versioned interfaces, never redefined in place.
+- How do contracts evolve without de facto forks? Contracts carry content hashes and versions, components declare their targets in manifests, and compatibility reduces to dependency versioning.
+- Who holds governance authority? Whoever ships the OS governs Tier 1, constrained by versioned evolution so upgrades never pull the rug out.
+- Can extension be told from fork mechanically? Nothing needs detection: a component implements the contracts it declares or fails, "redefining a kind" fails to type-check, nothing below root can alter root's contracts, and redefinition inside your own Matrix is contained and legal.
 
 ## Omega Leverage
 
-- Boundaries and providers are where stable contracts live. An extension provides against a fixed boundary contract rather than inventing one ([capabilities & boundaries](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
+- Boundaries and providers anchor stable contracts: an extension implements a fixed boundary contract rather than inventing one ([capabilities & boundaries](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
 - Machines and states pin down what "an app" or "a driver" means as a checked lifecycle shape, so "redefining the meaning" fails to type-check ([machines](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_3_machines.md)).
-- Wire protocols make the IPC contract a language object that is implemented, not reinvented ([wire protocols](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#wire-protocols)).
-- Capability manifests make every extension's authority reviewable at the contract boundary before it is admitted.
-- What Omega may need to grow: a notion of frozen contract versus open implementation surface that tooling can enforce platform-wide.
+- Wire protocols make the IPC contract a language object that extensions implement rather than reinvent ([wire protocols](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#wire-protocols)).
+- Capability manifests make every extension's authority reviewable before admission.
+- What Omega may need to add: a platform-enforced distinction between frozen contracts and open implementation surfaces.
 
 ## Open Questions
 
-- The exact tier-1 contract versions and their content-hash discipline. These are pinned when the interfaces themselves are implemented, so this is an implementation-time task rather than an open design question.
+- Exact Tier 1 contract versions and content-hash rules. These get pinned when the interfaces are implemented, making this an implementation task rather than an open design question.
 
 ## Related
 - [[vision_and_non_goals]] — not infinitely forkable, by commitment.

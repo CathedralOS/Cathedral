@@ -1,71 +1,72 @@
 # Chapter 03: Naming & Discovery
 
-> A name resolves to authority, and a spoofed name steals it. Cathedral resolves to authority by unforgeable value, a capability or a content-hash or key, not by string. Names barely exist: the internals are nameless, local names are mundane, and the one hard case, a human-memorable global name for a stranger, is the network trust-bootstrap and belongs to the security work.
+> A name resolves to authority, and a spoofed name steals it. Cathedral resolves authority by unforgeable value—a capability, content hash, or key—not by string. Names barely exist: internals are nameless, local names are mundane, and the one hard case—a human-memorable global name for a stranger—is network trust bootstrap and belongs to security.
 
 ## Current storage boundary
 
 The [accepted storage contract](../../spec/storage/realms_and_objects.md)
-supersedes this chapter's blanket stable-ID claims for persisted file references:
-ordinary references use paths within a supplied authorized view, and rename or
-move may break them. Names and declared media types are hierarchy metadata;
-type indexes operate within metadata visibility. Stable persisted file IDs are
-deferred. A content hash identifies bytes but is not an access grant, and a
-scoped namespace alone does not eliminate misleading names or hostile updates.
-The broader identity and network proposals below are not a completed contract.
+overrides this chapter's broader claims about stable IDs for stored files.
+Ordinary file references use paths inside an authorized view, so renaming or
+moving a file can break them; stable persisted file IDs are deferred. Names and
+declared media types live in directory metadata, and type indexes only see
+metadata the caller is allowed to view. A content hash identifies bytes but is
+not an access grant, and a scoped namespace alone does not stop misleading names
+or hostile updates. The wider identity and network designs below are not yet a
+completed contract.
 
 ## The Legacy Model
 
-Naming in legacy systems is a dozen uncoordinated schemes that calcify into permanent compatibility constraints: filesystem paths, DNS names, D-Bus service names, device nodes, package names, usernames, MIME types, URL schemes, port numbers. Each was invented separately, and each has different uniqueness, ownership, and spoofing properties. None was designed as a security boundary, yet all of them resolve to authority. A path resolves to a file you may write, a service name to a process you will trust, a package name to code you will run. Homograph domains, dependency-confusion package names, and service-name hijacking are all the same bug: a name resolved to the wrong authority. And strings sit everywhere, resolved constantly at real compute cost, even where nothing human ever reads them.
+Legacy systems accumulate a dozen uncoordinated naming schemes that harden into permanent compatibility burdens: filesystem paths, DNS names, D-Bus service names, device nodes, package names, usernames, MIME types, URL schemes, and port numbers. Each grew separately with different uniqueness, ownership, and spoofing rules. None was designed as a security boundary, yet every one resolves to authority: a path to a writable file, a service name to a trusted process, a package name to runnable code. Homograph domains, dependency confusion, and service-name hijacking are all the same bug—a name resolving to the wrong authority. Meanwhile, the OS burns CPU repeatedly parsing strings that no human ever reads.
 
 ## The Cathedral Model
 
-Designation is by unforgeable value, not string. The value is either a **capability**, which designates by reference (you hold it, and there is no name), or a **content-hash or key**, which is a stable, unforgeable identity. The threat "what authority does an attacker gain by making me resolve their name instead of the intended one" mostly has no attack surface, because there is no string to resolve. You hold a capability, or you name a hash. Human-readable strings appear only where a human must read, type, or share something, and there they are aliases layered over the unforgeable identity, never the identity itself.
+Cathedral designates things by unforgeable value, not by string: either a **capability** held directly by reference (no name at all) or a **content hash or key** that supplies a stable, unforgeable identity. That removes most of the attack surface for "what authority does an attacker gain by making me resolve their name instead of the intended one", because there is no string lookup to hijack. Human-readable strings appear only where a person must read, type, or share them, acting as aliases layered over the unforgeable identity rather than the identity itself.
 
-The consequence is that naming is not a subsystem. It splits into three parts, and only the third is hard.
+As a result, naming is not one subsystem. It splits into three parts, and only the third is hard.
 
 ### 1. The internals are nameless
 
-Capabilities designate by reference ([[capability_model]]). You reach a service, object, or principal because you hold a capability to it, not because you resolved a string. Where a persistent identity is needed across reboot or machine, it is a content-hash or key: an app is its closure-hash or signing key, an object its content-address, a protocol its schema-hash, a principal its realm-key. The `com.vendor.app`, `service://…`, and `protocol://…/v3` strings people write are store and developer display labels over those unforgeable values, not names the OS resolves to authority. You never "resolve Spotify" at runtime. You hold the closure. The entire machine fabric has no names to spoof and none to resolve at cost.
+Capabilities designate by reference ([[capability_model]]). You call a service, open an object, or talk to a principal because you hold its capability, not because you looked up a string. Persistent identities across reboots or machines are content hashes or keys: an app is its closure hash or signing key, an object its content address, a protocol its schema hash, and a principal its realm key. Labels like `com.vendor.app`, `service://…`, and `protocol://…/v3` are display strings for stores and developers, never runtime authority lookups. You never "resolve Spotify" at runtime; you already hold the closure. Internal code has no names to spoof and pays no string-resolution cost.
 
 ### 2. Local names are mundane, scoped, and owned
 
-Human names do appear locally. A realm path is a chain of filenames, and an environment binds "default printer" or "default camera". These are local labels in a scoped, owned namespace. A realm path resolves to an object capability within your realm. An environment binding resolves within your per-principal resolution environment, which is the recursive provider of [[capability_model]]. There is no global-uniqueness question and no spoofing surface, because the namespace is yours. The only mechanics are boring: a separator convention, disallowed inside a name, and per-principal resolution so a host can decide what a name means for a child through split-horizon, fabricated, or blocked entries. The host is the authority for its children's namespace, which is the honor-the-sandbox rule applied to names. A path is a human-convenience traversal whose leaves are object capabilities. The names are labels on the edges, never the identity.
+Human names still exist locally: a realm path is a chain of filenames, and an environment binds "default printer" or "default camera". These live in scoped, owned namespaces. A realm path resolves to an object capability inside your realm; an environment binding resolves inside your per-principal environment (the recursive provider from [[capability_model]]). Because the namespace is yours, global uniqueness and name spoofing do not arise. All it needs is a path separator disallowed inside names and per-principal resolution so a host can give children split-horizon, synthetic, or blocked views. The host controls its children's namespace—honoring the sandbox for names just like everything else. Paths are human-friendly traversals whose leaves are object capabilities; names label edges, never identity.
 
 ### 3. Human-memorable global names are the one hard case, and they are the network problem
 
-The single place a name must resolve to authority you do not already hold, by something a human can type, remember, or share, is first contact with a stranger: a URL, a person's handle, a remote service. This, and only this, is naming as a security primitive (homograph, squatting, hijack), because here the string stands in for authority you have no prior reference to. It is not an OS naming system. It is the network trust-bootstrap, the **first-pin** problem, which sits in the security bucket and is explored in [[networking]] and [post_dns_resolution](../../speculation/post_dns_resolution.md). The self-certifying half is clear: a name that is a key resolves by authenticating end-to-end to that key, with no third party. The hard half, still open, is binding a human-memorable string to a key for a cold stranger. The theoretical direction floated for the "reference a known remote endpoint" case is an untrusted distributed hash table of public keys, recorded as a possible approach, not a near-term commitment.
+The only place a human-memorable string must resolve to authority you do not already hold is first contact with a stranger: a URL, a person's handle, or a remote service. Only here is naming a real security problem (homographs, squatting, hijacking), because the string stands in for unverified authority. That is not an OS naming subsystem—it is network trust bootstrap, the **first-pin** problem explored in [[networking]] and [post_dns_resolution](../../speculation/post_dns_resolution.md). The self-certifying half is straightforward: a name that is a key authenticates end-to-end to that key with no middleman. The hard, open half is binding a memorable string to a cold stranger's key. One speculative option for the "reference a known remote endpoint" case is an untrusted distributed hash table of public keys—recorded as a possibility, not a near-term commitment.
 
 ## The through-line
 
-Everywhere the OS resolves to authority it uses an unforgeable value, a capability or a content-hash or key, so there is nothing to spoof and nothing to resolve at cost. Strings appear only where a human must read them, and only as aliases over the unforgeable identity: local labels, which are mundane, scoped, and owned, or first-contact handles, which are the network trust-bootstrap. Strings are avoided anywhere they are not human-facing because they add compute and a spoofing surface for no benefit.
+Everywhere the OS resolves authority, it uses an unforgeable value—a capability, content hash, or key—leaving nothing to spoof and no string parsing to pay for. Strings appear only where humans read them, as aliases over real identities: mundane local labels, or first-contact handles handled by network trust bootstrap.
 
 ## Concerns & Design Space
 
-- **Unforgeable identity underneath.** A typed family of unforgeable values, one per kind. An app is a key or closure-hash, an object a content-address, a service an endpoint capability, a protocol a schema-hash, a principal a realm-key. This is one property, not one scheme: the identity is always an unforgeable value.
-- **Human names as aliases over stable IDs.** Display names are aliases of the unforgeable identity. Identity survives renaming because identity is the stable ID, not the string, so a rename changes nothing the authority graph tracks.
-- **Per-principal resolution.** A local name's binding is resolved in each principal's environment, so a host decides what names mean for a child. This is the recursive provider applied to naming, shared with realms ([[filesystem_as_database]]) and nested networking ([[networking]]).
-- **Spoof resistance is structural.** Homograph, confusable, squatting, and dependency-confusion attacks die by construction, because authority binds to the unforgeable ID and the string was never the authority.
-- **Renaming, aliases, deprecation.** A rename rebinds a local alias to the same stable ID. The stable ID (key or hash) is never reused, so a freed name cannot inherit authority. A local alias is rebindable only by its owner and is pinned (trust on first use), so a rebind to a different key is a detected change, not a silent inheritance.
-- **No global namespace authority.** The OS arbitrates no global namespace. The only global-name case is first contact, handled as federated self-certifying naming (a name that is a key), never a central resolver.
-- **Zero value.** A zero name resolves to the canonical null object ([[omega_substrate]] ZII). Resolution hands back the zero capability over nothing, valid-empty rather than a fault, and never silently resolves to some other principal's authority.
+- **Unforgeable identity underneath.** Each kind of resource uses a typed unforgeable value: a key or closure hash for an app, a content address for an object, an endpoint capability for a service, a schema hash for a protocol, and a realm key for a principal.
+- **Human names as aliases over stable IDs.** Display names alias the unforgeable identity, so renaming an alias leaves what the authority graph tracks untouched.
+- **Per-principal resolution.** Each principal resolves local names in its own environment, letting a host control what names mean for a child—the same recursive provider used for realms ([[filesystem_as_database]]) and nested networking ([[networking]]).
+- **Spoof resistance is structural.** Homographs, confusables, squatting, and dependency confusion fail by construction because authority binds to the unforgeable ID, never the string.
+- **Renaming, aliases, deprecation.** Renaming rebinds a local alias to the same stable ID. Stable IDs (keys or hashes) are never reused, so a freed name cannot inherit old authority. Only an owner can rebind a local alias, and pinning (trust on first use) detects any rebind to a different key rather than silently passing authority along.
+- **No global namespace authority.** The OS runs no central global resolver; first contact relies on federated self-certifying names (names that are keys).
+- **Zero value.** A zero name resolves to the canonical null object ([[omega_substrate]] ZII), returning the zero capability over nothing—valid-empty rather than a fault, and never accidentally resolving to another principal's authority.
 
 ## Key Questions
 
-- What is the stable identifier beneath a human name, for each kind of thing named? The chapter's answer is a typed family of unforgeable values (key, content-hash, capability), with the human name as a display alias over it.
-- What proves a claimant owns a name, locally and globally, and what does resolution hand back? Local names resolve through the host's per-principal environment, self-certifying global names by authenticating to the key the name is, and either way resolution returns a capability attenuated to exactly that authority.
+- What stable identifier backs each kind of human name? The chapter uses typed unforgeable values (keys, content hashes, capabilities) with human strings strictly as display aliases.
+- What proves ownership of a name locally and globally, and what does resolution return? Local names resolve in the host's per-principal environment, self-certifying global names authenticate to their key, and both return an attenuated capability.
 - How do aliases and renames interact with the authority graph?
-- What stops a reused or rebound name from inheriting authority?
+- What prevents a reused or rebound name from inheriting earlier authority?
 
 ## Omega Leverage
 
-- Names and IDs are values, and resolution yields a capability plus domain, so a resolved name carries exactly its authority and no more ([capabilities chapter](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
-- Self-certifying spoof resistance lives in a domain or proof predicate ([domains](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_8_domains.md)): a name is `Resolvable::Authentic` only with proof it authenticates to its key.
-- Versioned names ride on historical ordinary data. Names crossing boundaries use the selected numbered schema and wire codec.
-- Omega defines no global namespace authority. Who arbitrates first-contact uniqueness is the network and security question, not a language feature.
+- Names and IDs are ordinary values, and resolution returns a capability plus domain so the caller gets only the exact authority resolved ([capabilities chapter](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
+- Self-certifying authenticity maps to a domain or proof predicate ([domains](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_8_domains.md)): a name is `Resolvable::Authentic` only with proof that it authenticates to its key.
+- Versioned names use immutable historical data, and names crossing boundaries use numbered wire schemas and codecs.
+- Omega defines no global namespace authority; first-contact uniqueness is a network and security problem outside the language.
 
 ## Open Questions
 
-- How does a human-memorable global name bind to a cold stranger's key? This is the first-pin problem, the one hard residual, and it sits in the security bucket. The self-certifying part, a name that is a key, is designed. The human-memorable binding needs the security expert. The untrusted distributed hash table of public keys is the recorded speculative approach, not a near-term commitment ([post_dns_resolution](../../speculation/post_dns_resolution.md)).
+- How should a human-memorable global name bind to a cold stranger's key? Self-certifying names (keys as names) are settled, but first-pin binding still needs dedicated security design; an untrusted distributed hash table of public keys remains a speculative option rather than a commitment ([post_dns_resolution](../../speculation/post_dns_resolution.md)).
 
 ## Related
 - [[capability_model]] — designation by reference; per-principal resolution.

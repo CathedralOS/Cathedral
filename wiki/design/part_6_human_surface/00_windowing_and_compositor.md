@@ -1,40 +1,42 @@
 # Chapter 00: Windowing & Compositor
 
 The accepted [compositor and seat contract](../../spec/human_surface/compositor_and_seat.md)
-settles replaceable desktop programs and protected outer recovery chrome.
-[ADR 0002](../../decisions/0002-kernel-platform-distribution.md) keeps shipped
-programs in `distribution/` and common authority mechanisms in `platform/`.
-The broader trusted-prompt, capture and seat proposals below remain design work;
-they are not all ratified by this partial contract.
+defines replaceable desktop programs and the protected outer recovery chrome.
+Under [ADR 0002](../../decisions/0002-kernel-platform-distribution.md), shipped
+desktop programs live in `distribution/` while shared authority checks live in
+`platform/`. The broader trusted-prompt, capture, and seat ideas below remain
+design work.
 
-The accepted [input foundation](../../spec/human_surface/input.md) separately owns
-buffered delivery, representations, target registration and recursive mappings.
-The accepted [focus contract](../../spec/human_surface/focus_routes.md) now owns
-local selection and transitions. The [presentation contract](../../spec/human_surface/rendering.md)
-owns placement, demand and scoped fullscreen; detailed view/rendering protocols
-below remain design work. Its separation of execution from presentation supersedes
-any automatic subtree suspension implied by occlusion or stopped frame requests.
+Three other accepted contracts cover parts of this chapter:
+[input](../../spec/human_surface/input.md) owns buffered event delivery, event
+formats, target registration, and nested mappings;
+[focus](../../spec/human_surface/focus_routes.md) owns local focus selection and
+transitions; and [presentation](../../spec/human_surface/rendering.md) owns
+placement, render demand, and scoped fullscreen. Because presentation is
+separate from execution, hiding a window or stopping frame requests does not
+automatically suspend a subtree. Detailed view and rendering protocols below
+remain design work.
 
 > The compositor owns window arrangement, input routing, and the trusted path that lets a human know which app they are talking to.
 
 ## The Legacy Model
 
-X11 and its descendants treat the display server as a shared, mostly-trusting bus. Any client that can connect can typically snoop global input, read the clipboard, screenshot other windows, register global hotkeys, and draw anywhere. The original threat model assumed one cooperating user on one trusted host. Wayland tightened this, but the security-critical surfaces are still negotiated per compositor, ad hoc: which client owns input focus, who may read the clipboard, whether a window can claim to be someone else's. Worst of all, the human has no reliable signal of which application owns the surface in front of them. Overlay windows, borderless popups, and fullscreen takeovers let a malicious app impersonate a password dialog, a system prompt, or another app's chrome. The legacy contract has no concept of a path the user can trust.
+X11 and its descendants treat the display server as a shared, trusting bus. Any connected client can usually snoop global input, read the clipboard, screenshot other windows, register global hotkeys, and draw anywhere—a threat model built for one cooperating user on one trusted host. Wayland tightened this, yet security-critical rules still vary per compositor: who owns focus, who can read the clipboard, and whether a window can impersonate another. Worst of all, the user has no reliable way to tell which app owns the surface in front of them. Overlays, borderless popups, and fullscreen takeovers let a hostile app fake a password dialog, a system prompt, or another app's chrome. Legacy display systems have no trusted path.
 
 ## The Cathedral Model
 
-The compositor is a privileged broker, not a shared bus. It mediates input, clipboard, notifications, and window state as capability-gated effects, and it guarantees a **trusted path**: a region of the screen, and a set of interactions, that no untrusted app can draw over, spoof, or synthesize. Input events are routed capabilities. An app receives keystrokes because the compositor delegated focus to it for this surface, not because it asked the bus. App identity ([[identity_and_principals]]) is something the compositor can display authentically, so "which app is this?" is always answerable by the human and never forgeable by the app.
+The compositor is a privileged broker, not a shared bus. It gates input, clipboard, notifications, and window state behind capabilities, and it guarantees a **trusted path**: a screen region and interaction flow that no untrusted app can draw over, spoof, or synthesize. Input events follow capabilities. An app receives keystrokes because the compositor delegated focus to its surface, not because it subscribed to a bus. The compositor also displays app identity ([[identity_and_principals]]) directly, so the user can always answer "which app is this?" without trusting the app.
 
-This chapter owns window management and its trust surface only. Permission-grant gestures (the file picker, share sheets, "open with") are authority-mint surfaces and live in [[human_permission_ux]]. Media decode, GPU, and the low-level display pipeline live in [[media_and_graphics]].
+This chapter covers window management and its trust boundary. Permission-grant gestures—the file picker, share sheets, "open with"—mint authority and live in [[human_permission_ux]]. Media decode, GPUs, and the low-level display pipeline live in [[media_and_graphics]].
 
-The [rendering and composition proposal](../../proposals/0000_rendering_and_composition.md)
-owns the candidate scene/resource mechanism beneath this interface. It separates
-host authority and layout from pixel storage and final target execution. It does
-not change input, capture, protected-layer or distribution ownership rules.
+Beneath this interface, the [rendering and composition proposal](../../proposals/0000_rendering_and_composition.md)
+sketches how scenes and pixel resources work. It separates host layout and
+authority from pixel storage and final rendering without changing the rules for
+input, capture, protected layers, or distribution ownership.
 
 ## Layers and system prompts
 
-The compositor arranges surfaces in named layers rather than one flat stack: normal app windows, the chrome (panel, dock, status) above them, transient overlays such as notifications, and on top of everything the **system-prompt layer**: login, unlock, permission dialogs, secure text entry. This layer is the trusted path, the one part of the screen the OS draws itself. Nothing can draw over it, nothing can capture it, nothing can imitate it, and input directed at it goes straight to the OS without passing through any app stage. In the table below it is the "system prompts" row.
+The compositor stacks surfaces in named layers instead of one flat list: normal app windows, desktop chrome (panel, dock, status) above them, transient overlays like notifications, and at the very top the **system-prompt layer** for login, unlock, permission dialogs, and secure text entry. The OS draws that top layer itself—this is the trusted path. Nothing can draw over it, capture it, or imitate it, and input aimed at it goes straight to the OS without touching any app stage. In the table below, that layer is the "system prompts" row.
 
 The display powers, in one chart:
 
@@ -49,249 +51,253 @@ The display powers, in one chart:
 
 ## Default programs, overrides and recovery chrome
 
-The system realm supplies default desktop programs. Users may select custom
-chrome, background and other programs through authorized configuration. A
-background is an independent role, not necessarily a feature of the chrome.
-Override slots in standard locations are a possible representation; no slot
-schema or lookup precedence has been accepted yet.
+The system realm ships default desktop programs. Users with the right authority
+can choose a custom chrome, background, or other desktop program. The background
+is an independent role, not necessarily part of the chrome. Standard override
+slots could hold these choices, though no slot schema or lookup order has been
+accepted yet.
 
-The outer system retains a protected recovery chrome. A custom desktop may hide
+The outer system keeps a protected recovery chrome. A custom desktop can hide
 it, but cannot remove it or intercept the physical OS-key long press that brings
-it back. That input and presentation route must remain outside the custom
-chrome's failure scope, including when its matrix crashes. Recovery is not a
-promise that a failed kernel or every failed hardware provider can be bypassed.
-The exact controls and process residency strategy remain implementation work.
+it back. That input and display route stays outside the custom chrome's failure
+boundary, so recovery still works even if the custom desktop's Matrix crashes.
+Recovery cannot rescue a crashed kernel or every failed hardware driver; exact
+controls and how the recovery process stays resident remain implementation work.
 
-Inner matrices need not contain recovery chrome. A parent may supply a scoped
-system-realm copy with default programs; each child can select its own overrides
-within its authority. That copy does not grant physical-input authority or access
-to the outer recovery route. The distribution's default programs remain
-replaceable by a fork; platform mechanisms enforce the protected boundary rather
-than prescribing a second complete desktop.
+Nested Matrices do not need recovery chrome. A parent can give a child a scoped
+copy of the system realm with default programs, and each child can pick its own
+overrides within its authority. That copy never grants physical-input authority
+or access to the outer recovery route. Forks can replace the distribution's
+default programs; the platform enforces the protected boundary rather than
+prescribing a second full desktop.
 
-Drag-and-drop and permission-grant interfaces remain separate contracts under
-[[human_permission_ux]]. The recovery decision does not freeze those protocols or
-the broader secure-prompt layer proposed above.
+Drag-and-drop and permission-grant UIs stay under [[human_permission_ux]]. The
+recovery contract does not freeze those protocols or the broader secure-prompt
+layer above.
 
 ## Recursive composition
 
 The Rust [matrix boundary lab](../../../source-rs/distribution/desktop/README.md)
-now runs the same local-world input/grant implementation at two levels. Its
-child protocol exposes only the child's own extent, attenuated keys and local
-input; parent position, sibling metadata and depth are absent. This implements
-neither the complete recursive compositor below nor a full confined environment.
-Rendering integration, delegated process admission and the kernel metadata/timing
-audit remain outstanding.
+runs the same local input and grant logic at two nesting levels. Its child
+protocol exposes only the child's own bounds, attenuated keys, and local input,
+hiding parent position, sibling metadata, and nesting depth. It does not yet
+implement the full recursive compositor below or full confinement; rendering
+integration, delegated process admission, and the kernel metadata and timing
+audit remain unfinished.
 
 The [scene-submission proposal](../../proposals/0000_rendering_and_composition/scene_submission.md)
-explores forwarding authorized descriptions and resource references through this
-host chain. Receiving a frame and presenting upward need not require copying an
-image at each ancestor. Delegation and host interception for that route are not
-yet specified or implemented by the Rust rendering fixture.
+explores forwarding authorized scene descriptions and resource handles up this
+host chain so each ancestor does not have to copy an image on every frame. The
+Rust rendering fixture does not yet specify or implement delegation and host
+interception for that route.
 
-The compositor is a recursive interface any surface-holder can implement, rather than a single privileged process. Its operations are: mint child surfaces, receive their frames, route input down, and present the result upward. Any component that holds a surface and can spawn children can offer that interface to those children, so composition nests.
+Instead of a single privileged process, the compositor is a recursive interface any surface holder can implement: mint child surfaces, receive their frames, route input down, and present the result upward. Any component that owns a surface and can spawn children can offer this interface to them, so composition nests naturally.
 
-A component imports the `Compositor` protocol (the boundary trait and its ordinary numbered external schemas), implements it, and at spawn time binds the child's compositor capability to its own endpoint. The child does the ordinary thing: it resolves the compositor from its environment and submits frames, and it cannot tell whether the other end is the root compositor or a parent app. This is the synthetic-realm move ([[filesystem_as_database]]) applied to display: hand a child a capability to an interface and be the thing behind it. A nested compositor is often a thin proxy that holds a capability to its own real compositor and forwards what it does not intercept, so it overrides layout and input without reimplementing rendering.
+A component imports the `Compositor` protocol (the boundary trait and its numbered wire schemas), implements it, and binds the child's compositor capability to its own endpoint at spawn time. The child resolves its compositor from its environment and submits frames as usual; it cannot tell whether the other end is the root compositor or a parent app. This is the synthetic-realm pattern ([[filesystem_as_database]]) applied to display: give a child a capability to an interface, then serve that interface yourself. A nested compositor is often a thin proxy that forwards everything it does not intercept to its own compositor, overriding layout and input without reimplementing rendering.
 
-Being a child's compositor grants display and input authority over that child. The parent sees every pixel the child draws, feeds it input, and can lie about size, focus, and visibility. It grants nothing else, because the child's file, network, and device capabilities are still its own from the real authority chain.
+Compositing a child grants display and input control over it. The parent sees every pixel the child draws, feeds it input, and can lie about size, focus, and visibility. It grants nothing else: the child keeps its own file, network, and device capabilities from the real authority chain.
 
-This is also the system's observation mechanism stated from the other side. A host observes what it hosts by construction, because its children's output arrives in its hands. A dev harness or test runner observes the app it spawned with no grant at all, since it is that app's compositor, and by the same token no privacy flag protects a surface from its own host. Protection is always against capture grants and siblings, never against the thing compositing you. That is why system prompts are safe (the OS root hosts them) and an app inside a hostile host is not.
+That is also how observation works from the host's side. A host sees what it hosts by construction because its children hand it their frames. A dev harness or test runner observes the app it spawned without needing a grant, and no privacy flag protects a surface from its own host. Privacy flags protect against capture grants and siblings, never against your compositor. That is why system prompts are safe (the OS root hosts them) and an app inside a hostile host is not.
 
-The invariant that survives the nesting is the trusted path. Trust interactions escalate to the root, where the OS draws them over everyone, addressed to the principal by an identity it knows from the authority graph regardless of who composites it, so a nested compositor cannot phish the children it draws. Leases and gating recurse with the tree: when a parent dies the root tears down its subtree, and an occluded parent that stops pulling frames quiesces everything beneath it.
+The trusted path survives nesting. Trust prompts escalate to the root, where the OS draws them over everyone and addresses the principal using the identity in the authority graph, regardless of who composites it. A nested compositor cannot phish its children. Leases and gating follow the tree too: when a parent dies, the root tears down its subtree, and an occluded parent that stops pulling frames stops pulling from everything beneath it.
 
-There is no hard depth bound on nesting, because by design nobody knows how deep they are. Depth costs latency (a compose pass plus an input hop per level), so it is bounded by the scheduler's resource and CPU budget ([[scheduler_and_resources]]). A pathologically nesting subtree blows its budget and is quiesced or killed like any runaway, not capped by a special depth limit.
+Nesting has no hard depth limit because no level knows how deep it sits. Every level adds a compose pass and an input hop, so the scheduler's CPU and resource budget ([[scheduler_and_resources]]) bounds depth naturally. A runaway nested tree blows its budget and gets throttled or killed like any other runaway.
 
 ## One axis from window to virtual machine
 
-Sub-compositing plus synthetic interfaces is what a virtual machine is, at the limit. Spawn a guest into an environment where the interfaces it resolves are bound to implementations you serve, and you are its world. The depth of that synthesis is a single axis:
+Sub-compositing plus synthetic interfaces turns into a virtual machine at the limit. Spawn a guest into an environment whose interfaces point to implementations you serve, and you become its world. That synthesis runs along one axis:
 
 - **Nested compositor.** Intercept display and input. The app believes it has a normal window system.
-- **Synthetic environment.** Also bind its filesystem, network, and device interfaces. The app believes it has a whole machine. This is the container case from [[filesystem_as_database]], extended to the screen.
-- **Full virtual machine.** Synthesize at the hardware level and run a foreign kernel.
+- **Synthetic environment.** Also bind its filesystem, network, and device interfaces. The app believes it has a whole machine—the container case from [[filesystem_as_database]], extended to the screen.
+- **Full virtual machine.** Synthesize hardware and run a foreign kernel.
 
-The split is at the bottom. A Cathedral-native guest is intercepted at the Omega service interfaces, so it is cheap confinement plus implementations you serve. A foreign operating system that expects real hardware needs the hardware-isolation wall ([[kernel_architecture]]): CPU virtualization, instruction trapping, and synthetic or paravirtualized devices, where the guest's display device is a synthetic framebuffer that becomes a surface the host composites. The shape is identical at every depth: synthesize the environment the guest expects, bind it to interfaces you implement, and the guest's output becomes a surface in your window.
+The split sits at the bottom. A Cathedral-native guest talks through Omega service interfaces, so hosting it is cheap confinement plus local implementations. A foreign OS expecting real hardware needs the hardware-isolation wall ([[kernel_architecture]]): CPU virtualization, trapped instructions, and synthetic or paravirtualized devices whose display framebuffer becomes a surface the host composites. At every depth, the shape is identical: serve the environment the guest expects and composite its output in your window.
 
 ## Input
 
 The [input and pointer proposal](../../proposals/0001_input_and_pointer_leases.md)
-separates physical and virtual sources from logical pointers and their cursor
-visuals. It explores Matrix-scoped leases and source multiplexing. The accepted
-[focus contract](../../spec/human_surface/focus_routes.md) supersedes seat coupling;
-the [presentation contract](../../spec/human_surface/rendering.md#cursor-presentations)
-settles leaf-target cursor selection under owner policy. An app registers shared
-cursor assets through its supplied service; the final authorized renderer can
-track motion without per-ancestor redraws. Games may request hiding and render
-their own pixels. [Upstream provenance](../../spec/human_surface/input.md#upstream-provenance-is-not-input-metadata)
-is not automatically disclosed: physical, AI, remote and analysis-environment
-sources obey the same child-facing input/cursor contract. Any owner-side session
-indicator is separate UI, not mandatory cursor attribution or an anti-cheat API.
+separates physical and virtual input sources from logical pointers and cursor
+visuals, exploring Matrix-scoped leases and multiplexed sources. The accepted
+[focus contract](../../spec/human_surface/focus_routes.md) decouples focus from
+seats, and the [presentation contract](../../spec/human_surface/rendering.md#cursor-presentations)
+lets leaf targets choose cursor styles under their owner's policy. Apps register
+shared cursor assets through their compositor service so the final renderer can
+track motion without forcing every ancestor to redraw; games can request a
+hidden cursor and draw their own pixels.
+[Upstream provenance](../../spec/human_surface/input.md#upstream-provenance-is-not-input-metadata)
+is not exposed to children: physical, AI, remote, and analysis-tool sources all
+obey the same child-facing input and cursor contract. If an owner wants a
+session indicator, it draws separate UI—never mandatory cursor labels or an
+anti-cheat API.
 
-Input has two layers that stay separated. At the bottom, an input device driver ([[driver_model]]) holds the device's transport capability and translates raw device reports into a normalized, typed event vocabulary: ordinary numbered records under a selected codec for key, relative pointer, absolute pointer, axis, button, touch contact, pressure, and the like. Every device quirk is absorbed at that boundary. Above it, the compositor consumes only typed events and never sees the raw device, so routing is device-agnostic.
+Input stays split into two layers. Below, an input driver ([[driver_model]]) holds the device's transport capability and translates raw device reports into typed events: numbered wire records for keys, relative and absolute pointers, axes, buttons, touch contacts, pressure, and the like. Every device quirk is absorbed at that boundary. Above, the compositor consumes only typed events and never touches raw hardware, so routing stays device-agnostic.
 
-This standardizes at the event-vocabulary level even though devices do not standardize at the hardware level. HID (Human Interface Device) is a self-describing bottom standard: a device declares its axes, buttons, and usages, and most input hardware speaks it, which makes input far more tractable than the GPU situation. The slop is the long tail (broken descriptors, vendor gesture processing, proprietary protocols, devices that lie), and it is contained in per-device drivers and quirk tables rather than leaking upward. A novel device ships a driver that maps its raw input to typed events, extending the vocabulary with a new kind. The normalized vocabulary follows the capability, profile, and action layering below. The full set of capability kinds and the registry that governs them remain to be specified.
+We standardize the event vocabulary even though input hardware does not standardize at the wire level. HID (Human Interface Device) lets most hardware self-describe its axes, buttons, and usages, making input far more tractable than GPUs. Per-device drivers and quirk tables contain the messy long tail—broken descriptors, vendor gesture firmware, proprietary protocols, devices that lie—so none of it leaks upward. A novel device ships a driver that translates raw input into typed events, extending the vocabulary with a new kind. These events follow the capability, profile, and action layers below; the full set of capability kinds and its registry still need a specification.
 
 ### Focus
 
 The [accepted focus contract](../../spec/human_surface/focus_routes.md) separates
-standing routing authority from local selection. A registered group has one
-controlling owner, associates permitted channels and selects a direct child.
-Keyboard and pointer handlers may request changes through that owner. Selection
-alone grants no restore, raise or visibility authority.
+routing authority from local focus selection. A registered focus group has one
+controlling owner, attaches allowed input channels, and selects a direct child.
+Keyboard and pointer handlers can ask that owner to switch selection, though
+selection alone grants no raise, restore, or visibility power.
 
-Routes compose through matrices without exposing their complete ancestry.
+Focus routes nest across Matrices without exposing the full ancestor chain.
 Stopping upstream forwarding does not clear a child's local selection or make
-its whole environment inactive. Independent sources can continue to operate.
+its whole environment inactive; independent input sources keep working.
 
-A switch cancels affected router-owned events, orders cancellation to the old
-recipient and suppresses held controls until release before they can activate a
-new target. Published IPC events may still be consumed; there is no one-event
-risk bound. Stream cleanup does not erase the child's remembered selection.
-Pointer capture is separate and survives keyboard selection changes only while
-its own grant, target and forwarding path remain valid.
+A focus switch cancels affected router-owned events, delivers cancellation to
+the old target first, and suppresses held keys or buttons until release so they
+cannot activate the new target. Events already queued over IPC may still arrive
+(there is no strict one-event bound), and stream cleanup does not erase the
+child's remembered selection. Pointer capture is tracked separately and survives
+a keyboard focus change only while its own grant, target, and forwarding path
+stay valid.
 
 ### Global capture and hotkeys
 
-Global capture is a separate, rare, audited capability (screen readers, last-resort assistive input) that sees input regardless of focus. Under nesting, "global" attenuates per level. A nested compositor can grant global-within-its-own-subtree but not the real global, because it only holds the input its parent routed to it. "Global" always means global within the host that accepted the registration, whether that host is the real root or a sandbox three levels deep. Global hotkeys are the narrow cousin: an app registers specific chords with its host's router, never the key stream, and the registration is a visible permission surfaced at install or launch. The exact registration and conflict-arbitration semantics when two apps want the same chord are not yet specified.
+Global capture is a rare, audited capability for screen readers and assistive input that must see events regardless of focus. Under nesting, "global" shrinks per level: a nested compositor can grant global capture inside its own subtree, never outside it, because it only receives the input its parent routes down. "Global" always means global within the host that accepted the registration, whether that host is the root OS or a sandbox three levels deep. Global hotkeys are the narrower cousin: an app registers specific chords with its host's router instead of reading the whole key stream, and the permission is visible at install or launch. Conflict rules when two apps claim the same chord are not yet specified.
 
 ### The pipeline
 
-Above the driver, input is a pipeline of typed-event transformers from raw events up to the focused app: gesture recognition, input-method composition, accessibility remapping, and the like. Each stage is a component. The powerful ones (global capture, an input method, a remapper, a nested compositor) are capabilities that insert a stage, so "global input" is a high position in the pipeline, and an app takes raw or cooked input according to which capability it holds. The OS ships a trusted key remapper as a stock stage, extendable or replaceable the way the chrome is. A third-party remapper is a granted stage, and system-prompt input bypasses every stage regardless.
+Above the driver, input flows through a pipeline of typed-event stages—gesture recognition, input-method composition, accessibility remapping—on its way to the focused app. Each stage is a component. Powerful stages (global capture, an input method, a remapper, a nested compositor) require a capability to insert themselves, so "global input" is simply a high position in the pipeline, and an app gets raw or cooked events according to the capability it holds. The OS ships a stock key remapper that users can extend or replace like chrome. Third-party remappers require a grant, and system-prompt input bypasses every stage regardless.
 
-Two pressures shape the pipeline. The first is latency. The cooked stages cost meaning-time, not compute: a gesture recognizer must wait to know tap from drag-start, an input method holds keys while composing, and the compositor coalesces high-rate samples to frame boundaries for apps that only repaint per frame. High-rate devices (8 kHz pointers, pens) and games therefore get a short-circuit capability. Raw input skips the meaning-stages and the coalescing and nothing else. Events still flow through the router, so focus enforcement and revocation hold, and raw input is unprocessed but never unaccountable. The second is security. Input is keylogging-sensitive, so any stage that sees keystrokes is significant audited authority, and "who can see my keystrokes" is an authority-graph query. System-prompt input (login, unlock, grant prompts) bypasses every app stage and goes straight to the OS, so no input method or capture grant ever observes a credential.
+Two pressures shape this pipeline. First is latency. Cooked stages cost wait time, not CPU: a gesture recognizer must wait to tell a tap from a drag, an input method buffers keys while composing, and the compositor coalesces high-rate samples to frame boundaries for apps that repaint per frame. High-rate devices (8 kHz pointers, pens) and games get a short-circuit capability for raw input that skips cooked stages and coalescing—nothing else. Events still cross the router, so focus rules and revocation hold; raw input is unprocessed, never unaccountable. Second is security. Because input can leak passwords, any stage that sees keystrokes requires audited authority, and "who can see my keystrokes" is an authority-graph query. System-prompt input (login, unlock, grant prompts) bypasses every app stage and goes straight to the OS, so no input method or capture grant ever sees a credential.
 
 ### The vocabulary
 
-The vocabulary is layered so device specifics push down and meaning pushes up, and the OS core never enshrines "gamepad" or "VR controller" as a concept. Those are data rather than core taxonomy.
+The vocabulary pushes device specifics down and meaning up, so the OS core never hardcodes "gamepad" or "VR controller". Those are data, not core types.
 
-- **Capabilities (self-describing).** A device declares what it physically has in an extensible, versioned registry: buttons, axes (each typed with absolute or relative, linear or angular, range, and units), touch contacts, 6-degree-of-freedom poses, skeletal or hand poses, pressure, and haptic outputs. Input devices are bidirectional, so rumble and force feedback are held output capabilities. HID usages are the proven model, and using an ordinary numbered schema with a selected wire codec ([[driver_model]]) makes a new capability kind a compatible schema evolution. The device describes its hardware and is never forced into a category that does not fit.
-- **Profiles (semantic classes).** Recognizing a set of capabilities as a standard gamepad or a particular extended-reality controller is shared, content-addressed, updatable data, the equivalent of the SDL gamepad database or OpenXR interaction profiles. A new controller gets a stable named layout by shipping profile data rather than an OS update, so profiles stay convention rather than core.
-- **Actions (the app interface that does not age out).** An app declares abstract actions ("primary fire", "move 2D", "grab pose", "menu") and a remappable binding maps device capabilities onto them. This is OpenXR's action system: a new device works without the app changing because the binding adapts, and accessibility and remapping plug into the same indirection. The binding is a higher stage in the pipeline above.
-- **The raw escape hatch.** The unprofiled capability stream is always available by capability, so a device nobody has profiled yet is never blocked. An app picks its layer: raw, profile, or actions.
+- **Capabilities (self-describing).** A device declares its physical controls in an extensible, versioned registry: buttons, typed axes (absolute or relative, linear or angular, range, units), touch contacts, 6-degree-of-freedom poses, skeletal or hand poses, pressure, and haptic outputs. Input devices are bidirectional, so rumble and force feedback are output capabilities. Following HID usages on numbered wire schemas ([[driver_model]]) makes each new capability kind a compatible schema addition. A device describes its real hardware instead of squeezing into an ill-fitting category.
+- **Profiles (semantic classes).** Recognizing a set of capabilities as a standard gamepad or XR controller lives in shared, content-addressed, updatable data—like the SDL gamepad database or OpenXR interaction profiles. A new controller gets a named layout by shipping profile data rather than an OS update.
+- **Actions (the app interface that does not age out).** An app declares abstract actions ("primary fire", "move 2D", "grab pose", "menu") and a remappable binding maps device capabilities onto them, like OpenXR's action system. New devices work without modifying apps, and accessibility and remapping plug into the same binding stage in the pipeline.
+- **The raw escape hatch.** The unprofiled capability stream is always reachable directly, so an unprofiled device is never blocked. Each app chooses its layer: raw, profile, or actions.
 
-The costs are real. The capability registry needs an open but curated namespace ([[naming_and_discovery]]). Profiles are perpetual maintained data. The action indirection adds latency, so latency-critical apps may read capabilities directly. Predicting a 6-degree-of-freedom pose to a future display time is a real-time problem the clock substrate carries ([[time_and_clocks]]). The payoff is that the core stays a thin typed-event router, and every future device is a new capability kind plus a profile plus bindings rather than a change to the system.
+These layers have real costs. The capability registry needs an open, curated namespace ([[naming_and_discovery]]). Profiles require ongoing maintenance. Action bindings add latency, so latency-critical apps can read capabilities directly. Predicting a 6-degree-of-freedom pose to a future display time is a real-time task handled by the clock layer ([[time_and_clocks]]). The payoff is a thin typed-event router in the core, where every future device is a capability kind, a profile, and bindings rather than an OS change.
 
 ## Cursor
 
 The accepted [cursor contract](../../spec/human_surface/rendering.md#cursor-presentations)
-uses each pointer's hover/capture target independently of keyboard focus. Apps
-can request a style or no cursor. Matrices resolve their internal target and
-propagate the request under owner policy; target loss restores that policy.
+selects each pointer's cursor from its hover or capture target, independent of
+keyboard focus. Apps can ask for a style or no cursor. Each Matrix resolves its
+internal target and forwards the request under its owner's policy; losing the
+target restores that policy.
 
-Cursor programs contribute bounded surfaces rather than writing the whole output.
-Hiding is separate from capture, confinement or relative-motion locking. Children
-cannot hide unrelated pointers or protected outer UI. There is no mandatory agent
-attribution or origin-dependent cursor behavior. An owner's separately authorized
-status UI is outside the child's cursor contract. Precise pointer-lock APIs remain
-separate design work.
+Cursor programs draw into bounded surfaces rather than writing the whole output.
+Hiding a cursor is separate from capture, confinement, or relative-motion lock.
+Children cannot hide other pointers or protected outer UI, and the child cursor
+contract includes no mandatory agent labels or origin-dependent behavior. An
+owner's separately authorized status UI sits outside the child's cursor
+contract. Precise pointer-lock APIs remain separate design work.
 
 ### Seats
 
-A conventional seat is a policy arrangement over channels, focus groups and
-pointer visuals, not a mandatory primitive coupling a cursor to one keyboard.
-The [focus contract](../../spec/human_surface/focus_routes.md) permits independent
-groups and several pointers sharing selection. Apps receive scoped channels and
-choose their own roles; a visual marker need not have any input authority.
-Physical provenance and the outer recovery gesture remain separately enforced.
-Trusted labels and recursive cursor presentation remain proposed design work.
+A conventional seat is a policy grouping of channels, focus groups, and pointer
+visuals, not a mandatory primitive tying one cursor to one keyboard. The
+[focus contract](../../spec/human_surface/focus_routes.md) allows independent
+focus groups and multiple pointers sharing one selection. Apps receive scoped
+channels and choose their own roles; a visible pointer need not carry input
+authority. Physical-input origin and the outer recovery gesture are enforced
+separately. Trusted labels and recursive cursor presentation remain design work.
 
 ## Legibility and observation
 
-A surface is frames plus, optionally, **legibility annotations**: structured descriptions of what the frames mean. Comprehension and action are different problems with different channels. Text and structure serve reading (assistive tech, agents, dev tools), and named dispatch serves acting. The tiers compose, and zero annotations is a valid surface ([[omega_substrate]] ZII):
+A surface consists of frames plus optional **legibility annotations**: structured descriptions of what those frames mean. Reading and acting are separate problems with separate channels—text and structure serve readers (assistive tech, agents, dev tools), while named dispatch serves action. The tiers compose, and zero annotations is valid ([[omega_substrate]] ZII):
 
-- **Pixels (the floor).** Every surface works through pixel interpretation: a local agent with OCR and bound detection that reads the screen and synthesizes actions. This is the only tier with universal coverage. A ported legacy app brings its own rendering stack down to the last glyph and will never emit anything, so the agent is the contract and structure is the optimization. The floor has to be good, not a degraded afterthought.
-- **Text runs.** Published by the text stack as a byproduct of rendering ([[media_and_graphics]]): what text exists, in which surface, in what order. This covers reading, which is most of the problem, and it cannot rot because the annotation comes from the same draw that produced the pixels.
-- **Semantic nodes.** A toolkit-derived tree of role, label, value, state, declared actions and named hit-targets, and intra-app focus, for apps that want full interaction support. Intra-app focus logic stays the app's concern; the tree only reports its answer.
+- **Pixels (the floor).** Every surface works via pixel interpretation: a local agent uses OCR and bound detection to read the screen and synthesize actions. Only this tier has universal coverage. A ported legacy app brings its own rendering stack down to the last glyph and emits nothing, so the pixel agent is the baseline contract and structure is an optimization. The floor must work well, not as an afterthought.
+- **Text runs.** Published by the text stack as a byproduct of rendering ([[media_and_graphics]]): what text exists, in which surface, and in what order. This covers reading—most of the problem—and cannot drift because the annotation comes from the same draw call that paints the pixels.
+- **Semantic nodes.** A toolkit-derived tree of role, label, value, state, declared actions, named hit-targets, and intra-app focus for apps that want full interaction support. Intra-app focus logic stays in the app; the tree only reports its current answer.
 
-Annotations are retained state, not a per-frame stream. A run or node is announced once, updated when its content changes, and removed when it dies. A 60 fps game with a swinging camera emits nothing until a string changes, so steady-state legibility costs zero. Geometry is pulled, never pushed. "Where is this run right now" is a query the emitter answers from the transforms it holds at that moment: per-cluster placements when asked, or a coarse quad with an approximate flag when that is all it knows ([[media_and_graphics]]). The cost of not having this contract is measured, not guessed. Proving a minimal tic-tac-toe canary's layout correct without platform support took a sibling project thousands of lines of bespoke headless harness, down to counting dark pixels to locate its own grid lines.
+Annotations are retained state, not a per-frame stream. A run or node is announced once, updated when its content changes, and removed when it dies. A 60 fps game with a swinging camera emits nothing until a string changes, so steady-state legibility costs zero. Geometry is pulled, never pushed. "Where is this run right now" is a query the emitter answers from its current transforms: per-cluster placements on request, or a coarse quad with an approximate flag when that is all it knows ([[media_and_graphics]]). Skipping this contract is expensive. Proving a tiny tic-tac-toe canary's layout without platform support forced a sibling project to write thousands of lines of headless harness, down to counting dark pixels to find grid lines.
 
 ### Observation grants
 
-Observation follows the hosting tree. A host observes what it hosts by construction (see recursive composition above). Everyone else needs a grant from one family, parameterized by subtree, channels, and system-prompt inclusion, where the channels are pixels, text runs, nodes, and input events. Screen capture and read-structure are the same grant shape at different parameters, and attenuation is topology: a sandboxed Cathedral can grant "read everything" internally and it is still bounded at its own root. System prompts are included only for the audited assistive tier ([[human_permission_ux]]), because a reader must speak the grant prompt as the attested string the OS rendered, not a pixel guess. Agents' grants exclude them by default: the human approves grants, not the agent reading over their shoulder. Secure text entry emits nothing to anyone ([[media_and_graphics]]).
+Observation follows the hosting tree. A host observes what it hosts by construction (see recursive composition above). Everyone else needs a grant from one family, parameterized by subtree, channels (pixels, text runs, nodes, input events), and system-prompt inclusion. Screen capture and read-structure share one grant shape with different parameters, and topology enforces attenuation: a sandboxed Cathedral can grant "read everything" internally and remain bounded at its own root. Only the audited assistive tier ([[human_permission_ux]]) can include system prompts, because a screen reader must speak the attested grant prompt the OS rendered rather than guess from pixels. Agent grants exclude system prompts by default—the human approves grants, not an agent looking over their shoulder. Secure text entry emits nothing to anyone ([[media_and_graphics]]).
 
 ### Dispatch
 
-Coordinate input follows the latest coherently accepted hit-test layout, which
-may lead displayed pixels. Each hosting level applies its local bounds and
-transforms. Targets cannot silently change after routing; exact screenshot/frame
-matching is not guaranteed, and apps validate actions against current state.
+Coordinate input routes against the latest accepted hit-test layout, which may
+lead displayed pixels. Each hosting level applies its own bounds and transforms.
+Routing cannot silently swap targets after dispatch; pixel-exact screenshot
+matching is not guaranteed, so apps validate actions against current state.
 
-The accepted [input contract](../../spec/human_surface/input.md) also permits
-advertised semantic operations and standing subscriptions. Stable interaction
-identities avoid coordinate guessing but do not freeze availability or app state.
-A strict captured-layout action or a dry-run query can be explored separately;
-neither promises that the world stays unchanged until a later action arrives.
+The accepted [input contract](../../spec/human_surface/input.md) also supports
+advertised semantic actions and standing subscriptions. Stable target IDs avoid
+coordinate guessing without freezing availability or app state. Captured-layout
+actions or dry-run queries can be explored separately, though neither guarantees
+the world stays unchanged before the next action arrives.
 
 ### Emission
 
-Emission is voluntary and stays voluntary. The default text stack emits out of the box, so most native apps are legible without choosing anything. Custom stacks emit if they care. Ported legacy code never will, and the pixel agent carries them. Coverage is incentive-shaped, and the sharpest incentive is that a legible app is one your own coding agent can drive and test ([[testing_and_simulation]]). Org or store policy can demand tiers where buyers care ([[multi_user_and_org_control]]), with the OS core staying neutral.
+Emission stays voluntary. The default text stack emits automatically, so most native apps are legible without extra work. Custom stacks emit if they want to. Ported legacy apps never will, and the pixel agent covers them. Incentives drive coverage, starting with the fact that a legible app is one your own coding agent can test and drive ([[testing_and_simulation]]). Organizations or stores can require tiers where buyers care ([[multi_user_and_org_control]]), while the OS core stays neutral.
 
-Whether read-structure is viewport-scoped by default is open. A full model tree can expose content never rendered, such as list items scrolled out of view, which is stronger than capture over the same subtree, so full-model access may be a separate step up.
+Whether read-structure is viewport-scoped by default is still open. A full model tree can expose offscreen content—like scrolled-out list items—which reveals more than screen capture over the same subtree, so full-model access may require a higher grant.
 
 ## Capture and per-stream compositing
 
 The accepted [capture boundary](../../spec/human_surface/rendering.md#capture)
-requires an explicit capability to served, appropriately masked output. It grants
-no access to the unmasked original. Detailed mask/indicator policies below remain
-design proposals; they do not change the accepted hit-testing or resource rules.
+requires an explicit capability and delivers appropriately masked output, never
+the unmasked original. The detailed masking and indicator policies below remain
+design proposals and do not change accepted hit-testing or resource rules.
 
-Reading pixels is a grant over a node of the hosting tree. Your own windows are free, since they are your output. One window comes via the share picker, where picking it is the grant ([[human_permission_ux]]). A subtree or the whole screen needs an audited grant. System prompts are never capturable, for anyone: capture composites a hole where the password dialog is.
+Reading pixels is a grant over a node of the hosting tree. Your own windows are free because they are your output. One window comes from the share picker, where picking it mints the grant ([[human_permission_ux]]). A subtree or the whole screen needs an audited grant. System prompts are never capturable by anyone: capture composites a blank hole over a password dialog.
 
-The compositor composites per audience. A surface can declare that capture streams receive different content than the display: absent (a labeled placeholder box), or substituted with app-supplied alternate content. The streamer sees their username, the stream sees a styled blocker, and remote desktop gets the redacted composite. Enforcement happens at composite time, never in the consumer. The capture holder is never in possession of the real bytes, so there is no redaction step a hostile capture tool can skip. The placeholder is visibly a placeholder, so viewers know something is hidden. This is self-protection with the incentive pointed the right way, because only the app that wants its field blanked does anything, for itself, and it is the same mechanism that blanks system prompts, generalized. What it cannot hide is metadata: a substituted region still has a size, a position, and a change cadence. That residue is acknowledged rather than solved.
+The compositor composites per audience. A surface can ask capture streams to show something different from the display: absent (a labeled placeholder box) or app-supplied replacement content. The streamer sees their username, the stream sees a styled blocker, and remote desktop sees the redacted composite. Because enforcement happens at composite time, the capture holder never receives the real bytes and cannot skip redaction. Placeholders look visibly like placeholders, so viewers know something is hidden. Only the app that wants a field blanked does extra work, using the same mechanism that hides system prompts. Metadata still leaks—a substituted box keeps its size, position, and update cadence—and we accept that residue rather than claiming to hide it.
 
-Two symmetric facts close the loop. Every active observation grant (capture, structure, input, injection) has an OS-chrome-drawn indicator that no chrome, custom included, can hide, so being watched is always visible. The inverse is a free query: an app can ask whether anything currently holds an observation grant over it. The query's scope is the world your host shows you. It is answered by your compositor, and a hosting compositor can lie about anything, including this, while inherently seeing you regardless. The real anti-observation guarantee is therefore two-part: verify the hosting chain is the real root (an attestation question, [[boot_and_trust_chain]]), and then the query is truthful. A game or banking app under an attested root can verify it is unobserved, which is stronger than any legacy OS, where any process screenshots anything silently. Inside an unattested sandbox the answer is advisory at best.
+Two symmetric facts close the loop. First, every active observation grant (capture, structure, input, injection) displays an OS-chrome indicator that no custom chrome can hide, so being watched is always visible. Second, any app can query for free whether anything holds an observation grant over it. That query reflects the world your host shows you: your compositor answers it, and a hostile host can lie while already seeing everything you draw. A real anti-observation guarantee therefore has two parts: verify via attestation ([[boot_and_trust_chain]]) that the real OS root hosts you, then trust the query. Under an attested root, a game or banking app can confirm it is unobserved—stronger than any legacy OS, where any process screenshots silently. Inside an unattested sandbox, the answer is advisory at best.
 
 ## Modalities
 
-Some states gate whole classes of grants at once rather than revoking anything. A **modality** is a master valve: grants persist, but the router and compositor refuse to exercise classes of them while the modality holds, and leaving it restores everything instantly because nothing was destroyed.
+Some states pause whole classes of grants at once without revoking them. A **modality** is a master valve: grants stay intact, but the router and compositor refuse to exercise those classes while the modality holds, and leaving it restores everything immediately.
 
-- **Locked.** Nothing is exercisable: capture sees nothing, dispatch is refused, hotkeys are silent, the agent cursor freezes. The lock screen is a different world, not a filtered view of this one.
-- **Chrome-summoned.** The OS-key long-press is a milder valve while the native chrome is being recalled. Exactly which classes it suspends is open; injection and capture are suspended at minimum.
-- **Secure entry.** A password field is a micro-modality for its duration: capture and ordinary observers are blanked for the focused field, input routes past every app stage, and annotations do not exist. One carve-out: the audited assistive tier retains a defined minimum of masked echo and focus position, never content, because a blind user must be able to type a password, and accessibility must not die exactly where users need it most.
+- **Locked.** Nothing is exercisable: capture sees nothing, dispatch is refused, hotkeys go silent, and the agent cursor freezes. The lock screen is a separate world, not a filtered view of the session.
+- **Chrome-summoned.** The OS-key long press opens a milder valve while recalling native chrome. Which classes it pauses is still open; injection and capture stop at minimum.
+- **Secure entry.** A focused password field acts as a micro-modality: capture and ordinary observers see a blank, input bypasses every app stage, and annotations stop. One carve-out keeps accessibility alive: the audited assistive tier receives masked echo and focus position—never the typed characters—so a blind user can still enter a password.
 
-The general policy when an app's self-protection (secure entry, no-capture, input shielding) collides with an observation grant the user themselves approved is open. Passwords resolve for the app. An anti-macro game likely does too. The per-class table is unwritten.
+What happens when an app's self-protection (secure entry, no-capture, input shielding) conflicts with a user-approved observation grant is still open. Passwords clearly favor the app, and an anti-macro game likely does too, though the full per-class table is unwritten.
 
 ## Concerns & Design Space
 
-- **Trusted path.** A user-recognizable, app-unforgeable indicator of which principal owns the focused surface, plus a reserved region or gesture the OS owns outright (a "secure attention" the compositor alone can render).
-- **Legibility annotations.** Text runs and semantic nodes as optional, schema-stable channels alongside frames. The compositor brokers and never interprets. The pixel agent is the universal floor, and assistive tech consumes the best tier per surface.
-- **Anti-spoofing.** No app may draw chrome that impersonates system UI or another app's identity. Fullscreen, overlays, and always-on-top are capability-gated and visibly attributed.
-- **Input routing.** Keystrokes, pointer, touch, and IME events are delivered only to the focused surface's principal. Global input capture is a rare, audited capability (accessibility, screen readers).
-- **Input normalization.** Drivers translate raw device reports (HID and the long tail of quirks) into a typed event vocabulary, so the compositor and apps see device-agnostic events ([[driver_model]]). The exact vocabulary and the driver-versus-higher-stage processing split are to be specified.
-- **Input as a staged pipeline.** Gesture recognition, input methods, and accessibility remapping are capability-held stages between the normalizing driver and the focused app. Raw or exclusive low-latency input is a short-circuit capability past the cooked stages.
-- **Clipboard.** The gesture mints the grant. Ctrl+V is the user pushing this one payload to this one app, a delegated one-shot capability, so a "clipboard read" permission never exists and there is no poll-able global buffer (the picker principle, [[human_permission_ux]]). Clipboard history is OS-chrome functionality. A clipboard manager that watches every copy is a rare audited observation grant, the same family as input capture; on legacy OSes it is a silent keylogger.
-- **Notifications.** Attributed to a principal, rate-limited, and spoof-resistant. A notification cannot claim another app's identity.
-- **Multi-window state restoration.** Window geometry and session are restored across restart and hot swap ([[updates_and_hot_swap]]) as versioned state, without reviving stale authority.
-- **App identity display.** The compositor renders publisher and identity facts it holds, so the label is trustworthy even when the app is hostile.
-- **Zero value.** A zero surface is the inert null-object ([[omega_substrate]] ZII). Draws, frames, and input routed to it are accepted and discarded as no-ops, so a child handed a zeroed compositor capability composites against nothing rather than crashing, and an uninitialized surface field never faults the pipeline.
+- **Trusted path.** A user-recognizable, unforgeable indicator showing which principal owns the focused surface, plus a reserved region or gesture only the OS can draw (a "secure attention" owned by the compositor).
+- **Legibility annotations.** Text runs and semantic nodes as optional, schema-stable channels alongside frames. The compositor brokers them without interpreting them. The pixel agent is the universal floor, and assistive tech uses the richest tier each surface provides.
+- **Anti-spoofing.** No app can draw chrome that mimics system UI or another app's identity. Fullscreen, overlays, and always-on-top require capabilities and visible attribution.
+- **Input routing.** Keystrokes, pointer, touch, and IME events go only to the focused surface's principal. Global input capture is a rare, audited capability (accessibility, screen readers).
+- **Input normalization.** Drivers turn raw HID reports and device quirks into a typed event vocabulary, keeping the compositor and apps device-agnostic ([[driver_model]]). The exact vocabulary and the split between drivers and higher stages still need specification.
+- **Input as a staged pipeline.** Gesture recognition, input methods, and accessibility remapping are capability-gated stages between the driver and the focused app. Raw or exclusive low-latency input is a short-circuit capability past the cooked stages.
+- **Clipboard.** The gesture mints the grant. Ctrl+V pushes one payload to one app as a one-shot capability, so a "clipboard read" permission never exists and there is no pollable global buffer (the picker principle, [[human_permission_ux]]). OS chrome owns clipboard history. A clipboard manager watching every copy needs a rare audited observation grant, like input capture; on legacy OSes it is a silent keylogger.
+- **Notifications.** Attributed to a principal, rate-limited, and spoof-resistant—a notification cannot claim another app's identity.
+- **Multi-window state restoration.** Window geometry and session state restore across restarts and hot swaps ([[updates_and_hot_swap]]) as versioned data without reviving stale authority.
+- **App identity display.** The compositor renders publisher and identity facts it holds directly, so labels stay trustworthy even for hostile apps.
+- **Zero value.** A zero surface is an inert null object ([[omega_substrate]] ZII). Draws, frames, and input sent to it succeed as no-ops, so a child handed a zeroed compositor capability composites against nothing instead of crashing, and an uninitialized surface never faults the pipeline.
 
 ## Key Questions
 
-- What is the minimal hardware/firmware assist (if any) for an unspoofable trusted-path indicator across the OS's first target devices?
-- How are clipboard payload formats negotiated at paste time, and what does the OS-chrome clipboard history expose, to whom?
-- How does session/window restoration carry geometry forward without carrying forward authority a restarted app should re-acquire?
-- How is a child's compositor capability bound at spawn, and how does a trusted-path interaction escalate to the root and address the right principal across arbitrary nesting depth?
-- What is the minimum a foreign-OS guest needs synthesized (devices, framebuffer) versus a native guest intercepted at the service interfaces?
-- The OS chrome is dormant-able rather than replaceable; against a hostile custom chrome holding the be-the-shell grant, what is the minimum the OS must keep non-dormant beyond the long-press escape and the system-prompt layer?
-- Is read-semantics viewport-scoped by default (capture-equivalent), with full-model access a separate stronger grant, and where does offscreen content stop being "the screen" and start being "the app's data"?
+- What minimal hardware or firmware assist (if any) is needed for an unspoofable trusted-path indicator on the first target devices?
+- How are clipboard payload formats negotiated on paste, and what does OS-chrome clipboard history expose and to whom?
+- How does session and window restoration keep geometry across restarts without reviving authority a restarted app should re-acquire?
+- How is a child's compositor capability bound at spawn, and how does a trusted-path interaction escalate to the root and address the right principal at any nesting depth?
+- What is the minimum a foreign-OS guest needs synthesized (devices, framebuffer) compared with a native guest intercepted at service interfaces?
+- Because OS chrome goes dormant rather than being replaced, what must the OS keep active against a hostile custom chrome holding the shell grant beyond the long-press escape and the system-prompt layer?
+- Should read-semantics be viewport-scoped by default (matching capture), with full-model access as a stronger grant, and where does offscreen content stop being "the screen" and start being "the app's data"?
 
 ## Omega Leverage
 
 - Input, clipboard, and notification access are capabilities plus domains over surface and principal handles, audited through the same authority-flow report as everything else ([capabilities chapter](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_19_capabilities_effects_boundaries.md)).
-- The compositor is a boundary provider: the audited edge between proved Omega code and the raw display and input hardware.
-- Window and session lifecycle is a natural machine with states ([machines](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_3_machines.md), [states](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_4_states_transitions.md)): created → mapped → focused → occluded → suspended → destroyed.
+- The compositor is a boundary provider: the audited edge between proved Omega code and raw display and input hardware.
+- Window and session lifecycles map directly to state machines ([machines](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_3_machines.md), [states](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_4_states_transitions.md)): created → mapped → focused → occluded → suspended → destroyed.
 - Restored window state uses immutable historical schemas and checked conversions ([historical data](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#versioned-data)).
-- The compositor is a trait ([traits](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md)) any component can implement, so nesting is one interface with many implementations. A child resolves its compositor from its environment ([modules & imports](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_15_modules_imports_visibility.md)), and sub-compositing is binding that resolution to a parent endpoint.
-- Surface placement classes (normal, chrome, overlay, system prompts) are capabilities plus domains. "Be the shell" is a different grant from owning a normal window.
-- Legibility annotations (text runs, semantic nodes) use ordinary numbered schemas and selected wire codecs ([wire protocols](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#wire-protocols)), so the contract that stays stable is a schema rather than a blessed library, and a new node kind is a compatible evolution.
-- Omega does not yet describe an unspoofable trusted-path primitive. That is a compositor plus firmware obligation Cathedral defines on top of the language.
+- The compositor is a trait ([traits](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md)) any component can implement, so nesting is one interface with many implementations. A child resolves its compositor from its environment ([modules & imports](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_15_modules_imports_visibility.md)), and sub-compositing binds that lookup to a parent endpoint.
+- Surface layers (normal, chrome, overlay, system prompts) are capabilities plus domains. "Be the shell" is a separate grant from owning a normal window.
+- Legibility annotations (text runs, semantic nodes) use numbered schemas and wire codecs ([wire protocols](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_14_traits.md#wire-protocols)), keeping the wire schema stable instead of blessing one library and letting new node kinds evolve compatibly.
+- Omega does not yet define an unspoofable trusted-path primitive; Cathedral enforces that across the compositor and firmware.
 
 ## Open Questions
 
-- Can trusted path be guaranteed purely in software on commodity GPUs, or does it need a dedicated overlay plane the OS reserves?
-- Should the compositor be one component or a small federation (input router, surface manager, identity renderer) with capabilities flowing between them?
-- At what nesting depth does recursive composition degrade input latency or frame scheduling in practice, given that the scheduler's budget is the only bound?
-- What is the normalized input event vocabulary, how extensible is it for novel device classes, and how much interpretation (gestures, composition) belongs in the driver versus shared higher stages?
-- What latency does the staged input pipeline add, and when must a raw or exclusive short-circuit bypass the cooked stages for pointers, pens, and games?
+- Can commodity GPUs guarantee a trusted path purely in software, or does the OS need a dedicated hardware overlay plane?
+- Should the compositor be one component or a small federation (input router, surface manager, identity renderer) linked by capabilities?
+- At what nesting depth does recursive composition hurt input latency or frame scheduling in practice when the scheduler's budget is the only bound?
+- What is the normalized input event vocabulary, how does it extend to novel devices, and how much interpretation (gestures, composition) belongs in drivers versus shared higher stages?
+- What latency does the staged input pipeline add, and when must a raw or exclusive short-circuit bypass cooked stages for pointers, pens, and games?
 
 ## Related
 - [[human_permission_ux]] — the grant gestures the compositor must host on a trusted path.

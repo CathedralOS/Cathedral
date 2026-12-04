@@ -1,35 +1,30 @@
 # Chapter 00: Component Model
 
-The accepted [matrix policy ownership and supplied-authority contract](../../spec/execution/components_and_matrices.md)
-is normative for that boundary. Broader design material below is not promoted
-to a complete specification by that decision.
+The accepted [matrix policy ownership and supplied-authority contract](../../spec/execution/components_and_matrices.md) governs that boundary; broader design ideas below are not normative.
 
-The accepted [program isolation contract](../../spec/execution/isolation.md)
-also supersedes this chapter's SAS/PCC assumptions. Current programs use separate
-hardware protection domains; a shared-address-space design would require future
-CHERI support and its own contract.
+The accepted [program isolation contract](../../spec/execution/isolation.md) also supersedes this chapter's SAS/PCC assumptions. Current programs run in separate hardware protection domains; a shared-address-space design would require future CHERI support and its own contract.
 
 > The unit Cathedral runs, isolates, restarts, and upgrades is not one unit. It is a family of overlapping ones, and each concern picks its own.
 
 ## The Legacy Model
 
-The Unix process is an overloaded noun. A single `pid` names an address space, a permission identity (uid/gid), a file descriptor table, an environment block, a signal-handling context, a lifecycle (fork/exec/wait/exit), a scheduling entity, and a crash boundary, all at once. They are welded together because in 1970 they were cheap to weld. The cost shows up everywhere after. You cannot restart the crash boundary without losing the address space. You cannot upgrade the code without killing the identity. You cannot isolate authority more finely than the process, because authority *is* the process. Everything that wants a different granularity is bolted on as a partial, ad-hoc escape: threads, containers, namespaces, sessions, transactions.
+The Unix process overloads one `pid` with an address space, permission identity (uid/gid), file-descriptor table, environment block, signal context, lifecycle (fork/exec/wait/exit), scheduling unit, and crash boundary. Welded together because that was cheap in 1970, they cannot separate afterward: you cannot restart a crash boundary without losing the address space, upgrade code without killing identity, or scope authority finer than a process. Threads, containers, namespaces, sessions, and transactions are all ad-hoc escapes from that weld.
 
 ## The Cathedral Model
 
-Cathedral models a **family** of units and lets each concern pick the granularity it needs:
+Cathedral offers a **family** of units so each concern picks its own granularity:
 
-- **Component.** A provider realization selected for independent deployment or replacement, plus the closed code, state, resource, and metadata graph it owns. The store ships its artifact; the loader instantiates an era of it.
-- **Instance.** A live running occurrence of a component, with its own state.
-- **Task.** The unit of concurrent execution: a single running state machine. An instance is one or more tasks.
-- **Actor / Service.** The unit of protocol identity, the thing others invoke.
-- **Driver.** A component bound to a device, with a distinct trust and restart story ([[driver_model]]).
-- **Session / Transaction / Job.** Units of work with their own lifetime.
+- **Component.** A provider realization selected for independent deployment or replacement, plus the code, state, resources, and metadata it owns. The store ships its artifact; the loader instantiates an era.
+- **Instance.** A live running occurrence of a component with its own state.
+- **Task.** One running state machine — the unit of concurrency. An instance owns one or more tasks.
+- **Actor / Service.** The unit of protocol identity that others invoke.
+- **Driver.** A device-bound component with its own trust and restart contract ([[driver_model]]).
+- **Session / Transaction / Job.** Work units with their own lifetimes.
 - **Tenant.** The unit of isolation and accounting across users and organizations.
 
-The unit of isolation, restart, hot swap, authority, scheduling, persistence, and upgrade are separately chosen axes. Package, component, and boundary are also separate things. A package is source and dependency organization. A component is a deployment and replacement closure. A boundary is a trust, ABI, or external crossing.
+Isolation, restart, hot swap, authority, scheduling, persistence, and upgrade stay independent axes — as do package (source/dependencies), component (deployment/replacement closure), and boundary (trust/ABI crossing).
 
-A live instance record joins those axes without pretending they are one identity:
+A live instance joins those axes without collapsing them into one identity:
 
 ```omega
 data ComponentInstance {
@@ -44,59 +39,59 @@ data ComponentInstance {
 }
 ```
 
-This record is Cathedral policy, not an Omega language primitive. Candidate resource demand is not frozen in `ProtocolId`. The loader admits each realization against current provision unless the protocol declares a non-renegotiable budget.
+This record is Cathedral policy, not an Omega primitive. Candidate resource demand is not baked into `ProtocolId`; the loader admits each realization against current provision unless the protocol fixes a budget.
 
-Calls within a component may name concrete machines. Every incoming call from outside a replaceable closure names a requirement contract, and the build may fuse the same requirement statically elsewhere. Cathedral needs no `slot` keyword or hot-swap call syntax.
+Calls inside a component can name concrete machines. Incoming calls across a replaceable boundary name a requirement contract (which builds may statically fuse elsewhere), with no `slot` keyword or special hot-swap syntax.
 
 ### Concurrency: tasks that share nothing
 
-The smallest member of the family is the task: a single running state machine. A component runs as one or more tasks, and concurrency is many tasks making progress at once. Ownership and borrowing make unshared state the default and forbid unsanctioned concurrent mutation. Shared protocol state may still use atomics or library locks under a sharing contract. That is a narrower, visible choice, not the ambient model.
+A task is one running state machine; concurrency means many tasks progressing together. Ownership and borrowing make unshared state the default and block unsanctioned concurrent mutation. Shared protocol state can still opt into atomics or library locks visibly.
 
-Tasks coordinate two ways:
+Tasks coordinate in two ways:
 
-- **Message passing and ownership transfer.** Messages travel over channels, the shared-region primitive ([[ipc_and_service_invocation]]). Ownership transfer hands data from one task to another with no copy and no sharing.
-- **Owning actors.** Shared mutable state is owned by one task, and other tasks send it messages, so the serialization point a lock would provide is the owner's mailbox, a `many_to_one` channel ([[ipc_and_service_invocation]]). The actor convention keeps handlers non-waiting and runs them to completion. The receive loop is the `suspend` point. Parking retains the actor activation's fixed `StackPlan`, and multi-step protocol state lives visibly in `self` rather than in a handler suspended halfway through an invariant. The single-consumer discipline removes a lock from the state path. Bounded mailbox capacity plus the fixed stack makes the actor's storage account visible ([[scheduler_and_resources]]). Trivial shared cells can use lock-free atomics directly.
+- **Message passing and ownership transfer.** Channels pass messages over shared regions ([[ipc_and_service_invocation]]), transferring ownership with no copy and no shared mutation.
+- **Owning actors.** One task owns mutable state and serializes access through a `many_to_one` mailbox ([[ipc_and_service_invocation]]). Handlers run to completion while the receive loop is the `suspend` point, keeping each parked task's fixed `StackPlan` intact and multi-step protocol state explicit in `self`. Bounded mailboxes plus fixed stacks keep storage explicit ([[scheduler_and_resources]]). Simple shared cells can use lock-free atomics directly.
 
-Tasks are **structured**: a task is owned by a scope and cannot outlive it, so a parent that exits accounts for its children instead of leaking them. Structured cancellation is delivered at a semantic safe point, normally `suspend` or an authored scheduler poll, and carries the deadline from the call that started the work ([[ipc_and_service_invocation]]). A `block` call is also a visible wait, but it stops the current execution thread and provides no bounded cancellation response unless its contract supplies a finite wait ceiling ([[scheduler_and_resources]]).
+Tasks are **structured**: each belongs to an owning scope and cannot outlive it. Cancellation lands at a semantic safe point (`suspend` or an explicit scheduler poll) carrying the caller's deadline ([[ipc_and_service_invocation]]). A `block` call stops the execution thread visibly, with bounded cancellation only when its contract gives a finite wait ceiling ([[scheduler_and_resources]]).
 
 ## Concerns & Design Space
 
-- **Decoupling the axes.** State identity must outlive code identity; that is what makes hot swap possible ([[updates_and_hot_swap]]). Authority identity must be assignable independently of code, since a component runs as a principal ([[capability_model]]). The crash boundary must be choosable smaller than the address space.
-- **Composition.** Is a component a tree, a graph, or flat? Can components nest (a service containing drivers), and does restarting a parent restart children?
-- **Components as hosts.** A component can implement OS interfaces for the children it spawns, becoming their runtime: their compositor, their network, their clock, their realm. With realm authority it runs a miniature Cathedral, sandboxing its own children with the same machinery that sandboxes it. This is the execution-level form of the recursive-provider pattern ([[capability_model]]).
-- **Instance creation.** An instance is created by spawning a component with a declared initial state and a granted capability set, so a child starts from a known state and holds only what it was passed.
-- **Launch is a sibling-spawn via a launcher-broker.** Nothing spawns itself. A launcher (a file browser, a shell) invokes a **launch capability**, which routes to the launcher's host, and the host spawns the executable as a sibling child of the host, not a child of the launcher. The launcher is a broker, like the login broker, and must not sit permanently in the new component's trusted base. The host builds the context from the component's manifest plus whatever the launcher passes. The manifest supplies benign capabilities auto-granted, such as a surface and appearance. The launcher passes scoped capabilities, such as the one document you double-clicked. A launched app holds exactly that and never ambient authority.
-- **The launch context is a typed, manifest-derived record, passed by reference.** The entry point is `main(context: &Context)`, a named-and-typed `data` shape: the manifest, fulfilled. It is not `argc`/`argv` and not a `&[u8]` to parse. Published context eras are immutable ordinary declarations with checked conversion, so an older component and a newer host agree through a compatibility route rather than intrinsic type versioning. A trusted in-domain value needs no validation. Only untrusted input arrives as `<Untrusted>`, and the type system forces validate-into-typed before use ([[ipc_and_service_invocation]]).
-- **On a foreign OS the same `main(context)` holds.** For an Omega app on Windows or Linux, a per-target entry stub materializes the context from that OS's process-startup convention (`GetCommandLineW` or the `_start` stack). Capabilities come from boundary providers. The command line arrives as a raw untrusted `[u8]` slice, which the author validates-into-typed like any untrusted input. The stub is a courier, never a parser; a pre-typed args struct would be exactly the magic the mint discipline forbids. The blob-and-length survives as the slice. What dies is `char** argv`, the NUL-terminated array of pointers plus a separate count, and the ambient authority argv smuggled. argc/argv is quarantined in the stub and never reaches `main`'s surface. On Cathedral (SAS/CHERI) the launcher hands the context directly as a struct or borrow, with no stub and nothing to parse. Omega's extern boundary and format domains brief, section 13, is the source for this boundary.
-- **Absent optional authority is ordinary state (ZII).** A component declares the service interfaces it may use; its host supplies actual capabilities within that ceiling. Optional imports can be absent (`None` in the Rust reference), so an app may run headless or without persistence when it supports that. An explicitly required import must be fulfilled before launch, otherwise the host returns a clear refusal rather than starting a component that will panic. A supplied capability can still be revoked or lose its provider later; calls return ordinary operation failures. The owner clarified this required/optional distinction on 2026-10-17.
-- **Startup composition is a role, not a monolithic matrix process.** An initial orchestrator wires drivers and providers that hold hardware authority, then delegates restricted connections into user environments. A user matrix receives those connections and mediates or delegates them to children. The root service environment need not be a single executable, and the visible user picker is not that root. Optional scoped brokers and on-demand activation fit as supplied service capabilities; they are not ambient lookup.
-- **Rust binding experiment.** [Service imports](../../../source-rs/platform/contracts/imports/README.md) records the current sealed-image declaration and version-1 endpoint bundle. Its numeric compatibility interval describes the experimental IPC wire contract, not intrinsic language type versioning or the final manifest representation.
-- **Instance lifecycle.** The states are start, ready, running, quiescing, migrating, draining, stopped, and failed. They are modeled as an Omega state graph the OS can inspect and schedule, not as opaque process states.
-- **Crash boundary vs. restart unit.** The thing that fails and the thing that restarts it (a supervisor) are different components on purpose. This is Erlang's lesson ([[error_model_and_recovery]]).
-- **Persistence identity.** Which components are stateless and respawnable, which own durable state, and which *are* their state (a database).
-- **Authority binding.** A component holds capabilities. Spawning a child grants nothing ambient; every authority is passed ([[capability_model]]).
-- **Resource identity.** Each instance is a billable, budgetable entity, and the schedulable execution unit within it is the task ([[scheduler_and_resources]]). Scheduling granularity need not equal isolation granularity.
-- **Zero value.** Zero-filled storage names no established live component. APIs needing optionality use a debt-free `Empty | Live(instance)` sum. Zero bytes never mint authority, state ownership, or a reclamation obligation ([[omega_substrate]]).
+- **Decoupling the axes.** State identity outlives code identity for hot swap ([[updates_and_hot_swap]]); authority attaches to a principal independently of code ([[capability_model]]); crash boundaries can sit below address spaces.
+- **Composition.** Should components form a tree, graph, or flat set, and does restarting a parent restart children?
+- **Components as hosts.** Any component can implement OS interfaces for its children — compositor, network, clock, realm — running a miniature Cathedral via recursive providers ([[capability_model]]).
+- **Instance creation.** Spawning supplies an explicit initial state and capability set, never ambient power.
+- **Launch is a sibling-spawn via a launcher-broker.** Nothing spawns itself. A launcher (file browser, shell) invokes a **launch capability** on its host, which spawns the executable as a sibling child of the host — keeping the launcher out of the new component's trusted base, just like the login broker. The host builds the launch context from benign manifest auto-grants (surface, theme) plus scoped grants passed by the launcher (the double-clicked file).
+- **The launch context is a typed, manifest-derived record, passed by reference.** Entry is `main(context: &Context)` — the fulfilled manifest as typed `data`, never `argc`/`argv` or raw `&[u8]`. Published context eras are immutable declarations with checked conversion. Trusted values skip parsing; untrusted inputs arrive as `<Untrusted>` and must validate before use ([[ipc_and_service_invocation]]).
+- **On a foreign OS the same `main(context)` holds.** Per-target entry stubs build the context from `GetCommandLineW` or `_start`, pass boundary-provided capabilities, and expose the raw command line as an untrusted `[u8]` slice for explicit validation. `char** argv` and its ambient authority stay quarantined in the stub and never reach `main`. On Cathedral (SAS/CHERI), the launcher hands over the context directly without parsing (Omega extern boundary and format domains brief, section 13).
+- **Absent optional authority is ordinary state (ZII).** Hosts supply capabilities within the component's declared imports. Optional imports can arrive absent (`None` in the Rust reference), letting apps run headless or stateless; missing required imports refuse launch cleanly instead of panicking later. Revoked or lost providers return normal operation errors (owner clarification, 2026-10-17).
+- **Startup composition is a role, not a monolithic matrix process.** An initial orchestrator wires hardware-holding drivers and providers, then delegates restricted handles into user environments. The root environment need not be one executable, and the login picker is not root; optional brokers and on-demand activation arrive as supplied capabilities, never ambient lookup.
+- **Rust binding experiment.** [Service imports](../../../source-rs/platform/contracts/imports/README.md) documents the current sealed-image declaration and version-1 endpoint bundle; its numeric interval is experimental IPC wiring, not final manifest or language versioning.
+- **Instance lifecycle.** States (start, ready, running, quiescing, migrating, draining, stopped, failed) form an inspectable Omega state graph rather than opaque process states.
+- **Crash boundary vs. restart unit.** The failing component and its supervising restarter stay separate — Erlang's lesson ([[error_model_and_recovery]]).
+- **Persistence identity.** Separate stateless respawnable components, owners of durable state, and components that *are* their state (databases).
+- **Authority binding.** Spawning grants zero ambient authority; every right is passed explicitly ([[capability_model]]).
+- **Resource identity.** Instances are billed and budgeted while tasks are scheduled ([[scheduler_and_resources]]).
+- **Zero value.** Zero-filled storage names no live component; optional handles use `Empty | Live(instance)` so zero bytes never mint authority, ownership, or cleanup obligations ([[omega_substrate]]).
 
 ## Key Questions
 
-- Which concrete artifact/manifest representation records the provider-realization closure without equating it to a package?
-- Does the OS isolate components by address space, by Omega's language-level isolation in one space, or a mix chosen per component ([[kernel_architecture]])?
-- Which binding-era and ledger implementation realizes the replacement protocol, and what live-era bound does Cathedral admit?
-- Can authority, scheduling, and persistence identity be reassigned on a live instance, or only at instantiation?
+- What artifact/manifest format describes a provider-realization closure without equating it to a package?
+- Which components use hardware address-space isolation versus single-address-space language isolation ([[kernel_architecture]])?
+- Which binding-era and ledger design implements replacement, and how many live eras can coexist?
+- Can authority, scheduling, or persistence identity change on a live instance, or only at spawn?
 
 ## Omega Leverage
 
-- Cathedral's component lifecycle is implemented by ordinary Omega machines with state/transition graphs. Omega supplies the substrate; Cathedral owns the lifecycle and policy ([Omega Chapter 4: States And Transitions](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_4_states_transitions.md)).
-- `reaches` gives each component a service-reach ceiling, and authority flow gives its accepts/uses/stores report. Both are per-component, so the component is the natural granularity for both audits ([[capability_model]]).
-- Immutable historical state shapes plus checked replacement machines make state lineage visible and let state identity survive code replacement ([[versioned_state_and_migration]]).
-- Omega does not define an OS-managed component registry, supervision tree, drain policy, or migration scheduler. Those are Cathedral runtime structures over Omega values and admitted providers.
+- Ordinary Omega state machines implement component lifecycles while Cathedral owns policy ([Omega Chapter 4: States And Transitions](https://github.com/CathedralOS/Omega/blob/main/wiki/language_guide/chapter_4_states_transitions.md)).
+- `reaches` and authority flow audit service reach and held rights at component granularity ([[capability_model]]).
+- Immutable historical state shapes and checked migration machines let state survive code swaps ([[versioned_state_and_migration]]).
+- Registries, supervision trees, drain policies, and migration scheduling remain Cathedral runtime layers.
 
 ## Open Questions
 
-- What runtime records represent a component definition, one live era, one instance, and the owned-closure ledger without fusing those identities?
-- Can the crash boundary be strictly smaller than the address space without hardware isolation, relying on Omega's safety alone, and is that trusted enough for drivers?
-- How does a component's identity persist across reboot and device migration without becoming an ambient, forgeable handle?
+- Which runtime records separate component definition, live era, instance, and owned-closure ledger without fusing them?
+- Can crash boundaries sit inside a shared address space safely enough for drivers without hardware isolation?
+- How does component identity persist across reboots and device moves without becoming an ambient forgeable handle?
 
 ## Related
 - [[capability_model]] — a component runs *as* a principal holding capabilities.

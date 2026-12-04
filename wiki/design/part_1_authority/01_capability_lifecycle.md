@@ -2,98 +2,92 @@
 
 > A capability is a granted permission with a lifetime. This chapter owns how it is held (borrowed, owned, stored), how it ends (revoked, expired, consumed), and the operations that derive new capabilities from it.
 
-The accepted [notification and revocation boundary](../../spec/execution/notifications.md#closure-cancellation-and-revocation)
-takes precedence over the arena design sketches below. Authority owners specify
-the effects they can actually withdraw. General durable-arena representation and
-delegation-tree policy are not settled by the local IPC contract.
+The accepted [notification and revocation boundary](../../spec/execution/notifications.md#closure-cancellation-and-revocation) takes precedence over the arena sketches below. Authority owners declare only the effects they can actually withdraw; durable-arena formats and delegation-tree policy remain outside the local IPC contract.
 
 ## The Legacy Model
 
-Legacy permissions have a thin lifecycle. A file descriptor is open or closed. A token is valid until it expires or is rotated. Leasing, attenuation, delegation tracking, and revocation of a delegated sub-tree are not part of the system, so each application builds its own. Once a process holds a secret or an open handle, the system has no general way to reach it again. Revoking access means changing an ACL or rotating a credential, which governs future access checks but does not invalidate references already handed out.
+Legacy permissions barely have a lifecycle: a file descriptor is open or closed; a token lives until expiry or rotation. Leasing, attenuation, delegation tracking, and subtree revocation are left to each app. Once a process holds a secret or handle, the OS cannot pull it back; changing an ACL or rotating a credential only affects future checks, not handles already issued.
 
 ## The Cathedral Model
 
-A capability's lifecycle has two axes and a small set of operations: how it is held, how it ends, and what you can do with it to derive further capabilities.
+A capability's lifecycle has two axes — how it is held and how it ends — plus three derivation operations.
 
 ### Holding mode
 
-The security-critical question is whether authority outlives the call that used it. This axis falls out of Omega's borrow checker:
+The security-critical distinction is whether authority outlives a call, which falls directly out of Omega's borrow checker:
 
-- **borrowed**: used for the duration of a call, not retained (Omega `&`).
-- **owned**: held by a principal across calls, with the right to use, attenuate, and delegate.
-- **stored**: persisted beyond the current instance's lifetime, to disk or across a reboot.
+- **borrowed**: used during one call, never retained (Omega `&`).
+- **owned**: held across calls, with rights to use, attenuate, and delegate.
+- **stored**: persisted to disk or across reboots.
 
-`stored` is the dangerous one. It is authority that outlives the work it was granted for, and the authority graph must surface it.
+`stored` is the risky mode because authority outlives the task that earned it, so the authority graph must highlight it.
 
 ### Termination
 
-A capability is live until it terminates. There is one dead state; only the cause differs:
+Every capability is live until it reaches one dead state, distinguished only by cause:
 
-- **revoked**: a holder of revoke authority killed it.
-- **expired**: a lease's time or condition lapsed.
-- **consumed**: a single-use capability was spent.
+- **revoked**: killed by a holder of revoke authority.
+- **expired**: a lease's time or condition ran out.
+- **consumed**: a single-use grant was spent.
 
-A **lease** is not a separate state but a kind of capability: one that carries an expiry and must be renewed to stay live. Leases are the default shape for risky, background, or distributed authority, because they fail safe. They terminate on their own if nobody renews them.
+A **lease** is not a separate state, just a capability with an expiry that must be renewed. Leases are the default for risky, background, or distributed power because they fail safe on their own.
 
 ### Operations
 
-These are not states a capability passes through. Each mints a new, derived capability and records an edge in the graph:
+Each operation mints a derived capability and records a graph edge:
 
-- **attenuate**: produce a strictly weaker capability from a stronger one. Always available; the workhorse of least privilege.
-- **delegate**: hand a capability, or an attenuation of it, to another principal. This is a sublease. The receiver gets real, independent use, but its entry hangs beneath yours, so your revocation or death takes it down.
-- **transfer**: hand the capability over and step out of the chain. This is an assignment. The receiver's entry is reparented to your parent, yours is removed, and you keep no revoke right and impose no lifetime coupling. Delegate is for helpers that should not outlive you; transfer is for handoff-and-exit.
+- **attenuate**: derive a strictly weaker capability — always permitted and the workhorse of least privilege.
+- **delegate**: sublease a capability (or an attenuation of it) to another principal. Its entry hangs under yours, so revoking or killing yours takes it down too.
+- **transfer**: hand off a capability and step out of the chain. The receiver reparents to your parent, your entry disappears, and you keep no revoke right or lifetime link. Use delegate for helpers; use transfer for handoff-and-exit.
 
-Hot-swap **migration** carries a held capability across a component upgrade with its migrated state. That is an event owned by [[updates_and_hot_swap]], not a lifecycle state of its own.
+Hot-swap **migration** carries held capabilities across an upgrade with migrated state; [[updates_and_hot_swap]] owns that event.
 
-Together these map onto the authority-flow verbs (accepts / uses / derives / stores / acquires / returns / releases). The lifecycle is the temporal view; authority flow is the static one.
+Together these map onto the static authority-flow verbs (accepts, uses, derives, stores, acquires, returns, releases).
 
 ### The mechanism: a generational grant arena
 
-A capability the holder possesses is a claim ticket, not the coat. The handle is a few bytes of plain data, `{slot, generation}`, and the authority lives in an OS-side **arena**: per-principal tables whose entries record the object, the rights (domain), the lease if any, and the **parent edge** pointing at the entry it was delegated from. The properties fall out of the table, not the holder.
+The holder keeps a claim ticket, not the coat. A handle is plain `{slot, generation}` data; the real authority lives in an OS-side **arena** of per-principal tables recording object, rights (domain), optional lease, and **parent edge**. Security comes from the table, not the handle bytes:
 
-- **Bound, not bearer.** A handle is redeemable only by the principal whose table it indexes. The kernel never reads identity from arguments. It reads its own bookkeeping about which task trapped in, and identity is a generational instance id, never a recyclable pid ([[identity_and_principals]]). Stolen handle bits are noise in any other caller's mouth, so a leaked or logged handle conveys nothing. Authority is never at rest inside content.
-- **Authority transfer is mediated.** Recipient installation checks the sender's actual rights and the receiver's accepted ceiling. Handle bytes are not that installation. The proposed delegate/transfer distinction records whether a derived grant remains dependent or becomes independently held. Revoking dependent grants must enforce their contracted withdrawal; changing arena entries alone is sufficient only for operations that consult those entries.
-- **Every insert is checked against the receiver's manifest ceiling at insert.** A table only ever contains manifest-compatible grants, so redemption never re-checks the manifest. Every insert also records the parent edge, so the arena is the materialized authority graph ([[capability_model]]). Inserts arrive only through an endpoint the receiver holds and reads; receiving authority is participated in, never done to you. Arena syscalls happen at the rate authority changes hands, which is glacial next to data flow. Power moving costs a trap; bytes moving cost nothing ([[ipc_and_service_invocation]]).
-- **Revocation requires control.** A parent edge can identify a dependent grant and authorize withdrawal; it cannot supply an enforcement mechanism the parent does not possess. Future calls, registered waits and mapped access have different enforcement points. A revoke reports completion only after its promised effect is enforced. Soft draining, timed expiry and hard withdrawal are explicit resource contracts, not one universal policy.
-- **Admission and completion are different.** A mediated call checks the authenticated caller's live rights. Its contract defines when an effect commits and what later withdrawal can stop. Already performed effects are not undone; neither is every admitted operation entitled to run forever. In particular, withdrawal of a wait grant resolves affected pending waits, while notification closure wakes the object's waiters. A timeout or cancelled wait does not prove that application work was cancelled. See [notifications](../../spec/execution/notifications.md).
-- **Mappings have their own enforcer.** Shared-memory access does not present a handle on every load. Withdrawal requires the actual mapping/coherence transition and the mapping contract's custody obligations. Closing communication cannot invalidate an independently accepted safe-language view. A cooperative drain is useful, but is not a hard-revocation guarantee against an uncooperative holder.
-- **The arena is durable.** It persists as versioned state in the store, so revocations survive reboot, and a handle saved to disk years ago is still just an index whose entry decides everything. There is no serialized capability format to design. Authority is never serialized, only claim tickets are, and they are inert.
+- **Bound, not bearer.** A handle redeems only in its owner's table. The kernel identifies the caller from its own scheduled task state using a generational instance ID, never arguments or recyclable PIDs ([[identity_and_principals]]). Stolen handle bits mean nothing to another caller, so leaked or logged handles confer zero power.
+- **Authority transfer is mediated.** Installing a grant checks the sender's live rights against the receiver's ceiling; copying handle bytes does nothing. Delegating vs. transferring decides whether the new grant depends on the sender. Revoking dependent grants must enforce their contracted withdrawal; mutating arena entries alone suffices only for calls that consult the arena.
+- **Every insert checks the receiver's manifest ceiling.** Because tables hold only manifest-legal grants, redemption skips manifest checks. Every insert also records its parent edge, making the arena the live authority graph ([[capability_model]]). Grants arrive only through endpoints the receiver chooses to read. Arena syscalls happen only when authority changes hands — rare compared to data flow, so moving power traps while moving bytes does not ([[ipc_and_service_invocation]]).
+- **Revocation requires control.** A parent edge authorizes withdrawal, but enforcement depends on the resource: future calls, pending waits, and memory mappings have different cutoffs. Revoke completes only once its promised effect is enforced; soft drain, timed expiry, and hard cutoffs are explicit resource contracts, not one blanket rule.
+- **Admission and completion are different.** A mediated call checks live rights on entry, and its contract defines when effects commit and what later revocation can cancel. Completed effects stay done, while revoking a wait grant resolves pending waits and closing a notification wakes its waiters; a cancelled wait does not prove application work stopped ([notifications](../../spec/execution/notifications.md)).
+- **Mappings have their own enforcer.** Memory loads do not re-check handles on every access. Revoking shared memory requires actual unmapping and TLB/coherence shootdown per the mapping contract; closing IPC never invalidates an accepted safe-language view, and cooperative draining is not hard revocation against an uncooperative peer.
+- **The arena is durable.** Persisting the arena as versioned store state keeps revocations intact across reboots. Old handles saved to disk remain inert indexes checked against the live table — no separate serialized capability format is needed.
 
-Enforcement does not depend on the holder's language. Mediated calls use kernel
-grant checks; mapped accesses use actual mapping permissions and the admitted
-protocol. Omega's ownership machinery can prove protocol discipline, but the
-mere fact that both programs use Omega does not establish cross-process trust.
+Enforcement is language-independent: mediated calls check kernel grants, and mappings rely on real page permissions and protocols. Omega proves protocol discipline inside a component, not automatic trust across processes.
 
 ## Concerns & Design Space
 
-- **Borrowed vs. owned vs. stored.** The most security-relevant distinction is whether authority outlives the call that used it. Omega's borrow checker already separates `&` from owned. Stored authority is the dangerous case the graph must surface.
-- **Leasing.** Time- and condition-bounded authority is the default for risky, background, or distributed grants. It requires trusted time ([[time_and_clocks]]) and clean expiry semantics under partition ([[distributed_boundary]]).
-- **Attenuation.** Narrowing is always available, and it must be cheap and compose (attenuating an attenuation).
-- **Revocation.** Specify what each authority owner can stop and enforce it before reporting withdrawal complete. Arena invalidation, wait completion, mapping teardown and application cancellation answer different questions; do not treat any one as a universal implementation of the others.
-- **Inheritance across components.** A spawned component inherits nothing ambient from its parent by default. Everything it holds must be passed to it.
-- **Serialization.** The arena dissolves the problem. Authority is never serialized, only handles are, and a handle at rest is inert bits whose table entry decides everything at redemption. Cross-network transfer is the case that still needs design, because the remote side cannot reach the local arena synchronously, which is why distributed grants default to leases ([[distributed_boundary]]).
-- **Transfer over IPC/network.** Passing a capability is an IPC operation. Local and remote transfer should share one model ([[ipc_and_service_invocation]], [[distributed_boundary]]).
-- **Zero value.** A zeroed capability reads as already-terminated and a zeroed lease as one whose expiry has lapsed, which is the fail-safe shape (shape 4 in [[omega_substrate]]). The dead state is the default, so an uninitialized grant is inert and never falsely live. The arena makes this true by construction: slot 0, generation 0 is reserved as the canonical null entry, and the all-zero handle is valid-and-inert without a special case.
+- **Borrowed vs. owned vs. stored.** Omega's `&` vs. owned already splits call-scoped from retained grants; stored grants remain the main audit target.
+- **Leasing.** Defaulting risky, background, and distributed grants to leases requires trusted time ([[time_and_clocks]]) and clear partition expiry rules ([[distributed_boundary]]).
+- **Attenuation.** Narrowing must stay cheap and composable (attenuating an attenuation).
+- **Revocation.** Each owner states what it can stop and enforces it before reporting completion; arena invalidation, wait resolution, unmapping, and app cancellation solve different problems.
+- **Inheritance across components.** Spawned components inherit no ambient authority; every grant is explicitly passed.
+- **Serialization.** The durable arena removes local serialization: only inert handles sit at rest. Cross-network transfer still needs remote leases because the remote peer cannot synchronously query the local arena ([[distributed_boundary]]).
+- **Transfer over IPC/network.** Capability passing is an IPC primitive that should share one model locally and remotely ([[ipc_and_service_invocation]], [[distributed_boundary]]).
+- **Zero value.** A zeroed handle reads as already terminated and a zeroed lease as expired (shape 4 in [[omega_substrate]]). Slot 0, generation 0 is reserved as the canonical null entry, so all-zero handles fail safe with no special case.
 
 ## Omega Leverage
 
-- **Ownership / borrowing / moves** give borrowed vs. owned vs. consumed almost for free; the type system already tracks these for values.
-- **Domains** express attenuation: a narrower capability is a value in a tighter domain derived from a broader one (`derives` in the authority-flow report).
-- **Edge-resident cleanup** gives release a home. On every control-flow edge, Omega statically partitions outgoing owned places into transferred, discharged-in-code, or cleaned obligations; no hidden drop flags are synthesized. Automatic cleanup is infallible, nonblocking, and non-suspending. An affine capability may therefore relinquish its local handle automatically, while a release that must wait for remote or device completion is linear and uses a `block`/`suspend` consumer the code spells out.
-- **Historical state shapes + checked conversion** give migration a path: capabilities are part of the live state a replacement machine must carry forward.
-- The arena shrinks what Omega needs to grow here to nearly nothing. The language treats handles as plain values, which it already does, and at-rest and cross-reboot semantics live in the durable arena, not the type system. What remains useful from Omega: typed redemption results (`CapabilityRevoked` as a normal value, [[error_model_and_recovery]]) and domains over handle types.
+- **Ownership / borrowing / moves** deliver borrowed, owned, and consumed modes directly from the type system.
+- **Domains** model attenuation by deriving tighter domains (`derives` in the authority-flow report).
+- **Edge-resident cleanup** handles release without hidden drop flags: Omega statically classifies every outgoing owned place as transferred, discharged, or automatically cleaned. Because automatic cleanup is infallible, nonblocking, and non-suspending, affine handles can release locally while releases that wait on hardware or remote peers stay linear and call explicit `block`/`suspend` consumers.
+- **Historical state shapes + checked conversion** let replacement machines carry live capabilities cleanly across upgrades.
+- Because the durable arena handles persistence and revocation, Omega needs almost no new machinery — just typed redemption failures (`CapabilityRevoked` as a normal value, [[error_model_and_recovery]]) and domains over handle types.
 
 ## Key Questions
 
-- What is the exact entry schema and wire shape of each arena call (delegate, transfer, attenuate, revoke, drop)?
-- No entry outlives its parent, so revoking a capability revokes its delegated sub-tree. Is a keep-alive-on-revoke policy, letting a subtree survive its parent's revocation, ever justified?
-- Can a lease be renewed across a network partition, and what is the failure mode when it can't?
-- What is the drain handshake for revoking mapped grants politely, and how long may a holder stall it before hard teardown?
+- What are the exact entry schemas and wire shapes for delegate, transfer, attenuate, revoke, and drop?
+- Since no entry outlives its parent, is a keep-alive-on-revoke option ever justified?
+- Can a lease renew across a network partition, and how does it fail when it cannot?
+- What is the polite drain handshake for mapped grants, and how long can a holder stall before hard teardown?
 
 ## Open Questions
 
-- Can an outstanding borrow block a component upgrade, and is that acceptable back-pressure?
-- Cross-network lease and durable-grant formats remain separate design work. Local notification closure and pending wait withdrawal are settled by the notification contract, not an optional courtesy to add later.
+- Can an outstanding borrow delay a component upgrade, and is that acceptable back-pressure?
+- Cross-network lease and durable-grant formats remain open; local notification closure and pending wait withdrawal are already settled by the notification contract.
 
 ## Related
 - [[capability_model]] — the graph these operations trace.
