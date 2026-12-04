@@ -1,0 +1,178 @@
+// Disposable recipient observer: inspect every delivered mask/padding byte
+// and single-result delivery through the actual received sealed reader.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/memory/object.omg;
+use {protocol}/services.omg as service_wire;
+use {capture}/capture.omg as capture_wire;
+use capture.omg;
+use diagnostic.omg;
+
+machine is_denied(words: [u64; 8]) -> bool reaches none {
+    words[0] == |kernel|::DENIED
+        && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64
+        && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64
+        && words[7] == 0u64
+}
+
+public machine refusals(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64) -> u64 reaches none blocks? terminates? {
+    let bad_begin: [u64; 8] = [|capture_wire|::BEGIN, 99u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let r0: |capture|::RequestReply = blocks? |capture|::request(gate, peer, clock, @bad_begin);
+    transition r0 {
+        |capture|::RequestReply::Ok { words } -> blocks? check_first(gate, peer, clock, words),
+        |capture|::RequestReply::Err { code } -> (code)
+    }
+    machine check_first(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, words: [u64; 8]) -> u64 reaches none blocks? terminates? {
+        transition is_denied(words) {
+            true -> blocks? check_storage(gate, peer, clock),
+            _ -> (|kernel|::IO_ERROR)
+        }
+    }
+    machine check_storage(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64) -> u64 reaches none blocks? terminates? {
+        let storage_req: [u64; 8] = |service_wire|::request(|service_wire|::STORAGE, 1u64, 1u64, 0u64);
+        let r1: |capture|::RequestReply = blocks? |capture|::request(gate, peer, clock, @storage_req);
+        transition r1 {
+            |capture|::RequestReply::Ok { words } -> check_second(words),
+            |capture|::RequestReply::Err { code } -> (code)
+        }
+    }
+    machine check_second(words: [u64; 8]) -> u64 reaches none {
+        transition is_denied(words) {
+            true -> (0u64),
+            _ -> (|kernel|::IO_ERROR)
+        }
+    }
+}
+
+public machine verify_image(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection_main|::Peer,
+    clock: u64,
+    object: @|object|::Object,
+    width: u64,
+    height: u64,
+    stride: u64,
+    ticket: u64
+) -> u64 reaches none blocks? terminates? {
+    let pages: u64 = |object|::pages(gate, object);
+    transition width == 200u64 && height == 104u64 && stride == 200u64 && pages >= 21u64 && pages <= 32u64 {
+        true -> blocks? scan_all(gate, peer, clock, object, pages * 64u64, ticket),
+        _ -> (|kernel|::IO_ERROR)
+    }
+    machine scan_all(
+        gate: @|kernel|::Gate,
+        peer: @mutable |connection_main|::Peer,
+        clock: u64,
+        object: @|object|::Object,
+        total_chunks: u64,
+        ticket: u64
+    ) -> u64
+    requires total_chunks >= 1344u64 && total_chunks <= 2048u64
+    reaches none blocks? terminates? {
+        let scan_status: u64 = blocks? scan_chunks(gate, object, 0u64, total_chunks);
+        transition scan_status == 0u64 {
+            true -> blocks? check_single_delivery(gate, peer, clock, ticket),
+            _ -> (scan_status)
+        }
+    }
+    machine scan_chunks(gate: @|kernel|::Gate, object: @|object|::Object, chunk: u64, total_chunks: u64) -> u64
+    requires total_chunks <= 2048u64 && chunk <= total_chunks
+    reaches none blocks?
+    terminates by chunk -> |nat|::Nat::IncreasingTo(2048u64) {
+        transition chunk < total_chunks {
+            true -> blocks? read_chunk(gate, object, chunk, total_chunks),
+            _ -> (0u64)
+        }
+        machine read_chunk(gate: @|kernel|::Gate, object: @|object|::Object, chunk: u64, total_chunks: u64) -> u64
+        requires total_chunks <= 2048u64 && chunk < total_chunks
+        reaches none blocks?
+        terminates by chunk -> |nat|::Nat::IncreasingTo(2048u64) {
+            let mutable words: [u64; 8];
+            let status: u64 = blocks? |object|::read(gate, object, chunk * 8u64, @mutable words, 8u64);
+            transition status == 0u64 && check_chunk(@words, chunk * 8u64) {
+                true -> blocks? scan_chunks(gate, object, chunk + 1u64, total_chunks),
+                _ -> (|kernel|::IO_ERROR)
+            }
+        }
+    }
+    machine check_single_delivery(gate: @|kernel|::Gate, peer: @mutable |connection_main|::Peer, clock: u64, ticket: u64) -> u64 reaches none blocks? terminates? {
+        let second: |capture|::TakeReply = blocks? |capture|::take(gate, peer, clock, ticket);
+        transition second {
+            |capture|::TakeReply::Err { code } -> check_denied(gate, code),
+            |capture|::TakeReply::Ready { width, height, stride, object } -> blocks? unexpected_second(gate, object),
+            |capture|::TakeReply::Pending -> (|kernel|::IO_ERROR)
+        }
+    }
+    machine unexpected_second(gate: @|kernel|::Gate, mutable object: |object|::Object) -> u64 reaches none blocks? {
+        let ignored: u64 = blocks? |object|::release(gate, @mutable object);
+        |kernel|::IO_ERROR
+    }
+    machine check_denied(gate: @|kernel|::Gate, code: u64) -> u64 reaches none {
+        transition code == |kernel|::DENIED {
+            true -> log_verified(gate),
+            _ -> (|kernel|::IO_ERROR)
+        }
+    }
+    machine log_verified(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 77] = "Cathedral capture: recipient verified redaction, padding and single delivery\n";
+        let written: u64 = |diagnostic|::write_line(gate, @msg[..]);
+        transition written == 77u64 {
+            true -> (0u64),
+            _ -> (written)
+        }
+    }
+}
+
+machine check_chunk(words: @[u64; 8], base_word: u64) -> bool
+requires base_word <= 16376u64
+reaches none {
+    check_word_loop(words, base_word, 0u64)
+    machine check_word_loop(words: @[u64; 8], base_word: u64, offset: u64) -> bool
+    requires base_word <= 16376u64 && offset <= 8u64
+    reaches none
+    terminates by offset -> |nat|::Nat::IncreasingTo(8u64) {
+        transition offset < 8u64 {
+            true -> check_one(words, base_word, offset),
+            _ -> (true)
+        }
+        machine check_one(words: @[u64; 8], base_word: u64, offset: u64) -> bool
+        requires base_word <= 16376u64 && offset < 8u64
+        reaches none
+        terminates by offset -> |nat|::Nat::IncreasingTo(8u64) {
+            let word_idx: u64 = base_word + offset;
+            let val: u64 = words[offset];
+            transition check_word(word_idx, val) {
+                true -> check_word_loop(words, base_word, offset + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+}
+
+machine check_word(word_idx: u64, val: u64) -> bool
+requires word_idx <= 16383u64
+reaches none {
+    transition word_idx >= 10400u64 {
+        true -> (val == 0u64),
+        _ -> check_two_pixels(word_idx, val)
+    }
+    machine check_two_pixels(word_idx: u64, val: u64) -> bool
+    requires word_idx < 10400u64
+    reaches none {
+        let p0: u64 = val & 0xffffffffu64;
+        let p1: u64 = val >> 32u64;
+        let first_ok: bool = word_idx != 0u64 || p0 == 0x009b7028u64;
+        first_ok && check_pixel(word_idx * 2u64, p0) && check_pixel(word_idx * 2u64 + 1u64, p1)
+    }
+}
+
+machine check_pixel(px_idx: u64, pixel: u64) -> bool
+requires px_idx < 20800u64
+reaches none {
+    let alpha_zero: bool = (pixel >> 24u64) == 0u64;
+    let y: u64 = px_idx / 200u64;
+    let x: u64 = px_idx % 200u64;
+    let in_mask: bool = y >= 20u64 && y < 84u64 && x >= 10u64 && x < 190u64;
+    alpha_zero && (!in_mask || pixel == 0u64)
+}

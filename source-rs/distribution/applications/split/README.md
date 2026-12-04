@@ -50,7 +50,7 @@ notifications, survey loss asynchronously, and dispatch authenticated requests.
   sealed readers without mapping child pixels during ordinary forwarding. Capture
   temporarily maps the source readers and rasterizes one bounded masked output.
 - [Producer lifecycle](session/producer/producer.rs) negotiates incoming capacity,
-  admits the sealed [Producer program](../input-demo/main.rs) with an explicit input offer, and owns its
+  admits the sealed [Producer program](../../../../source/distribution/applications/input-demo/native/main.omg) with an explicit input offer, and owns its
   cursor surface. Its [receiver](session/producer/requests.rs) authenticates the
   separate broker/producer endpoints; the producer cannot draw or access storage.
   Two channels and a private group use the same platform routing policy as physical

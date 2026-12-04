@@ -39,3 +39,21 @@ def input_service(program, feature):
         features.append('absolute-pointer')
     if feature not in features:
         features.append(feature)
+
+
+def input_demo(program, variant):
+    if program.get('package') != 'cathedral-input-demo':
+        raise ValueError('Input participant probe requires an input-demo program entry')
+    if variant not in {'cursor', 'hold', 'disconnect', 'pressure'}:
+        raise ValueError(f'Unknown Omega input-demo probe: {variant}')
+    program['entry'] = f'distribution/applications/input-demo/probes/{variant}/main.omg'
+    program.pop('features', None)
+
+
+def capture_demo(program, variant):
+    if program.get('package') != 'cathedral-capture-demo':
+        raise ValueError('Capture viewer probe requires a capture-demo program entry')
+    if variant not in {'verify', 'recipient-exit', 'timeout'}:
+        raise ValueError(f'Unknown Omega capture-demo probe: {variant}')
+    program['entry'] = f'distribution/applications/capture-demo/probes/{variant}/main.omg'
+    program.pop('features', None)

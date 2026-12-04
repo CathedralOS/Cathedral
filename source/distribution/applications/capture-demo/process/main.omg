@@ -1,0 +1,66 @@
+// Standalone Omega capture viewer entry and probe mode selection.
+use {runtime}/entry.omg;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/memory/object.omg;
+use {runtime}/services/main.omg as services_main;
+use control.omg;
+use diagnostic.omg;
+use preview.omg;
+
+public data Mode [copy] {
+    case Normal;
+    case VerifyProbe;
+    case RecipientExit;
+    case Timeout;
+}
+
+public data Context {
+    services: |services_main|::Services;
+    capture: |connection_main|::Peer;
+    control: |control|::Control;
+    image: |object|::Object;
+    clock: u64;
+}
+
+public ProgramProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, Mode::Normal)
+    }
+}
+
+public VerifyProbeProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, Mode::VerifyProbe)
+    }
+}
+
+public RecipientExitProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, Mode::RecipientExit)
+    }
+}
+
+public TimeoutProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64 reaches none blocks? terminates? {
+        blocks? run_mode(gate, Mode::Timeout)
+    }
+}
+
+machine run_mode(gate: @|kernel|::Gate, mode: Mode) -> u64 reaches none blocks? terminates? {
+    let mutable context: Context;
+    let status: u64 = blocks? |preview|::run(gate, @mutable context, mode);
+    let released: u64 = blocks? |object|::release(gate, @mutable context.image);
+    let closed_cap: u64 = blocks? |connection_main|::close(gate, @mutable context.capture);
+    blocks? |services_main|::close(gate, @mutable context.services);
+    |control|::close(gate, @mutable context.control);
+    transition status == 0u64 {
+        true -> (0u64),
+        _ -> report_failure(gate, status)
+    }
+    machine report_failure(gate: @|kernel|::Gate, code: u64) -> u64 reaches none {
+        let label: [u8; 21] = "capture-viewer-failed";
+        let ignored: u64 = |diagnostic|::storage_sample(gate, @label[..], code);
+        1u64
+    }
+}
