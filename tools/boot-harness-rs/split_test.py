@@ -36,7 +36,7 @@ def exercise(output, click, key, scan, width, height, resumed=False, deep=False)
             click(width-margin-14,top+10)  # Close Colors; Split becomes selected.
             note(0,'a',True); note(1,'b',True)
             click(464,height-48)  # Select the still-live outer Notes.
-            scan(lambda w,d: text(w,d,app_x+10,top+20,'q'), 'outer Notes draft survived matrix switch')
+            scan(lambda w,d: text(w,d,app_x+10,top+20,'q') and pixel(w,d,464,height-62)==bytes.fromhex('31506c'), 'outer Notes draft survived matrix switch')
             click(width-margin-14,top+10)
             scan(lambda w,d: text(w,d,app_x+10,top+20,'UNSAVED NOTE'), 'outer Notes close')
             click(app_x+40,top+60)  # Discard its private draft.

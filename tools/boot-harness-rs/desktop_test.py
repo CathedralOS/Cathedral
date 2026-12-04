@@ -139,11 +139,13 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
     width, height, _ = pointer_test.read_scanout(stream, output)
     APP = (8, 8)
 
-    def note(text, dirty=False, temporary=False, error=False):
+    def note(text, dirty=False, temporary=False, error=False, tab=None):
         expected = text_image(text, cursor=True)
         def check(width, data):
             actual = b''.join(data[((APP[1] + 20 + y) * width + APP[0] + 10) * 3:((APP[1] + 20 + y) * width + APP[0] + 190) * 3] for y in range(64))
-            return actual == expected and rgb(width, data, APP[0] + 5, APP[1] + 10) == bytes.fromhex('993f46' if error else '9b7028' if dirty else '55447a' if temporary else '27664a')
+            if actual != expected or rgb(width, data, APP[0] + 5, APP[1] + 10) != bytes.fromhex('993f46' if error else '9b7028' if dirty else '55447a' if temporary else '27664a'):
+                return False
+            return tab is None or rgb(width, data, 376 + tab * 144, height - 62) == bytes.fromhex('31506c')
         scan(check, f'note text/status {text!r}, dirty={dirty}')
 
     def measure_input(text):
@@ -506,7 +508,7 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
                 if value.get('package') == 'cathedral-notes':
                     probe_programs.notes(value, 'input-producer-partial' if input_producer == 'partial' else 'input-producer-probe')
                 if value.get('package') == 'cathedral-stock-matrix' and input_producer != 'denied':
-                    value.setdefault('features', []).append('input-producer-probe')
+                    probe_programs.stock_matrix(value, 'input-producer-probe')
                 for child in value.values(): producer_variant(child)
             elif isinstance(value, list):
                 for child in value: producer_variant(child)
@@ -515,7 +517,7 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
         def enable(value):
             if isinstance(value, dict):
                 if value.get('package') == 'cathedral-stock-matrix':
-                    value.setdefault('features', []).append('interaction-delay')
+                    probe_programs.stock_matrix(value, 'interaction-delay')
                 for child in value.values(): enable(child)
             elif isinstance(value, list):
                 for child in value: enable(child)

@@ -8,7 +8,7 @@ def configure(composition, mode):
     def enable(value):
         if isinstance(value, dict):
             if value.get('package') == 'cathedral-stock-matrix':
-                value.setdefault('features', []).append('recovery-delay')
+                probe_programs.stock_matrix(value, 'recovery-delay')
             if value.get('path') == 'Nested/Users/Template/Desktop':
                 probe_programs.chooser(value, 'recovery-probes')
             for child in value.values(): enable(child)

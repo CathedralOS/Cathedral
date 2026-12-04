@@ -99,7 +99,20 @@ def exercise(stream, folder, mode, saved=None):
     def sibling(data):
         x = 8 + (width - 8 - 8 - 12) // 2 + 12 + 10
         return b''.join(data[((28 + offset_y + y) * width + x) * 3:((28 + offset_y + y) * width + x + 180) * 3] for y in range(64))
-    initial = bitmap(scan(lambda d, _: header(d) == '27664a', 'initial saved note'))
+    def stable(check, description):
+        previous = None
+        def settled(data, observed):
+            nonlocal previous
+            if not check(data, observed):
+                previous = None
+                return False
+            current = bitmap(data)
+            matched = previous == current
+            previous = current
+            return matched
+        return bitmap(scan(settled, description))
+
+    initial = stable(lambda d, s: header(d) == '27664a' and b'\xff\xff\xff' in bitmap(d) and 'note-loaded' in s, 'initial saved note')
     if saved is not None:
         assert initial == saved, 'cold-open contents differ'
         assert log().count('note-loaded') == loaded
@@ -107,7 +120,7 @@ def exercise(stream, folder, mode, saved=None):
 
     right = sibling(pointer_test.read_scanout(stream, folder)[2]) if nested else None
     key('z')
-    draft = bitmap(scan(lambda d, _: header(d) == '9b7028', 'dirty draft'))
+    draft = stable(lambda d, _: header(d) == '9b7028' and bitmap(d) != initial, 'dirty draft')
     attempts = 4 if mode == 'exhausted' else 1
     for attempt in range(1, attempts + 1):
         scan(lambda d, s: s.count('live storage probe armed') == attempt and bitmap(d) == draft,

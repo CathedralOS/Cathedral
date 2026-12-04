@@ -1,16 +1,18 @@
 """Real nested ordinary launches: delayed read, owner cancellation and partial rollback."""
 from nested_desktop_test import Nested
+import probe_programs
 
 
 def configure(composition, mode, stage="read"):
     def enable(value):
         if isinstance(value, dict):
             if value.get('package') == 'cathedral-stock-matrix':
-                value.setdefault('features', []).extend([{'bind': 'binding-delay', 'read': 'launch-delay', 'scene': 'scene-delay'}[stage], 'trace-storage'])
-                if mode in ('late-revoke', 'late-stop-target'): value['features'].append('scene-commit-hold')
-                if mode == 'failure': value['features'].append('scene-failure')
-                if mode == 'timeout': value['features'].append('binding-drop-reply')
-                if mode in ('bind', 'place'): value['features'].append('launch-' + mode + '-failure')
+                features = [{'bind': 'binding-delay', 'read': 'launch-delay', 'scene': 'scene-delay'}[stage], 'trace-storage']
+                if mode in ('late-revoke', 'late-stop-target'): features.append('scene-commit-hold')
+                if mode == 'failure': features.append('scene-failure')
+                if mode == 'timeout': features.append('binding-drop-reply')
+                if mode in ('bind', 'place'): features.append('launch-' + mode + '-failure')
+                probe_programs.stock_matrix(value, *features)
             for child in value.values(): enable(child)
         elif isinstance(value, list):
             for child in value: enable(child)

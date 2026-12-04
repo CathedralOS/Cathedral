@@ -15,8 +15,8 @@ use {runtime}/server/main.omg;
 // stock startup policy once the parent has placed it, configuring a workspace
 // from the realm's saved record or starting a scoped picker, and the owner's
 // CONFIGURE runs that configuration directly. In a workspace the chrome lists
-// and selects the app instances; the Rust host remains the F5 matrix until
-// this program reaches parity.
+// and selects the app instances; this standalone program is the default F5
+// stock matrix across root, user, and nested desktops.
 use {runtime}/entry.omg;
 use {runtime}/kernel.omg;
 use {runtime}/time.omg;
@@ -39,6 +39,7 @@ use {children}/arrangement/arrangement.omg;
 use {children}/launch/launch.omg;
 use {children}/owner_launch/owner_launch.omg;
 use {children}/lifecycle.omg;
+use {children}/recovery.omg;
 use {children}/funding.omg;
 use {connections}/presentation.omg;
 use {connections}/transfers/transfer.omg;
@@ -80,6 +81,7 @@ machine turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now
     blocks? |transfer|::step(gate, context);
     blocks? |lifecycle|::retire_pending(gate, context);
     let retired: u64 = blocks? |presentation|::flush_turn(gate, context);
+    blocks? |recovery|::step(gate, context, now);
     let settled: u64 = blocks? |jobs|::step(gate, context, now);
     let commanded: u64 = blocks? |commands|::step(gate, context, now);
     blocks? |lifecycle|::open_controls(gate, context, now);
@@ -132,7 +134,7 @@ machine park_ticks(context: @|shared_state|::State) -> u64 {
         context.presentation_work.active && !context.presentation_work.submitted -> (1u64),
         context.presentation_work.active -> (OWED_TICKS),
         context.stopping.active || context.scene_owner.active || queued_children(context, 0u64) -> (1u64),
-        |bounds|::frame_count(context.frame_count) != 0u64 || context.configure_queued || context.launch.phase != 0u64 || context.owner_launch.phase != 0u64 || |funding|::pending(context) -> (1u64),
+        |bounds|::frame_count(context.frame_count) != 0u64 || context.configure_queued || context.launch.phase != 0u64 || context.owner_launch.phase != 0u64 || |funding|::pending(context) || |recovery|::pending(context) || context.startup.picker_pending || context.startup.background_pending -> (1u64),
         context.refresh_due || context.parent_work.poll_ready -> (OWED_TICKS),
         _ -> (IDLE_TICKS)
     }
@@ -151,6 +153,7 @@ machine cleanup(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
     blocks? |transfer|::discard(gate, context);
     blocks? |launch|::discard(gate, context);
     blocks? |owner_launch|::discard(gate, context);
+    blocks? |recovery|::discard_launcher(gate, context);
     blocks? |lifecycle|::reclaim(gate, context, 0u64);
     blocks? |lifecycle|::reclaim(gate, context, 1u64);
     blocks? |lifecycle|::reclaim(gate, context, 2u64);

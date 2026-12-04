@@ -104,14 +104,27 @@ def exercise(stream, output, serial, mode, saved=None):
         return None
     scan(lambda d, _: pixel(d, margin+24, height-margin-bar//2-8) == 'd6e5ef', 'launcher')
     click(margin+32, height-margin-bar//2)
-    scan(lambda d, _: header(d) == '27664a', 'Notes')
+    def stable(check, description):
+        previous = None
+        def settled(data, observed):
+            nonlocal previous
+            if not check(data, observed):
+                previous = None
+                return False
+            current = bitmap(data)
+            matched = previous == current
+            previous = current
+            return matched
+        return bitmap(scan(settled, description))
+
+    initial = stable(lambda d, _: header(d) == '27664a' and pixel(d, margin + 189, margin + 83) == '182132', 'Notes')
     focus()
     if saved is not None:
         scan(lambda d, _: bitmap(d) == saved, 'saved draft survived cold reboot')
         assert log().count('note-loaded') == 1
         return saved
     key('z')
-    draft = bitmap(scan(lambda d, _: header(d) == '9b7028', 'unsaved draft'))
+    draft = stable(lambda d, _: header(d) == '9b7028' and bitmap(d) != initial, 'unsaved draft')
     if mode == 'recover':
         settings()
         action(0, True)

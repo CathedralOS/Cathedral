@@ -105,7 +105,16 @@ machine binding_words(bound: |scopes|::Bound) -> [u64; 8] {
 }
 machine granting(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, source: u64, subtree: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
     let status: u64 = blocks? bind(gate, context, now, slot, source, subtree);
+    remember_grant(context, slot, source, subtree, status == 0u64);
     error(status)
+    machine remember_grant(context: @mutable |shared_state|::State, slot: u64, source: u64, subtree: u64, ok: bool) requires slot <= 4u64 {
+        transition ok { true -> saved(context, slot, source, subtree), _ -> done() }
+    }
+    machine saved(context: @mutable |shared_state|::State, slot: u64, source: u64, subtree: u64) requires slot <= 4u64 {
+        context.saved_source[slot] = source;
+        context.saved_scope[slot] = subtree;
+        context.saved_bound[slot] = true;
+    }
 }
 // Bind a child's storage slot to a source and scope, reconnecting the source
 // link (for replaced providers) or re-querying the parent's binding first.
@@ -181,6 +190,9 @@ machine available(context: @|shared_state|::State) -> u64 {
 // Revoke locally; the stale scope immediately stops matching requests.
 machine revoking(context: @mutable |shared_state|::State, slot: u64) -> [u64; 8] requires slot <= 4u64 {
     let ignored: u64 = |scopes|::revoke(@mutable context.store.scopes, slot);
+    context.saved_source[slot] = 0u64;
+    context.saved_scope[slot] = 0u64;
+    context.saved_bound[slot] = false;
     ok()
 }
 // Reconnect the source link at root, or re-query our binding from the parent.

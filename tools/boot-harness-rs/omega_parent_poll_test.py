@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import desktop_test
 import omega_desktop_test
+import probe_programs
 from nested_desktop_test import Nested
 
 
@@ -44,8 +45,7 @@ def main(user_check=exercise, label='omega-parent-poll', fixture_features=(), ma
     composition = json.loads(profile.read_text(encoding='utf-8'))
     stock = json.loads((omega_desktop_test.ROOT / 'source-rs/distribution/profile.json').read_text(encoding='utf-8'))
     root = next(p for p in stock['startup']['launches'] if p.get('package') == 'cathedral-stock-matrix')
-    root.setdefault('features', []).append('interaction-delay')
-    root['features'].extend(fixture_features)
+    probe_programs.stock_matrix(root, 'interaction-delay', *fixture_features)
     for i, launch in enumerate(composition['startup']['launches']):
         if launch.get('entry') == 'distribution/matrix/native/main.omg':
             composition['startup']['launches'][i] = root

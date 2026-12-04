@@ -11,14 +11,16 @@ STOCK = ROOT / 'source-rs/distribution/profile.json'
 
 
 def omega_matrix(stock, rust_user=False):
-    """Replace only stock matrix images, preserving the caller's source profile."""
+    """Ensure stock matrix images use Omega (or select Rust descendants for mixed-host checks)."""
     composition = deepcopy(stock)
     composition['name'] = 'Cathedral desktop over the Omega stock matrix'
     launches = composition['startup']['launches']
     replaced = 0
     for index, launch in enumerate(launches):
         if launch.get('package') == 'cathedral-stock-matrix':
-            launches[index] = {'target': launch['target'], 'clock': True,
+            launches[index] = {'package': 'cathedral-stock-matrix',
+                               'target': launch['target'], 'clock': True,
+                               'argument': launch.get('argument', 0),
                                'entry': 'distribution/matrix/native/main.omg',
                                'ipc_channels': launch['ipc_channels'],
                                'private_pages': launch['private_pages'],
@@ -38,7 +40,10 @@ def omega_matrix(stock, rust_user=False):
     if rust_user:
         # The unprofiled template asks for the owner's entire large offer.
         # Use the existing bounded desktop declaration beneath the Omega root.
-        template.setdefault('features', []).append('desktop-host')
+        template['entry'] = 'distribution/matrix/main.rs'
+        features = template.setdefault('features', [])
+        if 'desktop-host' not in features:
+            features.append('desktop-host')
     else:
         programs[2] = {'package': template['package'], 'entry': 'distribution/matrix/native/main.omg',
                        'target': template['target'], 'inside': template['inside'],
@@ -48,9 +53,16 @@ def omega_matrix(stock, rust_user=False):
     # image's chunks between them as the swapped distribution will.
     realm = composition['startup']['realm_programs']
     for index, entry in enumerate(realm):
-        if not rust_user and entry.get('package') == 'cathedral-stock-matrix':
-            realm[index] = {key: value for key, value in entry.items() if key not in ('features', 'entry')}
-            realm[index]['entry'] = 'distribution/matrix/native/main.omg'
+        if entry.get('package') == 'cathedral-stock-matrix':
+            if rust_user:
+                entry['entry'] = 'distribution/matrix/main.rs'
+                if entry.get('path') == 'Nested':
+                    features = entry.setdefault('features', [])
+                    if 'desktop-host' not in features:
+                        features.append('desktop-host')
+            else:
+                realm[index] = {key: value for key, value in entry.items() if key not in ('features', 'entry')}
+                realm[index]['entry'] = 'distribution/matrix/native/main.omg'
     return composition
 
 

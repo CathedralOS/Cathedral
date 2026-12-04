@@ -40,8 +40,20 @@ class DesktopCompositionTests(unittest.TestCase):
 
     def test_mixed_host_fixture_keeps_rust_descendants_bounded(self):
         selected = profile.omega_matrix(self.stock, rust_user=True)
+        self.assertEqual(selected['startup']['programs'][2]['entry'], 'distribution/matrix/main.rs')
         self.assertIn('desktop-host', selected['startup']['programs'][2]['features'])
-        self.assertEqual(selected['startup']['realm_programs'], self.stock['startup']['realm_programs'])
+        nested = next(entry for entry in selected['startup']['realm_programs'] if entry.get('path') == 'Nested')
+        self.assertEqual(nested['entry'], 'distribution/matrix/main.rs')
+        self.assertIn('desktop-host', nested['features'])
+
+    def test_stock_profile_defaults_to_omega_matrix(self):
+        root = next(p for p in self.stock['startup']['launches'] if p.get('package') == 'cathedral-stock-matrix')
+        self.assertEqual(root['entry'], 'distribution/matrix/native/main.omg')
+        for collection in ('programs', 'realm_programs'):
+            for entry in self.stock['startup'][collection]:
+                if entry.get('package') == 'cathedral-stock-matrix':
+                    self.assertEqual(entry['entry'], 'distribution/matrix/native/main.omg')
+                    self.assertNotIn('features', entry)
 
     def test_ambiguous_root_is_rejected(self):
         root = next(p for p in self.stock['startup']['launches'] if p.get('package') == 'cathedral-stock-matrix')

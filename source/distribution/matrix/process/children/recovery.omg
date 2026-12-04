@@ -1,21 +1,395 @@
-// What a child's end means to the startup recovery policy: a picker, chosen
-// user or background that failed queues the policy's bounded replay, which
-// the next turn's realm step consumes; a clean exit, an owner's stop and an
-// owner-run login leave nothing to replay.
+// Startup recovery (picker/user/background) and configured launcher recovery
+// (one automatic retry, then owner-supplied fallback with explicit retry).
+// Policy transitions come from {policy}/children/startup and {policy}/children/recovery.
+use {protocol}/services.omg;
+use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
-use {runtime}/task/main.omg;
+use {shared}/storage.omg as shared_storage;
+use {shared}/report.omg;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task_main;
 use {policy}/children/startup/main.omg as startup_main;
+use {policy}/children/recovery/main.omg as policy_recovery;
+use {policy}/children/launch/resources/recipes.omg;
+use {policy}/children/launch/resources/funding.omg as resources_funding;
+use {world}/layout.omg;
+use {world}/management.omg as world_management;
+use {world}/geometry.omg;
+use {connections}/storage/storage.omg;
+use {connections}/upstream.omg;
+use construction/construction.omg;
+use forward.omg;
+use funding.omg;
+use lifecycle.omg;
+use management.omg;
+use stored.omg;
+use workspace.omg;
 
 public const USER_SLOT: u64 = 1u64;
 public const BACKGROUND_SLOT: u64 = 4u64;
+const CHOOSER_READERS: u64 = 4u64;
 
-public machine retired(context: @mutable |shared_state|::State, slot: u64, exit: |main|::Exit) requires slot <= 4u64 {
+public machine configure_launcher(context: @mutable |shared_state|::State) {
+    let mutable state: |shared_state|::LauncherRecovery;
+    let armed: bool = |policy_recovery|::configure(@mutable state.policy);
+    state.active = armed;
+    state.task = context.slots[0].task;
+    state.incarnation = context.slots[0].listener.incarnation;
+    state.object = context.launcher_object;
+    state.pages = context.saved.launcher_pages;
+    context.launcher_recovery = state;
+}
+
+public machine capture_launcher(context: @mutable |shared_state|::State, slot: u64) requires slot <= 4u64 {
+    transition slot == 0u64 && context.launcher_recovery.active && !context.launcher_recovery.snapshot.captured {
+        true -> checking(context),
+        _ -> done()
+    }
+    machine checking(context: @mutable |shared_state|::State) {
+        let same_task: bool = context.slots[0].task == context.launcher_recovery.task;
+        let same_storage: bool = context.saved_bound[0] && context.saved_source[0] == 0u64 && context.saved_scope[0] == 0u64;
+        let has_storage: bool = !context.has_parent || context.store.informed;
+        let snap: |layout|::Placement = |layout|::placement(@context.world, 0u64, context.launcher_recovery.incarnation);
+        transition same_task && same_storage && has_storage && snap.captured {
+            true -> kept(context, snap),
+            _ -> cleared(context)
+        }
+    }
+    machine kept(context: @mutable |shared_state|::State, snap: |layout|::Placement) {
+        context.launcher_recovery.snapshot = snap;
+        context.launcher_recovery.storage_revision = context.store.revision;
+        context.launcher_recovery.storage_realm = context.store.realm;
+    }
+    machine cleared(context: @mutable |shared_state|::State) {
+        let empty: |shared_state|::LauncherRecovery;
+        context.launcher_recovery = empty;
+    }
+}
+
+public machine discard_launcher(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    let image: u64 = context.launcher_recovery.image;
+    let empty: |shared_state|::LauncherRecovery;
+    context.launcher_recovery = empty;
+    blocks? release_image(gate, image);
+}
+
+public machine fallback_changed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, initial: bool) reaches none blocks? terminates? {
+    transition context.launcher_recovery.active {
+        true -> blocks? checking(gate, context, initial),
+        _ -> done()
+    }
+    machine checking(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, initial: bool) reaches none blocks? terminates? {
+        let kept: bool = |policy_recovery|::fallback_changed(@mutable context.launcher_recovery.policy, initial);
+        transition kept {
+            true -> done(),
+            _ -> blocks? discard_launcher(gate, context)
+        }
+    }
+}
+
+public machine retry_launcher(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, words: [u64; 8]) -> [u64; 8]
+    requires slot <= 4u64 {
+    let authenticated: bool = context.launcher_recovery.active && context.fallback_image != 0u64
+        && slot == 0u64 && incarnation == context.launcher_recovery.incarnation
+        && context.slots[0].live && context.slots[0].task == context.launcher_recovery.task
+        && |geometry|::zeros_from(@words, 1u64);
+    transition authenticated {
+        true -> requested(context),
+        _ -> (error(|kernel|::DENIED))
+    }
+    machine requested(context: @mutable |shared_state|::State) -> [u64; 8] {
+        transition |policy_recovery|::request_retry(@mutable context.launcher_recovery.policy, true) {
+            true -> (ok()),
+            _ -> (error(|kernel|::DENIED))
+        }
+    }
+}
+
+public machine pending(context: @|shared_state|::State) -> bool {
+    context.launcher_recovery.active && |policy_recovery|::ready(@context.launcher_recovery.policy, false)
+}
+
+public machine retired(context: @mutable |shared_state|::State, slot: u64, exit: |task_main|::Exit) requires slot <= 4u64 {
     let role: |startup_main|::ChildRole = role_of(context, slot);
     let failed: bool = failed_exit(exit);
-    let facts: |startup_main|::Context = |startup_main|::Context { login: context.login, entered: context.slots[USER_SLOT].live, workspace: context.desktop,
+    let facts: |startup_main|::Context = |startup_main|::Context { login: context.login, entered: context.entered, workspace: context.desktop,
         owner_recovers: !context.login };
     let effect: |startup_main|::RetirementEffect = |startup_main|::child_retired(@mutable context.startup, role, failed, @facts);
+    apply_retirement(context, effect);
+    launcher_retired(context, slot, failed);
+    machine apply_retirement(context: @mutable |shared_state|::State, effect: |startup_main|::RetirementEffect) {
+        transition effect {
+            |startup_main|::RetirementEffect::ReturnToPicker -> cleared(context),
+            |startup_main|::RetirementEffect::KeepSelection -> done()
+        }
+    }
+    machine cleared(context: @mutable |shared_state|::State) { context.entered = false; }
 }
+
+machine launcher_retired(context: @mutable |shared_state|::State, slot: u64, failed: bool) requires slot <= 4u64 {
+    transition slot == 0u64 && context.launcher_recovery.active {
+        true -> updated(context, failed),
+        _ -> done()
+    }
+    machine updated(context: @mutable |shared_state|::State, failed: bool) {
+        let scheduled: bool = |policy_recovery|::retired(@mutable context.launcher_recovery.policy, failed);
+        transition scheduled {
+            true -> done(),
+            _ -> disabled(context)
+        }
+    }
+    machine disabled(context: @mutable |shared_state|::State) {
+        context.launcher_recovery.active = false;
+    }
+}
+
+public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+    let blocked: bool = context.presentation_work.active || |forward|::busy(context) || context.launch.phase != 0u64
+        || context.owner_launch.phase != 0u64 || |bounds|::frame_count(context.frame_count) != 0u64
+        || context.stopping.active || context.retire_after_present[0];
+    transition context.launcher_recovery.active && |policy_recovery|::ready(@context.launcher_recovery.policy, blocked) {
+        true -> blocks? advance(gate, context, now),
+        _ -> done()
+    }
+    machine advance(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+        blocks? maybe_refresh(gate, context, now);
+        let snap: |layout|::Placement = context.launcher_recovery.snapshot;
+        let storage_ok: bool = !context.has_parent || (context.store.informed
+            && context.store.revision == context.launcher_recovery.storage_revision
+            && context.store.realm == context.launcher_recovery.storage_realm);
+        let authority_matches: bool = |layout|::parent_matches(@context.world, snap) && storage_ok;
+        let vacant: bool = !context.slots[0].live && context.slots[0].pending == 0u64 && !context.retire_after_present[0];
+        let command: |policy_recovery|::Command = |policy_recovery|::next_work(@mutable context.launcher_recovery.policy, authority_matches, vacant);
+        transition command {
+            |policy_recovery|::Command::Wait -> done(),
+            |policy_recovery|::Command::Cancel -> blocks? discard_launcher(gate, context),
+            |policy_recovery|::Command::RetireFallback -> blocks? retire_fallback(gate, context),
+            |policy_recovery|::Command::ShowFallback -> blocks? show_fallback(gate, context, now),
+            |policy_recovery|::Command::Read -> blocks? read_launcher(gate, context, now),
+            |policy_recovery|::Command::Admit { ticket } -> blocks? admit_launcher(gate, context, now, ticket)
+        }
+    }
+}
+
+machine maybe_refresh(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+    transition context.has_parent {
+        true -> blocks? refreshing(gate, context, now),
+        _ -> done()
+    }
+    machine refreshing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |upstream|::refresh(gate, context, now);
+    }
+}
+
+machine retire_fallback(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    context.launcher_recovery.active = false;
+    blocks? |lifecycle|::reclaim(gate, context, 0u64);
+    let advanced: bool = |policy_recovery|::fallback_retired(@mutable context.launcher_recovery.policy);
+    context.launcher_recovery.active = advanced;
+    |report|::explicit_launcher_retry(gate);
+}
+
+machine show_fallback(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+    let image: u64 = context.fallback_image;
+    let argument: u64 = context.fallback_argument;
+    transition image != 0u64 && image <= 14u64 {
+        true -> blocks? admitting(gate, context, now, image - 1u64, argument),
+        _ -> blocks? discard_launcher(gate, context)
+    }
+    machine admitting(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, image_index: u64, argument: u64) reaches none blocks? terminates? {
+        context.launcher_recovery.active = false;
+        let status: u64 = blocks? spawn_fallback(gate, context, now, image_index, argument);
+        let ok: bool = status == 0u64;
+        let kept: bool = |policy_recovery|::fallback_finished(@mutable context.launcher_recovery.policy, ok);
+        transition ok && kept {
+            true -> admitted(gate, context),
+            _ -> blocks? failed(gate, context, status)
+        }
+    }
+    machine admitted(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        context.launcher_recovery.task = context.slots[0].task;
+        context.launcher_recovery.incarnation = context.slots[0].listener.incarnation;
+        context.launcher_recovery.active = true;
+        |lifecycle|::notify(gate, context);
+        |report|::launcher_fallback_admitted(gate);
+    }
+    machine failed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) reaches none blocks? terminates? {
+        |report|::launch_stage(gate, 0u64, 9u64, status);
+        blocks? maybe_reclaim(gate, context);
+        blocks? discard_launcher(gate, context);
+    }
+}
+
+machine spawn_fallback(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, image_index: u64, argument: u64) -> u64 reaches none blocks? terminates? {
+    let pages: u64 = context.launcher_recovery.pages;
+    let frames: u64 = |lifecycle|::physical_frames(0u64, 0u64, 0u64, pages, 0u64);
+    let funded: u64 = blocks? |funding|::ensure(gate, context, now,
+        |resources_funding|::needed(pages, CHOOSER_READERS, 2u64, 0u64, frames, false, false));
+    transition funded == 0u64 {
+        true -> blocks? imaged(gate, context, image_index, argument, pages, frames),
+        _ -> (funded)
+    }
+    machine imaged(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, image_index: u64, argument: u64, pages: u64, frames: u64) -> u64 reaches none blocks? terminates? {
+        let executable: u64 = |task_main|::image_at(gate, image_index);
+        transition executable < |kernel|::ERROR_BASE {
+            true -> blocks? reserved(gate, context, executable, argument, pages, frames),
+            _ -> (executable)
+        }
+    }
+    machine reserved(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, executable: u64, argument: u64, pages: u64, frames: u64) -> u64 reaches none blocks? terminates? {
+        let launch: u64 = |task_main|::reserve(gate, executable, pages, CHOOSER_READERS, 2u64, 0u64, |kernel|::MAX_ADMISSION_FRAMES, frames);
+        context.funding[0] = |resources_funding|::policy([pages, CHOOSER_READERS, 2u64, 0u64, frames]);
+        transition launch < |kernel|::ERROR_BASE {
+            true -> blocks? started(gate, context, launch, argument),
+            _ -> (launch)
+        }
+    }
+    machine started(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, launch: u64, argument: u64) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? |construction|::start_reserved(gate, context, 0u64, launch, argument, 0u64, 0u64, |services|::INTERACTION, false);
+        transition status == 0u64 {
+            true -> restored(context),
+            _ -> (status)
+        }
+    }
+    machine restored(context: @mutable |shared_state|::State) -> u64 {
+        let snap: |layout|::Placement = context.launcher_recovery.snapshot;
+        let incarnation: u64 = context.slots[0].listener.incarnation;
+        |layout|::restore(@mutable context.world, snap, incarnation, false)
+    }
+}
+
+machine read_launcher(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+    let ticket: u64 = context.launcher_recovery.next_ticket +% 1u64;
+    transition ticket != 0u64 && |policy_recovery|::read_started(@mutable context.launcher_recovery.policy, ticket) {
+        true -> blocks? reading(gate, context, now, ticket),
+        _ -> unavailable(context)
+    }
+    machine unavailable(context: @mutable |shared_state|::State) {
+        let ignored: bool = |policy_recovery|::read_unavailable(@mutable context.launcher_recovery.policy);
+    }
+    machine reading(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, ticket: u64) reaches none blocks? terminates? {
+        context.launcher_recovery.next_ticket = ticket;
+        let object: u64 = context.launcher_recovery.object;
+        let outcome: |shared_storage|::Outcome = blocks? |storage|::read_object(gate, context, now, object, 0u64);
+        let ok: bool = outcome.words[0] == 0u64 && outcome.attachment != 0u64;
+        let accepted: bool = |policy_recovery|::read_completed(@mutable context.launcher_recovery.policy, ticket, ok);
+        transition accepted && ok {
+            true -> kept(context, ticket, outcome.attachment, outcome.words[4]),
+            _ -> blocks? release_image(gate, outcome.attachment)
+        }
+    }
+    machine kept(context: @mutable |shared_state|::State, ticket: u64, attachment: u64, length: u64) {
+        context.launcher_recovery.image = attachment;
+        context.launcher_recovery.image_length = length;
+        context.launcher_recovery.image_ticket = ticket;
+    }
+}
+
+machine admit_launcher(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, ticket: u64) reaches none blocks? terminates? {
+    context.launcher_recovery.active = false;
+    let image: u64 = context.launcher_recovery.image;
+    let length: u64 = context.launcher_recovery.image_length;
+    let held: u64 = context.launcher_recovery.image_ticket;
+    context.launcher_recovery.image = 0u64;
+    context.launcher_recovery.image_length = 0u64;
+    context.launcher_recovery.image_ticket = 0u64;
+    let status: u64 = blocks? try_admit(gate, context, now, image, length, held == ticket);
+    blocks? release_image(gate, image);
+    let ok: bool = status == 0u64;
+    let kept: bool = |policy_recovery|::admission_finished(@mutable context.launcher_recovery.policy, ticket, ok);
+    transition ok && kept {
+        true -> finished_ok(gate, context),
+        _ -> blocks? finished_err(gate, context, kept)
+    }
+    machine finished_ok(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        context.saved_source[0] = 0u64;
+        context.saved_scope[0] = 0u64;
+        context.saved_bound[0] = true;
+        context.launcher_recovery.task = context.slots[0].task;
+        let incarnation: u64 = context.slots[0].listener.incarnation;
+        context.launcher_recovery.incarnation = incarnation;
+        let empty_snap: |layout|::Placement;
+        context.launcher_recovery.snapshot = empty_snap;
+        context.launcher_recovery.active = true;
+        let active: u64 = active_or_first(context);
+        let managed: u64 = |world_management|::grant(@mutable context.managers, 0u64, incarnation, active, 5u64);
+        |management|::save_grant_slot(context, 0u64, incarnation);
+        |lifecycle|::notify(gate, context);
+        |report|::launcher_recovered(gate);
+    }
+    machine finished_err(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, kept: bool) reaches none blocks? terminates? {
+        blocks? maybe_reclaim(gate, context);
+        context.launcher_recovery.active = kept;
+    }
+}
+
+machine try_admit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, image: u64, length: u64, matched: bool) -> u64
+    reaches none blocks? terminates? {
+    let decision: |recipes|::OfferDecision = |recipes|::offer(|recipes|::Role::Launcher { private_pages: context.launcher_recovery.pages });
+    transition matched && image != 0u64 {
+        true -> blocks? offered(gate, context, now, image, length, decision),
+        _ -> (|kernel|::DENIED)
+    }
+    machine offered(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, image: u64, length: u64,
+        decision: |recipes|::OfferDecision) -> u64 reaches none blocks? terminates? {
+        transition decision {
+            |recipes|::OfferDecision::Offered { offer } -> blocks? admitted(gate, context, now, image, length, offer),
+            |recipes|::OfferDecision::InsufficientBacking -> (|kernel|::NO_MEMORY)
+        }
+    }
+    machine admitted(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, image: u64, length: u64,
+        offer: |recipes|::Offer) -> u64 reaches none blocks? terminates? {
+        let argument: u64 = (context.launcher_recovery.object <<% 8u64);
+        let status: u64 = blocks? |stored|::admit_image(gate, context, now, 0u64, image, length, 0u64, argument, offer.channels,
+            offer.descendants, offer.cpu, offer.private_pages, offer.reader_pages, 0u64, offer.imports, false, false);
+        let stored_too: bool = (context.last_granted & |services|::STORAGE) != 0u64;
+        transition status == 0u64 && stored_too {
+            true -> blocks? bound(gate, context, now),
+            _ -> (err_or_denied(status))
+        }
+    }
+    machine bound(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? |storage|::bind(gate, context, now, 0u64, 0u64, 0u64);
+        let storage_ok: bool = !context.has_parent || (context.store.informed
+            && context.store.revision == context.launcher_recovery.storage_revision
+            && context.store.realm == context.launcher_recovery.storage_realm);
+        transition status == 0u64 && storage_ok {
+            true -> restored(context),
+            _ -> (err_or_denied(status))
+        }
+    }
+    machine restored(context: @mutable |shared_state|::State) -> u64 {
+        let snap: |layout|::Placement = context.launcher_recovery.snapshot;
+        let incarnation: u64 = context.slots[0].listener.incarnation;
+        |layout|::restore(@mutable context.world, snap, incarnation, true)
+    }
+    machine err_or_denied(status: u64) -> u64 {
+        transition status != 0u64 { true -> (status), _ -> (|kernel|::DENIED) }
+    }
+}
+
+machine active_or_first(context: @|shared_state|::State) -> u64 {
+    let active: u64 = |workspace|::active(context);
+    transition active >= 1u64 && active <= 3u64 { true -> (active), _ -> (1u64) }
+}
+
+machine maybe_reclaim(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    transition context.slots[0].live || context.slots[0].pending != 0u64 {
+        true -> blocks? |lifecycle|::reclaim(gate, context, 0u64),
+        _ -> done()
+    }
+}
+
+machine release_image(gate: @|kernel|::Gate, handle: u64) reaches none blocks? terminates? {
+    transition handle != 0u64 {
+        true -> blocks? releasing(gate, handle),
+        _ -> done()
+    }
+    machine releasing(gate: @|kernel|::Gate, handle: u64) reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+    }
+}
+
 machine role_of(context: @|shared_state|::State, slot: u64) -> |startup_main|::ChildRole requires slot <= 4u64 {
     transition {
         slot == 0u64 && context.login -> (|startup_main|::ChildRole::Picker),
@@ -24,11 +398,16 @@ machine role_of(context: @|shared_state|::State, slot: u64) -> |startup_main|::C
         _ -> (|startup_main|::ChildRole::Other)
     }
 }
-machine failed_exit(exit: |main|::Exit) -> bool {
+
+machine failed_exit(exit: |task_main|::Exit) -> bool {
     transition exit {
-        |main|::Exit::Returned { status } -> (status != 0u64),
-        |main|::Exit::Fault { vector, error, address, instruction } -> (true),
-        |main|::Exit::Cancelled -> (false),
-        |main|::Exit::Failed { code } -> (true)
+        |task_main|::Exit::Returned { status } -> (status != 0u64),
+        |task_main|::Exit::Fault { vector, error, address, instruction } -> (true),
+        |task_main|::Exit::Cancelled -> (false),
+        |task_main|::Exit::Failed { code } -> (true)
     }
 }
+
+machine error(code: u64) -> [u64; 8] { [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64] }
+machine ok() -> [u64; 8] { [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64] }
+machine done() {}
