@@ -100,6 +100,8 @@ cathedral_kernel_gate:
     .quad cathedral_task_executable
     .quad cathedral_legacy_shared_seal
     .quad cathedral_ipc_wait_many
+    .quad cathedral_physical_budget_probe
+    .quad cathedral_task_reserve_probe
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1297,4 +1299,45 @@ cathedral_ipc_wait_many:
 .Lipc_wm_raw:
     mov eax, 33                      // IPC_WAIT_MANY
     int 0x80
+    ret
+
+// Probe kernel PHYSICAL_BUDGET and TASK_RESERVE validation against fixed
+// invalid addresses (0, -1, 0x8000207ff8) and non-zero reserved arguments
+// without accepting arbitrary caller pointers.
+cathedral_physical_budget_probe:
+    cmp rdi, 2
+    ja .Lphys_probe_invalid
+    test rdi, rdi
+    jz .Lphys_probe_call
+    cmp rdi, 1
+    jne .Lphys_probe_straddle
+    mov rdi, -1
+    jmp .Lphys_probe_call
+.Lphys_probe_straddle:
+    movabs rdi, 0x8000207ff8
+.Lphys_probe_call:
+    mov eax, 54                      // PHYSICAL_BUDGET
+    int 0x80
+    ret
+.Lphys_probe_invalid:
+    mov rax, -22
+    ret
+
+cathedral_task_reserve_probe:
+    cmp rsi, 2
+    ja .Lres_probe_invalid
+    test rsi, rsi
+    jz .Lres_probe_call
+    cmp rsi, 1
+    jne .Lres_probe_straddle
+    mov rsi, -1
+    jmp .Lres_probe_call
+.Lres_probe_straddle:
+    movabs rsi, 0x8000207ff8
+.Lres_probe_call:
+    mov eax, 46                      // TASK_RESERVE
+    int 0x80
+    ret
+.Lres_probe_invalid:
+    mov rax, -22
     ret
