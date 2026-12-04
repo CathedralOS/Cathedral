@@ -117,15 +117,44 @@ phases:
    exhaustion or an unrecoverable error halts, resets, or aborts.
 3. **`BootServicesExited in Exited`** (after `ExitBootServices` succeeds): Boot
    Services are permanently consumed. Neither Boot Services calls nor firmware
-   return can compile. Any retained Runtime Services access requires a separate
-   post-exit contract rather than reusing Boot Services through equal pointer
-   bits.
+   return can compile.
 
-Raw pointer fields inside `EfiSystemTable` stay inert (`address`/`Ptr<T>`). Any
-boundary trait that describes firmware calls or turns a firmware-table pointer
-field into a checked borrow must be explicitly admitted by `build.omg` under
-Omega's foreign-storage view contract; raw address bits or a null check never
-grant authority.
+`EfiBootSession` transitions must be non-bypassable: the raw `ExitBootServices`
+function-table leaf stays private to the owning session-transition boundary (or
+consumes the exact linear `EfiBootSession` token directly) so neither direct
+calls nor Build selection can invoke `ExitBootServices` while leaving
+`EfiBootSession in Active` live.
+
+Memory-map acquisition and firmware exit form one linear chain: `GetMemoryMap`
+produces a transaction-bound `EfiMemoryMapSnapshot` pairing the map bytes,
+descriptor stride, descriptor revision, and `MapKey`; `ExitBootServices`
+consumes both the live `EfiBootSession` (`Active` or `ExitRetry`) and that exact
+`EfiMemoryMapSnapshot`—retiring the snapshot and yielding
+`EfiBootSession in ExitRetry` on failure, or producing
+`BootServicesExited in Exited` paired with the finalized snapshot on success.
+Post-exit physical RAM grants (`Extent in Granted`) require both
+`BootServicesExited` and that matching finalized snapshot rather than bare
+`(base, length)` integers or an uncoupled `MapKey`.
+
+Raw pointer fields inside `EfiSystemTable` stay inert (`address`/`Ptr<T>`).
+Turning an embedded firmware-table pointer (such as `boot_services`,
+`console_out`, `runtime_services`, or `configuration_table`) into a checked `@T`
+view routes through Omega's freestanding table-view path—an admitted,
+domain-gated `Extent in Granted` backed by the validated table field and
+projected with `|access|::view_extent`—without `PointerFieldBinding`,
+target-specific compiler builtins, or `Unsafe` in `system`. Raw address bits or
+a null check never grant authority.
+
+Unlike `EfiBootServicesTable` (which lives in `EfiBootServicesData` and is
+reclaimed at `ExitBootServices`), `EfiSystemTable` and `EfiRuntimeServicesTable`
+live in `EfiRuntimeServicesData` (UEFI 2.11 §4.3, §7.4, §8.4). Physical-mode
+views of `EfiSystemTable` and Runtime Services therefore survive
+`ExitBootServices` only until `RuntimeServices::SetVirtualAddressMap` runs.
+`SetVirtualAddressMap` is a one-shot linear phase boundary that consumes
+physical-mode runtime table authority into a post-relocation virtual-mapping
+phase, invalidating pre-relocation physical borrows and preventing a second
+relocation call. Any retained Runtime Services access follows that separate
+post-exit contract rather than reusing Boot Services through equal pointer bits.
 
 ## Resource carriers and qualifications
 

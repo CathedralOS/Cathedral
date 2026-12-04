@@ -17,8 +17,15 @@ firmware.
 
 ## Table admission
 
-Firmware passes an image handle and a reference to the EFI System Table. The
-reference shape alone does not prove the table's runtime fields are valid.
+Firmware passes an image handle (inside `EfiBootSession in Active`) and a
+reference to `@EfiSystemTable in FirmwareArrival`. The reference shape alone
+does not prove the table's runtime fields are valid, and embedded pointer fields
+such as `boot_services` remain inert `address`/`Ptr<T>` values. Projecting
+`boot_services` into a checked `@BootServicesTable` view for
+`FunctionFieldBinding` routes through an admitted, domain-gated
+`Extent in Granted` and `|access|::view_extent` anchored to
+`EfiBootSession in Active` and `EfiSystemTable in FirmwareArrival`, without
+`PointerFieldBinding` or `Unsafe`.
 
 Before calling any Boot Services function, Cathedral must verify all of the
 following:
@@ -42,8 +49,9 @@ consumers must not infer CRC validity from admission.
 ## Memory-map transaction
 
 The returned map bytes, runtime descriptor stride, descriptor revision, and
-`MapKey` form one transaction. Cathedral must never combine a candidate from one
-transaction with a key or descriptor metadata from another.
+`MapKey` form one transaction carried by an `EfiMemoryMapSnapshot`. Cathedral
+must never combine a candidate from one transaction with a key or descriptor
+metadata from another.
 
 Cathedral provides a fixed 64-KiB buffer aligned to 8 bytes and first offers
 16 KiB to `GetMemoryMap`. It may expose the full 64 KiB and retry once only if
@@ -100,34 +108,43 @@ authority.
 
 ## Leaving firmware
 
-`ExitBootServices` consumes the live `EfiBootSession` (`Active` on the first
-attempt, `ExitRetry` on a retry) and must receive the `MapKey` from the exact
-map transaction that produced the audited span.
+The raw `ExitBootServices` function-table leaf stays private to the owning
+session-transition boundary so neither direct calls nor Build selection can
+bypass `EfiBootSession`. `ExitBootServices` consumes both the live
+`EfiBootSession` (`Active` on the first attempt, `ExitRetry` on a retry) and the
+exact audited `EfiMemoryMapSnapshot` that produced the selected span.
 
-- On `EFI_SUCCESS`, the session moves permanently to `Exited`. The map is final,
-  Boot Services are no longer live, returning to firmware is statically
-  disallowed, and the exact selected base and byte length proceed to
-  initial-root establishment.
+- On `EFI_SUCCESS`, the session moves permanently to
+  `BootServicesExited in Exited` paired with the finalized snapshot. The map is
+  final, Boot Services are no longer live, returning to firmware is statically
+  disallowed, and `BootServicesExited` together with that finalized snapshot
+  authorize initial-root `Extent in Granted` establishment for the exact
+  selected base and byte length.
 - On the first `EFI_INVALID_PARAMETER`, the session moves from `Active` to
   `ExitRetry`—never back to `Active`, because UEFI 2.11 §7.4 allows firmware to
   have already partially shut down non-memory-allocation services. Cathedral
-  discards the key, all descriptor metadata, and the selected candidate; limits
-  further Boot Services calls strictly to Memory Allocation Services
-  (`GetMemoryMap`, `AllocatePages`, `FreePages`, `AllocatePool`, `FreePool`) to
-  fetch a fresh map transaction; and retries `ExitBootServices` once. Returning
-  to firmware is disallowed once `ExitRetry` begins.
-- A second stale-key error, or any other exit failure, enters the unowned
-  failure park (halt, reset, or abort) instead of returning to firmware. The
-  boot path cannot loop indefinitely or grant a root from a rejected
-  transaction.
+  retires the rejected `EfiMemoryMapSnapshot` (discarding its key, descriptor
+  metadata, and selected candidate), limits further Boot Services calls strictly
+  to Memory Allocation Services (`GetMemoryMap`, `AllocatePages`, `FreePages`,
+  `AllocatePool`, `FreePool`) to obtain a fresh `EfiMemoryMapSnapshot`, and
+  retries `ExitBootServices` once. Returning to firmware is disallowed once
+  `ExitRetry` begins.
+- A second stale-key error, or any other exit failure, retires the snapshot and
+  enters the unowned failure park (halt, reset, or abort) instead of returning
+  to firmware. The boot path cannot loop indefinitely or grant a root from a
+  rejected transaction.
 
 The success path never returns to firmware. The failure park holds no root
 extent. The post-success owned park keeps the established root across every
 wake.
 
 Successful exit records a lifecycle transition, not open-ended memory authority.
-The final snapshot, exit occurrence, selection policy, and retained or excluded
-ranges must stay linked to any later post-exit inventory or qualified extent,
-preserving the occurrence-scoped correspondence required by the
+The finalized `EfiMemoryMapSnapshot`, `BootServicesExited` receipt, selection
+policy, and retained or excluded ranges must stay linked to any later post-exit
+inventory or qualified `Extent in Granted`, preserving the occurrence-scoped
+correspondence required by the
 [entry-handoff contract](uefi_entry_handoff.md). Reconstructing the same base
-and length without that evidence cannot repeat the grant.
+and length without that evidence—or from an uncoupled `MapKey`—cannot repeat the
+grant. `EfiSystemTable` resides in `EfiRuntimeServicesData` and survives
+`ExitBootServices` in physical mode only until the separate one-shot
+`RuntimeServices::SetVirtualAddressMap` linear phase boundary.
