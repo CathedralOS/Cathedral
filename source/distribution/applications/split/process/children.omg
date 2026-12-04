@@ -1,0 +1,450 @@
+// Admit two sibling Notes children or descend into a nested copy of Split.
+// Mirrors source-rs/distribution/applications/split/session/children/.
+use {omega}/language/core/nat.omg;
+use {imports}/types.omg as imports_types;
+use {protocol}/storage/operations.omg as ops;
+use {runtime}/admission/main.omg as admission;
+use {runtime}/ipc/main.omg as ipc_main;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task_main;
+use {runtime}/time.omg;
+use {world}/level.omg;
+use control.omg;
+use diagnostic.omg;
+use image.omg;
+use storage.omg;
+
+const NOTES_READER_PAGES: u64 = 7u64;
+const CONNECTION_READER_PAGES: u64 = 8u64;
+
+public data Children {
+    slots: [|admission|::Admitted; 2];
+    launches: [u64; 2];
+    controls: [|control|::Control; 2];
+    uncertain: [bool; 2];
+    notes_image_pages: u64;
+}
+
+public machine start(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64) -> u64
+reaches none blocks? terminates? {
+    let bound: u64 = blocks? |storage|::bind_scope(gate, @mutable st.scope, clock);
+    transition bound != 0u64 {
+        true -> (bound),
+        _ -> blocks? open_realms(gate, children, st, clock)
+    }
+    machine open_realms(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        let realms: |storage|::RealmsResult = blocks? |storage|::open_realms(gate, @mutable st.scope, clock);
+        transition realms {
+            |storage|::RealmsResult::Ready { roots } -> blocks? lookup_notes(gate, children, st, clock, roots),
+            |storage|::RealmsResult::Failed { code } -> (code)
+        }
+    }
+    machine lookup_notes(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, roots: [u64; 2]) -> u64
+    reaches none blocks? terminates? {
+        let name: [u8; 5] = "Notes";
+        let found: |storage|::LookupResult = blocks? |storage|::lookup_path(gate, @mutable st.scope, clock, @name[..], 5u64);
+        transition found {
+            |storage|::LookupResult::Found { id } -> blocks? read_notes(gate, children, st, clock, roots, id),
+            |storage|::LookupResult::Failed { code } -> (code)
+        }
+    }
+    machine read_notes(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, roots: [u64; 2], id: u64) -> u64
+    reaches none blocks? terminates? {
+        let offered: u64 = |imports_types|::INTERACTION | |imports_types|::STORAGE;
+        let loaded: |image|::LoadedImage = blocks? |image|::read_offered(gate, @mutable st.scope, clock, id, offered);
+        transition loaded {
+            |image|::LoadedImage::Ready { object, pages, granted } -> blocks? admit_both(gate, children, st, clock, roots, object, pages, granted),
+            |image|::LoadedImage::Failed { code } -> (code)
+        }
+    }
+    machine admit_both(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, roots: [u64; 2], code_obj: u64, pages: u64, granted: u64) -> u64
+    reaches none blocks? terminates? {
+        children.notes_image_pages = pages;
+        let realm: u64 = st.scope.realm;
+        |storage|::reset_roots(st, realm, roots);
+        let status: u64 = blocks? admit_loop(gate, children, st, clock, code_obj, granted, 0u64);
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, code_obj);
+        transition status == 0u64 {
+            true -> announce(gate),
+            _ -> (status)
+        }
+    }
+    machine admit_loop(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, code_obj: u64, granted: u64, slot: u64) -> u64
+    requires slot <= 2u64
+    reaches none blocks? terminates? {
+        transition slot < 2u64 {
+            true -> blocks? admit_one(gate, children, st, clock, code_obj, granted, slot),
+            _ -> (0u64)
+        }
+    }
+    machine admit_one(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, code_obj: u64, granted: u64, slot: u64) -> u64
+    requires slot < 2u64
+    reaches none blocks? terminates? {
+        let exec: u64 = |task_main|::image_from_object(gate, code_obj, 0u64);
+        transition exec < |kernel|::ERROR_BASE {
+            true -> blocks? reserve_one(gate, children, st, clock, code_obj, granted, slot, exec),
+            _ -> (exec)
+        }
+    }
+    machine reserve_one(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, code_obj: u64, granted: u64, slot: u64, exec: u64) -> u64
+    requires slot < 2u64
+    reaches none blocks? terminates? {
+        let launch: u64 = |task_main|::reserve(gate, exec, 42u64, NOTES_READER_PAGES, 3u64, 0u64, |kernel|::MAX_ADMISSION_FRAMES, |kernel|::ADMISSION_ALLOWANCE_FRAMES);
+        transition launch < |kernel|::ERROR_BASE {
+            true -> blocks? spawn_one(gate, children, st, clock, code_obj, granted, slot, launch),
+            _ -> release_exec_fail(gate, exec, launch)
+        }
+    }
+    machine release_exec_fail(gate: @|kernel|::Gate, exec: u64, code: u64) -> u64 reaches none {
+        let ignored: u64 = |task_main|::image_release(gate, exec);
+        code
+    }
+    machine spawn_one(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, code_obj: u64, granted: u64, slot: u64, launch: u64) -> u64
+    requires slot < 2u64
+    reaches none blocks? terminates? {
+        let loans: [u64; 14];
+        let status: u64 = blocks? |admission|::admit(gate, @mutable children.slots[slot], launch, 0u64, @loans, 0u64, granted, clock, 300u64, true);
+        transition status == 0u64 {
+            true -> blocks? wire_one(gate, children, st, clock, code_obj, granted, slot, launch),
+            _ -> log_and_fail(gate, slot, launch, status)
+        }
+    }
+    machine log_and_fail(gate: @|kernel|::Gate, slot: u64, launch: u64, status: u64) -> u64 reaches none {
+        let mutable rb: [u64; 8];
+        let ignored_rb: u64 = |kernel|::Kernel::resource_budget(gate, @mutable rb);
+        let lbl: [u8; 23] = "split-admission-refused";
+        let vals: [u64; 8] = [slot, status, rb[2], rb[5], 0u64, 0u64, 0u64, 0u64];
+        |diagnostic|::storage_sample(gate, @lbl[..], @vals, 6u64);
+        let ignored: u64 = |task_main|::release(gate, launch);
+        status
+    }
+    machine wire_one(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, code_obj: u64, granted: u64, slot: u64, launch: u64) -> u64
+    requires slot < 2u64
+    reaches none blocks? terminates? {
+        let st_sender: u64 = children.slots[slot].storage.sender;
+        let st_receiver: u64 = children.slots[slot].storage.receiver;
+        children.slots[slot].storage.sender = 0u64;
+        children.slots[slot].storage.receiver = 0u64;
+        let ctl_sender: u64 = children.slots[slot].control.sender;
+        let ctl_receiver: u64 = children.slots[slot].control.receiver;
+        children.slots[slot].control.sender = 0u64;
+        children.slots[slot].control.receiver = 0u64;
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        let dl: u64 = deadline_from(tick);
+        let st_ok: u64 = |storage|::install_slot(st, slot, st_sender, st_receiver, dl);
+        transition st_ok == 0u64 {
+            true -> blocks? finish_slot(gate, children, st, clock, code_obj, granted, slot, launch, |ipc_main|::Channel { sender: ctl_sender, receiver: ctl_receiver }),
+            _ -> (st_ok)
+        }
+    }
+    machine finish_slot(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, code_obj: u64, granted: u64, slot: u64, launch: u64, ctl_ch: |ipc_main|::Channel) -> u64
+    requires slot < 2u64
+    reaches none blocks? terminates? {
+        children.launches[slot] = launch;
+        blocks? |control|::start(gate, @mutable children.controls[slot], ctl_ch, clock);
+        blocks? admit_loop(gate, children, st, clock, code_obj, granted, slot + 1u64)
+    }
+    machine announce(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 68] = "Cathedral Split: two Notes admitted with separate persistent realms\n";
+        let ignored: u64 = |diagnostic|::write_line(gate, @msg[..]);
+        0u64
+    }
+}
+
+public machine notify(gate: @|kernel|::Gate, children: @Children, world: @mutable |level|::World) -> u64
+reaches none {
+    loop_slots(gate, children, world, 0u64)
+    machine loop_slots(gate: @|kernel|::Gate, children: @Children, world: @mutable |level|::World, slot: u64) -> u64
+    requires slot <= 2u64
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(2u64) {
+        transition slot < 2u64 {
+            true -> check_one(gate, children, world, slot),
+            _ -> (0u64)
+        }
+    }
+    machine check_one(gate: @|kernel|::Gate, children: @Children, world: @mutable |level|::World, slot: u64) -> u64
+    requires slot < 2u64
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(2u64) {
+        let ready: bool = children.slots[slot].live && |admission|::interaction_ready(@children.slots[slot]);
+        transition ready {
+            true -> maybe_signal(gate, children, world, slot),
+            _ -> loop_slots(gate, children, world, slot + 1u64)
+        }
+    }
+    machine maybe_signal(gate: @|kernel|::Gate, children: @Children, world: @mutable |level|::World, slot: u64) -> u64
+    requires slot < 2u64
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(2u64) {
+        transition |level|::take_notification(world, slot) {
+            true -> do_signal(gate, children, world, slot),
+            _ -> loop_slots(gate, children, world, slot + 1u64)
+        }
+    }
+    machine do_signal(gate: @|kernel|::Gate, children: @Children, world: @mutable |level|::World, slot: u64) -> u64
+    requires slot < 2u64
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(2u64) {
+        let status: u64 = |kernel|::Kernel::notify_signal(gate, children.slots[slot].bell.signal);
+        transition status == 0u64 || status == |kernel|::WOULD_BLOCK || status == |kernel|::PEER_CLOSED {
+            true -> loop_slots(gate, children, world, slot + 1u64),
+            _ -> (status)
+        }
+    }
+}
+
+public machine stop(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, slot: u64) -> u64
+requires slot < 2u64
+reaches none blocks? terminates? {
+    transition children.slots[slot].live {
+        true -> blocks? stop_live(gate, children, st, slot),
+        _ -> blocks? cleanup_rest(gate, children, st, slot)
+    }
+    machine stop_live(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, slot: u64) -> u64
+    requires slot < 2u64
+    reaches none blocks? terminates? {
+        let exit: |task_main|::Exit = blocks? |admission|::stop(gate, @mutable children.slots[slot]);
+        blocks? cleanup_rest(gate, children, st, slot)
+    }
+    machine cleanup_rest(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, slot: u64) -> u64
+    requires slot < 2u64
+    reaches none blocks? terminates? {
+        blocks? |storage|::revoke_slot(gate, st, slot);
+        blocks? |control|::close(gate, @mutable children.controls[slot]);
+        let launch: u64 = children.launches[slot];
+        children.launches[slot] = 0u64;
+        release_launch(gate, launch)
+    }
+    machine release_launch(gate: @|kernel|::Gate, launch: u64) -> u64 reaches none {
+        transition launch != 0u64 {
+            true -> (|task_main|::release(gate, launch)),
+            _ -> (0u64)
+        }
+    }
+}
+
+// Run this same Split matrix beneath a private copy of its realm under `Nested`.
+public machine deepen(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64) -> u64
+reaches none blocks? terminates? {
+    transition !|storage|::is_idle(st) {
+        true -> (|kernel|::BUSY),
+        _ -> blocks? bind_parent(gate, children, st, clock)
+    }
+    machine bind_parent(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        let bound: u64 = blocks? |storage|::bind_scope(gate, @mutable st.scope, clock);
+        transition bound != 0u64 {
+            true -> (bound),
+            _ -> blocks? find_nested(gate, children, st, clock)
+        }
+    }
+    machine find_nested(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        let name: [u8; 6] = "Nested";
+        let found: |storage|::LookupResult = blocks? |storage|::lookup_path(gate, @mutable st.scope, clock, @name[..], 6u64);
+        transition found {
+            |storage|::LookupResult::Found { id } -> blocks? populate_children(gate, children, st, clock, id),
+            |storage|::LookupResult::Failed { code } -> blocks? maybe_copy_self(gate, children, st, clock, code)
+        }
+    }
+    machine maybe_copy_self(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, code: u64) -> u64
+    reaches none blocks? terminates? {
+        transition code == |storage|::MISSING {
+            true -> blocks? head_self(gate, children, st, clock),
+            _ -> (code)
+        }
+    }
+    machine head_self(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        let mutable req: [u64; 8];
+        req[0] = |ops|::HEAD;
+        req[1] = st.scope.realm;
+        let reply: |storage|::StorageReply = blocks? |storage|::call_plain(gate, @mutable st.scope, clock, req);
+        transition reply {
+            |storage|::StorageReply::Ok { words } -> blocks? copy_self(gate, children, st, clock, words[2]),
+            |storage|::StorageReply::Failed { code } -> (code)
+        }
+    }
+    machine copy_self(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, revision: u64) -> u64
+    reaches none blocks? terminates? {
+        let name: [u8; 6] = "Nested";
+        let mutable req: [u64; 8];
+        req[0] = |ops|::COPY;
+        req[1] = st.scope.realm;
+        req[2] = revision;
+        req[3] = st.scope.realm;
+        req[4] = 6u64;
+        let reply: |storage|::StorageReply = blocks? |storage|::call_attached_bytes(gate, @mutable st.scope, clock, req, @name[..], 6u64);
+        transition reply {
+            |storage|::StorageReply::Ok { words } -> blocks? populate_children(gate, children, st, clock, words[1]),
+            |storage|::StorageReply::Failed { code } -> (code)
+        }
+    }
+    machine populate_children(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, root: u64) -> u64
+    reaches none blocks? terminates? {
+        let n1: [u8; 5] = "Notes";
+        let p1: [u8; 12] = "Nested/Notes";
+        let s1: u64 = blocks? ensure_tree(gate, st, clock, root, @n1[..], 5u64, @p1[..], 12u64);
+        transition s1 != 0u64 {
+            true -> (s1),
+            _ -> blocks? populate_left(gate, children, st, clock, root)
+        }
+    }
+    machine populate_left(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, root: u64) -> u64
+    reaches none blocks? terminates? {
+        let n2: [u8; 4] = "Left";
+        let p2: [u8; 11] = "Nested/Left";
+        let s2: u64 = blocks? ensure_tree(gate, st, clock, root, @n2[..], 4u64, @p2[..], 11u64);
+        transition s2 != 0u64 {
+            true -> (s2),
+            _ -> blocks? populate_right(gate, children, st, clock, root)
+        }
+    }
+    machine populate_right(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, root: u64) -> u64
+    reaches none blocks? terminates? {
+        let n3: [u8; 5] = "Right";
+        let p3: [u8; 12] = "Nested/Right";
+        let s3: u64 = blocks? ensure_tree(gate, st, clock, root, @n3[..], 5u64, @p3[..], 12u64);
+        transition s3 != 0u64 {
+            true -> (s3),
+            _ -> blocks? read_nested(gate, children, st, clock, root)
+        }
+    }
+    machine ensure_tree(gate: @|kernel|::Gate, st: @mutable |storage|::Storage, clock: u64, root: u64, name: @[u8], name_len: u64, path: @[u8], path_len: u64) -> u64
+    requires name_len >= 1u64 && name_len <= 32u64 && name_len <= name.length && path_len >= 1u64 && path_len <= 64u64 && path_len <= path.length
+    reaches none blocks? terminates? {
+        let existing: |storage|::LookupResult = blocks? |storage|::lookup_path(gate, @mutable st.scope, clock, path, path_len);
+        transition existing {
+            |storage|::LookupResult::Found { id } -> (0u64),
+            |storage|::LookupResult::Failed { code } -> blocks? maybe_copy_tree(gate, st, clock, root, name, name_len, code)
+        }
+    }
+    machine maybe_copy_tree(gate: @|kernel|::Gate, st: @mutable |storage|::Storage, clock: u64, root: u64, name: @[u8], name_len: u64, code: u64) -> u64
+    requires name_len >= 1u64 && name_len <= 32u64 && name_len <= name.length
+    reaches none blocks? terminates? {
+        transition code == |storage|::MISSING {
+            true -> blocks? lookup_src(gate, st, clock, root, name, name_len),
+            _ -> (code)
+        }
+    }
+    machine lookup_src(gate: @|kernel|::Gate, st: @mutable |storage|::Storage, clock: u64, root: u64, name: @[u8], name_len: u64) -> u64
+    requires name_len >= 1u64 && name_len <= 32u64 && name_len <= name.length
+    reaches none blocks? terminates? {
+        let src: |storage|::LookupResult = blocks? |storage|::lookup_path(gate, @mutable st.scope, clock, name, name_len);
+        transition src {
+            |storage|::LookupResult::Found { id } -> blocks? head_src(gate, st, clock, root, name, name_len, id),
+            |storage|::LookupResult::Failed { code } -> (code)
+        }
+    }
+    machine head_src(gate: @|kernel|::Gate, st: @mutable |storage|::Storage, clock: u64, root: u64, name: @[u8], name_len: u64, src_id: u64) -> u64
+    requires name_len >= 1u64 && name_len <= 32u64 && name_len <= name.length
+    reaches none blocks? terminates? {
+        let mutable req: [u64; 8];
+        req[0] = |ops|::HEAD;
+        req[1] = src_id;
+        let reply: |storage|::StorageReply = blocks? |storage|::call_plain(gate, @mutable st.scope, clock, req);
+        transition reply {
+            |storage|::StorageReply::Ok { words } -> blocks? do_copy_tree(gate, st, clock, root, name, name_len, src_id, words[2]),
+            |storage|::StorageReply::Failed { code } -> (code)
+        }
+    }
+    machine do_copy_tree(gate: @|kernel|::Gate, st: @mutable |storage|::Storage, clock: u64, root: u64, name: @[u8], name_len: u64, src_id: u64, revision: u64) -> u64
+    requires name_len >= 1u64 && name_len <= 32u64 && name_len <= name.length
+    reaches none blocks? terminates? {
+        let mutable req: [u64; 8];
+        req[0] = |ops|::COPY_TREE;
+        req[1] = src_id;
+        req[2] = revision;
+        req[3] = root;
+        req[4] = name_len;
+        let reply: |storage|::StorageReply = blocks? |storage|::call_attached_bytes(gate, @mutable st.scope, clock, req, name, name_len);
+        transition reply {
+            |storage|::StorageReply::Ok { words } -> (0u64),
+            |storage|::StorageReply::Failed { code } -> (code)
+        }
+    }
+    machine read_nested(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, root: u64) -> u64
+    reaches none blocks? terminates? {
+        let offered: u64 = |imports_types|::INTERACTION | |imports_types|::STORAGE;
+        let loaded: |image|::LoadedImage = blocks? |image|::read_offered(gate, @mutable st.scope, clock, root, offered);
+        transition loaded {
+            |image|::LoadedImage::Ready { object, pages, granted } -> blocks? reserve_nested(gate, children, st, clock, root, object, granted),
+            |image|::LoadedImage::Failed { code } -> (code)
+        }
+    }
+    machine reserve_nested(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, root: u64, code_obj: u64, granted: u64) -> u64
+    reaches none blocks? terminates? {
+        let exec: u64 = |task_main|::image_from_object(gate, code_obj, 0u64);
+        let ignored_rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, code_obj);
+        transition exec < |kernel|::ERROR_BASE {
+            true -> blocks? do_reserve(gate, children, st, clock, root, exec, granted),
+            _ -> (exec)
+        }
+    }
+    machine do_reserve(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, root: u64, exec: u64, granted: u64) -> u64
+    reaches none blocks? terminates? {
+        let reader_pages: u64 = children.notes_image_pages +% (2u64 * NOTES_READER_PAGES) +% CONNECTION_READER_PAGES;
+        let phys: u64 = (3u64 * |kernel|::ADMISSION_ALLOWANCE_FRAMES) +% 128u64;
+        let launch: u64 = |task_main|::reserve(gate, exec, 122u64, reader_pages, 25u64, 2u64, |kernel|::MAX_ADMISSION_FRAMES, phys);
+        transition launch < |kernel|::ERROR_BASE {
+            true -> blocks? spawn_nested(gate, children, st, clock, root, launch, granted),
+            _ -> release_exec(gate, exec, launch)
+        }
+    }
+    machine release_exec(gate: @|kernel|::Gate, exec: u64, code: u64) -> u64 reaches none {
+        let ignored: u64 = |task_main|::image_release(gate, exec);
+        code
+    }
+    machine spawn_nested(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, root: u64, launch: u64, granted: u64) -> u64
+    reaches none blocks? terminates? {
+        let loans: [u64; 14];
+        let status: u64 = blocks? |admission|::admit(gate, @mutable children.slots[0], launch, 0u64, @loans, 0u64, granted, clock, 300u64, true);
+        transition status == 0u64 {
+            true -> blocks? wire_nested(gate, children, st, clock, root, launch),
+            _ -> release_launch_fail(gate, launch, status)
+        }
+    }
+    machine release_launch_fail(gate: @|kernel|::Gate, launch: u64, code: u64) -> u64 reaches none {
+        let ignored: u64 = |task_main|::release(gate, launch);
+        code
+    }
+    machine wire_nested(gate: @|kernel|::Gate, children: @mutable Children, st: @mutable |storage|::Storage, clock: u64, root: u64, launch: u64) -> u64
+    reaches none blocks? terminates? {
+        let st_sender: u64 = children.slots[0].storage.sender;
+        let st_receiver: u64 = children.slots[0].storage.receiver;
+        children.slots[0].storage.sender = 0u64;
+        children.slots[0].storage.receiver = 0u64;
+        let ctl_sender: u64 = children.slots[0].control.sender;
+        let ctl_receiver: u64 = children.slots[0].control.receiver;
+        children.slots[0].control.sender = 0u64;
+        children.slots[0].control.receiver = 0u64;
+        children.launches[0] = launch;
+        children.uncertain[0] = false;
+        children.uncertain[1] = false;
+        let realm: u64 = st.scope.realm;
+        |storage|::reset_roots(st, realm, [root, 0u64]);
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        let dl: u64 = deadline_from(tick);
+        let st_ok: u64 = |storage|::install_slot(st, 0u64, st_sender, st_receiver, dl);
+        transition st_ok == 0u64 {
+            true -> blocks? finish_nested(gate, children, clock, |ipc_main|::Channel { sender: ctl_sender, receiver: ctl_receiver }),
+            _ -> (st_ok)
+        }
+    }
+    machine finish_nested(gate: @|kernel|::Gate, children: @mutable Children, clock: u64, ctl_ch: |ipc_main|::Channel) -> u64
+    reaches none blocks? terminates? {
+        blocks? |control|::start(gate, @mutable children.controls[0], ctl_ch, clock);
+        let msg: [u8; 58] = "Cathedral Split: nested matrix admitted in separate realm\n";
+        let ignored: u64 = |diagnostic|::write_line(gate, @msg[..]);
+        0u64
+    }
+}
+
+machine deadline_from(tick: |time|::Tick) -> u64 reaches none {
+    transition tick {
+        |time|::Tick::Read { value } -> (|time|::after(value, 300u64)),
+        |time|::Tick::Failed { code } -> (300u64)
+    }
+}

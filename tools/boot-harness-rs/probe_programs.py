@@ -59,6 +59,15 @@ def capture_demo(program, variant):
     program.pop('features', None)
 
 
+def split(program, variant):
+    if program.get('package') != 'cathedral-split':
+        raise ValueError('Split probe requires a Split program entry')
+    if variant not in {'render-demand'}:
+        raise ValueError(f'Unknown Omega split probe: {variant}')
+    program['entry'] = f'distribution/applications/split/probes/{variant}/main.omg'
+    program.pop('features', None)
+
+
 def display_service(program, feature):
     if program.get('package') != 'cathedral-display-service':
         raise ValueError('Display probe requires a display service entry')

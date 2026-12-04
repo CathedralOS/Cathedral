@@ -1,0 +1,229 @@
+// Open child control while its upstream acquisition still needs our service loop.
+// A failed link makes loss unknown; it never grants permission to kill the child.
+// Mirrors source-rs/distribution/applications/split/session/children/control.rs.
+use {protocol}/main.omg as wire;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/ipc/main.omg as ipc_main;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use diagnostic.omg;
+
+public const STATE_NONE: u64 = 0u64;
+public const STATE_OPENING: u64 = 1u64;
+public const STATE_READY: u64 = 2u64;
+public const STATE_FAILED: u64 = 3u64;
+
+public data Control {
+    state: u64;
+    deadline: u64;
+    peer: |connection_main|::Peer;
+}
+
+public data AskOutcome [copy] {
+    case Sent;
+    case Opening;
+    case Failed;
+}
+
+public data AnswerOutcome [copy] {
+    case Pending;
+    case Replied(clean: bool);
+    case Failed;
+}
+
+// Takes custody of `channel` on both success and failure.
+public machine start(gate: @|kernel|::Gate, control: @mutable Control, channel: |ipc_main|::Channel, clock: u64)
+reaches none blocks? terminates? {
+    let empty: |connection_main|::Peer;
+    control.peer = empty;
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? begin(gate, control, channel, |time|::after(value, 300u64)),
+        |time|::Tick::Failed { code } -> failed_channel(gate, control, channel)
+    }
+    machine begin(gate: @|kernel|::Gate, control: @mutable Control, channel: |ipc_main|::Channel, deadline: u64)
+    reaches none blocks? terminates? {
+        let status: u64 = blocks? |connection_main|::connect_start(gate, @mutable control.peer, channel.sender, channel.receiver);
+        transition status == 0u64 {
+            true -> opening(control, deadline),
+            _ -> mark_failed(control)
+        }
+    }
+    machine opening(control: @mutable Control, deadline: u64) reaches none {
+        control.state = STATE_OPENING;
+        control.deadline = deadline;
+    }
+    machine failed_channel(gate: @|kernel|::Gate, control: @mutable Control, channel: |ipc_main|::Channel) reaches none {
+        close_if(gate, channel.sender);
+        close_if(gate, channel.receiver);
+        control.state = STATE_FAILED;
+    }
+    machine mark_failed(control: @mutable Control) reaches none {
+        control.state = STATE_FAILED;
+    }
+}
+
+public machine progress(gate: @|kernel|::Gate, control: @mutable Control, now: u64)
+reaches none blocks? terminates? {
+    transition control.state == STATE_OPENING {
+        true -> blocks? check_opening(gate, control, now),
+        _ -> done()
+    }
+    machine check_opening(gate: @|kernel|::Gate, control: @mutable Control, now: u64)
+    reaches none blocks? terminates? {
+        transition |time|::reached(now, control.deadline) {
+            true -> blocks? abandon(gate, control),
+            _ -> blocks? probe(gate, control, now)
+        }
+    }
+    machine probe(gate: @|kernel|::Gate, control: @mutable Control, now: u64)
+    reaches none blocks? terminates? {
+        let mutable wait: |waiting|::Set;
+        |waiting|::reset(@mutable wait, now);
+        |waiting|::add(@mutable wait, |waiting|::IPC, control.peer.receiver);
+        let status: u64 = blocks? |waiting|::wait(gate, @wait);
+        transition status == 0u64 {
+            true -> blocks? finish(gate, control),
+            _ -> done()
+        }
+    }
+    machine finish(gate: @|kernel|::Gate, control: @mutable Control)
+    reaches none blocks? terminates? {
+        let deadline: u64 = control.deadline;
+        let status: u64 = blocks? |connection_main|::connect_resume(gate, @mutable control.peer, deadline);
+        transition status == 0u64 {
+            true -> ready(gate, control),
+            _ -> mark_failed(control)
+        }
+    }
+    machine ready(gate: @|kernel|::Gate, control: @mutable Control) reaches none {
+        control.state = STATE_READY;
+        let msg: [u8; 44] = "Cathedral Split: shared child control ready\n";
+        let ignored: u64 = |diagnostic|::write_line(gate, @msg[..]);
+    }
+    machine abandon(gate: @|kernel|::Gate, control: @mutable Control) reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |connection_main|::close(gate, @mutable control.peer);
+        control.state = STATE_FAILED;
+    }
+    machine mark_failed(control: @mutable Control) reaches none {
+        control.state = STATE_FAILED;
+    }
+    machine done() reaches none {}
+}
+
+public machine watch(control: @Control, pending: bool, set: @mutable |waiting|::Set) reaches none {
+    transition {
+        control.state == STATE_OPENING -> watch_opening(control, set),
+        control.state == STATE_READY && pending -> watch_ready(control, set),
+        _ -> done()
+    }
+    machine watch_opening(control: @Control, set: @mutable |waiting|::Set) reaches none {
+        |waiting|::add(set, |waiting|::IPC, control.peer.receiver);
+        |waiting|::expire_by(set, control.deadline);
+    }
+    machine watch_ready(control: @Control, set: @mutable |waiting|::Set) reaches none {
+        |waiting|::add(set, |waiting|::IPC, control.peer.receiver);
+        |waiting|::add(set, |waiting|::NOTIFICATION, control.peer.bell.wait);
+        transition control.peer.partial {
+            true -> expire_partial(control, set),
+            _ -> done()
+        }
+    }
+    machine expire_partial(control: @Control, set: @mutable |waiting|::Set) reaches none {
+        |waiting|::expire_by(set, control.peer.partial_deadline);
+    }
+    machine done() reaches none {}
+}
+
+public machine ask(gate: @|kernel|::Gate, control: @mutable Control) -> AskOutcome
+reaches none blocks? terminates? {
+    transition {
+        control.state == STATE_READY -> blocks? send_loss(gate, control),
+        control.state == STATE_OPENING -> (AskOutcome::Opening),
+        _ -> (AskOutcome::Failed)
+    }
+    machine send_loss(gate: @|kernel|::Gate, control: @mutable Control) -> AskOutcome
+    reaches none blocks? terminates? {
+        let mutable words: [u64; 8];
+        words[0] = |wire|::LOSS;
+        let status: u64 = blocks? |connection_main|::begin(gate, @mutable control.peer, @words);
+        transition status == 0u64 {
+            true -> (AskOutcome::Sent),
+            _ -> (AskOutcome::Failed)
+        }
+    }
+}
+
+public machine answer(gate: @|kernel|::Gate, control: @mutable Control, now: u64) -> AnswerOutcome
+reaches none blocks? terminates? {
+    transition control.state == STATE_READY {
+        true -> blocks? poll_reply(gate, control, now),
+        _ -> (AnswerOutcome::Failed)
+    }
+    machine poll_reply(gate: @|kernel|::Gate, control: @mutable Control, now: u64) -> AnswerOutcome
+    reaches none blocks? terminates? {
+        let reply: |connection_main|::Reply = blocks? |connection_main|::poll(gate, @mutable control.peer, now);
+        transition reply {
+            |connection_main|::Reply::Pending -> (AnswerOutcome::Pending),
+            |connection_main|::Reply::Complete { frame, notification } -> check_clean(gate, frame, notification),
+            |connection_main|::Reply::Object { frame, object } -> blocks? unexpected_object(gate, object),
+            |connection_main|::Reply::Endpoint { frame, endpoint } -> unexpected_endpoint(gate, endpoint),
+            |connection_main|::Reply::Failed { code } -> (AnswerOutcome::Failed)
+        }
+    }
+    machine check_clean(gate: @|kernel|::Gate, frame: |connection_main|::Frame, notification: u64) -> AnswerOutcome reaches none {
+        transition notification != 0u64 {
+            true -> drop_not_clean(gate, notification),
+            _ -> (AnswerOutcome::Replied { clean: is_zero_reply(frame) })
+        }
+    }
+    machine drop_not_clean(gate: @|kernel|::Gate, notification: u64) -> AnswerOutcome reaches none {
+        let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
+        AnswerOutcome::Replied { clean: false }
+    }
+    machine unexpected_object(gate: @|kernel|::Gate, object: u64) -> AnswerOutcome reaches none blocks? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+        AnswerOutcome::Replied { clean: false }
+    }
+    machine unexpected_endpoint(gate: @|kernel|::Gate, endpoint: u64) -> AnswerOutcome reaches none {
+        let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+        AnswerOutcome::Replied { clean: false }
+    }
+}
+
+public machine close(gate: @|kernel|::Gate, control: @mutable Control) reaches none blocks? terminates? {
+    transition control.state == STATE_OPENING || control.state == STATE_READY {
+        true -> blocks? do_close(gate, control),
+        _ -> clear(control)
+    }
+    machine do_close(gate: @|kernel|::Gate, control: @mutable Control) reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |connection_main|::close(gate, @mutable control.peer);
+        clear(control);
+    }
+    machine clear(control: @mutable Control) reaches none {
+        let empty: |connection_main|::Peer;
+        control.peer = empty;
+        control.state = STATE_NONE;
+        control.deadline = 0u64;
+    }
+}
+
+machine is_zero_reply(frame: |connection_main|::Frame) -> bool reaches none {
+    frame.bytes == 64u64
+        && frame.payload[0] == 0u64 && frame.payload[1] == 0u64
+        && frame.payload[2] == 0u64 && frame.payload[3] == 0u64
+        && frame.payload[4] == 0u64 && frame.payload[5] == 0u64
+        && frame.payload[6] == 0u64 && frame.payload[7] == 0u64
+}
+
+machine close_if(gate: @|kernel|::Gate, handle: u64) reaches none {
+    transition handle != 0u64 {
+        true -> do_close(gate, handle),
+        _ -> done()
+    }
+    machine do_close(gate: @|kernel|::Gate, handle: u64) reaches none {
+        let ignored: u64 = |kernel|::Kernel::close(gate, handle);
+    }
+    machine done() reaches none {}
+}

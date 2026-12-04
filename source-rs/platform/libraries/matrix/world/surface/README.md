@@ -106,7 +106,7 @@ rectangle packet cannot.
 
 Host tests verify clipping, stale/oversized refusals, transparency, occlusion, damage,
 and teardown. Desktop probes check real pixels across two hops, staging/commit, retained
-moves, and edge clips. [Split](../../../../../distribution/applications/split/README.md)
+moves, and edge clips. [Split](../../../../../../source/distribution/applications/split/README.md)
 uses an owner-funded cursor surface for AUTO alongside the physical cursor. Per-pointer
 suppression and attribution remain open work.
 

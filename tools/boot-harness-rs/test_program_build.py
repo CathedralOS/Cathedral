@@ -74,6 +74,13 @@ class ProgramBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown'):
             probe_programs.capture_demo(viewer, 'unknown')
 
+        split = dict(self.program, package='cathedral-split',
+                     entry='distribution/applications/split/native/main.omg')
+        probe_programs.split(split, 'render-demand')
+        self.assertEqual(split['entry'], 'distribution/applications/split/probes/render-demand/main.omg')
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            probe_programs.split(split, 'unknown')
+
 
 if __name__ == '__main__':
     unittest.main()

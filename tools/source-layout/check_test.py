@@ -54,10 +54,13 @@ class OwnershipTests(unittest.TestCase):
 
     def test_independent_omega_matrix_can_compose_only_its_own_distribution_pieces(self):
         check_edge('distribution/lab/matrix-composition/native', 'distribution/lab/matrix-composition/process')
+        check_edge('distribution/applications/split/native', 'distribution/applications/split/process')
         for target in ('distribution/matrix/configuration', 'distribution/lab/matrix-composition-extra',
                        'distribution/applications/chooser/app'):
             with self.assertRaises(ValueError):
                 check_edge('distribution/lab/matrix-composition/native', target)
+            with self.assertRaises(ValueError):
+                check_edge('distribution/applications/split/native', target)
         with self.assertRaises(ValueError):
             check_edge('distribution/applications/split', 'distribution/lab/matrix-composition/process')
 

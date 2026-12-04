@@ -105,7 +105,7 @@ in Omega while Rust keeps async IPC and task cleanup.
 
 Split also includes a bounded masked capture demo (F5 -> user -> Split -> CAPTURE; HIDE
 RIGHT hides presentation without blocking capture; see
-[Split's guide](distribution/applications/split/README.md)). `python tools/boot-harness-rs/desktop_test.py
+[Split's guide](../source/distribution/applications/split/README.md)). `python tools/boot-harness-rs/desktop_test.py
 --capture` verifies actual delivered pixels; `--capture-case ordinary|source|recipient|timeout`
 selects normal delivery or disposable faults across fresh and cold boots.
 

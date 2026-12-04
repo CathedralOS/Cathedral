@@ -127,7 +127,7 @@ replacement in QEMU via the shared runtime's
 [admission coordinator](../user-runtime/matrix/admission/README.md), without stock code
 (nesting and rendering stay outside that proof).
 
-[Split](../../../distribution/applications/split/README.md) is a second visible consumer
+[Split](../../../../source/distribution/applications/split/README.md) is a second visible consumer
 using the [parent snapshot handler](world/upstream.rs), runtime admission, service
 offers, and [retained image custody](../user-runtime/matrix/upstream/README.md). Desktop
 tests cover stock transactions and persistence separately.

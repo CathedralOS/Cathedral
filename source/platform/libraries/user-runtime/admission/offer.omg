@@ -19,6 +19,10 @@ machine right(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted,
         index == 0u64 -> blocks? interaction(gate, child, issued),
         index == 1u64 -> blocks? storage(gate, child, issued, 0u64),
         index == 2u64 -> blocks? storage(gate, child, issued, 1u64),
+        index == 3u64 -> blocks? producer(gate, child, issued, 0u64),
+        index == 4u64 -> blocks? producer(gate, child, issued, 1u64),
+        index == 5u64 -> blocks? capture(gate, child, issued, 0u64),
+        index == 6u64 -> blocks? capture(gate, child, issued, 1u64),
         _ -> blocks? refuse(gate, child, issued, |services|::UNAVAILABLE)
     }
 }
@@ -65,6 +69,46 @@ machine storage(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitte
     }
     machine moved(child: @mutable |admission_main|::Admitted, part: u64) -> u64 requires part <= 1u64 {
         child.offers[part] = 0u64;
+        0u64
+    }
+}
+machine producer(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, part: u64) -> u64 requires part <= 1u64 reaches none blocks? terminates? {
+    let endpoint: u64 = child.producer_offers[part];
+    transition endpoint != 0u64 {
+        true -> blocks? transfer(gate, child, issued, part, endpoint),
+        _ -> blocks? refuse(gate, child, issued, |services|::TAKEN)
+    }
+    machine transfer(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, part: u64, endpoint: u64) -> u64 requires part <= 1u64 reaches none blocks? terminates? {
+        let mutable granted: [u64; 8];
+        granted[1] = 1u64;
+        let status: u64 = blocks? |main|::reply_endpoint_to(gate, @mutable child.listener, issued, @granted, endpoint);
+        transition status == 0u64 {
+            true -> moved(child, part),
+            _ -> (status)
+        }
+    }
+    machine moved(child: @mutable |admission_main|::Admitted, part: u64) -> u64 requires part <= 1u64 {
+        child.producer_offers[part] = 0u64;
+        0u64
+    }
+}
+machine capture(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, part: u64) -> u64 requires part <= 1u64 reaches none blocks? terminates? {
+    let endpoint: u64 = child.capture_offers[part];
+    transition endpoint != 0u64 {
+        true -> blocks? transfer(gate, child, issued, part, endpoint),
+        _ -> blocks? refuse(gate, child, issued, |services|::TAKEN)
+    }
+    machine transfer(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, part: u64, endpoint: u64) -> u64 requires part <= 1u64 reaches none blocks? terminates? {
+        let mutable granted: [u64; 8];
+        granted[1] = 1u64;
+        let status: u64 = blocks? |main|::reply_endpoint_to(gate, @mutable child.listener, issued, @granted, endpoint);
+        transition status == 0u64 {
+            true -> moved(child, part),
+            _ -> (status)
+        }
+    }
+    machine moved(child: @mutable |admission_main|::Admitted, part: u64) -> u64 requires part <= 1u64 {
+        child.capture_offers[part] = 0u64;
         0u64
     }
 }

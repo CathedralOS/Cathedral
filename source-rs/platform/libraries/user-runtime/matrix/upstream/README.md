@@ -10,7 +10,7 @@ release the replaced reader. Replay borrows the reader without mapping pixels.
 The stock matrix's asynchronous presentation path commits through the same arena.
 
 Consumers: [stock parent](../../../../../distribution/matrix/service/parent/parent.rs)
-and [Split](../../../../../distribution/applications/split/session/rendering.rs).
+and [Split](../../../../../../source/distribution/applications/split/process/output.omg).
 Parent grant/input interpretation lives in the pure matrix library's
 [upstream snapshot handler](../../../matrix/world/upstream.rs). Root-compositor
 adaptation and transactional presentation orchestration still live in the stock

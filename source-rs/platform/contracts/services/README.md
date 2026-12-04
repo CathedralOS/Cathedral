@@ -172,7 +172,7 @@ BEGIN, TAKE, and CANCEL. Successful TAKE transfers sealed, pre-masked backing an
 consumes the result (queue pressure keeps the funded image); pending, expired, or
 refused replies attach nothing. Source, crop, and masks are fixed by the provider.
 
-[Split](../../../distribution/applications/split/session/capture/capture.rs) captures one
+[Split](../../../../source/distribution/applications/split/process/capture.omg) captures one
 Notes leaf with a fixed mask; its [viewer](../../../../source/distribution/applications/capture-demo/native/main.omg)
 uses [capture client](../../../../source/distribution/applications/capture-demo/process/capture.omg) after acquisition.
 Recursive readiness, app-published masks, remote capture, and GPU completion are not implemented yet.
