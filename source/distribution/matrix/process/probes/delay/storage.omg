@@ -1,0 +1,372 @@
+// Port of storage_probe.rs: F2 cycles modes 1..7 (PUBLISH hold, BULK hold,
+// invalid image after BULK, launcher scope revoke/regrant, binding refresh hold,
+// binding refresh revoke/regrant, owner executable read hold).
+use {protocol}/main.omg;
+use {protocol}/matrix.omg;
+use {protocol}/storage/operations.omg;
+use {shared}/state.omg as shared_state;
+use {shared}/probe.omg;
+use {shared}/host_probe.omg;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/server/main.omg as server_main;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/memory/object.omg;
+use {world}/level.omg;
+use control.omg;
+
+public machine active(context: @|shared_state|::State) -> bool {
+    context.probe.delay.store_pending || context.probe.delay.store_regrant == 3u64
+}
+
+machine required_polls(owner_read: bool) -> u64 {
+    transition owner_read { true -> (2u64), _ -> (1u64) }
+}
+
+public machine on_key(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64, state: u64) -> bool reaches none {
+    transition key == |control|::F2 {
+        true -> handle_f2(gate, context, state),
+        _ -> (false)
+    }
+    machine handle_f2(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, state: u64) -> bool reaches none {
+        transition state == |control|::PRESS && !active(context) {
+            true -> cycle(gate, context),
+            _ -> (true)
+        }
+    }
+    machine cycle(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
+        let next: u64 = (context.probe.delay.store_mode % 7u64) + 1u64;
+        context.probe.delay.store_mode = next;
+        emit_armed(gate, next);
+        true
+    }
+    machine emit_armed(gate: @|kernel|::Gate, mode: u64) reaches none {
+        transition {
+            mode == 1u64 -> lbl1(gate),
+            mode == 2u64 -> lbl2(gate),
+            mode == 3u64 -> lbl3(gate),
+            mode == 4u64 -> lbl4(gate),
+            mode == 5u64 -> lbl5(gate),
+            mode == 6u64 -> lbl6(gate),
+            _ -> lbl7(gate)
+        }
+    }
+    machine lbl1(gate: @|kernel|::Gate) reaches none { let s: [u8; 19] = "storage-delay-armed"; |probe|::sample0(gate, @s[..]); }
+    machine lbl2(gate: @|kernel|::Gate) reaches none { let s: [u8; 18] = "storage-read-armed"; |probe|::sample0(gate, @s[..]); }
+    machine lbl3(gate: @|kernel|::Gate) reaches none { let s: [u8; 21] = "storage-invalid-armed"; |probe|::sample0(gate, @s[..]); }
+    machine lbl4(gate: @|kernel|::Gate) reaches none { let s: [u8; 21] = "storage-regrant-armed"; |probe|::sample0(gate, @s[..]); }
+    machine lbl5(gate: @|kernel|::Gate) reaches none { let s: [u8; 21] = "storage-binding-armed"; |probe|::sample0(gate, @s[..]); }
+    machine lbl6(gate: @|kernel|::Gate) reaches none { let s: [u8; 29] = "storage-binding-regrant-armed"; |probe|::sample0(gate, @s[..]); }
+    machine lbl7(gate: @|kernel|::Gate) reaches none { let s: [u8; 24] = "storage-owner-read-armed"; |probe|::sample0(gate, @s[..]); }
+}
+
+public machine observe_child_poll(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, op: u64)
+requires slot <= 4u64
+reaches none {
+    let need: u64 = required_polls(context.probe.delay.store_owner_read);
+    let hit: bool = active(context) && context.probe.delay.store_polls < need
+        && slot == context.probe.delay.store_child
+        && (op == |main|::MATRIX_POLL || op == |main|::POLL_TAGGED);
+    transition hit {
+        true -> record(gate, context, slot, need),
+        _ -> done()
+    }
+    machine record(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, need: u64)
+    requires slot <= 4u64
+    reaches none {
+        context.probe.delay.store_polls = context.probe.delay.store_polls +% 1u64;
+        let lbl: [u8; 24] = "storage-poll-during-hold";
+        |probe|::sample0(gate, @lbl[..]);
+        transition context.probe.delay.store_owner_read && context.probe.delay.store_polls < need {
+            true -> |level|::notify(@mutable context.world, slot),
+            _ -> done()
+        }
+    }
+    machine done() {}
+}
+
+public machine on_storage(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, frame: |connection_main|::Frame, ticket: |server_main|::Ticket, incarnation: u64, obj: u64) -> bool
+requires slot <= 4u64
+reaches none {
+    let mode: u64 = context.probe.delay.store_mode;
+    let op: u64 = frame.payload[0] & 0xffffu64;
+    let matched: bool = mode != 0u64 && op == target_op(mode) && frame.bytes == 64u64;
+    transition matched {
+        true -> hold(gate, context, now, slot, mode, frame, ticket, incarnation, obj),
+        _ -> (false)
+    }
+    machine target_op(mode: u64) -> u64 {
+        transition {
+            mode == 1u64 -> (|matrix|::STORAGE_BASE + |operations|::PUBLISH),
+            mode == 5u64 || mode == 6u64 -> (|matrix|::STORAGE_INFO),
+            _ -> (|matrix|::STORAGE_BASE + |operations|::BULK)
+        }
+    }
+    machine hold(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, mode: u64, frame: |connection_main|::Frame, ticket: |server_main|::Ticket, incarnation: u64, obj: u64) -> bool
+    requires slot <= 4u64
+    reaches none {
+        let valid_attach: bool = check_attach(mode, obj);
+        transition valid_attach {
+            true -> retain(gate, context, now, slot, mode, frame, ticket, incarnation, obj),
+            _ -> bad(context)
+        }
+    }
+    machine check_attach(mode: u64, obj: u64) -> bool {
+        transition mode == 1u64 { true -> (obj != 0u64), _ -> (obj == 0u64) }
+    }
+    machine bad(context: @mutable |shared_state|::State) -> bool { |control|::fail(context); false }
+    machine retain(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, mode: u64, frame: |connection_main|::Frame, ticket: |server_main|::Ticket, incarnation: u64, obj: u64) -> bool
+    requires slot <= 4u64
+    reaches none {
+        emit_specific(gate, mode, frame.payload[1]);
+        context.probe.delay.store_child = slot;
+        context.probe.delay.store_incarnation = context.slots[slot].listener.incarnation;
+        context.probe.delay.store_until = |time|::after(now, 30u64);
+        context.probe.delay.store_asked = false;
+        context.probe.delay.store_healthy = false;
+        context.probe.delay.store_polls = 0u64;
+        context.probe.delay.store_owner_read = mode == 7u64;
+        context.probe.delay.store_invalid_image = mode == 3u64;
+        context.probe.delay.store_regrant = regrant_of(mode);
+        context.probe.delay.store_mode = 0u64;
+        context.probe.delay.store_pending = true;
+        context.probe.delay.store_ticket = ticket;
+        context.probe.delay.store_frame = frame;
+        context.probe.delay.store_object = obj;
+        |level|::notify(@mutable context.world, slot);
+        let lbl: [u8; 18] = "storage-delay-held";
+        |probe|::sample0(gate, @lbl[..]);
+        true
+    }
+    machine regrant_of(mode: u64) -> u64 {
+        transition mode == 4u64 || mode == 6u64 { true -> (1u64), _ -> (0u64) }
+    }
+    machine emit_specific(gate: @|kernel|::Gate, mode: u64, word1: u64) reaches none {
+        transition {
+            mode == 1u64 -> done(),
+            mode == 5u64 || mode == 6u64 -> emit_bind(gate, word1),
+            _ -> emit_read(gate, word1)
+        }
+    }
+    machine emit_bind(gate: @|kernel|::Gate, word1: u64) reaches none {
+        let lbl: [u8; 20] = "storage-binding-held";
+        |probe|::sample1(gate, @lbl[..], word1);
+    }
+    machine emit_read(gate: @|kernel|::Gate, word1: u64) reaches none {
+        let lbl: [u8; 17] = "storage-read-held";
+        |probe|::sample1(gate, @lbl[..], word1);
+    }
+    machine done() {}
+}
+
+public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> |host_probe|::StorageRelease
+reaches none blocks? terminates? {
+    let empty: |host_probe|::StorageRelease;
+    transition !active(context) {
+        true -> (empty),
+        _ -> blocks? advance(gate, context, now, empty)
+    }
+    machine advance(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    reaches none blocks? terminates? {
+        let child: u64 = context.probe.delay.store_child;
+        let bad: bool = child >= 5u64 || !context.slots[child].live
+            || context.slots[child].listener.incarnation != context.probe.delay.store_incarnation
+            || |time|::reached(now, context.probe.delay.store_until);
+        transition {
+            bad -> failed(context, empty),
+            child <= 4u64 && context.probe.delay.store_regrant == 3u64 -> blocks? step_restore(gate, context, child, now, empty),
+            child <= 4u64 && !context.probe.delay.store_healthy && !context.probe.delay.store_owner_read -> blocks? step_health(gate, context, child, now, empty),
+            child <= 4u64 -> blocks? check_release(gate, context, child, now, empty),
+            _ -> failed(context, empty)
+        }
+    }
+    machine failed(context: @mutable |shared_state|::State, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease {
+        |control|::fail(context);
+        context.probe.delay.store_pending = false;
+        context.probe.delay.store_regrant = 0u64;
+        empty
+    }
+    machine step_restore(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        let ask: bool = !context.probe.delay.store_asked;
+        let words: [u64; 8] = [|matrix|::STORAGE_GRANT, 0u64, context.probe.delay.store_binding0, context.probe.delay.store_binding1, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::ProbeReply = blocks? |control|::poll_control(gate, context, child, ask, words, now);
+        transition context.opening[child] != 0u64 {
+            true -> (empty),
+            _ -> finish_restore(gate, context, reply, empty)
+        }
+    }
+    machine finish_restore(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, reply: |control|::ProbeReply, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease reaches none {
+        context.probe.delay.store_asked = true;
+        transition reply {
+            |control|::ProbeReply::Pending -> (empty),
+            |control|::ProbeReply::Failed { code } -> failed(context, empty),
+            |control|::ProbeReply::Answered { words } -> restored(gate, context, words, empty)
+        }
+    }
+    machine restored(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8], empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease reaches none {
+        transition |control|::is_zero_reply(@words) {
+            true -> done_restore(gate, context, empty),
+            _ -> failed(context, empty)
+        }
+    }
+    machine done_restore(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease reaches none {
+        context.probe.delay.store_regrant = 0u64;
+        context.probe.delay.store_asked = false;
+        let lbl: [u8; 22] = "storage-grant-restored";
+        |probe|::sample0(gate, @lbl[..]);
+        empty
+    }
+    machine step_health(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        let ask: bool = !context.probe.delay.store_asked;
+        let words: [u64; 8] = [|main|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::ProbeReply = blocks? |control|::poll_control(gate, context, child, ask, words, now);
+        transition context.opening[child] != 0u64 {
+            true -> (empty),
+            _ -> blocks? finish_health(gate, context, child, now, reply, empty)
+        }
+    }
+    machine finish_health(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, reply: |control|::ProbeReply, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        context.probe.delay.store_asked = true;
+        transition reply {
+            |control|::ProbeReply::Pending -> (empty),
+            |control|::ProbeReply::Failed { code } -> failed(context, empty),
+            |control|::ProbeReply::Answered { words } -> blocks? health_ok(gate, context, child, now, words, empty)
+        }
+    }
+    machine health_ok(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, words: [u64; 8], empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        transition |control|::is_zero_reply(@words) {
+            true -> blocks? mark_healthy(gate, context, child, now, empty),
+            _ -> failed(context, empty)
+        }
+    }
+    machine mark_healthy(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        context.probe.delay.store_healthy = true;
+        context.probe.delay.store_asked = false;
+        let lbl: [u8; 26] = "storage-health-during-hold";
+        |probe|::sample0(gate, @lbl[..]);
+        blocks? check_release(gate, context, child, now, empty)
+    }
+    machine check_release(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        let ready: bool = (context.probe.delay.store_healthy || context.probe.delay.store_owner_read)
+            && context.probe.delay.store_polls == required_polls(context.probe.delay.store_owner_read);
+        transition {
+            !ready -> (empty),
+            context.probe.delay.store_regrant == 1u64 || context.probe.delay.store_regrant == 2u64 -> blocks? step_regrant(gate, context, child, now, empty),
+            _ -> blocks? release(gate, context, child, empty)
+        }
+    }
+    machine step_regrant(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        let phase: u64 = context.probe.delay.store_regrant;
+        let op: u64 = regrant_op(phase);
+        let ask: bool = !context.probe.delay.store_asked;
+        let words: [u64; 8] = [op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::ProbeReply = blocks? |control|::poll_control(gate, context, child, ask, words, now);
+        transition context.opening[child] != 0u64 {
+            true -> (empty),
+            _ -> blocks? finish_regrant(gate, context, child, now, phase, reply, empty)
+        }
+    }
+    machine regrant_op(phase: u64) -> u64 {
+        transition phase == 1u64 { true -> (|matrix|::STORAGE_BINDING), _ -> (|matrix|::STORAGE_REVOKE) }
+    }
+    machine finish_regrant(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, phase: u64, reply: |control|::ProbeReply, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        context.probe.delay.store_asked = true;
+        transition reply {
+            |control|::ProbeReply::Pending -> (empty),
+            |control|::ProbeReply::Failed { code } -> failed(context, empty),
+            |control|::ProbeReply::Answered { words } -> blocks? regrant_ok(gate, context, child, now, phase, words, empty)
+        }
+    }
+    machine regrant_ok(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, phase: u64, words: [u64; 8], empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        transition words[0] == 0u64 {
+            true -> blocks? advance_regrant(gate, context, child, now, phase, words, empty),
+            _ -> failed(context, empty)
+        }
+    }
+    machine advance_regrant(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, phase: u64, words: [u64; 8], empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        context.probe.delay.store_asked = false;
+        transition phase == 1u64 {
+            true -> save_binding(context, words[1], words[2], empty),
+            _ -> blocks? revoked_and_release(gate, context, child, now, empty)
+        }
+    }
+    machine save_binding(context: @mutable |shared_state|::State, b0: u64, b1: u64, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease {
+        context.probe.delay.store_binding0 = b0;
+        context.probe.delay.store_binding1 = b1;
+        context.probe.delay.store_regrant = 2u64;
+        empty
+    }
+    machine revoked_and_release(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, now: u64, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        context.probe.delay.store_regrant = 3u64;
+        context.probe.delay.store_until = |time|::after(now, 2u64 * |matrix|::STORAGE_DEADLINE_TICKS);
+        let lbl: [u8; 21] = "storage-grant-revoked";
+        |probe|::sample0(gate, @lbl[..]);
+        blocks? release(gate, context, child, empty)
+    }
+    machine release(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        let lbl: [u8; 22] = "storage-delay-released";
+        |probe|::sample0(gate, @lbl[..]);
+        context.probe.delay.store_pending = false;
+        let frame: |connection_main|::Frame = context.probe.delay.store_frame;
+        let ticket: |server_main|::Ticket = context.probe.delay.store_ticket;
+        let obj: u64 = context.probe.delay.store_object;
+        context.probe.delay.store_object = 0u64;
+        transition context.probe.delay.store_invalid_image {
+            true -> blocks? reply_invalid_image(gate, context, child, ticket, frame, empty),
+            _ -> (|host_probe|::StorageRelease {
+                active: true,
+                slot: child,
+                incarnation: context.store.listeners[child].incarnation,
+                ticket: ticket,
+                frame: frame,
+                object: obj,
+            })
+        }
+    }
+    machine reply_invalid_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        let mutable data: [u64; 2048];
+        data[0] = 0x21646162u64;
+        let created: |object|::Creation = blocks? |object|::create(gate, @data, 4u64);
+        transition created {
+            |object|::Creation::Ready { object } -> blocks? send_bad(gate, context, child, ticket, frame.payload[1], object, empty),
+            |object|::Creation::Failed { code } -> failed(context, empty)
+        }
+    }
+    machine send_bad(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, child: u64, ticket: |server_main|::Ticket, word1: u64, obj: |object|::Object, empty: |host_probe|::StorageRelease) -> |host_probe|::StorageRelease
+    requires child <= 4u64
+    reaches none blocks? terminates? {
+        let mutable mut_obj: |object|::Object = obj;
+        let words: [u64; 8] = [0u64, word1, 1u64, 0u64, 4u64, 0u64, 0u64, 0u64];
+        let st: u64 = blocks? |server_main|::reply_object_to(gate, @mutable context.store.listeners[child], ticket, @words, mut_obj.handle);
+        let rel: u64 = blocks? |object|::release(gate, @mutable mut_obj);
+        let lbl: [u8; 21] = "storage-invalid-image";
+        |probe|::sample0(gate, @lbl[..]);
+        empty
+    }
+}

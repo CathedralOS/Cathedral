@@ -398,9 +398,9 @@ def main():
                 user_features = []
             else:
                 user_features.append("recovery-lab")
-        if args.trace_input and program_build.omega_source(user) is None and user.get("package") in ("cathedral-stock-matrix", "cathedral-input-service", "cathedral-chooser", "cathedral-omega-ui-demo"):
+        if args.trace_input and program_build.omega_source(user) is None and user.get("package") in ("cathedral-input-service", "cathedral-chooser", "cathedral-omega-ui-demo"):
             user_features.append("trace-input")
-        if args.trace_storage and program_build.omega_source(user) is None and user.get("package") in ("cathedral-stock-matrix", "cathedral-storage-service"):
+        if args.trace_storage and program_build.omega_source(user) is None and user.get("package") in ("cathedral-storage-service",):
             user_features.append("trace-storage")
         if args.collection_pressure and program_build.omega_source(user) is None and user.get("package") == "cathedral-storage-service":
             user_features.append("collection-pressure")

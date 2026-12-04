@@ -1,0 +1,199 @@
+// Port of requester_probe.rs + controller_probe.rs: reinstall the standard
+// launch requester through ordinary owner IPC on slot 1.
+use {protocol}/matrix.omg;
+use {shared}/state.omg as shared_state;
+use {shared}/probe.omg;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use control.omg;
+use cancellation.omg;
+
+const STEP_RESOLVE: u64 = 0u64;
+const STEP_PAGES: u64 = 1u64;
+const STEP_REFUSED_RUN: u64 = 2u64;
+const STEP_RUN: u64 = 3u64;
+const STEP_SURFACES: u64 = 4u64;
+const STEP_PLACE: u64 = 5u64;
+const STEP_DONE: u64 = 6u64;
+
+// Little-endian "Desktop\0" in word 1 of RESOLVE_PATH.
+const DESKTOP_WORD: u64 = 0x00706f746b736544u64;
+
+public machine start_replacement(context: @mutable |shared_state|::State, view: [u64; 8], reject_cpu: bool, is_controller: bool) {
+    transition view[0] == 0u64 && view[2] >= 32u64 && view[3] >= 104u64 {
+        true -> init(context, view, reject_cpu, is_controller),
+        _ -> |control|::fail(context)
+    }
+    machine init(context: @mutable |shared_state|::State, view: [u64; 8], reject_cpu: bool, is_controller: bool) {
+        context.probe.delay.rep_active = true;
+        context.probe.delay.rep_step = STEP_RESOLVE;
+        context.probe.delay.rep_asked = false;
+        context.probe.delay.rep_object = 0u64;
+        context.probe.delay.rep_view = view;
+        context.probe.delay.rep_reject_cpu = reject_cpu;
+        context.probe.delay.rep_is_controller = is_controller;
+    }
+}
+
+public machine start_controller(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, held_until: u64, view: [u64; 8]) reaches none {
+    transition slot == 1u64 {
+        true -> init(gate, context, incarnation, held_until, view),
+        _ -> |control|::fail(context)
+    }
+    machine init(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, incarnation: u64, held_until: u64, view: [u64; 8]) reaches none {
+        context.probe.delay.ctrl_active = true;
+        |cancellation|::start(context, 1u64, incarnation, held_until, 0u64, 0u64);
+        start_replacement(context, view, false, true);
+        context.probe.delay.rep_active = false;
+        let lbl: [u8; 28] = "layout-controller-stop-armed";
+        |probe|::sample0(gate, @lbl[..]);
+    }
+}
+
+public machine step_controller(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, held: bool)
+reaches none blocks? terminates? {
+    transition !context.probe.delay.ctrl_active {
+        true -> done(),
+        _ -> blocks? advance(gate, context, now, held)
+    }
+    machine advance(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, held: bool)
+    reaches none blocks? terminates? {
+        transition context.probe.delay.cancel_active {
+            true -> blocks? advance_cancel(gate, context, now, held),
+            _ -> blocks? advance_replace(gate, context, now)
+        }
+    }
+    machine advance_cancel(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, held: bool)
+    reaches none blocks? terminates? {
+        let finished: bool = blocks? |cancellation|::step(gate, context, now, held);
+        transition finished {
+            true -> stopped(gate, context, now),
+            _ -> done()
+        }
+    }
+    machine stopped(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none {
+        context.probe.delay.rep_active = true;
+        context.probe.delay.rep_until = |time|::after(now, |matrix|::RUN_OBJECT_DEADLINE_TICKS);
+        let lbl: [u8; 25] = "layout-controller-stopped";
+        |probe|::sample0(gate, @lbl[..]);
+    }
+    machine advance_replace(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
+    reaches none blocks? terminates? {
+        transition |time|::reached(now, context.probe.delay.rep_until) {
+            true -> timed_out(context),
+            _ -> blocks? do_replace(gate, context, now)
+        }
+    }
+    machine timed_out(context: @mutable |shared_state|::State) {
+        |control|::fail(context);
+        context.probe.delay.ctrl_active = false;
+        context.probe.delay.rep_active = false;
+    }
+    machine do_replace(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
+    reaches none blocks? terminates? {
+        let finished: bool = blocks? step_replacement(gate, context, now);
+        transition finished {
+            true -> replaced(gate, context),
+            _ -> done()
+        }
+    }
+    machine replaced(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        let lbl: [u8; 26] = "layout-controller-replaced";
+        |probe|::sample0(gate, @lbl[..]);
+        context.probe.delay.ctrl_active = false;
+    }
+    machine done() {}
+}
+
+public machine step_replacement(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> bool
+reaches none blocks? terminates? {
+    let step: u64 = context.probe.delay.rep_step;
+    transition {
+        step == STEP_DONE -> (true),
+        _ -> blocks? issue(gate, context, step, now)
+    }
+    machine issue(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, step: u64, now: u64) -> bool
+    reaches none blocks? terminates? {
+        let ask: bool = !context.probe.delay.rep_asked;
+        let words: [u64; 8] = command_words(context, step);
+        let reply: |control|::ProbeReply = blocks? |control|::poll_control(gate, context, 1u64, ask, words, now);
+        transition context.opening[1] != 0u64 {
+            true -> (false),
+            _ -> handle(gate, context, step, reply)
+        }
+    }
+    machine command_words(context: @|shared_state|::State, step: u64) -> [u64; 8] {
+        let obj: u64 = context.probe.delay.rep_object;
+        let v: [u64; 8] = context.probe.delay.rep_view;
+        transition {
+            step == STEP_RESOLVE -> ([|matrix|::RESOLVE_PATH, DESKTOP_WORD, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            step == STEP_PAGES -> ([|matrix|::RUN_PAGES, 0u64, 96u64, 4u64, 0u64, 0u64, 0u64, 0u64]),
+            step == STEP_REFUSED_RUN -> ([|matrix|::RUN_OBJECT, 0u64, obj, 0u64, obj <<% 8u64, 3u64, 0u64, 0xffffffffffffffffu64]),
+            step == STEP_RUN -> ([|matrix|::RUN_OBJECT, 0u64, obj, 0u64, obj <<% 8u64, 3u64, 0u64, 0u64]),
+            step == STEP_SURFACES -> ([|matrix|::SURFACE_LIMIT, 0u64, 8u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            _ -> ([|matrix|::PLACE, 0u64, 8u64, v[3] -% 88u64, v[2] -% 16u64, 80u64, v[4], 0u64])
+        }
+    }
+    machine handle(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, step: u64, reply: |control|::ProbeReply) -> bool reaches none {
+        context.probe.delay.rep_asked = true;
+        transition reply {
+            |control|::ProbeReply::Pending -> (false),
+            |control|::ProbeReply::Failed { code } -> failed(context),
+            |control|::ProbeReply::Answered { words } -> on_reply(gate, context, step, words)
+        }
+    }
+    machine failed(context: @mutable |shared_state|::State) -> bool {
+        |control|::fail(context);
+        context.probe.delay.rep_active = false;
+        false
+    }
+    machine on_reply(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, step: u64, words: [u64; 8]) -> bool reaches none {
+        context.probe.delay.rep_asked = false;
+        transition {
+            (step == STEP_RUN || step == STEP_REFUSED_RUN) && |control|::is_error_reply(@words, |kernel|::BUSY) -> (false),
+            step == STEP_REFUSED_RUN -> handle_refused(gate, context, words),
+            words[0] != 0u64 -> failed(context),
+            step == STEP_RESOLVE -> resolved(context, words[1]),
+            step == STEP_PAGES && context.probe.delay.rep_reject_cpu -> advance_step(context, STEP_REFUSED_RUN),
+            step == STEP_PAGES -> advance_step(context, STEP_RUN),
+            step == STEP_RUN -> advance_step(context, STEP_SURFACES),
+            step == STEP_SURFACES -> advance_step(context, STEP_PLACE),
+            _ -> placed(gate, context)
+        }
+    }
+    machine handle_refused(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8]) -> bool reaches none {
+        transition |control|::is_error_reply(@words, |kernel|::INVALID_ARGUMENT) {
+            true -> refused_ok(gate, context),
+            _ -> failed(context)
+        }
+    }
+    machine refused_ok(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
+        let lbl: [u8; 27] = "admission-requester-refused";
+        |probe|::sample0(gate, @lbl[..]);
+        context.probe.delay.rep_reject_cpu = false;
+        context.probe.delay.rep_step = STEP_PAGES;
+        false
+    }
+    machine resolved(context: @mutable |shared_state|::State, obj: u64) -> bool {
+        transition obj != 0u64 {
+            true -> save_obj(context, obj),
+            _ -> failed(context)
+        }
+    }
+    machine save_obj(context: @mutable |shared_state|::State, obj: u64) -> bool {
+        context.probe.delay.rep_object = obj;
+        context.probe.delay.rep_step = STEP_PAGES;
+        false
+    }
+    machine advance_step(context: @mutable |shared_state|::State, next: u64) -> bool {
+        context.probe.delay.rep_step = next;
+        false
+    }
+    machine placed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
+        let lbl: [u8; 28] = "admission-requester-replaced";
+        |probe|::sample0(gate, @lbl[..]);
+        context.probe.delay.rep_step = STEP_DONE;
+        context.probe.delay.rep_active = false;
+        true
+    }
+}

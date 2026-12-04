@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Display/compositor | [display/display.rs](display/display.rs); sibling composition, pointer and interaction protocols | [display/main.rs](../services/display/main.rs) |
 | Physical keys | [input/input.rs](input/input.rs) | [input/main.rs](../services/input/main.rs) |
-| Recursive local worlds | [matrix.rs](matrix.rs) | [Matrix mechanisms](../libraries/matrix/lib.rs), composed by the [stock distribution](../../distribution/matrix/main.rs) |
+| Recursive local worlds | [matrix.rs](matrix.rs) | [Matrix mechanisms](../libraries/matrix/lib.rs), composed by the [stock distribution](../../../source/distribution/matrix/README.md) |
 | Private object storage | [storage.rs](storage.rs) | [storage/main.rs](../services/storage/main.rs) |
 
 These are experimental wire definitions and validators with lab bounds. Placement does not imply a stable ABI or a

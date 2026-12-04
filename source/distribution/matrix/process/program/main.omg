@@ -24,6 +24,7 @@ use {runtime}/waiting.omg;
 use {omega}/language/core/nat.omg;
 use {shared}/bounds.omg;
 use {shared}/state.omg as shared_state;
+use {shared}/host_probe.omg;
 use {shared}/report.omg;
 use {world}/input/registration.omg;
 use startup.omg;
@@ -48,6 +49,7 @@ use {connections}/presentation.omg;
 use {connections}/transfers/transfer.omg;
 use {connections}/transfers/maintenance.omg;
 use {connections}/storage/storage.omg;
+use {connections}/storage/children.omg as storage_children;
 
 // How long a turn parks with nothing due, and with a parent's snapshot still owed.
 public const IDLE_TICKS: u64 = 1000u64;
@@ -103,6 +105,7 @@ machine turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now
     blocks? |lifecycle|::open_controls(gate, context, now);
     let relayed: u64 = blocks? |forward|::step(gate, context, now);
     let sourced: u64 = blocks? |source|::step(gate, context, now);
+    let probed: u64 = blocks? probe_releases(gate, context, now);
     let erasures: u64 = blocks? |presentation|::flush_turn(gate, context);
     let children: u64 = blocks? |slots|::all(gate, context, now);
     blocks? |producer|::step(gate, context, now);
@@ -153,11 +156,37 @@ machine park_ticks(context: @|shared_state|::State) -> u64 {
         context.presentation_work.active && !context.presentation_work.submitted -> (1u64),
         context.presentation_work.active -> (OWED_TICKS),
         context.stopping.active || context.scene_owner.active || queued_children(context, 0u64) -> (1u64),
-        context.probe.recovery_holding || context.probe.launch_hold_until != 0u64 || context.probe.binding_hold_until != 0u64 || context.probe.scene_hold_until != 0u64 -> (1u64),
+        context.probe.recovery_holding || context.probe.launch_hold_until != 0u64 || context.probe.binding_hold_until != 0u64 || context.probe.scene_hold_until != 0u64 || |host_probe|::HostProbe::active(context) -> (1u64),
         |bounds|::frame_count(context.frame_count) != 0u64 || context.configure_queued || context.launch.phase != 0u64 || context.owner_launch.phase != 0u64 || |funding|::pending(context) || |recovery|::pending(context) || context.startup.picker_pending || context.startup.background_pending -> (1u64),
         context.refresh_due || context.parent_work.poll_ready -> (OWED_TICKS),
         _ -> (IDLE_TICKS)
     }
+}
+machine probe_releases(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    let rel_c: |host_probe|::ChildRelease = blocks? |host_probe|::HostProbe::step_child(gate, context, now);
+    blocks? maybe_child(gate, context, now, rel_c);
+    let rel_s: |host_probe|::StorageRelease = blocks? |host_probe|::HostProbe::step_storage(gate, context, now);
+    blocks? maybe_storage(gate, context, now, rel_s);
+    0u64
+    machine maybe_child(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, rel: |host_probe|::ChildRelease) reaches none blocks? terminates? {
+        transition rel.active && rel.slot < 5u64 {
+            true -> blocks? dispatch_c(gate, context, now, rel),
+            _ -> done()
+        }
+    }
+    machine dispatch_c(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, rel: |host_probe|::ChildRelease) reaches none requires rel.slot <= 4u64 blocks? terminates? {
+        let ignored: u64 = blocks? |slots|::dispatch_held(gate, context, rel.slot, rel.frame, rel.ticket, rel.incarnation, now);
+    }
+    machine maybe_storage(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, rel: |host_probe|::StorageRelease) reaches none blocks? terminates? {
+        transition rel.active && rel.slot < 5u64 {
+            true -> blocks? dispatch_s(gate, context, now, rel),
+            _ -> done()
+        }
+    }
+    machine dispatch_s(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, rel: |host_probe|::StorageRelease) reaches none requires rel.slot <= 4u64 blocks? terminates? {
+        blocks? |storage_children|::serve_held(gate, context, rel.slot, now, rel.frame, rel.ticket, rel.incarnation, rel.object);
+    }
+    machine done() {}
 }
 machine queued_children(context: @|shared_state|::State, slot: u64) -> bool requires slot <= 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
     transition slot < 5u64 {

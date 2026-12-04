@@ -69,7 +69,7 @@ use this library over the runtime IPC server.
 
 This is a reusable library, not a required init process or desktop server—other
 distributions can compose it differently or implement the public contracts themselves.
-The [stock matrix executable](../../../distribution/matrix/main.rs) is F5's consumer and
+The [stock matrix executable](../../../../source/distribution/matrix/README.md) is F5's consumer and
 owns desktop slots, config, control routing, and recovery. Shared wire formats live in
 [platform contracts](../../contracts/matrix.rs).
 

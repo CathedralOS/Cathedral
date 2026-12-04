@@ -185,7 +185,7 @@ vanishes in the Omega port; small leaves stay plain files.
 | `platform/services/display/` | Separately compiled userspace provider for linear framebuffer drawing |
 | `platform/services/input/` | Userspace PS/2 configuration, keyboard/mouse decoding and IPC event delivery |
 | `platform/libraries/matrix/` | Reusable view/input/surface/scope authority with caller-selected child capacity |
-| `distribution/matrix/` | Stock matrix executable, desktop configuration and recovery |
+| `distribution/matrix/contracts/` | Shared stock matrix wire contracts used by remaining Rust crates; the stock matrix itself lives in [source/distribution/matrix/](../source/distribution/matrix/README.md) |
 | `distribution/libraries/boot-scene/` | Retained test-pattern drawing client shared by the display lab |
 | `kernel/core/ipc/link.rs` | Boot-approved peer graph without lifecycle rights |
 | `distribution/lab/display/` | Test-pattern layout, display client and restart policy |

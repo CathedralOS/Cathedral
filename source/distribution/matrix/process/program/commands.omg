@@ -40,7 +40,8 @@ use stopping.omg;
 
 public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     transition {
-        context.owner.peer.fault != 0u64 -> (context.owner.peer.fault),
+        context.owner.peer.receiver == 0u64 -> (0u64),
+        context.owner.peer.fault != 0u64 -> blocks? owner_lost(gate, context),
         context.stopping.active -> blocks? |stopping|::step(gate, context, now),
         context.scene_owner.active && !context.presentation_work.active -> blocks? queued(gate, context, now),
         context.owner.pending != 0u64 -> blocks? held(gate, context, now),
@@ -56,7 +57,17 @@ machine receive(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
     transition event {
         |server_main|::Event::Request { frame } -> blocks? command(gate, context, now, frame),
         |server_main|::Event::Pending -> (0u64),
-        |server_main|::Event::Failed { code } -> (code)
+        |server_main|::Event::Failed { code } -> blocks? owner_lost(gate, context)
+    }
+}
+// Owner control loss must not discard a hosted matrix's descendants, input, or
+// durable storage; close the retired listener and keep serving until the parent
+// or interaction chain retires this matrix.
+machine owner_lost(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
+    blocks? |server_main|::close(gate, @mutable context.owner);
+    transition context.has_parent {
+        true -> (0u64),
+        _ -> (|kernel|::PEER_CLOSED)
     }
 }
 machine queued(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {

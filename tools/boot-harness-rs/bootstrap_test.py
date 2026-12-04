@@ -104,7 +104,6 @@ def run(source, selected):
                 elif launch.get('package') == 'cathedral-display-service':
                     probe_programs.display_service(launch, 'bootstrap-probes')
                 elif launch.get('package') == 'cathedral-stock-matrix':
-                    import probe_programs
                     probe_programs.stock_matrix(launch, 'bootstrap-probes')
                 else:
                     launch.setdefault('features', []).append('bootstrap-probes')

@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 STOCK = ROOT / 'source-rs/distribution/profile.json'
 
 
-def omega_matrix(stock, rust_user=False):
-    """Ensure stock matrix images use Omega (or select Rust descendants for mixed-host checks)."""
+def omega_matrix(stock):
+    """Ensure every stock matrix image uses the standalone Omega executable."""
     composition = deepcopy(stock)
     composition['name'] = 'Cathedral desktop over the Omega stock matrix'
     launches = composition['startup']['launches']
@@ -37,32 +37,17 @@ def omega_matrix(stock, rust_user=False):
     template = programs[2]
     if template.get('package') != 'cathedral-stock-matrix' or template.get('inside') != 1:
         raise ValueError('object three must be the stock user template')
-    if rust_user:
-        # The unprofiled template asks for the owner's entire large offer.
-        # Use the existing bounded desktop declaration beneath the Omega root.
-        template['entry'] = 'distribution/matrix/main.rs'
-        features = template.setdefault('features', [])
-        if 'desktop-host' not in features:
-            features.append('desktop-host')
-    else:
-        programs[2] = {'package': template['package'], 'entry': 'distribution/matrix/native/main.omg',
-                       'target': template['target'], 'inside': template['inside'],
-                       'display_title': template['display_title']}
+    programs[2] = {'package': template['package'], 'entry': 'distribution/matrix/native/main.omg',
+                   'target': template['target'], 'inside': template['inside'],
+                   'display_title': template['display_title']}
     # Every stock matrix F5 installs in the realm, the nested desktops and
     # their user templates, is the Omega program too, so the store shares one
     # image's chunks between them as the swapped distribution will.
     realm = composition['startup']['realm_programs']
     for index, entry in enumerate(realm):
         if entry.get('package') == 'cathedral-stock-matrix':
-            if rust_user:
-                entry['entry'] = 'distribution/matrix/main.rs'
-                if entry.get('path') == 'Nested':
-                    features = entry.setdefault('features', [])
-                    if 'desktop-host' not in features:
-                        features.append('desktop-host')
-            else:
-                realm[index] = {key: value for key, value in entry.items() if key not in ('features', 'entry')}
-                realm[index]['entry'] = 'distribution/matrix/native/main.omg'
+            realm[index] = {key: value for key, value in entry.items() if key not in ('features', 'entry')}
+            realm[index]['entry'] = 'distribution/matrix/native/main.omg'
     return composition
 
 
@@ -73,6 +58,6 @@ def write(output, composition):
     return profile
 
 
-def compose(output, rust_user=False):
+def compose(output):
     stock = json.loads(STOCK.read_text(encoding='utf-8'))
-    return write(output, omega_matrix(stock, rust_user=rust_user))
+    return write(output, omega_matrix(stock))

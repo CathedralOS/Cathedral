@@ -12,6 +12,7 @@ use {protocol}/display.omg;
 use {shared}/state.omg as shared_state;
 use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg as connection_main;
+use {runtime}/server/main.omg as server_main;
 use {world}/level.omg;
 use {world}/surfaces.omg;
 use {world}/batch.omg;
@@ -85,33 +86,33 @@ public machine create(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
 }
 // Handle paint, erase, or cursor updates: stage inside an open batch, or send
 // and commit immediately. Successful paints and stale erases drop the tile's image.
-public machine update(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> Submission
+public machine update(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame) -> Submission
  reaches none requires slot <= 4u64 blocks? terminates? {
-    let words: [u64; 8] = blocks? prepare_update(gate, context, slot, incarnation, frame);
+    let words: [u64; 8] = blocks? prepare_update(gate, context, slot, incarnation, ticket, frame);
     transition context.presentation_work.active { true -> (Submission::Pending), _ -> (Submission::Answer { words: words }) }
 }
-machine prepare_update(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8]
+machine prepare_update(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
     blocks? prune(gate, context, slot);
     let preview: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, false);
     transition preview {
-        |surfaces|::Updated::Packet { words } -> blocks? publishing(gate, context, slot, incarnation, frame, words),
+        |surfaces|::Updated::Packet { words } -> blocks? publishing(gate, context, slot, incarnation, ticket, frame, words),
         |surfaces|::Updated::Refused { code } -> (poisoned(context, slot, code))
     }
-    machine publishing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8]) -> [u64; 8]
+    machine publishing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, packet: [u64; 8]) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
         transition context.batches[slot].active {
             true -> (staged(context, slot, frame)),
-            _ -> blocks? sent(gate, context, slot, incarnation, frame, packet)
+            _ -> blocks? sent(gate, context, slot, incarnation, ticket, frame, packet)
         }
     }
     machine staged(context: @mutable |shared_state|::State, slot: u64, frame: |connection_main|::Frame) -> [u64; 8] requires slot <= 4u64 {
         let status: u64 = |batch|::stage(@mutable context.batches[slot], frame.payload, 0u64);
         error(status)
     }
-    machine sent(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8]) -> [u64; 8]
+    machine sent(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, packet: [u64; 8]) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
-        let status: u64 = blocks? |forwarded|::begin(gate, context, slot, frame, packet, 0u64);
+        let status: u64 = blocks? |forwarded|::begin(gate, context, slot, ticket, frame, packet, 0u64);
         error(status)
     }
 }
@@ -128,27 +129,27 @@ public machine finish_update(gate: @|kernel|::Gate, context: @mutable |shared_st
 }
 // Handle a sealed image update: stage inside an open batch, or send, commit,
 // and retain it for the tile. The compositor checks pixel bounds against the object.
-public machine image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, object: u64) -> Submission
+public machine image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, object: u64) -> Submission
  reaches none requires slot <= 4u64 blocks? terminates? {
-    let words: [u64; 8] = blocks? prepare_image(gate, context, slot, incarnation, frame, object);
+    let words: [u64; 8] = blocks? prepare_image(gate, context, slot, incarnation, ticket, frame, object);
     transition context.presentation_work.active {
         true -> (Submission::Pending),
         _ -> (Submission::Answer { words: words })
     }
 }
-machine prepare_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, object: u64) -> [u64; 8]
+machine prepare_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, object: u64) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
     blocks? prune(gate, context, slot);
     let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
     transition valid_image(frame.payload[5], frame.payload[6], frame.payload[7], pages) {
-        true -> blocks? validated(gate, context, slot, incarnation, frame, object),
+        true -> blocks? validated(gate, context, slot, incarnation, ticket, frame, object),
         _ -> blocks? refused(gate, context, slot, |kernel|::INVALID_ARGUMENT, object)
     }
-    machine validated(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, object: u64) -> [u64; 8]
+    machine validated(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, object: u64) -> [u64; 8]
      reaches none requires slot <= 4u64 blocks? terminates? {
         let preview: |surfaces|::Updated = |surfaces|::update(@mutable context.world, slot, incarnation, @frame.payload, false);
         transition preview {
-            |surfaces|::Updated::Packet { words } -> blocks? imaging(gate, context, slot, incarnation, frame, words, object),
+            |surfaces|::Updated::Packet { words } -> blocks? imaging(gate, context, slot, incarnation, ticket, frame, words, object),
             |surfaces|::Updated::Refused { code } -> blocks? refused(gate, context, slot, code, object)
         }
     }
@@ -156,10 +157,10 @@ machine prepare_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
         blocks? release(gate, object);
         poisoned(context, slot, code)
     }
-    machine imaging(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+    machine imaging(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         transition context.batches[slot].active {
             true -> blocks? staging(gate, context, slot, frame, object),
-            _ -> blocks? sending(gate, context, slot, incarnation, frame, packet, object)
+            _ -> blocks? sending(gate, context, slot, incarnation, ticket, frame, packet, object)
         }
     }
     machine staging(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, frame: |connection_main|::Frame, object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
@@ -169,18 +170,18 @@ machine prepare_image(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
             _ -> blocks? releasing(gate, object, status)
         }
     }
-    machine sending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+    machine sending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         let room: bool = has_room(context, packet[2]);
         transition room {
-            true -> blocks? shown(gate, context, slot, incarnation, frame, packet, object),
+            true -> blocks? shown(gate, context, slot, incarnation, ticket, frame, packet, object),
             _ -> blocks? releasing(gate, object, |kernel|::NO_MEMORY)
         }
     }
-    machine shown(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
-        blocks? deferred(gate, context, slot, frame, packet, object)
+    machine shown(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        blocks? deferred(gate, context, slot, ticket, frame, packet, object)
     }
-    machine deferred(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
-        let status: u64 = blocks? |forwarded|::begin(gate, context, slot, frame, packet, object);
+    machine deferred(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, packet: [u64; 8], object: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        let status: u64 = blocks? |forwarded|::begin(gate, context, slot, ticket, frame, packet, object);
         error(status)
     }
     machine releasing(gate: @|kernel|::Gate, object: u64, status: u64) -> [u64; 8] reaches none blocks? terminates? {
@@ -220,12 +221,12 @@ public machine image_missing(context: @mutable |shared_state|::State, slot: u64)
 // Handle batch commands bound to the current view: BEGIN opens a revision,
 // ABORT discards it, COMMIT sends staged updates as one transaction, and
 // PRESENT_RECTS runs all three for one or two paints.
-public machine batch_word(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> Submission
+public machine batch_word(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame) -> Submission
  reaches none requires slot <= 4u64 blocks? terminates? {
-    let words: [u64; 8] = blocks? prepare_batch(gate, context, slot, incarnation, frame);
+    let words: [u64; 8] = blocks? prepare_batch(gate, context, slot, incarnation, ticket, frame);
     transition context.presentation_work.active { true -> (Submission::Pending), _ -> (Submission::Answer { words: words }) }
 }
-machine prepare_batch(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8]
+machine prepare_batch(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
     let probe: [u64; 8] = view_words();
     let view: [u64; 8] = |world_main|::request(@mutable context.world, slot, incarnation, @probe);
@@ -233,21 +234,21 @@ machine prepare_batch(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
     let compact: bool = frame.payload[0] == |main|::PRESENT_RECTS;
     let tail: bool = |geometry|::zeros_from(@frame.payload, 3u64);
     transition view[0] == 0u64 && view[1] == frame.payload[1] && (compact || tail) {
-        true -> blocks? bound(gate, context, slot, incarnation, frame, compact),
+        true -> blocks? bound(gate, context, slot, incarnation, ticket, frame, compact),
         _ -> (error(|kernel|::DENIED))
     }
-    machine bound(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame, compact: bool) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+    machine bound(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, compact: bool) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         |batch|::bind(@mutable context.batches[slot], incarnation, frame.payload[1]);
         transition compact {
-            true -> blocks? rectangles(gate, context, slot, incarnation, frame),
-            _ -> blocks? word(gate, context, slot, incarnation, frame)
+            true -> blocks? rectangles(gate, context, slot, incarnation, ticket, frame),
+            _ -> blocks? word(gate, context, slot, incarnation, ticket, frame)
         }
     }
-    machine word(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+    machine word(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         transition {
             frame.payload[0] == |matrix|::PRESENT_BEGIN -> (begun(context, slot, frame.payload[2])),
             frame.payload[0] == |matrix|::PRESENT_ABORT -> blocks? aborting(gate, context, slot, frame.payload[2]),
-            frame.payload[0] == |matrix|::PRESENT_COMMIT -> committing(gate, context, slot, incarnation, frame.payload[2]),
+            frame.payload[0] == |matrix|::PRESENT_COMMIT -> committing(gate, context, slot, incarnation, ticket, frame.payload[2]),
             _ -> (error(|kernel|::DENIED))
         }
     }
@@ -266,36 +267,36 @@ machine prepare_batch(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
         let status: u64 = |batch|::abort(@mutable context.batches[slot], revision);
         error(status)
     }
-    machine committing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64) -> [u64; 8] reaches none requires slot <= 4u64 {
+    machine committing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, revision: u64) -> [u64; 8] reaches none requires slot <= 4u64 {
         let prepared: |batch|::Commit = |batch|::prepare(@context.batches[slot], revision);
         transition prepared {
-            |batch|::Commit::Publish -> publish(context, slot, incarnation, revision, false),
+            |batch|::Commit::Publish -> publish(context, slot, incarnation, ticket, revision, false),
             |batch|::Commit::Repeat -> (ok()),
             |batch|::Commit::Refused { code } -> (error(code))
         }
     }
     // Validate all one or two paints first, then stage and commit a fresh revision.
-    machine rectangles(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, frame: |connection_main|::Frame) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+    machine rectangles(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         let decoded: |rects|::Rects = |rects|::decode(@frame.payload);
         let prepared: |batch|::Commit = |batch|::prepare(@context.batches[slot], frame.payload[2]);
         transition decoded.count != 0u64 {
-            true -> blocks? fresh(gate, context, slot, incarnation, frame.payload[2], decoded, prepared),
+            true -> blocks? fresh(gate, context, slot, incarnation, ticket, frame.payload[2], decoded, prepared),
             _ -> (error(|kernel|::INVALID_ARGUMENT))
         }
     }
-    machine fresh(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, decoded: |rects|::Rects, prepared: |batch|::Commit) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+    machine fresh(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, revision: u64, decoded: |rects|::Rects, prepared: |batch|::Commit) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         transition prepared {
             |batch|::Commit::Repeat -> (ok()),
-            _ -> blocks? idle(gate, context, slot, incarnation, revision, decoded)
+            _ -> blocks? idle(gate, context, slot, incarnation, ticket, revision, decoded)
         }
     }
-    machine idle(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+    machine idle(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, revision: u64, decoded: |rects|::Rects) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
         transition context.batches[slot].active {
             true -> (error(|kernel|::BUSY)),
-            _ -> blocks? validated(gate, context, slot, incarnation, revision, decoded)
+            _ -> blocks? validated(gate, context, slot, incarnation, ticket, revision, decoded)
         }
     }
-    machine validated(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
+    machine validated(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
         let first: [u64; 8] = decoded.first;
         let second: [u64; 8] = decoded.second;
@@ -306,32 +307,32 @@ machine prepare_batch(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
         transition {
             first_status != 0u64 -> (error(first_status)),
             decoded.count == 2u64 && second_status != 0u64 -> (error(second_status)),
-            _ -> blocks? staged_rects(gate, context, slot, incarnation, revision, decoded)
+            _ -> blocks? staged_rects(gate, context, slot, incarnation, ticket, revision, decoded)
         }
     }
-    machine staged_rects(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
+    machine staged_rects(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
         let begun: u64 = |batch|::begin(@mutable context.batches[slot], revision);
         let first: u64 = |batch|::stage(@mutable context.batches[slot], decoded.first, 0u64);
         transition begun == 0u64 && first == 0u64 && decoded.count == 2u64 {
-            true -> blocks? second_rect(gate, context, slot, incarnation, revision, decoded),
-            _ -> blocks? rects_staged(gate, context, slot, incarnation, revision, begun | first)
+            true -> blocks? second_rect(gate, context, slot, incarnation, ticket, revision, decoded),
+            _ -> blocks? rects_staged(gate, context, slot, incarnation, ticket, revision, begun | first)
         }
     }
-    machine second_rect(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
+    machine second_rect(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, revision: u64, decoded: |rects|::Rects) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
         let second: u64 = |batch|::stage(@mutable context.batches[slot], decoded.second, 0u64);
-        blocks? rects_staged(gate, context, slot, incarnation, revision, second)
+        blocks? rects_staged(gate, context, slot, incarnation, ticket, revision, second)
     }
-    machine rects_staged(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, status: u64) -> [u64; 8]
+    machine rects_staged(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, revision: u64, status: u64) -> [u64; 8]
  reaches none requires slot <= 4u64 blocks? terminates? {
         transition status == 0u64 {
-            true -> blocks? compact_commit(gate, context, slot, incarnation, revision),
+            true -> blocks? compact_commit(gate, context, slot, incarnation, ticket, revision),
             _ -> blocks? compact_failed(gate, context, slot, revision, status)
         }
     }
-    machine compact_commit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
-        let reply: [u64; 8] = publish(context, slot, incarnation, revision, true);
+    machine compact_commit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, revision: u64) -> [u64; 8] reaches none requires slot <= 4u64 blocks? terminates? {
+        let reply: [u64; 8] = publish(context, slot, incarnation, ticket, revision, true);
         transition reply[0] == 0u64 {
             true -> (reply),
             _ -> blocks? compact_failed(gate, context, slot, revision, reply[0])
@@ -358,9 +359,9 @@ machine view_words() -> [u64; 8] {
 // Start publishing a staged batch as one upstream transaction. Rejection aborts
 // the upstream transaction and leaves the child's batch open to retry or abort;
 // success commits the updates in World and retains their images.
-machine publish(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64, compact: bool) -> [u64; 8]
+machine publish(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, ticket: |server_main|::Ticket, revision: u64, compact: bool) -> [u64; 8]
  reaches none requires slot <= 4u64 {
-    let status: u64 = |transaction|::begin(context, slot, revision, compact);
+    let status: u64 = |transaction|::begin(context, slot, ticket, revision, compact);
     error(status)
 }
 public machine commit_batch(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, revision: u64) -> [u64; 8] requires slot <= 4u64 {

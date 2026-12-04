@@ -1,0 +1,114 @@
+// Shared helpers for DelayHostProbe: child owner-control RPC polling, hop
+// routing, key constants, and fail-closed probe invariant enforcement.
+use {shared}/state.omg as shared_state;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {world}/level.omg;
+
+public const F1: u64 = 6u64;
+public const F2: u64 = 7u64;
+public const F3: u64 = 9u64;
+public const F4: u64 = 10u64;
+public const F5: u64 = 11u64;
+public const F6: u64 = 12u64;
+public const F7: u64 = 13u64;
+public const F8: u64 = 14u64;
+public const PRESS: u64 = 1u64;
+public const IMPORTS_ALL: u64 = 3u64;
+
+public data ProbeReply [copy] {
+    case Pending;
+    case Answered(words: [u64; 8]);
+    case Failed(code: u64);
+}
+
+public machine fail(context: @mutable |shared_state|::State) {
+    context.launch.failure = 499u64;
+}
+
+public machine notify_all(context: @mutable |shared_state|::State) {
+    |level|::notify(@mutable context.world, 0u64);
+    |level|::notify(@mutable context.world, 1u64);
+    |level|::notify(@mutable context.world, 2u64);
+    |level|::notify(@mutable context.world, 3u64);
+    |level|::notify(@mutable context.world, 4u64);
+}
+
+public machine route_hops(words: [u64; 8], child: u64, hops: u64) -> [u64; 8]
+requires child <= 4u64 {
+    transition {
+        hops == 1u64 -> (route_one(words, child)),
+        hops == 2u64 -> (route_one(route_one(words, child), child)),
+        _ -> (words)
+    }
+    machine route_one(w: [u64; 8], c: u64) -> [u64; 8] requires c <= 4u64 {
+        let mutable out: [u64; 8] = w;
+        let path: u64 = ((w[0] >> 16u64) * 8u64) + c + 1u64;
+        out[0] = (w[0] & 0xffffu64) | (path <<% 16u64);
+        out
+    }
+}
+
+public machine is_zero_reply(words: @[u64; 8]) -> bool {
+    words[0] == 0u64 && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64
+        && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64
+}
+
+public machine is_error_reply(words: @[u64; 8], code: u64) -> bool {
+    words[0] == code && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64
+        && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64
+}
+
+// Send `words` over `context.controls[slot]` if `ask` is true (once the control
+// handshake has finished), then poll for a 64-byte unattached reply.
+public machine poll_control(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, ask: bool, words: [u64; 8], now: u64) -> ProbeReply
+requires slot <= 4u64
+reaches none blocks? terminates? {
+    transition {
+        !context.slots[slot].live || context.forwards[slot].live -> (ProbeReply::Failed { code: |kernel|::BUSY }),
+        context.opening[slot] != 0u64 -> (ProbeReply::Pending),
+        context.controls[slot].fault != 0u64 -> (ProbeReply::Failed { code: context.controls[slot].fault }),
+        ask -> blocks? send_then_poll(gate, context, slot, words, now),
+        _ -> blocks? poll_only(gate, context, slot, now)
+    }
+    machine send_then_poll(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, words: [u64; 8], now: u64) -> ProbeReply
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = words;
+        let status: u64 = blocks? |connection_main|::begin(gate, @mutable context.controls[slot], @req);
+        transition status == 0u64 {
+            true -> blocks? poll_only(gate, context, slot, now),
+            _ -> (ProbeReply::Failed { code: status })
+        }
+    }
+    machine poll_only(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) -> ProbeReply
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        let reply: |connection_main|::Reply = blocks? |connection_main|::poll(gate, @mutable context.controls[slot], now);
+        transition reply {
+            |connection_main|::Reply::Pending -> (ProbeReply::Pending),
+            |connection_main|::Reply::Complete { frame, notification } -> blocks? decode(gate, frame, notification),
+            |connection_main|::Reply::Object { frame, object } -> blocks? drop_obj(gate, object),
+            |connection_main|::Reply::Endpoint { frame, endpoint } -> blocks? drop_ep(gate, endpoint),
+            |connection_main|::Reply::Failed { code } -> (ProbeReply::Failed { code: code })
+        }
+    }
+    machine decode(gate: @|kernel|::Gate, frame: |connection_main|::Frame, notification: u64) -> ProbeReply reaches none {
+        transition frame.bytes == 64u64 && notification == 0u64 {
+            true -> (ProbeReply::Answered { words: frame.payload }),
+            _ -> drop_notif(gate, notification)
+        }
+    }
+    machine drop_notif(gate: @|kernel|::Gate, notification: u64) -> ProbeReply reaches none {
+        let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
+        ProbeReply::Failed { code: |kernel|::IO_ERROR }
+    }
+    machine drop_obj(gate: @|kernel|::Gate, object: u64) -> ProbeReply reaches none blocks? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+        ProbeReply::Failed { code: |kernel|::IO_ERROR }
+    }
+    machine drop_ep(gate: @|kernel|::Gate, endpoint: u64) -> ProbeReply reaches none {
+        let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+        ProbeReply::Failed { code: |kernel|::IO_ERROR }
+    }
+}

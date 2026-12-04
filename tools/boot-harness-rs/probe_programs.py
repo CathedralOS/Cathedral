@@ -117,27 +117,26 @@ def stock_matrix(program, *features):
         frozenset({'selection-delay'}): 'selection-delay',
         frozenset({'selection-delay', 'scene-failure'}): 'selection-failure',
         frozenset({'selection-delay', 'scene-commit-hold'}): 'selection-commit-hold',
+        frozenset({'interaction-delay'}): 'interaction-delay',
+        frozenset({'interaction-delay', 'loss-query-probe'}): 'loss-query',
+        frozenset({'interaction-delay', 'funding-delay'}): 'funding-delay',
+        frozenset({'interaction-delay', 'construction-probe'}): 'construction',
+        frozenset({'interaction-delay', 'handoff-probe'}): 'handoff',
+        frozenset({'interaction-delay', 'construction-probe', 'handoff-probe'}): 'handoff',
     }
-    key = frozenset(f for f in features if f != 'trace-storage')
-    if key in omega_variants:
-        program['entry'] = f'distribution/matrix/probes/{omega_variants[key]}/main.omg'
+    if features == ('trace-storage',):
+        program['entry'] = 'distribution/matrix/probes/trace-storage/main.omg'
         program.pop('features', None)
         return
-    allowed = {
-        'desktop-host', 'trace-storage', 'trace-input',
-        'interaction-delay', 'construction-probe', 'handoff-probe',
-        'funding-delay', 'loss-query-probe',
-    }
-    for feature in features:
-        if feature not in allowed:
-            raise ValueError(f'Unknown stock matrix probe: {feature}')
-    program['entry'] = 'distribution/matrix/main.rs'
-    selected = program.setdefault('features', [])
-    if program.get('path') == 'Nested' and 'desktop-host' not in selected:
-        selected.append('desktop-host')
-    for feature in features:
-        if feature not in selected:
-            selected.append(feature)
+    key = frozenset(f for f in features if f not in ('trace-storage', 'trace-input', 'desktop-host'))
+    if not key:
+        program['entry'] = 'distribution/matrix/native/main.omg'
+        program.pop('features', None)
+        return
+    if key not in omega_variants:
+        raise ValueError(f'Unknown stock matrix probe: {features}')
+    program['entry'] = f'distribution/matrix/probes/{omega_variants[key]}/main.omg'
+    program.pop('features', None)
 
 
 _DESKTOP_VARIANTS = {
