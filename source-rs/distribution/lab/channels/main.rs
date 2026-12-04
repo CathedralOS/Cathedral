@@ -1,7 +1,6 @@
 #![no_std]
 #![no_main]
 //! Ordinary parent and worker: only the introduction is supplied by boot.
-mod admission;
 mod connection;
 mod delivery;
 mod notifications;
@@ -32,12 +31,6 @@ fn main(role: u64, mode: u64, environment: cathedral_user_runtime::task::Environ
     }
     if role != 0 && mode == 9 {
         return replies::run();
-    }
-    if cfg!(feature = "dynamic-admission") && role == 0 {
-        return admission::run();
-    }
-    if role != 0 && (30..=35).contains(&mode) {
-        return admission::worker(role, mode);
     }
     if role != 0 && (20..=21).contains(&mode) {
         return resources::worker(mode);

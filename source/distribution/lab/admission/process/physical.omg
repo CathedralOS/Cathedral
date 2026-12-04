@@ -1,0 +1,217 @@
+// Exhaust a nested frame envelope while the controller exercises an outside
+// sibling. Matches source-rs/distribution/lab/channels/admission/physical.rs.
+use {runtime}/kernel.omg;
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/task/main.omg as task;
+use common.omg as c;
+
+public machine exhaust(gate: @|kernel|::Gate, clock: u64, image: u64) -> bool
+reaches none blocks? {
+    let before: |c|::Physical = |c|::read_physical(gate);
+    let quotas: |c|::Budget = |c|::read_budget(gate);
+    let slots: u64 = |kernel|::Kernel::pool_available(gate);
+    let input: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let output: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    let init_ok: bool = before.ok && quotas.ok
+        && |c|::is_ok(slots) && slots >= 1u64
+        && |c|::is_ok(input) && |c|::is_ok(output)
+        && before.reserved >= before.charged;
+    transition init_ok {
+        true -> blocks? reserve_hog(gate, clock, image, before, quotas, slots, input, output),
+        _ -> (false)
+    }
+
+    machine reserve_hog(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        image: u64,
+        before: |c|::Physical,
+        quotas: |c|::Budget,
+        slots: u64,
+        input: u64,
+        output: u64
+    ) -> bool requires before.reserved >= before.charged && slots >= 1u64 reaches none blocks? {
+        let available: u64 = before.reserved - before.charged;
+        // Enough process slots and runtime quotas remain; only physical funding runs out.
+        let hog: u64 = |c|::reserve_funded(gate, image, 0u64, 0u64, 0u64, 256u64, available);
+        transition |c|::is_ok(hog) {
+            true -> blocks? spawn_hog(gate, clock, image, before, quotas, slots, input, output, hog),
+            _ -> (false)
+        }
+    }
+
+    machine spawn_hog(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        image: u64,
+        before: |c|::Physical,
+        quotas: |c|::Budget,
+        slots: u64,
+        input: u64,
+        output: u64,
+        hog: u64
+    ) -> bool requires slots >= 1u64 reaches none blocks? {
+        let child: u64 = blocks? |c|::spawn_arg(gate, hog, 35u64);
+        let ctrl: |task|::Control = |task|::control(gate, hog);
+        transition ctrl {
+            |task|::Control::Ready { channel } -> blocks? check_exhausted(
+                gate, clock, image, before, quotas, slots, input, output, hog, child, channel),
+            |task|::Control::Failed { code } -> (false)
+        }
+    }
+
+    machine check_exhausted(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        image: u64,
+        before: |c|::Physical,
+        quotas: |c|::Budget,
+        slots: u64,
+        input: u64,
+        output: u64,
+        hog: u64,
+        child: u64,
+        pair: |ipc|::Channel
+    ) -> bool requires slots >= 1u64 reaches none blocks? {
+        let ready: |c|::RecvMsg = blocks? |c|::receive_cap(gate, clock, pair.receiver);
+        let alloc_fail: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        let res_busy: u64 = |c|::reserve_funded(gate, image, 1u64, 1u64, 0u64, 256u64, 1u64);
+        let q_now: |c|::Budget = |c|::read_budget(gate);
+        let s_now: u64 = |kernel|::Kernel::pool_available(gate);
+        let assign_busy: u64 = |kernel|::Kernel::physical_assign(gate, hog, 0u64);
+        let sent_ex: u64 = |c|::send_words(gate, output, |c|::MSG_EXHAUSTED_0, |c|::MSG_EXHAUSTED_1, 9u64);
+        let rec_msg: |c|::RecvMsg = blocks? |c|::receive_cap(gate, clock, input);
+        let c_st: u64 = blocks? |task|::cancel(gate, child);
+        let w_exit: |task|::Exit = blocks? |task|::wait(gate, child);
+        // Teardown refunds use, but reservations stay owned until explicitly returned.
+        let still_oom: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        let rel_hog: u64 = |kernel|::Kernel::task_release(gate, hog);
+        let after_hog: |c|::Physical = |c|::read_physical(gate);
+        let ok1: bool = |c|::is_ok(child)
+            && |c|::is_ready(ready)
+            && alloc_fail == |kernel|::NO_MEMORY
+            && res_busy == |kernel|::BUSY
+            && |c|::budget_eq(q_now, quotas)
+            && s_now == slots - 1u64
+            && assign_busy == |kernel|::BUSY
+            && |c|::is_ok(sent_ex)
+            && |c|::is_recover(rec_msg)
+            && c_st == 0u64
+            && wait_ok(w_exit)
+            && still_oom == |kernel|::NO_MEMORY
+            && rel_hog == 0u64
+            && |c|::physical_eq(after_hog, before);
+        transition ok1 {
+            true -> blocks? test_tiny(gate, clock, image, before, quotas, slots),
+            _ -> (false)
+        }
+    }
+
+    machine test_tiny(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        image: u64,
+        before: |c|::Physical,
+        quotas: |c|::Budget,
+        slots: u64
+    ) -> bool reaches none blocks? {
+        // Failure comes from real reserved funding, independently of the 256-frame load ceiling.
+        let tiny: u64 = |c|::reserve_funded(gate, image, 1u64, 1u64, 0u64, 256u64, 1u64);
+        transition |c|::is_ok(tiny) {
+            true -> blocks? check_tiny(gate, clock, before, quotas, slots, tiny),
+            _ -> (false)
+        }
+    }
+
+    machine check_tiny(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        before: |c|::Physical,
+        quotas: |c|::Budget,
+        slots: u64,
+        tiny: u64
+    ) -> bool reaches none blocks? {
+        let fail0: u64 = blocks? |c|::spawn_arg(gate, tiny, 35u64);
+        let p0: |c|::Physical = |c|::read_physical(gate);
+        let fail1: u64 = blocks? |c|::spawn_arg(gate, tiny, 35u64);
+        let p1: |c|::Physical = |c|::read_physical(gate);
+        let fund: u64 = |kernel|::Kernel::physical_assign(gate, tiny, 256u64);
+        let recovered: u64 = blocks? |c|::spawn_arg(gate, tiny, 35u64);
+        let ctrl: |task|::Control = |task|::control(gate, tiny);
+        let pre_ok: bool = fail0 == |kernel|::NO_MEMORY
+            && p0.ok && p0.charged == before.charged
+            && fail1 == |kernel|::NO_MEMORY
+            && p1.ok && p1.charged == before.charged
+            && fund == 0u64
+            && |c|::is_ok(recovered);
+        transition pre_ok {
+            true -> blocks? finish_tiny(gate, clock, before, quotas, slots, tiny, recovered, ctrl),
+            _ -> (false)
+        }
+    }
+
+    machine finish_tiny(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        before: |c|::Physical,
+        quotas: |c|::Budget,
+        slots: u64,
+        tiny: u64,
+        recovered: u64,
+        ctrl: |task|::Control
+    ) -> bool reaches none blocks? {
+        transition ctrl {
+            |task|::Control::Ready { channel } -> blocks? cleanup_tiny(
+                gate, clock, before, quotas, slots, tiny, recovered, channel),
+            |task|::Control::Failed { code } -> (false)
+        }
+    }
+
+    machine cleanup_tiny(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        before: |c|::Physical,
+        quotas: |c|::Budget,
+        slots: u64,
+        tiny: u64,
+        recovered: u64,
+        channel: |ipc|::Channel
+    ) -> bool reaches none blocks? {
+        let ready: |c|::RecvMsg = blocks? |c|::receive_cap(gate, clock, channel.receiver);
+        let c_st: u64 = blocks? |task|::cancel(gate, recovered);
+        let w_ex: |task|::Exit = blocks? |task|::wait(gate, recovered);
+        let rel_tiny: u64 = |kernel|::Kernel::task_release(gate, tiny);
+        let s_end: u64 = |kernel|::Kernel::pool_available(gate);
+        let p_end: |c|::Physical = |c|::read_physical(gate);
+        let q_end: |c|::Budget = |c|::read_budget(gate);
+        let obj: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        let rel_obj: u64 = blocks? |kernel|::Kernel::memory_release(gate, obj);
+        let p_final: |c|::Physical = |c|::read_physical(gate);
+        let ok: bool = |c|::is_ready(ready)
+            && c_st == 0u64
+            && wait_ok(w_ex)
+            && rel_tiny == 0u64
+            && s_end == slots
+            && |c|::physical_eq(p_end, before)
+            && |c|::budget_eq(q_end, quotas)
+            && |c|::is_ok(obj)
+            && rel_obj == 0u64
+            && |c|::physical_eq(p_final, before);
+        transition ok {
+            true -> emit_marker(gate),
+            _ -> (false)
+        }
+    }
+
+    machine emit_marker(gate: @|kernel|::Gate) -> bool reaches none {
+        let msg: [u8; 107] = "Cathedral physical memory: nested exhaustion, sibling allocation, funded load rollback and recovery passed\n";
+        |c|::write_marker(gate, @msg[..])
+    }
+
+    machine wait_ok(ex: |task|::Exit) -> bool reaches none {
+        transition ex {
+            |task|::Exit::Failed { code } -> (false),
+            _ -> (true)
+        }
+    }
+}

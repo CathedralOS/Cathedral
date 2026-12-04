@@ -1,0 +1,211 @@
+// Shared helpers, resource snapshots, and bounded IPC utilities for the
+// executable-authorized dynamic process admission lab.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+
+// Little-endian message payloads matching source-rs/distribution/lab/channels/admission/.
+public const MSG_READY: u64 = 0x0000007964616572u64;      // "ready" (5)
+public const MASK_5: u64 = 0x000000ffffffffffu64;
+public const MSG_EXHAUSTED_0: u64 = 0x6574737561687865u64; // "exhauste"
+public const MSG_EXHAUSTED_1: u64 = 0x0000000000000064u64; // "d" (9 total)
+public const MSG_ALLOCATE: u64 = 0x657461636f6c6c61u64;    // "allocate" (8)
+public const MSG_ALLOCATED_1: u64 = 0x0000000000000064u64; // "d" (9 total)
+public const MSG_RECOVER: u64 = 0x007265766f636572u64;     // "recover" (7)
+public const MASK_7: u64 = 0x00ffffffffffffffu64;
+public const MSG_ALIVE: u64 = 0x0000006576696c61u64;       // "alive" (5)
+public const MSG_RETAINED: u64 = 0x64656e6961746572u64;    // "retained" (8)
+public const MSG_ACCEPTED: u64 = 0x6465747065636361u64;    // "accepted" (8)
+
+public data Budget [copy] {
+    priv_lim: u64;
+    read_lim: u64;
+    chan_lim: u64;
+    priv_use: u64;
+    read_use: u64;
+    chan_use: u64;
+    ok: bool;
+}
+
+public data Physical [copy] {
+    reserved: u64;
+    charged: u64;
+    ok: bool;
+}
+
+public data RecvMsg [copy] {
+    ok: bool;
+    len: u64;
+    handle: u64;
+    w0: u64;
+    w1: u64;
+}
+
+public machine is_ok(value: u64) -> bool reaches none {
+    value < |kernel|::ERROR_BASE
+}
+
+public machine read_budget(gate: @|kernel|::Gate) -> Budget reaches none {
+    let mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::resource_budget(gate, @mutable rec);
+    transition st == 0u64 {
+        true -> (Budget {
+            priv_lim: rec[0u64],
+            read_lim: rec[1u64],
+            chan_lim: rec[2u64],
+            priv_use: rec[3u64],
+            read_use: rec[4u64],
+            chan_use: rec[5u64],
+            ok: true,
+        }),
+        _ -> (Budget {
+            priv_lim: 0u64, read_lim: 0u64, chan_lim: 0u64,
+            priv_use: 0u64, read_use: 0u64, chan_use: 0u64,
+            ok: false,
+        })
+    }
+}
+
+public machine budget_eq(a: Budget, b: Budget) -> bool reaches none {
+    a.ok && b.ok
+        && a.priv_lim == b.priv_lim
+        && a.read_lim == b.read_lim
+        && a.chan_lim == b.chan_lim
+        && a.priv_use == b.priv_use
+        && a.read_use == b.read_use
+        && a.chan_use == b.chan_use
+}
+
+public machine read_physical(gate: @|kernel|::Gate) -> Physical reaches none {
+    let mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::physical_budget(gate, @mutable rec);
+    transition st == 0u64 {
+        true -> (Physical { reserved: rec[0u64], charged: rec[1u64], ok: true }),
+        _ -> (Physical { reserved: 0u64, charged: 0u64, ok: false })
+    }
+}
+
+public machine physical_eq(a: Physical, b: Physical) -> bool reaches none {
+    a.ok && b.ok && a.reserved == b.reserved && a.charged == b.charged
+}
+
+public machine reserve_default(
+    gate: @|kernel|::Gate,
+    image: u64,
+    pages: u64,
+    channels: u64,
+    child_slots: u64,
+    admission_frames: u64
+) -> u64 requires child_slots <= 64u64 reaches none {
+    let physical_frames: u64 = (child_slots + 1u64) * |kernel|::ADMISSION_ALLOWANCE_FRAMES;
+    |task|::reserve(gate, image, pages, pages, channels, child_slots, admission_frames, physical_frames)
+}
+
+public machine reserve_funded(
+    gate: @|kernel|::Gate,
+    image: u64,
+    pages: u64,
+    channels: u64,
+    child_slots: u64,
+    admission_frames: u64,
+    physical_frames: u64
+) -> u64 reaches none {
+    |task|::reserve(gate, image, pages, pages, channels, child_slots, admission_frames, physical_frames)
+}
+
+public machine spawn_arg(gate: @|kernel|::Gate, launch: u64, argument: u64) -> u64
+reaches none blocks? {
+    let endpoints: [u64; 5];
+    let loans: [u64; 14];
+    blocks? |task|::spawn(gate, launch, argument, @endpoints, 0u64, @loans, 0u64)
+}
+
+public machine send_words(gate: @|kernel|::Gate, handle: u64, w0: u64, w1: u64, len: u64) -> u64
+requires len <= 64u64
+reaches none {
+    let mutable words: [u64; 8];
+    words[0u64] = w0;
+    words[1u64] = w1;
+    |kernel|::Kernel::send(gate, handle, @words, len)
+}
+
+public machine receive_cap(gate: @|kernel|::Gate, clock: u64, input: u64) -> RecvMsg
+reaches none blocks? {
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? do_wait(gate, input, |time|::after(value, 300u64)),
+        |time|::Tick::Failed { code } -> (RecvMsg { ok: false, len: 0u64, handle: 0u64, w0: 0u64, w1: 0u64 })
+    }
+    machine do_wait(gate: @|kernel|::Gate, input: u64, deadline: u64) -> RecvMsg
+    reaches none blocks? {
+        let mutable handles: [u64; 48];
+        handles[0u64] = input;
+        let ready: u64 = blocks? |kernel|::Kernel::ipc_wait_many(gate, @handles, 1u64, deadline);
+        transition ready == 0u64 {
+            true -> blocks? do_recv(gate, input),
+            _ -> (RecvMsg { ok: false, len: 0u64, handle: 0u64, w0: 0u64, w1: 0u64 })
+        }
+    }
+    machine do_recv(gate: @|kernel|::Gate, input: u64) -> RecvMsg
+    reaches none blocks? {
+        let mutable pkt: [u64; 10];
+        let len: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, input, @mutable pkt);
+        transition len <= 64u64 && pkt[0u64] == len {
+            true -> (RecvMsg { ok: true, len: len, handle: pkt[1u64], w0: pkt[2u64], w1: pkt[3u64] }),
+            _ -> (RecvMsg { ok: false, len: 0u64, handle: 0u64, w0: 0u64, w1: 0u64 })
+        }
+    }
+}
+
+public machine is_ready(msg: RecvMsg) -> bool reaches none {
+    msg.ok && (msg.w0 & MASK_5) == MSG_READY
+}
+
+public machine is_exhausted(msg: RecvMsg) -> bool reaches none {
+    msg.ok && msg.w0 == MSG_EXHAUSTED_0 && (msg.w1 & 0xffu64) == MSG_EXHAUSTED_1
+}
+
+public machine is_allocated(msg: RecvMsg) -> bool reaches none {
+    msg.ok && msg.w0 == MSG_ALLOCATE && (msg.w1 & 0xffu64) == MSG_ALLOCATED_1
+}
+
+public machine is_recover(msg: RecvMsg) -> bool reaches none {
+    msg.ok && (msg.w0 & MASK_7) == MSG_RECOVER
+}
+
+public machine is_alive(msg: RecvMsg) -> bool reaches none {
+    msg.ok && (msg.w0 & MASK_5) == MSG_ALIVE
+}
+
+public machine write_marker(gate: @|kernel|::Gate, text: @[u8]) -> bool reaches none {
+    let n: u64 = text.length;
+    transition n <= 256u64 {
+        true -> emit(gate, text, n),
+        _ -> (false)
+    }
+    machine emit(gate: @|kernel|::Gate, text: @[u8], n: u64) -> bool
+    requires n <= 256u64 && n == text.length
+    reaches none {
+        let mutable buf: [u8; 256];
+        copy_bytes(@mutable buf, text, n, 0u64);
+        is_ok(|kernel|::Kernel::write_bytes(gate, @buf, n))
+    }
+    machine copy_bytes(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
+    requires n <= 256u64 && n == src.length && i <= n
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        transition i < n {
+            true -> step(dst, src, n, i),
+            _ -> done()
+        }
+    }
+    machine step(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
+    requires n <= 256u64 && n == src.length && i < n
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        dst[i] = src[i];
+        copy_bytes(dst, src, n, i + 1u64)
+    }
+    machine done() reaches none {}
+}

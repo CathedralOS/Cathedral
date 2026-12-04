@@ -247,8 +247,9 @@ Smoke and matrix tests exercise boot links through the same grant tables.
 reclaiming page and channel budgets across nested tasks; see
 [kernel accounting](../../../kernel/core/user_tasks/resources/README.md).
 
-`admission.json` runs [dynamic admission](admission/admission.rs) with code grants
-separate from five unbound accounts; see
+`admission.json` runs standalone pure-Omega
+[dynamic admission](../../../../source/distribution/lab/admission/process/admission.omg)
+with code grants separate from five unbound accounts; see
 [admission pool](../../../kernel/core/user_tasks/admission/pool/README.md).
 
 ## Notification proof
