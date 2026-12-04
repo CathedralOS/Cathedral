@@ -1,0 +1,261 @@
+// One atomic record/head/event publication over Cathedral's CoW B+tree engine,
+// plus cold-open verification. The host checks the same records independently
+// after QEMU stops.
+use {omega}/language/core/nat.omg;
+use {disk_eng}/volume.omg as disk_vol;
+use {disk_eng}/engine.omg as eng;
+use {runtime}/kernel.omg;
+
+machine write_msg(gate: @|kernel|::Gate, bytes: @[u8]) reaches none {
+    let mutable buf: [u8; 256];
+    let n: u64 = min_u64(bytes.length, 256u64);
+    copy_bytes(@mutable buf, bytes, n, 0u64);
+    let ignored: u64 = |kernel|::Kernel::write_bytes(gate, @buf, n);
+    machine min_u64(a: u64, b: u64) -> u64 ensures result <= a && result <= b reaches none {
+        transition a <= b { true -> (a), _ -> (b) }
+    }
+    machine copy_bytes(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
+    requires n <= 256u64 && n <= src.length && i <= n
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        transition i < n { true -> step(dst, src, n, i), _ -> done() }
+    }
+    machine step(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
+    requires n <= 256u64 && n <= src.length && i < n
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        dst[i] = src[i];
+        copy_bytes(dst, src, n, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+machine idle_forever(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+    blocks? idle_forever(gate)
+}
+
+machine key_be(k: u64) -> [u8; 8] reaches none {
+    [
+        ((k >> 56u64) & 0xffu64) as u8,
+        ((k >> 48u64) & 0xffu64) as u8,
+        ((k >> 40u64) & 0xffu64) as u8,
+        ((k >> 32u64) & 0xffu64) as u8,
+        ((k >> 24u64) & 0xffu64) as u8,
+        ((k >> 16u64) & 0xffu64) as u8,
+        ((k >> 8u64) & 0xffu64) as u8,
+        (k & 0xffu64) as u8
+    ]
+}
+
+machine u64_to_le(v: u64) -> [u8; 8] reaches none {
+    [
+        (v & 0xffu64) as u8,
+        ((v >> 8u64) & 0xffu64) as u8,
+        ((v >> 16u64) & 0xffu64) as u8,
+        ((v >> 24u64) & 0xffu64) as u8,
+        ((v >> 32u64) & 0xffu64) as u8,
+        ((v >> 40u64) & 0xffu64) as u8,
+        ((v >> 48u64) & 0xffu64) as u8,
+        ((v >> 56u64) & 0xffu64) as u8
+    ]
+}
+
+machine u64_from_le(b: @[u8; 8]) -> u64 reaches none {
+    let b0: u64 = b[0u64] as u64;
+    let b1: u64 = b[1u64] as u64;
+    let b2: u64 = b[2u64] as u64;
+    let b3: u64 = b[3u64] as u64;
+    let b4: u64 = b[4u64] as u64;
+    let b5: u64 = b[5u64] as u64;
+    let b6: u64 = b[6u64] as u64;
+    let b7: u64 = b[7u64] as u64;
+    b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+        | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
+}
+
+machine bytes8_eq(a: @[u8; 8], b: @[u8; 8]) -> bool reaches none {
+    a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64] && a[3u64] == b[3u64]
+        && a[4u64] == b[4u64] && a[5u64] == b[5u64] && a[6u64] == b[6u64] && a[7u64] == b[7u64]
+}
+
+public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition clock < |kernel|::ERROR_BASE {
+        true -> blocks? open_vol(gate, clock),
+        _ -> (20u64)
+    }
+
+    machine open_vol(gate: @|kernel|::Gate, clock: u64) -> u64 reaches none blocks? terminates? {
+        let mutable vol: |disk_vol|::DiskVolume;
+        let opened: |disk_vol|::VolumeOpenOutcome = blocks? |disk_vol|::volume_open(gate, clock, @mutable vol);
+        transition opened {
+            |disk_vol|::VolumeOpenOutcome::Ready -> blocks? open_eng(gate, clock, @mutable vol),
+            _ -> (21u64)
+        }
+    }
+
+    machine open_eng(gate: @|kernel|::Gate, clock: u64, vol: @mutable |disk_vol|::DiskVolume) -> u64
+    reaches none blocks? terminates? {
+        let mutable engine: |eng|::Engine;
+        let vid: [u8; 16] = vol.volume_id;
+        let pages: u64 = vol.engine_pages;
+        let st: |eng|::TxOutcome = blocks? |eng|::engine_open_into(@mutable engine, gate, clock, vol, @vid, pages);
+        transition st {
+            |eng|::TxOutcome::Ok -> blocks? read_old(gate, clock, vol, @mutable engine),
+            _ -> (22u64)
+        }
+    }
+
+    machine read_old(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |disk_vol|::DiskVolume,
+        engine: @mutable |eng|::Engine
+    ) -> u64 reaches none blocks? terminates? {
+        let k1: [u8; 8] = key_be(1u64);
+        let mutable v1: [u8; 8];
+        let g1: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @k1[..], @mutable v1[..]);
+        transition g1 {
+            |eng|::GetOutcome::NotFound -> blocks? verify_empty_rest(gate, clock, vol, engine),
+            |eng|::GetOutcome::Found { len } -> blocks? verify_existing(gate, clock, vol, engine, len, @v1),
+            _ -> (23u64)
+        }
+    }
+
+    machine verify_empty_rest(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |disk_vol|::DiskVolume,
+        engine: @mutable |eng|::Engine
+    ) -> u64 reaches none blocks? terminates? {
+        let k2: [u8; 8] = key_be(2u64);
+        let k3: [u8; 8] = key_be(3u64);
+        let mutable tmp: [u8; 8];
+        let g2: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @k2[..], @mutable tmp[..]);
+        let g3: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @k3[..], @mutable tmp[..]);
+        transition is_not_found(g2) && is_not_found(g3) {
+            true -> blocks? write_next(gate, clock, vol, engine, 0u64),
+            _ -> (24u64)
+        }
+        machine is_not_found(g: |eng|::GetOutcome) -> bool reaches none {
+            transition g { |eng|::GetOutcome::NotFound -> (true), _ -> (false) }
+        }
+    }
+
+    machine verify_existing(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |disk_vol|::DiskVolume,
+        engine: @mutable |eng|::Engine,
+        len1: u64,
+        v1: @[u8; 8]
+    ) -> u64 reaches none blocks? terminates? {
+        let k2: [u8; 8] = key_be(2u64);
+        let k3: [u8; 8] = key_be(3u64);
+        let mutable v2: [u8; 8];
+        let mutable v3: [u8; 8];
+        let g2: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @k2[..], @mutable v2[..]);
+        let g3: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @k3[..], @mutable v3[..]);
+        transition len1 == 8u64 && is_found8(g2) && is_found8(g3)
+            && bytes8_eq(v1, @v2) && bytes8_eq(v1, @v3) {
+            true -> blocks? write_next(gate, clock, vol, engine, u64_from_le(v1)),
+            _ -> (25u64)
+        }
+        machine is_found8(g: |eng|::GetOutcome) -> bool reaches none {
+            transition g { |eng|::GetOutcome::Found { len } -> (len == 8u64), _ -> (false) }
+        }
+    }
+
+    machine write_next(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |disk_vol|::DiskVolume,
+        engine: @mutable |eng|::Engine,
+        old: u64
+    ) -> u64 reaches none blocks? terminates? {
+        transition old < 0xffffffffffffffffu64 {
+            true -> blocks? do_write(gate, clock, vol, engine, old, old + 1u64),
+            _ -> (26u64)
+        }
+    }
+
+    machine do_write(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |disk_vol|::DiskVolume,
+        engine: @mutable |eng|::Engine,
+        old: u64,
+        next: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let b: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition is_tx_ok(b) {
+            true -> blocks? put_three(gate, clock, vol, engine, old, next),
+            _ -> (27u64)
+        }
+    }
+
+    machine put_three(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |disk_vol|::DiskVolume,
+        engine: @mutable |eng|::Engine,
+        old: u64,
+        next: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let val: [u8; 8] = u64_to_le(next);
+        let k1: [u8; 8] = key_be(1u64);
+        let k2: [u8; 8] = key_be(2u64);
+        let k3: [u8; 8] = key_be(3u64);
+        let p1: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, @k1[..], @val[..]);
+        let p2: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, @k2[..], @val[..]);
+        let p3: |eng|::PutOutcome = blocks? |eng|::engine_put(engine, gate, clock, vol, @k3[..], @val[..]);
+        transition is_put_ok(p1) && is_put_ok(p2) && is_put_ok(p3) {
+            true -> blocks? commit_tx(gate, clock, vol, engine, old),
+            _ -> (28u64)
+        }
+        machine is_put_ok(p: |eng|::PutOutcome) -> bool reaches none {
+            transition p {
+                |eng|::PutOutcome::Inserted -> (true),
+                |eng|::PutOutcome::Replaced -> (true),
+                _ -> (false)
+            }
+        }
+    }
+
+    machine commit_tx(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |disk_vol|::DiskVolume,
+        engine: @mutable |eng|::Engine,
+        old: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let c: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
+        transition is_tx_ok(c) {
+            true -> blocks? after_commit(gate, old),
+            _ -> (29u64)
+        }
+    }
+
+    machine after_commit(gate: @|kernel|::Gate, old: u64) -> u64 reaches none blocks? terminates? {
+        transition old == 0u64 {
+            // The first boot is killed while this live worker still holds its cache and pages.
+            true -> blocks? park_boot1(gate),
+            _ -> finish_boot2(gate)
+        }
+        machine park_boot1(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+            let msg: [u8; 44] = "Cathedral database: acknowledged revision 1\n";
+            write_msg(gate, @msg[..]);
+            blocks? idle_forever(gate)
+        }
+        machine finish_boot2(gate: @|kernel|::Gate) -> u64 reaches none {
+            let msg: [u8; 30] = "Cathedral database: committed\n";
+            write_msg(gate, @msg[..]);
+            0u64
+        }
+    }
+
+    machine is_tx_ok(t: |eng|::TxOutcome) -> bool reaches none {
+        transition t { |eng|::TxOutcome::Ok -> (true), _ -> (false) }
+    }
+}
