@@ -289,7 +289,7 @@ machine drain_retirement(gate: @|kernel|::Gate, context: @mutable |shared_state|
 machine retirement_turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
     transition {
         context.retirement_failure != 0u64 -> done(),
-        context.retirements[slot].collected -> settled(gate, context, slot),
+        context.retirements[slot].collected -> blocks? settled(gate, context, slot),
         !context.retirements[slot].started -> blocks? preparing(gate, context, now, slot),
         _ -> blocks? waiting_or_collecting(gate, context, now, slot)
     }
@@ -335,17 +335,18 @@ machine retirement_turn(gate: @|kernel|::Gate, context: @mutable |shared_state|:
         blocks? |admission_main|::release(gate, @mutable context.slots[slot]);
         context.retirements[slot].collected = true;
         finish_retirement(gate, context, slot, outcome);
-        settled(gate, context, slot);
+        blocks? settled(gate, context, slot);
     }
     // Wait for any fallback scene update to finish, then complete cleanup without
     // re-polling the already-consumed task exit.
-    machine settled(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 {
+    machine settled(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
         transition context.presentation_work.active {
             true -> done(),
-            _ -> finished(gate, context, slot)
+            _ -> blocks? finished(gate, context, slot)
         }
     }
-    machine finished(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 {
+    machine finished(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+        let flushed: u64 = blocks? |presentation|::flush(gate, context);
         settle(gate, context);
         recorded(gate, context, slot);
         let empty: |shared_state|::Retiring;
