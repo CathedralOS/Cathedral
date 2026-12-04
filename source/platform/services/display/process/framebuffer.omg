@@ -1,0 +1,263 @@
+// Checked hardware framebuffer access over user-runtime display gate syscalls.
+// Matches source-rs/platform/services/display/surface/surface.rs aperture access.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/framebuffer.omg as fb_abi;
+use {runtime}/kernel.omg;
+
+public const MAX_DIM: u64 = 4096u64;
+public const ROW_CHUNK: u64 = 512u64;
+
+public data HardwareSurface [copy] {
+    width: u64;
+    height: u64;
+    stride: u64;
+    format: u64;
+}
+
+public data OpenOutcome [copy] {
+    case Ok(surface: HardwareSurface);
+    case Failed(code: u64);
+}
+
+public machine open(gate: @|kernel|::Gate) -> OpenOutcome reaches none {
+    let mutable info: [u64; 6];
+    let status: u64 = |kernel|::Kernel::display_info(gate, @mutable info);
+    transition status < |kernel|::ERROR_BASE {
+        true -> validate(info),
+        _ -> (OpenOutcome::Failed { code: status })
+    }
+
+    machine validate(info: [u64; 6]) -> OpenOutcome reaches none {
+        let desc: |fb_abi|::Framebuffer = |fb_abi|::Framebuffer {
+            physical: 4096u64,
+            bytes: info[1u64],
+            width: info[2u64],
+            height: info[3u64],
+            stride: info[4u64],
+            format: info[5u64],
+        };
+        transition info[0u64] == |fb_abi|::USER_ADDRESS
+            && |fb_abi|::is_valid(@desc)
+            && info[2u64] >= 1u64 && info[2u64] <= MAX_DIM
+            && info[3u64] >= 1u64 && info[3u64] <= MAX_DIM
+            && info[4u64] >= info[2u64] && info[4u64] <= MAX_DIM {
+            true -> (OpenOutcome::Ok {
+                surface: HardwareSurface {
+                    width: info[2u64],
+                    height: info[3u64],
+                    stride: info[4u64],
+                    format: info[5u64],
+                }
+            }),
+            _ -> (OpenOutcome::Failed { code: |kernel|::INVALID_ARGUMENT })
+        }
+    }
+}
+
+public machine read_raw_pixel(gate: @|kernel|::Gate, surf: @HardwareSurface, x: u64, y: u64) -> u32
+requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+    && x < surf.width && y < surf.height
+reaches none {
+    let byte_off: u64 = (y * surf.stride + x) * 4u64;
+    let raw: u64 = |kernel|::Kernel::display_read_pixel(gate, byte_off);
+    transition raw < |kernel|::ERROR_BASE {
+        true -> ((raw & 0x00ffffffu64) as u32),
+        _ -> (0u32)
+    }
+}
+
+public machine read_rgb_pixel(gate: @|kernel|::Gate, surf: @HardwareSurface, x: u64, y: u64) -> u32
+requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+    && x < surf.width && y < surf.height
+reaches none {
+    let native_px: u32 = read_raw_pixel(gate, surf, x, y);
+    |fb_abi|::pixel(surf.format, native_px as u64)
+}
+
+// Convert `len` RGB pixels in `buf` to native framebuffer channel order and write them at `(x, y)`.
+public machine write_rgb_row(
+    gate: @|kernel|::Gate,
+    surf: @HardwareSurface,
+    x: u64,
+    y: u64,
+    buf: @mutable [u32; 512],
+    len: u64
+)
+requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+    && y < surf.height && x <= surf.width && len <= ROW_CHUNK && len <= surf.width - x
+reaches none {
+    encode_loop(surf.format, buf, 0u64, len);
+    let byte_off: u64 = (y * surf.stride + x) * 4u64;
+    let ignored: u64 = |kernel|::Kernel::display_write_row(gate, byte_off, buf, len);
+
+    machine encode_loop(fmt: u64, buf: @mutable [u32; 512], i: u64, len: u64)
+    requires i <= len && len <= ROW_CHUNK
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK) {
+        transition i < len {
+            true -> step(fmt, buf, i, len),
+            _ -> done()
+        }
+    }
+
+    machine step(fmt: u64, buf: @mutable [u32; 512], i: u64, len: u64)
+    requires i < len && len <= ROW_CHUNK
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK) {
+        buf[i] = |fb_abi|::pixel(fmt, buf[i] as u64);
+        encode_loop(fmt, buf, i + 1u64, len)
+    }
+
+    machine done() reaches none {}
+}
+
+// Fill `(x, y, w, h)` with an already-encoded native pixel value in 512-pixel row chunks.
+public machine fill_raw_rect(
+    gate: @|kernel|::Gate,
+    surf: @HardwareSurface,
+    x: u64,
+    y: u64,
+    w: u64,
+    h: u64,
+    native_pixel: u32
+)
+requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+    && x <= surf.width && w <= surf.width - x && y <= surf.height && h <= surf.height - y
+reaches none {
+    let mutable chunk: [u32; 512];
+    let chunk_len: u64 = min_chunk(w);
+    fill_chunk(@mutable chunk, native_pixel, 0u64, chunk_len);
+    row_loop(gate, surf, @chunk, x, y, w, h, 0u64)
+
+    machine min_chunk(w: u64) -> u64
+    ensures result <= ROW_CHUNK && result <= w
+    reaches none {
+        transition w <= ROW_CHUNK { true -> (w), _ -> (ROW_CHUNK) }
+    }
+
+    machine min_chunk_pos(w: u64) -> u64
+    requires w >= 1u64
+    ensures result >= 1u64 && result <= ROW_CHUNK && result <= w
+    reaches none {
+        transition w <= ROW_CHUNK { true -> (w), _ -> (ROW_CHUNK) }
+    }
+
+    machine fill_chunk(buf: @mutable [u32; 512], px: u32, i: u64, n: u64)
+    requires i <= n && n <= ROW_CHUNK
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK) {
+        transition i < n {
+            true -> fill_step(buf, px, i, n),
+            _ -> done()
+        }
+    }
+
+    machine fill_step(buf: @mutable [u32; 512], px: u32, i: u64, n: u64)
+    requires i < n && n <= ROW_CHUNK
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK) {
+        buf[i] = px;
+        fill_chunk(buf, px, i + 1u64, n)
+    }
+
+    machine row_loop(
+        gate: @|kernel|::Gate,
+        surf: @HardwareSurface,
+        chunk: @[u32; 512],
+        x: u64,
+        y: u64,
+        w: u64,
+        h: u64,
+        r: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && x <= surf.width && w <= surf.width - x && y <= surf.height && h <= surf.height - y
+        && r <= h
+    reaches none
+    terminates by r -> |nat|::Nat::IncreasingTo(MAX_DIM) {
+        transition r < h {
+            true -> row_step(gate, surf, chunk, x, y, w, h, r),
+            _ -> done()
+        }
+    }
+
+    machine row_step(
+        gate: @|kernel|::Gate,
+        surf: @HardwareSurface,
+        chunk: @[u32; 512],
+        x: u64,
+        y: u64,
+        w: u64,
+        h: u64,
+        r: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && x <= surf.width && w <= surf.width - x && y <= surf.height && h <= surf.height - y
+        && r < h
+    reaches none
+    terminates by r -> |nat|::Nat::IncreasingTo(MAX_DIM) {
+        col_loop(gate, surf, chunk, x, y + r, w, 0u64);
+        row_loop(gate, surf, chunk, x, y, w, h, r + 1u64)
+    }
+
+    machine col_loop(
+        gate: @|kernel|::Gate,
+        surf: @HardwareSurface,
+        chunk: @[u32; 512],
+        x: u64,
+        row_y: u64,
+        w: u64,
+        done_px: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && row_y < surf.height && x <= surf.width && w <= surf.width - x && done_px <= w
+    reaches none
+    terminates by done_px -> |nat|::Nat::IncreasingTo(MAX_DIM) {
+        transition done_px < w {
+            true -> col_step(gate, surf, chunk, x, row_y, w, done_px),
+            _ -> done()
+        }
+    }
+
+    machine col_step(
+        gate: @|kernel|::Gate,
+        surf: @HardwareSurface,
+        chunk: @[u32; 512],
+        x: u64,
+        row_y: u64,
+        w: u64,
+        done_px: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && row_y < surf.height && x <= surf.width && w <= surf.width - x && done_px < w
+    reaches none
+    terminates by done_px -> |nat|::Nat::IncreasingTo(MAX_DIM) {
+        let rem: u64 = w - done_px;
+        transition rem >= 1u64 {
+            true -> col_write(gate, surf, chunk, x, row_y, w, done_px, min_chunk_pos(rem)),
+            _ -> done()
+        }
+    }
+
+    machine col_write(
+        gate: @|kernel|::Gate,
+        surf: @HardwareSurface,
+        chunk: @[u32; 512],
+        x: u64,
+        row_y: u64,
+        w: u64,
+        done_px: u64,
+        step_len: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && row_y < surf.height && x <= surf.width && w <= surf.width - x && done_px < w
+        && step_len >= 1u64 && step_len <= ROW_CHUNK && step_len <= w - done_px
+    reaches none
+    terminates by done_px -> |nat|::Nat::IncreasingTo(MAX_DIM) {
+        let byte_off: u64 = (row_y * surf.stride + (x + done_px)) * 4u64;
+        let ignored: u64 = |kernel|::Kernel::display_write_row(gate, byte_off, chunk, step_len);
+        col_loop(gate, surf, chunk, x, row_y, w, done_px + step_len)
+    }
+
+    machine done() reaches none {}
+}

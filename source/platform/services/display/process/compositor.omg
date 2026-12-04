@@ -1,0 +1,1012 @@
+// Standalone retained display compositor process loop matching
+// source-rs/platform/services/display/compositor/{compositor,delivery,requests,matrix,presentation,input,session}.rs.
+use {omega}/language/core/nat.omg;
+use {cathedral_kernel_contracts}/user.omg;
+use {cathedral_display_contracts}/display.omg;
+use {cathedral_display_contracts}/composition.omg as wire;
+use {cathedral_display_contracts}/pointer.omg as ptr;
+use {engine}/geometry.omg;
+use {engine}/scene.omg;
+use {engine}/router.omg;
+use {engine}/focus.omg;
+use {engine}/compositor.omg as comp_engine;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/time.omg;
+use framebuffer.omg as fb;
+use log.omg;
+use scanout.omg;
+use transport.omg;
+
+data PendingWait [copy] {
+    active: bool;
+    client_slot: u64;
+    incarnation: u64;
+    req_id: u64;
+}
+
+data RuntimeState {
+    surface: |fb|::HardwareSurface;
+    comp: |comp_engine|::CompositorState;
+    scratch: |scene|::Scene;
+    net: |transport|::Transport;
+    pending_waits: [PendingWait; 3];
+    clock: u64;
+}
+
+machine empty_wait() -> PendingWait reaches none {
+    PendingWait { active: false, client_slot: 0u64, incarnation: 0u64, req_id: 0u64 }
+}
+
+machine unpack_payload(words: @[u64; 8], out: @mutable [u8; 64]) reaches none {
+    loop_unpack(words, out, 0u64)
+
+    machine loop_unpack(words: @[u64; 8], out: @mutable [u8; 64], idx: u64)
+    requires idx <= 8u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(8u64) {
+        transition idx < 8u64 {
+            true -> step(words, out, idx),
+            _ -> done()
+        }
+    }
+
+    machine step(words: @[u64; 8], out: @mutable [u8; 64], idx: u64)
+    requires idx < 8u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(8u64) {
+        let v: u64 = words[idx];
+        let base: u64 = idx * 8u64;
+        out[base] = (v & 0xffu64) as u8;
+        out[base + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+        out[base + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+        out[base + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+        out[base + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+        out[base + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+        out[base + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+        out[base + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
+        loop_unpack(words, out, idx + 1u64)
+    }
+
+    machine done() reaches none {}
+}
+
+public machine run(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let opened: |fb|::OpenOutcome = |fb|::open(gate);
+    transition opened {
+        |fb|::OpenOutcome::Ok { surface } -> blocks? open_clock(gate, surface),
+        |fb|::OpenOutcome::Failed { code } -> (1u64)
+    }
+
+    machine open_clock(gate: @|kernel|::Gate, surface: |fb|::HardwareSurface) -> u64
+    reaches none blocks? terminates? {
+        let clock: u64 = |kernel|::Kernel::clock(gate);
+        transition clock < |kernel|::ERROR_BASE {
+            true -> blocks? read_env(gate, surface, clock),
+            _ -> (1u64)
+        }
+    }
+
+    machine read_env(gate: @|kernel|::Gate, surface: |fb|::HardwareSurface, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        let mutable env_buf: [u64; 8];
+        let env_st: u64 = |kernel|::Kernel::environment(gate, @mutable env_buf);
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition env_st < |kernel|::ERROR_BASE {
+            true -> blocks? with_tick(gate, surface, clock, env_buf, tick),
+            _ -> (1u64)
+        }
+    }
+
+    machine with_tick(
+        gate: @|kernel|::Gate,
+        surface: |fb|::HardwareSurface,
+        clock: u64,
+        env_buf: [u64; 8],
+        tick: |time|::Tick
+    ) -> u64 reaches none blocks? terminates? {
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_surface(gate, surface, clock, env_buf, value),
+            |time|::Tick::Failed { code } -> (1u64)
+        }
+    }
+
+    machine check_surface(
+        gate: @|kernel|::Gate,
+        surface: |fb|::HardwareSurface,
+        clock: u64,
+        env_buf: [u64; 8],
+        now: u64
+    ) -> u64 reaches none blocks? terminates? {
+        transition surface.width >= 1u64 && surface.width <= |fb|::MAX_DIM
+            && surface.height >= 1u64 && surface.height <= |fb|::MAX_DIM
+            && surface.stride <= |fb|::MAX_DIM {
+            true -> blocks? init_state(gate, surface, clock, env_buf, now),
+            _ -> (1u64)
+        }
+    }
+
+    machine init_state(
+        gate: @|kernel|::Gate,
+        surface: |fb|::HardwareSurface,
+        clock: u64,
+        env_buf: [u64; 8],
+        now: u64
+    ) -> u64
+    requires surface.width >= 1u64 && surface.width <= |fb|::MAX_DIM
+        && surface.height >= 1u64 && surface.height <= |fb|::MAX_DIM
+        && surface.stride <= |fb|::MAX_DIM
+    reaches none blocks? terminates? {
+        let mutable st: RuntimeState;
+        st.surface = surface;
+        st.comp = |comp_engine|::compositor_new(surface.width, surface.height);
+        st.scratch = |scene|::scene_empty();
+        st.pending_waits[0u64] = empty_wait();
+        st.pending_waits[1u64] = empty_wait();
+        st.pending_waits[2u64] = empty_wait();
+        st.clock = clock;
+        let env_count: u64 = env_buf[0u64];
+        transition {
+            env_count == 2u64 -> blocks? setup_desktop(gate, @mutable st, env_buf[1u64], env_buf[2u64], now),
+            env_count == 0u64 -> blocks? setup_lab(gate, @mutable st, now),
+            _ -> (1u64)
+        }
+    }
+
+    machine setup_desktop(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        env_recv: u64,
+        env_send: u64,
+        now: u64
+    ) -> u64
+    requires st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM && st.surface.stride <= |fb|::MAX_DIM
+    reaches none blocks? terminates? {
+        let boot_recv: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        let boot_send: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+        transition boot_recv < |kernel|::ERROR_BASE && boot_send < |kernel|::ERROR_BASE
+            && env_recv != 0u64 && env_send != 0u64 {
+            true -> blocks? start_desktop(gate, st, env_send, env_recv, boot_send, boot_recv, now),
+            _ -> (1u64)
+        }
+    }
+
+    machine start_desktop(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        env_send: u64,
+        env_recv: u64,
+        boot_send: u64,
+        boot_recv: u64,
+        now: u64
+    ) -> u64
+    requires st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM && st.surface.stride <= |fb|::MAX_DIM
+    reaches none blocks? terminates? {
+        |transport|::init(@mutable st.net, 6u64);
+        |transport|::set_control(@mutable st.net, env_send, env_recv, now, true);
+        |transport|::install_client(@mutable st.net, |comp_engine|::BOOTSTRAP_SLOT, boot_send, boot_recv, now, false, false);
+        blocks? enter_event_loop(gate, st)
+    }
+
+    machine setup_lab(gate: @|kernel|::Gate, st: @mutable RuntimeState, now: u64) -> u64
+    requires st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM && st.surface.stride <= |fb|::MAX_DIM
+    reaches none blocks? terminates? {
+        let ctrl_recv: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        let ctrl_send: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+        transition ctrl_recv < |kernel|::ERROR_BASE && ctrl_send < |kernel|::ERROR_BASE {
+            true -> blocks? start_lab(gate, st, ctrl_send, ctrl_recv, now),
+            _ -> (1u64)
+        }
+    }
+
+    machine start_lab(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        ctrl_send: u64,
+        ctrl_recv: u64,
+        now: u64
+    ) -> u64
+    requires st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM && st.surface.stride <= |fb|::MAX_DIM
+    reaches none blocks? terminates? {
+        |transport|::init(@mutable st.net, 5u64);
+        |transport|::set_control(@mutable st.net, ctrl_send, ctrl_recv, now, true);
+        probe_links(gate, @mutable st.net, 0u64);
+        blocks? enter_event_loop(gate, st)
+    }
+
+    machine enter_event_loop(gate: @|kernel|::Gate, st: @mutable RuntimeState) -> u64
+    reaches none blocks? terminates? {
+        transition st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+            && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64 {
+            true -> blocks? event_loop(gate, st),
+            _ -> (1u64)
+        }
+    }
+
+    machine probe_links(gate: @|kernel|::Gate, net: @mutable |transport|::Transport, idx: u64)
+    requires idx <= 5u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(5u64) {
+        transition idx < 5u64 {
+            true -> probe_one(gate, net, idx),
+            _ -> done()
+        }
+    }
+
+    machine probe_one(gate: @|kernel|::Gate, net: @mutable |transport|::Transport, idx: u64)
+    requires idx < 5u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(5u64) {
+        let link: u64 = |kernel|::Kernel::link_handle(gate, idx);
+        maybe_register_link(net, idx, link);
+        probe_links(gate, net, idx + 1u64)
+    }
+
+    machine maybe_register_link(net: @mutable |transport|::Transport, idx: u64, link: u64)
+    requires idx < 5u64
+    reaches none {
+        transition link < |kernel|::ERROR_BASE {
+            true -> |transport|::set_client_link(net, idx, link, true, true),
+            _ -> done()
+        }
+    }
+
+    machine event_loop(gate: @|kernel|::Gate, st: @mutable RuntimeState) -> u64
+    requires st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let ev: |transport|::TransportEvent = blocks? |transport|::next_event(gate, st.clock, @mutable st.net);
+        transition ev {
+            |transport|::TransportEvent::ControlClosed { code } -> blocks? shutdown(gate, st, code),
+            |transport|::TransportEvent::Disconnected { client, incarnation } -> blocks? on_disconnect(gate, st, client, incarnation),
+            |transport|::TransportEvent::Request { is_control, has_client, client, incarnation, req_id, frame, object } -> blocks? on_request(
+                gate, st, is_control, has_client, client, incarnation, req_id, frame, object
+            )
+        }
+    }
+
+    machine shutdown(gate: @|kernel|::Gate, st: @mutable RuntimeState, code: u64) -> u64
+    reaches none blocks? terminates? {
+        blocks? release_all_images(gate, @mutable st.comp);
+        blocks? |transport|::close_all(gate, @mutable st.net);
+        transition code == |kernel|::PEER_CLOSED {
+            true -> (0u64),
+            _ -> (1u64)
+        }
+    }
+
+    machine on_disconnect(gate: @|kernel|::Gate, st: @mutable RuntimeState, client: u64, incarnation: u64) -> u64
+    requires st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        maybe_log_source_lost(gate, @st.comp, client, incarnation);
+        clear_app_wait(st, client, incarnation);
+        let dmg: |geometry|::DamageList = |comp_engine|::compositor_disconnected(@mutable st.comp, client, incarnation);
+        blocks? |scanout|::redraw_list(gate, @st.surface, @mutable st.comp, @dmg);
+        blocks? deliver_all(gate, st);
+        blocks? event_loop(gate, st)
+    }
+
+    machine maybe_log_source_lost(gate: @|kernel|::Gate, comp: @|comp_engine|::CompositorState, client: u64, incarnation: u64) reaches none {
+        transition client == |comp_engine|::SOURCE_SLOT && comp.source_incarnation == incarnation {
+            true -> write_lost(gate),
+            _ -> done()
+        }
+        machine write_lost(gate: @|kernel|::Gate) reaches none {
+            let msg: [u8; 58] = "Cathedral pointer: source disconnected; capture cancelled\n";
+            let ignored: u64 = |log|::write_line(gate, @msg[..]);
+        }
+    }
+
+    machine clear_app_wait(st: @mutable RuntimeState, client: u64, incarnation: u64) reaches none {
+        let idx: u64 = |comp_engine|::app_index(client);
+        transition idx < 3u64 {
+            true -> maybe_clear_slot(st, idx, incarnation),
+            _ -> done()
+        }
+        machine maybe_clear_slot(st: @mutable RuntimeState, idx: u64, incarnation: u64)
+        requires idx < 3u64
+        reaches none {
+            transition st.comp.clients[idx].incarnation == incarnation {
+                true -> do_clear(st, idx),
+                _ -> done()
+            }
+        }
+        machine do_clear(st: @mutable RuntimeState, idx: u64) requires idx < 3u64 reaches none {
+            st.pending_waits[idx] = empty_wait();
+        }
+    }
+
+    machine on_request(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        has_client: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        frame: |conn|::Frame,
+        object: u64
+    ) -> u64
+    requires st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let safe_client: u64 = clamp_client(client);
+        transition object != 0u64 {
+            true -> blocks? handle_memory_request(gate, st, is_control, safe_client, incarnation, req_id, frame, object),
+            _ -> blocks? handle_plain_request(gate, st, is_control, has_client, safe_client, incarnation, req_id, frame)
+        }
+    }
+
+    machine clamp_client(c: u64) -> u64 ensures result < 6u64 reaches none {
+        transition c < 6u64 { true -> (c), _ -> (0u64) }
+    }
+
+    // Handle Event::Memory (MATRIX_IMAGE).
+    machine handle_memory_request(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        frame: |conn|::Frame,
+        object: u64
+    ) -> u64
+    requires client < 6u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let reply_words: [u64; 6] = blocks? process_matrix_image(gate, @st.surface, @mutable st.comp, is_control, frame, object);
+        blocks? finish_reply(gate, st, is_control, client, incarnation, req_id, reply_words)
+    }
+
+    machine process_matrix_image(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |comp_engine|::CompositorState,
+        is_control: bool,
+        frame: |conn|::Frame,
+        object: u64
+    ) -> [u64; 6]
+    requires surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none blocks? {
+        transition !is_control {
+            true -> blocks? reject_img(gate, comp, false, object, |user|::DENIED),
+            _ -> blocks? check_img_pages(gate, surf, comp, frame, object)
+        }
+    }
+
+    machine check_img_pages(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |comp_engine|::CompositorState,
+        frame: |conn|::Frame,
+        object: u64
+    ) -> [u64; 6]
+    requires surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none blocks? {
+        let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
+        transition pages < |kernel|::ERROR_BASE && pages >= 1u64 && pages <= 512u64 {
+            true -> blocks? validate_img_header(gate, surf, comp, frame, object, pages * 4096u64),
+            _ -> blocks? reject_img(gate, comp, true, object, |user|::INVALID_ARGUMENT)
+        }
+    }
+
+    machine validate_img_header(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |comp_engine|::CompositorState,
+        frame: |conn|::Frame,
+        object: u64,
+        image_len: u64
+    ) -> [u64; 6]
+    requires surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none blocks? {
+        let op: u64 = frame.payload[0u64];
+        let x: u64 = frame.payload[1u64];
+        let y: u64 = frame.payload[2u64];
+        let rw: u64 = frame.payload[3u64];
+        let rh: u64 = frame.payload[4u64];
+        let stride: u64 = frame.payload[5u64];
+        let tile_idx: u64 = op >> 16u64;
+        let rect_ok: bool = (rw == 0u64 && rh == 0u64)
+            || |display|::valid_rect(surf.width, surf.height, x, y, rw, rh);
+        transition frame.bytes == 48u64
+            && (op & 0xffffu64) == |wire|::MATRIX_IMAGE
+            && tile_idx < |wire|::MATRIX_TILES
+            && |wire|::valid_image(rw, rh, stride, image_len)
+            && rect_ok {
+            true -> blocks? map_and_stage_img(gate, surf, comp, frame, object, image_len, tile_idx),
+            _ -> blocks? reject_img(gate, comp, true, object, |user|::INVALID_ARGUMENT)
+        }
+    }
+
+    machine map_and_stage_img(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |comp_engine|::CompositorState,
+        frame: |conn|::Frame,
+        object: u64,
+        image_len: u64,
+        tile_idx: u64
+    ) -> [u64; 6]
+    requires tile_idx < 64u64 && surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none blocks? {
+        let map_st: u64 = blocks? |kernel|::Kernel::memory_map_object(gate, object);
+        transition map_st == 0u64 {
+            true -> blocks? commit_img(gate, surf, comp, frame, object, image_len, tile_idx),
+            _ -> blocks? reject_img(gate, comp, true, object, map_st)
+        }
+    }
+
+    machine commit_img(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |comp_engine|::CompositorState,
+        frame: |conn|::Frame,
+        object: u64,
+        image_len: u64,
+        tile_idx: u64
+    ) -> [u64; 6]
+    requires tile_idx < 64u64 && surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none blocks? {
+        let in_batch: bool = comp.presentation.has_revision;
+        let old_token: u64 = comp.image_tokens[tile_idx];
+        let mutable req_bytes: [u8; 64];
+        unpack_payload(@frame.payload, @mutable req_bytes);
+        let reply: |comp_engine|::CompositorReply = |comp_engine|::compositor_matrix_image(
+            comp, true, @req_bytes[0u64..48u64], image_len, object
+        );
+        transition reply.words[0u64] != 0u64 {
+            true -> blocks? release_failed_img(gate, object, reply.words),
+            _ -> blocks? after_img_ok(gate, surf, comp, in_batch, old_token, tile_idx, reply)
+        }
+    }
+
+    machine release_failed_img(gate: @|kernel|::Gate, object: u64, words: [u64; 6]) -> [u64; 6]
+    reaches none blocks? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+        words
+    }
+
+    machine after_img_ok(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |comp_engine|::CompositorState,
+        in_batch: bool,
+        old_token: u64,
+        tile_idx: u64,
+        reply: |comp_engine|::CompositorReply
+    ) -> [u64; 6]
+    requires tile_idx < 64u64 && surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none blocks? {
+        blocks? maybe_release_replaced(gate, !in_batch && old_token != 0u64 && old_token != comp.image_tokens[tile_idx], old_token);
+        blocks? |scanout|::redraw_list(gate, surf, comp, @reply.damage);
+        reply.words
+    }
+
+    machine maybe_release_replaced(gate: @|kernel|::Gate, should: bool, handle: u64) reaches none blocks? {
+        transition should {
+            true -> blocks? rel_h(gate, handle),
+            _ -> done()
+        }
+        machine rel_h(gate: @|kernel|::Gate, handle: u64) reaches none blocks? {
+            let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        }
+    }
+
+    machine reject_img(
+        gate: @|kernel|::Gate,
+        comp: @mutable |comp_engine|::CompositorState,
+        is_control: bool,
+        object: u64,
+        status: u64
+    ) -> [u64; 6] reaches none blocks? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+        maybe_poison_control(comp, is_control, status);
+        [status, 0u64, 0u64, 0u64, 0u64, 0u64]
+    }
+
+    machine maybe_poison_control(comp: @mutable |comp_engine|::CompositorState, is_control: bool, status: u64) reaches none {
+        transition is_control && comp.presentation.has_revision && !comp.presentation.has_failed {
+            true -> do_poison(comp, status),
+            _ -> done()
+        }
+        machine do_poison(comp: @mutable |comp_engine|::CompositorState, status: u64) reaches none {
+            comp.presentation.has_failed = true;
+            comp.presentation.failed = status;
+        }
+    }
+
+    // Handle Event::Request.
+    machine handle_plain_request(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        has_client: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        frame: |conn|::Frame
+    ) -> u64
+    requires client < 6u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        st.comp.stats[0u64] = st.comp.stats[0u64] +% 1u64;
+        let is_wait: bool = frame.bytes == 48u64
+            && frame.payload[0u64] == |ptr|::WAIT
+            && frame.payload[1u64] == 0u64
+            && frame.payload[2u64] == 0u64
+            && frame.payload[3u64] == 0u64
+            && frame.payload[4u64] == 0u64
+            && frame.payload[5u64] == 0u64;
+        transition is_wait {
+            true -> blocks? handle_wait_defer(gate, st, is_control, has_client, client, incarnation, req_id),
+            _ -> blocks? check_submit_or_dispatch(gate, st, is_control, has_client, client, incarnation, req_id, frame)
+        }
+    }
+
+    machine handle_wait_defer(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        has_client: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64
+    ) -> u64
+    requires client < 6u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let idx: u64 = |comp_engine|::app_index(client);
+        transition !is_control && has_client && idx < 3u64 {
+            true -> blocks? check_wait_slot(gate, st, client, idx, incarnation, req_id),
+            _ -> blocks? reply_wait_err(gate, st, is_control, client, incarnation, req_id, |user|::DENIED)
+        }
+    }
+
+    machine check_wait_slot(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        client: u64,
+        idx: u64,
+        incarnation: u64,
+        req_id: u64
+    ) -> u64
+    requires client < 6u64 && idx < 3u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let live: bool = st.comp.clients[idx].visible && st.comp.clients[idx].incarnation == incarnation;
+        transition {
+            !live -> blocks? reply_wait_err(gate, st, false, client, incarnation, req_id, |user|::DENIED),
+            st.pending_waits[idx].active -> blocks? reply_wait_err(gate, st, false, client, incarnation, req_id, |user|::BUSY),
+            _ -> blocks? store_wait(gate, st, client, idx, incarnation, req_id)
+        }
+    }
+
+    machine store_wait(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        client: u64,
+        idx: u64,
+        incarnation: u64,
+        req_id: u64
+    ) -> u64
+    requires client < 6u64 && idx < 3u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        st.pending_waits[idx] = PendingWait {
+            active: true,
+            client_slot: client,
+            incarnation: incarnation,
+            req_id: req_id,
+        };
+        st.comp.stats[1u64] = st.comp.stats[1u64] +% 1u64;
+        blocks? deliver_all(gate, st);
+        blocks? event_loop(gate, st)
+    }
+
+    machine reply_wait_err(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        code: u64
+    ) -> u64
+    requires client < 6u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let w: [u64; 6] = [code, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let ignored: u64 = blocks? |transport|::reply(gate, @mutable st.net, is_control, client, incarnation, req_id, @w);
+        blocks? deliver_all(gate, st);
+        blocks? event_loop(gate, st)
+    }
+
+    machine check_submit_or_dispatch(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        has_client: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        frame: |conn|::Frame
+    ) -> u64
+    requires client < 6u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let is_submit: bool = !is_control && has_client
+            && |comp_engine|::app_index(client) < 3u64
+            && frame.bytes == 48u64
+            && frame.payload[0u64] == |wire|::SUBMIT;
+        transition is_submit {
+            true -> blocks? handle_submit(gate, st, client, incarnation, req_id, frame),
+            _ -> blocks? handle_general_request(gate, st, is_control, has_client, client, incarnation, req_id, frame)
+        }
+    }
+
+    machine handle_submit(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        frame: |conn|::Frame
+    ) -> u64
+    requires client < 6u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let reply_words: [u64; 6] = blocks? run_submit(gate, @st.surface, @mutable st.comp, @mutable st.scratch, client, incarnation, frame);
+        blocks? finish_reply(gate, st, false, client, incarnation, req_id, reply_words)
+    }
+
+    machine run_submit(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |comp_engine|::CompositorState,
+        scratch: @mutable |scene|::Scene,
+        client: u64,
+        incarnation: u64,
+        frame: |conn|::Frame
+    ) -> [u64; 6]
+    requires client < 6u64 && surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none blocks? {
+        let link: u64 = |kernel|::Kernel::link_handle(gate, client);
+        transition link < |kernel|::ERROR_BASE {
+            true -> blocks? accept_submit_region(gate, surf, comp, scratch, client, incarnation, frame, link),
+            _ -> ([link, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine accept_submit_region(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |comp_engine|::CompositorState,
+        scratch: @mutable |scene|::Scene,
+        client: u64,
+        incarnation: u64,
+        frame: |conn|::Frame,
+        link: u64
+    ) -> [u64; 6]
+    requires client < 6u64 && surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none blocks? {
+        let region: u64 = blocks? |kernel|::Kernel::legacy_shared_accept(gate, frame.payload[2u64], link);
+        transition region < |kernel|::ERROR_BASE {
+            true -> blocks? read_and_apply_submit(gate, surf, comp, scratch, client, incarnation, frame, region),
+            _ -> ([region, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine read_and_apply_submit(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |comp_engine|::CompositorState,
+        scratch: @mutable |scene|::Scene,
+        client: u64,
+        incarnation: u64,
+        frame: |conn|::Frame,
+        region: u64
+    ) -> [u64; 6]
+    requires client < 6u64 && surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none blocks? {
+        let mutable snap_buf: [u8; 2048];
+        let read_st: u64 = |kernel|::Kernel::legacy_shared_read_bytes(gate, region, 0u64, @mutable snap_buf, |wire|::SNAPSHOT_BYTES);
+        // Completion always follows release of the accepted reader.
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, region);
+        transition read_st == 0u64 {
+            true -> blocks? apply_submit(gate, surf, comp, scratch, client, incarnation, frame, @snap_buf),
+            _ -> ([read_st, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine apply_submit(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |comp_engine|::CompositorState,
+        scratch: @mutable |scene|::Scene,
+        client: u64,
+        incarnation: u64,
+        frame: |conn|::Frame,
+        snap_buf: @[u8; 2048]
+    ) -> [u64; 6]
+    requires client < 6u64 && surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none blocks? {
+        let trailing: bool = frame.payload[3u64] != 0u64 || frame.payload[4u64] != 0u64 || frame.payload[5u64] != 0u64;
+        let reply: |comp_engine|::CompositorReply = |comp_engine|::compositor_submit(
+            comp,
+            scratch,
+            client,
+            incarnation,
+            frame.payload[1u64],
+            @snap_buf[0u64..1936u64],
+            trailing
+        );
+        blocks? |scanout|::redraw_list(gate, surf, comp, @reply.damage);
+        reply.words
+    }
+
+    machine handle_general_request(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        has_client: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        frame: |conn|::Frame
+    ) -> u64
+    requires client < 6u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let mutable req_bytes: [u8; 64];
+        unpack_payload(@frame.payload, @mutable req_bytes);
+        let safe_len: u64 = clamp_len(frame.bytes);
+        let px: u32 = read_pixel_if_needed(gate, @st.surface, is_control, safe_len, @frame.payload);
+        let old_tokens: [u64; 64] = st.comp.image_tokens;
+        let is_abort: bool = is_control && safe_len == 48u64
+            && frame.payload[0u64] == |wire|::MATRIX_ABORT
+            && st.comp.presentation.has_revision
+            && st.comp.presentation.revision == frame.payload[1u64];
+        let mutable aborted_tokens: [u64; 64];
+        save_staged_tokens(@st.comp, @mutable aborted_tokens, is_abort);
+        let reply: |comp_engine|::CompositorReply = |comp_engine|::compositor_request(
+            @mutable st.comp,
+            is_control,
+            has_client,
+            client,
+            incarnation,
+            @req_bytes[0u64..safe_len],
+            px
+        );
+        blocks? release_replaced_tokens(gate, @old_tokens, @st.comp.image_tokens, 0u64);
+        blocks? maybe_release_aborted(gate, @aborted_tokens, is_abort && reply.words[0u64] == 0u64);
+        blocks? |scanout|::redraw_list(gate, @st.surface, @mutable st.comp, @reply.damage);
+        blocks? finish_reply(gate, st, is_control, client, incarnation, req_id, reply.words)
+    }
+
+    machine clamp_len(n: u64) -> u64 ensures result <= 64u64 reaches none {
+        transition n <= 64u64 { true -> (n), _ -> (64u64) }
+    }
+
+    machine read_pixel_if_needed(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        is_control: bool,
+        len: u64,
+        w: @[u64; 8]
+    ) -> u32
+    requires surf.width <= |fb|::MAX_DIM && surf.height <= |fb|::MAX_DIM && surf.stride <= |fb|::MAX_DIM
+    reaches none {
+        transition is_control && len == 48u64
+            && w[0u64] == |wire|::PIXEL
+            && w[1u64] < surf.width && w[2u64] < surf.height
+            && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 {
+            true -> |fb|::read_rgb_pixel(gate, surf, w[1u64], w[2u64]),
+            _ -> (0u32)
+        }
+    }
+
+    machine save_staged_tokens(
+        comp: @|comp_engine|::CompositorState,
+        dst: @mutable [u64; 64],
+        active: bool
+    ) reaches none {
+        transition active {
+            true -> loop_save(comp, dst, 0u64),
+            _ -> done()
+        }
+        machine loop_save(comp: @|comp_engine|::CompositorState, dst: @mutable [u64; 64], i: u64)
+        requires i <= 64u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            transition i < 64u64 {
+                true -> step_save(comp, dst, i),
+                _ -> done()
+            }
+        }
+        machine step_save(comp: @|comp_engine|::CompositorState, dst: @mutable [u64; 64], i: u64)
+        requires i < 64u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            transition comp.presentation.updates[i].active {
+                true -> set_tok(comp, dst, i, comp.presentation.updates[i].image_token),
+                _ -> loop_save(comp, dst, i + 1u64)
+            }
+        }
+        machine set_tok(comp: @|comp_engine|::CompositorState, dst: @mutable [u64; 64], i: u64, tok: u64)
+        requires i < 64u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            dst[i] = tok;
+            loop_save(comp, dst, i + 1u64)
+        }
+    }
+
+    machine release_replaced_tokens(
+        gate: @|kernel|::Gate,
+        old_t: @[u64; 64],
+        cur_t: @[u64; 64],
+        i: u64
+    )
+    requires i <= 64u64
+    reaches none blocks?
+    terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+        transition i < 64u64 {
+            true -> blocks? step_rel(gate, old_t, cur_t, i),
+            _ -> done()
+        }
+        machine step_rel(gate: @|kernel|::Gate, old_t: @[u64; 64], cur_t: @[u64; 64], i: u64)
+        requires i < 64u64
+        reaches none blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            blocks? maybe_release_replaced(gate, old_t[i] != 0u64 && old_t[i] != cur_t[i], old_t[i]);
+            blocks? release_replaced_tokens(gate, old_t, cur_t, i + 1u64)
+        }
+    }
+
+    machine maybe_release_aborted(gate: @|kernel|::Gate, toks: @[u64; 64], should: bool)
+    reaches none blocks? {
+        transition should {
+            true -> blocks? loop_ab(gate, toks, 0u64),
+            _ -> done()
+        }
+        machine loop_ab(gate: @|kernel|::Gate, toks: @[u64; 64], i: u64)
+        requires i <= 64u64
+        reaches none blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            transition i < 64u64 {
+                true -> blocks? step_ab(gate, toks, i),
+                _ -> done()
+            }
+        }
+        machine step_ab(gate: @|kernel|::Gate, toks: @[u64; 64], i: u64)
+        requires i < 64u64
+        reaches none blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            blocks? maybe_release_replaced(gate, toks[i] != 0u64, toks[i]);
+            blocks? loop_ab(gate, toks, i + 1u64)
+        }
+    }
+
+    machine release_all_images(gate: @|kernel|::Gate, comp: @mutable |comp_engine|::CompositorState)
+    reaches none blocks? {
+        blocks? rel_installed(gate, comp, 0u64);
+        blocks? rel_staged(gate, comp, 0u64)
+
+        machine rel_installed(gate: @|kernel|::Gate, comp: @mutable |comp_engine|::CompositorState, i: u64)
+        requires i <= 64u64
+        reaches none blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            transition i < 64u64 {
+                true -> blocks? step_i(gate, comp, i),
+                _ -> done()
+            }
+        }
+        machine step_i(gate: @|kernel|::Gate, comp: @mutable |comp_engine|::CompositorState, i: u64)
+        requires i < 64u64
+        reaches none blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            let h: u64 = comp.image_tokens[i];
+            comp.image_tokens[i] = 0u64;
+            blocks? maybe_release_replaced(gate, h != 0u64, h);
+            blocks? rel_installed(gate, comp, i + 1u64)
+        }
+        machine rel_staged(gate: @|kernel|::Gate, comp: @mutable |comp_engine|::CompositorState, i: u64)
+        requires i <= 64u64
+        reaches none blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            transition i < 64u64 {
+                true -> blocks? step_s(gate, comp, i),
+                _ -> done()
+            }
+        }
+        machine step_s(gate: @|kernel|::Gate, comp: @mutable |comp_engine|::CompositorState, i: u64)
+        requires i < 64u64
+        reaches none blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+            let h: u64 = comp.presentation.updates[i].image_token;
+            comp.presentation.updates[i].image_token = 0u64;
+            blocks? maybe_release_replaced(gate, comp.presentation.updates[i].active && h != 0u64, h);
+            blocks? rel_staged(gate, comp, i + 1u64)
+        }
+    }
+
+    machine finish_reply(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        words: [u64; 6]
+    ) -> u64
+    requires client < 6u64 && st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        let rep_st: u64 = blocks? |transport|::reply(gate, @mutable st.net, is_control, client, incarnation, req_id, @words);
+        transition rep_st != 0u64 {
+            true -> blocks? shutdown(gate, st, rep_st),
+            _ -> blocks? after_reply(gate, st)
+        }
+    }
+
+    machine after_reply(gate: @|kernel|::Gate, st: @mutable RuntimeState) -> u64
+    requires st.surface.width <= |fb|::MAX_DIM && st.surface.height <= |fb|::MAX_DIM
+        && st.surface.stride <= |fb|::MAX_DIM && st.net.client_count <= 6u64
+    reaches none blocks? terminates? {
+        blocks? deliver_all(gate, st);
+        blocks? event_loop(gate, st)
+    }
+
+    // Deliver queued keyboard/pointer/wake events to deferred WAIT requests.
+    machine deliver_all(gate: @|kernel|::Gate, st: @mutable RuntimeState)
+    reaches none blocks? terminates? {
+        blocks? deliver_one(gate, st, 0u64);
+        blocks? deliver_one(gate, st, 1u64);
+        blocks? deliver_one(gate, st, 2u64)
+    }
+
+    machine deliver_one(gate: @|kernel|::Gate, st: @mutable RuntimeState, c: u64)
+    requires c < 3u64
+    reaches none blocks? terminates? {
+        let w: PendingWait = st.pending_waits[c];
+        transition w.active && w.client_slot < 6u64 {
+            true -> blocks? try_deliver_wait(gate, st, c, w),
+            _ -> done()
+        }
+    }
+
+    machine try_deliver_wait(gate: @|kernel|::Gate, st: @mutable RuntimeState, c: u64, w: PendingWait)
+    requires c < 3u64 && w.client_slot < 6u64
+    reaches none blocks? terminates? {
+        let key_out: |focus|::FocusEventOutcome = |focus|::focus_next(@mutable st.comp.focus, c);
+        transition key_out {
+            |focus|::FocusEventOutcome::Event { words } -> blocks? send_delivered(gate, st, c, w, words),
+            |focus|::FocusEventOutcome::None -> blocks? try_deliver_pointer(gate, st, c, w)
+        }
+    }
+
+    machine try_deliver_pointer(gate: @|kernel|::Gate, st: @mutable RuntimeState, c: u64, w: PendingWait)
+    requires c < 3u64 && w.client_slot < 6u64
+    reaches none blocks? terminates? {
+        let pev: |ptr|::Event = |router|::router_next(@mutable st.comp.pointers, c);
+        transition pev.kind != |ptr|::NONE || st.comp.wake[c] {
+            true -> blocks? send_delivered(gate, st, c, w, |ptr|::event_to_words(@pev)),
+            _ -> done()
+        }
+    }
+
+    machine send_delivered(gate: @|kernel|::Gate, st: @mutable RuntimeState, c: u64, w: PendingWait, words: [u64; 6])
+    requires c < 3u64 && w.client_slot < 6u64
+    reaches none blocks? terminates? {
+        st.pending_waits[c] = empty_wait();
+        st.comp.wake[c] = false;
+        st.comp.stats[2u64] = st.comp.stats[2u64] +% 1u64;
+        let ignored: u64 = blocks? |transport|::reply(gate, @mutable st.net, false, w.client_slot, w.incarnation, w.req_id, @words);
+    }
+
+    machine done() reaches none {}
+}

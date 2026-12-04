@@ -85,7 +85,8 @@ def main():
     composition['startup']['initial']['features'].append('display-wait-probe')
     for launch in composition['startup']['launches']:
         if launch.get('package') == 'cathedral-display-service':
-            launch.setdefault('features', []).append('presentation-delay')
+            import probe_programs
+            probe_programs.display_service(launch, 'presentation-delay')
         if launch.get('package') == 'cathedral-input-service':
             import probe_programs
             probe_programs.input_service(launch, 'display-wait-probe')

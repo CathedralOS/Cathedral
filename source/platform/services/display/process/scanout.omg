@@ -1,0 +1,584 @@
+// Compositor damage scanout over HardwareSurface and sealed MATRIX_IMAGE objects.
+// Layers match source-rs/platform/services/display/composition/composition.rs:
+// background -> labels -> tiles (including sealed image tiles) -> clients -> cursors.
+use {omega}/language/core/nat.omg;
+use {engine}/geometry.omg;
+use {engine}/labels.omg;
+use {engine}/tiles.omg;
+use {engine}/scene.omg;
+use {engine}/router.omg;
+use {engine}/compositor.omg;
+use {runtime}/kernel.omg;
+use framebuffer.omg as fb;
+
+const ROW_CHUNK: u64 = 512u64;
+const MAX_DIM: u64 = 4096u64;
+
+machine min_u64(a: u64, b: u64) -> u64
+ensures result <= a && result <= b
+reaches none {
+    transition a <= b { true -> (a), _ -> (b) }
+}
+
+machine min_chunk_pos(rem: u64) -> u64
+requires rem >= 1u64
+ensures result >= 1u64 && result <= ROW_CHUNK && result <= rem
+reaches none {
+    transition rem <= ROW_CHUNK { true -> (rem), _ -> (ROW_CHUNK) }
+}
+
+machine max_u64(a: u64, b: u64) -> u64
+ensures result >= a && result >= b
+reaches none {
+    transition a >= b { true -> (a), _ -> (b) }
+}
+
+public machine redraw_list(
+    gate: @|kernel|::Gate,
+    surf: @|fb|::HardwareSurface,
+    comp: @mutable |compositor|::CompositorState,
+    list: @|geometry|::DamageList
+)
+requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+reaches none blocks? {
+    transition list.count > 0u64 && list.count <= |geometry|::MAX_DAMAGE_RECTS {
+        true -> blocks? paint_all(gate, surf, comp, list, list.count),
+        _ -> done()
+    }
+
+    machine paint_all(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @mutable |compositor|::CompositorState,
+        list: @|geometry|::DamageList,
+        count: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && count <= |geometry|::MAX_DAMAGE_RECTS
+    reaches none blocks? {
+        comp.stats[3u64] = comp.stats[3u64] +% 1u64;
+        let mutable row_buf: [u32; 512];
+        let mutable img_buf: [u32; 512];
+        blocks? rect_loop(gate, surf, comp, list, @mutable row_buf, @mutable img_buf, 0u64, count)
+    }
+
+    machine rect_loop(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @|compositor|::CompositorState,
+        list: @|geometry|::DamageList,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        idx: u64,
+        count: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && idx <= count && count <= |geometry|::MAX_DAMAGE_RECTS
+    reaches none blocks?
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        transition idx < count {
+            true -> blocks? rect_step(gate, surf, comp, list, row_buf, img_buf, idx, count),
+            _ -> done()
+        }
+    }
+
+    machine rect_step(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @|compositor|::CompositorState,
+        list: @|geometry|::DamageList,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        idx: u64,
+        count: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && idx < count && count <= |geometry|::MAX_DAMAGE_RECTS
+    reaches none blocks?
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        let r: |geometry|::Rect = list.rects[idx];
+        let screen: |geometry|::Rect = |geometry|::Rect { x: 0u64, y: 0u64, w: surf.width, h: surf.height };
+        let clipped: |geometry|::Rect = |geometry|::rect_intersect(r, screen);
+        blocks? paint_rect(gate, surf, comp, clipped, row_buf, img_buf);
+        blocks? rect_loop(gate, surf, comp, list, row_buf, img_buf, idx + 1u64, count)
+    }
+
+    machine paint_rect(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @|compositor|::CompositorState,
+        r: |geometry|::Rect,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512]
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+    reaches none blocks? {
+        transition r.w > 0u64 && r.h > 0u64
+            && r.x <= surf.width && r.w <= surf.width - r.x
+            && r.y <= surf.height && r.h <= surf.height - r.y {
+            true -> blocks? y_loop(gate, surf, comp, r, row_buf, img_buf, 0u64),
+            _ -> done()
+        }
+    }
+
+    machine y_loop(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @|compositor|::CompositorState,
+        r: |geometry|::Rect,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        dy: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && r.x <= surf.width && r.w <= surf.width - r.x
+        && r.y <= surf.height && r.h <= surf.height - r.y
+        && dy <= r.h
+    reaches none blocks?
+    terminates by dy -> |nat|::Nat::IncreasingTo(MAX_DIM) {
+        transition dy < r.h {
+            true -> blocks? y_step(gate, surf, comp, r, row_buf, img_buf, dy),
+            _ -> done()
+        }
+    }
+
+    machine y_step(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @|compositor|::CompositorState,
+        r: |geometry|::Rect,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        dy: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && r.x <= surf.width && r.w <= surf.width - r.x
+        && r.y <= surf.height && r.h <= surf.height - r.y
+        && dy < r.h
+    reaches none blocks?
+    terminates by dy -> |nat|::Nat::IncreasingTo(MAX_DIM) {
+        blocks? x_loop(gate, surf, comp, r.x, r.y + dy, r.w, row_buf, img_buf, 0u64);
+        blocks? y_loop(gate, surf, comp, r, row_buf, img_buf, dy + 1u64)
+    }
+
+    machine x_loop(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @|compositor|::CompositorState,
+        rx: u64,
+        y: u64,
+        rw: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        dx: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && y < surf.height && rx <= surf.width && rw <= surf.width - rx && dx <= rw
+    reaches none blocks?
+    terminates by dx -> |nat|::Nat::IncreasingTo(MAX_DIM) {
+        transition dx < rw {
+            true -> blocks? x_step(gate, surf, comp, rx, y, rw, row_buf, img_buf, dx),
+            _ -> done()
+        }
+    }
+
+    machine x_step(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @|compositor|::CompositorState,
+        rx: u64,
+        y: u64,
+        rw: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        dx: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && y < surf.height && rx <= surf.width && rw <= surf.width - rx && dx < rw
+    reaches none blocks?
+    terminates by dx -> |nat|::Nat::IncreasingTo(MAX_DIM) {
+        let rem: u64 = rw - dx;
+        transition rem >= 1u64 {
+            true -> blocks? x_run(gate, surf, comp, rx, y, rw, row_buf, img_buf, dx, min_chunk_pos(rem)),
+            _ -> done()
+        }
+    }
+
+    machine x_run(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @|compositor|::CompositorState,
+        rx: u64,
+        y: u64,
+        rw: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        dx: u64,
+        len: u64
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && y < surf.height && rx <= surf.width && rw <= surf.width - rx && dx < rw
+        && len >= 1u64 && len <= ROW_CHUNK && len <= rw - dx
+    reaches none blocks?
+    terminates by dx -> |nat|::Nat::IncreasingTo(MAX_DIM) {
+        let x: u64 = rx + dx;
+        blocks? maybe_paint_span(gate, surf, comp, x, y, len, row_buf, img_buf);
+        blocks? x_loop(gate, surf, comp, rx, y, rw, row_buf, img_buf, dx + len)
+    }
+
+    machine maybe_paint_span(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @|compositor|::CompositorState,
+        x: u64,
+        y: u64,
+        len: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512]
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && y < surf.height && len >= 1u64 && len <= ROW_CHUNK
+    reaches none blocks? {
+        transition x <= surf.width && len <= surf.width - x {
+            true -> blocks? paint_span(gate, surf, comp, x, y, len, row_buf, img_buf),
+            _ -> done()
+        }
+    }
+
+    machine paint_span(
+        gate: @|kernel|::Gate,
+        surf: @|fb|::HardwareSurface,
+        comp: @|compositor|::CompositorState,
+        x: u64,
+        y: u64,
+        len: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512]
+    )
+    requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        && y < surf.height && x <= surf.width && len >= 1u64 && len <= ROW_CHUNK && len <= surf.width - x
+    reaches none blocks? {
+        fill_bg(row_buf, comp.background, 0u64, len);
+        |labels|::labels_paint_row(@comp.labels, x, y, @mutable row_buf[0u64..len]);
+        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, 0u64);
+        |scene|::client_paint_row(@comp.clients[0u64], x, y, @mutable row_buf[0u64..len]);
+        |scene|::client_paint_row(@comp.clients[1u64], x, y, @mutable row_buf[0u64..len]);
+        |scene|::client_paint_row(@comp.clients[2u64], x, y, @mutable row_buf[0u64..len]);
+        let bounds: [|geometry|::Rect; 2] = |router|::router_cursor_bounds(@comp.pointers);
+        paint_cursor(@comp.pointers, @comp.clients, bounds[0u64], x, y, @mutable row_buf[0u64..len]);
+        paint_cursor(@comp.pointers, @comp.clients, bounds[1u64], x, y, @mutable row_buf[0u64..len]);
+        |fb|::write_rgb_row(gate, surf, x, y, row_buf, len)
+    }
+
+    machine fill_bg(buf: @mutable [u32; 512], color: u32, i: u64, len: u64)
+    requires i <= len && len <= ROW_CHUNK
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK) {
+        transition i < len {
+            true -> fill_step(buf, color, i, len),
+            _ -> done()
+        }
+    }
+
+    machine fill_step(buf: @mutable [u32; 512], color: u32, i: u64, len: u64)
+    requires i < len && len <= ROW_CHUNK
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK) {
+        buf[i] = color;
+        fill_bg(buf, color, i + 1u64, len)
+    }
+
+    machine paint_tiles(
+        gate: @|kernel|::Gate,
+        comp: @|compositor|::CompositorState,
+        x: u64,
+        y: u64,
+        len: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        idx: u64
+    )
+    requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK && idx <= |tiles|::MAX_TILES
+    reaches none blocks?
+    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+        transition idx < |tiles|::MAX_TILES {
+            true -> blocks? tile_step(gate, comp, x, y, len, row_buf, img_buf, idx),
+            _ -> done()
+        }
+    }
+
+    machine tile_step(
+        gate: @|kernel|::Gate,
+        comp: @|compositor|::CompositorState,
+        x: u64,
+        y: u64,
+        len: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        idx: u64
+    )
+    requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK && idx < |tiles|::MAX_TILES
+    reaches none blocks?
+    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+        let tile: |tiles|::Tile = comp.tiles.entries[idx];
+        blocks? dispatch_tile(gate, tile, comp.image_tokens[idx], x, y, len, row_buf, img_buf);
+        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, idx + 1u64)
+    }
+
+    machine dispatch_tile(
+        gate: @|kernel|::Gate,
+        tile: |tiles|::Tile,
+        img_handle: u64,
+        x: u64,
+        y: u64,
+        len: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512]
+    )
+    requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK
+    reaches none blocks? {
+        transition {
+            tile.kind == |tiles|::PAINT_NONE -> done(),
+            tile.kind == |tiles|::PAINT_IMAGE -> blocks? paint_image_tile(gate, tile, img_handle, x, y, len, row_buf, img_buf),
+            _ -> paint_pure_tile(tile, x, y, len, row_buf)
+        }
+    }
+
+    machine paint_pure_tile(tile: |tiles|::Tile, x: u64, y: u64, len: u64, row_buf: @mutable [u32; 512])
+    requires x <= MAX_DIM && len <= ROW_CHUNK
+    reaches none {
+        let empty: [u8; 1];
+        |tiles|::tile_paint_row(tile, x, y, @mutable row_buf[0u64..len], @empty[0u64..0u64])
+    }
+
+    machine paint_image_tile(
+        gate: @|kernel|::Gate,
+        tile: |tiles|::Tile,
+        handle: u64,
+        x: u64,
+        y: u64,
+        len: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512]
+    )
+    requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK
+    reaches none blocks? {
+        transition handle != 0u64
+            && tile.rect.w > 0u64 && tile.rect.h > 0u64
+            && tile.rect.x <= MAX_DIM && tile.rect.w <= MAX_DIM
+            && tile.rect.y <= MAX_DIM && tile.rect.h <= MAX_DIM
+            && tile.stride <= MAX_DIM
+            && y >= tile.rect.y && y - tile.rect.y < tile.rect.h {
+            true -> blocks? check_img_span(gate, tile, handle, x, y, len, row_buf, img_buf),
+            _ -> done()
+        }
+    }
+
+    machine check_img_span(
+        gate: @|kernel|::Gate,
+        tile: |tiles|::Tile,
+        handle: u64,
+        x: u64,
+        y: u64,
+        len: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512]
+    )
+    requires x <= MAX_DIM && len >= 1u64 && len <= ROW_CHUNK
+        && tile.rect.x <= MAX_DIM && tile.rect.w <= MAX_DIM
+        && tile.rect.y <= MAX_DIM && tile.rect.h <= MAX_DIM && tile.stride <= MAX_DIM
+        && y >= tile.rect.y && y - tile.rect.y < tile.rect.h
+    reaches none blocks? {
+        let s0: u64 = max_u64(x, tile.rect.x);
+        let s1: u64 = min_u64(x + len, tile.rect.x + tile.rect.w);
+        transition s0 >= x && s0 >= tile.rect.x && s0 < s1
+            && s1 <= x + ROW_CHUNK && s1 <= tile.rect.x + tile.rect.w {
+            true -> blocks? read_img_span(gate, tile, handle, x, y, s0, s1, row_buf, img_buf),
+            _ -> done()
+        }
+    }
+
+    machine read_img_span(
+        gate: @|kernel|::Gate,
+        tile: |tiles|::Tile,
+        handle: u64,
+        x: u64,
+        y: u64,
+        s0: u64,
+        s1: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512]
+    )
+    requires x <= MAX_DIM && tile.rect.x <= MAX_DIM && tile.rect.w <= MAX_DIM
+        && tile.rect.y <= MAX_DIM && tile.rect.h <= MAX_DIM && tile.stride <= MAX_DIM
+        && y >= tile.rect.y && y - tile.rect.y < tile.rect.h
+        && s0 >= x && s0 >= tile.rect.x && s0 < s1 && s1 <= x + ROW_CHUNK && s1 <= tile.rect.x + tile.rect.w
+    reaches none blocks? {
+        let pos0: u64 = s0 - x;
+        let span: u64 = s1 - s0;
+        let dy: u64 = y - tile.rect.y;
+        let dx0: u64 = s0 - tile.rect.x;
+        transition dy < MAX_DIM && dx0 < MAX_DIM
+            && pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 {
+            true -> blocks? do_read_img(gate, tile.stride, handle, dy, dx0, pos0, span, row_buf, img_buf),
+            _ -> done()
+        }
+    }
+
+    machine do_read_img(
+        gate: @|kernel|::Gate,
+        stride: u64,
+        handle: u64,
+        dy: u64,
+        dx0: u64,
+        pos0: u64,
+        span: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512]
+    )
+    requires stride <= MAX_DIM && dy < MAX_DIM && dx0 < MAX_DIM
+        && pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0
+    reaches none blocks? {
+        let byte_off: u64 = (dy * stride + dx0) * 4u64;
+        let st: u64 = blocks? |kernel|::Kernel::object_read_pixels(gate, handle, byte_off, img_buf, span);
+        transition st == 0u64 {
+            true -> copy_img_pixels(row_buf, img_buf, pos0, 0u64, span),
+            _ -> done()
+        }
+    }
+
+    machine copy_img_pixels(
+        row_buf: @mutable [u32; 512],
+        img_buf: @[u32; 512],
+        pos0: u64,
+        i: u64,
+        span: u64
+    )
+    requires pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 && i <= span
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK) {
+        transition i < span {
+            true -> copy_step(row_buf, img_buf, pos0, i, span),
+            _ -> done()
+        }
+    }
+
+    machine copy_step(
+        row_buf: @mutable [u32; 512],
+        img_buf: @[u32; 512],
+        pos0: u64,
+        i: u64,
+        span: u64
+    )
+    requires pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 && i < span
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK) {
+        row_buf[pos0 + i] = img_buf[i] & 0x00ffffffu32;
+        copy_img_pixels(row_buf, img_buf, pos0, i + 1u64, span)
+    }
+
+    machine paint_cursor(
+        pointers: @|router|::Router,
+        clients: @[|scene|::Client; 3],
+        cursor: |geometry|::Rect,
+        x: u64,
+        y: u64,
+        row: @mutable [u32]
+    )
+    requires x <= MAX_DIM && row.length <= ROW_CHUNK
+    reaches none {
+        transition cursor.w != 0u64 && cursor.h != 0u64
+            && cursor.x <= MAX_DIM && cursor.w <= MAX_DIM
+            && y >= cursor.y && y - cursor.y < cursor.h {
+            true -> span(pointers, clients, cursor, x, y, row),
+            _ -> done()
+        }
+
+        machine span(
+            pointers: @|router|::Router,
+            clients: @[|scene|::Client; 3],
+            cursor: |geometry|::Rect,
+            x: u64,
+            y: u64,
+            row: @mutable [u32]
+        )
+        requires x <= MAX_DIM && row.length <= ROW_CHUNK && cursor.x <= MAX_DIM && cursor.w <= MAX_DIM
+        reaches none {
+            let s0: u64 = max_u64(x, cursor.x);
+            let s1: u64 = min_u64(x + row.length, cursor.x + cursor.w);
+            transition s0 < s1 {
+                true -> walk_checked(pointers, clients, x, y, s0 - x, s1 - x, row),
+                _ -> done()
+            }
+        }
+
+        machine walk_checked(
+            pointers: @|router|::Router,
+            clients: @[|scene|::Client; 3],
+            x: u64,
+            y: u64,
+            p0: u64,
+            p1: u64,
+            row: @mutable [u32]
+        )
+        requires x <= MAX_DIM && row.length <= ROW_CHUNK
+        reaches none {
+            transition p0 < p1 && p1 <= row.length {
+                true -> walk_px(pointers, clients, x, y, p0, p1, row),
+                _ -> done()
+            }
+        }
+
+        machine walk_px(
+            pointers: @|router|::Router,
+            clients: @[|scene|::Client; 3],
+            x: u64,
+            y: u64,
+            pos: u64,
+            end_pos: u64,
+            row: @mutable [u32]
+        )
+        requires x <= MAX_DIM && row.length <= ROW_CHUNK && pos <= end_pos && end_pos <= row.length
+        reaches none
+        terminates by pos -> |nat|::Nat::IncreasingTo(ROW_CHUNK) {
+            transition pos < end_pos {
+                true -> step_px(pointers, clients, x, y, pos, end_pos, row),
+                _ -> done()
+            }
+        }
+
+        machine step_px(
+            pointers: @|router|::Router,
+            clients: @[|scene|::Client; 3],
+            x: u64,
+            y: u64,
+            pos: u64,
+            end_pos: u64,
+            row: @mutable [u32]
+        )
+        requires x <= MAX_DIM && row.length <= ROW_CHUNK && pos < end_pos && end_pos <= row.length
+        reaches none
+        terminates by pos -> |nat|::Nat::IncreasingTo(ROW_CHUNK) {
+            let px_out: |scene|::PixelOutcome = |router|::router_pixel(pointers, x + pos, y, clients);
+            apply_px(px_out, pos, row);
+            walk_px(pointers, clients, x, y, pos + 1u64, end_pos, row)
+        }
+
+        machine apply_px(px_out: |scene|::PixelOutcome, pos: u64, row: @mutable [u32])
+        requires pos < row.length
+        reaches none {
+            transition px_out {
+                |scene|::PixelOutcome::Color { rgb } -> set_px(rgb, pos, row),
+                |scene|::PixelOutcome::Transparent -> done()
+            }
+        }
+
+        machine set_px(rgb: u32, pos: u64, row: @mutable [u32])
+        requires pos < row.length
+        reaches none {
+            row[pos] = rgb;
+        }
+    }
+
+    machine done() reaches none {}
+}
