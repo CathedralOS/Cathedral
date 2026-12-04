@@ -729,18 +729,18 @@ are not made safe). Display lab blits checkerboards this way; `--smoke` tests qu
 zeroing, stale/foreign handles, faults, restarts, rollback across all tables/slots, and
 malformed blits. Transport/revocation remains open in [OWNER_QUESTIONS.md](../OWNER_QUESTIONS.md).
 
-[Pressure lab](distribution/lab/compositor/PRESSURE.md) stresses grants, unread replies,
+[Pressure lab](../source/distribution/lab/compositor/PRESSURE.md) stresses grants, unread replies,
 and crashes; nonblocking syscalls and device IRQs preserve the caller's quantum so ready
 reads do not yield to spinners (no CPU reservation or real-time claim).
 
 ## Retained compositor experiment
 
-[Compositor lab](distribution/lab/compositor/README.md) (`python tools/boot-harness-rs/run.py --compositor-test`)
+[Compositor lab](../source/distribution/lab/compositor/README.md) (`python tools/boot-harness-rs/run.py --compositor-test`)
 runs two isolated retained-scene clients (rects, ASCII text, small shared image) with
 link-authenticated memory offers, disconnect cleanup, and host pixel checks.
-[Pointer lab](distribution/lab/compositor/POINTERS.md) (`python tools/boot-harness-rs/run.py --pointer-test`)
+[Pointer lab](../source/distribution/lab/compositor/POINTERS.md) (`python tools/boot-harness-rs/run.py --pointer-test`)
 adds PS/2 motion, hit-testing, capture, cursors, and a synthetic pointer;
-[session lab](distribution/lab/compositor/SESSION.md) (`python tools/boot-harness-rs/run.py --session-test --timeout 60`)
+[session lab](../source/distribution/lab/compositor/SESSION.md) (`python tools/boot-harness-rs/run.py --session-test --timeout 60`)
 adds deferred waits, input regions, attenuated focus, nested child hosting, and live
 compositor restart.
 
