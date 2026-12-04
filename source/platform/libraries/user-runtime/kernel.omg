@@ -21,7 +21,7 @@ public const NO_PROCESS_CAPACITY: u64 = 0xffffffffffffff37u64;
 // The most frames one dynamic admission may take, and the frames each dynamic
 // slot is worth; owner: source-rs/kernel/contracts/user.rs.
 public const MAX_ADMISSION_FRAMES: u64 = 800u64;
-public const ADMISSION_ALLOWANCE_FRAMES: u64 = 288u64;
+public const ADMISSION_ALLOWANCE_FRAMES: u64 = 416u64;
 // A page, and the stack a program gets when its image declares none and the
 // most it may declare; owner: source-rs/kernel/core/user_tasks/address_space/address_space.rs.
 public const PAGE_BYTES: u64 = 4096u64;
@@ -152,6 +152,10 @@ public data GateHighFields {
     disk_transfer: address;
     write_bytes: address;
     memory_pages: address;
+    memory_map_object: address;
+    object_read_pixels: address;
+    legacy_shared_accept: address;
+    legacy_shared_read_bytes: address;
 }
 
 public GateHighX64Layout satisfies |layout|::FixedLayout<GateHighFields> {
@@ -201,7 +205,11 @@ public GateHighX64Layout satisfies |layout|::FixedLayout<GateHighFields> {
         fields[40] = |layout|::FieldEntry { key: schema.fields[40].key, representation: |layout|::FieldPlan::At { offset: 320 } };
         fields[41] = |layout|::FieldEntry { key: schema.fields[41].key, representation: |layout|::FieldPlan::At { offset: 328 } };
         fields[42] = |layout|::FieldEntry { key: schema.fields[42].key, representation: |layout|::FieldPlan::At { offset: 336 } };
-        |layout|::LayoutPlan { entries: fields, entry_count: 43, size_fixed: 344, size_is_dynamic: false, align: 8 }
+        fields[43] = |layout|::FieldEntry { key: schema.fields[43].key, representation: |layout|::FieldPlan::At { offset: 344 } };
+        fields[44] = |layout|::FieldEntry { key: schema.fields[44].key, representation: |layout|::FieldPlan::At { offset: 352 } };
+        fields[45] = |layout|::FieldEntry { key: schema.fields[45].key, representation: |layout|::FieldPlan::At { offset: 360 } };
+        fields[46] = |layout|::FieldEntry { key: schema.fields[46].key, representation: |layout|::FieldPlan::At { offset: 368 } };
+        |layout|::LayoutPlan { entries: fields, entry_count: 47, size_fixed: 376, size_is_dynamic: false, align: 8 }
     }
 }
 
@@ -232,7 +240,7 @@ public GateX64Layout satisfies |layout|::FixedLayout<GateFields> {
         let mutable fields: [|layout|::FieldEntry; 64];
         fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
         fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 248 } };
-        |layout|::LayoutPlan { entries: fields, entry_count: 2, size_fixed: 592, size_is_dynamic: false, align: 8 }
+        |layout|::LayoutPlan { entries: fields, entry_count: 2, size_fixed: 624, size_is_dynamic: false, align: 8 }
     }
 }
 
@@ -314,6 +322,10 @@ boundary trait KernelHigh: |calling|::Calling<|gate_calling|::GateCalling> {
     machine disk_transfer(gate: @GateHigh in GateHighFields::KernelIssued, buffer: @mutable [u8; 512], write: u64) -> u64 requires write <= 1u64 reaches none blocks?;
     machine write_bytes(gate: @GateHigh in GateHighFields::KernelIssued, buffer: @[u8; 256], bytes: u64) -> u64 requires bytes <= 256u64 reaches none;
     machine memory_pages(gate: @GateHigh in GateHighFields::KernelIssued, handle: u64) -> u64 reaches none;
+    machine memory_map_object(gate: @GateHigh in GateHighFields::KernelIssued, handle: u64) -> u64 reaches none blocks?;
+    machine object_read_pixels(gate: @GateHigh in GateHighFields::KernelIssued, handle: u64, byte_offset: u64, pixels: @mutable [u32; 512], count: u64) -> u64 requires count <= 512u64 reaches none blocks?;
+    machine legacy_shared_accept(gate: @GateHigh in GateHighFields::KernelIssued, offer_handle: u64, link: u64) -> u64 reaches none blocks?;
+    machine legacy_shared_read_bytes(gate: @GateHigh in GateHighFields::KernelIssued, handle: u64, byte_offset: u64, dst: @mutable [u8; 2048], count: u64) -> u64 requires count <= 2048u64 reaches none;
 }
 
 public boundary trait Kernel {
@@ -391,6 +403,10 @@ public boundary trait Kernel {
     machine disk_transfer(gate: @Gate, buffer: @mutable [u8; 512], write: u64) -> u64 requires write <= 1u64 reaches none blocks?;
     machine write_bytes(gate: @Gate, buffer: @[u8; 256], bytes: u64) -> u64 requires bytes <= 256u64 reaches none;
     machine memory_pages(gate: @Gate, handle: u64) -> u64 reaches none;
+    machine memory_map_object(gate: @Gate, handle: u64) -> u64 reaches none blocks?;
+    machine object_read_pixels(gate: @Gate, handle: u64, byte_offset: u64, pixels: @mutable [u32; 512], count: u64) -> u64 requires count <= 512u64 reaches none blocks?;
+    machine legacy_shared_accept(gate: @Gate, offer_handle: u64, link: u64) -> u64 reaches none blocks?;
+    machine legacy_shared_read_bytes(gate: @Gate, handle: u64, byte_offset: u64, dst: @mutable [u8; 2048], count: u64) -> u64 requires count <= 2048u64 reaches none;
 }
 
 
@@ -616,5 +632,17 @@ public NativeKernel satisfies Kernel {
     }
     machine memory_pages(gate: @Gate, handle: u64) -> u64 reaches none {
         KernelHigh::memory_pages(@gate.high, handle)
+    }
+    machine memory_map_object(gate: @Gate, handle: u64) -> u64 reaches none blocks? {
+        blocks? KernelHigh::memory_map_object(@gate.high, handle)
+    }
+    machine object_read_pixels(gate: @Gate, handle: u64, byte_offset: u64, pixels: @mutable [u32; 512], count: u64) -> u64 requires count <= 512u64 reaches none blocks? {
+        blocks? KernelHigh::object_read_pixels(@gate.high, handle, byte_offset, pixels, count)
+    }
+    machine legacy_shared_accept(gate: @Gate, offer_handle: u64, link: u64) -> u64 reaches none blocks? {
+        blocks? KernelHigh::legacy_shared_accept(@gate.high, offer_handle, link)
+    }
+    machine legacy_shared_read_bytes(gate: @Gate, handle: u64, byte_offset: u64, dst: @mutable [u8; 2048], count: u64) -> u64 requires count <= 2048u64 reaches none {
+        KernelHigh::legacy_shared_read_bytes(@gate.high, handle, byte_offset, dst, count)
     }
 }

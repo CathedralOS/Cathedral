@@ -57,3 +57,14 @@ def capture_demo(program, variant):
         raise ValueError(f'Unknown Omega capture-demo probe: {variant}')
     program['entry'] = f'distribution/applications/capture-demo/probes/{variant}/main.omg'
     program.pop('features', None)
+
+
+def display_service(program, feature):
+    if program.get('package') != 'cathedral-display-service':
+        raise ValueError('Display probe requires a display service entry')
+    if feature not in {'bootstrap-probes', 'presentation-delay'}:
+        raise ValueError(f'Unknown Rust display probe: {feature}')
+    program['entry'] = 'platform/services/display/main.rs'
+    features = program.setdefault('features', [])
+    if feature not in features:
+        features.append(feature)

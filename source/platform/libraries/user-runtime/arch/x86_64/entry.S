@@ -90,6 +90,10 @@ cathedral_kernel_gate:
     .quad cathedral_disk_transfer
     .quad cathedral_write_bytes
     .quad cathedral_memory_pages
+    .quad cathedral_memory_map_object
+    .quad cathedral_object_read_pixels
+    .quad cathedral_legacy_shared_accept
+    .quad cathedral_legacy_shared_read_bytes
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1039,4 +1043,108 @@ cathedral_memory_pages:
     xor esi, esi
     xor edx, edx
     int 0x80
+    ret
+
+cathedral_memory_map_object:
+    mov eax, 60                      // MEMORY_MAP_OBJECT
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    test rax, rax
+    js .Lmap_obj_done
+    xor eax, eax
+.Lmap_obj_done:
+    ret
+
+cathedral_object_read_pixels:
+    mov r8, rdi                      // sealed object handle
+    mov r9, rsi                      // byte_offset
+    mov r10, rdx                     // destination [u32; 512]
+    mov r11, rcx                     // pixel count
+    test r11, r11
+    jz .Lobj_px_ok
+    cmp r11, 512
+    ja .Lobj_px_invalid
+    test r9, 3
+    jnz .Lobj_px_invalid
+    mov eax, 32                      // MEMORY_PAGES
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    test rax, rax
+    js .Lobj_px_done
+    cmp rax, 512
+    ja .Lobj_px_invalid
+    shl rax, 12                      // total bytes = pages * 4096
+    mov rcx, r11
+    shl rcx, 2                       // copy_bytes = count * 4
+    add rcx, r9
+    jc .Lobj_px_invalid
+    cmp rcx, rax
+    ja .Lobj_px_invalid
+    mov eax, 60                      // MEMORY_MAP_OBJECT
+    mov rdi, r8
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    test rax, rax
+    js .Lobj_px_done
+    lea rsi, [rax + r9]
+    mov rdi, r10
+    mov rcx, r11
+    rep movsd
+.Lobj_px_ok:
+    xor eax, eax
+.Lobj_px_done:
+    ret
+.Lobj_px_invalid:
+    mov rax, -22                     // INVALID_ARGUMENT
+    ret
+
+cathedral_legacy_shared_accept:
+    mov eax, 31                      // MEMORY_MAP
+    xor edx, edx
+    int 0x80
+    ret
+
+cathedral_legacy_shared_read_bytes:
+    mov r8, rdi                      // accepted legacy shared handle
+    mov r9, rsi                      // byte_offset
+    mov r10, rdx                     // destination [u8; 2048]
+    mov r11, rcx                     // byte count
+    test r11, r11
+    jz .Lleg_rd_ok
+    cmp r11, 2048
+    ja .Lleg_rd_invalid
+    mov eax, 32                      // MEMORY_PAGES
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    test rax, rax
+    js .Lleg_rd_done
+    cmp rax, 512
+    ja .Lleg_rd_invalid
+    shl rax, 12                      // total bytes = pages * 4096
+    mov rcx, r9
+    add rcx, r11
+    jc .Lleg_rd_invalid
+    cmp rcx, rax
+    ja .Lleg_rd_invalid
+    mov eax, 28                      // MEMORY_ADDRESS
+    mov rdi, r8
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    test rax, rax
+    js .Lleg_rd_done
+    lea rsi, [rax + r9]
+    mov rdi, r10
+    mov rcx, r11
+    rep movsb
+.Lleg_rd_ok:
+    xor eax, eax
+.Lleg_rd_done:
+    ret
+.Lleg_rd_invalid:
+    mov rax, -22                     // INVALID_ARGUMENT
     ret

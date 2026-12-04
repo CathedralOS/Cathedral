@@ -100,6 +100,9 @@ def run(source, selected):
                 if launch.get('package') == 'cathedral-input-service':
                     import probe_programs
                     probe_programs.input_service(launch, 'bootstrap-probes')
+                elif launch.get('package') == 'cathedral-display-service':
+                    import probe_programs
+                    probe_programs.display_service(launch, 'bootstrap-probes')
                 else:
                     launch.setdefault('features', []).append('bootstrap-probes')
                 profile = folder / 'bootstrap-check.json'
