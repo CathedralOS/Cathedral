@@ -1,4 +1,4 @@
-//! Independent streams share dispatch, not authority, IDs or partial custody.
+//! Independent streams share dispatch, not authority, IDs, or partial ownership.
 use super::*;
 use cathedral_user_runtime::server::{Event, Request, Server, SharedSlot};
 

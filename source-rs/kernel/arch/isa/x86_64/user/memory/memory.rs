@@ -59,7 +59,7 @@ impl UserMappings {
         }
     }
     /// # Safety
-    /// Same exclusive inactive-tree custody; scratch is pinned RAM. Range is page aligned,
+    /// Same exclusive inactive-tree ownership; scratch is pinned RAM. Range is page aligned,
     /// vacant, and within a disjoint user branch. Temporary aliases are never executed.
     pub unsafe fn reserve(
         &mut self,

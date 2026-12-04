@@ -1,4 +1,4 @@
-// Exercise the standalone chooser across its storage and image custody seams.
+// Test the standalone chooser across its storage and image ownership boundaries.
 use cathedral_platform_contracts::{imports, matrix, services, storage};
 use cathedral_user_runtime::{
     connection::Client,

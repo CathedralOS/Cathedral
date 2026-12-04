@@ -5,11 +5,11 @@ use {boot_storage}/region_storage.omg;
 use {omega}/language/core/foundation.omg as proof;
 use {omega}/language/core/content.omg;
 use {omega}/language/core/nat.omg;
-// A virtual reservation is independent of physical source authority. This
-// exact admitted boot occurrence reserves the configured page range at 1GiB
-// in the continuing kernel's virtual namespace. Firmware's old identity translation there is
-// not ownership of that namespace. Admission asserts no live image, stack,
-// firmware callback or other claimant uses it. Geometry cannot prove freshness.
+// Reserving a virtual address range is separate from owning the backing physical
+// pages. This boot step reserves the configured range at 1 GiB in the kernel's
+// virtual address space. Firmware's old identity mapping there does not own it.
+// Build admission guarantees no live image, stack, firmware callback, or other
+// user occupies this range; address arithmetic alone cannot prove it is free.
 
 use {paging}/profile.omg;
 use {omega}/language/core/assembly.omg;
@@ -34,23 +34,22 @@ BootstrapVirtualReservationProvider satisfies BootVirtualReservation {
     ensures result in |extent|::Extent::Granted,
         |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result))
     {
-        // Qualify the existing namespace grant; this requirement is not an
-        // Extent issuer and cannot manufacture Granted on a fresh result.
+        // Refine the existing virtual-range grant; this provider only tags an already
+        // Granted extent and cannot mint a new Granted extent from scratch.
         storage as - |extent|::Extent::Granted
     }
 }
 
-// Retained backing for a closed, synchronous, uniprocessor transaction. The
-// caller lends this whole carrier exclusively and receives it back only after
-// the provider has retired every temporary translation. No active handle or
-// mapped view escapes the invocation. This is not a general address-space API.
-// Admission additionally binds this closed artifact's validated path-copy to
-// these exact table/source claims; the structural signature alone does not
-// establish that arbitrary table bytes encode that image. The initial RAM's
-// physical identity aliases and all four replacement table pages must have
-// effective WB cache type, compatible with the new PAT-0 aliases, including
-// MTRR/platform contributions. Granted and ConventionalMemory do not prove
-// that premise. Activation checks PAT[0] itself, not those external conditions.
+// Holds all backing memory for one synchronous, single-CPU mapping test. The
+// caller lends this struct exclusively and gets it back only after every
+// temporary mapping is torn down; no handle or mapped view escapes the call.
+// This is not a general address-space API.
+// Build admission guarantees that the validated page-table copy matches these
+// exact table and source extents; the type signature alone does not prove what
+// arbitrary table bytes contain. The identity-mapped initial RAM and all four
+// replacement table pages must also have effective WB caching (including MTRR
+// and platform settings) to match the new PAT[0] mappings. Granted and
+// ConventionalMemory do not guarantee that; activation checks only PAT[0].
 data BootMapping {
     source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>;
     destination: |extent|::Extent in |extent|::Extent::Granted & BootVirtualDestination;
@@ -78,9 +77,9 @@ requires address::Bound == 18446744073709551616
 reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<MappedRegionMemory>
 crashes? Abort
     {
-        // No firmware calls or enabled interrupt roots follow this handoff.
-        // Recheck the live CPU regime immediately before switching; an earlier
-        // sampled Boolean is not a guarantee about the activation transition.
+        // No firmware calls or enabled interrupts remain after this handoff.
+        // Re-read the live CPU control registers right before switching CR3; an
+        // earlier check does not prove the CPU is still in the same paging mode now.
         asm { cli }
         let mutable control0: u64 = 0;
         let mutable control3: u64 = 0;
@@ -98,13 +97,13 @@ crashes? Abort
             control0: control0, control4: control4, extended_features: extended_features,
         };
         let supported: bool = |profile|::supported(@profile);
-        // New paging pointers and the target leaf select PAT entry zero.
-        // The external admission above still owes the effective cache type
-        // and physical identity-alias compatibility; this test is not that proof.
+        // The new page-table entries select PAT entry 0. This check verifies PAT[0] is
+        // WB, but build admission still guarantees the effective cache type (MTRR/platform)
+        // and identity-alias compatibility of the physical pages.
         let write_back: bool = (page_attributes & 255) == 6;
-        // Geometry is checked after entry has independently established the
-        // address model. A contract cannot use its own conjunction to justify
-        // forming the partial address-to-count casts inside that conjunction.
+        // Check alignment and lengths after `requires` establishes the 64-bit address
+        // bound, because a single `requires` clause cannot rely on an earlier conjunct
+        // to justify calling `offset_of` later in the same clause.
         let root: u64 = |address_geometry|::offset_of(mapping.tables.base);
         transition supported && write_back &&
             (control3 & 0x000FFFFFFFFFF000) == mapping.firmware_root &&
@@ -132,9 +131,8 @@ crashes? Abort
         machine probe_mapped(mapping: @mutable BootMapping, previous: u64) -> bool
         crashes? Abort
         {
-            // This private helper's only admitted invocation is below the
-            // successful installation above. Its view dies on return, even
-            // when a post-install geometry/readback check fails.
+            // Only call `probe` right after installing the replacement CR3 above. The
+            // mapped view ends when `probe` returns, even if a readback check fails.
             let verified: bool = probe((@mutable mapping.destination) as @mutable |extent|::Extent in |extent|::Extent::Granted);
             asm { write_cr3 previous }
             let mutable restored: u64 = 0;
@@ -150,11 +148,10 @@ crashes? Abort
 public data MappedRegionMemory {}
 public boundary trait MappedRegionSupply: |layout|::ResourceProfileSupply<MappedRegionMemory> {}
 
-// Admitted only for this transaction's exact reserved virtual range after the
-// selected activation occurrence and before retirement. Its backing is the
-// complete physical region retained in the exclusively borrowed carrier. No
-// physical Stable view is live across these aliases, and every mapped view
-// ends before the CR3 restore.
+// Valid only for this test's reserved virtual range while the replacement CR3
+// is active. It maps the physical region held in the exclusively borrowed
+// BootMapping. No physical Stable view exists while the alias is active, and
+// every mapped view ends before CR3 is restored.
 MappedRegionProfileProvider satisfies MappedRegionSupply {
     machine profile(storage: @|extent|::Extent in |extent|::Extent::Granted) -> |layout|::ResourceProfile {
         let services: [u64; 32];
@@ -178,8 +175,8 @@ MappedRegionProfileProvider satisfies MappedRegionSupply {
 
 
 
-// Private implementation detail of BootTranslation's admitted closed body,
-// not a general pre-activation mapping API. No mapped reference is returned.
+// Internal helper for BootTranslation, not a general mapping API. Only called
+// while the replacement CR3 is active, and never returns a mapped reference.
 machine probe(destination: @mutable |extent|::Extent in |extent|::Extent::Granted) -> bool
 requires destination in BootVirtualDestination
 ensures destination in BootVirtualDestination

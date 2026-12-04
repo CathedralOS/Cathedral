@@ -37,7 +37,7 @@ impl<'a> Scope<'a> {
     }
     /// Adopt an established, idle connection without reopening or resetting IDs.
     /// In-flight work cannot be relabelled as a storage request; refusal retires
-    /// the supplied client with its outstanding custody.
+    /// the supplied client along with its owned handles.
     pub fn from_client(client: crate::connection::Client) -> Result<Self, Error> {
         if client.pending() {
             return Err(Error(abi::BUSY as i64));
@@ -127,7 +127,7 @@ impl<'a> Scope<'a> {
         drop(attachment);
         storage::Reply::decode(&reply)
     }
-    /// Small immutable request payload, with custody released after completion.
+    /// Small immutable request payload, released after completion.
     pub fn attached(&mut self, request: storage::Request, bytes: &[u8]) -> Result<[u8; 64], u64> {
         if bytes.len() > 4096 || request.len != bytes.len() as u64 {
             return Err(abi::INVALID_ARGUMENT);

@@ -1,4 +1,4 @@
-//! Attachment correlation, refusal before publication, and custody after peer death.
+//! Attachment correlation, refusal before publication, and handle ownership after peer death.
 use super::*;
 use cathedral_user_runtime::memory::Private;
 pub(super) fn run(launch: Launch) {

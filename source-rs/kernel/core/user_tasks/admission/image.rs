@@ -56,7 +56,7 @@ pub(super) unsafe fn decode<'a>(program: &Program<'a>) -> Result<(Plan, Contents
             if pages.is_empty() {
                 return Err(Error::Executable(elf::Error::Bounds));
             }
-            // SAFETY: Caller retains immutable executable custody across decode.
+            // SAFETY: Caller retains immutable ownership of the executable across decode.
             let first =
                 unsafe { core::slice::from_raw_parts(pages[0] as *const u8, PAGE as usize) };
             let parsed = elf::parse_with(first, contents).map_err(Error::Executable)?;

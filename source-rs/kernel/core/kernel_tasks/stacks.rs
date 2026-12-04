@@ -1,4 +1,4 @@
-//! Bridge core frame custody to architecture mapping operations.
+//! Bridge core frame ownership to architecture mapping operations.
 
 use super::SpawnError;
 use crate::memory::FrameAllocator;

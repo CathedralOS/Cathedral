@@ -30,7 +30,7 @@ pub(in crate::user_tasks) unsafe fn spawn(
             Ok(None)
         }
     } else {
-        // SAFETY: Boot stack, exclusive inactive roots, pinned executable and frame custody.
+        // SAFETY: Boot stack, exclusive inactive roots, pinned executable, and exclusive frame ownership.
         match unsafe { progress(session, source, layout, image, executable, argument, index) } {
             Err(error) if session.launches[index].draft.is_some() => {
                 // Finish this visit at the construction/validation boundary.
@@ -115,7 +115,7 @@ unsafe fn progress(
         .expect("validated bundle changed during commit");
     let ticket = names.child;
     if let Some(device) = session.launches[index].device {
-        // SAFETY: Child cannot execute until this commit returns; exclusive device custody.
+        // SAFETY: Child cannot execute until this commit returns; exclusive device ownership.
         unsafe {
             device.reset();
         }

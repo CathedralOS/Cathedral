@@ -44,7 +44,7 @@ impl<const WIDTH: usize> Pipeline<WIDTH> {
         self.plain(bytes, None)
     }
     /// Both directions may carry one immutable object. A successful reply owns
-    /// its installed read grant; dropping it releases that custody.
+    /// its installed read grant; dropping it releases that grant.
     pub fn call_memory(
         &mut self,
         bytes: &[u8],
@@ -179,7 +179,7 @@ impl<const WIDTH: usize> Pipeline<WIDTH> {
         }
         Ok((reply.bytes, reply.len, reply.object))
     }
-    /// Accept endpoint custody explicitly. Application payload stays in shared
+    /// Accept endpoint ownership explicitly. Application payload stays in shared
     /// backing; an unclaimed or rejected endpoint is released by its guard.
     pub fn call_retained_endpoint(
         &mut self,
@@ -192,7 +192,7 @@ impl<const WIDTH: usize> Pipeline<WIDTH> {
         }
         Ok((reply.bytes, reply.len, reply.endpoint))
     }
-    /// Accept only notification custody (or a plain refusal) on this call.
+    /// Accept only a notification grant (or a plain refusal) on this call.
     /// The provider retains its source right; the received guard owns an
     /// independently installed grant with the same authority and object lifetime.
     pub fn call_retained_notification(

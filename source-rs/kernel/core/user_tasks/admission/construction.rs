@@ -41,8 +41,8 @@ impl Draft {
 }
 
 /// # Safety
-/// Boot stack, sole CPU/kernel root/IRQs off. Launch retains immutable executable
-/// custody across calls; caller rechecks its live owner/peer before every step.
+/// Boot stack, sole CPU/kernel root/IRQs off. Launch keeps immutable ownership of
+/// the executable across calls; caller rechecks its live owner/peer before every step.
 /// Errors retain any charged private draft; caller must retire it before reuse.
 pub(in crate::user_tasks) unsafe fn advance(
     session: &mut Session,
@@ -83,7 +83,7 @@ pub(in crate::user_tasks) unsafe fn advance(
         Some(Phase::Ready) => unreachable!("completed draft advanced"),
     };
     let start = timing::start();
-    // SAFETY: Same private-root and executable custody as advance.
+    // SAFETY: Same private-root and executable ownership as advance.
     let result = unsafe { step(session, layout, image_range, program, frames, index) };
     if let Some(phase) = phase {
         session.timing.record(phase, start);

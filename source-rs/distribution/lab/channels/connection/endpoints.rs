@@ -1,4 +1,4 @@
-//! Shared replies move endpoint custody once; rejected or unclaimed rights die.
+//! Shared replies move endpoint ownership once; rejected or unclaimed rights are closed.
 use super::*;
 use cathedral_user_runtime::server::{Event, Server, SharedSlot};
 pub(super) fn run(launch: Launch) {
@@ -59,7 +59,7 @@ pub(super) fn run(launch: Launch) {
                 let endpoint = endpoint.unwrap().into_handle();
                 endpoint.send(b"proof").unwrap();
                 endpoint.close().unwrap();
-                // The receiver accepts custody but deliberately never claims it.
+                // The receiver receives the endpoint guard but deliberately drops it unclaimed.
                 let (_, _, unused) = client.call_retained_endpoint(b"drop").unwrap();
                 drop(unused);
             }

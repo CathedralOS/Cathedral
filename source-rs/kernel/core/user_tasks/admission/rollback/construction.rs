@@ -10,7 +10,7 @@ pub(super) unsafe fn physical(
     framebuffer: Option<cathedral_kernel_contracts::framebuffer::Framebuffer>,
     output: fn(&[u8]) -> bool,
 ) {
-    // SAFETY: Exclusive machine/frame custody for this entire fixture.
+    // SAFETY: Exclusive machine and frame ownership for this entire fixture.
     let mut f = unsafe { setup(frames, layout, image, program) };
     // Only the private draft may borrow the real boot-approved aperture. No
     // fixture root executes or accesses device backing, including across aborts.

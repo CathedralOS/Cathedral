@@ -50,8 +50,8 @@ data KernelState {
     boot_information: |handoff|::BootInformation;
 }
 
-// The privileged observer belongs to this boot composition. The shared core
-// predicate consumes only a sample and grants no machine or mapping authority.
+// Reads live CPU control registers for this boot target. The shared check in
+// `profile::supported` inspects the snapshot only and needs no hardware access.
 machine observe_paging() -> |profile|::BootstrapPagingProfile
 reaches |assembly|::MachineControl
 {
@@ -67,14 +67,11 @@ reaches |assembly|::MachineControl
     }
 }
 
-// This selected provider belongs to the boot transaction, not to the allocator.
-// Its admitted premise is that the initial root is the fresh ConventionalMemory
-// range selected from the final map after successful ExitBootServices. It has
-// no established Omega resident, and the image/private stack are disjoint.
-// This does not zero memory or establish a Stable access profile. Ordinary
-// direct calls to this adapter cannot introduce Vacant. Admission covers this
-// closed boot artifact's initial-storage call, not arbitrary Granted inputs;
-// selecting this provider never justifies a future call on occupied storage.
+// Marks the initial ConventionalMemory range from UEFI's final memory map as
+// Vacant after ExitBootServices. Build admission guarantees this range has no
+// live Omega values and does not overlap the image or stack. This does not zero
+// memory or set up a Stable access profile, and applies only to this boot
+// handoff—never to arbitrary Granted extents or already occupied memory.
 BootVacantStorageProvider satisfies |extent|::VacantContentTransfer {
     machine transfer(storage: |extent|::Extent in |extent|::Extent::Granted) -> |extent|::Extent
     ensures result in |extent|::Extent::Granted,
@@ -269,9 +266,9 @@ terminates?
         let profile: |layout|::ResourceProfile = |layout|::ResourceProfileSupply::<|memory_profile|::BootMemory>::profile(
             (@parts.taken) as @|extent|::Extent in |extent|::Extent::Granted
         );
-        // Observe the actual returned geometry before announcing success. The
-        // comparison grants no custody; the checked split already conserved
-        // Granted and Vacant independently. Both children stay owned below.
+        // Verify the returned slice sizes before reporting success. This check
+        // does not grant ownership; `split_vacant_extent` already preserved
+        // Granted and Vacant on both halves, and both stay owned below.
         transition profile.region_count == 1 &&
                    profile.regions[0].range.length == parts.taken.length &&
                    parts.taken.length == 4096 &&
@@ -322,8 +319,8 @@ terminates?
         let interior: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |lifecycle|::reunite_partition(empty, original_length / 2);
         let full: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |lifecycle|::reunite_partition(interior, original_length);
         let result: |lifecycle|::KernelMemoryResult = |lifecycle|::exercise(full);
-        // These are runtime observations, not establishment of custody. The
-        // lifecycle's checked result must already conserve the original claim.
+        // Check the returned test values at runtime. Ownership is already
+        // preserved by `lifecycle::exercise`'s return type, not by these checks.
         let verified: bool = result.initialized &&
             result.initial == 17 && result.updated == 29 && result.extracted == 29 &&
             result.storage.base == original_base && result.storage.length == original_length;
@@ -592,8 +589,8 @@ terminates?
         };
         let located: bool = |firmware_root|::contains(@context.boot_information.bytes,
             context.boot_information.map_size, context.boot_information.descriptor_size, root, @excluded);
-        // Numeric eligibility precedes the separately admitted grant. It does
-        // not itself establish readable backing or a retained table closure.
+        // Check that the CR3 address is valid in the memory map before requesting
+        // a grant for it. This check alone does not grant read access to the tables.
         context.firmware_root = root;
         transition located {
             true -> root_wait(context, image, pair, tables, 1000000),
@@ -647,12 +644,11 @@ terminates?
     requires address::Bound == 18446744073709551616 && root != 0 &&
              root % 4096 == 0 && root <= 4503599627366400
      crashes? Abort crashes? Trap terminates? {
-        // This is the third, disjoint root in the closed boot transaction.
-        // Admission extends the root provider's premise to this accepted live
-        // CR3 frame: identity-mapped readable physical RAM retained after exit.
-        // No allocator, remap or firmware call may reuse/revoke it. The map
-        // checks exclude all initial-storage descendants and the full image.
-        // Every following success/failure path retains this linear claim.
+        // Third disjoint root extent in this boot handoff: the live CR3 page-table
+        // frame, which stays identity-mapped and readable after ExitBootServices.
+        // No allocator, remap, or firmware call may reuse it, and earlier map checks
+        // confirmed it does not overlap initial storage or the kernel image. Every
+        // success and failure path below keeps this extent alive.
         let retained_root: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(
             |extent|::Extent { base: |address_geometry|::address_at(root), length: 4096 }
         ) as + |extent|::Extent::Granted;
@@ -767,12 +763,11 @@ terminates?
                   inventory: |firmware|::FirmwareTableInventory)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
-        // Per-occurrence root admission: issue a fresh claim in the continuing
-        // kernel's VIRTUAL namespace, excluding every live image, stack,
-        // callback and other claimant. Firmware's old identity mapping does
-        // not own this namespace. This grant supplies no physical backing;
-        // the independently retained source page supplies that separately.
-        // Neither this address's geometry nor reserve below proves issuance.
+        // Reserve a fresh virtual range at 0x40000000 in the kernel's virtual
+        // address space, disjoint from the live image, stack, callbacks, and
+        // other mappings. Firmware's old identity mapping does not own it. This
+        // grant has no physical RAM of its own; the separately owned source page
+        // backs it. Neither address math nor `reserve` below proves it is free.
         let reservation: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(
             |extent|::Extent { base: |address_geometry|::address_at(0x40000000), length: |region_storage|::MAPPING_BYTE_COUNT }
         ) as + |extent|::Extent::Granted;
@@ -780,8 +775,8 @@ terminates?
         let attempt: |mapping|::MappingAttempt = |mapping|::run(tables, destination, @inventory, context.firmware_root);
         let retired: bool = |mapping|::retired(@attempt);
         let verified: bool = |mapping|::verified(@attempt);
-        // Observe independently of the provider's Boolean and private saved
-        // CR3 word. Only a returned activation transaction can reach this marker.
+        // Re-read CR3 directly instead of trusting the provider's return value
+        // alone; only a completed activation that restored CR3 reaches this check.
         let mutable observed: u64 = 0;
         asm { read_cr3 observed }
         transition retired && (observed & 0x000FFFFFFFFFF000) == context.firmware_root {

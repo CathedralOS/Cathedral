@@ -5,7 +5,7 @@ use core::arch::asm;
 /// # Safety
 /// Caller must run with I/O privilege and own access to this port.
 pub unsafe fn out8(port: u16, value: u8) {
-    // SAFETY: I/O privilege and device access are caller obligations.
+    // SAFETY: Caller guarantees I/O privilege and device access.
     unsafe {
         asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags));
     }
@@ -15,7 +15,7 @@ pub unsafe fn out8(port: u16, value: u8) {
 /// Caller must run with I/O privilege and own access to this port.
 pub unsafe fn in8(port: u16) -> u8 {
     let value: u8;
-    // SAFETY: I/O privilege and device access are caller obligations.
+    // SAFETY: Caller guarantees I/O privilege and device access.
     unsafe {
         asm!("in al, dx", in("dx") port, out("al") value, options(nomem, nostack, preserves_flags));
     }
@@ -25,7 +25,7 @@ pub unsafe fn in8(port: u16) -> u8 {
 /// # Safety
 /// Caller must run privileged and own the CPU's interrupt-enable policy.
 pub unsafe fn disable_interrupts() {
-    // SAFETY: Privilege and interrupt policy are caller obligations.
+    // SAFETY: Caller guarantees privileged execution and interrupt policy.
     unsafe {
         asm!("cli", options(nomem, nostack));
     }

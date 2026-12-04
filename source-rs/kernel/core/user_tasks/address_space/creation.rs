@@ -39,8 +39,8 @@ impl UserSpace {
 
     /// Advance the ISA's supervisor mappings without exposing a runnable root.
     /// # Safety
-    /// Same permanently live boot resources and exclusive private-root custody
-    /// as begin, including between calls. Retire the whole space on error.
+    /// Same permanently live boot resources and exclusive ownership of the private
+    /// root as begin, including between calls. Retire the whole space on error.
     pub unsafe fn prepare_kernel(
         &mut self,
         frames: &mut impl FrameSource,
@@ -62,7 +62,7 @@ impl UserSpace {
 
     /// Load within both page and file-byte allowances into a private inactive root.
     /// # Safety
-    /// Same frame/root custody as from_segments. Segments and contents describe
+    /// Same frame and root ownership as from_segments. Segments and contents describe
     /// the same immutable image on every call. Retire the entire root on error.
     pub unsafe fn load_pages(
         &mut self,

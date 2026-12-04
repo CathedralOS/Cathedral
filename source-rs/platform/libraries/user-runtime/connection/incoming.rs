@@ -1,5 +1,5 @@
 //! Join one private frame snapshot and one typed grant. Neither half
-//! alone authorizes dispatch; mismatches fail closed and Drop releases retained custody.
+//! alone authorizes dispatch; mismatches fail closed and Drop releases held grants.
 use super::*;
 pub(crate) struct Message {
     pub id: u64,

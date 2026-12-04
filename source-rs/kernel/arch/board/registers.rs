@@ -15,7 +15,7 @@ impl DeviceId {
     }
 
     /// # Safety
-    /// Sole CPU, interrupts disabled, exclusive custody of this device and IRQ.
+    /// Sole CPU, interrupts disabled, exclusive ownership of this device and IRQ.
     pub unsafe fn reset(self) {
         #[cfg(target_arch = "x86_64")]
         // SAFETY: Caller owns the selected non-DMA UART and route.
@@ -24,7 +24,7 @@ impl DeviceId {
         }
     }
     /// # Safety
-    /// Same custody as reset; a live grant has validated the register offset.
+    /// Same exclusive ownership as reset; a live grant has validated the register offset.
     pub unsafe fn read(self, offset: u64) -> Result<u8, DeviceError> {
         if !self.available() || offset >= self.register_bytes() {
             return Err(DeviceError::InvalidArgument);
@@ -36,7 +36,7 @@ impl DeviceId {
         Err(DeviceError::InvalidArgument)
     }
     /// # Safety
-    /// Same custody as read. Every byte value is safe within this approved aperture.
+    /// Same exclusive ownership as read. Every byte value is safe within this approved aperture.
     pub unsafe fn write(self, offset: u64, _value: u8) -> Result<(), DeviceError> {
         if !self.available() || offset >= self.register_bytes() {
             return Err(DeviceError::InvalidArgument);

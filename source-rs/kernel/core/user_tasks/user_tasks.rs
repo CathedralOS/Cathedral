@@ -10,15 +10,15 @@ use session::{ACTIVE, LaunchState, LinkState, Session, Task, next_epoch};
 use syscalls::devices::keyboard;
 /// Run tasks with explicit boot-issued endpoint, launch and clock grants.
 /// # Safety
-/// Same obligations as run. Endpoint indices refer to initial programs; clock
+/// Same safety requirements as run. Endpoint indices refer to initial programs; clock
 /// indices may also name reserved child slots.
 /// Any framebuffer must be a live, reserved device aperture exclusively held by
 /// boot: no RAM allocation or other CPU/alias may access its pages. The launch
 /// grant authorizes its executable to read/write the entire aperture for its lifetime.
-/// A keyboard grant requires exclusive PC-controller/PIC IRQ1 custody. This
+/// A keyboard grant requires exclusive ownership of the PC controller and PIC IRQ1. This
 /// bootstrap profile has no concurrent firmware, mouse or other controller user.
 /// Each register-device grant requires the corresponding board device to exist,
-/// with exclusive register and IRQ custody for this entire session (including
+/// with exclusive ownership of its registers and IRQ for this entire session (including
 /// reset). The PC auxiliary serial device is COM2/IRQ3, separate from diagnostics.
 pub unsafe fn run_configured(
     frames: &mut FrameAllocator,
@@ -36,7 +36,7 @@ pub unsafe fn run_configured(
         session.memory.funding.capacity(),
         config.frame_limit,
     )?;
-    // SAFETY: Caller supplies exclusive machine/memory custody. Initial admission
+    // SAFETY: Caller supplies exclusive machine and memory ownership. Initial admission
     // rolls back on failure; execution pins this session until all tasks are reaped.
     unsafe {
         admission::initial(&mut session, layout, image, programs, &mut source)?;
@@ -65,7 +65,7 @@ pub unsafe fn run(
     output: fn(&[u8]) -> bool,
     frame_limit: usize,
 ) -> Result<Vec<Report>, Error> {
-    // SAFETY: Same session and memory obligations as the caller.
+    // SAFETY: Same session and memory requirements as the caller.
     unsafe {
         run_configured(
             frames,

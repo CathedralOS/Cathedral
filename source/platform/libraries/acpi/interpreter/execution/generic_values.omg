@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Bounded canonical data transport. Object IDs are relative to the supplied
-// ObjectStore. Byte copies own their destination block; Package copies retain
-// child IDs (explicit shallow-copy profile, not general ACPI package cloning).
+// Bounded value reads, validation, and copies against a supplied ObjectStore.
+// Byte copies allocate their own destination block; Package copies keep the
+// same child IDs (shallow copy only, not deep ACPI package cloning).
 use {omega}/language/core/nat.omg;
 use {aml}/model.omg;
 use {aml}/object_references.omg;
@@ -28,7 +28,7 @@ public machine read_value(store:@|model|::ObjectStore,operand:|execution_model|:
  }
  machine selected(store:@|model|::ObjectStore,id:u64)->|execution_model|::ValueResult {|execution_model|::ValueResult { outcome: |execution_model|::ExecutionOutcome::Success, value: store.space.objects[id].value, has_object: true, object: id }}
 }
-// Runtime integer projection never transports canonical ValueResult.
+// Reads an integer operand directly into a SlotResult without building a ValueResult.
 public machine integer_operand(store:@|model|::ObjectStore,size:|integers|::IntegerSize,operand:|execution_model|::Operand)->|execution_model|::SlotResult {
  transition operand {|execution_model|::Operand::Uninitialized -> (|execution_model|::SlotResult { outcome: |execution_model|::ExecutionOutcome::Uninitialized, slot: |execution_model|::Slot { initialized: false, number: 0 } }), |execution_model|::Operand::Integer {number} -> scalar(size,number), |execution_model|::Operand::Object {object_id} -> object(store,size,object_id)}
  machine scalar(size:|integers|::IntegerSize,number:u64)->|execution_model|::SlotResult {let value:u64=|integers|::normalize(size,number);|execution_model|::SlotResult { outcome: |execution_model|::ExecutionOutcome::Success, slot: |execution_model|::Slot {initialized:true,number:value} }}
@@ -38,8 +38,8 @@ public machine integer_operand(store:@|model|::ObjectStore,size:|integers|::Inte
  }
  machine selected(store:@|model|::ObjectStore,size:|integers|::IntegerSize,id:u64)->|execution_model|::SlotResult {let result:|execution_model|::SlotResult=|frames|::scalar_slot(size,store.space.objects[id].value);result}
 }
-// Validation returns only the typed outcome. Runtime callers need no admitted
-// canonical payload carried through byte/package/reference validation states.
+// Returns only the validation status, without passing a ValueResult through
+// the byte, package, and reference checks.
 public machine validate_operand(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,operand:|execution_model|::Operand)->|execution_model|::ExecutionOutcome {
  transition operand {|execution_model|::Operand::Uninitialized -> (|execution_model|::ExecutionOutcome::Uninitialized), |execution_model|::Operand::Integer {number} -> (|execution_model|::ExecutionOutcome::Success), |execution_model|::Operand::Object {object_id} -> object(input,length,unit,store,object_id)}
  machine object(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,id:u64)->|execution_model|::ExecutionOutcome {
@@ -50,8 +50,8 @@ public machine validate_operand(input:@[u8;1024],length:u64,unit:u64,store:@|mod
   let outcome:|execution_model|::ExecutionOutcome=validate_payload(input,length,unit,store,true,id,value);outcome
  }
 }
-// One payload policy serves both runtime scalar outcomes and external rich
-// metadata. Only the rich wrapper retains the admitted ValueResult.
+// Shared validation used by both runtime checks and `admit_value`; only
+// `admit_value` keeps and returns the checked ValueResult.
 machine validate_payload(input:@[u8;1024],input_length:u64,unit:u64,store:@|model|::ObjectStore,has_object:bool,id:u64,value:|model|::Value)->|execution_model|::ExecutionOutcome {
  transition value {
   |model|::Value::Integer {number} -> (|execution_model|::ExecutionOutcome::Success),
@@ -75,8 +75,8 @@ public machine byte_snapshot(input:@[u8;1024],length:u64,unit:u64,store:@|model|
  transition value.has_object {true -> object(input,length,unit,store,value.object), _ -> inline_value(input,length,unit,value.value)}
  machine object(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,id:u64)->|byte_storage|::ByteRead {let result:|byte_storage|::ByteRead=|byte_storage|::read_bytes(input,length,unit,store,id);result}
  machine inline_value(input:@[u8;1024],length:u64,unit:u64,value:|model|::Value)->|byte_storage|::ByteRead {
-  // Only immutable Source descriptors may be transported inline. An Owned
-  // locator without its containing ObjectStore slot cannot establish ownership.
+  // Only immutable Source descriptors can be read inline; an Owned block
+  // requires its ObjectStore slot so ownership stays tied to the store.
   transition value {|model|::Value::String {string_storage} -> string_source(input,length,unit,value,string_storage), |model|::Value::Buffer {buffer_storage} -> buffer_source(input,length,unit,value,buffer_storage), _ -> (|byte_storage|::ByteRead { outcome: |byte_storage|::ByteOutcome::UnsupportedValue, kind: |byte_storage|::ByteKind::Buffer, object: 0, length: 0, bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] })}
  }
  machine string_source(input:@[u8;1024],length:u64,unit:u64,value:|model|::Value,storage:|model|::StringStorage)->|byte_storage|::ByteRead {
@@ -94,7 +94,7 @@ public machine admit_data(input:@[u8;1024],length:u64,unit:u64,store:@|model|::O
  let found:|execution_model|::ValueResult=read_value(store,operand);
  let result:|execution_model|::ValueResult=admit_value(input,length,unit,store,found);result
 }
-// External canonical values are admitted outside the scalar/ID Runtime.
+// Validates an externally supplied ValueResult before use.
 public machine admit_value(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,found:|execution_model|::ValueResult)->|execution_model|::ValueResult {
  transition found.outcome==|execution_model|::ExecutionOutcome::Success {true -> validate(input,length,unit,store,found), _ -> (found)}
  machine validate(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,found:|execution_model|::ValueResult)->|execution_model|::ValueResult {
@@ -207,7 +207,7 @@ public machine copied_binding(input:@[u8;1024],length:u64,unit:u64,store:@mutabl
   transition id<64 {true -> write_new(store,id,snapshot), _ -> (|execution_model|::BindingResult { outcome: |execution_model|::ExecutionOutcome::Capacity, binding: |execution_model|::Binding::Uninitialized })}
  }
  machine write_new(store:@mutable |model|::ObjectStore,id:u64,snapshot:|byte_storage|::ByteRead)->|execution_model|::BindingResult {
-  // All possible failures precede publication of this new byte object.
+  // All failure checks run before storing the new byte object.
   let value:|model|::Value=gv_owned_payload(snapshot.kind,id);
   store.space.objects[id]=|model|::Object { value: value, has_next: false, next: 0 };store.bytes.blocks[id]=|model|::ByteBlock {initialized:true,length:snapshot.length,bytes:snapshot.bytes};store.space.object_count=id+1;
   |execution_model|::BindingResult { outcome: |execution_model|::ExecutionOutcome::Success, binding: |execution_model|::Binding::Cell {cell_id:id} }
@@ -233,8 +233,8 @@ machine gv_destination_valid(input:@[u8;1024],length:u64,unit:u64,store:@|model|
  machine bytes(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,id:u64)->|execution_model|::ExecutionOutcome {let snapshot:|byte_storage|::ByteRead=|byte_storage|::read_bytes(input,length,unit,store,id);let outcome:|execution_model|::ExecutionOutcome=bytes_outcome(snapshot.outcome);outcome}
 }
 
-// Integer source is already admitted and normalized by the caller. Destination
-// validation and plain publication are shared with the generic copy path.
+// The caller has already validated and width-normalized the integer; this
+// shares destination checking and writing with `copy_into`.
 public machine copy_integer_into(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,destination:u64,number:u64)->|execution_model|::ExecutionOutcome {
  let permitted:|execution_model|::ExecutionOutcome=gv_destination_valid(input,length,unit,store,destination);
  transition permitted==|execution_model|::ExecutionOutcome::Success {true -> publish(store,destination,number), _ -> (permitted)}

@@ -41,7 +41,7 @@ impl Memory {
         // Keep the bounded arena off the boot stack: debug builds otherwise copy
         // it through each session preparation/result frame. Allocation is fallible.
         // SAFETY: Correct nonzero layout, null checked before initialization; Box
-        // takes unique custody of the fully initialized allocation exactly once.
+        // takes unique ownership of the fully initialized allocation exactly once.
         unsafe {
             let pointer = alloc::alloc::alloc(core::alloc::Layout::new::<Self>()).cast::<Self>();
             if pointer.is_null() {
@@ -89,7 +89,7 @@ impl Memory {
 /// # Safety
 /// Sole CPU, boot stack, kernel root active, IRQs off; every user root is inactive.
 pub(super) unsafe fn process(session: &mut Session, frames: &mut Frames<'_>) {
-    // SAFETY: Queue discards never published a mapping; same boot-stack custody.
+    // SAFETY: Queue discards never published a mapping; same boot-stack ownership.
     unsafe {
         if session.ipc.memory_retirement_pending() || session.memory.escrow_active {
             let start = timing::start();
@@ -113,7 +113,7 @@ pub(super) unsafe fn process(session: &mut Session, frames: &mut Frames<'_>) {
             session.tasks[slot].report.memory.deferred_calls += 1;
         }
         let start = timing::start();
-        // SAFETY: Same machine and ownership obligations as process.
+        // SAFETY: Same machine and ownership requirements as process.
         let result = unsafe {
             if call[0] == abi::MEMORY_ALLOCATE {
                 allocation::step(session, frames, slot, call[1] as usize)
@@ -155,9 +155,9 @@ unsafe fn dispatch(
         abi::MEMORY_SHARE_MUTABLE => session.memory.model.share_mutable(slot, first).map(|_| 0),
         // SAFETY: Inactive roots and retained backing; only producer gets writes.
         abi::MEMORY_MAP_SHARED => unsafe { objects::map_kind(session, slot, first, true) },
-        // SAFETY: Caller provides exclusive inactive roots and frame custody.
+        // SAFETY: Caller provides exclusive inactive roots and frame ownership.
         abi::MEMORY_SEAL => unsafe { sharing::seal(session, slot, first, second) },
-        // SAFETY: Caller provides exclusive inactive roots and frame custody.
+        // SAFETY: Caller provides exclusive inactive roots and frame ownership.
         abi::MEMORY_MAP => unsafe { sharing::map(session, slot, first, second) },
         // SAFETY: Exclusive inactive roots and retained backing, as for the legacy operations.
         abi::MEMORY_FREEZE => unsafe { objects::freeze(session, slot, first) },

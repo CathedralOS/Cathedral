@@ -16,7 +16,7 @@ pub(super) unsafe fn freeze(session: &mut Session, task: usize, name: u64) -> Re
     Ok(0)
 }
 pub(super) unsafe fn map(session: &mut Session, task: usize, name: u64) -> Result<u64, u64> {
-    // SAFETY: Same inactive-root custody; immutable backing only.
+    // SAFETY: Same inactive-root ownership; immutable backing only.
     unsafe { map_kind(session, task, name, false) }
 }
 pub(super) unsafe fn map_kind(

@@ -1,5 +1,5 @@
 //! Startup-only owner control. Called after source validation and initialization.
-//! Flush readiness until the owner closes, then release all bootstrap custody;
+//! Flush readiness until the owner closes, then release all bootstrap handles;
 //! the independent source connection continues without a control-polling loop.
 use cathedral_kernel_contracts::user as abi;
 use cathedral_platform_contracts::input;
@@ -42,9 +42,9 @@ pub fn serve() -> Result<(), Error> {
         }
     }
     drop(server);
-    // Shared custody already closes these once setup starts. Close only any
-    // still-live raw endpoints if the owner never initiated setup; no allocation
-    // occurs between dropping that custody and this best-effort cleanup.
+    // Shared-connection teardown already closes these once setup starts. Close only
+    // any still-live raw endpoints if the owner never initiated setup; no allocation
+    // occurs between dropping the server and this best-effort cleanup.
     bootstrap.0.close().ok();
     bootstrap.1.close().ok();
     cathedral_user_runtime::write(b"Cathedral input: startup control retired\n")?;

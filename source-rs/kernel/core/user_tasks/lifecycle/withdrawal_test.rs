@@ -14,8 +14,8 @@ const LAUNCHES: usize = TASKS - 2; // Initial owner and unrelated survivor.
 const GROUP: usize = abi::MAX_SPAWN_LOANS + 1;
 
 /// # Safety
-/// Sole boot CPU, IRQs masked, live kernel layout, initialized heap and exclusive
-/// frame custody. Fixture roots never execute; output cannot suspend.
+/// Sole boot CPU, IRQs masked, live kernel layout, initialized heap, and exclusive
+/// frame ownership. Fixture roots never execute; output cannot suspend.
 pub unsafe fn exercise(
     frames: &mut FrameAllocator,
     layout: &arch::BootLayout,

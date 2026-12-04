@@ -1,4 +1,4 @@
-//! Adapt physical-frame custody to x86 page tables. Ownership remains with core.
+//! Adapt core-owned physical frames to x86 page tables. Ownership remains with core.
 use crate::{FrameSource, MemoryError};
 use ::x86_64::{
     PhysAddr, VirtAddr,

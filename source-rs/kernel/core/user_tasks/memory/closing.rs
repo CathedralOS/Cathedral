@@ -111,7 +111,7 @@ pub(super) unsafe fn close(session: &mut Session, slot: usize, frames: &mut Fram
     let mut cursor = Closing::default();
     loop {
         let before = frames.allocated();
-        // SAFETY: Synchronous test wrapper with the same inactive-root custody.
+        // SAFETY: Synchronous test wrapper with the same inactive-root ownership.
         let done = unsafe { step(session, slot, frames, &mut cursor) };
         assert!(before - frames.allocated() <= super::retirement::FRAME_BATCH);
         if done {

@@ -20,10 +20,10 @@ data KernelMemoryResult {
     extracted: u64;
 }
 
-// The input is the real retained firmware allocation, never an address-created
-// substitute. Ready must encode the value before lending its resident storage;
-// rejection returns the original vacant allocation and unconsumed value.
-// Neither branch drops the allocation's unused tail.
+// Takes the real firmware allocation, never one fabricated from a raw address.
+// Ready writes the value before lending out the initialized storage; rejection
+// returns the original vacant allocation and unconsumed value. Neither branch
+// drops the allocation's unused tail.
 machine exercise(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant) -> KernelMemoryResult
 reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
 {
@@ -60,9 +60,9 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::Acces
     }
 }
 
-// Exercise empty, interior and exhausted partitions on the real allocation
-// before accessing it. Reconstructed geometry must retain the original backing
-// through checked common-root ancestry, not through a fresh provider grant.
+// Test empty, interior, and full splits on the real allocation before accessing
+// it. Merging the halves back must preserve the original backing through their
+// checked shared root, not by minting a fresh provider grant.
 machine reunite_partition(
     storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, requested: u64
 ) -> |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
@@ -74,8 +74,8 @@ ensures result.base == storage.base,
     |extent|::merge_vacant_extents(parts.taken, parts.rest)
 }
 
-// Keep the mutation across a helper boundary. The view ends before whole-value
-// extraction; ending this loan alone cannot turn resident content into vacancy.
+// Perform the write in a separate helper. The mutable view ends before the value
+// is moved out; ending the borrow alone does not mark the storage vacant.
 machine overwrite(
     view: @mutable |word_access|::KernelWordView, replacement: u64
 ) -> KernelMemoryObservation {
@@ -85,11 +85,10 @@ machine overwrite(
     KernelMemoryObservation { initial: initial, updated: updated }
 }
 
-// Preserve all descendants, including rejected initialization paths and any
-// allocation unexpectedly returned by the exhaustion probe. A failed runtime
-// oracle must not discard that allocation's linear custody.
-// This boot witness does not merge independently received formal roots: the
-// allocator's modular return/reset contract is a separate owner decision.
+// Keep every split child extent alive, including on rejected initialization and
+// if the exhaustion check unexpectedly returns an allocation. A failed runtime
+// check must not drop an owned extent. This boot test does not merge separate
+// top-level roots; the allocator's return/reset contract is decided separately.
 data KernelAllocationProbe {
     attempt: |bump|::Attempt;
     preserved: bool;
@@ -112,8 +111,8 @@ machine allocation_exhausted(attempt: @|bump|::Attempt) -> bool {
 
 // Initialize two disjoint children concurrently, mutate each through the same
 // ordinary placement path, and read the first again after mutating the second.
-// A wrong alias, lost borrow restoration or native address calculation cannot
-// pass merely by returning the requested scalar lengths.
+// A broken alias, lost borrow restoration, or bad native address math cannot
+// pass merely by returning the requested lengths.
 machine exercise_pair(storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant) -> KernelMemoryPair
 requires storage.length >= 16
 reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
@@ -122,9 +121,9 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::Acces
     let mutable strategy: |bump|::Bump = |bump|::open(storage);
     let first: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |bump|::allocate(@mutable strategy, 8, available);
     let second: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |bump|::allocate(@mutable strategy, 8, available - 8);
-    // The original capacity exceeds the residual by sixteen bytes. Observe
-    // rejection and unchanged geometry without using the observation to grant
-    // custody or to establish another allocation's static capacity premise.
+    // The original capacity is 16 bytes larger than what remains. Check that the
+    // request fails and leaves the remaining slice unchanged; this runtime check
+    // neither grants ownership nor proves capacity for any other allocation.
     let residual_base: address = strategy.tail.base;
     let residual_length: u64 = strategy.tail.length;
     let residual_capacity: u64 = strategy.remaining;

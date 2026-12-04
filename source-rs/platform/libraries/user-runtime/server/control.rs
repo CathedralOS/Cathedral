@@ -25,7 +25,7 @@ impl Server {
     }
     /// Retire failed owner control while continuing independent service work.
     /// Requires a clock grant for the multiplexed wait path. Typed-reply errors
-    /// still preserve and report attachment custody; only plain abandoned replies
+    /// still preserve and report attachment ownership; only plain abandoned replies
     /// are discarded. Caller-owned wait errors are never swallowed.
     pub fn isolate_control_failures(&mut self) {
         self.control_isolated = true;

@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 const BASE: u16 = 0x2f8;
 static PENDING: AtomicBool = AtomicBool::new(false);
 
-// All routines require sole-CPU custody with interrupts disabled.
+// All routines require exclusive sole-CPU ownership with interrupts disabled.
 pub(in crate::board) unsafe fn read(offset: u16) -> u8 {
     // SAFETY: Board facade checked offset < 8 and caller owns COM2.
     unsafe { in8(BASE + offset) }
@@ -29,7 +29,7 @@ unsafe fn mask(masked: bool) {
     }
 }
 pub(in crate::board) unsafe fn reset() {
-    // SAFETY: No driver can resume while custody is being reset.
+    // SAFETY: No driver can resume while device ownership is being reset.
     unsafe {
         mask(true);
         out8(BASE + 3, 3); // Clear DLAB before touching interrupt enable.

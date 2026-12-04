@@ -1,5 +1,5 @@
 //! AArch64 inactive translations; regions batches ordinary RAM permission/removal edits.
-//! Core owns frame custody and virtual layout.
+//! Core owns physical frames and virtual layout.
 use super::super::memory::tables;
 use crate::{
     BootLayout, FrameSource, ImageRange, MemoryError,
@@ -45,7 +45,7 @@ impl UserMappings {
     }
     /// ARM64 borrows its permanent supervisor branch in create; no leaf copy is needed.
     /// # Safety
-    /// Same private inactive root and permanent boot-branch custody as create.
+    /// Same private inactive root and permanent boot-branch ownership as create.
     pub unsafe fn prepare_kernel(
         &mut self,
         _frames: &mut impl FrameSource,
@@ -119,7 +119,7 @@ impl UserMappings {
         }
     }
     /// # Safety
-    /// Same inactive-tree custody; caller exclusively owns the reserved device aperture.
+    /// Same inactive-tree ownership; caller exclusively owns the reserved device aperture.
     pub unsafe fn map_framebuffer(
         &mut self,
         _fb: cathedral_kernel_contracts::framebuffer::Framebuffer,

@@ -8,7 +8,7 @@ impl UserMappings {
     /// parent and leaf unchanged; this operation never allocates tables.
     /// # Safety
     /// Exclusive inactive owned tree, IRQs off; valid user VA range and retained
-    /// ordinary RAM backing. Writable mappings require exclusive producer custody.
+    /// ordinary RAM backing. Writable mappings require exclusive producer ownership.
     /// Reserved ancestors must already permit user access.
     pub unsafe fn map_pages(
         &mut self,
