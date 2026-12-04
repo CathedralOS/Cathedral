@@ -137,10 +137,9 @@ it at the display root, and F5 keeps the Rust host until it reaches parity.
 The shared Omega [process runtime](../../source/platform/libraries/user-runtime/README.md)
 provides independent service connections, async accept, sealed request backing,
 exact reply tickets, and multiplexed parking. Providers pick their own client
-limits and dispatch rules; the runtime imports no stock matrix code. Both the
-independent Rust `distribution/lab/matrix-composition/matrix` program and the
+limits and dispatch rules; the runtime imports no stock matrix code. The
 standalone [Omega matrix program](../../source/distribution/lab/matrix-composition/README.md)
-use this runtime and [World](../../source/platform/libraries/matrix/world/README.md)
+uses this runtime and [World](../../source/platform/libraries/matrix/world/README.md)
 under `platform/libraries/matrix/world/` to run three local peers without stock
 distribution imports. The Omega proof also accepts a parent broker and narrows
 its view and input to three peers (its synchronous upstream refresh tests the

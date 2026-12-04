@@ -24,11 +24,11 @@ ignores only BAD_HANDLE for its already-closed, never-reused endpoint names. Sto
 matrix keeps its own explicit cleanup.
 
 The [stock admission coordinator](../../../../../distribution/matrix/service/children/admission.rs)
-uses this helper for template, catalogue, and stored-object launches. The
-[independent matrix](../../../../../distribution/lab/matrix-composition/matrix/children.rs)
-uses three launch loans with no stock policy; its QEMU test checks busy-spawn rollback,
-partial-channel rollback, replacement, and subtree cleanup (control-connect failure
-cleanup is kept from stock but not separately fault-injected there).
+uses this helper for template, catalogue, and stored-object launches. The standalone
+[independent Omega matrix](../../../../../../source/distribution/lab/matrix-composition/README.md)
+implements the same brokered admission pattern in Omega using three launch loans with no
+stock policy; its QEMU test checks busy-spawn rollback, partial-channel rollback,
+replacement, and subtree cleanup.
 
 `spawn_brokered` installs only the request/reply pair; remaining child endpoints and a
 notification wait right stay in `services::Offer` until acquired or cleaned up, while

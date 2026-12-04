@@ -48,7 +48,7 @@ class DevelopmentOracleTests(unittest.TestCase):
                     patch('sys.argv', ['dev.py', 'test']):
                 dev.main()
                 calls = [call.args[0] for call in run.call_args_list]
-                self.assertEqual(calls[0], [compiler, 'run', 'build.omg'])
+                self.assertEqual(calls[0], [compiler, 'run', '--psi-work-budget', '200000000', 'build.omg'])
                 project = dev.PROJECTS['headless_test']
                 native = Path(calls[1][3])
                 self.assertEqual(calls[1], [compiler, 'build', '--build-dir', str(native), str(project / 'build.omg')])
