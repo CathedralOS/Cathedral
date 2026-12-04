@@ -78,6 +78,16 @@ cathedral_kernel_gate:
     .quad cathedral_spawn_result
     .quad cathedral_task_cancel_begin
     .quad cathedral_task_try_wait
+    .quad cathedral_keyboard_read
+    .quad cathedral_keyboard_write
+    .quad cathedral_keyboard_read_until
+    .quad cathedral_input_virtual_pointer
+    .quad cathedral_display_info
+    .quad cathedral_display_write_row
+    .quad cathedral_display_read_pixel
+    .quad cathedral_disk_register_read
+    .quad cathedral_disk_register_write
+    .quad cathedral_disk_transfer
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -826,3 +836,179 @@ cathedral_task_try_wait:
     mov edx, 40
     int 0x80
     finish_buffer 1
+
+cathedral_keyboard_read:
+    mov eax, 17                      // KEYBOARD_READ
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    ret
+cathedral_keyboard_write:
+    mov eax, 18                      // KEYBOARD_WRITE
+    xor edx, edx
+    int 0x80
+    ret
+cathedral_keyboard_read_until:
+    mov eax, 20                      // KEYBOARD_READ_UNTIL
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    ret
+cathedral_input_virtual_pointer:
+    push rbp
+    mov rbp, rsp
+    push r12
+    sub rsp, 128
+    and rsp, -64
+    mov r12, rdx                     // caller reply [u32; 4]
+    mov qword ptr [rsp], 0
+    mov qword ptr [rsp + 8], 0
+    mov eax, 70                      // INPUT_VIRTUAL_POINTER
+    mov rdx, rsp
+    int 0x80
+    mov r8, qword ptr [rsp]
+    mov r9, qword ptr [rsp + 8]
+    mov qword ptr [r12], r8
+    mov qword ptr [r12 + 8], r9
+    mov r12, qword ptr [rbp - 8]
+    mov rsp, rbp
+    pop rbp
+    ret
+
+cathedral_display_info:
+    push rbp
+    mov rbp, rsp
+    push r12
+    sub rsp, 128
+    and rsp, -64
+    mov r12, rdi
+    mov eax, 16                      // DISPLAY_INFO
+    mov rdi, rsp
+    mov esi, 48
+    xor edx, edx
+    int 0x80
+    mov rsi, rsp
+    mov rdi, r12
+    mov ecx, 6
+    rep movsq
+    mov r12, qword ptr [rbp - 8]
+    mov rsp, rbp
+    pop rbp
+    ret
+cathedral_display_write_row:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 128
+    and rsp, -64
+    mov r8, rdi                      // byte_offset
+    mov r9, rsi                      // pixels_ptr
+    mov r10, rdx                     // count
+    test r10, r10
+    jz .Ldisp_ok
+    cmp r10, 512
+    ja .Ldisp_invalid
+    test r8, 3
+    jnz .Ldisp_invalid
+    mov eax, 16                      // DISPLAY_INFO
+    mov rdi, rsp
+    mov esi, 48
+    xor edx, edx
+    int 0x80
+    test rax, rax
+    js .Ldisp_done
+    mov r11, qword ptr [rsp]         // framebuffer base
+    mov rax, qword ptr [rsp + 8]     // framebuffer bytes
+    mov rcx, r10
+    shl rcx, 2                       // byte_count = count * 4
+    add rcx, r8
+    jc .Ldisp_invalid
+    cmp rcx, rax
+    ja .Ldisp_invalid
+    lea rdi, [r11 + r8]
+    mov rsi, r9
+    mov rcx, r10
+    rep movsd
+.Ldisp_ok:
+    xor eax, eax
+    jmp .Ldisp_done
+.Ldisp_invalid:
+    mov rax, -22                     // INVALID_ARGUMENT
+.Ldisp_done:
+    mov rsp, rbp
+    pop rbp
+    ret
+cathedral_display_read_pixel:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 128
+    and rsp, -64
+    mov r8, rdi                      // byte_offset
+    test r8, 3
+    jnz .Ldisp_read_invalid
+    mov eax, 16                      // DISPLAY_INFO
+    mov rdi, rsp
+    mov esi, 48
+    xor edx, edx
+    int 0x80
+    test rax, rax
+    js .Ldisp_read_done
+    mov r11, qword ptr [rsp]         // framebuffer base
+    mov rcx, qword ptr [rsp + 8]     // framebuffer bytes
+    mov rdx, r8
+    add rdx, 4
+    jc .Ldisp_read_invalid
+    cmp rdx, rcx
+    ja .Ldisp_read_invalid
+    mov eax, dword ptr [r11 + r8]    // zero-extended 32-bit pixel
+    jmp .Ldisp_read_done
+.Ldisp_read_invalid:
+    mov rax, -22                     // INVALID_ARGUMENT
+.Ldisp_read_done:
+    mov rsp, rbp
+    pop rbp
+    ret
+
+cathedral_disk_register_read:
+    mov eax, 24                      // DISK_REGISTER_READ
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    ret
+cathedral_disk_register_write:
+    mov eax, 25                      // DISK_REGISTER_WRITE
+    xor edx, edx
+    int 0x80
+    ret
+cathedral_disk_transfer:
+    push rbp
+    mov rbp, rsp
+    push r12
+    sub rsp, 1024
+    and rsp, -512
+    mov r12, rdi                     // caller [u8; 512]
+    mov r8, rsi                      // write flag
+    test r8, r8
+    jz .Ldisk_call
+    mov rsi, r12
+    mov rdi, rsp
+    mov ecx, 64
+    rep movsq
+.Ldisk_call:
+    mov eax, 26                      // DISK_TRANSFER
+    mov rdi, rsp
+    mov rsi, r8
+    mov edx, 512
+    int 0x80
+    test rax, rax
+    js .Ldisk_done
+    test r8, r8
+    jnz .Ldisk_done
+    mov rsi, rsp
+    mov rdi, r12
+    mov ecx, 64
+    rep movsq
+.Ldisk_done:
+    mov r12, qword ptr [rbp - 8]
+    mov rsp, rbp
+    pop rbp
+    ret

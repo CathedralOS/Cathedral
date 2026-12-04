@@ -96,7 +96,12 @@ def run(source, selected):
                     initial['features'].append('bootstrap-' + mode)
                 if repeat:
                     initial['features'].append('bootstrap-repeat')
-                composition['startup']['launches'][index].setdefault('features', []).append('bootstrap-probes')
+                launch = composition['startup']['launches'][index]
+                if launch.get('package') == 'cathedral-input-service':
+                    import probe_programs
+                    probe_programs.input_service(launch, 'bootstrap-probes')
+                else:
+                    launch.setdefault('features', []).append('bootstrap-probes')
                 profile = folder / 'bootstrap-check.json'
                 profile.write_text(json.dumps(composition, indent=2), encoding='utf-8')
                 subprocess.run([sys.executable, str(Path(__file__).with_name('run.py')), '--release', '--build-only',
