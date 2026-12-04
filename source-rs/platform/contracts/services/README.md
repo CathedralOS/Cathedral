@@ -1,220 +1,178 @@
 # Scoped Matrix connection and service acquisition
 
-Start at [services.rs](services.rs) for the bounded acquisition protocol and
-[tests.rs](tests.rs) for request ceilings and version/shape validation.
-The executable-side reading path is [runtime acquisition](../../libraries/user-runtime/services/services.rs),
-then [retained endpoint custody](../../libraries/user-runtime/services/offer.rs).
-The stock provider authenticates requests in
+Start at [services.rs](services.rs) for the acquisition protocol and [tests.rs](tests.rs)
+for request limits and version/shape checks. On the app side, read
+[runtime acquisition](../../libraries/user-runtime/services/services.rs) and
+[retained endpoint custody](../../libraries/user-runtime/services/offer.rs). The stock
+provider authenticates requests in
 [children/services.rs](../../../distribution/matrix/service/children/services.rs).
 
-The accepted [coordination and IPC contract](../../../../wiki/spec/communication/ipc.md)
-adds a supported coordination service for the shipped OS/default matrix and
-protocol-controlled shared memory. This Rust broker implements interaction,
-storage, explicitly offered input production and capture; coordination identifiers, matching, introductions and
-shared writable mailbox custody have not been implemented here.
+The [coordination and IPC contract](../../../../wiki/spec/communication/ipc.md) adds a
+coordination service for the shipped OS/default matrix and protocol-controlled shared
+memory. This Rust broker implements interaction, storage, explicit input production, and
+capture; coordination IDs, matching, introductions, and shared writable mailboxes are
+not implemented yet.
 
 ## Contract
 
-A program declares required and optional imports. Its owner resolves them against
-its own offered authority before launch. A declaration requests authority; it
-cannot confer it. Missing/incompatible required imports refuse launch. Optional
-imports may remain absent. Launch authorizes one scoped Matrix connection.
-The accepted [bootstrap contract](../../../../wiki/spec/execution/components_and_matrices.md#scoped-application-bootstrap)
-now requires launch-provisioned connector backing and notification rights, retrieved
-through a current-process syscall, without broker arguments
-in main or a reserved prefix in application argument bytes. Repeated access denotes
-the same logical connection; the library coordinates its requests rather than
-allocating another connection. This is a migration requirement, not implemented
-by the startup-endpoint mechanism documented below.
+A program declares required and optional imports; its owner matches them against its
+offers before launch. Declarations request rights without granting them: missing or
+incompatible required imports block launch, while optional imports stay absent. Launch
+grants one scoped Matrix connection. The
+[bootstrap contract](../../../../wiki/spec/execution/components_and_matrices.md#scoped-application-bootstrap)
+requires launch-provisioned connector backing and notifications retrieved by a
+current-process syscall, with no broker arguments in main or reserved argument prefixes;
+repeated lookups return the same logical connection. That migration is not yet
+implemented by the startup-endpoint path below.
 
-The Matrix connection is the app-facing environment interface; broker is its
-import-resolution role. The parent/provider must provision first-allocator
-communication without asking the child to allocate before it has an allocator.
-The [accepted connection contract](../../../../wiki/spec/communication/ipc.md#matrix-access-and-connection-setup)
-requires funded, recipient-bound offers for exact backing and any required
-notification rights, complete acquisition before usable publication, and bounded pending custody with
-acceptance/cancellation races resolved. The standard Matrix acquisition protocol
-does not impose a common transport on every service. Services select their own
-layout/access protocol; one-shot immutable backing and one-way streams need no
-ring header or reply buffer. Existing wire versions below are implementation
-evidence, not the final syscall/API or proof of this complete bootstrap path.
+The Matrix connection is the app's environment interface, and the broker resolves its
+imports. The parent must provision first-allocator communication so the child never has
+to allocate before having an allocator. The
+[accepted connection contract](../../../../wiki/spec/communication/ipc.md#matrix-access-and-connection-setup)
+requires funded, recipient-bound offers for backing and notifications, full acquisition
+before publication, and bounded pending state with accept/cancel races resolved. It does
+not force one transport on every service—one-shot immutable buffers and one-way streams
+need no ring header or reply buffer. The wire versions below are working evidence, not
+the final syscall/API.
 
-The owner selects the caller's offer from the receiving endpoint and its live
-incarnation. No PID, sibling number, realm, requested scope or claimed manifest
-in request bytes can select or widen that offer. The broker is local to this
-matrix, not a global registry. An acquired service can point at a matrix mediator;
-acquisition must never bypass the mediation or revocation its owner requires.
+The owner selects the caller's offer solely from the receiving endpoint and live
+instance. No PID, sibling index, realm, scope, or claimed manifest in payload bytes can
+widen it. The broker is local to one matrix, never a global registry, and acquisition
+must never bypass owner mediation or revocation.
 
-Acquisition returns explicit service connections. Ordinary operations use those
-connections directly; there is no broker round trip for every operation.
-Programs may cache their bindings. Binding availability at launch does not promise
-provider health or perpetual authority: operations can still fail after revocation
-or provider death. Required compatibility is checked before launch, not an excuse
-to omit operation errors.
+Acquisition returns direct service connections so ordinary calls avoid extra broker
+hops. Programs may cache bindings, but launch-time availability does not promise
+provider liveness or permanent rights: calls can still fail after revocation or provider
+exit. Pre-launch version checks never remove the need to handle runtime errors.
 
-Bootstrap and individual service protocols have separate versions. Adding a
-service does not require changing the app entry shape. Service policy stays in
-the broker; the kernel's bootstrap lookup is not a service-name lookup.
-The Rust transport below is a bounded experimental version, not a frozen ABI or a
-claim that every driver and initial boot process already enters this way. Early
-processes that establish brokers still require explicit kernel-supplied grants.
+Bootstrap and service protocols version independently, so adding a service never changes
+app entry signatures. Service policy stays in the broker; kernel bootstrap lookup is not
+a service-name lookup. This Rust transport is an experimental version, not a frozen ABI,
+and early boot processes that set up brokers still need explicit kernel grants.
 
 ## Rust bootstrap version 2
 
-`service_bootstrap!` emits the import record `CTHIMP03`, including resource
-ceilings. `CTHIMP02` also selects broker startup; `CTHIMP05` adds required resource
-profiles for installed matrices. All use the declarations
-documented in [imports](../imports/README.md), instead of the old
-three/five-endpoint bundle. The sealed image determines this choice. Supported
-positional records and undeclared fixture images keep their documented startup
-behavior; the retired `CTHIMP04` profile is rejected. Kernel
-admission never interprets either platform record.
+`service_bootstrap!` writes `CTHIMP03` (imports plus resource caps); `CTHIMP02` also
+selects broker startup; `CTHIMP05` adds required resource minimums for installed
+matrices. All follow [imports](../imports/README.md) instead of the old 3/5-endpoint
+bundle, chosen from the sealed image. Positional records and undeclared fixtures keep
+their documented startup, and retired `CTHIMP04` is rejected. Kernel admission ignores
+all of these records.
 
-The current implementation's initial environment contains two endpoints: broker request sender,
-then reply receiver. Together these are one logical connection. Existing kernel
-owner-control endpoints and profile/launch arguments remain separate mechanisms.
-`entry_with_services!` loads the environment and calls the supplied Rust main with
-`Services`; the compatibility loader also accepts legacy matrix bundles. These
-describe current evidence, not a second supported discovery route to preserve
-after migration. Replace ordinary startup endpoint discovery and its mandatory
-main wrapper with the accepted lookup path in one coherent implementation change;
-explicit privileged boot grants remain separate.
+Today's initial environment holds two endpoints—broker request sender and reply
+receiver—forming one logical connection, separate from owner-control endpoints and
+launch arguments. `entry_with_services!` loads this environment and passes `Services` to
+main (also accepting legacy matrix bundles). This is interim evidence, not a second
+discovery path to keep after migrating to the accepted lookup syscall; privileged boot
+grants stay separate.
 
-An acquisition is eight little-endian u64 words:
+An acquisition request is eight little-endian u64 words:
 
 `[ACQUIRE, bootstrap_version, contract, minimum, maximum, part, 0, 0]`
 
-A success is `[0, service_version, 0, 0, 0, 0, 0, 0]` with one typed right:
-interaction supplies a notification wait right; other services move an endpoint.
-A refusal is `[status, 0, 0, 0, 0, 0, 0, 0]` without a right. Unknown/ungranted
-contracts return UNAVAILABLE; incompatible versions return INCOMPATIBLE;
-malformed shapes return INVALID. An already-transferred part returns TAKEN.
-Neither rejection nor repeated requests allocate channels. The kernel reserves
-recipient custody before committing each handoff. Bootstrap version 1 is refused:
-its interaction acquisition expected a copied-channel receiver.
+Success returns `[0, service_version, 0, 0, 0, 0, 0, 0]` plus one typed right (a
+notification wait right for interaction, or a moved endpoint for other services). Refusal
+returns `[status, 0, 0, 0, 0, 0, 0, 0]` with no right: UNAVAILABLE for unknown/ungranted
+contracts, INCOMPATIBLE for version mismatches, INVALID for bad shapes, and TAKEN for an
+already-transferred part. Rejections and repeats allocate no channels, and the kernel
+reserves recipient space before committing each handoff. Bootstrap version 1 is refused
+because it expected a copied-channel wake receiver.
 
-The current services are interaction, storage, input production and capture, all version 1. Interaction
-part 0 delegates a notification wait right; its ordinary RPCs reuse the broker pair.
-This hint is independent of the connection's reply notification, so processing a
-reply cannot consume pending input readiness. The matrix retains signal/control
-rights; the child cannot signal or close the object. Mixed event waits observe
-readiness without consuming it; [Wake](../../libraries/user-runtime/services/wake.rs)
-consumes the hint before polling input state. Signals coalesce, not input events.
-Storage, input-production and capture parts 0 and 1 each transfer a separate request sender
-and reply receiver. All service
-channels and the wake notification are preallocated from the owner's budget at
-admission. The notification replaces one queue's object allowance; its local
-handle metadata is separately bounded. This slice delays
-handoff, not allocation or provider startup. It does not implement arbitrary
-service enumeration, dynamic grants or new permission prompts.
+Current services (all version 1) are interaction, storage, input production, and capture.
+Interaction part 0 delegates a wait-only notification while reusing the broker pair for
+RPCs, keeping input hints separate from reply notifications so reading a reply cannot
+clear a pending input wake. The matrix keeps signal/control rights, so the child cannot
+signal or close it. Mixed waits observe readiness without clearing it;
+[Wake](../../libraries/user-runtime/services/wake.rs) drains the hint before polling
+input. Signals coalesce, not input events. Storage, input-production, and capture parts
+0 and 1 each move a request sender and reply receiver. All channels and the wake
+notification are preallocated from the owner's budget at admission (the notification
+takes one queue slot plus bounded local handle metadata). This delays handoff rather than
+allocation or provider startup, and does not add service enumeration, dynamic grants, or
+permission prompts.
 
-The broker retains unsent rights until acquisition or child teardown. Successful
-handoff clears that exact retained right; notification delegation releases the
-broker's source wait copy once receiver custody commits. Failure before publication
-preserves it. Teardown closes
-untransferred rights too, including when the child exits halfway through acquiring
-a pair. A failed acquisition never silently mints another connection. The owner
-keeps input hints in its local state until wait-right handoff, then signals the
-notification. Teardown closes its object and releases the owner's signal/control
-rights. Positional startup compositions retain an explicit copied-wake adapter;
-they do not use this acquisition protocol.
+The broker holds unsent rights until acquisition or child exit. Successful handoff
+clears that slot (and drops the broker's source wait copy for notifications once
+escrowed); pre-publish failure keeps it. Child exit closes any unacquired rights, even
+mid-pair. Failed acquisition never mints a new connection. The owner buffers input hints
+until wait-right handoff, then signals the notification, and closes it on teardown.
+Positional setups keep a copied-wake adapter and do not use this protocol.
 
-The stock version requires interaction and separate storage streams. It preserves
-the child's existing realm binding, parent mediation and provider checks. The
-remaining stock configuration and recovery choices are distribution policy.
-Other bootstrap shapes can be introduced without making the kernel understand
+Stock mode requires interaction and separate storage streams, keeping realm bindings,
+parent mediation, and provider checks intact; configuration and recovery remain
+distribution policy. Other bootstrap formats can be added without teaching the kernel
 service names.
 
 ## Explicit input production
 
-`INPUT_PRODUCER` requires both a sealed manifest declaration and an explicit owner
-offer. `imports::ALL` remains the ordinary interaction/storage default;
-`SUPPORTED` names the recognized mask, not a recommended grant. Legacy positional
-startup cannot supply this service: a required declaration refuses launch and an
-optional declaration remains absent.
+`INPUT_PRODUCER` requires both a sealed manifest entry and an owner offer. `imports::ALL`
+remains the interaction/storage default; `SUPPORTED` lists recognized bits without
+granting them. Positional startup cannot supply it (required refuses launch; optional
+stays absent).
 
-The stock broker attempts a grant at first acquisition: two channel slots, one
-private focus group and click-to-focus permission. This is stock distribution
-policy; the platform mechanism supports separately selected quotas and rights.
-Nested hosts negotiate upstream capacity before committing the grant. BUSY or
-NO_MEMORY refuses acquisition without transferring an endpoint; declaring even
-a required service does not guarantee runtime capacity. No grant silently evicts
-existing channels to make room.
+The stock broker attempts a grant on first acquisition: two channels, one private focus
+group, and click-to-focus permission (stock policy; the library supports custom quotas).
+Nested hosts negotiate upstream capacity first. BUSY or NO_MEMORY refuses without moving
+an endpoint—even a required import never guarantees runtime capacity or evicts existing
+channels.
 
-The [producer receiver](../../../distribution/matrix/service/children/producer.rs)
-authenticates the installed endpoint incarnation and admits only `PRODUCER_INFO`,
-`PRODUCER_POINTER`, `PRODUCER_KEY`, `PRODUCER_DESCRIBE` and `PRODUCER_RELEASE`.
-Descriptions are immutable bounded hints for the caller's own channel ordinals,
-published before delivery; they grant no extra input or observation authority. Interaction, storage,
-registration and owner commands on that pair are denied; production on the app's
-ordinary interaction pair is denied when it has this separate service. Before
-both endpoints have transferred, early producer traffic is discarded without a
-reply or input mutation, keeping the retained reply receiver empty for transfer.
+The [producer receiver](../../../distribution/matrix/service/children/producer.rs) checks
+the endpoint instance and accepts only `PRODUCER_INFO`, `PRODUCER_POINTER`,
+`PRODUCER_KEY`, `PRODUCER_DESCRIBE`, and `PRODUCER_RELEASE`. Descriptions are immutable
+hints for the caller's own channels sent before delivery and grant no extra rights.
+Interaction, storage, registration, and owner calls fail on this pair, and production
+fails on the interaction pair. Before both ends transfer, early traffic is dropped
+without replying or mutating input so the held reply receiver stays empty for handoff.
 
-Closing the producer connection retires its grant and closes any still-retained
-partner without stopping the app. App teardown also reclaims interrupted
-acquisitions. View invalidation, release and owner revoke end the grant; the current
-broker does not automatically regrant or recreate an acquired pair. Cached
-connections therefore do not promise continued authority after a resize/rebind.
+Closing the producer stream retires its grant and closes any unacquired partner without
+stopping the app; app exit cleans up partial transfers. View invalidation, release, or
+owner revocation ends the grant without automatic regrant, so cached handles never
+promise authority across a resize or rebind.
 
 ## Client discipline and proof
 
-Acquisition is synchronous and must be serialized with interaction RPCs because
-they share a reply stream. Omega hosts and Split select shared transport through
+Acquisition runs synchronously and serializes with interaction RPCs on the shared reply
+stream. Omega hosts and Split use shared transport via
 [Services](../../libraries/user-runtime/services/services.rs); its
-[transport owner](../../libraries/user-runtime/services/transport.rs) retains the
-same request sequence across both operation kinds. Acquiring optional storage
-later does not create a second client over that pair. Moved endpoint replies are
-explicitly accepted, and interaction acquisition accepts only notification replies;
-ordinary interaction replies reject unexpected rights. Remaining
-copied consumers opt in separately; failure never switches transports.
-The runtime caches successful bindings and absent storage/production. A complete refusal, including
-capacity refusal, leaves the broker usable. It closes an ambiguously failed broker
-connection rather than consuming a late endpoint reply as an interaction reply.
-The cache does not revive closed/revoked handles; callers still handle operation
-errors. Storage transfer has two wire steps; failure after the first closes that
-received endpoint and teardown reclaims whatever remains at the broker.
-Input-production transfer follows the same two-step custody rule.
+[transport owner](../../libraries/user-runtime/services/transport.rs) keeps one request
+sequence across both. Acquiring optional storage later reuses that client. Acquisition
+accepts moved endpoints (or notifications for interaction), while ordinary interaction
+rejects unexpected rights. Copied clients opt in separately and never fall back on
+failure. The runtime caches acquired bindings and absent optional services; clean
+refusals leave the broker usable, while ambiguous failures close it so a late endpoint
+reply cannot corrupt an interaction call. Caching never revives closed or revoked
+handles. Two-step transfers (storage, input production) close the first endpoint if the
+second fails, and teardown frees whatever stayed in the broker.
 
-`Services` is the ordinary one-call binding. A caller choosing a larger negotiated
-window uses `ServiceBindings<WIDTH>` from the start; acquisition itself still runs
-serially. `into_shared_transport` consumes the bindings and transfers that same
-pipeline into the caller's event loop, preserving its request IDs and negotiated
-window. Previously returned service rights remain caller-owned. The stock matrix
-uses this with width two: acquire its wait right and storage pair, then move the
-broker into its existing input/presentation dispatcher. It does not reconnect or
-reset correlation after acquisition. Installed stock matrices declare broker
-startup; positional bundles remain only in explicitly wired fixture compositions.
+`Services` uses a one-call window; callers needing more start with
+`ServiceBindings<WIDTH>` (acquisition itself remains serial). `into_shared_transport`
+moves that pipeline into the caller's event loop with its request IDs and window intact
+while prior service handles stay caller-owned. The stock matrix uses width two: it
+acquires its wake right and storage pair, then moves the broker into its
+input/presentation dispatcher without reconnecting. Installed stock matrices use broker
+startup; positional bundles remain only in hand-wired fixtures.
 
 [The independent matrix proof](../../../distribution/lab/matrix-composition/README.md)
-exercises acquisition, refusal, repeat requests, replacement and interrupted
-handoffs. Its storage endpoints test custody only, not a filesystem. Notes and
-Colors use the actual broker and scoped persistent storage in F5.
-`desktop_test.py --service-imports undeclared` and `--service-imports incompatible`
-use disposable Notes manifest variants: Notes remains editable without storage,
-dirty-close protection works, and Colors retains independent persistence across
-cold reboot. No saved interactive media or compiled source image is modified.
+tests acquisition, refusal, repeats, replacement, and interrupted handoffs (its storage
+endpoints test transfer only). Notes and Colors run the real broker and storage in F5.
+`desktop_test.py --service-imports undeclared` and `--service-imports incompatible` test
+disposable Notes manifests without storage while Colors persists across cold reboot.
 
-`desktop_test.py --input-producer complete`, `partial` and `denied` use disposable
-Notes and stock-policy feature builds. They exercise isolated operations and
-closure, interrupted acquisition with concurrent capacity refusal, or an absent
-owner offer. Normal editing, repeated close/relaunch and cold persistence continue
-through the same desktop workflow. These probes do not add a visible synthetic
-cursor or grant production to any default installed app.
+`desktop_test.py --input-producer complete`, `partial`, and `denied` test disposable
+Notes and stock builds for isolated production, interrupted handoff with capacity
+refusal, and absent offers, followed by normal editing, relaunch, and cold persistence.
+They add no visible cursor and give no production rights to default installed apps.
 
 ## Explicit capture
 
-`CAPTURE` is separately declared and offered; `ALL` does not include it. Its two
-parts transfer a request sender and reply receiver. This grants access to the
-owner-selected capture scope, not a way to name arbitrary processes or images.
-The [capture wire](../capture.rs) defines INFO, BEGIN, TAKE and CANCEL. A successful
-TAKE transfers only sealed, already-masked backing. Pending/expired/refused replies
-have no attachment. A successful transfer consumes the result; queue pressure
-retains the same funded image. The source, crop and masks are provider policy and
-cannot be replaced through request fields.
+`CAPTURE` is declared and offered separately (`ALL` excludes it). Its two parts transfer
+a request sender and reply receiver for the owner's chosen capture scope, never letting
+clients name arbitrary processes or images. [capture.rs](../capture.rs) defines INFO,
+BEGIN, TAKE, and CANCEL. Successful TAKE transfers sealed, pre-masked backing and
+consumes the result (queue pressure keeps the funded image); pending, expired, or
+refused replies attach nothing. Source, crop, and masks are fixed by the provider.
 
-The installed [Split provider](../../../distribution/applications/split/session/capture/capture.rs)
-selects one Notes leaf and fixed mask. Its [viewer](../../../../source/distribution/applications/capture-demo/native/main.omg)
+[Split](../../../distribution/applications/split/session/capture/capture.rs) captures one
+Notes leaf with a fixed mask; its [viewer](../../../../source/distribution/applications/capture-demo/native/main.omg)
 uses [capture client](../../../../source/distribution/applications/capture-demo/process/capture.omg) after acquisition.
-This is a bounded experimental service; recursive source readiness, app-published
-mask metadata, remote capture and GPU completion are not implemented here.
+Recursive readiness, app-published masks, remote capture, and GPU completion are not implemented yet.

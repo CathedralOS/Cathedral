@@ -1,31 +1,18 @@
 # Bounded publication admission
 
-This host experiment reserves request resources before payload preparation and
-keeps them charged through publication. Start at [admission.rs](admission.rs):
-create a fresh budget/queue/database, check oversized refusal, run competing
-producers, assert final accounting and verify reopened contents. Descend into
-[budget.rs](budget.rs) for reservation/return, [queue.rs](queue.rs) for ready-work
-dispatch, and [workload.rs](workload.rs) for preparation, commits and measurements.
-[tests.rs](tests.rs) checks boundaries and failure paths. `mod.rs` is wiring only.
+This host experiment reserves request capacity before preparing payloads and keeps it charged through publication. Start at [admission.rs](admission.rs): create a budget, queue, and database, verify oversized rejection, run competing producers, check final accounting, and verify reopened data. Descend into [budget.rs](budget.rs) for reservation/release, [queue.rs](queue.rs) for ready dispatch, [workload.rs](workload.rs) for preparation, commits, and metrics, and [tests.rs](tests.rs) for boundary and fault tests (`mod.rs` is wiring only).
 
-Run with the existing [stress suite](../README.md):
+Run with the [stress suite](../README.md):
 
 ```powershell
 python tools/storage-lab/engines/run.py --stress
 ```
 
-The suite adds `admission.csv`, `admission-summary.csv` and three fresh databases
-to its timestamped artifact directory. Source hashes include this folder. From
-`tools/storage-lab/`, run `cargo test --locked --features engines` and explicitly
-format-check the included body with
-`rustfmt --edition 2024 --check engines/stress/admission/admission.rs`.
+This adds `admission.csv`, `admission-summary.csv`, and three fresh databases to the timestamped artifact directory, and hashes this folder. From `tools/storage-lab/`, run `cargo test --locked --features engines` and format-check with `rustfmt --edition 2024 --check engines/stress/admission/admission.rs`.
 
 ## Charge and ownership
 
-A transaction reserves the sum of declared payload lengths plus **256 bytes per
-object**. The overhead is an experimental accounting unit, not measured heap
-overhead. Both an object count and a byte limit apply, including empty payloads.
-Length addition is checked for overflow. These are lab settings, not OS limits:
+Each transaction reserves its declared payload bytes plus **256 bytes per object** (an experimental accounting unit, not measured heap overhead). Both object-count and byte caps apply, including for empty payloads, with overflow-checked addition. Lab limits (not OS limits):
 
 | Limit | Setting |
 | --- | ---: |
@@ -36,80 +23,37 @@ Length addition is checked for overflow. These are lab settings, not OS limits:
 | Charge per atomic transaction | 128 KiB |
 | Objects per atomic transaction | 8 |
 
-In-flight means **preparing + queued + active**, rather than queued alone.
-The two producers wait for a reservation before allocating fixture bytes or
-hashing. A request owns immutable prepared bytes and the reservation. Validation
-checks prepared lengths/count against the reservation; a queue accepts reservations
-only from its own budget. Dequeue transfers ownership to the publisher without
-returning charge. Payload fields are dropped before the reservation is released.
+In-flight means **preparing + queued + active**, not queued alone. Both producers wait for a reservation before allocating or hashing. Each request owns immutable prepared bytes plus its reservation. Validation checks actual lengths and counts against the reservation, and a queue accepts reservations only from its own budget. Dequeue hands ownership to the publisher without freeing charge; payload buffers drop before the reservation returns.
 
-A reservation is returned on completion, conflict rejection, preparation failure,
-queue refusal/cancellation and engine error. Closing stops admission, wakes waiters
-and discards queued work. An active request retains its charge until its owner
-drops it. Admission and dequeue waits have a 30-second lab timeout; this does not
-interrupt an already running database commit or change its durability outcome.
+Reservations return on completion, conflict refusal, preparation error, queue refusal/cancellation, and engine error. Closing stops new reservations, wakes waiters, and drops queued items while active requests hold their charge until dropped. Wait timeouts are 30 seconds and never abort an already-running commit.
 
-The 4 MiB atomic import is rejected from its length descriptors, before payload
-allocation or hashing, with no database changes. Admission never silently converts
-it into smaller transactions. The bulk producer explicitly submits independent
-64 KiB objects in separate publications. Larger atomic operations would need a
-separately designed funded path or a clear refusal.
+The 4 MiB atomic import fails from its length descriptors before allocating or hashing, without altering the database or silently splitting into smaller transactions. The bulk producer explicitly sends independent 64 KiB objects instead; larger atomic imports would need their own funded path or explicit refusal.
 
-The budget bounds logical request contents and cardinality, not total RSS, vector
-capacity, allocator fragmentation, stacks, caches, database pages or durable space.
-Producer code is trusted in this lab and constructs exact declared lengths;
-post-preparation validation cannot undo an allocation a malicious producer already
-made. A guest implementation must admit/copy or map untrusted input against real
-backing budgets before accepting it. This is not a new kernel quota mechanism.
+This budget bounds logical payload size and count—not RSS, vector slack, fragmentation, stacks, caches, database pages, or disk space. Lab producers are trusted to allocate what they declare; a real guest service must validate, copy, or map untrusted input against real backing budgets up front. This is not a new kernel quota mechanism.
 
 ## Dispatch and authority
 
-Each of two assigned producer identities has a FIFO ready queue. When both queues
-remain nonempty, the publisher alternates; if only one is ready it proceeds without
-waiting for the other to finish preparation. A ready producer can therefore have
-at most one other producer's dispatch between its own dispatches in that condition.
-Its own earlier FIFO requests can still delay a particular request.
+Each of the two producers has a FIFO ready queue. When both are nonempty, the publisher alternates; when one is empty, the other runs without waiting. A ready producer therefore waits behind at most one turn from the other producer (its own earlier FIFO requests can still queue ahead).
 
-This is request-count fairness, not equal CPU time, IO bytes, latency, or interactive
-priority. A transaction already committing remains non-preemptible by this queue.
-The transaction cap bounds admitted content size, not engine IO amplification or
-worst-case execution time. Three 64 KiB bulk requests fit the producer byte cap;
-eight 4 KiB requests fit the interactive producer's count cap.
+This gives request-count fairness, not equal CPU, I/O bytes, latency, or interactive priority. Committing transactions are non-preemptible, and the transaction cap bounds logical payload size rather than I/O amplification or worst-case runtime. Three 64 KiB bulk requests fill the producer byte cap; eight 4 KiB requests fill the interactive count cap.
 
-Producer identities are assigned by the experiment. Their names are workload labels,
-not permission to claim higher priority. A future service must bind budgets to
-authenticated capability/account ownership and bound the number of identities;
-letting an app mint more producers would defeat per-producer isolation. No distro
-priority or matrix sponsorship contract is selected here.
+Producer IDs are experiment labels, not priority claims. A real service must bind budgets to authenticated capability/account ownership and cap identity count so apps cannot mint extra producers to bypass isolation. No distribution priority or matrix sponsorship policy is chosen here.
 
 ## Evidence and metrics
 
-Eight policy tests cover transaction boundaries, overflow, empty/many objects,
-global/per-producer byte/count limits, active reservation lifetime, ready-queue
-alternation, mismatched payloads/budgets, cancellation/shutdown, preparation panic,
-stale revisions and engine IO failure. The wider suite retains the existing
-publication, crash and reclamation checks.
+Eight tests verify transaction limits, overflow, empty/many objects, global and per-producer byte/count caps, active lifetimes, alternation, mismatched payloads/budgets, cancel/shutdown, preparation panic, stale revisions, and engine I/O errors. The wider suite keeps publication, crash, and reclamation checks.
 
-Each of three host trials publishes 64 interactive replacements and 64 independent
-bulk objects. An original read transaction remains pinned and is checked again
-after publication. Reopen checks every final object. Unlike the older FIFO contention
-run, this phase does not repeatedly poll fresh snapshots on a separate reader
-thread, so its timings are not a controlled queue-policy comparison.
+Each of three host trials commits 64 interactive replacements and 64 independent bulk objects while pinning an initial read transaction, rechecking it afterward, and verifying every final object on reopen. Unlike the older FIFO contention run, this phase does not poll fresh snapshots on a separate reader thread, so timings are not a direct queue-policy comparison.
 
-`admission.csv` records producer, object count, charged bytes and these boundaries:
+`admission.csv` logs producer, object count, charged bytes, and intervals:
 
-- `admission_us`: request start through obtaining its reservation, including waits.
-- `preparation_us`: reservation acquisition through insertion into the ready queue,
-  including fixture construction, hashing, validation and queue-lock acquisition.
-- `queue_us`: ready-queue insertion through dequeue.
-- `writer_wait_us`, `writer_held_us`: engine writer acquisition and publication.
-- `latency_us`: request start through durable commit, including admission delay.
+- `admission_us`: request start until reservation granted (including wait).
+- `preparation_us`: reservation granted until ready-queue insert (fixture build, hashing, validation, queue lock).
+- `queue_us`: ready-queue insert until dequeue.
+- `writer_wait_us`, `writer_held_us`: writer lock wait and publication time.
+- `latency_us`: request start through durable commit, including admission wait.
 
-The summary reports nearest-rank p50/p95/p99 latency, p99 admission/queue delay,
-maximum writer occupancy, total/per-producer high-water charges/counts and final
-accounting. With 64 samples, p99 is the maximum observation, not a reliable estimate
-of a production tail distribution. Latency includes waiting for admission rather
-than hiding backpressure behind queue metrics.
+The summary reports nearest-rank p50/p95/p99 latency, p99 admission/queue delay, max writer occupancy, total and per-producer peak charges/counts, and final accounting. At 64 samples, p99 equals the maximum, not a production tail estimate; latency deliberately includes admission wait instead of hiding backpressure.
 
 Recorded run `20261016T184924232962Z` (Windows x86-64, Rust 1.94.0):
 
@@ -119,13 +63,6 @@ Recorded run `20261016T184924232962Z` (Windows x86-64, Rust 1.94.0):
 | 1 | 26.370 ms | 16.377 ms | 232,192 bytes | 11 | 0 / 0 |
 | 2 | 25.051 ms | 15.050 ms | 232,192 bytes | 11 | 0 / 0 |
 
-Each trial peaked at 34,816 bytes/eight requests for interactive work and 197,376
-bytes/three requests for bulk. All 384 publications completed. Tests check the
-policy bounds and ready-queue selection; these timings do not establish a speedup.
-Small requests can wait behind their own eight outstanding requests, while bulk
-has fewer outstanding requests and gets an alternating turn.
+Each trial peaked at 34,816 bytes / 8 requests for interactive work and 197,376 bytes / 3 requests for bulk across all 384 commits. These timings check bounds and alternation without claiming a speedup: interactive requests can queue behind seven of their own, while bulk has three queued and gets alternating turns.
 
-Next measure responsiveness under controlled arrival rates and different producer
-windows. A future priority/weight policy must state its fairness and authority
-rules. Engine caches, reader pins, maintenance space and external blob durability
-remain separate obligations; this admission budget does not fund them.
+Next: measure responsiveness under controlled arrival rates and producer windows, define fairness/authority rules for any priority policy, and handle engine caches, reader pins, maintenance space, and external blob durability separately.

@@ -1,69 +1,18 @@
 # Existing-app workspace selection
 
-Start at [main.omg](main.omg): begin a switch, issue work once, validate its
-completion and retain cancellation without dropping an outstanding scene.
-[operation.omg](operation.omg) names the switch, commands, phases and completions.
-[catalogue.omg](catalogue.omg) owns the desktop's
-app instances, monotonic tickets, selected position, switch admission and fallback
-choice through named `Catalogue`, `Instance`, `Position`, `Entry` and `Selection`
-values. Empty positions and missing/out-of-range queries are distinct outcomes. [selection.omg](selection.omg) sequences scene preparation, waiting,
-local activation, restoration and the final reply for a stock desktop switch.
-This is distribution policy, not a platform-wide coupling of focus and visibility.
+Start at [main.omg](main.omg): start a switch, emit commands once, validate completions, and keep cancellations without dropping an in-flight scene. [operation.omg](operation.omg) defines switches, commands, phases, and completions. [catalogue.omg](catalogue.omg) manages desktop app instances, monotonic tickets, selected position, switch admission, and fallback choices via `Catalogue`, `Instance`, `Position`, `Entry`, and `Selection` (separating empty slots from missing/out-of-range queries). [selection.omg](selection.omg) sequences scene prep, waiting, local activation, restoration, and reply for stock desktop switches (distribution policy only).
 
-Publication records an instance only after its launch scene succeeds. Repeated
-launches of the same program remain distinct instances. Retiring an instance
-removes its catalogue entry and clears selection only if it was selected. A
-vacant selection falls back to the first surviving app position; retiring a
-background, chrome or inactive app cannot displace an existing selection.
-Tickets never wrap or restart on slot reuse. Exhaustion refuses further publication.
-Unknown tickets remain missing even while busy; a known ticket waits behind
-ongoing work even when it names the current app. These preserve the stock desktop's
-existing behavior, not a policy imposed on other matrices.
+Publication adds an instance only after its launch scene succeeds; repeat launches of the same app get distinct instances. Retiring an instance drops its entry and clears selection only if it was active, falling back to the first surviving app slot (retiring background, chrome, or an inactive app never changes selection). Tickets never wrap or reset on slot reuse, and exhaustion blocks further publication. Unknown tickets report missing even when busy; known tickets wait behind ongoing work even if already selected.
 
-Rust retains one opaque catalogue through
-[policy/catalogue.rs](../../../../../../source-rs/distribution/matrix/policy/catalogue.rs),
-not a parallel `active`/`running`/ticket-counter representation. Queries pass a
-snapshot through the same compiled Omega code. The catalogue's object numbers
-and instance tickets are local display/selection identifiers, never task handles
-or service grants. Authenticated chrome still gates listing and selection.
+Rust holds one opaque catalogue via [policy/catalogue.rs](../../../../../../source-rs/distribution/matrix/policy/catalogue.rs) rather than duplicating `active`/`running`/ticket state, running queries through compiled Omega. Catalogue IDs and tickets are local selection handles—never task handles or grants—and authenticated chrome still gates listing and selection.
 
-The normal F5 stock matrix enters through
-[selection.rs](../../../../../../source-rs/distribution/matrix/service/children/workspace/selection.rs).
-That adapter retains the authenticated chrome request, operation ticket, exact
-target/previous tasks and one issued command. It dispatches commands rather than
-choosing the successful-switch or rollback sequence. The private value adapter is
-[policy/workspace.rs](../../../../../../source-rs/distribution/matrix/policy/workspace.rs).
-The [Omega native bridge](../../../bridge/policy/workspace/main.omg) separately
-encodes the catalogue and switch state; packet offsets, numeric commands and
-query tags do not enter service policy. No task or capability handle crosses
-that temporary packet.
+F5 enters through [selection.rs](../../../../../../source-rs/distribution/matrix/service/children/workspace/selection.rs), which keeps the chrome request, operation ticket, target/previous tasks, and issued command, calling [policy/workspace.rs](../../../../../../source-rs/distribution/matrix/policy/workspace.rs) over the [Omega native bridge](../../../bridge/policy/workspace/main.omg) (which owns packet layout and numeric tags; no task or capability handles cross it).
 
-Commands issue once and complete only for their matching ticket and command.
-While waiting, the host continues ordinary input/service work. Cancellation
-retains the first refusal and drains the outstanding scene; it does not manufacture
-a completion or abandon a submitted commit. A committed refused switch requires
-restoration before replying. An uncommitted refusal does not activate locally.
-Restoration cannot itself be cancelled; failure is fatal, never successful cleanup.
+Commands run once and complete only with matching ticket and command while the host serves normal input and services. Cancellation stores the first refusal and drains the in-flight scene without abandoning a sent commit: committed refusals restore the prior scene before replying; uncommitted refusals never activate locally. Restoration cannot be cancelled and is fatal on failure.
 
-[custody.rs](../../../../../../source-rs/distribution/matrix/service/children/workspace/custody.rs)
-checks authority and exact task/connection incarnations. The host rechecks before
-commit and after its reply, rejects replies to replacement chrome, and defers
-mutations until scene custody ends. These are enforcement facts, not app-supplied
-identities. [scene.rs](../../../../../../source-rs/distribution/matrix/service/children/workspace/scene.rs)
-executes the yielding scene operations. The parent retains immutable images and
-shared IPC replies. A late accepted scene can briefly appear before restoration;
-this is compensation, not instantaneous revocation.
+[custody.rs](../../../../../../source-rs/distribution/matrix/service/children/workspace/custody.rs) verifies authority and exact task/connection incarnations before and after commit, blocks replies to replacement chrome, and defers mutations until scene ownership ends. [scene.rs](../../../../../../source-rs/distribution/matrix/service/children/workspace/scene.rs) runs yielding scene calls while the parent keeps images and IPC replies; a late accepted scene may flash briefly before compensation restores the old one. The Rust event loop, admission/resource checks, visibility/input mutations, and synchronous fallback execution remain in Rust (Omega picks the fallback target).
 
-The Rust event loop, authenticated admission/resource checks, local visibility/input
-mutation and synchronous fallback activation mechanism still exist. The fallback
-choice comes from Omega; changing the scene still uses the existing host mechanism.
-This is not yet the entire matrix process in Omega.
+Verification:
 
-Verification entrances:
-
-- `cargo test --locked -p cathedral-stock-matrix --lib` executes compiled Omega,
-  including wrong/duplicate completions, cancellation, late commit, failed restore,
-  instance reuse, ticket exhaustion, inactive retirement and every surviving-app subset.
-- `python tools/boot-harness-rs/desktop_test.py --selection-async MODE --trace-storage --timeout 240`
-  exercises `complete`, `failure`, `stop` and `late-stop` in the F5 composition,
-  including input while waiting, repeated switches, protected drafts and cold reopen.
+- `cargo test --locked -p cathedral-stock-matrix --lib` runs compiled Omega across wrong/duplicate completions, cancellation, late commit, failed restore, slot reuse, ticket exhaustion, inactive retire, and all surviving-app subsets.
+- `python tools/boot-harness-rs/desktop_test.py --selection-async MODE --trace-storage --timeout 240` runs `complete`, `failure`, `stop`, and `late-stop` on F5 (input while waiting, repeated switches, draft protection, cold reopen).

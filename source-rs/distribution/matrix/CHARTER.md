@@ -1,466 +1,362 @@
 # Cathedral's stock matrix program
 
-This executable belongs to the replaceable distribution. Its bounded child control
-router, persisted `Matrix` desktop arrangement, launcher/app roles and recovery
-policy are not requirements on other matrix programs. The
-[desktop extension contract](contracts/matrix.rs) owns those wire operations
-and the saved configuration format. Existing packet values and saved bytes are
-unchanged by this ownership split.
+This binary belongs to the replaceable distribution. Its child control router, saved
+`Matrix` desktop layout, launcher/app roles, and recovery rules are not required on
+other matrix programs. The [desktop extension contract](contracts/matrix.rs) defines
+those wire messages and config bytes without changing existing packets or saved data.
 
-The [platform matrix library](../../platform/libraries/matrix/README.md) owns
-reusable attenuation, local input, surface allowances, storage scopes and task
-management ledgers. It takes a child capacity and owner-supplied geometry; it
-does not load desktop configuration or choose launchers. This executable uses
-that library with five children: chrome, three app instances and background. Its IPC service loop and forwarding adapters
-remain here with its current composition; there is not yet a separately packaged
-general-purpose matrix server runtime.
+The [platform matrix library](../../platform/libraries/matrix/README.md) provides
+reusable narrowing, input routing, surface budgets, storage scopes, and task-management
+tables. Callers choose child capacity and layout; the library never loads desktop config
+or picks launchers. This binary instantiates it with five children (chrome, three apps,
+background) and keeps its IPC service loop and forwarding adapters here (there is not yet
+a separate general-purpose matrix server runtime).
 
-A matrix receives an environment grant and provides narrower environments to
-its children. The same [world](../../platform/libraries/matrix/world/world.rs) manages local children and input at
-every level. No world policy branches on depth or on a global task identity.
-The built-in distribution supplies layout and supervision policy.
+A matrix receives an environment grant and hands narrower environments to its children.
+The same [world](../../platform/libraries/matrix/world/world.rs) runs at every level
+without branching on depth or global task IDs; the distribution supplies layout and
+supervision policy.
 
-Start at [main.rs](main.rs), which selects startup intent, then
-[service entrance](service/service.rs): consume parent invalidations, wake affected children, observe connection lifetime,
-dispatch an owner or child request, reply. [parent entrance](service/parent/parent.rs) adapts
-either a root grant or the upstream matrix endpoint into the same `Grant`.
-[requests entrance](service/requests/requests.rs) authenticates owner/source/child requests;
-[owner.rs](service/requests/owner.rs) handles local layout.
-[source.rs](service/requests/source.rs) turns its explicitly supplied source
-endpoint into separate keyboard/pointer channels sharing one local focus group.
-[children entrance](service/children/children.rs) owns admission, pending control replies and teardown.
-[control.rs](service/children/control/control.rs) sequences pending owner requests,
-loss surveys, expiry and late replies; its [link](service/children/control/link.rs)
-owns yielding shared setup and exact transport custody. Brokered children use
-shared control; positional lab children retain the explicit copied adapter.
-[lifecycle.rs](service/children/lifecycle.rs) collects exact task outcomes;
-[recovery.rs](service/children/recovery/recovery.rs) reloads a failed configured launcher;
-[fallback.rs](service/children/recovery/fallback.rs) admits explicitly supplied recovery code.
-[world entrance](../../platform/libraries/matrix/world/world.rs) owns grant changes and child dispatch; descend into
-[children.rs](../../platform/libraries/matrix/world/children/children.rs) for views/epochs/queues and
-[input.rs](../../platform/libraries/matrix/world/input/input.rs) for focus, capture and key attenuation.
+Start at [main.rs](main.rs) (startup mode), then [service entrance](service/service.rs):
+consume parent invalidations, wake affected children, track disconnects, dispatch owner
+or child requests, and reply. [parent entrance](service/parent/parent.rs) adapts either a
+root grant or an upstream matrix stream into one `Grant`.
+[requests entrance](service/requests/requests.rs) verifies owner, source, and child
+requests; [owner.rs](service/requests/owner.rs) updates local layout;
+[source.rs](service/requests/source.rs) splits a source stream into keyboard and pointer
+channels in one focus group. [children entrance](service/children/children.rs) handles
+admission, pending control replies, and teardown.
+[control.rs](service/children/control/control.rs) sequences owner requests, loss surveys,
+timeouts, and late replies; [link.rs](service/children/control/link.rs) handles yielding
+shared setup and transport ownership (brokered children use shared control; positional
+lab children keep the copied adapter). [lifecycle.rs](service/children/lifecycle.rs)
+collects exit outcomes; [recovery.rs](service/children/recovery/recovery.rs) reloads crashed
+launchers; [fallback.rs](service/children/recovery/fallback.rs) launches supplied
+recovery code. [world entrance](../../platform/libraries/matrix/world/world.rs) handles
+grant changes and child dispatch, descending into
+[children.rs](../../platform/libraries/matrix/world/children/children.rs) for views,
+epochs, and queues and [input.rs](../../platform/libraries/matrix/world/input/input.rs)
+for focus, capture, and key masks.
 
 ## Child boundary
 
-The shared [matrix lifetime contract](../../../wiki/spec/execution/components_and_matrices.md#matrix-failure-and-subtree-lifetime)
-requires teardown of the entire owned subtree when a matrix exits or crashes.
-Recovery starts new instances; descendants are not retained as adoptable orphans.
-This containment rule applies beyond the stock distribution's recovery policy.
+The [matrix lifetime contract](../../../wiki/spec/execution/components_and_matrices.md#matrix-failure-and-subtree-lifetime)
+tears down the entire owned subtree whenever a matrix exits or crashes. Recovery starts
+fresh instances rather than adopting orphans; this holds beyond stock policy.
 
-The [shared protocol](../../platform/contracts/matrix.rs) admits `VIEW`, `NEXT` and
-clipped `PAINT`/`ERASE` surface commands on child connections. Authentication comes from the accepted IPC endpoint.
-Children supply no task, world, ancestor or sibling selector. Their replies
-contain only their own extent, permitted keys, local binding revision and input.
-They receive no position in the parent, ancestor extent, tree depth, sibling
-count, global cursor position or owner API. Unknown/owner operations and extra
-fields receive the same empty `DENIED` response.
+The [shared protocol](../../platform/contracts/matrix.rs) accepts `VIEW`, `NEXT`, and
+clipped `PAINT`/`ERASE` on child endpoints, verified strictly by the accepted IPC
+endpoint. Children pass no task, world, ancestor, or sibling IDs and learn only their own
+size, allowed keys, local revision, and input—never parent offset, ancestor size, depth,
+sibling count, global cursor, or owner APIs. Unknown/owner calls and extra fields get the
+same empty `DENIED` reply.
 
-Each child has its own revision counter. Moving its parent or changing a sibling
-does not advance it. Capture keeps delivering but clamps coordinates to the
-child's viewport; cancellation has zero coordinates. Keys intersect the upstream
-mask. Changing group selection cancels undelivered keys and suppresses held-key
-transfer while preserving independent pointer capture. Each child has four bounded
-stream queues of sixteen ordinary events plus a reserved keyboard-cancel boundary.
-Dequeue preserves ordering across channels in the same group and fairly services
-independent groups. Overflow cancels that stream across its prior recipients;
-unrelated streams and children that never received it remain unaffected. Channel
-and group names are local to the child's binding and confer no injection authority.
+Each child has its own revision counter unaffected by parent moves or sibling changes.
+Capture keeps delivering with coordinates clamped to the child's viewport (cancel sends
+zeros). Keys intersect the upstream mask. Changing group selection cancels queued keys
+and drops held-key transfer while keeping pointer capture intact. Each child has four
+16-event queues plus a reserved keyboard-cancel slot, preserving cross-channel order
+within one group and draining groups fairly. Overflow cancels only that stream across its
+recipients, leaving other streams and uninvolved children alone. Channel and group IDs
+are local to the child's binding and grant no injection rights.
 
 [Registration](../../platform/libraries/matrix/world/input/registration.rs) is
-currently owner-only. Local and inherited channels have separate namespaces;
-retired channel slots remain reserved until every recipient consumes the boundary
-or loses its binding. Groups retire separately so channel replacement preserves
-selection. The [recursive fixture](../desktop/scenario/registration.rs) exercises
-repeated lifetimes and denies these operations to ordinary child endpoints.
-The [producer grant](../../platform/libraries/matrix/world/input/producer.rs)
-now reserves a quota for an authenticated child, with separate click-to-focus
-permission and disconnect retirement. Its grant-local channel ordinals cannot
-select other producers' channels. Only an explicitly granted producer can query
-its authorized input extent. The stock root reserves its fixed source slots
-before granting; nested stock hosts use the [parent input adapter](service/parent/input.rs)
-to negotiate a lower incoming channel/group ceiling before reserving local
-producer capacity. Retained names can refuse a reduction; retirement automatically
-restores available upstream capacity. The [recursive fixture](../desktop/scenario/input_capacity.rs)
-checks local and inherited producers together, excess input refusal and restored
-capacity after release. Manifest-based acquisition and a visible producer app remain pending.
-Stock and Split
-pause upstream polling while descendant retirement drains, continuing local
-dispatch. This can delay unrelated upstream input behind a slow recipient; it
-does not establish an input latency or denial-of-service isolation guarantee.
+owner-only. Local and inherited channels have separate namespaces; retiring channel slots
+stay reserved until every recipient drains the boundary or loses its binding, while
+groups retire separately so channel replacement keeps selection. The
+[recursive fixture](../desktop/scenario/registration.rs) tests repeated lifetimes and
+denies registration to ordinary children.
+[Producer grants](../../platform/libraries/matrix/world/input/producer.rs) reserve a
+channel quota for an authenticated child with separate click-to-focus rights and
+disconnect retirement, using grant-local ordinals and revealing only the authorized input
+extent. The stock root reserves its fixed source channels first; nested hosts use
+[parent input adapter](service/parent/input.rs) to negotiate a lower incoming ceiling
+before reserving local producers (retained names can refuse shrinking; retirement
+restores upstream headroom). The
+[recursive fixture](../desktop/scenario/input_capacity.rs) tests local and inherited
+producers together, overflow refusal, and restored capacity; manifest acquisition and a
+visible producer app are separate work. Stock and Split pause upstream polling while
+descendant retirement drains while serving local requests, which can delay upstream input
+behind a slow recipient rather than isolating latency.
 
-Admitted children receive an empty coalesced wake hint over a separate endpoint.
-The service starts at most one identified upstream snapshot per turn through
-[polling.rs](service/parent/polling.rs), then continues dispatching local work.
-`POLL_TAGGED` binds the reply to a non-reused connection-local request ID; an
-unmatched reply cannot change the view or deliver input. Polling and publication
-each own the interaction stream until their reply arrives. Other children's
-queries use the existing local snapshot, while dependent mutations wait in
-bounded per-stream queues. Storage has its own stream; completed executable reads
-wait for interaction ownership before admission. Older two-endpoint fixtures
-refresh synchronously on demand. Hints disclose no state; full hint queues already contain
-a wake. Parent transport closure retires the service. Parent loss or a new
-parent binding clears descendant placement; reappearance requires explicit
-owner regranting. Old revisions cannot read queued events in a new binding.
-Revisions are scoped to the accepted connection, not transferable capabilities.
-Clients must discard them on provider replacement.
+Children get coalesced wake hints on a separate handle. The service starts at most one
+tagged upstream snapshot per turn via [polling.rs](service/parent/polling.rs) and keeps
+serving local work. `POLL_TAGGED` binds each reply to a non-reused connection-local ID so
+unmatched replies never mutate views or input. Polling and publication each hold the
+interaction stream until replied; other children read the cached snapshot while dependent
+mutations queue in bounded per-stream slots. Storage uses its own stream, and completed
+code reads wait for interaction ownership before admission (older two-endpoint fixtures
+refresh synchronously). Hints reveal no state, parent disconnect stops the service, and
+parent loss or rebinding clears child layout until explicitly regranted. Old revisions
+cannot read events from a new binding—revisions are connection-scoped, not transferable
+rights, and clients drop them on restart.
 
-Interaction deadlines diagnose lateness; they do not prove process death.
-A late snapshot retains the last view, focus and input ordering while waiting
-for that exact reply. Lateness alone is not an input-loss signal; upstream
-cancellation and actual queue overflow still clear input state.
-Late [publication](service/parent/presentation.rs) retains
-its transaction and reader custody, without resubmission. Expired diagnostic
-deadlines leave the wait set so a delayed provider cannot cause a timer spin.
-Other interaction operations still use the runtime's
-[serialized exchange](../../platform/libraries/user-runtime/matrix/upstream/upstream.rs):
-one request remains outstanding until its reply or terminal transport error,
-including image uploads and startup acquisition. These synchronous operations
-can still stall dispatch, and a live silent provider can leave a caller waiting
-indefinitely. This is not general asynchronous RPC or automatic reconnection.
-Malformed replies and terminal transport failures remain errors. Storage keeps
-its separate transaction deadlines and uncertain-write recovery rules.
+Interaction deadlines flag lateness without proving process death. Late snapshots keep
+the prior view, focus, and input order while awaiting that reply (lateness alone never
+drops input, unlike upstream cancel or overflow). Late
+[publication](service/parent/presentation.rs) keeps its transaction and readers without
+retrying, and expired diagnostic deadlines leave the wait set to avoid timer spin. Other
+interaction calls (uploads, startup) still use the runtime's
+[serialized exchange](../../platform/libraries/user-runtime/matrix/upstream/upstream.rs),
+so a silent provider can block those synchronous calls; this is neither general async RPC
+nor auto-reconnect. Bad replies and transport closure fail closed, and storage keeps its
+own deadlines and uncertain-write rules.
 
-Local HEALTH remains answerable during an asynchronous wait. Read-only LOSS
-surveys use child control links and can progress during an upstream poll;
-publication and pending admission still defer them. A clean close answer stays
-queued until teardown can publish its erasures. Ordinary polling therefore
-neither implies unsaved work nor lets teardown consume a snapshot's reply.
-Owner requests routed to a child use a FIFO control stream the child answers in
-order: an unanswered request is counted and its late reply skipped, so a slow
-child costs the owner a timeout rather than its life. At the unanswered-request
-limit, probes stop until late replies drain. A broken control direction alone
-does not prove task death or authorize discarding work; the owner can explicitly stop it.
+Local HEALTH answers during async waits. Read-only LOSS surveys run over child control
+links during upstream polls, deferring only behind publication or pending admission, and
+clean close replies wait until teardown can publish erasures so polling never implies
+unsaved work or eats snapshot replies. Owner requests sent to children run FIFO: an
+unanswered call is counted and its late reply skipped so a slow child costs a timeout
+rather than its life; at the limit, probes pause until late replies drain. A broken
+control link never proves exit or authorizes data loss—owners can explicitly stop it.
 
 ## Delegated task management
 
-The owner may grant a live child management of the other local slot using
-`MANAGEMENT_GRANT`. The [management ledger](../../platform/libraries/matrix/world/management.rs) binds this to
-the authenticated connection incarnation. `MANAGED_TASK` reveals only whether
-that permitted slot holds a task, issuing an endpoint-local ticket for that exact
-task. `TERMINATE_TASK` checks the ticket against the current private kernel child
-handle before [collecting it](service/children/management.rs). It bypasses LOSS;
-the manager already holds authority to discard the task's work. It cannot grant
-itself authority, select another slot, identify a PID, or use an old confirmation
-against a replacement. Revocation/regrant invalidates outstanding tickets.
-Disconnect removes the grant and its local counter; target teardown invalidates
-observations. Owner REVOKE/BIND also clear management grants.
+Owners can grant a live child management over the other local slot via `MANAGEMENT_GRANT`
+(bound to the caller's connection instance in
+[management.rs](../../platform/libraries/matrix/world/management.rs)). `MANAGED_TASK`
+reports only whether that slot holds a task and returns an endpoint-local ticket for that
+exact task; `TERMINATE_TASK` checks the ticket against the private kernel child handle
+before [collecting it](service/children/management.rs), skipping LOSS because the manager
+already holds discard authority. Managers cannot self-grant, pick other slots, learn
+PIDs, or reuse old confirmations on replacements. Revocation, regrant, disconnect, target
+exit, and owner REVOKE/BIND invalidate grants and tickets.
 
-Stock CONFIGURE grants its chosen launcher management of the app slot alongside
-layout authority. Local launcher recovery explicitly grants the new connection
-fresh authority, including over an app it did not launch. An explicit owner
-management change cancels that automatic recovery policy. No configuration-file
-schema or kernel ABI changes. The distribution's
-[confirmation controls](../applications/chooser/session/management/management.rs)
-provide the loss warning and default Cancel; the platform does not claim to
-authenticate a human click or provide a protected global escape surface.
-Active storage/publication exchanges and loss surveys must finish before a stop
-can run; BUSY requires another explicit request. Ordinary CLOSE still requires
-a clean LOSS reply and a launch receipt alone conveys no management authority.
-A sibling's answer to a close waits unpolled while this matrix's storage is
-busy, and its deadline is held ahead of that busy window, so only the sibling's
-own silence can time a close out.
+Stock `CONFIGURE` grants its launcher both app-slot management and layout control; local
+launcher recovery grants fresh authority to the replacement (even over an existing app)
+unless an explicit owner change canceled auto-recovery. No config schema or kernel ABI
+changes. [Confirmation controls](../applications/chooser/session/management/management.rs)
+show the loss warning and default to Cancel; the platform does not verify human clicks or
+provide a protected escape screen. Active storage, publication, and loss surveys finish
+before a stop runs (BUSY asks for a retry). Ordinary CLOSE still requires a clean LOSS,
+and a launch receipt grants no management rights. While storage is busy, sibling close
+replies wait unpolled with their deadline paused so only the sibling's own silence trips
+timeout.
 
 ## Configured launcher recovery
 
-Successful stock `CONFIGURE` arms one retry for its launcher after a fault or
-nonzero return. A clean return and explicit owner STOP do not restart it.
-The matrix collects the dead task, releases its surfaces and funding, then reads
-the executable again through its asynchronous storage path. Admission gives
-the replacement fresh endpoints, storage binding, layout and management authority. No old
-launch-observation receipt transfers to it. Code reads use the existing object
-identity within the same realm incarnation; this is not a persistent global reference.
+Successful stock `CONFIGURE` arms one automatic restart for its launcher on crash or
+nonzero exit (clean exit and owner STOP do not restart). The matrix collects the task,
+frees surfaces and funding, re-reads the binary asynchronously from its existing realm
+object ID, and launches a replacement with fresh endpoints, storage, layout, and
+management rights (no old launch receipt transfers).
 
-Recovery snapshots the launcher's current arrangement, rather than rerunning
-configuration. The sibling app retains its task, surfaces, geometry epoch, focus
-and draft. Changed ancestor display/storage authority, explicit owner changes
-to the launcher policy, or a separately admitted slot occupant cancel recovery.
-Old deferred events drain before replacement. The retry is consumed even when
-reading/admission fails. An owner's first nonzero `LAUNCHER_FALLBACK` may arrive
-before CONFIGURE or after realm startup has configured a running launcher; it
-preserves that launcher's existing retry allowance. Replacement, revocation or
-installation during pending recovery cancels the saved context. With a supplied
-fallback, exhaustion admits that executable into the retired launcher's view
-and budget. Otherwise the app remains alive without its strip. The fallback
-gets local interaction, a control link and a single-use `RETRY_LAUNCHER` request
-bound to its exact task/connection. It receives no storage, layout, management,
-additional images or descendant capacity. Boot-template admission includes its
-own code grant, which cannot reserve a process with zero available child slots.
-The selected fallback decides when to send the request; the provider authenticates
-its endpoint, not a physical human gesture.
+Recovery snapshots current layout instead of re-reading config, keeping the sibling app's
+task, surfaces, epoch, focus, and draft intact. Ancestor display/storage changes, owner
+policy edits, or another slot occupant cancel recovery. Deferred events drain before
+restart, and the retry is consumed even if load fails. An owner's first nonzero
+`LAUNCHER_FALLBACK` (before or after CONFIGURE) keeps existing retries; changing,
+revoking, or installing during pending recovery cancels saved state. Once retries run
+out, the supplied fallback binary runs in the launcher's view and budget with local
+interaction, a control link, and a single-use `RETRY_LAUNCHER` request bound to its
+exact task/connection—no storage, layout, management, extra images, or child slots (and
+its boot-template code grant cannot reserve if zero child slots remain). The fallback
+chooses when to send the request; the provider authenticates its endpoint, not a human
+click.
 
-The fallback request is acknowledged before retirement; the next asynchronous
-read uses the captured realm identity and placement. Each explicit request buys
-one attempt, never another automatic retry. A new failure can show a fresh
-fallback, while fallback death/clean exit and owner STOP/revocation never act as
-input or request another attempt. Ancestor authority changes cancel the saved
-context. Recovery remains dependent on the live matrix, input and storage paths;
-this is not the platform's still-unspecified protected global escape surface.
+Fallback requests acknowledge before teardown and trigger one async reload using the
+saved realm and layout (never adding another automatic retry). Another failure can show a
+fresh fallback; fallback exit/crash and owner STOP/revocation never trigger retries, and
+ancestor changes clear saved state. Recovery still depends on a live matrix, input, and
+storage—not the platform's future protected global escape screen.
 
-`LAUNCH_IMAGES` explicitly allows the owner's existing executable grants to
-accompany future store-based admissions in one slot. It defaults to none. F5
-uses it to give the user matrix the boot recovery program, then selects that
-program as its fallback. Neither ordinary apps nor the fallback inherit the
-user matrix's executable catalogue. The platform chooses no distribution binary
-or UI text. The copied-image
-[launcher recovery fixture](../../../tools/boot-harness-rs/launcher_recovery_test.py)
-exercises real faults, explicit retries, fallback failure/exit, clean launcher
-exit, owner STOP and storage revocation, checking draft retention, live layout,
-input, saving and cold persistence.
+`LAUNCH_IMAGES` explicitly authorizes an owner's existing code grants for future
+store-based launches in one slot (default none). F5 lends the user matrix the boot
+recovery binary and selects it as fallback; neither ordinary apps nor the fallback
+inherit the matrix's code catalogue, and the platform never picks binaries or UI text.
+[launcher_recovery_test.py](../../../tools/boot-harness-rs/launcher_recovery_test.py)
+tests faults, manual retries, fallback failure/exit, clean exit, owner STOP, and storage
+revocation while checking drafts, layout, input, saves, and cold reboot.
 
 ## Limits of this milestone
 
-[Storage delegation](../../platform/libraries/matrix/world/storage/README.md) passes whole private object roots
-through the same matrix chain, independently of display grants, with sealed
-attachments forwarded in both directions. Owner assignment
-is exclusive between siblings; every request checks a local binding revision.
-A storage grant does not require its recipient to access files. Follow the
+[Storage delegation](../../platform/libraries/matrix/world/storage/README.md) passes
+private object roots through the matrix chain independently of display grants, forwarding
+sealed attachments both ways with exclusive whole-source assignment and revision checks.
+Follow the
 [demand-driven storage rule](../../../wiki/spec/execution/components_and_matrices.md#storage-access-is-demand-driven):
-do not issue parent-generated requests through a child's binding merely to warm
-scope proofs at launch/grant time. Necessary proof requests follow actual child
-operations; the parent's own storage operations use its own authority.
+never issue parent HEADs through a child's binding at launch/grant time just to warm
+proofs—proofs follow real child calls, and parents use their own binding.
 
-The visible desktop admits children with separate interaction and catalog pairs,
-plus a wake right. [Shared admission](../../platform/libraries/user-runtime/matrix/admission/admission.rs)
-owns channel/notification construction, transfer and rollback. Brokered apps acquire
-a wait-only notification through [Services](../../platform/libraries/user-runtime/services/services.rs);
-installed stock matrices use the same broker with a two-call window, moving that
-connection into their input/presentation dispatcher after acquisition. Explicit
-positional fixtures still use the [runtime bundle](../../platform/libraries/user-runtime/matrix/matrix.rs)
-with a copied wake receiver. Child storage forwarding resumes from the service
-loop without occupying the upstream interaction pair, and the matrix yields its
-turn right after forwarding upstream or answering a child, since the scheduler
-would otherwise run the rest of its turn before the woken next hop. Root provider failures
-retire the affected storage binding. A separate parent catalog transport failure
-retires only catalog authority; legacy shared parent failures retire the matrix. Revocation/death aborts staged work; replacement requires fresh grants. Both the
-headless storage fixture and visible desktop exercise this boundary.
+The visible desktop launches children with separate interaction and catalog pairs plus a
+wake right via [shared admission](../../platform/libraries/user-runtime/matrix/admission/admission.rs).
+Brokered apps get a wait-only wake through [Services](../../platform/libraries/user-runtime/services/services.rs);
+stock matrices use a two-call window on the same broker before moving it into their
+input/presentation dispatcher; positional fixtures keep the
+[runtime bundle](../../platform/libraries/user-runtime/matrix/matrix.rs) with a copied
+wake. Child storage forwarding yields without tying up interaction, and the matrix yields
+right after forwarding or replying so the woken next hop runs promptly instead of waiting
+out the scheduler turn. Root provider loss retires affected storage bindings; separate
+parent catalog loss retires only catalog rights, while legacy shared parent loss stops
+the matrix. Revocation or exit aborts staged work and requires fresh grants.
 
 Presentation follows [the bounded batch policy](../../platform/libraries/matrix/world/presentation/presentation.rs),
-[authenticated requests](service/requests/presentation.rs), then
-[upstream publication](service/parent/presentation.rs). `PRESENT_BEGIN` stages up
-to forty distinct existing surfaces (including sealed images); `PRESENT_COMMIT`
-publishes the complete clipped batch recursively. A failed stage poisons the
-batch until abort. Abort, binding loss and death drop staged readers. The latest
-successful revision can be retried within its connection and view epoch.
-`PRESENT_RECTS` carries one or two existing rectangle updates in a single atomic
-packet at every matrix hop, using the same revision history. Publication resumes
-from the service loop after upstream replies; dependent events occupy one bounded
-slot per stream, while unrelated local reads can progress. The publisher keeps
-geometry stable until completion. See [publication scheduling](../../platform/libraries/matrix/world/surface/README.md#publication-scheduling).
-Surface allocation remains outside transactions. Owner placement/replay still
-uses individual updates. Completion means logical scene publication, not vblank
-or tear-free scanout. Transport timeouts retire the matrix; retries do not cross
-provider death. The desktop fixture checks old pixels before commit, complete
-publication, rejected batches, repeated commits and bitmap forwarding.
+[authenticated requests](service/requests/presentation.rs), and
+[upstream publication](service/parent/presentation.rs). `PRESENT_BEGIN` stages up to 40
+distinct existing surfaces (including sealed images) and `PRESENT_COMMIT` publishes the
+clipped batch recursively. Any stage error poisons the batch until abort; abort, binding
+loss, or exit drops staged readers; the last successful revision can retry within the
+same connection and view epoch. `PRESENT_RECTS` sends one or two rectangle updates in one
+atomic packet per hop using the same revision history. Publication yields to the service
+loop while holding one deferred slot per stream and keeping geometry fixed until done
+(see [publication scheduling](../../platform/libraries/matrix/world/surface/README.md#publication-scheduling)).
+Surface creation stays outside transactions, owner placement still replays individually,
+and completion means logical scene commit (not vblank or tear-free scanout). Transport
+timeouts exit the matrix and retries never cross provider exit.
 
-The headless protocol fixture uses two child slots and five navigation keys;
-the stock desktop has five slots and a broader physical-key vocabulary. Input
-queues are bounded per stream, as described above, with extents up to 4096. The
-[distribution fixture](../desktop/README.md) runs two
-identical service executables with separate state. Each owns and admits its own
-children using inherited launch loans and dynamic parent endpoints. Distribution
-policy uses private owner commands; children cannot invoke them. Input wakes idle clients through their granted hint channel. Upstream state
-refresh, owner storage grant/revoke and nontransactional surface operations still use synchronous calls; quiet servers retain a bounded
-maintenance wake to discover legacy links. This is not a latency guarantee.
+The headless fixture uses two child slots and five navigation keys; stock desktop uses
+five slots and a broader key set, with bounded queues and extents up to 4096. The
+[distribution fixture](../desktop/README.md) runs two identical matrix binaries with
+separate state using launch loans and dynamic parent endpoints; owner commands stay
+private. Idle clients wake via hints. Upstream refresh, owner storage grant/revoke, and
+non-transactional surface calls remain synchronous; quiet servers keep a maintenance wake
+for legacy links with no latency guarantee.
 
-The visible matrix desktop now uses this provider for lifecycle, primitive surface
-clipping, pointer routing and focus. Root adapters connect the existing compositor
-and physical decoder. Rendering retains independently named rectangles and sealed
-bitmaps in bounded stacking ranges. Apps persist private color state through delegated
-catalogs. Rich scenes, audio and trusted-path UI remain unintegrated. Local primitives are retained and
-replayed through changed placement without requiring an app repaint; revoke and
-connection replacement clear retained state. The earlier
-visual session remains a separate, richer regression fixture.
+The visible matrix desktop uses this provider for lifecycle, clipping, pointer routing,
+and focus, with root adapters wired to the compositor and physical input. It retains
+rectangles and sealed bitmaps in bounded stacking ranges, persists colors via delegated
+catalogs, and replays scenes across moves without app repaints (revocation and reconnect
+clear state). Rich scenes, audio, and trusted-path UI remain unintegrated, with the older
+visual session kept as a separate regression test.
 
-The locality tests compare protocol observations. They do not establish complete
-system noninterference: IPC, task, clock, link and region handles now resolve locally, and region
-mapping addresses use local slots. An explicitly granted
-global clock and shared execution resources remain. IPC storage now has backed
-launch-account reservations that survive creator replacement and support conserving
-owner/idle-child subdivision. Active funding transfer remains absent. CPU turns follow the launch
-ownership tree, so inner matrices subdivide their outer matrix's turns. Measured
-CPU burst/refill ceilings now gate every ancestor account and survive replacement.
-These are owner-assigned caps with periodic-timer overrun, not priority grants,
-capacity reservations or deadline guarantees. The remaining timing
-interfaces require a confinement audit; this lab must not be represented as a
-production guarantee that a process cannot infer anything about its surroundings.
+Locality tests compare protocol observations—they do not prove full noninterference. IPC,
+task, clock, link, and region handles resolve locally and map in local slots, but global
+clocks and shared CPUs remain. IPC storage uses backed launch-account reservations with
+conserving idle subdivision (no active transfer yet). CPU turns follow the launch tree
+and measured burst/refill caps gate every ancestor across restarts (owner caps with
+periodic-timer overrun, not priority, capacity reservations, or deadline guarantees).
+Remaining timing paths still need a confinement audit.
 
-Text-capable compositions grant letter/digit/Space/Backspace and function-key bits
-through the same intersection/focus rules; the default navigation grant is unchanged.
-`POLL` reserves bits 56 and above for surface allowance, outside the physical key mask.
-`RUN_PAGES` accepts the existing kernel page bound; actual admission still requires
-conserved owner funding. The root-only owner `STORAGE_STATUS` reports retired
-provider streams without reconnecting them. It is unavailable to app connections
-and nested adapters; distribution supervision interprets it.
+Text setups grant letters, digits, Space, Backspace, and function keys via the same
+intersection/focus rules. `POLL` reserves bits 56+ for surface budgets outside the key
+mask. `RUN_PAGES` accepts the kernel page cap while requiring conserved funding.
+Root-only `STORAGE_STATUS` reports retired provider streams without reconnecting them so
+distribution supervision can react.
 
 ## Desktop roles and instances
 
-[Configuration](service/children/configuration/configuration.rs) resolves the chrome from the
-saved `Matrix.launcher` path and the background from the realm-local `Background`
-path. Both are installed executables, replaceable independently of the platform.
-The background gets one bottom surface, no keys, storage, channel-creation budget
-or descendants. It can see pointer events in uncovered background space. Chrome
-gets its own top surfaces, layout authority and local app management. The installer
-preserves customized executable bytes; the current UI does not offer role selection.
+[Configuration](service/children/configuration/configuration.rs) loads chrome from
+`Matrix.launcher` and background from realm-local `Background`—both replaceable
+installed binaries. Background gets one bottom surface and no keys, storage, channel
+budget, or descendants, seeing pointer events only in uncovered background area. Chrome
+gets top surfaces, layout control, and app management. Upgrades keep customized binaries;
+the UI does not yet let users pick roles.
 
-[Workspace](service/children/workspace/workspace.rs) authenticates the current chrome endpoint
-before listing or selecting an instance. Tickets are local, monotonic and retired
-on exit. Ordinary apps cannot enumerate siblings. [Launch](service/children/launch/launch.rs)
-chooses a free app slot and reads code through the requester's scoped realm.
-[Lifecycle](service/children/lifecycle.rs) asks LOSS before chrome-requested close,
-reclaims the exact process/subtree and selects a surviving app.
+[Workspace](service/children/workspace/workspace.rs) verifies chrome before listing or
+selecting instances with monotonic local tickets retired on exit (ordinary apps cannot
+list siblings). [Launch](service/children/launch/launch.rs) picks a free app slot and
+reads code through the caller's realm. [Lifecycle](service/children/lifecycle.rs) checks
+LOSS before chrome-requested close, cleans up the exact subtree, and picks a surviving
+app.
 
-Selection hides sibling surfaces and input without changing their local geometry,
-process state or grants. Hidden updates remain clipped to zero upstream; selecting
-an instance replays its retained scene. This is distribution tab-switching policy
-over the platform's owner-controlled visibility mechanism. It is not process
-suspension, per-instance storage cloning, or a universal window-manager protocol.
-Multiple instances of one program share its persistent realm; their private drafts
-are independent and existing revision checks govern conflicting saves.
+Switching hides sibling surfaces and input without altering local geometry, process
+state, or grants—hidden updates clip to zero upstream and selecting replays the retained
+scene. This is distribution tab-switching over owner visibility, not process suspension,
+storage cloning, or a universal window manager. Multiple instances of one app share its
+realm with independent drafts and revision checks.
 
 The [multiple-instance contract](../../../wiki/spec/execution/components_and_matrices.md#multiple-instances-over-one-realm)
-accepts this for matrices too. A program may reject concurrent use; the stock
-matrix does not yet implement an exclusive-instance claim. Launch does not
-implicitly clone the realm.
-The [accepted coordination service](../../../wiki/spec/communication/ipc.md)
-provides the intended app-controlled introduction/rejection route, with independent
-executable, path and secret constraints. Supplying this common platform service
-is a requirement for the shipped default matrix; this executable does not yet
-implement it. Protocol-controlled shared buffers likewise remain future work.
+allows this for matrices too (exclusive claims are not yet built, and launch never clones
+realms implicitly). The [accepted coordination service](../../../wiki/spec/communication/ipc.md)
+defines app-controlled introductions with executable, path, and secret checks—required
+for the shipped default matrix, not yet built here alongside protocol-controlled shared
+buffers.
 
-[Selection](service/children/workspace/selection.rs) retains the chrome request and
-exact task identities while the prepared scene yields through begin/update/commit.
-The old local visibility and input routes remain in force until success; input
-continues through the shared reply dispatcher while visual mutations wait. Before
-COMMIT and at completion, the matrix rechecks the caller and both task identities.
-An observed owner mutation or relevant disconnect cancels selection. A staged
-transaction aborts; an already accepted commit is followed by a yielding restoring
-transaction before releasing the old request. Neither outcome stops an app by
-itself. Actual owner mutations run after visual custody ends. Failed restoration
-is fatal rather than reporting a false successful rollback. LOSS answers BUSY
-throughout switching and restoration. Lifecycle-driven fallback selection still
-uses the synchronous cleanup helper.
+[Selection](service/children/workspace/selection.rs) holds the chrome request and exact
+task IDs while yielding through begin/update/commit, keeping old visibility and input
+live until commit succeeds and rechecking caller and task IDs before commit and on
+completion. Owner mutations or disconnects cancel selection, aborting staged batches or
+running a yielding restore transaction if commit already won (failed restore is fatal;
+neither stops an app itself). Owner mutations wait until visual ownership ends, LOSS
+returns BUSY throughout, and lifecycle fallback still uses the synchronous helper.
 
-`desktop_test.py --selection-async MODE --timeout 120` exercises `complete`,
-`failure`, `stop` and `late-stop` on the ordinary nested desktop, fresh/cold. A
-three-second visual gate requires new input to reach the matrix before release;
-the draft must contain it afterward. Failure preserves both processes; owner STOP
-reclaims only its target; late STOP requires restoration. Repeated switching,
-protected close, saved drafts and subtree reclamation remain part of every case.
-The gate and owner probe are absent from normal F5. An app blocked in its own
-drawing call may consume queued input only after that call completes.
+`desktop_test.py --selection-async MODE --timeout 120` tests `complete`, `failure`,
+`stop`, and `late-stop` on nested desktops (fresh and cold) with a 3-second visual gate
+requiring new input to arrive and save before release, checking preserved drafts,
+restoration, repeated switches, dirty close, and subtree cleanup (absent from normal F5).
+Apps blocked in draw calls still consume queued input only afterward.
 
-Three apps fit the current desktop policy, subject to subtree funding. Split consumes
-more task/channel capacity than a leaf and may be refused while other subtrees run.
-The owner control route now uses three bits per hop (five children); recompile
-stock control clients together. The legacy unconfigured two-child lab policy remains.
+Desktop policy fits three apps subject to subtree funding (Split uses more task/channel
+slots than a leaf). Owner control routes use three bits per hop (five children), so
+recompile control clients together; the unconfigured two-child lab remains.
 
+Hosted matrices inspect their realm in [startup](service/children/startup/startup.rs):
+`Matrix` starts a workspace, `Login` beside `Users` starts a desktop picker, and neither
+waits for owner commands. Picking a user retires the picker and widens the user's surface
+budget before its first paint so that user runs normal `CONFIGURE` (the root adapter
+orders slot-0 pickers the same way while keeping picker recovery). Explicit owner
+CONFIGURE works whether or not the matrix already self-configured. Adapter choice depends
+strictly on endpoints (realm selects policy, never rights), and launched binaries get
+their object ID above a role byte as a non-authoritative launch argument.
 
-A hosted matrix uses [startup](service/children/startup/startup.rs) to read
-its realm: a `Matrix` configuration makes it a workspace, a `Login` picker
-beside `Users` makes it a desktop that runs the same chooser over those users,
-and a realm with neither waits for its owner's commands. Selecting a user
-retires the picker and expands the user's surface allowance before servicing
-its first publication; that user reads its own `Matrix` and runs the usual
-CONFIGURE flow. The root adapter orders admission the same way: when its owner
-runs the realm's `Login` over its `Users` in slot zero, the root treats that
-child as the picker and retires it before admitting the user it chooses, so
-the user's first grant is final; the owner keeps that picker's recovery. An
-owner's explicit CONFIGURE is satisfied by a matrix that already configured
-itself from its realm, so either order works. Provider/root adapter selection
-depends exclusively on supplied endpoints, at every depth; the realm selects
-policy, never authority. A program the matrix runs from its realm receives its
-own object number above a role byte as its launch argument, so a launcher knows
-which tile it is without a read; the argument conveys no authority either.
-
-Desktop app declarations may request explicit funding via `CTHIMP05`; insufficient
-offers refuse before spawn. A failed reservation releases provisional geometry.
-App selection uses [scene publication](service/parent/scene/scene.rs) to stage the old
-and new app surfaces together. A rejected stage/commit is aborted and local
-selection restored; unrelated hidden apps need no replay. This does not make
-startup, layout editing or process teardown one atomic scene transaction.
+Desktop apps can request required funding via `CTHIMP05`; insufficient offers fail before
+spawn and release tentative geometry. App switching batches old and new surfaces via
+[scene publication](service/parent/scene/scene.rs) without making startup, layout edits,
+or teardown single atomic scene transactions.
 
 ## Owner-mediated funding
 
-[Admission](service/children/admission.rs) checks imports, placement and the local
-budget before creating an executable grant. [Funding](service/children/funding.rs)
-requests only the shortfall through the immediate parent's interaction endpoint.
-The receiver authenticates that exact live child, checks its owner-selected
-ceiling, requests its own shortfall upstream if necessary, then invokes the
-kernel's atomic five-resource growth operation. No ancestor or sibling budget is
-sent to the requester. Leaves without delegated growth policy are refused.
+[Admission](service/children/admission.rs) checks imports, placement, and local budgets
+before creating a code grant. [Funding](service/children/funding.rs) requests only the
+shortfall over the parent's interaction stream; the parent authenticates the child,
+checks its cap, asks its own parent if needed, and calls the kernel's atomic
+five-resource growth syscall without exposing ancestor or sibling budgets (leaves with no
+growth policy fail).
 
-The current stock policy permits admitted programs with descendant capacity to
-grow to at least 960 private pages, 3584 reader pages, 168 channels, 24 descendants
-and 6400 physical frames, or their larger initial grant. These are finite distro
-defaults, independent of manifest requests; they do not enlarge the global pool.
-Growth remains reserved to the child until its subtree is closed. A successful
-ancestor transfer can remain at an intermediate owner after a downstream refusal;
-it is reusable capacity there, not an all-or-nothing multi-hop transaction. Failed
-transport retires the upstream stream instead of risking a stale acknowledgement.
+Stock policy lets descendant-capable apps grow to at least 960 private pages, 3584 reader
+pages, 168 channels, 24 descendants, and 6400 physical frames (or their initial grant)—
+finite distro defaults that never grow the global pool. Growth stays with the child until
+subtree close; if a downstream refusal occurs after an ancestor transfer, that capacity
+stays reusable at the intermediate owner rather than rolling back across hops. Transport
+failure retires the upstream stream to avoid stale acks.
 
-Nested declares a minimum of 32 surfaces. Admission can lend up to 24 additional
-spare ranks within the standing ceiling, leaving eight for this desktop's chrome
-and background. Surfaces remain disjoint ranges and are not part of live funding
-negotiation. Forwarding owners keep 256 reader pages of headroom when funding a
-child, so code and replacement images can still traverse the chain.
-The picker is retired before
-workspace reservation so that the workspace can reuse its process account, then
-receives the full viewport allowance before its first view. Admission refusal
-restarts the picker. The composition supports three Nested desktops beneath the
-outer desktop, with a leaf at the deepest level. Existing inner users and templates
-retain their saved code snapshots; use a fresh outer user for current code throughout.
+Nested declares at least 32 surfaces, and admission lends up to 24 extra spare ranks
+within the ceiling (leaving eight for chrome and background); surfaces stay disjoint and
+outside live funding. Forwarding owners keep 256 reader pages of headroom for code reads.
+The picker retires before workspace reservation so the workspace reuses its process
+account and gets full viewport allowance before its first view; admission failure
+restarts the picker. This supports three Nested desktops beneath the outer desktop with a
+leaf at the bottom (use a fresh outer user for current code at every depth).
 
-A failed selected user restores its local picker with CANNOT OPEN. Picker startup
-gets one automatic retry; a second failure exits this Nested instance so the outer
-taskbar can offer a fresh launch. A failed background gets one local retry, then
-stays absent while chrome and apps remain usable. These policies run in the same
-matrix executable at every depth; they do not ask an ancestor to inspect local realms.
+Failed user startup restores the picker with CANNOT OPEN. Picker startup gets one
+automatic retry before exiting Nested so the outer taskbar can relaunch; failed
+background gets one local retry then stays absent while chrome and apps keep working.
+This same logic runs at every depth without ancestors inspecting local realms.
 
-`--trace-storage` reports five-dimensional `funding-shortfall`, `funding-granted`
-and `funding-policy-refused` samples in the order private/readers/channels/slots/
-frames. Surface and local app-slot refusals have separate tags. The desktop keeps
-its existing NO ROOM response. This is not a resource-management UI, live quota
-withdrawal, CPU renegotiation or dynamic surface relocation.
+`--trace-storage` logs five-tuple `funding-shortfall`, `funding-granted`, and
+`funding-policy-refused` samples (private/readers/channels/slots/frames), with separate
+tags for surface and app-slot refusals and the same NO ROOM UI. This is not a resource
+UI, live withdrawal, CPU renegotiation, or surface relocation.
 
 ## Lifecycle transport
 
-Control setup never parks the matrix while the child may need its upstream
-service. One owner request can wait unpublished during setup. Expiry removes an
-unpublished request; a published shared request retains its identity and makes
-further probes refuse until its late reply is drained. That old reply cannot
-answer a new loss survey. The copied fixture adapter retains its eight-entry FIFO
-late-reply bound. Setup or stream failure never supplies consent to discard work;
-only an actual kernel task outcome establishes death.
+Control setup never stalls the matrix while a child may need upstream service. One owner
+request can wait unpublished during setup (expiring cleanly), while a published request
+keeps its ID and blocks new probes until its late reply drains so old replies never
+answer new loss surveys (copied fixtures keep their eight-entry FIFO bound). Setup or
+stream errors never authorize discarding work—only a kernel exit outcome proves death.
 
-Closing replies stay queued while upstream teardown is busy, and gain a bounded
-grace when resumed. Setup still progresses during that pause. Wait interests
-include shared reply notifications and transfer deadlines; control resources are
-released before returning the child's admission reservation. An authorized stop
-cancels and waits for the exact task before removing bindings or parking for
-upstream erasure, so the child cannot run against half-removed services. Retained
-visual readers remain charged until their subsequent release. The ordinary stock
-receiver accepts shared owner control too. The boot desktop's own root-control
-connection and provider supervision still use copied packets.
+Close replies wait while upstream teardown is busy with bounded grace on resume, while
+setup keeps progressing. Wait sets include reply notifications and attachment deadlines,
+and control resources free before returning admission reservations. Authorized stops
+cancel and wait for the exact task before removing bindings or pausing for upstream
+erasures so children never run against half-removed services (retained visual readers
+stay charged until released). Stock receivers accept shared owner control too; boot root
+control and provider supervision still use copied packets.
 
-Stock retains its forty-channel initial desktop declaration and twenty-four-channel
-workspace starting grant. The existing explicit growth protocol funds additional
-live connections instead of reserving every prospective descendant upfront.
-Chrome gets three notification allowances and four reader pages; Background gets
-two notification allowances and five private / two reader pages. Admission
-reserves another writer, reader and notification for each brokered child's owner
-control before lending its grant. These remain explicit allowances, not authority
-inferred from a manifest or a kernel exemption.
+Stock keeps 40-channel desktop and 24-channel workspace starting grants, growing on
+demand instead of reserving every descendant upfront. Chrome gets three notifications and
+four reader pages; Background gets two notifications and five private / two reader pages.
+Admission reserves another writer, reader, and notification for each brokered child's
+owner control before lending its grant—explicit budgets, not manifest exemptions.
 
-The four-level desktop needs more total notification objects even with those small
-starting grants. The lab pool now backs 256 channel/notification objects (was
-192), with a 252 per-account ceiling (was 188). F5 explicitly funds its root with
-224 (was 180), lending the outer user 208 (was 168); the descendant growth policy
-has the same 208 ceiling. Kernel overcommit checks remain authoritative. Host
-exhaustion/withdrawal tests fill the entire enlarged arena across independently
-funded accounts; these larger finite scans are not a latency claim.
+Four-level desktops also need a larger finite global pool: 256 channel/notification
+objects (up from 192) with a 252 per-account ceiling (up from 188). F5 funds root with
+224 (was 180) and the outer user with 208 (was 168), matching the descendant growth cap;
+kernel overcommit checks remain the source of truth, and host tests fill the full arena
+without making latency claims.
 
-Remaining receiver gap: the generic multi-client Server still returns owner-link
-failure to stock/Split's service entrance, so that receiver can exit and take its
-subtree with it. Outgoing control correlation and leaf OwnerControl isolation do
-not prove matrix survival under this case. Explicit inbound control retirement,
-with continuing independent services, is the next fault-isolation step.
+Remaining receiver gap: generic multi-client Server still bubbles owner-link failure to
+stock/Split's main loop, which can exit the matrix and its subtree. Outgoing correlation
+and leaf OwnerControl isolation do not prove matrix survival here—explicit inbound control
+retirement while keeping other services alive is the next fault-isolation step.

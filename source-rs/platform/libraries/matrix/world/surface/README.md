@@ -1,168 +1,149 @@
 # Owned matrix surfaces
 
-Start at [surface.rs](surface.rs): conserve rank ranges, validate local names,
-clip retained primitives, then retire revoked objects. The stock distribution's
+Start at [surface.rs](surface.rs): it conserves rank ranges, checks local names, clips
+retained primitives, and retires revoked objects. The stock
 [request coordinator](../../../../../distribution/matrix/service/requests/surfaces.rs)
-authenticates the installed connection, acquires upstream backing, then publishes
-a fresh local name. Its
-[root adapter](../../../../../distribution/matrix/service/parent/rendering.rs) maps its private ranks into the
-existing compositor's bounded [tile array](../../../../services/display/composition/scene/tiles.rs).
-No ancestor image buffer or process identity is exposed to a child.
+verifies the connection, reserves upstream backing, and returns a fresh local handle. Its
+[root adapter](../../../../../distribution/matrix/service/parent/rendering.rs) maps its
+ranks into the compositor's bounded
+[tile array](../../../../services/display/composition/scene/tiles.rs). Children never see
+ancestor pixel buffers or process IDs.
 
 ## Capacity and ownership
 
-The current compositor has 64 backed primitive slots. Owner-only `SURFACE_LIMIT` subdivides
-that allowance between direct children; their total cannot exceed the parent's.
-A nested matrix learns only its own allowance through `POLL`, and applies the same
-subdivision rule. Counts do not mint extra capacity at each level. A changed
-allowance is refused while that child has live objects; revocation retires them
-and returns its allowance. Revoked/replaced descendants require explicit regrant.
+The compositor has 64 primitive slots. Owner-only `SURFACE_LIMIT` divides that budget
+among direct children without exceeding the parent's allowance; nested matrices learn
+their budget via `POLL` and apply the same rule, never minting extra slots. Changing a
+child's budget fails while it holds live objects; revocation retires them and returns the
+budget, requiring an explicit regrant after replacement.
 
-`SURFACE_CREATE(epoch, rank)` asks for one local stacking rank inside that allowance.
-The provider validates the rank and reserves an upstream object before returning
-a fresh child-local surface handle. Failed upstream allocation installs no local
-object. A rank identifies a requested order, not an authority or global tile.
-`SURFACE_INFO` reports only that child's allowance and allocated count. The same
-integer handle in two children can name two unrelated objects.
+`SURFACE_CREATE(epoch, rank)` requests one local stacking rank within that budget. The
+provider validates the rank and allocates an upstream object before issuing a fresh local
+handle; failed upstream allocation creates nothing. Ranks specify stacking order, not
+permissions or global tile indices. `SURFACE_INFO` reports only the caller's budget and
+live count. Identical handle numbers in different children can name unrelated objects.
 
-`PAINT(epoch, handle, x, y, width, height, rgb)` replaces the object's retained
-rectangle. Every matrix validates the binding and name, clips to the local extent,
-and translates exactly one level. The app supplies local content; its matrix
-controls placement, clip and the subtree's stacking range. Content replacement
-does not raise a surface above another subtree. The shared `surface_range` API
-accepts an owner-selected disjoint range; `surface_limit` finds free space when
-allocation order suffices. Neither relocates live sibling ranks. The stock matrix
-places first-child ranks at the bottom and second-child ranks at the top, regardless
-of launch order. That distribution policy keeps every descendant below the later
-outer sibling. Placement snapshots preserve the chosen range on replacement.
+`PAINT(epoch, handle, x, y, width, height, rgb)` updates a surface's retained rectangle.
+Each matrix validates binding and handle, clips to its viewport, and translates one hop.
+Apps supply local content; matrices control placement, clip, and stacking range, so
+repainting never raises a surface above another subtree. `surface_range` lets an owner
+pick a disjoint range; `surface_limit` grabs free space. Neither shifts live sibling
+ranks. The stock matrix puts child 0 ranks at the bottom and child 1 ranks on top
+regardless of launch order so inner subtrees stay below outer siblings, keeping the same
+range across replacements.
 
-`ERASE(epoch, handle)` releases that object and its upstream backing. A hidden or
-zero-sized rectangle remains allocated until explicitly released. Names never
-repeat within a child slot, including connection replacement. Old handles cannot
-address the next object reusing a rank. Upstream handles and rank offsets are
-never returned to the child.
+`ERASE(epoch, handle)` frees both the local surface and its upstream backing. Hidden or
+zero-sized rectangles stay allocated until erased. Handles never repeat in a child slot,
+even across reconnects, so old handles cannot hit a reused rank. Upstream handles and
+rank offsets are never exposed to children.
 
 ## Rendering demand
 
-Visibility, input routing and frame production are separate. `World::visible`
-changes clipping and display demand; the owner replays retained images to update
-the enclosing scene. `POLL` word four bit 55 (`NO_FRAMES`) tells the producer no
-new frames are currently requested; `poll_frames` decodes it without confusing
-key masks or the upper surface-allowance bits. The existing wake is a hint to
-reread state, not the state itself. Views, grants and local dimensions are retained.
+Visibility, input routing, and frame demand are separate. `World::visible` updates
+clipping and demand, and the owner replays retained surfaces. `POLL` word 4 bit 55
+(`NO_FRAMES`) tells the app no frames are currently needed (`poll_frames` decodes it
+cleanly alongside key masks and upper budget bits); wakes only hint to re-poll, leaving
+views, grants, and dimensions intact.
 
-`World::inherit_poll` propagates demand through nesting and respects locally
-hidden children when parent demand returns. Existing selected keyboard routes
-and pointer capture survive hiding; fresh pointer hits cannot enter hidden
-content. Owners can separately call `deactivate_input` to cancel and forget those
-routes. Stock taskbar switching uses that explicit policy. Notes and Colors defer
-drawing while continuing input/storage and repaint dirty state when requested.
-The owner can add one independent frame request per source using `request_frame`.
-POLL bit 54 (`FRAME_REQUESTED`) asks the source to query FRAME_DEMAND, finish
-publication and acknowledge FRAME_READY with the returned ticket. Demand remains
-until owner release; stale cleanup cannot cancel a replacement ticket. View or
-surface-allowance replacement invalidates outstanding requests. Notes supports
-this handshake, but default matrices do not yet request capture. See the
-[capture provider obligations](../../capture/README.md) before using it. This is
-not enforcement against an app spending its own execution budget.
+`World::inherit_poll` propagates demand down nested matrices while respecting locally
+hidden children. Hiding keeps existing keyboard focus and active pointer capture while
+blocking fresh pointer hits; owners call `deactivate_input` separately to drop those
+routes (used by stock taskbar switching). Notes and Colors pause drawing while keeping
+input and storage active, then repaint dirty state once demand returns. Owners can also
+request a single frame via `request_frame`: POLL bit 54 (`FRAME_REQUESTED`) prompts the
+app to read FRAME_DEMAND, finish drawing, and reply FRAME_READY with the ticket. Demand
+lasts until owner release, stale cleanups cannot cancel a newer ticket, and view or
+surface-budget changes invalidate pending requests. Notes supports this handshake, though
+default matrices do not trigger capture yet; see
+[capture provider obligations](../../capture/README.md). This hint does not enforce CPU
+limits on an app.
 
 ## Placement and lifetime
 
-A same-extent move replays retained local geometry without asking the app to repaint.
-A changed viewport/key binding invalidates its surface objects; the app reads the
-new epoch and recreates them. Revocation, disconnect and subtree cancellation
-retire the affected objects. Retirement is flushed through the same upstream
-protocol before the next service wait. A parent that already revoked an object
-may reject its subsequent cleanup request; other transport failures remain errors.
-Retained state lives in process-private static storage; replay and retirement
-process one object at a time. This keeps debug builds within the existing guarded
-bounded user stack. There is no per-frame heap allocation.
+Same-size moves replay retained geometry without asking apps to repaint. Changing
+viewport size or key grants invalidates surfaces so apps read the new epoch and recreate
+them. Revocation, disconnect, and subtree cancellation retire surfaces and flush upstream
+erasures before the next wait (a parent that already revoked an object may reject cleanup,
+while other transport errors fail). Retained state lives in process-private static memory
+and replays or retires one surface at a time, avoiding heap allocation and keeping debug
+stacks within bounds.
 
 ## Retained bitmaps
 
-`SURFACE_IMAGE(epoch, handle, x, y, width, height, stride)` carries one sealed
-memory attachment. [Image requests](../../../../../distribution/matrix/service/requests/images.rs) validate
-local authority and pixel bounds, preview clipping, forward to the parent, then
-commit only after success. Pixels are little-endian RGBX u32; the top byte is
-ignored. Positive-coordinate clipping preserves the original stride. Each matrix
-retains an unmapped read right for later replay in [its parent adapter](../../../../../distribution/matrix/service/parent/images.rs).
-Only [the root compositor](../../../../services/display/compositor/matrix.rs) maps the pixels.
+`SURFACE_IMAGE(epoch, handle, x, y, width, height, stride)` attaches one sealed memory
+object. [Image requests](../../../../../distribution/matrix/service/requests/images.rs)
+validate authority and pixel bounds, preview clipping, forward upstream, and commit only
+on success. Pixels are little-endian RGBX u32 (top byte ignored); positive clipping
+keeps the original stride. Each matrix keeps an unmapped read right for replay in
+[its parent adapter](../../../../../distribution/matrix/service/parent/images.rs), and
+only [the root compositor](../../../../services/display/compositor/matrix.rs) maps pixels.
 
-All levels share the [same backing object](../../../../../kernel/core/user_tasks/memory/README.md);
-there is no intermediate pixel image or child-to-parent pixel copy. Final software
-composition still samples the bitmap and writes scanout. Replacing content or
-erasing a surface releases its old read right. Subtree stop flushes ancestor
-retirement before returning the child's funding. Failed validation preserves the
-previous image. Transport failure is still an ambiguous commit, not a transaction.
+Every hop shares the [same backing object](../../../../../kernel/core/user_tasks/memory/README.md)
+with no intermediate pixel copies, though final software composition still reads pixels
+to write scanout. Replacing or erasing a surface drops the old read right; subtree stop
+flushes ancestor erasures before returning child funding. Validation failure keeps the
+previous image, while transport loss remains an ambiguous commit.
 
-Distribution policy explicitly stages private/reader quotas with owner-only
-`RUN_PAGES` before dynamic admission. No executable kind implicitly grants memory.
-The kernel reserves a reader slot and pages before queuing each attachment, so
-both retained rights and an in-flight replacement need capacity. The desktop
-uses one-page images and headroom for replacement; general image eviction,
-streaming and active quota changes are not implemented.
+Distribution policy sets private and reader quotas via owner-only `RUN_PAGES` before
+spawn—no executable kind gets implicit memory. Because the kernel reserves a reader slot
+and pages before queueing each attachment, both retained images and in-flight
+replacements need headroom. The desktop uses one-page images with replacement headroom;
+eviction, streaming, and live quota edits are not implemented.
 
 ## Bounded cursor presentation
 
-`SURFACE_CURSOR(epoch, handle, x, y, width, height, rgb)` draws a built-in arrow
-through an already-owned surface. Width/height clip its fixed 7-by-12 shape;
-they cannot scale it into an arbitrary image. The empty pixels leave underlying
-surfaces visible. Each matrix applies the same clipping, local handle validation
-and translation as for a rectangle. The root retains a small primitive, without
-allocating a bitmap or a full-screen cursor buffer. Changed position damages the
-old and new bounds; unchanged content needs no repaint.
+`SURFACE_CURSOR(epoch, handle, x, y, width, height, rgb)` draws a built-in 7x12 arrow on
+an owned surface, clipped by width and height (not scaled), with empty pixels showing
+underlying content. Each matrix clips, validates handles, and translates just like a
+rectangle, and the root keeps a small primitive without a bitmap or full-screen cursor
+buffer. Moving damages old and new bounds; unchanged content skips repaint.
 
-This is a presentation primitive, not an input grant or authenticated participant
-badge. It neither selects a focus group nor bypasses ancestor stacking/visibility.
-A routing owner must still authorize, fund and place its cursor presenter. Multiple
-cursor surfaces consume the same conserving allowance as other content. A hidden
-subtree hides its cursor surfaces, and disconnect/revocation retires them.
-Same-extent movement replays retained cursor geometry without a child repaint.
-The staged presentation protocol can atomically replace or move cursor surfaces;
-the compact rectangle-only packet cannot encode one.
+This is only a visual primitive—not an input grant, participant badge, focus selector, or
+stacking bypass. Owners must fund and place cursor surfaces, which draw from the same
+surface budget, hide with their subtree, retire on disconnect or revocation, and replay
+on same-size moves. Staged presentation can update cursors atomically; the compact
+rectangle packet cannot.
 
-Host proofs check recursive clipping, rejected stale/oversized requests,
-transparency, occlusion, damage and teardown. The integrated matrix desktop probe
-checks actual pixels through two matrix hops, staging/commit, retained movement
-and edge clipping. The installed [Split matrix](../../../../../distribution/applications/split/README.md)
-uses an owner-funded surface for its AUTO participant beside the physical cursor.
-Per-pointer cursor suppression/attribution remain work.
+Host tests verify clipping, stale/oversized refusals, transparency, occlusion, damage,
+and teardown. Desktop probes check real pixels across two hops, staging/commit, retained
+moves, and edge clips. [Split](../../../../../distribution/applications/split/README.md)
+uses an owner-funded cursor surface for AUTO alongside the physical cursor. Per-pointer
+suppression and attribution remain open work.
 
 ## Evidence and limits
 
-[Host tests](tests.rs) cover conservation, exhaustion, independent name sequences,
-stale handles, clipping, retained moves, teardown and three-level stacking ranges.
-The desktop [app lifecycle](../../../../../distribution/applications/colors/session/surfaces.rs)
-fills its allowance, checks exhaustion, releases and reuses objects, and rejects
-stale names. [Desktop probes](../../../../../distribution/desktop/lab/probes.rs)
-check real pixels after removing one surface, restoring it, moving a retained
-subtree, and overlapping it with an outside sibling. The same checks run under
-CPU pressure and after repeated dynamic subtree replacement.
+[Host tests](tests.rs) verify conservation, exhaustion, independent handle sequences,
+stale handles, clipping, retained moves, teardown, and three-level stacking ranges.
+[Colors](../../../../../distribution/applications/colors/session/surfaces.rs) fills its
+budget, checks exhaustion, releases and reuses surfaces, and tests stale handles.
+[Desktop probes](../../../../../distribution/desktop/lab/probes.rs) check real pixels
+after surface removal, restoration, subtree moves, and overlap with an outside sibling,
+including under CPU pressure and repeated subtree replacement.
 
-This is a bounded rectangle/immutable-image/cursor lab, not a complete compositor API.
-The stock executable has five direct child slots (chrome, three apps, background);
-the shared `World<N>` selects its capacity independently. The lab has 64 root
-primitives and 31 process accounts. Rich text, streaming image updates, active quota redistribution
-remain separate work. The desktop now tests explicit root-tree recovery after provider loss. Bounded atomic presentation is
-implemented through BEGIN/stage/COMMIT and the compact rectangle operation below.
-The prior fixed six path keys and two-level rendering encoding are gone;
-recursion is limited by supplied budgets and the lab's process arena.
+This is a bounded rectangle/image/cursor lab, not a full compositor API. Stock matrix has
+five child slots (chrome, three apps, background), while `World<N>` sets capacity freely.
+The lab has 64 root primitives and 31 process accounts; rich text, streaming images, and
+live quota edits remain future work. Explicit root-tree recovery after provider loss and
+bounded atomic commits (BEGIN/stage/COMMIT and compact rects) are implemented. Old fixed
+six-path keys and two-level encodings are gone; recursion is bounded only by budgets and
+the process arena.
 
 ## Publication scheduling
 
-[Request validation](../../../../../distribution/matrix/service/requests/presentation.rs) previews every update
-before [the parent publisher](../../../../../distribution/matrix/service/parent/presentation.rs) starts work.
-The service resumes that publisher after each reply, answering other children's
-local queries while dependent events wait in [bounded stream slots](../../../../../distribution/matrix/service/deferred.rs).
-Placement, revocation and disconnect processing follow publication, so the validated
-geometry cannot change halfway through a commit. Transport loss retires the matrix;
-this is not a durable cross-provider commit/retry protocol.
+[Request validation](../../../../../distribution/matrix/service/requests/presentation.rs)
+checks every update before
+[the parent publisher](../../../../../distribution/matrix/service/parent/presentation.rs)
+begins. The service resumes publishing after each reply while answering other children's
+local queries and holding dependent events in
+[bounded stream slots](../../../../../distribution/matrix/service/deferred.rs).
+Placement, revocation, and disconnects wait until publication ends so geometry stays
+stable mid-commit. Transport loss retires the matrix; this is not a durable
+cross-provider transaction.
 
-`PRESENT_RECTS` uses one 64-byte packet for one or two existing rectangles. Names
-remain full-width caller-local handles; coordinates use checked u16 fields and RGB
-uses checked 24-bit color. Every hop clips and remaps names normally. The entire
-packet is checked before staging; an invalid second rectangle cannot publish the
-first. It shares the connection/view revision history with ordinary transactions.
-Compact rejection leaves no active transaction. Sealed images, cursors, erases
-and up to four-surface batches continue using the original staged protocol. Owner placement
-replay is still individual updates, and scene atomicity does not promise vblank.
+`PRESENT_RECTS` packs one or two existing rectangle updates into a single 64-byte packet
+with full-width local handles, checked u16 coordinates, and 24-bit RGB. Each hop clips
+and remaps normally, checking the whole packet before staging so a bad second rectangle
+never publishes the first. It shares revision history with staged transactions, leaves no
+open transaction on refusal, and leaves images, cursors, erases, and larger batches on
+BEGIN/stage/COMMIT. Owner placement replay still sends individual updates, and scene
+atomicity does not promise vblank sync.

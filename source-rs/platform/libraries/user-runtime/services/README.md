@@ -1,22 +1,20 @@
 # Service acquisition runtime
 
-Start at [services.rs](services.rs): load startup bindings, request an interaction
-or explicitly offered storage/producer/capture connection, cache the result, and
-preserve transport failure state.
-[offer.rs](offer.rs) is the provider half: select an endpoint from the approved
-ceiling, transfer it once, and retain failures for later teardown. The
-[platform contract](../../../contracts/services/README.md) defines the wire and
-its limitations.
+Start at [services.rs](services.rs): it loads startup bindings, requests interaction or
+offered storage, producer, or capture connections, caches results, and records transport
+failures. [offer.rs](offer.rs) is the provider side: it picks an endpoint from the
+approved limit, transfers it once, and keeps failed transfers for cleanup. The
+[platform contract](../../../contracts/services/README.md) defines the wire format and
+limits.
 
-[Shared admission](../matrix/admission/admission.rs) allocates the channels and
-creates the offer. The stock [launch coordinator](../../../../distribution/matrix/service/children/admission.rs)
-resolves the sealed import declaration before choosing broker startup; its
-[dispatcher](../../../../distribution/matrix/service/children/services.rs)
-authenticates the installed client incarnation. The independent matrix exercises
-the same mechanism without stock imports.
+[Shared admission](../matrix/admission/admission.rs) allocates channels and builds the
+offer. The stock [launch coordinator](../../../../distribution/matrix/service/children/admission.rs)
+checks the sealed import declaration before selecting broker startup; its
+[dispatcher](../../../../distribution/matrix/service/children/services.rs) verifies the
+client instance. The independent matrix uses the same code without stock imports.
 
-Apps enter via `entry_with_services!`. Notes requests interaction and optional
-storage; Colors requires both. Both acquire once before their ordinary loops.
-The runtime does not perform global discovery, request additional authority, choose
-realm scopes, or own service recovery. Handles are explicit lifetime-bound local
-names; returned copies are not independent grants or automatic reconnections.
+Apps enter via `entry_with_services!`. Notes requests interaction and optional storage;
+Colors requires both. Each acquires once before its main loop. The runtime never does
+global discovery, requests extra rights, chooses realm scopes, or recovers services.
+Handles are lifetime-bound local names; copies are not independent grants or automatic
+reconnections.

@@ -1,73 +1,22 @@
 # Stock matrix service session
 
-Start at [main.omg](main.omg). Its completion dispatch shows the service turn:
-upstream interaction and storage, child workflows and reclamation, ready work,
-waiting, cancellation, then deferral or event dispatch. Admission waits for the
-upstream interaction owner; completed reads remain retained meanwhile. A retained
-snapshot is applied after publication ends and before parking.
+Start at [main.omg](main.omg). Its completion handler drives one service turn: upstream interaction and storage, child workflows and reclamation, ready work, waiting, cancellation, then deferral or event dispatch. Admission waits for the upstream interaction owner while keeping completed reads; retained snapshots apply after publication finishes and before parking.
 
-This executes in the normal F5 stock matrix at every level. The small
-[Rust entrance](../../../../source-rs/distribution/matrix/service/service.rs)
-initializes the host, asks Omega for one command, executes it and reports completion.
-It no longer contains the service-turn sequence. Omega selects only observations
-needed by the next decision; ordinary progress steps do not scan deferred requests.
-[operations.omg](operations.omg) names commands, event kinds and observed facts.
-[progress.omg](progress.omg) shows the next step after each completion. The
-[temporary native adapter](../bridge/policy/session.omg) owns packet slots and
-completion markers; [its encoding](../bridge/policy/session_wire.omg) translates
-commands and selects the host observations needed by each gate. This is
-not a kernel ABI, generic service protocol or requirement on other matrices.
+Every F5 stock matrix runs this loop. The [Rust entrance](../../../../source-rs/distribution/matrix/service/service.rs) initializes the host, asks Omega for the next command, runs it, and reports completion, reading only the host facts needed for that step without scanning deferred requests during normal progress. [operations.omg](operations.omg) defines commands, event kinds, and facts; [progress.omg](progress.omg) picks the next step after each completion. The [temporary native adapter](../bridge/policy/session.omg) and [its encoding](../bridge/policy/session_wire.omg) map packet slots, commands, and needed observations (internal plumbing, not a kernel ABI or generic matrix requirement).
 
-The ordering preserves these obligations:
+Turn order enforces these rules:
 
-- Progress input and storage independently; a blocked admission cannot steal an
-  interaction reply or stop a separate storage exchange.
-- Finish child work before considering another launch or recovery. A ready deferred
-  request gets priority over those operations and over another upstream input poll.
-- A read-only loss query may run while interaction waits, but not while a completed
-  read is still waiting for admission.
-- Observe selection/launch cancellation before deferring an owner mutation. Keep
-  scene custody until commit, abort or compensating restoration finishes.
-- Notification-driven input runs at the start of the turn. Do not poll it again
-  ahead of an already-selected request; positional fixtures without that wake keep
-  their on-demand refresh.
-- A wake without a received event restarts progress. A handled loss request,
-  deferred event or dispatched event is consumed exactly once.
+- Advance input and storage independently so blocked admission never steals an interaction reply or stalls a separate storage link.
+- Finish child work before starting another launch or recovery; ready deferred requests run ahead of launches, recovery, and extra input polls.
+- Allow read-only loss queries while interaction waits, except while a completed read awaits admission.
+- Record selection/launch cancellations before deferring owner mutations, keeping scene ownership until commit, abort, or restoration ends.
+- Poll notification-driven input at the start of a turn (not again ahead of a chosen request); positional fixtures without wakes keep on-demand refreshes.
+- Restart progress on an empty wake; consume each loss query, deferred event, or dispatched event once.
 
-The [host](../../../../source-rs/distribution/matrix/service/host/host.rs) retains
-all authority and backing: exact requests, connection identities, child handles,
-storage completions and immutable images. The bridge decodes observation bits into named service facts and the
-authenticated event category, never an app-supplied PID or a raw kernel handle.
-Only the issued command can complete. The host refuses to replace a retained event
-and rejects dispatch/event-variant mismatches; disconnect handling still checks the
-exact connection incarnation before touching a replacement.
-Omega and its native host share this process: the bridge is a porting boundary,
-not a new isolation boundary between mutually untrusted programs.
+The [host](../../../../source-rs/distribution/matrix/service/host/host.rs) owns all capabilities and state: requests, connection IDs, child handles, storage replies, and images. The bridge passes observation bits and authenticated event types only—never app PIDs or kernel handles. Only the active command may complete; the host rejects overwriting retained events or variant mismatches and verifies connection incarnations on disconnect. Because Omega and Rust share one process, this is a porting boundary, not isolation.
 
-Descend into the host's `initialization.rs` for supplied connections and persistent
-arenas, `progress.rs` for retained storage completion, `wait.rs` for actual wait
-rights/deadlines, and `events.rs` for event movement. The large server and child
-records occupy process-owned arenas, alongside the existing world/parent arenas;
-returning them together by value would duplicate them across the guarded stack.
-The stack allowance and kernel are unchanged. Brokered nested matrices finish
-the independently supplied owner-control handshake before opening parent services.
-Otherwise ancestor service waits can consume the control setup window, leaving a
-rendering matrix whose loss/close connection never established. Positional lab
-owners still select their protocol when their first request arrives.
+Host modules: `initialization.rs` (supplied links and arenas), `progress.rs` (retained storage completions), `wait.rs` (wait handles and deadlines), and `events.rs` (event routing). Large server and child structs live in process arenas so returning them never overflows the guarded stack. Brokered nested matrices finish their owner-control handshake before opening parent services so ancestor waits cannot expire control setup; positional lab owners still negotiate on their first request.
 
-The `Request` operation continues into [Omega request routing](requests/README.md).
-Owner child-control dispatch and launch target/role choices also execute in Omega.
-[Realm discovery and setup](children/startup/realm/README.md) now have Omega sequences too.
-[Resource offers and profile ceilings](children/launch/resources/README.md) execute in Omega.
-[Live-layout planning](children/configuration/main.omg) also executes in Omega.
-Applying the plan, local world mutations and transport remain in Rust. This
-milestone moves orchestration and event-category dispatch; it does not claim a
-fully Omega matrix executable, a new platform runtime or a native Omega kernel.
+`Request` continues into [Omega request routing](requests/README.md). Owner child-control, launch target/role selection, [Realm discovery and setup](children/startup/realm/README.md), [Resource offers and profile ceilings](children/launch/resources/README.md), and [Live-layout planning](children/configuration/main.omg) all run in Omega while world mutations and transport stay in Rust.
 
-Verification starts with `cargo test --locked -p cathedral-stock-matrix --lib`:
-compiled Omega checks ordering, wrong/duplicate completion, progress restarts,
-event disposition, input fairness and bounded decisions across every fact-bit
-combination. Guest regression uses `desktop_test.py`: ordinary F5/cold reopen,
-four nested desktops with `--interaction-delay`, launcher recovery, delayed launch
-reads/binding, and late-stop launch/selection restoration. Consult `TASKS_RUST.md`
-for the current result and exact scope.
+Verify with `cargo test --locked -p cathedral-stock-matrix --lib` (compiled Omega tests covering ordering, bad/duplicate completions, restarts, event handling, input fairness, and all fact-bit combinations) and `desktop_test.py` (F5/cold reopen, four nested desktops with `--interaction-delay`, launcher recovery, delayed launch reads/binding, late-stop restoration; see `TASKS_RUST.md`).

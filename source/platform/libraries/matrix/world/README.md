@@ -1,98 +1,28 @@
 # World
 
-Start at [main.omg](main.omg): `request` answers an authenticated child,
-`owner_command` and `source_command` serve the program that owns this world, and
-[upstream.omg](upstream.omg) adopts a parent's poll. A world receives a grant
-from above, places up to five children below it, and routes input between them
-so that no child sees beyond its grant. The same record serves a root adapter and
-a nested matrix. Identity comes from the connection a request arrived on, never
-from its words. Wire owner: `source-rs/platform/libraries/matrix/world/`.
+Start at [main.omg](main.omg): `request` serves an authenticated child, `owner_command` and `source_command` serve the owning program, and [upstream.omg](upstream.omg) adopts a parent's poll. A World takes a grant from above, places up to five children, and routes attenuated input so no child sees past its grant. The same record serves both root adapters and nested matrices. Caller identity always comes from the receiving connection, never packet fields. Wire definitions live in `source-rs/platform/libraries/matrix/world/`.
 
-- [level.omg](level.omg) holds the record and its structural rules: inherit a
-  grant, place and revoke, forget a departed occupant, hit-test the pointer
-  (higher surface ranks stack above lower ones), interrupt a stream everywhere
-  it was delivered, and move a group's keyboard selection. A new parent epoch
-  invalidates every placement and input binding; a lost grant cannot be
-  repaired by a later regrant alone.
-- [geometry.omg](geometry.omg) defines grants and placements and clips a
-  placement to the parent's extent and keys.
-- [children.omg](children.omg) owns each child's view: an epoch that advances
-  only when its own extent or keys change, child-local channel and group names,
-  per-stream queues drained in order within a group and fairly across groups,
-  the POLL packet, the directory of admitted bindings at one revision per
-  membership with the description behind each row, the child's own capacity
-  ceiling, and its cursor preference per delivered pointer.
-- [events.omg](events.omg) is one stream's bounded FIFO inside one child: sixteen
-  events plus a boundary slot, trailing-motion coalescing, overflow to CANCEL.
-  Each event packs into one word beside its order number; a described channel
-  announces its description once, before its first event.
-- [description.omg](description.omg) validates the bounded label words a source
-  may attach to a channel: controls within the vocabulary and a non-empty,
-  canonically padded, UTF-8 label without control characters.
-- [surfaces.omg](surfaces.omg) owns surface names and allowances: an owner
-  gives a child a range of ranks inside the world's allowance, a child creates
-  named surfaces on those ranks, and its paint, image, cursor and erase updates
-  are clipped to its view and translated for the parent. Retained updates
-  replay under new geometry; retired surfaces owe the parent an erasure. A child
-  has a ledger of up to 64 ranks; its owner-granted allowance bounds what it
-  may allocate.
-- [demand.omg](demand.omg) composes render demand: the parent's demand, each
-  child's visibility and one pending owner-requested frame decide whether a
-  child's poll asks for frames, and the frame handshake runs ticket by ticket.
-- [input/main.omg](input/main.omg) admits stream names into groups and keeps
-  each stream's capture, buttons, held keys, description and last position.
-  [input/pointer.omg](input/pointer.omg) hit-tests, selects on press, captures
-  through a drag and translates coordinates. [input/keys.omg](input/keys.omg)
-  delivers to the group focus under the child's key mask and suppresses keys
-  held across a focus switch.
-- [input/registration.omg](input/registration.omg) is the owner's side of local
-  names: register groups and channels, inject on them, select, retire. A retired
-  name stays charged until every recipient consumes its boundary, a released
-  group follows its last channel, and no name is reused.
-- [input/producer.omg](input/producer.omg) grants a connected child a quota of
-  private channels in a private group, authenticated by connection and
-  generation, with an optional focus right; the child names them by ordinal.
-- [input/describe.omg](input/describe.omg) fixes a channel's description before
-  any recipient binds the name. [input/cursor.omg](input/cursor.omg) resolves
-  the cursor a stream currently presents, for an owner's renderer.
-  [input/capacity.omg](input/capacity.omg) turns capacity pressure on a consumed
-  sample into a stream interruption and reports the inherited headroom.
-- [layout.omg](layout.omg) is the owner-chosen layout controller: one child
-  may move every live view under a single validated arrangement, and the
-  owner's placement snapshot reissues the controller's captured view, surface
-  range and grant to its replacement. A prepared arrangement captures authority,
-  parent grant and child bindings without changing them; preview translates
-  retained content or stages empty draws, and commit revalidates before applying
-  geometry. The caller owns publication and rollback. These owner-held records
-  are never child-visible capabilities.
-- [management.omg](management.omg) delegates one sibling slot to a manager:
-  a query mints a ticket for the exact task there, and only that ticket on
-  that connection authorizes its termination.
-- [launches.omg](launches.omg) keeps bounded launch observations: receipts
-  local to the endpoint that recorded them, following an exact child handle.
-- [names.omg](names.omg) distinguishes locally admitted from inherited names.
-- [batch.omg](batch.omg) is a connection's one bounded unpublished presentation
-  batch: BEGIN opens a revision, updates stage once per surface with the sealed
-  payload behind an image, COMMIT publishes or repeats the last revision, and a
-  refusal poisons the batch so its commit reports it. The owner releases
-  payloads before the batch forgets them. Its 64 entries match the wire
-  contract's full view allowance, so relaying a multi-app layout does not hit
-  a smaller per-hop capacity. Transfer and payload retirement use the same bound.
-- [scopes.omg](scopes.omg) delegates storage by subtree: the owner binds a
-  child's storage connection to a source and a scope object, the child sees a
-  binding revision, and every request is authenticated and stamped with the
-  owner's scope; a request with both scope words taken is folded only after
-  one read-only containment check upstream, whose success is remembered.
+- [level.omg](level.omg): core state and rules—adopt a parent grant, place/revoke children, drop departed occupants, hit-test pointers (higher surface ranks win), cancel streams everywhere delivered, and move keyboard focus per group. A new parent epoch invalidates all placements and input bindings; a lost grant is not repaired by a later regrant alone.
+- [geometry.omg](geometry.omg): grants, placements, and clipping to the parent's bounds and key mask.
+- [children.omg](children.omg): per-child view state—an epoch advancing only when extent or keys change, child-local channel/group names, per-stream queues drained in order within a group and fairly across groups, POLL replies, binding directory with descriptions, child capacity cap, and per-pointer cursor preferences.
+- [events.omg](events.omg): bounded per-stream FIFO (16 events plus one boundary slot, trailing-motion coalescing, overflow to CANCEL), packing each event into one word with sequence number and emitting channel descriptions before the first event.
+- [description.omg](description.omg): checks bounded channel labels (valid controls and nonempty, canonically padded UTF-8 without control characters).
+- [surfaces.omg](surfaces.omg): surface names and rank quotas—owners assign rank ranges inside the World's allowance; children create named surfaces (up to 64-rank ledger, bounded by owner grant); paint, image, cursor, and erase updates clip and translate upward. Retained updates replay after geometry changes, and retired surfaces owe erasures upward.
+- [demand.omg](demand.omg): combines parent demand, child visibility, and pending owner frame requests to drive ticket-by-ticket frame handshakes.
+- [input/main.omg](input/main.omg): admits streams into groups and tracks capture, buttons, held keys, descriptions, and positions. [input/pointer.omg](input/pointer.omg) hit-tests, selects on press, captures drags, and translates coordinates. [input/keys.omg](input/keys.omg) delivers to group focus under the child's key mask and suppresses keys held across focus switches.
+- [input/registration.omg](input/registration.omg): owner-registered groups and channels (register, inject, select, retire). Retired names stay charged until every recipient consumes the boundary; groups free after their last channel, and names are never reused.
+- [input/producer.omg](input/producer.omg): grants a child private channels in a private group (authenticated by connection and generation, with optional focus right), named by ordinal.
+- [input/describe.omg](input/describe.omg): locks a channel's description before any recipient binds it. [input/cursor.omg](input/cursor.omg) resolves the active cursor for a stream. [input/capacity.omg](input/capacity.omg) turns capacity pressure into stream cancellation and reports headroom.
+- [layout.omg](layout.omg): lets one owner-chosen controller move all live views atomically and lets the owner snapshot and reissue the controller's placement, surface range, and grant to a replacement. Preparing captures authority, parent grant, and child bindings without mutating them; preview translates content or stages clears; commit revalidates before applying. Callers own publication and rollback; these owner records are never child capabilities.
+- [management.omg](management.omg): delegates one sibling slot to a manager—queries mint a ticket bound to that exact task and connection to authorize termination.
+- [launches.omg](launches.omg): stores bounded launch receipts local to the recording endpoint and exact child handle.
+- [names.omg](names.omg): separates locally registered names from inherited ones.
+- [batch.omg](batch.omg): one bounded presentation batch per connection (64 entries, matching the wire cap so nested multi-app relays never hit a tighter limit): BEGIN opens a revision, updates stage once per surface with sealed image payloads, COMMIT publishes or repeats the last revision, and errors poison the batch. Owners release payloads before clearing; transfer and retirement share this bound.
+- [scopes.omg](scopes.omg): subtree storage delegation—binds a child's storage link to a source and scope object, exposes a binding revision, authenticates and stamps requests, and folds two-word scopes after one cached upstream read-only containment check.
 
-The program chooses placement, slots and lifecycle; the world enforces
-attenuation. It depends only on the reference protocol contracts and performs no
-kernel calls. The [independent matrix](../../../../distribution/lab/matrix-composition/README.md)
-is its first consumer.
+The host program chooses placement, slots, and lifecycle; World enforces attenuation using only reference protocol contracts with zero syscalls. The [independent matrix](../../../../distribution/lab/matrix-composition/README.md) is its first consumer. Callers must size their stack for `World` (the stock matrix sets its stack in its native package).
 
-Consumers must account for the World record in their stack requirements;
-the stock matrix declares its stack in the native package.
-
-The [hosted FIFO test](../../../../../tools/omega-user/matrix-world-test) queues a pointer event, reads it back, and verifies its coordinates, view epoch, channel and group. The fixture checks the entire World package. Run it from the Cathedral root.
+The [hosted FIFO test](../../../../../tools/omega-user/matrix-world-test) queues a pointer event, reads it back, checks coordinates, view epoch, channel, and group, and exercises the full World package. Run from the Cathedral root:
 
 ```sh
 omega packages update --project tools/omega-user/matrix-world-test --target linux_x86_64

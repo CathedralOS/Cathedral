@@ -1,42 +1,11 @@
 # Close and loss policy
 
-[main.omg](main.omg) owns the stock matrix's conservative loss decisions. A survey
-starts only when no previous survey, control request, storage/admission operation
-or recovery is pending. Every successfully queried child must answer. Failed sends,
-errors, timeouts, dirty answers and noncanonical replies make the aggregate uncertain.
-A clean sibling cannot erase uncertainty; recovery appearing before completion also
-prevents a clean result. Only the boolean aggregate leaves the matrix.
+[main.omg](main.omg) implements the stock matrix's conservative loss policy. A survey starts only when no prior survey, control call, storage/admission task, or recovery is pending. Every queried child must answer; failed sends, errors, timeouts, dirty replies, noncanonical payloads, or new recovery before completion make the aggregate uncertain (clean siblings never clear uncertainty). Only the boolean aggregate leaves the matrix.
 
-An ordinary close waits while the matrix's own upstream/storage work prevents
-teardown. Once the host has a current answer, Omega chooses refuse, stop, or already
-stopped. A live child is stopped only after an exactly canonical clean reply:
-`[0, 0, 0, 0, 0, 0, 0, 0]`. A broken connection alone is never proof of death.
-This is an advisory observation, not a transaction freezing subsequent app work.
-Explicit authorized force-stop remains a separate operation.
+Ordinary close waits while upstream or storage work blocks teardown. Once a fresh answer arrives, Omega decides refuse, stop, or already stopped, stopping a live child only on an exact canonical clean reply: `[0, 0, 0, 0, 0, 0, 0, 0]`. A closed connection never proves task exit. This is an advisory check (not a lock freezing app work); authorized force-stop stays separate.
 
-The [Rust adapter](../../../../../../source-rs/distribution/matrix/policy/lifecycle.rs)
-passes only values. Its survey stores two policy words; they hold pending-child
-bits and accumulated uncertainty, never a PID or capability. The
-[loss orchestrator](../../../../../../source-rs/distribution/matrix/service/children/loss.rs)
-retains the authenticated requesting endpoint and sends queries. The
-[control loop](../../../../../../source-rs/distribution/matrix/service/children/control/control.rs)
-retains FIFO custody, drains stale replies before accepting a new answer, and
-observes the exact kernel task outcome. Omega never selects a child from untrusted
-message metadata, reads an endpoint or performs teardown.
+The [Rust adapter](../../../../../../source-rs/distribution/matrix/policy/lifecycle.rs) passes plain values and keeps two policy words (pending-child bits and uncertainty—never PIDs or capabilities). The [loss orchestrator](../../../../../../source-rs/distribution/matrix/service/children/loss.rs) holds the requesting endpoint and sends queries; the [control loop](../../../../../../source-rs/distribution/matrix/service/children/control/control.rs) keeps FIFO ordering, drains stale replies before accepting new answers, and checks real kernel exits. Omega never picks children from packet metadata, reads endpoints, or tears down tasks.
 
-The [Omega adapter](../../../bridge/policy/lifecycle.omg) translates between
-`LossSurvey`, `LossAnswer`, `SurveyConclusion`, `CloseDecision` and the Rust host.
-The private 128-word native packet uses operation in word 0, facts in 1-2,
-survey state in 16-17 and a complete child answer in 24-31. Operations 3-6 begin,
-record sends, consume answers and finish a survey; 7 decides close completion;
-8 gates close while teardown is busy. This bridge is not an IPC wire contract.
-The five child slots are the current stock distribution's composition limit.
+The [Omega adapter](../../../bridge/policy/lifecycle.omg) translates `LossSurvey`, `LossAnswer`, `SurveyConclusion`, and `CloseDecision` across the private 128-word packet (op in word 0, facts in 1-2, survey state in 16-17, child answer in 24-31; ops 3-6 run surveys, 7 decides close, 8 gates close while busy—internal plumbing, not an IPC contract). Five child slots is the current stock distribution limit.
 
-Compiled host tests cover every child subset, completion order, admission/recovery
-conflicts, failed sends, transport errors and malformed reply words. The ordinary
-F5 desktop test exercises real clean/dirty app closes. Its `--nested-desktop
---pointer-stress --interaction-delay --timeout 240` variant adds recursive dirty
-close and late clean answers across a storage stall, with fresh/cold boots.
-The headless `--matrix-test --release` checks malformed and stale clean replies
-through nested IPC. `--matrix-storage-test --release` checks control failure,
-close/exit races and replacement against the same stock program.
+Compiled host tests cover all child subsets, completion orders, conflicts, send/transport errors, and malformed replies. F5 desktop tests check clean/dirty closes; `--nested-desktop --pointer-stress --interaction-delay --timeout 240` adds recursive dirty closes and late clean replies across storage stalls; `--matrix-test --release` checks malformed/stale clean replies over nested IPC; `--matrix-storage-test --release` checks control failure, close/exit races, and replacement.

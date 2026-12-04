@@ -1,92 +1,80 @@
 # Executable-authorized admission
 
-Start at [the syscall coordinator](../../syscalls/admission/admission.rs):
-resolve an owned executable or launch, validate capacity, then publish a fresh
-launch reservation. [reserve.rs](../../syscalls/admission/reserve.rs)
-keeps validation and commit ordering explicit. [Pool state](pool.rs)
-owns process capacity; [executables.rs](executables.rs) owns caller-local code
-names. Mapping and rollback remain in the existing
+Start at [the syscall coordinator](../../syscalls/admission/admission.rs): it resolves an
+owned executable or launch, checks capacity, and creates a launch reservation.
+[reserve.rs](../../syscalls/admission/reserve.rs) enforces validation and commit order;
+[Pool state](pool.rs) tracks process slots; [executables.rs](executables.rs) tracks
+caller-local code names. Mapping and rollback stay in the
 [boot-stack spawn path](../../lifecycle/lifecycle.rs).
 
 ## Authority and sequence
 
-Profiles may supply `startup.dynamic_tasks` unbound accounts, initially owned by
-the sole initial process. Their page/channel allowances start at zero.
-`startup.executables` supplies code-only grants to that initial process through
-`Executable::at`, without allocating dormant process accounts. Catalogue entries
-and static launch templates together fit eleven code grants; total process accounts
-fit twelve. Catalogue entries carry no device or resource authority. Unlike a
-static launch, no executable is assigned to one of these accounts at boot.
+Profiles can define `startup.dynamic_tasks` unbound accounts owned initially by the boot
+process, starting with zero page and channel allowances. `startup.executables` gives that
+process code-only grants via `Executable::at` without allocating dormant process slots.
+Catalogue entries and static launch templates share an 11-entry code cap; total process
+accounts cap at 12. Catalogue grants carry no device or resource rights and are unbound
+at boot.
 
-1. `Launch::executable()` exports code authority from an owned plain launch.
-   Device-granted launches cannot be exported. The resulting local executable
-   grant is a separate authority, survives lending the source launch, and is
-   retired on holder death. Raw integers or catalogue indices grant nothing.
-2. `Executable::reserve(limits, child_slots, admission_frames)` consumes one of
-   the caller's backed process reservations, assigns unused page/channel/physical capacity
-   and reserves further process slots for its child. Allocation chooses only from
-   the caller's pool; failure cannot consume an outside sibling's capacity.
-3. The result is an ordinary `Launch`: obtain its `port()`, then `spawn`,
-   `spawn_with` or `spawn_tree`. All existing checked startup endpoint moves,
-   supervision, cancellation and rollback apply. A failed load leaves the funded
-   reservation available for retry or explicit release.
-4. Dynamic admission explicitly supplies the same executable authority to the
-   child (`Executable::at(0)`), so it can construct bounded descendants from its
-   own process/page/channel/physical budgets. Clock access can only derive from the
-   creator's clock authority; no device grant is cloned.
-5. `Launch::allow_executable` stages a copy of a caller-owned code grant for an
-   idle owned child. Fresh child-local names publish only after successful load;
-   failed admission retains the staged configuration for retry. Lending the launch
-   or losing its owner clears staging. Dynamic children receive their selected
-   executable first, followed by explicitly allowed distinct images. Staging does
-   not install capabilities into an already-running process.
-6. `Launch::assign_cpu` changes an owned idle child's burst/refill ceiling, without
-   resetting accounting, debt or manufacturing refill credit. Ancestor ceilings
-   still apply. This is subdivision policy, not service-call donation or priority.
-7. After collecting the outcome, `Launch::release()` returns unused capacity.
-   Accepted pages or moved endpoints can pin the account: release returns BUSY
-   until their charges disappear, without unmapping or revoking their holders.
+1. `Launch::executable()` exports a code grant from an owned plain launch (device-granted
+   launches cannot be exported). That local handle is independent, survives lending the
+   launch, and disappears when its holder exits. Raw integers or catalogue indices grant
+   nothing.
+2. `Executable::reserve(limits, child_slots, admission_frames)` takes one backed process
+   slot from the caller's pool, transfers unused page, channel, and physical budgets, and
+   reserves child slots for the new process. Failure never touches a sibling's pool.
+3. The returned `Launch` works like any other: get its `port()`, then call `spawn`,
+   `spawn_with`, or `spawn_tree` with full startup endpoint moves, supervision, cancel,
+   and rollback. A failed load keeps the funded reservation for retry or release.
+4. Dynamic admission gives the child its own code grant (`Executable::at(0)`) so it can
+   spawn bounded descendants from its own budgets. Clock rights derive only from the
+   creator's clock grant; no device grants copy.
+5. `Launch::allow_executable` stages a copy of a caller's code grant for an idle child,
+   publishing fresh child-local names only after a successful load (failed loads keep
+   staging for retry; lending or owner exit clears it). Dynamic children receive their
+   own executable first, then staged distinct images. Running tasks never receive staged
+   grants.
+6. `Launch::assign_cpu` sets an owned idle child's burst/refill cap without clearing
+   accounting, debt, or minting credit; ancestor caps still apply. This is subdivision,
+   not priority or budget donation.
+7. After collecting the child's exit outcome, `Launch::release()` returns unused capacity.
+   Retained pages or moved endpoints pin the account—release returns BUSY until those
+   charges clear, without unmapping or revoking holders.
 
-`task::available_slots()` reports only the caller's unused reservations.
-`Launch::assign_slots()` can subdivide these into an owned idle static or dynamic
-child. Page/IPC subdivision is described in [resources](../../resources/README.md).
+`task::available_slots()` reports only the caller's unused process slots, and
+`Launch::assign_slots()` lends them to an owned idle static or dynamic child. See
+[resources](../../resources/README.md) for page and IPC subdivision.
 
-The existing structured owner tree remains authoritative. Creator death cancels
-its running descendants; their launch authority and process capacity return to
-the nearest surviving ancestor with fresh local names. Returned reservations
-remain explicit objects until released. CPU accounting and ancestor debt are not
-reset. A newly reserved reuse of an arena slot has a fresh CPU-query baseline,
-so it cannot observe the preceding reservation's direct CPU total.
+The structured ownership tree remains the source of truth: creator death cancels running
+descendants and returns launch grants and process capacity to the nearest surviving
+ancestor with fresh names (returned reservations stay explicit until released). CPU
+totals and ancestor debt persist, while new dynamic reservations subtract a private
+baseline so they cannot read a prior occupant's direct CPU total.
 
 ## Bounds and remaining work
 
-The lab still has twelve total process accounts, an increasing-index ownership
-DAG and a boot-supplied executable catalogue. It has no filesystem executable
-lookup, arbitrary ELF upload, general executable-capability IPC move, SMP or
-unbounded arena growth. Dynamic pools currently require one initial process.
-Admission has an explicit per-attempt frame ceiling (1..800, the largest image
-and stack the address space allows plus their tables), with complete load
-rollback. A separate [physical reservation](../../resources/physical/README.md) now
-funds image/stack/page-table and runtime buffer costs from real reserved frames.
-The short reserve API requests the 288-frame allowance per account and requested descendant;
-`reserve_funded` accepts an explicit physical allowance. Device drivers retain their existing exclusive static admission path.
-These are experimental grants, not a frozen application ABI.
+The lab still has 12 total process accounts, an increasing-index ownership DAG, and a
+boot code catalogue—no filesystem loading, arbitrary ELF upload, executable IPC transfer,
+SMP, or dynamic arena growth. Dynamic pools require one initial process. Admission uses a
+per-attempt frame cap (1-800, covering max image, stack, and tables) with full rollback,
+plus [physical reservations](../../resources/physical/README.md) for image, stack,
+page-table, and runtime buffer RAM. Short `reserve` asks for 288 frames per account and
+descendant; `reserve_funded` takes an explicit frame count. Device drivers keep static
+exclusive admission. These syscalls are experimental, not a frozen ABI.
 
 ## Evidence
 
-[Host tests](tests.rs) check pool conservation, sibling isolation, ancestry return
-and local executable names. The [ordinary userspace fixture](../../../../../distribution/lab/channels/admission/admission.rs)
-selects distinct executable grants, builds three dynamic process levels, exhausts
-its pool, forces load failure, cancels subtrees while a sibling responds, rejects
-stale launch names, and tests retained-endpoint funding before account release.
-The matrix desktop additionally rejects exporting its device-granted display launch.
-Its root receives code grants and a process pool; the same matrix service dynamically
-reserves descendants, stages selected executable authority and owns their lifetimes.
-Owner-only `RUN` configures code, channel allowance, descendant capacity and CPU cap.
-Repeated subtree replacement returns process/channel funding and preserves a live
-outside app. Invalid image delegation rolls reservation funding back; nested pool
-exhaustion cannot steal the sibling's reserved capacity. The matrix explicitly
-releases returned idle descendant reservations after cancellation.
+[Host tests](tests.rs) verify pool conservation, sibling isolation, ancestor return, and
+local code names. The
+[ordinary userspace fixture](../../../../../distribution/lab/channels/admission/admission.rs)
+picks distinct executables, builds three dynamic levels, exhausts its pool, triggers load
+failures, cancels subtrees while a sibling runs, rejects stale names, and checks
+retained-endpoint charges before release. The matrix desktop also verifies that its
+device-granted display launch cannot be exported; its root receives code grants and a
+process pool, dynamically reserves children, stages code grants, configures code/channel/
+descendant/CPU caps via owner-only `RUN`, returns funding on subtree replacement while
+preserving an outside app, rolls back invalid image delegation, keeps nested pool
+exhaustion isolated, and explicitly releases returned idle reservations.
 
 ```powershell
 python tools/boot-harness-rs/run.py --admission-test --release --timeout 120
@@ -95,16 +83,12 @@ python tools/boot-harness-rs/run.py --admission-test --timeout 120
 
 ## Code from a sealed object
 
-`Executable::from_object(object, role)` turns a sealed memory object the caller
-can read into a caller-local executable grant. The kernel takes its own read
-reference, so the object's frames stay alive and immutable whatever the caller
-does with its handle, and the ELF is checked and copied page-wise at admission:
-segments are page-aligned in the file, so file page k is frame k, and the header
-plus every program header must sit in the first page. The grant is consumed by
-one `reserve` and admitted once; after that the launch holds no code authority,
-so a dead child cannot be respawned from frames that may have been reclaimed.
-Object code can be neither lent to a child with `allow_executable` nor exported
-from a launch with `executable()`. Boot templates keep their behaviour. The
-reference is dropped on admission, on releasing the idle launch, or when the
-holder dies, and the frames return to their sponsor through the ordinary
-boot-stack reclamation.
+`Executable::from_object(object, role)` turns a readable sealed memory object into a
+local code grant. The kernel takes its own read reference so frames stay alive and
+immutable regardless of what the caller does with its handle, checking and copying the
+page-aligned ELF directly page-for-page (header and all program headers must fit in page
+0). One `reserve` consumes the grant and admits it once; afterward the launch holds no
+code right so a dead child cannot respawn from reclaimed frames. Object code cannot be
+lent via `allow_executable` or exported via `executable()`, while boot templates keep
+their behavior. The kernel drops its reference on admission, idle-launch release, or
+holder death, returning frames to their sponsor through ordinary boot-stack cleanup.

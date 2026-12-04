@@ -1,88 +1,27 @@
 # Chooser: Omega login picker and desktop taskbar
 
-The installed chooser is a standalone Omega process. Its
-[native entry](native/main.omg) selects [process/main.omg](process/main.omg),
-which acquires supplied interaction/storage connections, runs the app and cleans
-up. Its manifest requests required imports; it grants no authority. The startup
-argument selects picker/taskbar presentation and names the launcher's own scoped
-object.
+The installed chooser is a standalone Omega process. [native entry](native/main.omg) invokes [process/main.omg](process/main.omg), which acquires interaction and storage links, runs the app, and cleans up. Its manifest requests required imports without granting authority. The startup argument picks login-picker or taskbar mode and names the launcher's scoped object.
 
-The app now accepts named `State` and `Exchange` values and returns a `Command`.
-`Exchange` names its frame, payload, transport result, startup argument and wait
-request. Its 4,080-byte payload fits one directory page or a bounded raster
-chunk. `Phase` names the pending continuation. No host opcode or 4,096-word
-packet is part of this app-facing interface.
+The app takes named `State` and `Exchange` values and returns a `Command`. `Exchange` holds the frame, 4,080-byte payload (one directory page or raster chunk), transport result, startup argument, and wait request; `Phase` names the active continuation. No host opcode or 4,096-word packet appears in this app API.
 
-Start at [app/main.omg](app/main.omg), then
-[session/session.omg](app/session/session.omg): acquire supplied services,
-list the realm, refresh local observations, poll, dispatch input, present and
-wait. An optional 100-tick idle refresh observes task collection after the last
-surface notification. Descend through these decisions:
+Start at [app/main.omg](app/main.omg), then [session/session.omg](app/session/session.omg): acquire services, list the realm, refresh state, poll, dispatch input, render, and wait (with an optional 100-tick idle refresh to observe task exits after surface notices). Responsibilities:
 
-- [Catalogue](app/catalogue/catalogue.omg) streams bounded `ENTRIES` pages,
-  resolves hidden roles and publishes the visible names and objects.
-- [Input](app/session/input.omg) tracks pointer edges per scoped channel and
-  routes to task selection, settings, confirmation or tiles.
-- [Actions](app/session/actions.omg) executes launch/copy/close intents and
-  interprets their replies. [Management](app/management.omg) confirms force-stop
-  against the exact observed ticket; replacement cancels the confirmation.
-- [Settings](app/settings/settings.omg) owns the draft. Its
-  [persistence](app/settings/persistence.omg) resolves `Matrix`, reads a pinned
-  revision, reconciles uncertain writes and applies saved geometry separately.
-  An intervening edit is refused; a lost acknowledgement is read back before
-  another publish. Owner `LOSS` reports dirty or uncertain settings.
-- [Rendering](app/rendering/rendering.omg) sequences retained surfaces and
-  complete images. [Images](app/rendering/images.omg) stages bounded chunks;
-  [pixels](app/rendering/pixels.omg) dispatches tile/panel rasterization. Epoch
-  changes rebuild the scene without discarding application state.
+- [Catalogue](app/catalogue/catalogue.omg): streams `ENTRIES` pages, resolves hidden roles, and lists visible items.
+- [Input](app/session/input.omg): tracks pointer edges per channel and routes clicks to tasks, settings, confirmations, or tiles.
+- [Actions](app/session/actions.omg): runs launch, copy, and close intents and handles replies; [Management](app/management.omg) ties force-stop confirmation to the observed task ticket and cancels on replacement.
+- [Settings](app/settings/settings.omg): holds layout edits; [persistence](app/settings/persistence.omg) resolves `Matrix`, reads a pinned revision, rejects concurrent edits, reads back uncertain saves before retry, applies geometry separately, and reports dirty/uncertain drafts to owner `LOSS`.
+- [Rendering](app/rendering/rendering.omg): updates retained surfaces and full images; [Images](app/rendering/images.omg) stages chunks and [pixels](app/rendering/pixels.omg) rasterizes tiles and panels. Epoch changes rebuild surfaces without losing app state.
 
-The [policy map](policy/README.md) leads to the same responsibility split as
-Rust's `chooser/policy/` and `chooser/session/`: catalogue, shared geometry,
-input selection, action intent and reply outcomes. Omega app callers pass named
-state and results directly. No 128-word local policy packet lives in the app.
-Actual host/Matrix/storage wire data is still decoded at the session boundary.
+The [policy map](policy/README.md) mirrors Rust's `chooser/policy/` and `chooser/session/` split, passing named values directly with no 128-word local policy packet (wire formats still decode at the session boundary).
 
 ## Native boundary and ownership
 
-The [process reading path](process/README.md) separates application dispatch,
-service exchange, storage decoding, image custody and waiting. It uses the common
-[Omega user runtime](../../../platform/libraries/user-runtime/README.md) for
-scoped IPC, kernel objects, notifications and clock access. The app receives
-plain observations and emits named commands; transport handles stay in the
-process adapter. Owner HEALTH/LOSS continues while a service reply is pending.
+The [process reading path](process/README.md) separates app dispatch, service exchange, storage decoding, image ownership, and waiting over the [Omega user runtime](../../../platform/libraries/user-runtime/README.md). Transport handles stay in the process adapter while the app sees plain observations and emits commands; owner HEALTH/LOSS keeps answering during pending service calls.
 
-Incoming `ENTRIES` returns at most 51 80-byte rows. The process adapter checks the declared
-extent, canonical metadata and ascending cursor, copies only those bytes and
-releases the reader before resuming the app. The chooser gathers at most 51
-executable candidates while continuing to resolve named roles. `HEAD`/`READ`
-are inline; `COPY_TREE` carries a name; settings `PUBLISH` carries 104 bytes.
-Images use 4,080-byte sequential chunks into one object of at most 64 KiB. No raw handles,
-PIDs, global locators or device access are passed to the app.
+`ENTRIES` returns up to 51 80-byte rows; the adapter checks bounds, metadata, and ascending cursors, copies those bytes, and releases the reader before resuming the app. The chooser collects up to 51 executable candidates while resolving named roles. `HEAD`/`READ` are inline, `COPY_TREE` sends a name, settings `PUBLISH` sends 104 bytes, and images stage in 4,080-byte chunks up to 64 KiB. No raw handles, PIDs, global locators, or devices reach app code. Existing grants cover settings panels with no kernel or matrix quota changes.
 
-Existing chooser grants suffice, including the settings panels. Kernel,
-supervision, storage authority and matrix resource grants are unchanged.
-
-The retained [bridge/app/main.omg](bridge/app/main.omg) and
-[bridge/component/main.omg](bridge/component/main.omg) support host model tests
-and explicit Rust fixtures. Only that bridge declares `ChooserApp` and translates
-the legacy packet/opcodes; its Rust host still reserves nine private pages.
-`rust-probes` selects the old Rust session for recovery/startup-fault fixtures,
-using shared Omega policy through [bridge/native/main.omg](bridge/native/main.omg).
-Ordinary F5 does not select either Rust session.
-
-The [bridge policy entrance](bridge/policy/main.omg) alone decodes the temporary
-128-word Rust probe packet. Its typed calls enter the same policy the app uses.
-That packet is neither an IPC protocol nor an app-facing distribution API.
+Retained [bridge/app/main.omg](bridge/app/main.omg) and [bridge/component/main.omg](bridge/component/main.omg) support host tests and Rust fixtures (`ChooserApp`, legacy packet, nine private pages). `rust-probes` selects the old Rust session for recovery/fault fixtures via [bridge/native/main.omg](bridge/native/main.omg), while [bridge policy entrance](bridge/policy/main.omg) decodes the temporary 128-word probe packet into the same Omega policy. Normal F5 uses neither Rust session.
 
 ## Verification
 
-`cargo test --locked -p cathedral-chooser --lib` runs Windows tests against both
-actual compiled exports. Session peers cover startup/roles, paged listings,
-user copy and launch, settings loss and save reconciliation, intervening edits,
-task selection before close, replacement during confirmation and image epoch
-races. The host has separate attachment extent/canonical-row tests.
-
-`tools/omega-user/chooser_test.py` checks the actual executable against held and
-malformed peers, images, refresh and custody refunds. QEMU acceptance includes normal F5 login, app instances and taskbar close,
-settings and lost-save recovery, cold persistence and four recursive desktops.
-Exact evidence and outstanding work live in [the handoff](../../../../TASKS_RUST.md).
+`cargo test --locked -p cathedral-chooser --lib` tests both compiled exports on Windows across startup/roles, paging, copy/launch, settings loss/reconciliation, concurrent edits, task switching before close, confirmation replacement, image epoch races, and attachment bounds. `tools/omega-user/chooser_test.py` tests the standalone binary against stalled/malformed peers, images, refresh, and budget refunds. QEMU acceptance covers F5 login, taskbar close, settings/lost-save recovery, cold boot, and four nested desktops ([the handoff](../../../../TASKS_RUST.md)).

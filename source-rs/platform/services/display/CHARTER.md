@@ -1,76 +1,70 @@
 # Experimental display provider
 
-Owns bounded software drawing into one boot-granted linear GOP framebuffer.
-In direct mode, the separately compiled userspace service exposes dimensions,
-clear, rectangle and printable ASCII text requests over shared-memory IPC. Text uses
-the platform's original bitmap font; every packet and its entire geometry are checked before
-any device write. It accepts no physical addresses.
+This standalone userspace service handles bounded software drawing into a single
+boot-granted linear GOP framebuffer. In direct mode, it answers dimension, clear,
+rectangle, and printable ASCII text requests over shared-memory IPC. Text uses the
+platform bitmap font. The service checks every packet and its full geometry before
+writing to the device and never accepts raw physical addresses.
 
-The data channel also accepts `BLIT`: a sealed region token plus destination
-rectangle. The provider accepts a bounded read-only lease, checks the complete
-pixel payload and geometry, copies little-endian `0x00RRGGBB` pixels into scanout,
-and drops the lease before success or error completion. The kernel binds the
-token to this peer; a token alone does not grant another task access. Control
-messages cannot request BLIT. This is a CPU blit into GOP, not GPU rendering or
-zero-copy scanout. Producers choose the content and retain their owner reference
-until completion. Lost replies require caller recovery, not implicit reuse of
-an outstanding region.
+The data channel also handles `BLIT`: a sealed region token plus a destination rectangle.
+The provider accepts a bounded read-only mapping, validates the pixel payload and
+geometry, copies little-endian `0x00RRGGBB` pixels to scanout, and releases the mapping
+before replying (whether it succeeded or failed). The kernel binds the token to this
+peer, so a token alone gives no other task access. Control messages cannot invoke BLIT.
+This is a CPU blit into GOP, not GPU rendering or zero-copy scanout. Producers choose
+content and keep their owner reference until the call finishes. Callers must recover from
+lost replies instead of reusing an in-flight region.
 
-A private control connection serves the designated supervisor; a boot-approved
-client link serves the application. The provider multiplexes both with bounded
-readiness waits and accepts a fresh data connection after app replacement.
-Client loss leaves the provider and its control connection alive. Linked service
-composition and the single-peer smoke fixture require explicit clock grants and
-funded mailbox writer/reader pages plus notifications. The fixture's supervisor,
-drawing client and independent observer also retain shared coordination streams;
-see its [proof guide](../../../distribution/lab/display/README.md).
+A private control connection serves the supervisor; a boot-approved client link serves
+the application. The provider multiplexes both with bounded waits and accepts a new data
+connection when the app restarts. Client exit leaves the provider and its control
+connection running. Linked service setups and the single-peer smoke fixture require
+explicit clock grants, funded mailbox writer/reader pages, and notifications. The
+fixture's supervisor, drawing client, and independent observer also use shared
+coordination streams; see its [proof guide](../../../distribution/lab/display/README.md).
 
-Distribution clients choose colors, layout and restart policy. Whole-screen
-drawing in direct mode remains a lab capability, without a trusted prompt path,
-capture API or stable surface contract. `lab` adds boot-controlled smoke faults
-and mapping probes; `recovery-lab` adds boot-selected startup failures and private
-control-channel failure injection. Neither is included in ordinary builds, and
-non-control client messages cannot trigger those handlers.
+Distribution clients choose colors, layout, and restart policy. Whole-screen drawing in
+direct mode is a lab capability, not a trusted prompt path, capture API, or stable
+display contract. `lab` adds boot-controlled smoke faults and mapping probes;
+`recovery-lab` adds boot-selected startup failures and private control-channel fault
+injection. Ordinary builds exclude both, and regular client messages cannot trigger them.
 
 ## Entrances and ownership
 
-[main.rs](main.rs) selects the protocol: [direct entrance](direct/direct.rs) serves immediate
-[drawing requests](../../contracts/display/display.rs), while
+[main.rs](main.rs) chooses the protocol: [direct entrance](direct/direct.rs) serves
+immediate [drawing requests](../../contracts/display/display.rs), and
 [compositor entrance](compositor/compositor.rs) serves the retained
-[composition protocol](../../contracts/display/composition.rs). Both use
-[surface entrance](surface/surface.rs) for the boot-granted framebuffer. Direct-mode smoke
-probes and recovery hooks live under `direct/`.
+[composition protocol](../../contracts/display/composition.rs). Both write to the
+boot-granted framebuffer through [surface entrance](surface/surface.rs). Direct-mode
+smoke probes and recovery hooks live in `direct/`.
 
-The compositor loop dispatches requests, connection loss and deferred delivery.
-Its [composition state](composition/composition.rs) shows row order: background, labels,
-application scenes, then cursors. Descend into [scene entrance](composition/scene/scene.rs)
-for snapshots, hosting/clips and rasterization, or [input entrance](composition/input/input.rs)
-for pointer lifetime, routing, cursor damage and keyboard focus. These policies
-remain host-testable without device access or IPC. The runtime handlers under
-`compositor/` bind that state to authenticated connections.
+The compositor loop handles requests, disconnects, and deferred delivery. Its
+[composition state](composition/composition.rs) sets draw order: background, labels, app
+scenes, then cursors. See [scene entrance](composition/scene/scene.rs) for snapshots,
+hosting, clips, and rasterization, and [input entrance](composition/input/input.rs) for
+pointer lifetime, routing, cursor damage, and keyboard focus. Those modules are
+host-testable without device access or IPC. Handlers in `compositor/` bind that state to
+verified connections.
 
-Distribution clients choose content and request presentation; the provider
-validates authority, placement and clipping. This retained lab mode is still an
-experimental protocol, not the complete compositor design.
+Distribution clients supply content and request presentation; the provider enforces
+permissions, placement, and clipping. Retained mode is still an experimental protocol,
+not the final compositor design.
 
 ## Root matrix connection
 
-Normal boot supplies separate presentation-owner and bootstrap connections.
-The bootstrap stream configures dimensions/labels and the restart screen without
-scene publication or input-injection authority. The
-[root adapter](../../../distribution/matrix/service/parent/display.rs) establishes
-its own [shared service connection](../../libraries/user-runtime/connection/README.md)
-once; steady-state commands use shared frames and notifications, and
-images use correlated typed immutable grants. The control bit comes from the
-installed connection, never a caller-supplied frame field. Pixel validation,
-clipping, retained-image lifetime and presentation commit remain with the display
-provider. Losing the owner retires this connection and ends the provider normally.
+Normal boot provides separate presentation-owner and bootstrap connections. The bootstrap
+stream sets dimensions, labels, and the restart screen without scene-publication or
+input-injection rights. The
+[root adapter](../../../distribution/matrix/service/parent/display.rs) opens one
+[shared service connection](../../libraries/user-runtime/connection/README.md); steady-state
+commands use shared frames and notifications, and images use correlated immutable grants.
+The installed connection determines control rights, never a caller-supplied field. The
+display provider owns pixel checks, clipping, retained-image lifetime, and presentation
+commits. If the owner disconnects, the provider retires the connection and exits cleanly.
 
-Presentation and selection scene updates yield through the matrix's event loop.
-Each shared stream consumes an explicit private page, reader page and notification
-allowance; root profiles reserve matching client capacity. Direct-mode smoke and
-ordinary nested matrix hops use shared transport too. Positional compositor,
-pointer and session fixtures also use shared control and pipelined client slots;
-their sealed scene offers remain separate authenticated attachments. This does
-not imply faster software rasterization
-or GPU support.
+Presentation and selection updates yield through the matrix event loop. Each shared
+stream uses an explicit private page, reader page, and notification allowance; root
+profiles reserve matching client capacity. Direct-mode smoke and nested matrix hops also
+use shared transport. Positional compositor, pointer, and session fixtures use shared
+control and pipelined client slots, while keeping sealed scene offers as separate
+verified attachments. This does not mean faster software rasterization or GPU support.

@@ -1,167 +1,140 @@
 # Cathedral Rust lab
 
-A bootable Rust implementation for working out Cathedral's OS mechanisms while
-Omega develops. `source/` remains the Omega implementation; this workspace
-mirrors its ownership layers and names as behavior is implemented. It is an
-experimental kernel, with explicit unsafe hardware operations and no claim to
-Omega's proof or authority guarantees.
+A bootable Rust OS lab for building and testing Cathedral's mechanisms while Omega
+matures. `source/` holds the Omega implementation; this workspace mirrors its layers and
+names as features land. This is an experimental kernel with explicit `unsafe` hardware
+access and no claim to Omega's proof or safety guarantees.
 
-See the [implementation map](STATUS.md) for the integrated matrix desktop,
-mechanism-to-test coverage, restrictions and next kernel boundaries.
-The harness reports each compiled user ELF's load-page demand before bundling.
-[The check](../tools/boot-harness-rs/elf_limits.py) includes zero-filled memory and
-reads the kernel's current image-page cap; it does not replace kernel admission
-validation. An oversized instrumented provider fails the build with its file name
-and page demand instead of reaching QEMU as a generic BAD_EXECUTABLE refusal.
+Read the [implementation map](STATUS.md) for the integrated matrix desktop, test
+coverage, limits, and next kernel steps. Before bundling,
+[elf_limits.py](../tools/boot-harness-rs/elf_limits.py) checks each user ELF's load-page
+demand (including BSS) against the kernel's image-page cap so oversized providers fail at
+build time with filename and page count instead of hitting QEMU as BAD_EXECUTABLE (this
+does not replace kernel checks).
 
-The [ARM64 portability proof](kernel/arch/isa/aarch64/README.md) exercises the shared
-core on a second CPU architecture; the integrated desktop remains x86-64.
+The [ARM64 portability proof](kernel/arch/isa/aarch64/README.md) runs the shared core on
+a second CPU; the graphical desktop remains x86-64.
 
-The desktop builds its UI from checked-in
-[`source/distribution/libraries/omega-ui`](../source/distribution/libraries/omega-ui/README.md).
-Build the supported Omega compiler in `build/omega-ui/compiler`, set `OMEGA_BIN`
-to it elsewhere, or put it on PATH. The
-[UI build guide](../tools/omega-ui/README.md#build) includes the producer and build commands.
-The installed [Background](../source/distribution/applications/background/README.md),
+Desktop UI builds from
+[`source/distribution/libraries/omega-ui`](../source/distribution/libraries/omega-ui/README.md):
+build the supported Omega compiler in `build/omega-ui/compiler`, set `OMEGA_BIN`, or put
+it on PATH (see [UI build guide](../tools/omega-ui/README.md#build)). Installed
+[Background](../source/distribution/applications/background/README.md),
 [Colors](../source/distribution/applications/colors/README.md),
-[Notes](../source/distribution/applications/notes/README.md) and
-[chooser](../source/distribution/applications/chooser/README.md) are standalone
-Omega processes. Their process adapters use the common
-[Omega runtime](../source/platform/libraries/user-runtime/README.md) for scoped
-service transport. The [standalone build guide](../tools/omega-user/README.md)
-names its separately qualified compiler. The kernel, matrix host and remaining
-services are still Rust; this is an incremental migration.
+[Notes](../source/distribution/applications/notes/README.md), and
+[chooser](../source/distribution/applications/chooser/README.md) run as standalone Omega
+processes using the [Omega runtime](../source/platform/libraries/user-runtime/README.md)
+for scoped service transport (see [standalone build guide](../tools/omega-user/README.md)).
+The kernel, matrix host, and remaining services stay Rust during this incremental move.
 
 Press **F5** at the repository root, or run
-`python tools/boot-harness-rs/run.py --release --window --fresh`. One desktop boots to a
-chooser over the folder of users: NEW copies the template user, clicking a user
-runs it, and its bottom taskbar launches Notes, Colors, Split, Nested or Omega UI instances;
-use the running-app buttons to switch, click a program to focus it
-and its upper-right X to close it with draft protection. Notes uses F1 to save/check and
-F2 to reload; Colors uses Enter.
-See [controls and executable routes](distribution/README.md).
-Normal F5 starts a fresh prototype each time. It sets the old disk and its
-receipt aside under `build/boot-harness-rs/before-fresh-*`, then seeds a new disk
-with current programs. Create users again. Choose **Cathedral: Resume Saved Lab
-in QEMU**, or omit `--fresh`, to keep users, notes and colors across launches.
-Legacy lab users/templates are not a compatibility target.
-`python tools/boot-harness-rs/desktop_test.py` tests this same default composition,
-including three independent Notes drafts, capacity refusal, switching and close.
-It records QMP-to-observed-text latency upper bounds in `input-latency.json`.
-Add `--trace-storage --trace-input` for provider I/O, storage phase and compositor
-CPU samples alongside host observations of boot, login, launches, typing,
-switching and saves. See [desktop timing interpretation](../tools/boot-harness-rs/README.md#ordinary-desktop-timings)
-before comparing these measurements. `--soak CYCLES --nested-depth D` keeps one
-session busy instead: it enters the nested desktops, edits and saves at the
-deepest level and tears the subtree down that many times, checking exact saved
-text, provider heap headroom and the absence of provider replacements.
-Add `--latency` to measure picker/user entry, Notes, pointer, typing and saves
-at each of three Nested levels, including a cold reopen of their saved state.
-Use `--nested-depth 4` with `--latency` or `--nested-desktop` to exercise four
-levels beneath the outer desktop. `--pointer-stress --trace-storage` adds motion
-throughout the checks and recursive close diagnostics.
+`python tools/boot-harness-rs/run.py --release --window --fresh`. Boot opens a user
+picker: NEW copies the template user, clicking a user enters its desktop, and the bottom
+taskbar launches Notes, Colors, Split, Nested, or Omega UI. Use taskbar buttons to switch
+apps, click an app to focus it, and click its upper-right X to close with draft
+protection (Notes: F1 save/check, F2 reload; Colors: Enter). See
+[controls and executable routes](distribution/README.md). Normal F5 starts fresh each
+run, moving the old disk and receipt to `build/boot-harness-rs/before-fresh-*` before
+seeding a new disk. Use **Cathedral: Resume Saved Lab in QEMU** (or omit `--fresh`) to
+keep users, notes, and colors across runs; legacy lab templates are not a compatibility
+target. `python tools/boot-harness-rs/desktop_test.py` tests this default desktop
+(three independent Notes drafts, capacity refusal, switching, close) and writes QMP
+input-latency upper bounds to `input-latency.json`. Add `--trace-storage --trace-input`
+for provider I/O, storage, and compositor samples (see
+[desktop timing interpretation](../tools/boot-harness-rs/README.md#ordinary-desktop-timings)).
+`--soak CYCLES --nested-depth D` repeatedly enters nested desktops, edits/saves at the
+bottom, tears down the subtree, and checks exact text, heap headroom, and zero provider
+restarts. `--latency` measures picker, Notes, pointer, typing, and saves across three
+Nested levels plus cold reopen (`--nested-depth 4` with `--latency` or
+`--nested-desktop` adds a fourth level; `--pointer-stress --trace-storage` adds
+continuous motion and recursive close diagnostics).
 
-**Split** runs two independently saved Notes. Its **DEEPER** button enters another
-copy of that matrix in a separate saved realm; unsaved work prevents replacement.
-An unfunded further level reports **NO ROOM** and retains the live notes.
-`python tools/boot-harness-rs/desktop_test.py --deep --trace-storage` exercises
-this through F5's composition, including repeated close and cold reboot.
+**Split** runs two saved Notes side by side. **DEEPER** enters another copy of Split in
+a separate saved realm (blocked by unsaved drafts; unfunded levels show **NO ROOM** while
+keeping live notes). `python tools/boot-harness-rs/desktop_test.py --deep --trace-storage`
+tests this through F5 including close and cold reboot.
 
-`python tools/boot-harness-rs/desktop_test.py --nested-desktop` exercises three
-Nested desktops inside the outer desktop, deepest Notes persistence, dirty-close
-protection and repeated subtree reclamation across reboot. Use Fresh Lab when
-discarding stale template snapshots; new users then get current code at every depth.
+`python tools/boot-harness-rs/desktop_test.py --nested-desktop` tests three Nested
+desktops, deepest Notes persistence, dirty-close protection, and repeated subtree cleanup
+across reboot (use Fresh Lab so new users get current code at every depth).
 `python tools/boot-harness-rs/nested_existing_test.py PATH_TO_SAVED_DISK --depth 4`
-instead replays an untouched copy with its existing program snapshots and current
-kernel/providers, without an installer. It expects one outer User 1 and stock
-compact chrome; old executables may still time out. See the
-[harness guide](../tools/boot-harness-rs/README.md#ordinary-desktop-timings).
-The stock bottom bar is 80 pixels high; Settings changes bar height and spacing.
+replays a saved disk untouched with its existing program snapshots and current kernel/
+providers, expecting outer User 1 and compact chrome (see
+[harness guide](../tools/boot-harness-rs/README.md#ordinary-desktop-timings)). The
+default bottom bar is 80 pixels high; Settings adjusts bar height and spacing.
 
-`python tools/boot-harness-rs/nested_failures_test.py PATH_TO_THREE_LEVEL_IMAGE`
-faults the local picker, selected user and background on disposable copies, checking
-bounded retries and a surviving outer draft. Supply the image from the nested test.
-`python tools/boot-harness-rs/storage_capacity_test.py PATH_TO_ONE_USER_IMAGE`
-fills real retained quota on a copy of the completed ordinary desktop fixture,
-checks refused saves and close-save, sibling reads, reload and unchanged records
-after cold reboot. Physical extent refusal/reopen is also covered by the real-engine
-host test in `platform/libraries/database-objects/capacity_tests.rs`.
+`python tools/boot-harness-rs/nested_failures_test.py PATH_TO_THREE_LEVEL_IMAGE` faults
+the local picker, user, and background on disposable copies, checking bounded retries and
+surviving outer drafts.
+`python tools/boot-harness-rs/storage_capacity_test.py PATH_TO_ONE_USER_IMAGE` fills
+quota on a disposable copy, verifying refused saves/close-save, sibling reads, reload,
+and unchanged records after cold reboot (extent refusal is also host-tested in
+`platform/libraries/database-objects/capacity_tests.rs`).
 
-`python tools/boot-harness-rs/lifecycle_test.py PATH_TO_ONE_USER_IMAGE` copies an
-existing one-user desktop fixture and injects invalid code, an early app fault,
-a fault after admission, and a user-matrix CONFIGURE fault. It checks repeated
-failures, visible recovery, healthy app saves and normal close; the source image
-is unchanged. Fault-only features are built into those copied programs and are
-absent from normal F5. The headless `--matrix-storage-test` also checks scoped
-launch receipts, placement rollback, broken control channels and close/exit races.
+`python tools/boot-harness-rs/lifecycle_test.py PATH_TO_ONE_USER_IMAGE` injects invalid
+code, early/post-admission app faults, and user-matrix CONFIGURE faults on disposable
+copies, checking repeated recovery, healthy saves, and normal close (fault hooks are
+absent from F5). Headless `--matrix-storage-test` also tests launch receipts, placement
+rollback, broken control channels, and close/exit races.
 
-`python tools/boot-harness-rs/launcher_recovery_test.py PATH_TO_ONE_USER_IMAGE`
-checks one local launcher restart while Notes keeps a draft, retry exhaustion,
-explicit pointer/keyboard retries, repeated startup failure, fallback failure/exit,
-clean exit, owner stop/revocation, fresh layout authority and cold persistence.
-Its injected programs and disks are disposable copies; ordinary F5 has no fault keys.
+`python tools/boot-harness-rs/launcher_recovery_test.py PATH_TO_ONE_USER_IMAGE` checks
+local launcher restart while Notes holds a draft, retry exhaustion, pointer/keyboard
+retries, repeated startup failure, fallback failure/exit, clean exit, owner stop/
+revocation, layout control, and cold persistence on disposable copies.
 
-`python tools/boot-harness-rs/management_test.py PATH_TO_ONE_USER_IMAGE` exercises
-the launcher's **END APP** confirmation with a non-yielding Notes process, both
-Cancel actions, saved-state retention, a recovered launcher and cold reboot.
-It checks that ungranted app/storage endpoints, stale task tickets and revoked
-manager authority cannot stop an app. Only disposable copies receive fault keys.
+`python tools/boot-harness-rs/management_test.py PATH_TO_ONE_USER_IMAGE` tests the
+launcher's **END APP** dialog on a hung Notes process, Cancel actions, saved state,
+recovered launcher, cold reboot, and refusal of ungranted endpoints, stale tickets, and
+revoked manager rights on disposable copies.
 
-Recent integrated proofs: `python tools/boot-harness-rs/run.py --matrix-desktop-test --release`
-checks recursive atomic presentation; `--matrix-storage-test --release` checks
-[private root delegation](platform/libraries/matrix/world/storage/README.md).
-The smoke suite covers [combined IPC/IRQ/deadline waits](kernel/core/user_tasks/devices/README.md).
-Run these commands from the repository root.
+Integrated proofs (run from repo root):
+`python tools/boot-harness-rs/run.py --matrix-desktop-test --release` checks recursive
+atomic presentation; `--matrix-storage-test --release` checks
+[private root delegation](platform/libraries/matrix/world/storage/README.md); smoke
+covers [combined IPC/IRQ/deadline waits](kernel/core/user_tasks/devices/README.md).
 
-`python tools/boot-harness-rs/matrix_composition_test.py` checks an
-[independent three-peer matrix](distribution/lab/matrix-composition/README.md)
-over real IPC, with no stock matrix/desktop contract or storage disk. The ordinary
-F5 matrix shares its local grant and input command implementation. Add `--omega`
-to run the independent Omega implementation, or `--upstream` to run it under a
-real parent with nested input/view attenuation and live-subtree reclamation.
-These are headless boundary proofs, not additional F5 desktops. The normal stock
-matrix now executes its [close/loss decisions](../source/distribution/matrix/service/children/control/README.md),
-[ticketed asynchronous launcher recovery](../source/distribution/matrix/service/children/recovery/README.md),
-[ordinary launch orchestration](../source/distribution/matrix/service/children/launch/README.md) and
-[local startup recovery](../source/distribution/matrix/service/children/startup/README.md)
-in Omega, with authenticated asynchronous IPC and task cleanup retained in Rust.
+`python tools/boot-harness-rs/matrix_composition_test.py` tests an
+[independent three-peer matrix](distribution/lab/matrix-composition/README.md) over real
+IPC with no stock desktop or disk (add `--omega` for the Omega matrix, or `--upstream`
+to run under a real parent with nested attenuation and teardown). The stock matrix now
+runs its [close/loss decisions](../source/distribution/matrix/service/children/control/README.md),
+[ticketed async launcher recovery](../source/distribution/matrix/service/children/recovery/README.md),
+[launch orchestration](../source/distribution/matrix/service/children/launch/README.md),
+and [local startup recovery](../source/distribution/matrix/service/children/startup/README.md)
+in Omega while Rust keeps async IPC and task cleanup.
 
-The installed Split matrix also has a bounded masked capture demonstration:
-F5 -> user -> Split -> CAPTURE. HIDE RIGHT can remove the source presentation
-without preventing authorized capture. See [Split's guide](distribution/applications/split/README.md)
-for the fixed mask and current limits. `python tools/boot-harness-rs/desktop_test.py
+Split also includes a bounded masked capture demo (F5 -> user -> Split -> CAPTURE; HIDE
+RIGHT hides presentation without blocking capture; see
+[Split's guide](distribution/applications/split/README.md)). `python tools/boot-harness-rs/desktop_test.py
 --capture` verifies actual delivered pixels; `--capture-case ordinary|source|recipient|timeout`
-selects normal delivery or disposable lifecycle faults, each on fresh/cold boots.
+selects normal delivery or disposable faults across fresh and cold boots.
 
-Notes **F6** toggles the cursor preference for pointers in that keyboard's group.
-`python tools/boot-harness-rs/desktop_test.py --cursor-preferences --trace-storage`
-checks input while hidden, independent AUTO, restoration on target exit and the
-same behavior through Split-in-Split. `--cursor-producer --trace-storage` installs
-a disposable AUTO that invokes F6 on its own group and verifies that physical
-input remains usable. Both workflows run on fresh and cold boots.
+Notes **F6** toggles cursor hiding for pointers in that keyboard's group.
+`python tools/boot-harness-rs/desktop_test.py --cursor-preferences --trace-storage` tests
+input while hidden, independent AUTO, target-exit restore, and Split-in-Split;
+`--cursor-producer --trace-storage` tests a disposable AUTO invoking F6 on its own group
+while physical input stays usable, both on fresh and cold boots.
 
 ## Start reading
 
-For ongoing work or an agent handoff, read [TASKS_RUST.md](../TASKS_RUST.md) first.
-It records the current default boot, recent changes, priorities and test evidence.
+For handoffs, read [TASKS_RUST.md](../TASKS_RUST.md) first for the default boot, recent
+work, priorities, and test results.
 
-Follow [boot main](kernel/boot/uefi/main.rs) for machine startup,
+Follow [boot main](kernel/boot/uefi/main.rs) for startup,
 [the user-task session](kernel/core/user_tasks/user_tasks.rs) for kernel execution,
-[desktop policy](distribution/desktop/session/shell/shell.rs) for distribution startup, or
-[the Notes workflow](../source/distribution/applications/notes/app/session/session.omg) for
-input, persistence and drawing. The [composition map](distribution/README.md)
-bridges executable and IPC boundaries. The [discoverability convention](../wiki/architecture/discoverability.md)
-explains how to preserve these routes as the lab grows.
+[desktop policy](distribution/desktop/session/shell/shell.rs) for distribution startup,
+or [the Notes workflow](../source/distribution/applications/notes/app/session/session.omg)
+for app input, storage, and drawing. The [composition map](distribution/README.md) links
+binaries and IPC edges, and [discoverability](../wiki/architecture/discoverability.md)
+explains how to keep these paths clear.
 
-Public boundaries also have owners: [kernel contracts](kernel/contracts/README.md)
-define syscalls and grants; [platform contracts](platform/contracts/README.md) define
-service messages. These packages import no implementations.
+Public boundaries have clear owners: [kernel contracts](kernel/contracts/README.md)
+define syscalls and grants, and [platform contracts](platform/contracts/README.md) define
+service messages without importing providers.
 
-Within a subsystem folder, start at its named entrance (`memory/memory.rs`, for
-example) for state, sequencing or dispatch, then follow the responsibilities
-beside it. `mod.rs` only wires Rust modules, exports and the included entrance;
-it disappears in the Omega port. Small leaves remain ordinary source files.
-The entrance explains this level without exposing every detail below it.
+Inside any subsystem folder, start at its named file (such as `memory/memory.rs`) for
+state and dispatch, then read sibling modules. `mod.rs` holds only Rust module wiring and
+vanishes in the Omega port; small leaves stay plain files.
 
 ## Layout
 
@@ -232,30 +205,22 @@ The entrance explains this level without exposing every detail below it.
 | `distribution/profile.json` | Built-in distribution composition consumed by the boot harness |
 | `../tools/boot-harness-rs/` | Host build, QEMU launch and smoke verification |
 
-Guest code and shared libraries use `no_std`; the rendering benchmark has a
-separate host-only executable using `std`. Core policies are host-testable and have no firmware
-dependency. Core's hardware-facing modules explicitly opt into unsafe code and
-depend on `kernel/arch/`; drivers never depend on core internals. Boot assembles these
-subsystems and the firmware adapter.
-The bootstrap UART currently runs privileged; the display, input and storage providers run in userspace. Boot
-supplies its port operations; the platform driver imports no kernel package.
-`python tools/source-layout/check.py` checks these boundaries from the repository
-root. The single `distribution/` is replaceable by forks; platform and kernel do
-not import it.
-The Rust-specific `kernel/arch/` layer groups hardware mechanisms that Omega currently
-spreads across core providers, instruction contracts and libraries. x86-64 and
-AArch64 boot through UEFI; shared x86 instructions do not imply a working 32-bit kernel.
-UEFI ABI definitions and Boot Services come from the upstream `uefi` crate.
-`foundation/` and distribution desktop packages appear when their first code lands,
-following the same rule as the Omega tree.
+Guest code and shared libraries are `no_std` (the rendering host benchmark uses `std`).
+Core is host-testable with no firmware dependency; its hardware modules opt into `unsafe`
+and depend on `kernel/arch/`; drivers never depend on core internals; boot wires
+everything together. Bootstrap UART stays privileged while display, input, and storage
+run in userspace. `python tools/source-layout/check.py` enforces layer imports so
+`distribution/` stays replaceable without platform or kernel imports. `kernel/arch/`
+groups Rust hardware code; both x86-64 and AArch64 boot via UEFI (`uefi` crate; shared
+x86 helpers do not mean a 32-bit kernel). `foundation/` and desktop packages appear only
+when their first code lands.
 
 ## Run
 
-Prerequisites: Rustup, Python 3.10+, QEMU and OVMF. The workspace pins Rust 1.94.0
-and the `x86_64` / `aarch64` `unknown-uefi` and `unknown-none` targets; Rustup
-installs them when Cargo is run inside `source-rs/`. The commands below select
-x86-64; use the separate [ARM64 runner](kernel/arch/isa/aarch64/README.md) for its proof.
-Dependencies are locked in `Cargo.lock`. No nightly language features are used.
+Prerequisites: Rustup, Python 3.10+, QEMU, and OVMF. The workspace pins Rust 1.94.0 with
+`x86_64` / `aarch64` `unknown-uefi` and `unknown-none` targets (installed by Rustup when
+running Cargo inside `source-rs/`), locked in `Cargo.lock` with no nightly features. Commands
+below run x86-64; see [ARM64 runner](kernel/arch/isa/aarch64/README.md) for ARM64.
 
 From the repository root:
 
@@ -267,196 +232,94 @@ python tools/boot-harness-rs/run.py --window
 python tools/boot-harness-rs/run.py
 ```
 
-The final command boots the desktop with the serial console on stdio; every
-service blocks when there is no work, leaving the CPU idle with timer wakeups.
-Ctrl+C stops QEMU. `--window` shows the display during an ordinary boot.
-`python tools/boot-harness-rs/startup_test.py PATH_TO_ONE_USER_IMAGE` checks
-missing login paths, invalid/crashing picker code and explicit retry on disposable
-copies. Its transient-refusal fixture verifies recovery into the normal picker
-and a working app; it does not modify the supplied image.
+The last command boots the desktop on serial stdio (services block when idle; Ctrl+C
+exits; `--window` opens display).
+`python tools/boot-harness-rs/startup_test.py PATH_TO_ONE_USER_IMAGE` tests missing login
+paths, bad/crashing pickers, transient refusal recovery, and manual retry on disposable
+copies.
 
-`python tools/boot-harness-rs/provider_startup_test.py PATH_TO_ONE_USER_IMAGE`
-checks crashed, unresponsive and malformed storage startup, damaged volume
-headers, responsive input while waiting and manual retry into a working desktop.
-The two restart-budget policy tests run with
-`python tools/boot-harness-rs/recovery_policy_test.py`.
+`python tools/boot-harness-rs/provider_startup_test.py PATH_TO_ONE_USER_IMAGE` tests
+crashed/hung/bad storage startup, damaged headers, live input while waiting, and manual
+retry; `python tools/boot-harness-rs/recovery_policy_test.py` runs the restart-budget
+policy tests.
 
-`python tools/boot-harness-rs/provider_live_test.py PATH_TO_ONE_USER_IMAGE`
-injects precommit/lost-reply stalls into the F5 storage provider while Notes holds
-a draft. It checks reconciliation, replacement readiness timeout, exhausted
-restart budget, editing and close protection while offline, and exact cold-open
-contents. The supplied default-layout, one-user image is copied, never modified.
-Use `--case precommit`, `postcommit`, `exhausted` or `readiness-stall` for a subset.
+`python tools/boot-harness-rs/provider_live_test.py PATH_TO_ONE_USER_IMAGE` injects
+precommit/lost-reply stalls into F5 storage while Notes holds a draft, checking
+reconciliation, readiness timeout, exhausted retries, offline editing/close protection,
+and cold reopen on a disposable copy (`--case precommit`, `postcommit`, `exhausted`, or
+`readiness-stall`).
 
-`python tools/boot-harness-rs/bootstrap_test.py PATH_TO_ONE_USER_IMAGE` checks
-initial display/root/input death, stall, malformed readiness and admission
-refusal. Each is exercised once and persistently: successful retry reaches a
-usable app, exhausted retry leaves storage byte-identical, and guest resource
-snapshots check rollback, including notification objects and rights. Display/root/input
-fixtures distinguish malformed transport setup from malformed INFO/HEALTH after
-shared setup. Probe boots also refuse scene publication and input injection on
-the separate bootstrap-display connection. The 30 cases check shared input readiness,
-source authority validation and startup retirement. Root/input exhaustion also
-checks the restart screen.
-The fixture uses disposable copies and separate boot files.
+`python tools/boot-harness-rs/bootstrap_test.py PATH_TO_ONE_USER_IMAGE` runs 30 cases on
+disposable copies testing display/root/input death, stalls, bad setup vs. bad INFO/HEALTH,
+admission refusal, single vs. persistent retries, byte-identical storage on exhaustion,
+resource/notification rollback, refused scene/input calls on bootstrap display control,
+input readiness, source validation, and restart screen.
 
-`python tools/boot-harness-rs/desktop_test.py` drives that same composition
-through QMP and checks its scanout; it uses only Python's standard library.
-Add `--nested-desktop --pointer-stress --interaction-delay --timeout 240` to
-exercise three nested desktops with continuous pointer movement and five-second
-upstream poll, image and publication stalls on fresh and cold boots, and a
-two-second stall of the outer desktop's storage during which an app there is
-closed, its answer landing only after the stall. The test also injects a mismatched poll
-reply and requires local child polling during the stall, draft survival, clean
-close (the answer that lands after the storage stall, inside its grace, must
-be accepted, not refused as late) and repeated subtree reclamation. Its
-`interaction-delay` feature is absent from normal F5 builds.
-For the Omega matrix's independent poll boundary, run
-`python tools/boot-harness-rs/omega_parent_poll_test.py`. A Rust parent holds
-the stock Omega user's poll, requires an owner HEALTH reply before releasing
-it, and checks that one queued key arrives once and its saved text survives a
-cold boot. For standalone forwarded images, run
-`python tools/boot-harness-rs/omega_parent_image_test.py`: guest F5 holds an image,
-HEALTH and another input poll must progress before release, and exact Notes
-text must save and survive cold boot. Neither test substitutes fixture code
-inside the Omega child.
-`python tools/boot-harness-rs/omega_loss_test.py` asks LOSS instead of HEALTH
-while an ordinary image is held. Dirty Notes must report potential loss and
-refuse an actual close; after saving, LOSS must report clean before the held
-image is released. `--nested` sends the survey through intermediate Omega
-matrices. Both modes verify the exact saved text after cold boot. Only the
-Rust parent uses the `loss-query-probe` fixture feature.
+`python tools/boot-harness-rs/desktop_test.py` drives F5 over QMP using Python stdlib and
+checks scanout. Add `--nested-desktop --pointer-stress --interaction-delay --timeout 240`
+for three nested desktops with continuous pointer motion, 5-second upstream poll/image/
+publication stalls, a 2-second outer storage stall during app close (requiring acceptance
+within grace), mismatched poll replies, local child polling, draft survival, and subtree
+cleanup (`interaction-delay` is absent from F5).
 
-The forwarded batch counterpart is
-`python tools/boot-harness-rs/omega_parent_batch_test.py`: guest F3 holds a commit
-while HEALTH/input continue; another F3 refuses it and requires the matching
-abort before the replacement app can publish. Both cold boots check persisted
-Colors state. These keys belong only to the interaction-delay fixture.
-Existing-app switching is covered by
-`python tools/boot-harness-rs/omega_selection_test.py`: the real Omega user
-matrix keeps serving HEALTH and input while its parent holds a switch's commit.
-A refusal preserves both apps and the old scene. Repeated switches and cold
-reopen check exact Notes contents. Add `--cancel before` or `--cancel late` to
-stop the target during an image or commit hold. LOSS must report busy, STOP must
-wait for abort/restoration and reclamation, and the surviving Notes draft and
-reused Colors slot must work across cold reboot. The parent uses F6 during the
-hold to send these ordinary owner requests; the Omega child needs no test mode.
-`--cancel nested` uses F7 during the hold to route LOSS and STOP through two
-intermediate Omega matrices. It requires a timely BUSY answer, the existing
-forwarded STOP timeout, eventual cancellation without retrying STOP, and a
-subsequent nonzero storage-binding reply over the same route after late replies
-have drained. The nested Notes draft and reused Colors slot survive cold reboot.
+Omega matrix parent-boundary tests (no fixture hooks inside the Omega child):
+- `python tools/boot-harness-rs/omega_parent_poll_test.py`: holds Omega user's poll,
+  requires HEALTH before release, verifies one queued key and cold persistence.
+- `python tools/boot-harness-rs/omega_parent_image_test.py`: guest F5 holds an image
+  while HEALTH and input continue, checking cold Notes text.
+- `python tools/boot-harness-rs/omega_loss_test.py` (with `--nested`, parent-only
+  `loss-query-probe`): asks LOSS during a held image—dirty Notes refuses close, saved
+  Notes reports clean before release, checked across cold boot.
+- `python tools/boot-harness-rs/omega_parent_batch_test.py`: guest F3 holds/refuses a
+  commit while HEALTH/input continue, requiring abort before replacement publishes.
+- `python tools/boot-harness-rs/omega_selection_test.py`: holds a switch commit while
+  HEALTH/input continue and checks refusal preserving both apps; `--cancel before`,
+  `--cancel late` (F6), and `--cancel nested` (F7 across two intermediate Omega matrices)
+  test LOSS BUSY, STOP waiting for abort/restore/cleanup, forwarded timeout without
+  retrying STOP, and subsequent storage replies after late replies drain.
+- `python tools/boot-harness-rs/omega_fallback_test.py --mode complete`, `--mode refuse`,
+  or `--mode cancel`: closes Colors while parent holds the scene revealing Notes,
+  checking slot reservation, saved data, slot reuse, and cold reopen.
+- `python tools/boot-harness-rs/omega_storage_test.py` (F2 fixture key; `--nested` adds
+  another desktop): holds sealed storage publication while HEALTH/input run, verifying
+  repeated saves, slot reuse, and cold reopen.
+- `python tools/boot-harness-rs/omega_layout_test.py --mode complete`, `--mode refuse`,
+  `--mode cancel` and `omega_layout_fault_test.py --mode controller` (plus `--owner-read`,
+  7 F2 presses holding RUN_OBJECT across two input polls) or `--mode ancestor` (F1/F8
+  parent keys): holds layout COMMIT while testing settings apply, refusal, cancel,
+  launcher replacement, and view-grant replacement without restoring old controller rights.
+- `python tools/boot-harness-rs/omega_launch_test.py` (`--invalid`, `--regrant`,
+  `--binding`; 1-6 F2 presses in Rust fixture): holds executable reads and binding
+  refreshes during launches while HEALTH/input run; ordinary child construction and owner
+  RUN_OBJECT now yield across turns (catalogue RUN, setup, first provider handshakes,
+  shared failure cleanup, and shutdown drains still wait).
+- `python tools/boot-harness-rs/omega_construction_test.py --mode health`, `--mode stop`,
+  `--mode regrant`, `--mode requester` (optional `--rounds 4`, using
+  [lab composition](../source/distribution/lab/matrix-construction/README.md) with a
+  1-second observation window and zero kernel hooks): tests HEALTH, two input polls,
+  cancellation, regrant, requester replacement, slot reuse, resource baselines, and cold
+  persistence.
+- `python tools/boot-harness-rs/omega_launch_scene_test.py` (plus `--cancel`): holds
+  new-app scene commit while HEALTH/input continue, verifying refusal reclaims only new
+  Colors, cancel restores old scene before cleanup, and drafts survive reboot.
+- `python tools/boot-harness-rs/omega_funding_test.py` (`--refuse`, `--regrant`,
+  `--nested`, parent `funding-delay` with F2): holds FUND during nested-OS launch while
+  HEALTH, input, and Notes updates continue, checking refusal, regrant, and cold reopen.
+- `python tools/boot-harness-rs/omega_display_wait_test.py`: tests root-compositor waits
+  on images, commits, rects, and pointers while root HEALTH and hardware input continue
+  (test-only probes; lifecycle waits remain).
+- `python tools/boot-harness-rs/omega_desktop_test.py --rust-user`: tests an Omega root
+  with Rust user/nested matrices via `desktop-host` across full desktop and cold reopen.
 
-`python tools/boot-harness-rs/omega_fallback_test.py --mode complete` closes
-Colors while the parent holds the scene that reveals Notes. HEALTH and input
-must continue, and the closed slot remains reserved until that scene settles.
-Use `--mode refuse` for a rejected replacement scene or `--mode cancel` to stop
-the intended replacement app. Each case checks saved data, slot reuse and cold
-reopen; the surviving Notes draft must remain intact unless explicitly stopped.
+`--release` builds optimized binaries; `--memory 256` sets guest RAM in MiB. Smoke mode
+has a 30-second deadline, checks ordered serial milestones and QEMU debug-exit (disabled
+in normal boots), and fails on panic, reset, or hang. Ordinary boots build `startup.initial`
+and `startup.launches`; smoke builds `user_programs` and passes ELFs via `bundled-user`.
+`--kernel-only` omits user ELFs (usable with `--smoke` for raw user-isolation checks).
+Guest boots load no executables from disk or network, boot has no Cargo dependency on
+distribution, and Cargo tracks artifact paths/contents via build scripts.
 
-`python tools/boot-harness-rs/omega_storage_test.py` holds a real sealed storage
-publication at a Rust fixture parent. The stock Omega child must answer HEALTH
-and poll input before release; repeated saves, slot reuse and cold reopen check
-settlement. F2 is a fixture key in that composition only. Ordinary F5 has no hold.
-Add `--nested` to pass the write through another desktop and its containment checks.
-
-`python tools/boot-harness-rs/omega_layout_test.py --mode complete` applies real
-launcher settings while its parent's COMMIT waits. HEALTH and input must keep
-progressing against the old placement; accepted settings then move the apps.
-Use `--mode refuse` for refusal/retry or `--mode cancel` to stop a captured sibling.
-`omega_layout_fault_test.py --mode controller` instead stops the requesting
-launcher during that wait and explicitly installs a replacement. `--mode ancestor`
-replaces the parent's view grant, then explicitly restores child drawing
-allowances and placements. Neither operation restores the old layout-controller
-authority. Both fault cases check the exact surviving Notes draft, later app
-launches and saved settings after cold reopen. F1/F8 during the held COMMIT belong
-only to this parent fixture; the stock Omega child contains no test switch.
-Add `--owner-read` to the controller case to hold the replacement launcher's
-executable read. The fixture waits for two input polls before releasing it;
-one could already have been queued before the launch. It cannot ask HEALTH on
-the same owner connection while that connection awaits RUN_OBJECT. Seven F2
-presses arm this gate. The rest of the scenario checks the surviving Notes draft,
-later launches and cold reopen.
-
-`python tools/boot-harness-rs/omega_launch_test.py` holds the executable read
-behind an app launch. The stock Omega matrix must answer HEALTH and poll input
-before release; Notes then saves, closes and reopens across both boots.
-`--invalid` returns a malformed executable during a nested login, checks that
-its picker remains usable, then selects the same user successfully. Only the Rust
-fixture supplies these failures: F2 once arms a write, twice a read, three times
-an invalid image, four times a revoke/regrant during the held read.
-`--regrant` checks that the old launch is refused and a new one works after the
-grant is restored. `--binding` holds the binding refresh that now precedes the
-executable read; combine it with `--regrant` to revoke during that query. The
-fixture arms those two cases with five or six F2 presses. The refreshed source
-is checked before admission and its prepared grant is installed locally. No
-test mode is added to the Omega process for these storage holds. Ordinary child
-construction and owner RUN_OBJECT now submit and resume across service turns.
-Catalogue RUN, setup admission, first provider handshakes, shared construction
-failure cleanup and explicit shutdown drains still contain waits.
-
-`python tools/boot-harness-rs/omega_construction_test.py --mode health` selects a
-lab entry around the stock Omega matrix with a one-second construction-observation
-window. HEALTH and two successive input polls must complete before release.
-`--mode stop` cancels the pending target; `--mode regrant` revokes and restores its
-exact launch-import policy. `--mode requester` stops the requesting launcher
-and explicitly installs a new one through ordinary owner commands. All three
-cancellation cases require refusal of the old launch and reuse of the target
-slot, followed by save and cold reopen. The kernel may publish behind the
-observation window; this test does not select its pre/post-publication race.
-The [lab composition](../source/distribution/lab/matrix-construction/README.md)
-adds no kernel test hook. The normal matrix entry uses a zero window.
-Add `--rounds 4` to repeat each case four times per boot, compare both completed
-Notes-close resource samples in every round, and verify the accumulated saved
-text after cold boot.
-
-`python tools/boot-harness-rs/omega_launch_scene_test.py` holds the scene commit
-that activates a newly launched app. HEALTH and input polling must continue;
-the previous Notes keeps its draft and receives the exact typed keys. Refusing
-the commit must reclaim only the new Colors, after which the same slot can
-launch successfully. `--cancel` instead sends LOSS and STOP during the commit:
-the old scene must be restored before the new child is reclaimed and STOP is
-acknowledged. Both variants save and verify the draft after cold reboot. The
-same scene transaction handles existing-app selection and new-app activation;
-only the launch owns the receipt and cleanup of the newly admitted child.
-
-`python tools/boot-harness-rs/omega_funding_test.py` holds the parent FUND
-behind a nested-OS launch. The real Omega child must answer HEALTH, poll input
-and visibly update Notes before the reply arrives. `--refuse` denies the grant;
-`--regrant` revokes and restores the launcher's storage authority during the
-wait. Both must refuse the original launch and permit a new one. `--nested`
-places intermediate Omega matrices between the launch and the held grant,
-checking forwarded child funding as well as local admission. Every case saves
-and cold-reopens the exact draft. The Rust parent's `funding-delay` feature
-cycles these three holds with F2; ordinary F5 and the Omega process have no gate.
-
-The actual root-compositor boundary is exercised by
-`python tools/boot-harness-rs/omega_display_wait_test.py`: images, commits,
-rectangles and pointer updates wait at the compositor while root HEALTH and
-hardware input must continue; a refused commit must abort before another app
-renders. Notes text and Colors state survive cold reopen. These probes are compiled only into the
-test's compositor, input adapter and desktop owner. Lifecycle waits remain.
-
-The reverse boundary is
-`python tools/boot-harness-rs/omega_desktop_test.py --rust-user`: an Omega root
-with Rust user/nested matrices, using the existing
-`desktop-host` resource declaration, runs the full desktop and cold-reopen test.
-`--release` selects an optimized build. `--memory 256` selects guest RAM in MiB.
-Smoke mode has a 30-second boot deadline, requires ordered serial milestones,
-and checks the QEMU debug-exit status. A panic, missing milestone, reset or hang
-fails the run. Its debug-exit feature is not enabled for ordinary boots.
-The harness reads the distribution profile. Ordinary boots build only `startup.initial`
-and the optional `startup.launches` array; smoke builds instead build the named
-`user_programs` fixtures. It supplies these ELF artifacts to the UEFI build with
-`bundled-user`. `--kernel-only` omits that feature and builds no user executables.
-It can be combined with `--smoke` to test raw user isolation without platform
-services or distribution programs.
-Both builds use the selected debug/release profile. There is no executable filesystem loading
-or executable download in the guest, and no Cargo dependency from boot to the
-distribution. The boot build tracks each selected artifact's path and contents
-through Cargo's build-script inputs.
-
-Exercise actual exception delivery separately:
+Test real hardware exceptions separately:
 
 ```text
 python tools/boot-harness-rs/run.py --smoke --fault guard
@@ -464,17 +327,13 @@ python tools/boot-harness-rs/run.py --smoke --fault invalid-opcode
 python tools/boot-harness-rs/run.py --smoke --fault double-fault
 ```
 
-These require the expected vector and debug-exit status. The guard case also
-checks CR2 and the page-fault error bits; the double-fault case checks that the
-diagnostic runs on its dedicated emergency stack. Probe builds end at the fault
-and do not proceed to timer setup. Normal builds exclude the smoke module.
+These check vector, debug-exit, CR2/error bits (guard), and dedicated emergency stack
+(double-fault), halting before timer setup; normal builds exclude smoke code.
 
-The runner finds QEMU on PATH or at the usual Windows installation. Set `QEMU`
-to override the executable. It discovers bundled/system OVMF; alternatively set
-`OVMF` to a combined image, or both `OVMF_CODE` and `OVMF_VARS` to a matching
-split pair. Firmware variable stores are private copies reset on every run.
-Images and logs go under `build/boot-harness-rs/`. Smoke serial output is saved
-in `build/boot-harness-rs/smoke/serial.log`.
+The runner finds QEMU on PATH or default Windows paths (override with `QEMU`) and locates
+OVMF (override with `OVMF`, or `OVMF_CODE` + `OVMF_VARS`), copying fresh firmware vars
+each run. Outputs live under `build/boot-harness-rs/` (smoke log at
+`build/boot-harness-rs/smoke/serial.log`).
 
 From `source-rs/`:
 
@@ -487,182 +346,116 @@ cargo build --locked --package cathedral-hello --target x86_64-unknown-none
 cargo check-userspace
 ```
 
-The default Cargo members test contracts, core, storage, input decoding, fonts and
-rendering algorithms on the host. `check-uefi` selects the kernel packages;
-`check-userspace` checks the remaining packages and the rendering guest.
-Profile-specific features are exercised by their harness commands. Kernel crates
-use the UEFI target; the user program/runtime use the freestanding ELF target,
-so the whole workspace cannot be built for one target. `cargo build-uefi` builds
-a standalone kernel with no initial program; use the Python harness for the
-composed distribution image or add `smoke-test` for kernel-only exercises. Run Cargo inside this directory so its toolchain, aliases and relative
-linker-script path apply. The x86-64 target uses SysV and AArch64 uses AAPCS64;
-the runtime's CPU entry stub establishes the call boundary before invoking Rust.
+Default members host-test contracts, core, storage, input decoding, fonts, and rendering.
+`check-uefi` checks kernel crates (UEFI target) and `check-userspace` checks user crates
+(freestanding ELF target); `cargo build-uefi` builds a standalone kernel (use the Python
+harness for composed images or add `smoke-test`). Run Cargo inside `source-rs/` so
+toolchain, aliases, and linker paths apply. x86-64 uses SysV and AArch64 uses AAPCS64
+via the runtime entry stub.
 
 ## Current milestone
 
-QEMU q35, one qemu64 CPU, software emulation, 128 MiB by default:
+QEMU q35, single qemu64 CPU, software emulation, 128 MiB RAM by default:
 
-1. Enter a real UEFI application through OVMF and report over COM1.
-2. Capture the final firmware memory map and exit Boot Services using `uefi`.
-3. Disable maskable interrupts and adapt the map into a fixed-capacity inventory.
-4. Reject overlapping, unaligned, overflowing or oversized inventories.
-5. Move the inventory into the core's frame allocator, skipping reserved memory
-   and physical page zero.
-6. Deep-copy the active four-level page tables into exclusively allocated frames,
-   preserving inherited leaf mappings and their flags. Bound copying to 4,096
-   table pages; fail on exhaustion, unsupported NX/LA57/PCID or occupied ranges.
-7. Map a guarded 64-KiB kernel stack, four guarded 16-KiB emergency stacks,
-   and 256 KiB of heap backing. Reserve a separate virtual branch for dynamic task
-   stacks, without allocating their backing yet. New mappings are NX.
-8. Load the owned CR3, enable write protection/NX, switch stacks and confirm the
-   stack pointer is within its assigned range.
-9. Load Cathedral's GDT/TSS and complete 256-entry IDT. Double fault, NMI,
-   machine check and maskable interrupts have distinct emergency stacks.
-   Execute `int3` and verify return.
-10. Initialize the reclaiming heap. Smoke builds exercise alignment, exhaustion,
-    `Vec`/`Box` allocations, writes and frees.
-11. Start the 100-Hz PIC/PIT bootstrap timer. Receive three ticks and verify the
-    IRQ used its assigned stack.
-12. Enable physical-frame reclamation using a heap-allocated bitmap; earlier boot
-    allocations remain permanently reserved. Run two cooperative kernel tasks
-    through yield, sleep, wake and return; one progresses while the other sleeps.
-    Allocate guarded stacks on admission, then unmap and free them after exit.
-13. Run two non-yielding tasks under timer preemption. Stress heap allocation
-    while switching, then verify distinct GPR/SSE/x87/MXCSR patterns survive.
-    Require each task to observe its peer making progress before it exits, and
-    require actual timer-driven switches away from both tasks.
-14. Fail stack admission at all 19 initial allocation boundaries, including
-    partial intermediate page tables; verify complete rollback. Also fail with
-    live peer tasks, and exhaust the heap to exercise context-admission rollback.
-15. Dynamically spawn and retire 128 child tasks across two sessions while a
-    non-yielding peer runs. Verify task limits, stale IDs, guards/canaries and
-    return to heap/frame baselines after each pair and each session.
-16. Build independent sparse task roots with explicitly retained supervisor-only
-    image, heap and entry stacks. Enter ring 3 with private RX code, RW/NX data
-    and a guarded 32-KiB user stack. Switch back to the kernel root on entry.
-17. Exercise diagnostic write, yield and exit through `int 0x80`; reject unknown
-    calls, kernel/noncanonical/overflowing pointers, guard-crossing buffers and
-    oversized writes. Copy valid code, data and stack buffers, including binary
-    bytes. Preempt non-yielding user tasks while checking private data and FP state.
-18. Contain ten deliberate user faults: kernel-memory read, CLI, port I/O,
-    code-page write, stack execution, guard write, privileged interrupt gate,
-    invalid opcode, physical-root alias read and CLI with an invalid user RSP.
-    Check vector/error/address, peer progress after each fault and complete cleanup.
-19. Fail at every physical-frame admission boundary across two user tasks,
-    including a fully admitted first task and partial second root. Require heap
-    and frame baselines after every failure and completed session.
-20. Validate the separately built ELF and map its RX text, R/NX read-only data
-    and RW/NX data/BSS into two private roots. Execute through the shared user
-    runtime with distinct initial arguments and collect both exit statuses.
-21. Repeat with fresh instances to check zeroed BSS, initialized data and private
-    state across yields. Exercise writes spanning page and syscall-size boundaries.
-22. Reject a malformed ELF after a valid peer was admitted, then fail at every
-    frame-admission boundary for the ELF pair; require complete memory reclamation.
-23. Boot-grant request/reply endpoints to isolated ELF client/service instances;
-    repeat 32 echo exchanges in each of two sessions. Reject wrong rights,
-    raw-name authority and closed local handles; require actual blocking.
-24. Revoke an endpoint or exit/fault its sender while its receiver is blocked;
-    require the corresponding error and complete heap/frame reclamation.
-25. Fill a bounded queue, reject bad/read-only/cross-page copyout destinations
-    and undersized receives without losing its message; drain after sender exit.
-26. Give a userspace supervisor a bounded launch grant. It spawns an isolated
-    echo service, collects a kernel-reported fault after reclamation, and repeats
-    32 times while the same client explicitly reconnects and checks stale grants.
-27. Check supervisor-exit cancellation, complete returned-status delivery, bad
-    wait destinations, and repeated failed spawns while peers remain alive.
-28. Grant clock access to a supervisor and observer. Recover four blocked and four
-    syscall-free spinning services using deadline waits and explicit cancellation;
-    verify unrelated progress, stale grants and complete memory reclamation.
-29. Check completed-outcome precedence, clock copyout and deadline wakeups when
-    every userspace task is blocked.
-30. Allocate bounded private pages and seal shared buffers to an authorized peer.
-    Check write/NX faults, quotas, stale handles, peer death, pinned-reader lifetime,
-    zeroing/reuse, allocation rollback and complete heap/frame reclamation.
-31. Grant a reserved GOP framebuffer to an isolated display provider. Draw a
-    distribution-owned pattern, fault/restart the provider, reconnect and redraw
-    while an independent observer progresses. Reject ungranted access and check
-    NX, guard pages, copy boundaries and every admission allocation failure.
-32. Print `CATHEDRAL_RS_BOOT_OK`, then idle or terminate the smoke-test guest.
+1. Enter UEFI via OVMF and log over COM1.
+2. Snapshot firmware memory map and call ExitBootServices via `uefi`.
+3. Mask IRQs and copy map into a fixed-capacity inventory.
+4. Reject overlapping, unaligned, overflowing, or oversized inventories.
+5. Hand inventory to core's frame allocator, skipping reserved memory and page zero.
+6. Deep-copy active 4-level page tables into owned frames (<=4,096 table pages), failing
+   on exhaustion, missing NX/LA57/PCID, or collisions.
+7. Map guarded 64-KiB kernel stack, four guarded 16-KiB emergency stacks, 256-KiB heap,
+   and an unbacked virtual branch for task stacks (all NX).
+8. Load owned CR3, enable WP/NX, switch stacks, and check RSP range.
+9. Load GDT/TSS and 256-entry IDT with separate emergency stacks for #DF, NMI, #MC, and
+   IRQs; test `int3` return.
+10. Initialize reclaiming heap; smoke tests alignment, exhaustion, `Vec`/`Box`, and frees.
+11. Start 100-Hz PIC/PIT timer; take three ticks and verify IRQ stack.
+12. Enable bitmap frame reclamation (early boot stays reserved); run two cooperative
+    kernel tasks (yield, sleep, wake, exit) with guarded stack alloc/free.
+13. Preempt two spinning tasks under heap load, checking preserved GPR/SSE/x87/MXCSR and
+    mutual progress across real timer switches.
+14. Fail stack admission at all 19 boundaries (including partial tables) and heap-exhaust
+    context admission with live peers, verifying full rollback.
+15. Spawn and retire 128 dynamic kernel tasks across two sessions beside a spinner,
+    checking limits, stale IDs, guards/canaries, and exact heap/frame baselines.
+16. Build sparse user roots keeping supervisor-only image/heap/entry stacks; enter ring 3
+    with RX code, RW/NX data, guarded 32-KiB stack, switching back to kernel CR3 on trap.
+17. Test `int 0x80` write/yield/exit, bad calls/pointers/guards/lengths, binary copies,
+    and user preemption preserving private data and FP state.
+18. Contain 10 user faults (kernel read, CLI, port I/O, code write, stack exec, guard
+    write, privileged int, #UD, alias read, CLI with bad RSP), checking metadata, peer
+    progress, and full cleanup.
+19. Fail every physical-frame admission boundary across two user tasks, restoring heap
+    and frame baselines.
+20. Load and validate ELF into two isolated roots with RX text, RO/NX rodata, RW/NX
+    data/BSS, run via user runtime with distinct args, and collect exit statuses.
+21. Repeat with fresh instances to verify zeroed BSS, private state across yields, and
+    cross-page/cross-limit writes.
+22. Reject malformed ELF beside a valid peer and fail every ELF frame-admission boundary
+    with full cleanup.
+23. Run 32 request/reply IPC echoes across two sessions on boot-granted endpoints,
+    verifying rights, raw-name denial, closed handles, and blocking.
+24. Revoke endpoints or exit/fault senders while receivers block, verifying errors and
+    full cleanup.
+25. Fill queues, reject bad/RO/cross-page/short copyouts without losing messages, and
+    drain after sender exit.
+26. Restart a crashing echo service 32 times from a userspace supervisor while a client
+    reconnects and verifies stale grants.
+27. Test supervisor-exit cancellation, 64-bit exit statuses, bad wait buffers, and
+    repeated failed spawns beside live peers.
+28. Recover four blocked and four spinning services via clock deadlines and cancellation
+    while an observer progresses, checking stale grants and full cleanup.
+29. Test completed-outcome precedence, clock copyout, and timer wakes when all user tasks
+    block.
+30. Allocate private pages and seal shared buffers to authorized peers, checking write/NX
+    faults, quotas, stale handles, peer death, pinned readers, zeroing/reuse, rollback,
+    and full cleanup.
+31. Grant GOP framebuffer to an isolated display provider, draw a pattern, fault/restart
+    it, reconnect/redraw while an observer runs, and test ungranted denial, NX, guards,
+    copy checks, and all admission failures.
+32. Print `CATHEDRAL_RS_BOOT_OK`, then idle or exit smoke QEMU.
 
-Only ordinary conventional RAM is eligible. Loader memory, Boot Services memory,
-runtime memory, ACPI and MMIO remain reserved. Runtime-marked, hot-pluggable and
-specific-purpose conventional regions also remain reserved. This deliberately
-retains the image, map buffer, firmware stack and inherited page tables. The
-inventory accepts at most 256 descriptors and fails closed beyond that.
+Only ordinary conventional RAM enters the allocator (<=256 descriptors, fail closed);
+loader, Boot Services, runtime, ACPI, MMIO, hot-plug, and specific-purpose regions stay
+reserved. Core accounts for physical frames while arch accesses them; inherited identity
+aliases and firmware tables remain reserved for bootstrap. The heap uses
+`linked_list_allocator` under an IRQ-masked lock (fatal/NMI handlers never allocate).
+Timer, yield, and syscall stubs save GPRs, return frames, and x87/MMX/SSE (qemu64 has no
+AVX) onto heap-stored task contexts before running an allocation-free scheduler callback.
+Tasks exit cleanly through the boot context, unmapping 64-KiB stacks in dedicated 2-MiB
+slots, detaching empty tables, flushing TLB, and freeing frames. Exception stubs
+normalize error codes; vector 48 handles cooperative yields; unexpected IRQs report 255.
 
-Core accounts for physical frames; only the architecture backend accesses them.
-Inherited identity mappings remain, including aliases of the new backing frames;
-this is bootstrap address-space ownership, not user isolation or a final W^X
-policy. Old firmware tables/storage are still reserved, not reclaimed. The heap
-uses `linked_list_allocator` behind an interrupt-masked lock. The smoke boot
-exercises allocation/free, page alignment, exhaustion and complete reclamation.
-Fatal and NMI handlers must never allocate. Display, input and storage providers
-run in isolated user tasks; the bootstrap UART remains privileged.
-Timer, yield and syscall entries save all GPRs, the return frame, and x87/MMX/SSE
-state before entering an allocation-free scheduler callback. Each suspended
-task's context is copied into stable heap storage; no task retains a frame on
-the shared IRQ stack. The selected qemu64 profile has no AVX state to save.
-Tasks return normally so Rust drops their owned data. Exit switches to the boot
-context before removing the saved context, unmapping the stack, invalidating
-translations and releasing its physical backing. Empty paging-structure frames
-are detached and released after a TLB flush. Each stack slot has its own 2-MiB
-virtual range with 64 KiB of backing, so a peer's live leaf table is unaffected.
-The callback does no allocation, mapping or freeing. Spawn requests also switch
-to the boot context, where partial admission is rolled back on failure.
-Exception stubs normalize hardware error codes before a terminal diagnostic;
-the breakpoint self-test resumes. Vector 48 handles cooperative suspension on
-the IRQ stack, through the same complete-context path as the timer. Unexpected
-external vectors report 255.
-The CPU profile is qemu64, with no claim to optional virtualization exception
-semantics or physical-hardware coverage. Unsafe wrappers are boot-only lab
-mechanisms, not application APIs.
+Kernel tasks support 1-64 trusted tasks (default 8) with optional frame budgets via
+`kernel_tasks::spawn(fn())` returning generational `TaskId` (`is_alive`, normal return;
+no joins, closures, cancel, or panic recovery). They share an address space with guard
+pages (no SMP or capability wall). Context admission returns `OutOfHeap` cleanly on
+exhaustion. The scheduler separates task state from
+[hierarchical turn selection](kernel/core/scheduler/README.md): flat round-robin for
+kernel tasks, nested launch-tree turns for user tasks, with IRQ-masked state and no heap
+locks across yields (preemption verified with a negative control).
 
-The runtime supports a configurable limit of 1ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“64 trusted kernel tasks on one
-CPU (default 8), plus an optional frame budget for stacks and their tables.
-`kernel_tasks::spawn(fn())` returns a `TaskId` or an admission error. IDs contain slot
-generations and are scoped to a session; reused slots do not revive old IDs.
-`is_alive` reports liveness; return is the supported exit mechanism. There are
-no joins, captured closures, cancellation or recovery from task panic yet.
-These trusted kernel tasks share an address space; guards protect against stack
-overrun, not against malicious tasks. There is no capability enforcement or SMP. The
-256-KiB heap and runtime arena are initialized before executing tasks; ordinary
-infallible Rust allocations can still panic on exhaustion. Task context
-admission is fallible and returns `OutOfHeap` without leaking stack frames.
-The scheduler separates task states from [hierarchical turn selection](kernel/core/scheduler/README.md).
-Kernel tasks use its flat round robin; user launch subtrees subdivide their owner's
-outer turns. IRQ masking protects its mutable session, and heap
-locks are never held across a voluntary suspension. Preemption is tested with
-tasks that never yield, including a negative control that fails when their
-timer preemption is disabled.
-
-The CPU subtree smoke test compares one versus three real userspace spinners
-against an independent outside account. Their combined turn share stays bounded
-by their owner. The [measured-budget extension](kernel/core/scheduler/README.md#measured-execution-and-configuration)
-also charges partial execution, spawn attempts, page operations and reclamation.
-Profile `cpu_budget_us` sets a persistent burst allowance with continuous refill
-at allowance/100,000 of one CPU; zero inherits ancestor ceilings. Exhaustion gates
-the whole subtree, and overrun debt survives replacement. The single-CPU QEMU clock
-and periodic timer remain experimental: there are no hard deadlines, guaranteed
-reservations, virtual cores or service-call budget donation yet.
+CPU subtree smoke compares 1 vs. 3 userspace spinners against an outside account,
+keeping combined turns bounded by their owner. The
+[measured-budget extension](kernel/core/scheduler/README.md#measured-execution-and-configuration)
+charges partial turns, spawns, page ops, and cleanup; `cpu_budget_us` sets burst and
+`allowance / 100,000` continuous refill (0 inherits ancestors), gating exhausted subtrees
+with debt surviving restarts (no hard deadlines, reservations, virtual cores, or call
+donation yet).
 
 ## User-mode experiment
 
-User sessions run 1-8 tasks from either the one-page assembly probes or restricted
-static ELF images. Each task has its own root and physical backing
-at the same user virtual addresses, with no inherited firmware identity map.
-Only the live kernel image, boot/emergency stacks and context-storage heap are
-retained supervisor-only for entry/return. The kernel root still has its original
-identity aliases. Global translations are disabled before user execution; CR3
-switches flush task translations. This is architectural memory/privilege
-containment on qemu64, not a claim of speculative-execution mitigation or full
-isolation between trusted kernel tasks. [Kernel image protection](kernel/arch/memory/README.md)
-now enforces section permissions and NX physical aliases. Hardware rules follow the
+User sessions run 1-8 tasks (assembly probes or static ELFs) in isolated roots with no
+firmware identity map, retaining only supervisor-only kernel image, stacks, and context
+heap for entry/return. Global PTEs are disabled so CR3 switches flush translations. This
+is architectural privilege containment on qemu64, not speculative-execution mitigation.
+[Kernel image protection](kernel/arch/memory/README.md) enforces section permissions and
+NX physical aliases per the
 [Intel system programming manual](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html).
 
-The temporary ABI uses `int 0x80`, RAX for the call/result and RDI/RSI/RDX for three
-arguments. Other saved registers and floating-point state survive calls and
-preemption. Initial registers are cleared apart from the explicit arguments;
-initial FP state is clean and I/O privilege is zero.
+Temporary ABI: `int 0x80`, RAX call/return, RDI/RSI/RDX arguments, all other GPRs and FP
+preserved, clean initial regs/FP and IOPL 0:
 
 | Call | Arguments | Result |
 | --- | --- | --- |
@@ -699,7 +492,7 @@ initial FP state is clean and I/O privilege is zero.
 | 30: Memory seal | Region handle, link token | Irreversibly remove WRITE and offer to that live service |
 | 31: Memory map | Producer-local offer, service link | Accept authorized RO/NX lease and return a fresh local reader handle |
 | 32: Memory pages | Region handle | Caller-owned or accepted region page count |
-| 33: IPC wait many | Pointer to 1ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“8 LE u64 receive tickets, count, absolute deadline | Ready index or error; validates the copied array and all receive rights, consumes no data, requires clock |
+| 33: IPC wait many | Pointer to 1-8 LE u64 receive tickets, count, absolute deadline | Ready index or error; validates the copied array and all receive rights, consumes no data, requires clock |
 | 34: IPC create | 16-byte writable destination, 0, 0 | 0 after installing local send/receive handles; `NO_MEMORY` at quota |
 | 35: IPC close | Local handle, 0, 0 | 0 after dropping the grant; copied handles become stale |
 | 36: IPC send capability | Destination handle, 80-byte packet, 0 | Payload length after atomic one-endpoint move into the queue |
@@ -718,87 +511,51 @@ initial FP state is clean and I/O privilege is zero.
 | 91: begin child cancellation | Child ticket, zero, zero | 0 after requesting retirement; does not wait for physical cleanup |
 | 92: try child wait | Child ticket, writable exit record, 40 bytes | `WOULD_BLOCK`, or 0 after copying and consuming the reclaimed outcome |
 
-Asynchronous admission uses the same private construction, funding and final
-authority checks as blocking spawn. Each launch retains at most one uncollected
-receipt; neither a failed result nor a pending request permits reusing or lending
-that launch. Bad copyout leaves the completed result collectible. Cancellation
-before publication requests bounded rollback; an earlier failure remains the
-result. If publication already won, collection returns the real child instead,
-and ordinary child cancellation/wait remain the owner's responsibility. Owner
-death discards its receipts through subtree withdrawal. There is no receipt wait
-interest yet: callers poll between other work, with their own timer wake or yield.
+Async admission shares construction, funding, and final checks with blocking spawn (one
+receipt per launch; pending or uncollected receipts block reuse/lending; bad copyout keeps
+the result collectible; pre-publish cancel rolls back, while post-publish collection
+returns the child; owner exit discards receipts; callers poll with no receipt wait yet).
 
-Writes accept at most 256 bytes within one known user page. The kernel validates
-the entire range and copies through its physical backing before calling the
-bounded diagnostic sink; it never follows an unchecked user pointer. Bad
-addresses return -14, excessive lengths -22, unknown calls -38 and sink failure
--5. Zero-length writes still require an address inside a user page. This sink
-is a lab privilege, not a capability or a production console API.
-
-User faults become task outcomes; kernel faults, NMI, double fault and machine
-check remain fatal. Exit/fault first restores the boot context, which retires the
-task's private tables and backing while peers remain runnable. Scheduling and
-syscall dispatch do not allocate or reclaim memory. Sessions preallocate their
-task/report storage; the scheduler's small arena still uses infallible allocation.
-The runtime has no dynamic linker, general executable discovery, admission proofs,
-dynamic device admission or production resource policy. Kernel and user workloads currently
-run in separate boot-managed sessions.
+Diagnostic write copies up to 256 bytes within one mapped user page via physical backing
+(-14 bad address, -22 bad length, -38 unknown call, -5 sink error; zero-length still
+checks address; lab-only sink). User faults record outcomes while kernel faults, NMI,
+double fault, and machine check are fatal. Exit/fault returns to boot to free tables and
+backing without allocating inside traps. Dynamic linking, executable discovery, admission
+proofs, dynamic devices, and mixed kernel/user sessions are not implemented.
 
 ## Executable loading experiment
 
-The [ELF preflight](kernel/core/user_tasks/admission/elf/elf.rs) accepts little-endian ELF64,
-System V ABI version 0, `ET_EXEC` for the selected CPU (x86-64 or AArch64). Limits are 4 MiB per file, 16 program
-headers, eight load segments and 80 image pages total. Each load segment must be
-readable, 4-KiB aligned in both file and virtual memory, have alignment 4096,
-and fit in the 1-MiB image window starting at `0x8000000000`. Segments cannot
-share pages or combine write and execute permission. The entry must lie within
-file-backed executable bytes. The four-page stack has guards and sits separately
-at image base + 2 MiB. Every task receives its own copies; BSS and page tails
-are zeroed before execution.
+[ELF preflight](kernel/core/user_tasks/admission/elf/elf.rs) accepts little-endian ELF64,
+SysV ABI 0, `ET_EXEC` for x86-64 or AArch64: <=4 MiB file, <=16 program headers, <=8 load
+segments, <=80 image pages, 4-KiB aligned in file and RAM inside the 1-MiB window at
+`0x8000000000`, non-overlapping, W^X, readable, entry in file-backed executable bytes,
+plus a guarded 4-page stack at base + 2 MiB with zeroed BSS/tails. Only `PT_NULL` and one
+NX `PT_GNU_STACK` are allowed beyond load segments (no interpreter, dynamic linking, TLS,
+or sections), per [ELF program headers](https://gabi.xinuos.com/elf/08-pheader.html).
 
-`PT_NULL` and one non-executable `PT_GNU_STACK` are the only accepted non-load
-headers. Interpreters, dynamic linking, TLS and other program-header semantics
-are rejected. Section/debug tables are not used for loading. All offset/size
-arithmetic is checked before slicing or allocating. These restrictions are lab
-policy over the [ELF program-header format](https://gabi.xinuos.com/elf/08-pheader.html),
-not a promise to execute arbitrary Linux binaries or an admission proof.
-
-The [user runtime](platform/libraries/user-runtime/lib.rs) provides `entry!`,
-`write`, `yield_now` and `exit`, using the shared experimental ABI. `write` splits
-slices at both 256 bytes and page boundaries. Returning from the program exits
-with its status; a Rust panic exits with 255. There is no unwinding. The optional `heap` feature installs an explicitly funded
-process-lifetime allocator; see [the database proof](distribution/lab/database/README.md).
-The [hello program](distribution/lab/hello/main.rs) contains no privileged
-instructions or kernel imports. It checks more than one page of BSS and distinct
-per-instance data, then returns the supplied status. Its link script explicitly
-places LLVM's normal and large-code-model sections into matching segments.
-
-The [kernel design](../wiki/design/part_5_lifecycle/04_kernel_architecture.md)
-already calls for hardware walls around unproved apps and drivers. The default
-for proved OS components remains an owner-level policy question in
-[`OWNER_QUESTIONS.md`](../OWNER_QUESTIONS.md); these experiments do not freeze
-Cathedral's component model or shared ABI.
+[user-runtime](platform/libraries/user-runtime/lib.rs) provides `entry!`, `write`
+(splitting at 256 bytes and page edges), `yield_now`, `exit` (panic exits 255, no unwind),
+and optional `heap` ([database proof](distribution/lab/database/README.md)).
+[hello](distribution/lab/hello/main.rs) tests multi-page BSS, private data, and exit
+status with a custom linker script. The
+[kernel design](../wiki/design/part_5_lifecycle/04_kernel_architecture.md) isolates
+unproved apps in hardware; proved component defaults stay open in
+[`OWNER_QUESTIONS.md`](../OWNER_QUESTIONS.md).
 
 ## Capability IPC experiment
 
-The [kernel IPC entrance](kernel/core/ipc/ipc.rs) coordinates local grant checks,
-transfer reservation and message commit. [Boot admission](kernel/core/ipc/bootstrap.rs)
-uses 32 reserved endpoint slots; [ordinary creation](kernel/core/ipc/channels.rs)
-uses a separate pool of 32 dynamic channels. Each one-way channel has one sender,
-one receiver, and one queued message of at most 64 bytes. Boot channels may also
-have an explicitly assigned revoke holder. No syscall routes on a service name,
-matrix identity, manifest or caller-supplied PID.
+[kernel IPC](kernel/core/ipc/ipc.rs) runs local checks, transfer reservations, and commit
+over 32 boot slots ([bootstrap.rs](kernel/core/ipc/bootstrap.rs)) and 32 dynamic channels
+([channels.rs](kernel/core/ipc/channels.rs)), each one-way with one 64-byte slot (boot
+channels may also assign a revoke holder; no service names or PID routing).
 
-[Grant tables](kernel/core/ipc/grants.rs) resolve names using the trapping task's
-kernel identity. IPC names contain no global task/endpoint/epoch fields. Equal
-numbers in different processes may name different grants; copying a number never
-installs authority. Closed or moved names remain stale throughout this session,
-including task-slot replacement. Independent sessions and reboots have independent
-namespaces. `IPC_HANDLE` enumerates admitted boot grants only. Dynamic endpoints
-are returned directly by `ipc::channel()` and `Handle::receive_with()`.
+[grants.rs](kernel/core/ipc/grants.rs) resolves process-local names by trapping task (no
+global IDs; copying numbers grants nothing; closed/moved names stay stale across slot
+restarts; `IPC_HANDLE` lists boot grants only, while `ipc::channel()` and
+`Handle::receive_with()` return dynamic endpoints).
 
-The [ordinary-app channel guide](distribution/lab/channels/README.md) documents
-creation, quota accounting, endpoint moves and the parent/worker QEMU proof:
+See [ordinary-app channels](distribution/lab/channels/README.md) for creation, quotas,
+moves, and proofs:
 
 ```powershell
 python tools/boot-harness-rs/run.py --ipc-test --timeout 90
@@ -807,503 +564,209 @@ python tools/boot-harness-rs/control_failure_test.py --mode split
 python tools/boot-harness-rs/control_failure_test.py --mode matrix
 ```
 
-The lifecycle check boots the ordinary desktop with a delayed Notes loss reply.
-It verifies continued input, rejection of a stale clean answer after editing,
-saving and final close, plus the separate UI presenter's shared owner control.
-The failure checks cut an established owner-control connection to Split or a
-nested desktop. Their descendants must keep editing and saving; an uncertain
-owner close is refused. Both exercise cold reopen without enabling the fault in F5.
+The lifecycle test delays Notes LOSS to check live input, rejection of a stale clean
+answer after edits, saving, close, and UI presenter shared control; failure tests cut
+control to Split or nested desktop while descendants keep saving and uncertain closes
+fail (both check cold reopen without enabling faults in F5).
 
+`send_with` validates inputs and recipient space before moving one dynamic endpoint
+(failure keeps ownership; success invalidates sender's name and `receive_with` installs a
+local name after checking its 80-byte `[len, attach, 64B]` output, staged 128-byte
+aligned; plain receive returns `TOO_SMALL` and keeps the message; boot handles cannot
+move and dynamic ones cannot yet copy or independently revoke).
 
-`send_with` checks all inputs and reserves recipient capacity before moving one
-dynamic endpoint into a message. A failed send preserves ownership. A successful
-send invalidates the sender's name; successful `receive_with` publishes a
-recipient-local name after validating its complete writable output. Its 80-byte
-record is length u64, attachment u64 (zero means none on receive), then 64 payload
-bytes. The runtime stages it in a 128-byte-aligned object. Plain receive refuses
-attached authority with `TOO_SMALL` and preserves the message. Boot grants cannot
-be moved; dynamic grants cannot yet be duplicated or independently revoked.
+Each launch account reserves four channels by default (`ipc_channels` 0..32) inside the
+36-channel pool (checked upfront against overcommit).
+[Accounting](kernel/core/ipc/budget/budget.rs) charges the creator across moves, death,
+and restarts until both ends close; recipients pay dynamic handle slots (<=24 including
+escrow). [`ipc::budget()`](platform/libraries/user-runtime/ipc/budget.rs) reads caller
+limits/charges; owners can subdivide reservations via launch grants.
 
-Each initial/launch account has a backed channel reservation: four by default,
-or profile `ipc_channels` in 0..32. All accounts, including dormant children, must
-fit the 36-channel pool. [Accounting](kernel/core/ipc/budget/budget.rs) retains the original
-account's charge through endpoint moves, creator death and replacement; final
-closure of both ends refunds it. Each recipient separately pays for its dynamic
-handles, including hidden escrow, within a limit of 24. Creation also requires
-available handles and fresh names. [`ipc::budget()`](platform/libraries/user-runtime/ipc/budget.rs)
-reads only these caller-local limits/charges. The profile and kernel reject
-overcommit, so unrelated accounts cannot exhaust promised channel storage.
-Owners can subdivide these reservations through launch grants; capacity is
-conserved down the tree. Retained endpoints can exhaust their original account.
-CPU ceilings are accounted separately.
-
-Send returns `WOULD_BLOCK` (-11) for a full queue. Ordinary receives validate the
-complete destination before dequeueing or parking. Raw buffers must fit inside a
-mapped user page; wrappers stage bytes so callers' slices may cross pages.
-Short destinations preserve the message. Empty messages are valid. Pending
-operations store checked integer ranges, not Rust references into user memory.
-No message operation allocates or follows an unchecked virtual pointer.
-
-Sender close/exit allows accepted bytes and transfers to drain before
-`PEER_CLOSED` (-32). Receiver close/exit discards queued messages and closes their
-unaccepted attachments. Bootstrap revocation discards the queue and returns
-`REVOKED` (-125); replacement cannot inherit it. Explicit moves survive sender
-death and preserve the transferred right. Wrong rights return `DENIED` (-13),
-unknown local names `BAD_HANDLE` (-9). Dynamic channel slots are reusable after
-both ends close; grant names are not reused. Admission and teardown remain bounded.
-
-The original smoke fixture checks plain messages, rights, local-name collisions,
-closed handles, blocked wakeups, peer failures and heap/frame reclamation. The
-new channel fixture adds real creation/transfer syscalls and worker-death cleanup.
-Host policy tests also cover quotas, escrow chains, forwarding, revocation and
-atomic failure. Production transport, sponsorship and revocation semantics remain
-experimental; see [`OWNER_QUESTIONS.md`](../OWNER_QUESTIONS.md).
+Send returns `WOULD_BLOCK` (-11) when full; receive validates full destination first
+(wrappers stage cross-page slices; short buffers keep messages; empty messages allowed;
+zero runtime allocation). Sender close drains before `PEER_CLOSED` (-32); receiver close
+drops queued payloads and attachments; boot revoke drops queues and returns `REVOKED`
+(-125); wrong rights return `DENIED` (-13), unknown names `BAD_HANDLE` (-9). Dynamic
+slots reuse after both ends close while names never repeat. Production transport remains
+open in [`OWNER_QUESTIONS.md`](../OWNER_QUESTIONS.md).
 
 ### Deadline receives
 
-`Handle::receive_until` requires explicit clock authority and stages a fixed
-64-byte destination. It validates rights and writable memory before checking
-expiry. An available message, revocation or peer closure wins over expiry at
-observation. An empty expired wait returns `TIMED_OUT` without changing its
-buffer. Timer interrupts also retire parked receives when every task is blocked.
-
-Timeout removes only that receive. It neither revokes the endpoint nor cancels
-a remote operation; a late reply can still queue. A caller must correlate/drain
-late responses or replace the connection. Init takes the latter approach by
-reclaiming the provider and accepting fresh local endpoint names before retry.
-`keyboard::read_until` follows the same ready-before-timeout rule and additionally
-requires the exclusive device grant. An input idle reply means the provider
-completed a timed raw read; it is not evidence of a hung provider.
+`Handle::receive_until` needs clock rights, checks buffer/rights before expiry (ready,
+revoked, or closed wins over `TIMED_OUT`), and wakes via timer even when all tasks block.
+Timeout cancels only that receive—callers must drain late replies or replace links.
+`keyboard::read_until` follows the same rule with the exclusive keyboard grant (idle
+replies mean a completed timed read, not a hang).
 
 ### Peer links and readiness
 
-Boot may reserve request/reply links between child slots independently of their
-launch owners. Both live participants must explicitly accept each incarnation.
-A link ticket is caller-bound and conveys only acceptance authority; it cannot
-spawn, cancel, select an executable, map a device or connect to an arbitrary peer.
-Replacing either participant discards undrained old data, invalidates endpoint
-tickets, and permits both participants to accept the new pair. Unaffected links
-and private control channels retain their tickets and queued messages. The fixed
-graph is lab composition, not service discovery, dynamic delegation or a registry.
-
-`ipc::wait_two` validates both receive rights even if the first is ready. It
-returns the first ready index without consuming data; queued data or peer closure
-counts as ready. Revocation/stale handles return errors. Empty waits expire with
-`TIMED_OUT`; timer wakeups also work when all tasks are blocked. Providers use this
-to prioritize control requests without abandoning their application connection.
+Boot can wire request/reply links between child slots independently of launch owners:
+both live peers must accept each instance, tickets grant connect-only rights, replacement
+drops old data/tickets while keeping unrelated links intact. `ipc::wait_two` validates
+both handles, returns the first ready index without consuming data (or `TIMED_OUT`), and
+wakes on timers when all tasks block so providers prioritize control over data.
 
 ## Sealed objects over ordinary IPC
 
-The [memory guide](kernel/core/user_tasks/memory/README.md) defines copied read
-capabilities, optional RO/NX mappings, queued quota reservations and retained
-sponsor funding. Start at `Private::freeze`, then `Handle::send_memory` and
-`receive_memory`. This is independent of the legacy boot-link offer API.
-Both CPU boot proofs exercise forwarding after producer death; the matrix desktop
-uses it for retained images without pixel copies at intermediate matrices.
+[Memory guide](kernel/core/user_tasks/memory/README.md) defines `Private::freeze`,
+`Handle::send_memory`, and `receive_memory` (copied unmapped read rights, optional RO/NX
+mappings, queued quotas, retained sponsor funding), verified on both CPUs and used for
+zero-copy matrix desktop bitmaps.
 
 ## Userspace supervision experiment
 
-A session may reserve up to eleven launch grants within the twelve-task and
-thirty-two-endpoint limits. Each reserves one child slot and two endpoint slots for a
-boot-approved executable. Boot initially binds each launch grant to a supervisor
-and a connection port to an initial task, which may be the supervisor itself. The grant selects the executable,
-fixed first entry argument, peer, and physical-frame budget; userspace can
-supply the second ordinary argument and optionally move a bounded set of its
-own dynamic IPC endpoints into the child. It cannot nominate another image,
-principal or device grants. A launch loan moves both owner and peer to its newly
-admitted child; otherwise userspace cannot select the peer. Boot-static endpoint specifications cannot
-refer to the reusable child slot. This is an authority-bound lab mechanism, not a general process API,
-a manifest/provenance check or a component registry.
+Sessions allow up to 11 launch grants (within 12 tasks and 32 boot endpoints), each
+binding one child slot, fixed executable, first arg, peer, and frame cap to a supervisor
+and connection port (userspace passes the second arg and up to five dynamic endpoints;
+launch loans move owner and peer together; no arbitrary images or device grants).
 
-`task::Launch::spawn` parks its caller and hands admission to the boot context.
-All context/metadata slots are preallocated; runtime spawn maps private physical
-pages without growing the arena. Success returns a fresh owner-local child
-name. Launch, peer, child, clock and link names come from a caller-local counter;
-none contains a global task slot or epoch. Admission reserves names before mapping,
-including the fresh launch/peer names used when a loan returns. A second child on the same grant or an uncollected previous outcome
-returns `BUSY` (-16). `Launch::at(index)` and `Port::at(index)` select independent
-caller-local grants; `bootstrap()` selects index zero.
-Failed ELF admission returns `BAD_EXECUTABLE` (-8); failed frame admission
-returns `NO_MEMORY` (-12), rolls back, and permits another attempt. Name and internal epoch
-exhaustion also fail closed. No mapping or reclamation runs in a trap callback.
+`task::Launch::spawn` parks its caller and runs on the boot stack (preallocated metadata;
+fresh local names reserved upfront; active/uncollected child returns `BUSY` (-16), bad
+ELF `BAD_EXECUTABLE` (-8), frame failure `NO_MEMORY` (-12) with rollback; `Launch::at(index)`
+and `Port::at(index)` pick grants, `bootstrap()` picks 0). `Launch::spawn_with(argument, endpoints)`
+moves up to five endpoints atomically (see
+[startup environment](distribution/lab/channels/README.md#initial-child-environment) for
+`entry_with_environment!`); `Launch::spawn_tree(argument, endpoints, launches)` also
+lends idle launches ([recursive admission](distribution/lab/channels/README.md#recursive-child-admission),
+[implementation map](STATUS.md)).
 
-`Launch::spawn_with(argument, endpoints)` additionally installs up to five dynamic
-endpoint rights before the child can run. Its [startup environment guide](distribution/lab/channels/README.md#initial-child-environment)
-connects the `entry_with_environment!` macro, checked syscall request, admission
-and atomic commit. All rejected bundles and failed ELF/frame admissions preserve
-the parent's endpoints. The environment snapshot contains only explicitly supplied
-initial names, whose roles the application defines. It supplements the profile's
-boot connection and device/clock authority; it is not a manifest or complete
-process-authority inventory.
+Children receive request-receive and reply-send handles; designated peers stay hidden
+until `task::Port::connect` accepts that instance (second connect returns `BUSY`, dead
+child fails, old tickets die on restart while unrelated links survive).
 
-`Launch::spawn_tree(argument, endpoints, launches)` also lends selected idle
-launch/peer grants at the same atomic admission boundary. Its [recursive admission
-guide](distribution/lab/channels/README.md#recursive-child-admission) covers the
-finite inherited budget, caller-only enumeration, subtree teardown and fresh
-names on return to a surviving lender. Executables and per-slot ceilings stay
-fixed. The same ordinary userspace algorithm runs at each level of the QEMU proof;
-the matrix service now uses these loans for its actual children. See the
-[implementation map](STATUS.md) for the visible integration and its restrictions.
-
-The child receives request-receive and reply-send grants. Its designated peer's
-matching grants remain hidden, including from guessed-ticket redemption, until
-`task::Port::connect` explicitly accepts that instance. It returns request-send
-and reply-receive handles through the platform wrapper. A second connection to
-the same child returns `BUSY`; connecting without a live child fails closed.
-Existing control channels and sibling service pairs keep their identity and
-queued messages across restarts. Reconnecting an earlier pair returns its actual
-local index even while later sibling pairs remain visible.
-A replacement discards any undrained bytes in the retired child's endpoint pair;
-old tickets stay invalid, even for a new child occupying the same task slot.
-
-`task::Child::wait` blocks until the kernel has reclaimed the child, then returns
-its full exit status or kernel-observed fault details. Pending reclamation keeps
-priority across interrupts that arrive while returning to the idle boot context;
-runnable peers cannot starve collection of an exited task. The wire record is five
-little-endian u64 words: kind, status/vector, error, address, instruction. Kind
-0 means returned status, 1 means fault, 2 means cancelled; unused words are zero.
-The raw destination must be exactly 40 bytes within one writable user page.
-Invalid destinations preserve the outcome; successful copyout consumes it.
-Duplicate waits and retired child tickets cannot observe a replacement. The
-platform wrapper uses an aligned staging buffer and exposes `task::Outcome`.
-
-The distribution chooses when to spawn again, what failures merit restart, and
-how to coordinate reconnection. Its fixture runs 32 crash/restart cycles, checks
-fresh child state, requires the client to observe `PEER_CLOSED`, and rejects
-stolen launch/child tickets and stale IPC tickets. The kernel implements no echo
-protocol or retry policy. It asserts physical accounting against
-all remaining live tasks after every reclamation; boot checks heap and physical
-baselines after each complete session. Additional sessions exercise returned
-status (including all 64 bits), bad wait copyout, supervisor exit/fault cleanup, malformed
-executables, and repeated frame failures at budgets 0, 1 and 10.
-
-Supervisor exit or fault cancels all its owned children before userspace resumes
-and reclaims them even if blocked on IPC or raw keyboard input. This is abrupt hardware-task teardown,
-without user destructors or a graceful drain. Nested launch loans cascade this
-teardown through descendants; reclaimed budgets return to surviving lenders.
-No orphan adoption, general kill or persistent recovery is implemented.
-Component supervision versus task-scope ownership remains an explicit
-question in [`OWNER_QUESTIONS.md`](../OWNER_QUESTIONS.md).
+`task::Child::wait` blocks until reclamation (which stays ahead of peer scheduling) and
+copies a 40-byte outcome (`[kind(0 exit/1 fault/2 cancel), status/vec, err, addr, rip]`,
+wrapped as `task::Outcome`; bad buffers preserve it; duplicates fail). Distribution
+decides restarts (fixture tests 32 crash cycles, `PEER_CLOSED`, stolen/stale tickets,
+64-bit statuses, bad copyouts, supervisor faults, bad ELFs, frame caps 0/1/10, and exact
+heap/frame baselines). Supervisor exit/fault abruptly tears down owned subtrees and
+returns budgets to surviving lenders (no orphan adoption; see
+[`OWNER_QUESTIONS.md`](../OWNER_QUESTIONS.md)).
 
 ### Deadline waits and hung-service recovery
 
-Boot explicitly grants clock access to selected task slots through
-`Config::clock_readers`. Reserved children inherit none, but boot may separately
-grant a reserved launch slot clock access across its incarnations. Clock tickets bind the
-current caller incarnation through a local grant lookup. `time::now` copies all 64 bits into a checked writable
-buffer, avoiding confusion between large tick counts and negative syscall errors.
-This is a boot-local wrapping counter on the nominal 100 Hz PIT, not wall time or
-a calibrated elapsed-time guarantee. Grants gate this API; hardware timing sources
-such as RDTSC are not confined, and virtualized clocks are not implemented.
+Boot grants clock access via `Config::clock_readers` (local tickets; `time::now` copies a
+64-bit nominal 100-Hz PIT counter without confining RDTSC). `time::after` builds wrapping
+deadlines up to `2^63 - 1` ticks (exact half-cycle rejected). `Child::wait_until` returns
+`TIMED_OUT` without touching live children when no outcome is ready.
 
-`time::after` constructs an absolute deadline with an interval at most `2^63 - 1`
-ticks. Comparisons interpret deadlines within the nearest half-cycle; exactly a
-half-cycle is ambiguous and rejected. `Child::wait_until` requires clock authority
-as well as the child ticket. If no reaped outcome is available at observation,
-expiry returns `TIMED_OUT` without copying, consuming an outcome or killing the
-child. An already-available outcome wins over expiry. Timer interrupts wake
-parked waits, including when all userspace tasks are blocked.
-
-`Child::cancel` gives only the owning supervisor authority over that exact child
-incarnation. It returns after boot-context reclamation and endpoint teardown.
-Blocked receivers observe `PEER_CLOSED`; the supervisor can collect `Cancelled`
-and launch a replacement with fresh grants. Repeated cancellation before collection
-is harmless, and cancelling an already-reaped child preserves its original outcome.
-`Child::cancel_begin` submits the same retirement without blocking. It does not
-register a completion waiter. Authority withdrawal runs before the next userspace
-entry; backing reclamation continues in bounded boot-context visits. The owner
-can service other connections meanwhile. `Child::try_wait` needs no clock grant:
-`None` leaves the ticket and destination unchanged, `Some(outcome)` consumes the
-outcome after reclamation. Bad copyout leaves the outcome available to retry.
-Only a blocking cancellation request is woken by completion; submitting one must
-not complete another IPC or overwrite its result. `cancel` and `wait` retain their
-blocking behavior.
-
-After collection the ticket is stale. Cancellation is abrupt task destruction,
-not Omega cooperative cancellation, an IPC rollback or proof that prior work had
-no effects. General service resource budgets remain absent.
-
-The distribution watchdog fixture chooses the deadline and restart policy. It
-alternates blocked and non-yielding services across eight recoveries. A separate
-clock-authorized observer reports progress before cancellation, while the client
-checks closure and reconnects. Further probes cover unauthorized and stale
-cancellation, completed outcomes, bad clock destinations and an entirely blocked
-session. Boot verifies heap and physical-frame baselines after each session.
+`Child::cancel` abruptly tears down an owned child and waits for cleanup (`Cancelled`
+outcome, `PEER_CLOSED` to peers, idempotent, preserves prior outcomes);
+`Child::cancel_begin` submits retirement nonblockingly (authority drops before next user
+entry; frames free in batches) paired with clockless `Child::try_wait` (`None` or
+`Some(outcome)`), while `cancel` and `wait` stay blocking. Watchdog fixture tests four
+blocked and four spinning services across eight recoveries with observer progress,
+unauthorized/stale cancels, bad clock buffers, and all-blocked sessions.
 
 ## Userspace display experiment
 
-The UEFI crate supplies GOP discovery, mode selection and the framebuffer snapshot
-before `ExitBootServices`. Boot prefers 1024x768 RGB/BGR, retaining only physical
-geometry after dropping all protocol references. The supported aperture must be
-page-aligned, page-sized, at most 16 MiB, and large enough for the validated stride
-and height. Bitmask and BLT-only modes are unsupported. Missing/unsupported GOP
-prevents admission when the supplied startup grant requires a framebuffer, and
-fails the composed display smoke test. A profile without that grant remains usable.
-Any memory descriptor overlapping the aperture is conservatively excluded from
-RAM allocation, even if firmware labels it conventional memory.
+UEFI snapshots GOP before `ExitBootServices` (preferring 1024x768 RGB/BGR; page-aligned
+<=16 MiB aperture; no bitmask/BLT; excluded from RAM allocation). Boot binds it to at
+most one supervised child (mapped on x86-64 at `0x0000_0080_0800_0000`, RW/NX/UC via PAT
+index 3, guarded; device pages borrowed and excluded from RAM syscalls; `display::mapping`
+reports 6 u64 geometry words; teardown clears translations before restart).
 
-Boot may bind that aperture to exactly one supervised child's launch grant. No syscall
-accepts an arbitrary physical address, and initial tasks receive no display grant.
-The x86-64 backend maps it at `0x0000_0080_0800_0000`, writable, user-accessible and
-non-executable, with unmapped adjacent pages. It requires PAT support and an
-uncacheable entry at index 3, then uses PCD/PWT leaves. No write-combining setup or
-hardware GPU driver is implemented; inherited firmware aliases remain unused.
-The caller's unsafe custody obligations require the aperture to stay exclusive.
-
-Device pages are borrowed, never zeroed or freed by the RAM allocator. Only page
-tables enter the task's ownership ledger. Normal syscall buffer checks exclude
-the device mapping. `display::mapping` returns six little-endian u64 words:
-user address, bytes, width, height, stride, pixel format (0 RGB, 1 BGR). It reports
-an already-installed mapping; it does not create, transfer or revoke one. Task
-teardown retires the root and its translations before a replacement is admitted.
-Framebuffer pixels persist after teardown until the next owner redraws them.
-
-`platform/services/display` is a standalone ELF with no kernel imports. It owns
-volatile pixel access and accepts a 48-byte experimental request: six little-endian
-u64 words `(operation, x, y, width, height, color)`. Operations are info (0), clear
-(1) and rectangle (2); colors are `0xRRGGBB`. Unused request fields must be zero.
-Rectangles must be nonempty and wholly inside the visible area; malformed lengths,
-overflows and unknown operations are rejected before drawing. Replies are six
-words: status, then width/height/stride/format/zero for info, or five zeros for other
-operations. Text (3) uses a 64-byte packet: six u64 words `(3, x, y, scale,
-color, length)`, then up to 16 printable ASCII bytes. Scale is 1-4; length is
-1-16. Each cell is 6-by-7 scaled pixels, including horizontal spacing. The entire
-text rectangle must fit before any foreground pixels are written; background
-pixels are unchanged. Longer labels are split by the distribution client. The
-original font lives in `platform/libraries/bitmap-font` and has no device access.
-The endpoint grants whole-screen drawing power to the trusted lab
-client. This is not an ordinary application's future surface grant, a compositor,
-a trusted prompt implementation, a capture protocol or a frozen Cathedral ABI.
-
-`distribution/lab/display` chooses the colors/layout and restart policy.
-Its supervisor launches the provider; a persistent client draws through IPC.
-Boot-controlled fault injection crashes the first provider on request nine;
-the client observes closure and reconnects to a fresh instance. The supervisor
-cancels the replacement after a successful redraw. An independent clock-granted
-task progresses across each drawing interval. Additional probes exercise missing
-authority, NX, both guard pages, checked metadata copyout, rejection of device
-memory as a syscall buffer, and two retries at every failed frame-admission budget.
-All sessions return their heap and RAM-frame counts to baseline. The display
-lab draws through the same distribution scene library.
+`platform/services/display` is a standalone ELF accepting 48-byte packets
+`(operation, x, y, width, height, color)` for info (0), clear (1), and rect (2,
+`0xRRGGBB`), plus 64-byte text (3: `(3, x, y, scale, color, length)` + <=16 ASCII bytes,
+scale 1-4, 6x7 font in `platform/libraries/bitmap-font`), validating everything before
+drawing. `distribution/lab/display` tests provider crash on call 9, reconnect, redraw,
+cancel, observer progress, NX/guard/copy checks, and all frame-admission failures.
 
 ## Ordinary userspace startup
 
-`main.rs` initializes firmware custody, memory, exception entry, the heap and timer,
-then enables frame reclamation. With `bundled-user` it admits a supplied initial
-ELF through `startup.rs`; without it, the kernel remains idle. The normal kernel
-path has no knowledge of the display service executable or distribution scene.
-The bootstrap UART remains the documented privileged platform-driver exception.
-`CATHEDRAL_RS_BOOT_OK` marks kernel initialization; `Cathedral desktop: ready;
-choose a program` marks the default distribution's successful startup.
+`main.rs` sets up firmware, memory, traps, heap, timer, and frame reclamation, then
+launches `startup.initial` through `startup.rs` when `bundled-user` is enabled (printing
+`CATHEDRAL_RS_BOOT_OK`; default desktop prints `Cathedral desktop: ready;
+choose a program`). Profiles supply `startup.initial` and up to 11 `startup.launches`
+with optional framebuffer, keyboard, disk, or `clock: true` grants (one owner per device).
 
-The host profile supplies `startup.initial` and an optional `startup.launches`
-array (up to eleven, within twelve total task slots). Each selects a package, entry and ELF target; a child may
-request a framebuffer, keyboard or disk grant and a fixed first argument. Initial and
-child entries may request clock access with `clock: true`. Each device resource
-has at most one owner. The kernel grants the initial task distinct launch and
-connection tickets for each approved child. It enforces custody and task
-lifetime; the initial program chooses when to spawn, connect and restart.
-No physical address or executable choice is accepted from untrusted syscall data.
-This host-selected authority is still lab composition, not signed manifest admission.
-
-The default profile's initial program is the [desktop owner](distribution/desktop/main.rs).
-It launches the display, input, root matrix and storage providers, funds the
-root matrix with code grants and a process pool, and from then on only validates
-menu choices, admits apps through the matrix and supervises storage. Links
-connect the root matrix to the provider's two private roots; the arena is
-allocated once at session admission and reclaimed at teardown, and message
-operations allocate nothing. Apps receive only their local connections and
-granted roots: no device, launch, cancellation or provider control. All tasks
-still have the lab diagnostic-write syscall. The [distribution map](distribution/README.md)
-follows the whole route; the [desktop guide](distribution/desktop/README.md)
-covers its probe compositions and recovery policy.
-
-A replacement initial program need not use the platform services. For example:
+The default initial program is [desktop owner](distribution/desktop/main.rs), which
+starts display, input, root matrix, and storage, funds the root matrix, handles login,
+launches apps, and supervises storage while apps get only scoped links (plus lab
+diagnostic write). See [distribution map](distribution/README.md) and
+[desktop guide](distribution/desktop/README.md). Custom profiles need not use platform
+services:
 
 ```text
 python tools/boot-harness-rs/run.py --profile tools/boot-harness-rs/profiles/minimal.json
 ```
 
-That example supplies only the existing hello ELF, which prints and exits. No
-child or framebuffer grant is installed. Custom ordinary profiles have separate
-output directories. `--kernel-only` goes further and omits all user artifacts.
-
-All exhaustive kernel workloads live under `kernel/boot/uefi/lab/`, compiled only by
-`smoke-test`. Its copied artifacts retain explicit service/fault composition as
-test fixtures. The display service's separate `lab` feature likewise excludes
-fault injection and negative probes from its normal executable.
+All kernel lab suites live in `kernel/boot/uefi/lab/` (`smoke-test` only), and display's
+`lab` feature keeps fault probes out of normal builds.
 
 ## Keyboard and independent-service experiment
 
-The q35 PS/2 controller is temporary bootstrap hardware, like PIC/PIT. Kernel
-arch code transfers bytes through fixed ports and acknowledges IRQ1. Core checks
-the exclusive child grant, uses a 64-record tagged byte queue and parks readers. IRQs and timer
-polls drain at most 64 hardware bytes; controller replies can need timer delivery
-while the keyboard interface is disabled. Kernel code never decodes scan codes.
-The write interface allows only controller mode/interface commands, plus device
-data; reset and A20 commands are rejected. It is not arbitrary port authority.
-
-The platform input ELF selects scan set 2 with controller translation to set 1,
-decodes thirteen physical navigation/function keys, and returns two-byte key/state
-events for the `NEXT` request, or an explicit IDLE response after 25 ticks without
-an event. Startup sends RESET once configuration completes.
-The decoder recognizes press, release and repeat, skips Pause/PrintScreen, and
-clears held/prefix state on overflow. Overflow discards queued partial sequences
-and yields RESET; restarting a child discards old raw bytes and endpoint queues.
-This is bounded and intentionally lossy, not a full keyboard/text stack. There is
-no USB, hotplug, layout, IME, seat routing, focus or production input authority.
-Unresponsive hardware now times out; repeated initialization failure ends startup.
-
-The matrix desktop's fixtures drive physical keyboard and mouse events over
-QMP and check exact scanout; provider loss, stalls and replacement are covered
-by `--matrix-desktop-test` and `matrix_database_test.py --recovery`.
-
-Smoke additionally exercises a full four-child/three-link graph across 16 app or
-provider replacements, then checks complete heap and frame reclamation. IPC
-readiness tests cover denied clock/rights, non-consuming observations, first-ready
-precedence, closure and an all-blocked timeout. Existing tests retain deadline
-copyout, late replies, raw keyboard grants, sibling queues and admission rollback.
+Kernel arch drives PS/2 ports and IRQ1 while core checks the exclusive grant and queues
+64 tagged bytes (no scan-code decoding; write allows only safe mode/interface/data bytes).
+The input ELF selects scan set 2 -> set 1, decodes 13 navigation/function keys, answers
+`NEXT` (or IDLE after 25 ticks), sends RESET on init/overflow, and times out hung
+hardware (no USB, hotplug, layouts, or IME). Matrix desktop tests drive QMP keyboard/mouse and check scanout (provider loss, stalls,
+and recovery run under `--matrix-desktop-test` and `matrix_database_test.py --recovery`);
+smoke tests a 4-child/3-link graph across 16 restarts plus readiness and deadline checks.
 
 ## Bounded private pages and shared buffers
 
-The [memory contract](kernel/contracts/memory.rs) defines explicit per-task private and
-accepted-reader budgets: up to 1024 4 KiB pages of private memory, and up to four
-times that in reader pages, which pin other tasks' backing rather than funding
-frames. An allocation contains one to 256 zeroed pages. Independently, a
-task can own at most eight objects and hold at most 48 reader rights. The
-session slots cover those limits for all 31 tasks, including readers
-retained after producer exit; a larger page grant cannot consume another task's
-metadata capacity. An unmapped guard follows each process-local mapping slot
-(eight private plus 48 reader slots). Mapping addresses never contain the global backing index. Runtime mappings are non-executable. Task admission reserves their
-page tables; allocation and mapping changes execute on the boot stack with the
-kernel root active. The kernel owns physical backing independently of either
-participant's address space.
+[Memory contract](kernel/contracts/memory.rs) sets per-task private (<=1024 4-KiB pages,
+1-256 per object, <=8 owned objects) and reader (<=4x private, <=48 reader rights) caps
+across 31 tasks, with guarded local mapping slots, NX runtime pages, pre-reserved page
+tables, and kernel-owned backing. Follow
+[regions.rs](kernel/core/user_tasks/memory/regions/regions.rs),
+[syscalls/memory.rs](kernel/core/user_tasks/syscalls/memory.rs),
+[memory.rs](kernel/core/user_tasks/memory/memory.rs),
+[sharing.rs](kernel/core/user_tasks/memory/sharing.rs),
+[retirement.rs](kernel/core/user_tasks/memory/retirement.rs), and
+[address_space/regions.rs](kernel/core/user_tasks/address_space/regions.rs).
 
-Follow [the policy model](kernel/core/user_tasks/memory/regions/regions.rs) for budgets and lifetime,
-[the syscall entrance](kernel/core/user_tasks/syscalls/memory.rs) for
-validation/deferral, [memory execution](kernel/core/user_tasks/memory/memory.rs)
-for allocation/sharing/retirement dispatch, [sharing](kernel/core/user_tasks/memory/sharing.rs)
-for producer sealing and reader acceptance, [retirement](kernel/core/user_tasks/memory/retirement.rs)
-for alias removal before refund, and [shared address-space mappings](kernel/core/user_tasks/address_space/regions.rs)
-for PTE and checked-copy permissions. None of these depends on the platform.
+Producers fill RW pages, seal to a boot link (removing write forever), and pass the
+handle; consumers call `Shared::accept_from` (`MEMORY_MAP`, `MEMORY_ADDRESS`;
+`MEMORY_PRIVATE_ADDRESS` checks active private ownership before native writes without
+pinning against later release/seal). Accepted readers survive producer death; unaccepted
+offers cancel on death; teardown cleans up without user destructors.
+[user-runtime](platform/libraries/user-runtime/memory/memory.rs) exposes `Private -> Sealed`
+and `Shared` (not a heap, growable region, multicast, or executable memory; dangling VAs
+are not made safe). Display lab blits checkerboards this way; `--smoke` tests quotas,
+zeroing, stale/foreign handles, faults, restarts, rollback across all tables/slots, and
+malformed blits. Transport/revocation remains open in [OWNER_QUESTIONS.md](../OWNER_QUESTIONS.md).
 
-The producer fills private RW pages, seals them to a live boot-approved service
-link, then sends the handle over copied IPC. Sealing permanently removes write
-permission. The consumer supplies its service-side link to `Shared::accept_from`, which
-authenticates the producer and installs a separate reader-local handle. Raw
-`MEMORY_MAP` returns that handle; `MEMORY_ADDRESS` returns its local address.
-`MEMORY_PRIVATE_ADDRESS` additionally requires the exact current owner name,
-private (neither sealed nor shared-mutable) mode, and an existing mapping.
-Checked native copy boundaries use it before writes; ordinary address lookup
-alone is not write authorization. This query grants no new memory, does not pin
-an address, and cannot protect a pointer retained across later release or sealing.
-The consumer reads RO pages and releases its mapping
-before replying; the producer then releases its owner reference. An accepted
-reader survives producer death and retains its shared-page charge. An unaccepted
-offer is cancelled when the producer dies. Consumer death releases its lease;
-replacement tasks cannot inherit old authority. Complete teardown reclaims all
-backing and tables without relying on user destructors.
-
-The [runtime API](platform/libraries/user-runtime/memory/memory.rs) expresses that flow
-as `Private -> Sealed` and `Shared`. These buffers are not a general heap, an
-arbitrary-address mapping API, a growable region, multicast, or executable memory.
-A dropped producer token with a pending peer stays charged until task exit;
-protocols must complete or recover the exchange. Non-reused local names reject stale
-operations, but raw virtual addresses can be reused after release: the kernel
-does not make dangling pointers safe.
-
-The display lab supplies its checkerboard this way; the display provider
-validates pixels in its read-only mapping and copies them to GOP. The bounded compositor experiment is described below; GPU and capture
-protocols remain future platform work.
-
-`--smoke` exercises quota exhaustion, zeroing/reuse, stale and foreign handles,
-checked-copy rejection, write/NX/guard faults, producer and consumer replacement,
-pinned-reader budgets, parent-exit cleanup and heap/frame baselines. A smoke-only
-fixture injects every physical allocation failure boundary and checks rollback,
-including all reserved runtime page tables. It also maps the largest buffer across
-a leaf-table boundary and in the last slot, checking read-only aliases and guards.
-Host tests cover independent page/object limits and global capacity with orphaned
-readers. Recovery/storage builds additionally send malformed
-pixel buffers to the real display service and require error replies to release
-accepted leases. Screenshot/input/recovery/storage checks include the new tile.
-
-This is an explicit lab contract. The transport and revocation question in
-[OWNER_QUESTIONS.md](../OWNER_QUESTIONS.md) remains open.
-
-The [interactive pressure experiment](distribution/lab/compositor/PRESSURE.md)
-exhausts grants, leaves compositor replies unread, and repeatedly cancels/faults
-an isolated peer while testing the visible session. Nonblocking user syscalls
-retain the caller's quantum; timer preemption, explicit yield and blocking still
-schedule peers. This avoids making every clock query or ready receive an implicit
-yield to a CPU-bound task. Device IRQ readiness likewise does not force a rotation
-between timer interrupts. This does not establish CPU reservations or real-time
-latency guarantees.
+[Pressure lab](distribution/lab/compositor/PRESSURE.md) stresses grants, unread replies,
+and crashes; nonblocking syscalls and device IRQs preserve the caller's quantum so ready
+reads do not yield to spinners (no CPU reservation or real-time claim).
 
 ## Retained compositor experiment
 
-The [two-client compositor lab](distribution/lab/compositor/README.md) adds
-connection-scoped retained drawing, nested groups and exposure redraw through a
-separate composition profile. Run `python tools/boot-harness-rs/run.py --compositor-test`
-from the repository root, or use its documented window command. The status demo
-still uses the original trusted whole-screen provider path.
-
-The compositor accepts bounded rectangles, ASCII text and one small shared image
-per client. Kernel memory acceptance can authenticate the producer against a
-service-side link. Generic service events expose client disconnects so retained
-state cannot silently pass to a replacement. QEMU exercises cross-client denial,
-invalid/stale snapshots, movement, failure containment and provider replacement;
-the host verifies the final scanout. The optional [pointer lab](distribution/lab/compositor/POINTERS.md)
-adds PS/2 motion, clipped hit-testing, capture, root-owned cursors and one scoped
-synthetic pointer. Run `python tools/boot-harness-rs/run.py --pointer-test`; use its
-documented window command to interact.
-
-The [persistent session lab](distribution/lab/compositor/SESSION.md) adds deferred
-event waits, explicit input regions, attenuated keyboard-focus grants and a child
-app hosted inside another process's scope. Live compositor replacement preserves
-all three app processes and their desired state while cancelling capture/focus.
-Run `python tools/boot-harness-rs/run.py --session-test --timeout 60`; add `--release`
-for the optimized build. Its guide lists the interactive command and failure
-gestures. These remain bounded experiments without general Matrix delegation,
-protected output, production seat semantics or GPU presentation.
+[Compositor lab](distribution/lab/compositor/README.md) (`python tools/boot-harness-rs/run.py --compositor-test`)
+runs two isolated retained-scene clients (rects, ASCII text, small shared image) with
+link-authenticated memory offers, disconnect cleanup, and host pixel checks.
+[Pointer lab](distribution/lab/compositor/POINTERS.md) (`python tools/boot-harness-rs/run.py --pointer-test`)
+adds PS/2 motion, hit-testing, capture, cursors, and a synthetic pointer;
+[session lab](distribution/lab/compositor/SESSION.md) (`python tools/boot-harness-rs/run.py --session-test --timeout 60`)
+adds deferred waits, input regions, attenuated focus, nested child hosting, and live
+compositor restart.
 
 ## Next bring-up steps
 
-- Define executable admission/provenance and service lifetime/adoption contracts.
-- Add kernel-task arguments, join/result delivery and explicit ownership of task handles.
-- Discover ACPI/APIC topology and replace the temporary PIC/PIT timer route.
-- Specify production endpoint/shared-region delivery, acceptance and revocation semantics.
+- Define executable admission/origin and service lifetime/adoption contracts.
+- Add kernel-task arguments, join/result delivery, and explicit task-handle ownership.
+- Discover ACPI/APIC topology and replace temporary PIC/PIT timers.
+- Specify production endpoint/shared-region delivery, acceptance, and revocation.
 
-Keep source transitions and invariants recognizable beside their Omega owners.
-Record deliberate divergences here and preserve test cases for eventual shared
-conformance testing. Rust data validation is not proof of firmware custody;
-QEMU success is not verification on physical hardware.
+Keep transitions recognizable beside Omega owners and document divergences (Rust checks
+are not firmware custody proof, and QEMU is not physical hardware).
 
-Runtime page and channel allowances can now be subdivided through owned idle
-launch grants; see [resource subdivision](kernel/core/user_tasks/resources/README.md). Profiles
-may grant `private_pages` and `shared_pages` to the initial program as well as
-launches. Retained pages remain charged to their original account after producer death.
+Runtime page and channel budgets subdivide via idle launches
+([resource subdivision](kernel/core/user_tasks/resources/README.md); profiles may set
+`private_pages` and `shared_pages`). [Executable-authorized admission](kernel/core/user_tasks/admission/pool/README.md)
+separates code grants from `startup.dynamic_tasks` (`--admission-test --release --timeout 120`).
+[Physical-memory funding](kernel/core/user_tasks/resources/physical/README.md) reserves
+real frames via `Launch::assign_memory` and `Executable::reserve_funded`.
 
-[Executable-authorized admission](kernel/core/user_tasks/admission/pool/README.md) separates
-code grants from process capacity. `startup.dynamic_tasks` reserves unbound
-accounts; apps can reserve and recursively launch granted executables within their
-page/channel/process allowances. Run `--admission-test --release --timeout 120`.
+The recursive desktop saves colors in its matrix object root (`matrix-desktop.json --release --window`
+uses `build/boot-harness-rs/matrix-database-storage.raw`; `--matrix-desktop-test` and
+`--pressure` run disposable probes + cold reboot; see [matrix lab guide](distribution/desktop/README.md)).
 
-[Physical-memory funding](kernel/core/user_tasks/resources/physical/README.md) now reserves
-real frames before userspace admission. Image/stack/page-table and runtime-buffer
-charges share conserved account funding, distinct from object quotas and the
-per-load failure ceiling. `Launch::assign_memory` subdivides it into idle children;
-`Executable::reserve_funded` includes it atomically with dynamic admission.
-
-The recursive desktop persists each app's color through its matrix-local
-object root. Ordinary `matrix-desktop.json --release --window` boots retain
-`build/boot-harness-rs/matrix-database-storage.raw`, separate from the default desktop.
-`--matrix-desktop-test` enables destructive probes on a disposable image and then
-cold-boots that same image to check restoration. `--pressure` adds a ninth process
-for a capped spinner while retaining storage and all recovery checks. See the
-[matrix lab guide](distribution/desktop/README.md) for navigation and limitations.
-
-The [private content publication lab](distribution/lab/objects/README.md) exercises
-real BLAKE3 chunks/manifests through an explicitly granted client connection:
+[Private content lab](distribution/lab/objects/README.md) tests BLAKE3 chunks/manifests,
+pins, collection, sealed bulk reads, recovery, and matrix database saves:
 
 ```powershell
 python tools/boot-harness-rs/objects_test.py --release
@@ -1312,35 +775,19 @@ python tools/boot-harness-rs/matrix_database_test.py --release
 python tools/boot-harness-rs/matrix_database_test.py --release --recovery
 ```
 
-It uses a new disposable image, checks atomic refusals, kills QEMU after acknowledged
-publication, cold-recovers contents and independently verifies every retained record.
-The retention trace adds durable pins, bounded collection, sealed bulk reads and
-reader-pressure checks across three boots. The matrix trace saves each desktop
-app through its private matrix capability and cold-restores it from database
-private objects. See the [object store guide](platform/libraries/database-objects/README.md)
-for ownership and format limits, and the content guide for dev commands, heap
-samples and optional ATA tracing. The intermittent ATA timeout remains undiagnosed.
+See [object store guide](platform/libraries/database-objects/README.md) (the intermittent
+ATA timeout remains undiagnosed).
 
-F5's **Cathedral: Build & Run in QEMU** uses the database provider for users and
-their programs in the default desktop. Each launch backs up
-`build/boot-harness-rs/cathedral-storage.raw` and seeds a new disk. **Resume Saved
-Lab** keeps the existing disk and installs changed programs. Explicit
-lab profiles retain their separate images. The recovery proof adds a real startup
-deadline, provider death before commit and after commit-before-reply, explicit
-re-grants, live sibling interaction and per-stage timing. Apps retain confirmed
-state and show a red mark on uncertain saves; Enter reconciles by reading before
-another mutation. Bounded owner supervision now replaces dead/stalled providers
-and retired root data streams, with at most three replacements per desktop session.
-
-**Notes** in a user's chrome opens a scratchpad with physical text input,
-atomic saves and draft-preserving reconciliation. See the [notes guide](distribution/applications/notes/README.md) for controls,
-proofs, measured costs and the remaining bulk-content boundary.
+F5 **Cathedral: Build & Run in QEMU** uses the database provider, backing up
+`build/boot-harness-rs/cathedral-storage.raw` and reseeding; **Resume Saved Lab** keeps
+it and updates changed binaries. Supervision replaces dead/stalled storage providers up
+to three times per session while apps keep drafts and reconcile on Enter. **Notes** opens
+a scratchpad with text editing, atomic saves, and reconciliation (see
+[notes guide](distribution/applications/notes/README.md)).
 
 ## Scoped app bootstrap
 
-Notes and Colors acquire services through [one scoped broker](platform/contracts/services/README.md).
-The default desktop uses this path. Focused acquisition/teardown checks and ordinary
-F5 tests use disposable media and separate firmware/ESP files:
+Notes and Colors acquire services via [one scoped broker](platform/contracts/services/README.md):
 
 ```powershell
 python tools/boot-harness-rs/matrix_composition_test.py
@@ -1349,11 +796,10 @@ python tools/boot-harness-rs/desktop_test.py --service-imports undeclared
 python tools/boot-harness-rs/desktop_test.py --service-imports incompatible
 ```
 
-The latter variants change only a disposable Notes import declaration. They check
-that absent optional storage stays absent, dirty-close protection still works,
-and the sibling Colors program persists its own state across cold reboot.
+Those last two alter a disposable Notes manifest to check absent optional storage,
+dirty-close protection, and Colors persistence across cold reboot.
 
-Producer acquisition uses disposable feature builds through the same desktop:
+Disposable producer, participant, and render-demand tests:
 
 ```powershell
 python tools/boot-harness-rs/desktop_test.py --input-producer complete
@@ -1366,34 +812,19 @@ python tools/boot-harness-rs/desktop_test.py --participant-fault disconnect
 python tools/boot-harness-rs/desktop_test.py --participant-fault pressure
 ```
 
-These check the separate producer endpoint, interrupted handoff/capacity refusal,
-and absent owner permission respectively, followed by normal app use and cold
-persistence. The acquisition probes do not enable production in default Notes. The participants
-workflow exercises the installed Split AUTO participant, independent focus, visible
-cursor, repeated stop/start, resize revocation and cold persisted documents.
-The participant fault workflows also query the scoped input binding directory
-through the ordinary interaction pair. The receiver checks that delivered events
-match its directory and that consumed retirement boundaries remove those entries;
-the host requires successful snapshot evidence, AUTO descriptions and inherited
-Pointer/Keyboard descriptions as well as saved text. No registry
-access or injection permission is added to ordinary Notes.
-
+These test producer endpoints, partial handoff/capacity refusal, absent offers, Split
+AUTO, focus, visible cursor, stop/start, resize revocation, cold saves, and scoped input
+directory snapshots (checking AUTO and Pointer/Keyboard labels and retirement drain,
+without adding registry or injection rights to ordinary Notes).
 
 ### Nested desktop in the normal installation
 
-`python tools/boot-harness-rs/desktop_test.py --nested-desktop --trace-storage`
-uses a disposable image and the ordinary F5 composition. It creates an outer user,
-enters three successive Nested desktops with separate users, and saves Notes at
-the deepest level. It checks recursive dirty-close refusal, closes and reopens
-the whole subtree twice, and verifies that outer Notes did not inherit its data.
-It repeats the deepest reads and subtree reclamation after cold reboot. Deep
-startup is still slow; this fixture allows 120 seconds for a nested scene.
-See [the distribution route](distribution/README.md#nested-startup-and-scene-switching)
-for code navigation and current funding limits. This test never opens the interactive
-`cathedral-storage.raw`.
+`python tools/boot-harness-rs/desktop_test.py --nested-desktop --trace-storage` tests
+three Nested desktops on a disposable disk (never touching `cathedral-storage.raw`):
+deepest Notes saves, recursive dirty-close refusal, repeated teardown/reopen, outer
+isolation, and cold reboot (120 s timeout; see
+[the distribution route](distribution/README.md#nested-startup-and-scene-switching)).
 
-Add `--pointer-stress` to keep moving the absolute pointer during those scene
-waits and for three seconds after each nested desktop becomes visible. It rejects
-any matrix service exit immediately, then exercises the same Notes, recursive
-close and cold-reopen checks. This reproduces input-poll starvation that ordinary
-clicks separated by completed scenes did not catch.
+`--pointer-stress` moves the pointer continuously during scene waits and for three
+seconds after each nested desktop appears, failing on any matrix exit and catching
+input-poll starvation missed by spaced clicks.

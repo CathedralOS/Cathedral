@@ -1,204 +1,155 @@
 # Split: an ordinary nested matrix
 
-From F5, enter a user and choose **Split**. It runs two persistent Notes windows
-side by side. Click one to type. Each Notes window owns its X and dirty-close
-dialog. Split's top-right X asks both children about unsaved work; **UNSAVED
-NOTES** keeps the workspace open until the drafts are saved, discarded or children close. F1 saves either note;
-its saved text survives closing Split and rebooting.
-The outer desktop's Settings can resize it without restarting its Notes children.
+From F5, enter a user and pick **Split** to run two persistent Notes windows side by
+side. Click either to type; each owns its X and dirty-close dialog. Split's upper-right X
+checks both children for unsaved drafts and shows **UNSAVED NOTES** until drafts are
+saved, discarded, or closed. F1 saves either note across close and reboot, and outer
+Settings can resize Split without restarting its Notes children.
 
-**AUTO** starts a separate input participant. A yellow cursor appears over the
-right document and the participant types `bot`, then keeps moving its pointer.
-You can click and type in the left document simultaneously: each input group keeps
-its own selection. **STOP** ends that participant and removes its cursor. Resizing
-ends the run too; AUTO explicitly starts a fresh grant. F1 still saves each note.
-This is a fixed demonstration script, not a general automation interface.
+**AUTO** starts a separate input participant: a yellow cursor appears over the right
+note, types `bot`, and keeps moving. You can click and type in the left note at the same
+time because each input group tracks its own selection. **STOP** or resizing ends the
+run and removes its cursor; clicking AUTO starts a fresh run. F1 still saves either note.
+This is a fixed demo script, not a general automation API.
 
-**HIDE RIGHT / SHOW RIGHT** removes/restores the right Notes presentation. Start
-AUTO, then hide the right note while it types: it keeps editing but defers drawing.
-Showing it presents the updated document. Hidden content cannot receive new
-pointer hits; AUTO's already-selected private keyboard route remains authorized.
-The control appears when the grant is wide enough (384 pixels). It neither stops
-the app nor changes its local dimensions. The stock desktop separately chooses
-to deactivate input when switching apps.
+**HIDE RIGHT / SHOW RIGHT** hides and restores the right note's surfaces. While hidden
+during AUTO, the right note keeps editing without drawing, then shows the updated text
+when restored. Hidden views ignore new pointer hits, while AUTO's already-selected
+keyboard stream keeps delivering. The button appears when Split is at least 384 pixels
+wide; hiding neither stops the app nor changes its dimensions (unlike stock taskbar
+switching, which explicitly deactivates input).
 
-**CAPTURE / CLEAR** starts/stops a separate viewer of the right Notes. It can
-request a fresh frame while that note is hidden, without raising it or changing
-its input route. The owner supplies a 200 by 104 pixel crop, with the known text
-area blacked out before any image reaches the viewer. The preview appears over
-the left column. This fixed demonstration mask is not a general privacy editor.
-The control requires a 512-pixel-wide view and sufficient granted capacity.
+**CAPTURE / CLEAR** starts and stops a viewer of the right note, able to capture fresh
+frames even while hidden without raising it or altering input. Split supplies a 200x104
+crop with the text area blacked out before pixels reach the viewer, previewed over the
+left column. This fixed mask is a demo, not a privacy editor, and requires at least 512
+pixels of width plus available capacity.
 
-Start at [main.rs](main.rs), then [session/session.rs](session/session.rs): acquire
-the supplied interaction/storage services, load children, consume upstream
-notifications, survey loss asynchronously, and dispatch authenticated requests.
+Start at [main.rs](main.rs), then [session/session.rs](session/session.rs): it acquires
+interaction and storage services, launches children, handles upstream wakes, surveys loss
+asynchronously, and dispatches verified requests.
 
-- [Children](session/children/children.rs) reads `Notes` from this program's own realm,
-  validates its sealed import declaration, reserves two tasks, and uses platform
-  admission with interaction and a separate scoped storage connection. The two
-  `Left` and `Right` realms are siblings beneath Split, with independent contents.
-  Neither child receives the parent realm, its sibling realm, devices or descendant
-  authority. Closing a child returns its reservation.
-- [Storage](session/storage/storage.rs) refreshes the upstream binding, delegates
-  scope validation/stamping to the same platform `Scopes` used by the stock matrix,
-  and progresses one bounded exchange without blocking interaction. Attachments
-  travel unmapped. A changed upstream binding invalidates old child revisions;
-  Split restores its standing grants only if the newly authorized realm is the
-  same one. A transport timeout retires the stream, never reuses a late reply.
-- [Rendering](session/rendering/rendering.rs) chooses two columns. Platform `World<4>` owns
-  clipping, local names, focus and grant invalidation. Shared image custody keeps
-  sealed readers without mapping child pixels during ordinary forwarding. Capture
-  temporarily maps the source readers and rasterizes one bounded masked output.
-- [Producer lifecycle](session/producer/producer.rs) negotiates incoming capacity,
-  admits the sealed [Producer program](../../../../source/distribution/applications/input-demo/native/main.omg) with an explicit input offer, and owns its
-  cursor surface. Its [receiver](session/producer/requests.rs) authenticates the
-  separate broker/producer endpoints; the producer cannot draw or access storage.
-  Two channels and a private group use the same platform routing policy as physical
-  input. The third world slot is a non-rendering participant; Notes occupy two.
-  [Cursor rendering](session/producer/rendering.rs) resolves that producer's own
-  hover/capture target. [Inherited preferences](session/rendering/cursors.rs)
-  propagate separately, so hiding one pointer does not hide another or withdraw
-  its input. Notes F6 toggles preferences for its keyboard's local group.
-- [Capture lifecycle](session/capture/capture.rs) admits an explicitly offered
-  viewer in the fourth slot, funds one pending output, requests a source frame,
-  and releases demand on completion or failure. Its
-  [request dispatcher](session/capture/requests.rs) authenticates separate broker
-  and capture endpoints. [Raster integration](session/rendering/capture.rs) pins
-  the accepted local scene for one dispatch, masks it, then freezes output before
-  transfer. The viewer has no storage, input-production or private-pixel allocation
-  grant. Source/recipient loss or parent geometry changes retire the demo.
-- [Requests](session/requests.rs) distinguishes owner control from installed child
-  streams. [Loss](session/loss.rs) keeps serving children during the survey. Missing
-  or malformed replies prevent close; a timed-out control stream stays uncertain
-  until that child exits, so a late reply cannot authorize a later close.
+- [Children](session/children/children.rs) reads `Notes` from Split's realm, checks its
+  sealed import record, reserves two tasks, and starts them with interaction and separate
+  scoped storage connections over sibling `Left` and `Right` realms. Neither child gets
+  the parent realm, its sibling realm, devices, or child-launch rights; closing returns
+  its reservation.
+- [Storage](session/storage/storage.rs) refreshes the upstream binding, validates and
+  stamps scopes with the same platform `Scopes` used by stock matrix, and runs one
+  exchange at a time without blocking interaction. Attachments forward unmapped. Upstream
+  binding changes invalidate child revisions, restoring grants only if the new realm
+  matches. Transport timeout retires the stream without reusing late replies.
+- [Rendering](session/rendering/rendering.rs) lays out two columns. Platform `World<4>`
+  owns clipping, local handles, focus, and grant invalidation. Forwarding keeps sealed
+  image readers unmapped; capture briefly maps source readers to rasterize a masked crop.
+- [Producer lifecycle](session/producer/producer.rs) negotiates upstream capacity, starts
+  the sealed [Producer program](../../../../source/distribution/applications/input-demo/native/main.omg) with an explicit input offer, and
+  owns its cursor surface. [requests.rs](session/producer/requests.rs) verifies the
+  broker and producer endpoints; the producer cannot draw or access storage. Two channels
+  and a private group use the same routing rules as physical input, with slot 3 holding
+  this non-rendering participant alongside two Notes.
+  [Cursor rendering](session/producer/rendering.rs) tracks the producer's hover/capture
+  target, while [inherited preferences](session/rendering/cursors.rs) propagate
+  separately so hiding one pointer leaves others visible and active (Notes F6 toggles its
+  keyboard group).
+- [Capture lifecycle](session/capture/capture.rs) launches the viewer in slot 4, funds
+  one pending output, requests a frame, and releases demand on completion or error.
+  [requests.rs](session/capture/requests.rs) verifies broker and capture endpoints.
+  [Raster integration](session/rendering/capture.rs) pins the local scene for one
+  dispatch, masks it, and freezes the output before transfer. The viewer has no storage,
+  input-production, or private-pixel rights; source/viewer loss or resize ends the demo.
+- [Requests](session/requests.rs) separates owner control from child streams.
+  [Loss](session/loss.rs) keeps serving children while surveying; missing or bad replies
+  block close, and a timed-out control stream stays uncertain until that child exits so a
+  late reply cannot authorize a later close.
 
-This program imports no stock matrix implementation or desktop contract. The
-layout checker enforces that boundary. Its installer entry is a normal executable
-under the user realm, with a `Notes` program beneath it; two instances load that
-same code and hold independent drafts and persisted notes.
+Split imports no stock matrix code or desktop contracts (enforced by the layout checker).
+It installs under the user realm with `Notes` beneath it, and both instances load that
+same binary with independent drafts and saved notes.
 
-The current scope is deliberately bounded: no dynamic child chooser, restart policy, or transactional presentation batches. Unsupported child
-operations are denied. Loss of the parent transport ends the subtree; a revoked
-view withdraws child views. A later usable grant is arranged again by this program.
-Read-only images remain shared along the chain. Capacity and transport failures
-are not a complete recovery UI yet.
+Scope is intentionally limited: no dynamic app chooser, restart policy, or presentation
+batches. Unsupported child requests fail. Losing parent transport ends the subtree; a
+revoked view withdraws child views until re-granted. Read-only images stay shared across
+hops, and capacity or transport errors do not yet have a full recovery UI.
 
-`python tools/boot-harness-rs/desktop_test.py --nested` exercises the installed
-program through the ordinary F5 composition, including focus isolation, denied
-cross-scope access (shared policy tests), dirty close, live resize, repeated subtree teardown and cold boot.
-The host `World` test separately covers parent revocation/regrant; the visible
-fixture does not inject that control operation into the outer desktop.
+`python tools/boot-harness-rs/desktop_test.py --nested` tests Split in F5: focus
+isolation, cross-scope denial, dirty close, live resize, repeated teardown, and cold
+boot. Host `World` tests separately cover parent revoke/regrant.
 
-The **DEEPER** button asks the current children about unsaved work, collects
-clean children, and runs the same Split executable under a `Nested` realm. Its
-code is a named immutable content copy; missing `Notes`, `Left` and `Right`
-subtrees are copied individually. Every copy is atomic. An interrupted setup
-resumes by name and never replaces existing nested data. The complete setup is
-not one transaction; it is kept private until admission. Reopening Split starts
-its normal two notes; DEEPER reopens the saved nested workspace. Copies are
-snapshots, not enrollment in managed code updates.
+**DEEPER** checks both children for unsaved work, closes clean children, and launches
+another Split under a `Nested` realm. Code copies by name as immutable content, and
+missing `Notes`, `Left`, and `Right` subtrees copy atomically one by one. Interrupted
+setup resumes by name without overwriting existing nested data, stays private until
+launch, and creates snapshots rather than auto-updating installs. Reopening Split opens
+the normal two notes; DEEPER reopens the nested workspace.
 
-The desktop lends Split at most sixteen surfaces, leaving room for ordinary
-sibling apps while funding its optional producer and capture viewer.
-Split grants nine surfaces and a bounded two-child budget to its nested
-matrix. Its inner DEEPER refuses with **NO ROOM** while preserving live notes.
-Split declares thirty-eight channel/notification allowances and four descendants:
-its two Notes use eighteen allowances (five queues plus two notifications at each
-end per child), its own interaction/storage connections use two notifications,
-the optional producer and capture viewer each use five queues plus two
-notifications at each end. The producer reserves 18 private and two reader pages;
-the viewer reserves two private pages for mailboxes and 34 reader pages. Capture
-output stays funded by Split until all readers release it. Before admitting the viewer, Split
-requests any missing physical backing through its owner's `FUND` protocol. It
-retains a process-load allowance plus its private-page budget for its own work;
-owner refusal leaves the existing applications running and shows CANNOT CAPTURE.
-The inner Split receives
-122 private pages, the reader pages described below and 25 channel/notification
-allowances; it has no room for AUTO alongside its two Notes. The private grant covers both 41-page
-Omega Notes reservations, two 14-page header versions during replacement and
-shared mailbox writers. Each Notes also receives six reader pages and two
-notification allowances. The enclosing desktop's ordinary
-app share is capped at 168 private and 384 reader pages, covering that loan or
-its optional children, mailboxes, masked output and retained/replacement images
-for programs requesting descendant capacity (ordinary leaves retain their 128-page ceiling). Root/user budgets come
-from the current distribution composition
-and owner admission policy. No child acquires devices or
-ambient code/storage authority. Each Notes host creates its interaction and
-storage notifications; its connection queues are supplied by the owner.
+The desktop lends Split up to 16 surfaces (leaving room for siblings while funding AUTO
+and CAPTURE). Split lends nine surfaces and two child slots to its nested Split, whose
+own DEEPER reports **NO ROOM** while keeping live notes. Split requests 38
+channel/notification allowances and four descendants (18 for two Notes, two for its own
+interaction/storage, and five queues plus two notifications per side for each optional
+child). Producer reserves 18 private and two reader pages; viewer reserves two private
+and 34 reader pages, with capture output funded by Split until all readers drop it.
+Before launching the viewer, Split requests any missing frames via `FUND`, keeping its
+own load and private-page headroom; owner refusal leaves existing apps running and shows
+CANNOT CAPTURE. Inner Split receives 122 private pages, reader pages (below), and 25
+channel/notification allowances (no room for AUTO beside two Notes), covering two 41-page
+Omega Notes, two 14-page headers during replacement, and mailbox writers, plus six reader
+pages and two notifications per Notes. Ordinary desktop app grants cap at 168 private and
+384 reader pages for descendant-capable apps (128 for leaves), set by distribution
+policy. No child gets devices or ambient code/storage rights; each Notes creates its own
+interaction and storage notifications on owner-supplied queues.
 
-Split selects shared child storage before admission. Its storage coordinator owns
-one upstream shared Client across local setup reads and forwarded child requests,
-so request IDs do not restart when a temporary Scope is dropped. Forwarding yields
-on IPC lifetime and notification interests, bounded by the original storage and
-partial-attachment deadlines. Parent failure retires the connection without replay.
-Broker acquisition and interaction share one persistent `Services` client, owned
-by Output across drawing, polling and later service acquisition. All eight child
-slots are selected for shared transport before admission: two interaction, two
-storage, producer broker/data and capture broker/data. Each producer/viewer owns
-one broker Client and a separate service Client, preserving request IDs and
-immutable image custody through later replies. Capture dispatch temporarily uses
-the viewer's world slot, then restores the broker slot before replying; transport
-correlation never uses the remapped world slot. Input wake hints use independent
-notifications: the owner retains signal/control and the child acquires only wait
-authority. [Child control](session/children/control.rs) opens a separate shared
-connection while the service loop continues answering startup requests. LOSS
-queries use exact transport correlation; timeout leaves that child's loss unknown
-until it exits, without killing it or reusing its late answer. The same Split
-program accepts this control protocol when nested. Its outer stock owner also uses shared control. Removal retires shared slots
-before closing remaining child
-rights; only BAD_HANDLE for the exact, never-reused endpoint names is harmless.
+Split pre-enables shared child storage and keeps one persistent upstream storage Client
+across local reads and forwarded child calls so request IDs never reset when a temporary
+Scope drops. Forwarding yields on IPC lifetime, notification, storage, and attachment
+deadlines, retiring on parent failure without replay. Broker and interaction share one
+persistent `Services` client owned by Output. All eight child slots use shared transport
+(two interaction, two storage, producer broker/data, capture broker/data); producer and
+viewer each keep separate broker and service Clients. Capture dispatch briefly selects
+the viewer's world slot then restores the broker slot before replying so transport
+correlation stays exact. Input wakes use wait-only notifications with owner-held
+signal/control rights. [Child control](session/children/control.rs) opens shared control
+asynchronously while startup continues; LOSS uses exact transport IDs, leaving timed-out
+children uncertain until exit without killing them or reusing late replies. Nested Split
+and its stock owner also use shared control. Slot removal drops shared state before
+closing leftover endpoints, tolerating only BAD_HANDLE on already-closed names.
 
-Scope restrictions are folded only after upstream containment checks; a shared
-absolute deadline bounds the full exchange. See the platform
-[delegation contract](../../../platform/libraries/matrix/world/storage/README.md).
-This removes the packet's fixed depth cap without promising unlimited resources
-or cheap unbounded recursion. The current proof path adds reads; it is not cached.
+Scope checks fold only after upstream containment proofs under one shared absolute
+deadline (see [delegation contract](../../../platform/libraries/matrix/world/storage/README.md)),
+lifting the packet depth cap without promising unbounded resources or uncached speed.
 
-`Left`/`Right` use atomic named creation: content, hierarchy edge, name/type
-indexes and quota publish together. A collision resolves the existing name;
-uncertain transport aborts setup and the next launch reconciles by lookup.
-`python tools/boot-harness-rs/desktop_test.py --deep --trace-storage` adds actual
-same-code nesting, independent edits, dirty-close propagation, capacity refusal,
-repeated collection and cold reboot to the usual visible Split checks.
+`Left` and `Right` use atomic named creation (content, edge, indexes, quota together),
+resolving collisions by name and reconciling after transport errors on next launch.
+`python tools/boot-harness-rs/desktop_test.py --deep --trace-storage` tests same-code
+nesting, independent edits, dirty close, capacity refusal, teardown, and cold reboot.
 
-`python tools/boot-harness-rs/desktop_test.py --participants --trace-storage`
-checks the default installed AUTO participant, independent physical/synthetic
-selection, confined visible cursor, repeated stop/start in the same matrix,
-resize revocation with surviving Notes, saved edits and cold reopen. Cursor assets,
-target-dependent suppression, arbitrary participant discovery and more than the
-bounded four input channels remain outside this demo.
+`python tools/boot-harness-rs/desktop_test.py --participants --trace-storage` tests AUTO,
+independent focus, confined cursor, repeated stop/start, resize revocation, saved edits,
+and cold reopen. Custom cursors, suppression, participant discovery, and more than four
+channels stay outside this demo.
 
-The disposable `--participant-fault hold`, `disconnect` and `pressure` workflows
-use that same admission/IPC path with instrumented participant/Notes images.
-They observe real receiver channel/group retirement while input is held, endpoint
-loss, and overflow during a three-second receiver stall. The pressure case checks
-that another channel queued to the same app survives, that the left app remains
-usable, and that fresh input works after cancellation. All three repeat admission
-in the same matrix, check non-reuse of retired identities and cold-open saved edits.
-The harness requires logged flood/stall ordering; it does not infer overflow from
-elapsed time alone. These are bounded QEMU proofs, not a latency guarantee or
-exhaustive fault coverage. The ordinary F5 images do not contain these probes.
+`--participant-fault hold`, `disconnect`, and `pressure` use instrumented images to test
+receiver retirement during held input, disconnect, and overflow during a three-second
+stall—verifying another channel on the same app survives, the left app stays usable,
+fresh input works after cancel, retired IDs never repeat, and cold-reopen edits match
+(using logged flood/stall order rather than timing assumptions). Ordinary F5 excludes
+these probes.
 
-AUTO describes its channels as `AUTO pointer` and `AUTO keys`. Descriptions travel
-once before input on each receiving edge, while ordinary events retain compact
-channel tags. The receiver probes query the scoped directory and require both
-those labels and the inherited generic `Pointer`/`Keyboard` descriptions. These
-are virtual input hints, not authenticated participant identities or badges.
+AUTO labels its channels `AUTO pointer` and `AUTO keys`, sent once before input while
+events keep compact tags. Probes check both those labels and inherited
+`Pointer`/`Keyboard` rows in the scoped directory; these are advisory labels, not
+verified participant identities.
 
-`python tools/boot-harness-rs/desktop_test.py --render-demand` exercises those
-installed controls with disposable observer features. It requires actual edits
-while Notes acknowledges no frame demand, no right-child surface publications
-in that interval, independent sibling editing, no fresh hits into the hidden
-area, correct restored content, repeated admission and exact cold-open text.
-The observers add no authority and compile out of ordinary F5. Visibility replay
-is per surface; this demo does not promise an atomic multi-surface transition.
-Capture-generated demand and masks are not implemented by this workflow.
+`python tools/boot-harness-rs/desktop_test.py --render-demand` uses disposable observers
+to verify editing while Notes sees no frame demand, zero right-child publications during
+that window, left-side editing, no pointer hits on hidden views, restored pixels,
+relaunch, and cold text. Visibility replays per surface rather than atomically, and
+capture demand/masks stay outside this check.
 
-The manifest requests 43 channel/notification allowances and four descendant slots.
-Each Notes child receives 42 private pages, seven reader pages and three
-notification allowances, including its control mailbox. Nested Split receives
-122 private pages, reader pages for the Notes image it must read, its two Notes
-and its own service connections, and 25 channel/notification allowances. These
-are explicit lab grants; the kernel's notification-handle ceiling is unchanged.
-The deep harness requires successful shared-control setup for every admitted
-leaf and nested Split, alongside its visible close/persistence assertions.
+The manifest requests 43 channel/notification allowances and four descendants: each Notes
+gets 42 private pages, seven reader pages, and three notifications (including control);
+nested Split gets 122 private pages, reader pages for Notes code and both children plus
+service links, and 25 channel/notification allowances, leaving the kernel's notification
+handle cap unchanged. The deep test checks shared control for every leaf and nested Split
+alongside visible close and persistence checks.

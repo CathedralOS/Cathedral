@@ -1,14 +1,6 @@
 # Standalone Omega process witness
 
-[component/main.omg](component/main.omg) implements the common platform
-`Program` entry. It checks the installed environment, yields, descends into
-[channel.omg](component/channel.omg) for message/custody checks and
-[shared.omg](component/shared.omg) for page ownership,
-[notification.omg](component/notification.omg) for wake rights, and
-[timing.omg](component/timing.omg) for clock authority and parking, then returns
-an exit status. [native/main.omg](native/main.omg) is the compiler's independent
-component consumer; its executable is packaging input, never a host program to
-run. The actual process enters through the platform's native entry adapter.
+[component/main.omg](component/main.omg) implements the platform `Program` entry. It validates the installed environment, yields, and runs [channel.omg](component/channel.omg) (messages and ownership), [shared.omg](component/shared.omg) (page ownership), [notification.omg](component/notification.omg) (wake rights), and [timing.omg](component/timing.omg) (clock rights and parking), then returns an exit status. [native/main.omg](native/main.omg) is the compiler's component consumer used only for packaging, never run directly on the host; the guest process enters through the platform's native startup adapter.
 
 Run from the repository root:
 
@@ -17,239 +9,85 @@ python tools/omega-user/run_test.py --compiler path/to/new/omega.exe
 python tools/omega-user/run_test.py --matrix --compiler path/to/new/omega.exe
 ```
 
-The runner boots the same Omega ELF twice under the ordinary Rust kernel,
-with and without a clock grant. Each process has two transport objects of quota, no
-initial endpoints, one private page and one reader page of allowance. It checks:
+The runner boots the same Omega ELF twice under the Rust kernel—with and without a clock grant—giving each process two transport objects, zero initial endpoints, one private page, and one reader page. It checks:
 
-- The environment snapshot and yield return.
-- A full 64-byte message, including its last word, and unchanged send backing.
-- A third channel allocation is refused while two consume the quota.
-- Both endpoints close; a retired sender fails; another exchange can reuse the quota.
-- A live shared view survives producer release, retains its funding until the last
-  reader releases, and then permits a new allocation.
-- Wrong-type receives leave the grant queued; reader writes and retired names are
-  refused; last-page access succeeds, crossing and overflowing spans fail.
-- Delegated notification names are distinct; wait rights cannot signal; signal
-  delivery, wait revocation, stale names and repeated cleanup/reuse work.
-- Without a clock grant, both acquisition and parking are denied.
-- With the grant, a two-tick deadline parks and resumes at or after the deadline.
-- The kernel reports normal exit with status zero.
+- Environment snapshot and yield return.
+- Full 64-byte message transfer (including the last word) with intact send buffer.
+- Refusal of a third channel while two use the quota.
+- Closing both endpoints, refusal on retired senders, and quota reuse.
+- Live shared views surviving producer release, keeping backing charged until the last reader closes, then allowing reuse.
+- Wrong-type receives leaving grants queued, refusal of reader writes and retired handles, valid last-page access, and rejection of crossing/overflowing spans.
+- Distinct delegated notification names, wait-only handles refusing signal, delivery, revocation, stale handles, and cleanup/reuse.
+- Refusal of clock reads and parking without a clock grant.
+- Two-tick deadline parking resuming at or after the deadline with a clock grant.
+- Normal kernel exit status zero.
 
-Two further boots restrict the same program's channel allowance. Zero channels
-must return 102; one channel must close its first allocation and return 109.
-These checks require the kernel's complete, exact exit report, not merely a
-success message printed by the program. `--matrix` also boots the ordinary stock
-matrix with a clock and enough image funding, but no service endpoints. Its
-cleanup and kernel exit must both report INVALID_ARGUMENT (`2^64 - 22`),
-including the upper bits. No application code is patched for these failures.
+Two more boots restrict channels: zero channels must exit 102; one channel must close its first allocation and exit 109. Checks verify the kernel's exact exit report, not just guest log output. `--matrix` also boots the stock matrix with a clock and image funding but no service endpoints, checking that both cleanup and kernel exit report INVALID_ARGUMENT (`2^64 - 22`), including upper bits, with no app patches.
 
-The packaging consumer's `main` is not the booted entry. The linker names the
-independent component's checked `Program::run` export as `omega_app_step`;
-the native `_start` calls it and passes its result directly to kernel EXIT.
+The packaging consumer's `main` never runs at boot: the linker exports `Program::run` as `omega_app_step`, and native `_start` calls it and passes its return value to kernel EXIT.
 
-Artifacts and serial logs live in `build/omega-user/tests/<timestamp>/`.
-The guest's proof is actual process execution, not a mocked table callback.
-
-This witness establishes the entry/syscall foundation used by installed standalone
-apps. The separate connection run below adds cross-process shared transport;
-actual app runners and the desktop harness check their event loops.
+Artifacts and serial logs go to `build/omega-user/tests/<timestamp>/`. This exercises real guest process execution rather than mocked callbacks, establishing the syscall base for installed apps; the connection tests below cover cross-process shared IPC, while app tests and the desktop harness verify event loops.
 
 ## Rust service interoperability
 
-`component/connection.omg` drives sixteen requests through the ordinary Rust
-`Server` in `source-rs/distribution/lab/channels/omega_peer/peer.rs`. Alternating replies
-carry delegated notification rights. `component/connection_faults.omg` then
-exercises malformed correlation, grant-only and frame-only expiry, a wrong-kind
-grant and a delayed valid pair against the existing malicious-peer fixtures.
-The parent also tests malformed setup and a live stalled handshake, and checks
-memory, channel and notification budgets return to baseline after each case.
+`component/connection.omg` sends sixteen requests to the Rust `Server` in `source-rs/distribution/lab/channels/omega_peer/peer.rs`, with alternating replies delegating notification rights. `component/connection_faults.omg` tests bad correlation, grant-only and frame-only timeouts, wrong-kind grants, and delayed valid pairs against adversarial peers. The parent also tests malformed setup and stalled handshakes, verifying memory, channel, and notification budgets return to baseline after every case.
 
 ```powershell
 python tools/omega-user/connection_test.py --compiler path/to/new/omega.exe
 ```
 
-Use the standalone-runtime producer documented in
-[the build guide](../../../../tools/omega-user/README.md), not F5's older compiler.
-Logs live in `build/omega-user/connections/<timestamp>/`.
+Use the standalone-runtime compiler from [the build guide](../../../../tools/omega-user/README.md), not F5's older compiler. Logs go to `build/omega-user/connections/<timestamp>/`.
 
-`component/control.omg` also accepts the kernel-installed owner connection from
-a Rust `Client`. Its sixteen requests check full payloads, BUSY while a request
-is retained, correct replies and duplicate-reply refusal. Four additional cases
-cover malformed OPEN, a live stalled handshake, a wrong-type setup grant and a
-copied request after setup. The parent verifies channel, memory and notification
-refunds after each child; the runner requires both client and owner PASS markers.
-No environment endpoint substitutes for the real owner control pair.
+`component/control.omg` accepts the kernel-installed owner link from a Rust `Client`, running sixteen requests for full payloads, BUSY while holding a request, replies, and duplicate-reply refusal, plus four fault cases (malformed OPEN, stalled handshake, wrong-type setup grant, copied request post-setup). The parent checks full budget refunds and requires both client and owner PASS markers; no environment endpoint substitutes for the real owner pair.
 
-`component/services.omg` drives the interaction acquisition path against the
-ordinary Rust server in `omega_peer/services.rs`. Six cases cover a valid grant,
-refusal followed by retry, missing grant, wrong notification role, nonzero
-reserved reply words, and a healthy response delayed past one parking interval.
-The successful cases cache the grant, request optional storage and receive a
-refusal, then poll presentation on the same connection and request sequence.
-The provider checks the exact packets and request count; the parent checks all
-three resource budgets return to baseline. The runner also requires the service
-acquisition PASS marker. These are live IPC tests, not a real matrix launch yet.
+`component/services.omg` tests interaction acquisition against `omega_peer/services.rs`: valid grant, refusal then retry, missing grant, wrong notification role, nonzero reserved words, and a valid reply delayed past one park interval. Passing cases cache the grant, get a refusal for optional storage, and poll presentation on the same link. Provider checks exact packets and counts; parent checks all three resource budgets and the service PASS marker. These are live IPC tests, not a matrix launch.
 
-`component/endpoints.omg` adds five broker endpoint cases: a usable pair,
-second-part refusal with half-pair cleanup, a wrong notification grant, corrupt
-reserved fields and a missing grant. `component/sealed.omg` sends a six-byte
-immutable object over the shared connection; the Rust receiver checks its exact
-payload and zero tail, and the sender checks that sealed backing refuses writes.
-`component/objects.omg` receives an immutable record after the producer drops
-its source right and reads it after closing the connection. It checks exact data,
-page-end and overflow bounds, preserved output tail, wrong-kind and expired
-handles, and rejected writes. Three additional cases ensure plain services,
-interaction acquisition and endpoint acquisition reject and release unexpected
-objects. The parent checks full resource refunds after each case. Together these
-make 29 connection cases.
+`component/endpoints.omg` adds five endpoint cases: usable pair, second-part refusal with half-pair cleanup, wrong notification grant, corrupt reserved fields, and missing grant. `component/sealed.omg` sends a 6-byte immutable object over shared IPC; Rust checks payload and zero tail, and the sender checks that writes to sealed backing fail. `component/objects.omg` receives an immutable object after producer release and reads it after closing the link, testing exact bytes, page-end/overflow bounds, preserved tails, wrong-kind/expired handles, and rejected writes. Three more cases verify plain service, interaction, and endpoint paths reject and free unexpected objects. With full budget checks after each case, this covers 29 connection cases.
 
-`component/construction.omg` adds a thirtieth case: build a 46,080-byte image in
-8 KiB chunks, seal it and send it to Rust, which checks every word and the zeroed
-page tail. It rejects logical/physical overflow and writes through shared,
-sealed or expired handles. A staging buffer can also be abandoned explicitly; a deliberately failed seal
-must clear its handle and refund enough quota for the subsequent full image.
-The client has thirteen private pages and the provider thirteen reader pages
-for its mailbox plus this twelve-page image; the reverse direction has two each;
-the fixture root has sixteen pages of each allowance;
-this does not change kernel limits or the primitive runner above.
+`component/construction.omg` adds case 30: builds a 46,080-byte image in 8 KiB chunks, seals it, and sends it to Rust, which verifies every word and the zero tail. It checks rejection of logical/physical overflow and writes via shared, sealed, or expired handles, plus explicit staging abandonment and a failed seal that frees quota for the full image. Client gets 13 private pages and provider 13 reader pages (mailbox plus 12-page image), reverse gets two each, and fixture root gets 16 each without altering kernel limits or the base runner.
 
 ## Independent service clients
 
-Run `python tools/omega-user/connection_test.py --service --compiler path/to/omega.exe`.
-[service/main.omg](component/service/main.omg) alternates two independent clients
-and owner control, then parks on all live interests. Its startup establishes
-connections asynchronously; its request dispatcher holds or echoes sealed images
-and reports test state to the owner. These are fixture policies, not platform
-roles or a fixed client limit. The provider is a standalone Omega process; the
-[Rust adversarial peers](../../../../source-rs/distribution/lab/channels/omega_peer/service/service.rs)
-use the real kernel and existing v4 protocol.
+Run `python tools/omega-user/connection_test.py --service --compiler path/to/omega.exe`. [service/main.omg](component/service/main.omg) serves two independent clients and owner control, parking on all live interests. Startup connects asynchronously, and the dispatcher holds or echoes sealed images and reports status to the owner (fixture policy, not platform limits). The provider is standalone Omega; [Rust adversarial peers](../../../../source-rs/distribution/lab/channels/omega_peer/service/service.rs) speak v4 over the real kernel.
 
-Thirteen scenarios cover stalled setup, parent and sibling progress, a held
-request surviving unrelated calls, disconnect cleanup, repeated image echoes,
-both separately observed grant/frame arrival orders, incomplete-pair expiry,
-mismatched/duplicate/zero grant IDs, undeclared attachments and wrong packet
-families. Wrong connection-generation and request-ID tickets cannot consume the
-pending request. A genuine ticket from another client is rejected even when
-both clients have the same generation and request ID. This does not yet test reconnecting a replacement client into
-the same slot.
+Thirteen scenarios test stalled setup, parent/sibling progress, held requests surviving other calls, disconnect cleanup, repeated image echoes, both grant/frame arrival orders, incomplete-pair timeout, mismatched/duplicate/zero grant IDs, undeclared attachments, and wrong packet families. Wrong generation or request-ID tickets cannot settle pending work, and a real ticket from another client fails even with identical generation and request ID. Reconnecting a replacement client into the same slot is not tested here yet.
 
-After each failed client retires, the surviving client sends three-page images.
-Together with its and the owner's mailboxes this consumes all five funded reader
-pages: a leaked partial/held reader would prevent progress while the service is
-still alive. Final teardown must restore logical pages, physical backing and
-notification quotas. The fixture funds three notification objects for its three
-connections; it changes no kernel limit or normal desktop grant.
+After each failed client exits, the surviving client sends 3-page images, filling all five funded reader pages (with its own and the owner's mailboxes) so any leaked partial or held reader blocks progress immediately. Teardown must restore logical pages, physical frames, and notifications. The fixture funds three notification objects for its three links without changing kernel limits or desktop grants.
 
 ## Child admission
 
-Run `python tools/omega-user/connection_test.py --admission --compiler path/to/omega.exe`.
-[supervisor/main.omg](component/supervisor/main.omg) is a standalone Omega
-process that owns two lent launches. On owner command it admits a Rust peer into
-a slot through the runtime's [admission](../../../platform/libraries/user-runtime/admission/main.omg),
-answers the peer's service acquisition from the preallocated offers, echoes its
-other requests, counts copied messages on the provider's storage end, and
-reclaims the slot when the peer exits or dies. [owner.omg](component/supervisor/owner.omg)
-decodes admit, stop, status and exit; [slots.omg](component/supervisor/slots.omg)
-steps one slot per turn. Two slots, the echo protocol and the status words are
-fixture policy, not platform roles.
+Run `python tools/omega-user/connection_test.py --admission --compiler path/to/omega.exe`. [supervisor/main.omg](component/supervisor/main.omg) is a standalone Omega supervisor with two lent launches. On owner commands decoded by [owner.omg](component/supervisor/owner.omg), [slots.omg](component/supervisor/slots.omg) admits Rust peers via [admission](../../../platform/libraries/user-runtime/admission/main.omg), fulfills service acquisition from preallocated offers, echoes requests, counts copied messages on the storage endpoint, and reclaims slots on exit or crash (two slots, echo, and status are fixture policy).
 
-The [Rust owner](../../../../source-rs/distribution/lab/channels/omega_peer/supervisor/supervisor.rs)
-is the initial program. It lends launches 1 and 2 to the supervisor at launch 0,
-because the kernel lends a launch only toward a lower task slot, and drives it
-through the kernel-installed control pair. Twelve scenarios, each with a fresh
-supervisor and full budget checks afterwards:
+The [Rust owner](../../../../source-rs/distribution/lab/channels/omega_peer/supervisor/supervisor.rs) lends launches 1 and 2 to the supervisor at launch 0 (the kernel lends only toward lower task slots) and drives it over owner control across twelve fresh-supervisor scenarios with full budget checks:
 
-- Six echo children admitted into one slot in turn, each exiting by itself, under
-  a fourteen-channel reservation that a per-child leak would exhaust.
-- A storage child acquires both endpoint parts, sends three copied messages the
-  supervisor must drain, then echoes.
-- An idle child is stopped on command with a cancelled outcome; then the
-  supervisor itself is cancelled with a live child and the kernel reclaims the tree.
-- One child dies holding an unanswered request; another holds while six owner
-  status calls still answer, then is stopped.
-- Refused admissions (no interaction, unsupported capture, unknown launch, bad
-  slot, occupied slot, launch already in use) leave nothing behind and a later
-  storage admission still succeeds; stopping an empty slot is refused.
-- A child checks every refusal code: taken interaction, incompatible range and
-  version, invalid bounds and parts, unavailable contracts and reserved words;
-  another child finds storage unavailable when it was not granted.
-- Six rounds submit an echo child in each slot, then collect both through
-  ordinary service turns while the owner queries status on its separate connection.
-- Six immediate stop requests race asynchronous publication; both a pending
-  rollback and an already-created child must release the bundle for reuse.
-- Killing the supervisor after asynchronous submission reclaims its child and
-  all channels, notifications and physical backing.
+- Six sequential echo children in one slot under a 14-channel cap that any per-child leak exhausts.
+- A storage child acquiring both endpoint halves, sending three copied messages that the supervisor drains, then echoing.
+- Stopping an idle child (cancelled exit), then cancelling the supervisor with a live child for kernel subtree reclaim.
+- One child crashing with a held request; another holding while six owner status calls succeed before stop.
+- Refused admissions (no interaction, capture, bad launch, bad/busy slot, busy launch) leaking nothing before a valid storage launch; stopping an empty slot refused.
+- Every child refusal code (taken interaction, bad range/version/bounds/parts, unavailable contract, reserved words) and missing storage when ungranted.
+- Six rounds submitting an echo child in both slots and collecting both through normal turns while answering owner status calls.
+- Six immediate stops racing async publication so both pending rollback and already-created children release bundles for reuse.
+- Killing the supervisor mid-async submission and reclaiming the child and all channels, notifications, and physical frames.
 
-The thirteenth scenario supplies an invalid handshake clock to asynchronous
-admission after real child publication. The Omega witness requires `Failed` to
-retain the live task ticket and acquired control, with moved broker endpoints
-cleared. It then collects through ordinary turns while an independent sibling
-and owner are served. Six cycles reuse the same slot, and the outer driver
-compares page, physical-frame and notification budgets after the scenario.
-This exercises runtime failure custody without adding a kernel fault hook.
+Scenario 13 gives async admission an invalid handshake clock after real publication: `Failed` must retain the task ticket and owner control with moved broker ends cleared, then collect across normal turns while serving a sibling and owner across six slot-reuse cycles with full budget checks—testing runtime error ownership without kernel fault hooks.
 
-The booted kernel's staged-admission fixture separately holds construction at
-known boundaries. It verifies cancellation and authority withdrawal before
-publication, retained results on bad copyout, and that completing admission
-cannot wake or overwrite a parent's unrelated blocked syscall. The live Omega
-witness does not assume that construction must take a minimum amount of time.
+Separately, the kernel's staged-admission fixture holds construction at fixed points to test pre-publication cancel/withdrawal, retained results on bad copyout, and ensuring admission completion never wakes or overwrites a parent's unrelated blocked syscall. This live Omega test makes no timing assumptions about construction speed.
 
-The owner can also submit stop with command 5. The Omega supervisor retains a
-stopping flag and calls the shared admission retirement poll once per ordinary
-turn, releasing its listener/bundle only after rollback or collection. It keeps
-answering owner requests. Six cycles stop a child with a held request, then reuse
-its slot for an echo child. Another six race cancellation of submitted construction
-with an independent echo child. Command 6 submits and cancels before the normal
-admission poll, exercising the retained receipt path regardless of whether kernel
-publication already won; six cycles reuse that slot afterwards. These exercise
-the native nonblocking task bindings without
-assuming cleanup must take long enough for a particular message overlap. The
-kernel smoke fixture holds the owner in an unrelated IPC wait through real
-subtree reclamation and verifies no premature wake or syscall-result overwrite.
+Owner command 5 submits nonblocking stop: the supervisor sets a stopping flag, calls `retirement::poll` once per turn, releases its bundle only after rollback or collection, and keeps answering the owner across six held-request stop/reuse cycles and six async-cancel races beside an active echo child. Command 6 submits and cancels before normal admission polling to exercise retained receipts regardless of whether publication won, reusing the slot six times. These test nonblocking task calls without assuming slow cleanup; the kernel fixture separately checks unrelated IPC waits during subtree reclaim.
 
-Before connecting to its owner, [retirement.omg](component/supervisor/retirement.omg)
-allocates a real bundle and deliberately supplies an invalid receipt. Both polling
-and the blocking release convenience must retain it; sending through a retained
-endpoint still works. After repairing the fixture receipt, release invalidates the
-endpoint. This distinguishes rejected observation from completed rollback.
+Before connecting to its owner, [retirement.omg](component/supervisor/retirement.omg) builds a real bundle with an invalid receipt and checks that both polling and blocking release keep it alive (sending on a retained endpoint still succeeds), then repairs the receipt and verifies release invalidates the endpoint—separating rejected observation from completed rollback.
 
-The peers use the ordinary Rust service bindings over the shared v4 transport.
-This proves admission, offers and reclamation on the common runtime; it does not
-place children, route input or claim a matrix.
+Peers use ordinary Rust v4 service bindings. This verifies runtime admission, offers, and reclamation without placing children, routing input, or claiming a full matrix.
 
 ### Overlapping requests
 
-[component/pipeline/main.omg](component/pipeline/main.omg) dispatches two real
-Omega peers. The client sends a sealed input; the provider holds that request
-while answering the second, then accepts a third into the freed slot. The first
-reply arrives after 150 ticks, still correlated to its original request. The
-provider refuses forged connection tickets and duplicate settlement while the
-other request stays live. It reads the first backing again after releasing the
-second request's reader. Both sides enforce a two-request bound. A separate
-fixture channel holds the provider before consuming request one until the
-client has observed mailbox backpressure for its attached second request;
-retry must keep the first request and its backing alive. A second scenario
-acknowledges that first frame while leaving its typed grant queued, forcing
-backpressure at the separate grant slot instead. Both must permit a safe retry.
-The healthy exchange also holds client consumption until the provider has
-failed to publish its final reply into the full mailbox. A fixture-only word
-outside the wire header releases that hold after draining old notifications.
-The provider then waits only for the reply-consumption notification and checks
-the acknowledgement sequence. No new request or periodic retry can rescue it;
-the unfixed client fails with provider status 536. This tests the wake needed
-by event-driven providers, which the fixture's ordinary tick polling hid.
+[component/pipeline/main.omg](component/pipeline/main.omg) runs two Omega peers. The client sends a sealed input; the provider holds it while answering a second request, then accepts a third into the freed slot. The first reply returns after 150 ticks matched to its original request. The provider rejects forged tickets and duplicate replies while the other request stays live, and rereads the first backing after dropping the second reader. Both sides enforce the two-request cap. A side channel holds the provider before consuming request one so the client hits mailbox backpressure on an attached second request and retries safely without harming request one; a second case acks frame one while leaving its grant queued to test grant-slot backpressure. The healthy test also holds client reads until the provider hits a full reply mailbox, then releases the hold via an out-of-band word after draining old wakes; the provider waits solely for the reply-consumption wake and checks the ack sequence (an unfixed client fails with status 536), catching wake bugs hidden by tick polling.
 
 ```powershell
 python tools/omega-user/connection_test.py --pipeline
 ```
 
-The same peers inject closure with two requests outstanding, an unknown reply
-ID, a duplicate completed reply ID while two others remain outstanding, and a
-sealed reply grant with no frame. The latter must expire as a partial reply,
-release its reader and retire the whole connection. The Rust launcher compares
-memory, physical-frame, channel and notification accounting after every case,
-then repeats the healthy exchange. Fault construction stays in
-[pipeline/faults.omg](component/pipeline/faults.omg), outside the runtime.
+The same peers inject peer close with two in-flight requests, unknown reply ID, duplicate completed ID while two others are active, and an orphan sealed reply grant (which must expire, free its reader, and close the link). The Rust launcher checks memory, frame, channel, and notification budgets after every case and repeats the healthy run. Fault injection stays in [pipeline/faults.omg](component/pipeline/faults.omg), outside the runtime.
 
-This qualifies transport. The matrix still needs continuations that dispatch
-poll and visual replies by those IDs and retain child/view generations.
+This qualifies pipelined transport; the matrix still needs continuations that dispatch poll and visual replies by ID while tracking child and view generations.
