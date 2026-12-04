@@ -1,8 +1,7 @@
-"""Exercise Omega v4 connections against real Rust and Omega peers."""
+"""Exercise Omega v4 connections against pure-Omega peer harnesses."""
 import argparse
 from datetime import datetime, timezone
 from pathlib import Path
-import subprocess
 
 from build import ROOT, prepare
 from run_test import boot
@@ -19,16 +18,10 @@ def main():
     if sum((args.service, args.admission, args.pipeline)) > 1:
         parser.error('choose one transport suite')
     client = prepare(ROOT / 'source/distribution/lab/user-entry/native', args.compiler)
+    suite = 'native-pipeline' if args.pipeline else 'native-admission' if args.admission else 'native-service' if args.service else 'native-peer'
+    provider = prepare(ROOT / 'source/distribution/lab/omega-harnesses' / suite, args.compiler)
     output = ROOT / 'build/omega-user/connections' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
-    cargo = ROOT / 'build/boot-harness-rs/cargo'
-    features = 'omega-pipeline' if args.pipeline else 'omega-admission' if args.admission else 'omega-service' if args.service else 'omega-peer'
-    with (output / 'provider-build.log').open('w', encoding='utf-8') as log:
-        subprocess.run(['cargo', 'build', '--locked', '--release', '--package', 'cathedral-channels-lab',
-                        '--features', features, '--target', 'x86_64-unknown-none',
-                        '--target-dir', str(cargo)], cwd=ROOT / 'source-rs',
-                       stdout=log, stderr=subprocess.STDOUT, check=True)
-    provider = cargo / 'x86_64-unknown-none/release/cathedral-channels-lab'
     if args.admission:
         admission(provider, client, output, args.timeout)
         return
@@ -63,7 +56,7 @@ def main():
 
 
 def admission(provider, client, output, timeout):
-    # The Rust owner lends launches 1 and 2 (Rust peers) to the Omega supervisor at
+    # The pure-Omega owner lends launches 1 and 2 (pure-Omega peers) to the Omega supervisor at
     # launch 0; the kernel lends only toward lower slots. Its fourteen channels cover
     # two children with storage plus their listeners and the owner bell; a per-child
     # leak exhausts them within the repeated rounds.
