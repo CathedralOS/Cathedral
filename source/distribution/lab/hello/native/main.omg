@@ -1,0 +1,163 @@
+// Each instance checks fresh private state, retains it across 16 yields,
+// writes four chunks through the shared runtime, and returns its supplied status.
+use {omega}/language/core/nat.omg;
+use {runtime}/entry.omg;
+use {runtime}/kernel.omg;
+
+machine check_zero(buf: @[u64; 1024], i: u64) -> bool
+requires i <= 1024u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(1024u64) {
+    transition i < 1024u64 {
+        true -> step(buf, i),
+        _ -> (true)
+    }
+    machine step(buf: @[u64; 1024], i: u64) -> bool
+    requires i < 1024u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(1024u64) {
+        transition buf[i] == 0u64 {
+            true -> check_zero(buf, i + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+machine fill_pattern(buf: @mutable [u64; 1024], status: u64, i: u64)
+requires i <= 1024u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(1024u64) {
+    transition i < 1024u64 {
+        true -> step(buf, status, i),
+        _ -> done()
+    }
+    machine step(buf: @mutable [u64; 1024], status: u64, i: u64)
+    requires i < 1024u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(1024u64) {
+        buf[i] = status ^ i;
+        fill_pattern(buf, status, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+machine check_pattern(buf: @[u64; 1024], status: u64, i: u64) -> bool
+requires i <= 1024u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(1024u64) {
+    transition i < 1024u64 {
+        true -> step(buf, status, i),
+        _ -> (true)
+    }
+    machine step(buf: @[u64; 1024], status: u64, i: u64) -> bool
+    requires i < 1024u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(1024u64) {
+        transition buf[i] == (status ^ i) {
+            true -> check_pattern(buf, status, i + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+machine yield_times(gate: @|kernel|::Gate, remaining: u64)
+reaches none blocks?
+terminates by remaining -> |nat|::Nat::Descending {
+    transition remaining > 0u64 {
+        true -> blocks? step(gate, remaining),
+        _ -> done()
+    }
+    machine step(gate: @|kernel|::Gate, remaining: u64)
+    requires remaining > 0u64
+    reaches none blocks?
+    terminates by remaining -> |nat|::Nat::Descending {
+        let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? yield_times(gate, remaining - 1u64)
+    }
+    machine done() reaches none {}
+}
+
+machine fill_dots(buf: @mutable [u8; 256], i: u64)
+requires i <= 256u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(256u64) {
+    transition i < 256u64 {
+        true -> step(buf, i),
+        _ -> done()
+    }
+    machine step(buf: @mutable [u8; 256], i: u64)
+    requires i < 256u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(256u64) {
+        buf[i] = 46u8;
+        fill_dots(buf, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+machine copy_bytes(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
+requires n <= 256u64 && n <= src.length && i <= n
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(n) {
+    transition i < n {
+        true -> step(dst, src, n, i),
+        _ -> done()
+    }
+    machine step(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
+    requires n <= 256u64 && n <= src.length && i < n
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        dst[i] = src[i];
+        copy_bytes(dst, src, n, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+machine after_zero(gate: @|kernel|::Gate, status: u64, scratch: @mutable [u64; 1024]) -> u64
+reaches none blocks? terminates? {
+    let mutable marker: u64 = 0x12345678u64;
+    marker = status;
+    fill_pattern(scratch, status, 0u64);
+    blocks? yield_times(gate, 16u64);
+    transition marker == status && check_pattern(scratch, status, 0u64) {
+        true -> write_output(gate, status),
+        _ -> (0xbad2u64)
+    }
+}
+
+machine write_output(gate: @|kernel|::Gate, status: u64) -> u64 reaches none {
+    let mutable dots: [u8; 256];
+    fill_dots(@mutable dots, 0u64);
+    let w1: u64 = |kernel|::Kernel::write_bytes(gate, @dots, 6u64);
+    let w2: u64 = |kernel|::Kernel::write_bytes(gate, @dots, 256u64);
+    let w3: u64 = |kernel|::Kernel::write_bytes(gate, @dots, 38u64);
+    let msg: [u8; 47] = "hello from a separately compiled Omega program\n";
+    let mutable line: [u8; 256];
+    copy_bytes(@mutable line, @msg[..], 47u64, 0u64);
+    let w4: u64 = |kernel|::Kernel::write_bytes(gate, @line, 47u64);
+    transition w1 < |kernel|::ERROR_BASE
+        && w2 < |kernel|::ERROR_BASE
+        && w3 < |kernel|::ERROR_BASE
+        && w4 < |kernel|::ERROR_BASE {
+        true -> (status),
+        _ -> (0xbad3u64)
+    }
+}
+
+public HelloProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64
+    reaches none blocks? terminates? {
+        let marker: u64 = 0x12345678u64;
+        let mutable scratch: [u64; 1024];
+        transition marker == 0x12345678u64 && check_zero(@scratch, 0u64) {
+            true -> blocks? after_zero(gate, first, @mutable scratch),
+            _ -> (0xbad1u64)
+        }
+    }
+}
+
+public machine omega_app_step(first: u64, second: u64, gate: @|kernel|::Gate) -> u64
+    reaches none blocks? terminates?
+{
+    blocks? |entry|::Program::run(gate, first, second)
+}

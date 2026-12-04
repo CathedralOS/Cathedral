@@ -1,0 +1,170 @@
+// Surfaces on the Omega matrix: limits, child-local names, clipping and
+// translation, refusals, frame demand, visibility, and teardown on restart.
+use {runtime}/kernel.omg;
+use {protocol}/main.omg;
+use {protocol}/matrix.omg;
+use util.omg;
+use lab.omg;
+
+const LAST_PRESENTED: u64 = 900u64;
+const ERASED: u64 = 901u64;
+const REQUEST_FRAME: u64 = 902u64;
+const FRAME_READY: u64 = 903u64;
+const RELEASE_FRAME: u64 = 904u64;
+const VISIBLE: u64 = 905u64;
+
+machine poll_slot2(gate: @|kernel|::Gate, l: @mutable |lab|::Lab) -> [u64; 8] reaches none blocks? terminates? {
+    blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::MATRIX_POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64))
+}
+
+public machine check(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, views: @mutable [[u64; 8]; 3]) -> u64
+reaches none blocks? terminates? {
+    let ok_p: [u64; 8] = |util|::ok_pkt();
+    let e_nomem: [u64; 8] = |util|::err_pkt(|kernel|::NO_MEMORY);
+    let r0: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|matrix|::SURFACE_LIMIT, 0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let r1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|matrix|::SURFACE_LIMIT, 1u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let r2: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|matrix|::SURFACE_LIMIT, 2u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let r3: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|matrix|::SURFACE_LIMIT, 0u64, 5u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    transition |util|::eq8(@r0, @ok_p) && |util|::eq8(@r1, @ok_p)
+        && |util|::eq8(@r2, @ok_p) && |util|::eq8(@r3, @e_nomem) {
+        true -> blocks? create_surfaces(gate, l, views),
+        _ -> (|util|::fail(gate, 3001u64))
+    }
+}
+
+machine create_surfaces(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, views: @mutable [[u64; 8]; 3]) -> u64
+reaches none blocks? terminates? {
+    let epoch: u64 = views[2][1];
+    let info_req: [u64; 8] = |util|::pkt(|main|::SURFACE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let i0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, info_req);
+    let c0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::SURFACE_CREATE, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let c0_dup: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::SURFACE_CREATE, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let c4: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::SURFACE_CREATE, epoch, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let c_bad_ep: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::SURFACE_CREATE, epoch +% 1u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let c1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::SURFACE_CREATE, epoch, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let c2: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::SURFACE_CREATE, epoch, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let c3: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::SURFACE_CREATE, epoch, 3u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let c_full: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::SURFACE_CREATE, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let i1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, info_req);
+    let e_busy: [u64; 8] = |util|::err_pkt(|kernel|::BUSY);
+    let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
+    let e_nomem: [u64; 8] = |util|::err_pkt(|kernel|::NO_MEMORY);
+    let exp_i0: [u64; 8] = |util|::pkt(0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_c0: [u64; 8] = |util|::pkt(0u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_c1: [u64; 8] = |util|::pkt(0u64, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_c2: [u64; 8] = |util|::pkt(0u64, 3u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_c3: [u64; 8] = |util|::pkt(0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_i1: [u64; 8] = |util|::pkt(0u64, 4u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    transition |util|::eq8(@i0, @exp_i0) && |util|::eq8(@c0, @exp_c0)
+        && |util|::eq8(@c0_dup, @e_busy) && |util|::eq8(@c4, @e_denied)
+        && |util|::eq8(@c_bad_ep, @e_denied) && |util|::eq8(@c1, @exp_c1)
+        && |util|::eq8(@c2, @exp_c2) && |util|::eq8(@c3, @exp_c3)
+        && |util|::eq8(@c_full, @e_nomem) && |util|::eq8(@i1, @exp_i1) {
+        true -> blocks? paint_and_erase(gate, l, views, epoch),
+        _ -> (|util|::fail(gate, 3002u64))
+    }
+}
+
+machine paint_and_erase(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, views: @mutable [[u64; 8]; 3], epoch: u64) -> u64
+reaches none blocks? terminates? {
+    let ok_p: [u64; 8] = |util|::ok_pkt();
+    let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
+    let e_bad: [u64; 8] = |util|::err_pkt(|kernel|::BAD_HANDLE);
+    let p0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::MATRIX_PAINT, epoch, 1u64, 290u64, 190u64, 50u64, 50u64, 0x123456u64));
+    let lp0: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(LAST_PRESENTED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let exp_lp0: [u64; 8] = |util|::pkt(|main|::MATRIX_PAINT, 1u64, 9u64, 290u64, 590u64, 10u64, 10u64, 0x123456u64);
+    let bad0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::MATRIX_PAINT, epoch, 1u64, 0u64, 0u64, 1u64, 1u64, 0x1000000u64));
+    let bad1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::MATRIX_PAINT, epoch +% 1u64, 1u64, 0u64, 0u64, 1u64, 1u64, 0u64));
+    let bad2: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::MATRIX_PAINT, epoch, 99u64, 0u64, 0u64, 1u64, 1u64, 0u64));
+    let sib: [u64; 8] = blocks? |lab|::call_slot(gate, l, 0u64, |util|::pkt(|main|::MATRIX_PAINT, views[0][1], 1u64, 0u64, 0u64, 1u64, 1u64, 0u64));
+    let er0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|matrix|::MATRIX_ERASE, epoch, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let lp1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(LAST_PRESENTED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let exp_lp1: [u64; 8] = |util|::pkt(|matrix|::MATRIX_ERASE, 1u64, 10u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let i2: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::SURFACE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let exp_i2: [u64; 8] = |util|::pkt(0u64, 4u64, 3u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    transition |util|::eq8(@p0, @ok_p) && |util|::eq8(@lp0, @exp_lp0)
+        && |util|::eq8(@bad0, @e_denied) && |util|::eq8(@bad1, @e_denied)
+        && |util|::eq8(@bad2, @e_bad) && |util|::eq8(@sib, @e_bad)
+        && |util|::eq8(@er0, @ok_p) && |util|::eq8(@lp1, @exp_lp1)
+        && |util|::eq8(@i2, @exp_i2) {
+        true -> blocks? frame_demand(gate, l, views, epoch),
+        _ -> (|util|::fail(gate, 3003u64))
+    }
+}
+
+machine frame_demand(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, views: @mutable [[u64; 8]; 3], epoch: u64) -> u64
+reaches none blocks? terminates? {
+    let ok_p: [u64; 8] = |util|::ok_pkt();
+    let e_busy: [u64; 8] = |util|::err_pkt(|kernel|::BUSY);
+    let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
+    let pl0: [u64; 8] = blocks? poll_slot2(gate, l);
+    let rf0: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(REQUEST_FRAME, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let rf1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(REQUEST_FRAME, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let pl1: [u64; 8] = blocks? poll_slot2(gate, l);
+    let fd0: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::FRAME_DEMAND, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let fr_bad: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::FRAME_READY, epoch, 7u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let fr_pre: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(FRAME_READY, 2u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let fr_ok: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::FRAME_READY, epoch, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let fr_post: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(FRAME_READY, 2u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let pl2: [u64; 8] = blocks? poll_slot2(gate, l);
+    let rel_bad: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(RELEASE_FRAME, 2u64, 7u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let rel_ok: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(RELEASE_FRAME, 2u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let fd1: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::FRAME_DEMAND, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let exp_rf0: [u64; 8] = |util|::pkt(0u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_fd0: [u64; 8] = |util|::pkt(0u64, epoch, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_fd1: [u64; 8] = |util|::pkt(0u64, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    transition (pl0[4] & (|main|::FRAME_REQUESTED | |main|::NO_FRAMES)) == 0u64
+        && (pl0[4] >> |main|::SURFACE_BITS) == 4u64
+        && |util|::eq8(@rf0, @exp_rf0) && |util|::eq8(@rf1, @e_busy)
+        && (pl1[4] & |main|::FRAME_REQUESTED) != 0u64
+        && |util|::eq8(@fd0, @exp_fd0) && |util|::eq8(@fr_bad, @e_denied)
+        && |util|::eq8(@fr_pre, @ok_p) && |util|::eq8(@fr_ok, @ok_p)
+        && |util|::eq8(@fr_post, @exp_rf0)
+        && (pl2[4] & |main|::FRAME_REQUESTED) == 0u64
+        && |util|::eq8(@rel_bad, @e_denied) && |util|::eq8(@rel_ok, @ok_p)
+        && |util|::eq8(@fd1, @exp_fd1) {
+        true -> blocks? visibility_and_restart(gate, l, views, epoch),
+        _ -> (|util|::fail(gate, 3004u64))
+    }
+}
+
+machine visibility_and_restart(gate: @|kernel|::Gate, l: @mutable |lab|::Lab, views: @mutable [[u64; 8]; 3], epoch: u64) -> u64
+reaches none blocks? terminates? {
+    let ok_p: [u64; 8] = |util|::ok_pkt();
+    let e_denied: [u64; 8] = |util|::err_pkt(|kernel|::DENIED);
+    let v0: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(VISIBLE, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let pl3: [u64; 8] = blocks? poll_slot2(gate, l);
+    let pv3: [u64; 8] = |util|::poll_view(@pl3);
+    let p_hid: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, |util|::pkt(|main|::MATRIX_PAINT, epoch, 1u64, 1u64, 2u64, 3u64, 4u64, 0xabcdefu64));
+    let lp_hid: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(LAST_PRESENTED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let exp_lp_hid: [u64; 8] = |util|::pkt(|main|::MATRIX_PAINT, 1u64, 9u64, 0u64, 0u64, 0u64, 0u64, 0xabcdefu64);
+    let v1: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(VISIBLE, 2u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let pl4: [u64; 8] = blocks? poll_slot2(gate, l);
+    let er_pre: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(ERASED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let stp: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|matrix|::STOP, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let spw: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|matrix|::SPAWN, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let er_post: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(ERASED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let info_req: [u64; 8] = |util|::pkt(|main|::SURFACE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let i_pre: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, info_req);
+    let plc: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|matrix|::PLACE, 2u64, 0u64, 400u64, 300u64, 200u64, |main|::KEY_MASK, 0u64));
+    let i_zero: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, info_req);
+    let sl2: [u64; 8] = blocks? |lab|::call_owner(gate, l, |util|::pkt(|matrix|::SURFACE_LIMIT, 2u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+    let i_four: [u64; 8] = blocks? |lab|::call_slot(gate, l, 2u64, info_req);
+    let new_v2: [u64; 8] = blocks? |lab|::view(gate, l, 2u64);
+    let exp_er: [u64; 8] = |util|::pkt(0u64, 3u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let exp_i4: [u64; 8] = |util|::pkt(0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let saved_v2: [u64; 8] = views[2];
+    views[2] = new_v2;
+    transition |util|::eq8(@v0, @ok_p) && (pl3[4] & |main|::NO_FRAMES) != 0u64
+        && |util|::eq8(@pv3, @saved_v2) && |util|::eq8(@p_hid, @ok_p)
+        && |util|::eq8(@lp_hid, @exp_lp_hid) && |util|::eq8(@v1, @ok_p)
+        && (pl4[4] & |main|::NO_FRAMES) == 0u64 && |util|::eq8(@er_pre, @ok_p)
+        && |util|::eq8(@stp, @ok_p) && |util|::eq8(@spw, @ok_p)
+        && |util|::eq8(@er_post, @exp_er) && |util|::eq8(@i_pre, @e_denied)
+        && |util|::eq8(@plc, @ok_p) && |util|::eq8(@i_zero, @ok_p)
+        && |util|::eq8(@sl2, @ok_p) && |util|::eq8(@i_four, @exp_i4)
+        && new_v2[2] == 300u64 && new_v2[3] == 200u64 {
+        true -> (0u64),
+        _ -> (|util|::fail(gate, 3005u64))
+    }
+}

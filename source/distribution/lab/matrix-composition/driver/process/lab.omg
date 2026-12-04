@@ -1,0 +1,134 @@
+// Owner control link to the independent Omega matrix; a slot tag in the high
+// word of word 0 relays through that peer.
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as connection_main;
+use {runtime}/connection/call.omg;
+use {runtime}/task/main.omg as task_main;
+use {runtime}/time.omg;
+use {protocol}/main.omg;
+use util.omg;
+
+public data Lab {
+    owner: |connection_main|::Peer;
+    matrix: u64;
+    clock: u64;
+    failed: bool;
+}
+
+public machine start(gate: @|kernel|::Gate, lab: @mutable Lab) -> u64 reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    let l0: u64 = |task_main|::launch(gate, 0u64);
+    let l1: u64 = |task_main|::launch(gate, 1u64);
+    let l2: u64 = |task_main|::launch(gate, 2u64);
+    let l3: u64 = |task_main|::launch(gate, 3u64);
+    transition clock < |kernel|::ERROR_BASE
+        && l0 < |kernel|::ERROR_BASE
+        && l1 < |kernel|::ERROR_BASE
+        && l2 < |kernel|::ERROR_BASE
+        && l3 < |kernel|::ERROR_BASE {
+        true -> blocks? spawn_matrix(gate, lab, clock, l0, l1, l2, l3),
+        _ -> (|util|::fail(gate, 2001u64))
+    }
+    machine spawn_matrix(gate: @|kernel|::Gate, lab: @mutable Lab, clock: u64, l0: u64, l1: u64, l2: u64, l3: u64) -> u64
+    reaches none blocks? terminates? {
+        let eps: [u64; 5];
+        let mutable loans: [u64; 14];
+        loans[0] = l1;
+        loans[1] = l2;
+        loans[2] = l3;
+        let child: u64 = blocks? |task_main|::spawn(gate, l0, 0u64, @eps, 0u64, @loans, 3u64);
+        transition child < |kernel|::ERROR_BASE {
+            true -> blocks? verify_lent(gate, lab, clock, l0, l1, child),
+            _ -> (|util|::fail(gate, 2002u64))
+        }
+    }
+    machine verify_lent(gate: @|kernel|::Gate, lab: @mutable Lab, clock: u64, l0: u64, l1: u64, child: u64) -> u64
+    reaches none blocks? terminates? {
+        let eps: [u64; 5];
+        let no_loans: [u64; 14];
+        let cant_spawn: bool = blocks? |task_main|::spawn(gate, l1, 0u64, @eps, 0u64, @no_loans, 0u64) >= |kernel|::ERROR_BASE;
+        let cant_port: bool = |kernel|::Kernel::launch_port(gate, l1) >= |kernel|::ERROR_BASE;
+        transition cant_spawn && cant_port {
+            true -> blocks? connect_control(gate, lab, clock, l0, child),
+            _ -> (|util|::fail(gate, 2003u64))
+        }
+    }
+    machine connect_control(gate: @|kernel|::Gate, lab: @mutable Lab, clock: u64, l0: u64, child: u64) -> u64
+    reaches none blocks? terminates? {
+        let ctrl: |task_main|::Control = |task_main|::control(gate, l0);
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition ctrl {
+            |task_main|::Control::Ready { channel } -> blocks? do_connect(gate, lab, clock, child, channel.sender, channel.receiver, tick),
+            _ -> (|util|::fail(gate, 2004u64))
+        }
+    }
+    machine do_connect(gate: @|kernel|::Gate, lab: @mutable Lab, clock: u64, child: u64, sender: u64, receiver: u64, tick: |time|::Tick) -> u64
+    reaches none blocks? terminates? {
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? handshake(gate, lab, clock, child, sender, receiver, |time|::after(value, 300u64)),
+            _ -> (|util|::fail(gate, 2005u64))
+        }
+    }
+    machine handshake(gate: @|kernel|::Gate, lab: @mutable Lab, clock: u64, child: u64, sender: u64, receiver: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let empty: |connection_main|::Peer;
+        lab.owner = empty;
+        lab.matrix = child;
+        lab.clock = clock;
+        lab.failed = false;
+        let st: u64 = blocks? |connection_main|::connect(gate, @mutable lab.owner, sender, receiver, deadline);
+        transition st == 0u64 {
+            true -> (0u64),
+            _ -> (|util|::fail(gate, 2006u64))
+        }
+    }
+}
+
+public machine stop(gate: @|kernel|::Gate, lab: @mutable Lab) -> u64 reaches none blocks? terminates? {
+    let c: u64 = blocks? |task_main|::cancel(gate, lab.matrix);
+    let ex: |task_main|::Exit = blocks? |task_main|::wait(gate, lab.matrix);
+    let cl: u64 = blocks? |connection_main|::close(gate, @mutable lab.owner);
+    transition c < |kernel|::ERROR_BASE && exit_ok(ex) {
+        true -> (0u64),
+        _ -> (|util|::fail(gate, 2007u64))
+    }
+    machine exit_ok(ex: |task_main|::Exit) -> bool reaches none {
+        transition ex {
+            |task_main|::Exit::Failed { code } -> (false),
+            _ -> (true)
+        }
+    }
+}
+
+public machine call_owner(gate: @|kernel|::Gate, lab: @mutable Lab, words: [u64; 8]) -> [u64; 8]
+reaches none blocks? terminates? {
+    let reply: |call|::CallReply = blocks? |call|::exchange(gate, @mutable lab.owner, lab.clock, @words);
+    transition reply {
+        |call|::CallReply::Received { frame, notification } -> (frame.payload),
+        _ -> mark_failed(lab)
+    }
+    machine mark_failed(lab: @mutable Lab) -> [u64; 8] reaches none {
+        lab.failed = true;
+        |util|::err_pkt(|kernel|::IO_ERROR)
+    }
+}
+
+public machine call_slot(gate: @|kernel|::Gate, lab: @mutable Lab, slot: u64, words: [u64; 8]) -> [u64; 8]
+requires slot <= 2u64
+reaches none blocks? terminates? {
+    let mutable tagged: [u64; 8] = words;
+    tagged[0] = words[0] | ((slot + 1u64) << 32u64);
+    blocks? call_owner(gate, lab, tagged)
+}
+
+public machine view(gate: @|kernel|::Gate, lab: @mutable Lab, slot: u64) -> [u64; 8]
+requires slot <= 2u64
+reaches none blocks? terminates? {
+    blocks? call_slot(gate, lab, slot, |util|::pkt(|main|::MATRIX_VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64))
+}
+
+public machine next(gate: @|kernel|::Gate, lab: @mutable Lab, slot: u64, epoch: u64) -> [u64; 8]
+requires slot <= 2u64
+reaches none blocks? terminates? {
+    blocks? call_slot(gate, lab, slot, |util|::pkt(|main|::MATRIX_NEXT, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64))
+}
