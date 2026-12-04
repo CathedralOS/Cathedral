@@ -1,18 +1,10 @@
 # Components and matrices
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-10-26 |
-
 ## Scope
 
-This contract defines matrix policy ownership and authority delegation,
-following the owner's 2026-10-18 clarification. It omits a universal matrix
-configuration format, the complete component lifecycle, and realm encryption or
-locking protocols.
+This contract defines matrix policy ownership and authority delegation. It omits
+a universal matrix configuration format, the complete component lifecycle, and
+realm encryption or locking protocols.
 
 The [installation and activation contract](updates.md) separates installing new
 executables from replacing live instances. A matrix owns its children's update
@@ -26,8 +18,8 @@ authority to grant each child. Hosting a matrix uses the same authority boundary
 as hosting any other program.
 
 The [program isolation contract](isolation.md) requires hardware address-space
-separation on current targets; neither platform providers nor matrices get a
-proof-based exemption.
+separation for independently isolated programs; neither platform providers nor
+matrices are exempt.
 
 A matrix may express policy in compiled code, configuration, or both. Custom
 matrices need not follow the distribution desktop's settings schema. They may
@@ -70,12 +62,11 @@ suspending any program pauses its owned subtree while preserving grants and
 custody. Matrices have no special suspension class. Session locking may choose
 suspension, but locking implies neither suspension nor realm sealing.
 
-On 2026-10-23 the owner fixed matrices as hard lifetime boundaries: when a
-matrix crashes or exits, the system tears down its children and every
-descendant. No descendant survives as an orphan for a replacement matrix to
-adopt. The enclosing system must enforce teardown without relying on the failed
-matrix or cooperative child shutdown. This is a containment rule, not just a
-desktop convention.
+Matrices are hard lifetime boundaries: when a matrix crashes or exits, the
+system tears down its children and every descendant. No descendant survives as
+an orphan for a replacement matrix to adopt. The enclosing system must enforce
+teardown without relying on the failed matrix or cooperative child shutdown.
+This is a containment rule, not just a desktop convention.
 
 Restarting creates a new matrix and new child instances under newly admitted
 authority. Children may reopen durable state via authorized storage, but saved
@@ -142,19 +133,18 @@ handing its encryption key to the matrix.
 
 ### Storage access is demand-driven
 
-On 2026-10-25 the owner barred parents from sending automatic storage requests
-through a child's binding to pre-warm permission or containment checks. Granting
-a realm allows access without requiring the child to use it. Launch and grant
-installation must never fabricate a storage request as if the child sent it.
+Parents must not send automatic storage requests through a child's binding to
+pre-warm permission or containment checks. Granting a realm allows access
+without requiring the child to use it. Launch and grant installation must never
+fabricate a storage request as if the child sent it.
 
 Run permission and containment checks when an actual child storage request needs
 them. Services may cache passing checks keyed to the exact binding, scopes, and
 validity conditions, invalidating them on revocation, replacement, or relevant
 changes. Cached containment never lets a service skip the operation's own
 authorization checks. This does not block admission validation or a parent's own
-authorized storage requests under its own binding. Future cache optimizations
-must keep request attribution intact and justify themselves instead of assuming
-every grant gets used.
+authorized storage requests under its own binding. Cache optimizations must keep
+request attribution intact rather than assuming every grant gets used.
 
 ## Multiple instances over one realm
 
@@ -170,18 +160,17 @@ provides identity-restricted live registration, introductions, and
 app-controlled acceptance or refusal. Its tuple pairs executable or location
 restrictions with an endpoint name, not a shared secret: at least one identity
 restriction is required, and the endpoint names the rendezvous without granting
-admission. Integration is pending, and post-launch registration does not stop a
-second process from starting. Copying a realm remains an explicit storage
-operation, and ordinary realm access implies no extra launch-identity
-restriction.
+admission. Post-launch registration does not stop a second process from
+starting. Copying a realm remains an explicit storage operation, and ordinary
+realm access implies no extra launch-identity restriction.
 
 ## Scoped application bootstrap
 
-On 2026-10-25 the owner chose on-demand syscall lookup for a process's
-launch-established **Matrix connection**—the child's canonical link to its
-environment. "Broker" names the service-resolution role behind that interface,
-not a required separate process; the owning matrix may serve it directly or
-assign an authorized provider. This need not be the child's only IPC link.
+A process retrieves its launch-established **Matrix connection**—its canonical
+link to its environment—through an on-demand syscall lookup. "Broker" names the
+service-resolution role behind that interface, not a required separate process;
+the owning matrix may serve it directly or assign an authorized provider. This
+need not be the child's only IPC link.
 
 A manifest lists required and optional imports; the launching owner resolves the
 authority ceiling before launch. When a child receives a Matrix connection,
@@ -217,13 +206,13 @@ Acquisition names a declared import from the child's admitted contract, not an
 ambient string lookup across arbitrary services. Friendly configuration names
 grant no authority and never let another provider hijack a binding by claiming
 the same name. Third-party providers need explicit authorized selection and
-interface/version compatibility; concrete registration formats remain
-engineering work.
+interface/version compatibility; concrete registration formats are outside this
+contract.
 
 Repeated lookups return the same logical Matrix connection, never a fresh
 connection or extra authority. The client library keeps and coordinates that
 connection, including request correlation. Handle layout and synchronization are
-engineering choices, but concurrent or repeated lookups must never allocate
+implementation choices, but concurrent or repeated lookups must never allocate
 unbounded connections, reset protocol state, or revive a closed or revoked link.
 Individual service connections follow their own acquisition rules for creation,
 sharing, and transfer.
@@ -243,11 +232,8 @@ authority. Routine operations reuse the acquired connection without another
 broker lookup, without promising automatic provider startup or perpetual
 availability.
 
-The Rust [bootstrap contract](../../../source-rs/platform/contracts/services/README.md)
-tracks the startup-endpoint prototype, which must move to on-demand retrieval;
-its current main wrapper is not final. Privileged programs establishing brokers
-still need direct startup grants; this design neither adds a kernel registry nor
-eliminates explicit handles.
+Privileged programs establishing brokers still need direct startup grants; this
+contract neither adds a kernel registry nor eliminates explicit handles.
 
 ## Privileged startup
 
@@ -261,43 +247,10 @@ may instead provide a Warden backed by its own authority, or a contained
 synthetic one. Holding a Warden interface grants no access to the root Warden or
 its credentials.
 
-## Claims not yet established
+## Exclusions
 
 This contract omits object kinds or names, aliases, copy/reference rewriting, a
 mandatory executable-to-realm link, copy-on-write realm semantics, and the trust
 and installation format of boot composition. It also omits Warden wire
 operations, key custody, authentication, and clearing plaintext from running
-processes when a realm locks. Those topics stay with their design and
-specification owners.
-
-## Implementation evidence
-
-- The Rust [supervision model](../../../source-rs/kernel/core/user_tasks/lifecycle/supervision/supervision.rs)
-  kills owned children on supervisor exit or fault without running user
-  destructors, with no orphan adoption or production cooperative cancellation.
-  The [recursive admission lab](../../../source-rs/distribution/lab/channels/README.md#recursive-child-admission)
-  tests subtree reclamation and returns lent budgets to the nearest surviving
-  lender; that refund path is lab evidence, not an accepted general sponsorship
-  rule.
-- [Declared service imports](../../../source-rs/platform/contracts/imports/README.md)
-  implement bounded required/optional binding and owner withholding. Its record
-  and endpoint bundle are prototypes, not a frozen manifest format.
-- [Matrix requests](../../../source-rs/platform/contracts/matrix.rs) and
-  [child admission](../../../source-rs/distribution/matrix/service/children/children.rs)
-  test owner ceilings, restricted launches, and recursive hosting.
-- The [distribution owner](../../../source-rs/distribution/desktop/session/shell/shell.rs)
-  grants the user ceiling and requests startup. The
-  [stock matrix](../../../source-rs/distribution/matrix/service/children/configuration/configuration.rs)
-  reads its `Matrix` configuration, resolves the launcher path in its realm, and
-  installs child budgets and placement within its ceiling. Startup requires
-  empty slots. The launcher includes a bounded editor for saved strip width and
-  outer spacing using its user-realm grant; without live reconfiguration, saving
-  bytes does not alter running children.
-- Warden, encrypted realms, and authentication are absent from the Rust
-  reference OS; the user picker selects an unencrypted subtree.
-
-Broader design owners:
-[components](../../design/part_2_components/00_component_model.md),
-[configuration](../../design/part_4_storage/02_configuration_and_policy.md),
-[secrets](../../design/part_1_authority/04_secrets_and_keys.md), and
-[sessions](../../design/part_1_authority/07_sessions_and_login.md).
+processes when a realm locks. Those topics belong to separate contracts.

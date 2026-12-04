@@ -1,18 +1,11 @@
 # Placement, rendering demand and presentation
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-10-25 |
-
 ## Scope and ownership
 
-On 2026-10-23 the owner accepted these presentation boundaries. They set
-presentation policy and backend independence, not a production drawing
-vocabulary or GPU ABI. The [focus](focus_routes.md), [input](input.md) and
-[IPC custody](../communication/ipc.md) contracts own their respective areas.
+This contract defines presentation policy and backend independence, not a
+production drawing vocabulary or GPU ABI. The [focus](focus_routes.md),
+[input](input.md) and [IPC custody](../communication/ipc.md) contracts own their
+respective areas.
 
 A program's execution, its presentations and their placement are separate. A
 presentation is content arranged inside an owner's environment. A view is an
@@ -32,10 +25,10 @@ or changes its storage/sandbox authority.
 
 ## Drawing commands and completed images
 
-On 2026-10-25 the owner accepted both completed-image presentation and optional
-bounded platform drawing. Apps may submit prepared drawing commands, completed
-images or a mix. Custom renderers and games need not express rendering as UI
-commands. This selects the two routes, not a fixed opcode set or GPU ABI.
+Presentation supports both completed-image submission and optional bounded
+platform drawing. Apps may submit prepared drawing commands, completed images or
+a mix. Custom renderers and games need not express rendering as UI commands.
+This selects the two routes, not a fixed opcode set or GPU ABI.
 
 App libraries own layout, text shaping and positioned glyph selection. The
 rendering service may rasterize prepared glyphs and shapes and composite images.
@@ -57,20 +50,19 @@ funding and submission feedback follow the
 
 ## Final target writers
 
-On 2026-10-25 the owner settled the row-leasing boundary: independent apps
-submit commands or their own images, never writable sub-page slices of the final
-framebuffer. The renderer owns all final target writes. It may split work into
-disjoint rows among its own workers, but those internal borrows do not isolate
-across processes. Shipping with Cathedral neither exempts a component from
-hardware isolation nor makes a Rust slice stop arbitrary native stores.
+Independent apps submit commands or their own images, never writable sub-page
+slices of the final framebuffer. The renderer owns all final target writes. It
+may split work into disjoint rows among its own workers, but those internal
+borrows do not isolate across processes. Shipping with Cathedral neither exempts
+a component from hardware isolation nor makes an in-process slice stop arbitrary
+native stores.
 
 Forwarding image references avoids copies through ancestors, though final
 composition still uses memory bandwidth. Command submission lets the renderer
 draw into the final target without handing that target to producers. Neither
-path promises universal zero-copy. Any future direct-write optimization needs
-enforceable memory boundaries and safe completion/reclamation; it is neither
-part of nor a blocker for the ordinary app contract. GPU import and
-synchronization are separate work.
+path promises universal zero-copy. Any direct-write optimization needs
+enforceable memory boundaries and safe completion/reclamation; it is not part of
+the ordinary app contract. GPU import and synchronization are separate contracts.
 
 ## Owner-managed placement
 
@@ -120,17 +112,17 @@ its own execution budget.
 
 ## Hit-testing and displayed state
 
-The owner chose to route against the latest coherently accepted hit-test layout
-rather than requiring exact agreement with the displayed frame. Each routing
-decision uses one consistent local layout, including transforms, bounds and hit
-regions. Once targeted, an event cannot silently jump to a replacement target.
-Apps validate actions against their current state.
+Input routes against the latest coherently accepted hit-test layout rather than
+requiring exact agreement with the displayed frame. Each routing decision uses
+one consistent local layout, including transforms, bounds and hit regions. Once
+targeted, an event cannot silently jump to a replacement target. Apps validate
+actions against their current state.
 
 Displayed pixels may lag accepted routing state, and under load or queued
 rendering that lag can exceed one frame. This baseline requires no display-frame
 barrier or cross-matrix atomic scene commit. Tying a screenshot action to its
-captured layout and rejecting stale actions is an optional future feature, not a
-guarantee for ordinary coordinate input.
+captured layout and rejecting stale actions is optional, not a guarantee for
+ordinary coordinate input.
 
 ## Capture
 
@@ -234,54 +226,3 @@ isolation (including whole-page leases) does not prove temporal custody.
 The [resource contract](rendering_resources.md) owns authorized image versions,
 leaf-funded local sharing, remote upload and retirement/reclamation. An image
 reference does not force the renderer to map producer memory directly.
-
-## Evidence and limits
-
-Current Rust evidence is partial:
-
-- **Flattened placement:** The
-  [Rust session experiment](../../../source-rs/distribution/lab/compositor/SESSION.md)
-  exercises root-resolved placement and clipping across processes without
-  ancestor pixel buffers; the
-  [rendering investigation](../../../source-rs/distribution/lab/rendering/README.md)
-  compares flattened leaves and ancestor copies. Neither proves general views,
-  demand negotiation, capture, fullscreen propagation or GPU support.
-- **Bounded cursors:** The Rust
-  [owned-surface path](../../../source-rs/platform/libraries/matrix/world/surface/README.md#bounded-cursor-presentation)
-  includes an experimental bounded cursor primitive preserving recursive
-  clipping, subtree stacking, visibility and retirement without a full-screen
-  cursor buffer. The installed Split matrix demonstrates a scoped producer and
-  owner-funded cursor. The
-  [pointer-target policy](../../../source-rs/platform/libraries/matrix/world/input/cursor/cursor.rs)
-  accepts default/hidden preferences on delivered local pointer aliases; Stock
-  and Split hosts compose the effective preference up their interaction
-  connections independently of keyboard focus (demonstrated by Notes F6 in the
-  ordinary desktop). Desktop fixtures test target exit without further motion,
-  nesting and independent physical/producer suppression; host tests cover drag
-  targeting, cancellation, geometry changes and stale bindings. Assets, relative
-  lock and confinement are separate work; upstream attribution is not an
-  ordinary cursor feature, and owner-side status UI is separately authorized.
-- **Display demand:** The Rust
-  [demand mechanism](../../../source-rs/platform/libraries/matrix/world/demand.rs)
-  carries a child-local no-frames hint through `POLL`, composed across matrices
-  without replacing input or surface grants. Notes and Colors defer drawing
-  while continuing state work. The installed
-  [Split demonstration](../../../source-rs/distribution/applications/split/README.md)
-  hides its right note while an independent input participant edits it, then
-  restores its updated content; the desktop fixture checks hidden edits, zero
-  child drawing submissions and cold-open saved data. This is bounded display
-  demand, not rate negotiation.
-- **Masked capture:** The installed Split capture provider adds bounded frame
-  demand to its Notes source, including while hidden. A recipient requests one
-  fixed owner-masked crop, receives sealed output and presents it in its own
-  rectangle. The
-  [capture integration](../../../source-rs/distribution/applications/split/session/capture/capture.rs)
-  uses the
-  [platform lease/raster mechanisms](../../../source-rs/platform/libraries/matrix/capture/README.md).
-  This is leaf-source software evidence only: no app-published masks, recursive
-  source readiness, arbitrary views, remote capture or GPU synchronization.
-
-This policy does not freeze that lab encoding. Exact drawing vocabulary,
-scene/mask publication, view APIs and device-failure recovery stay outside this
-contract. Alternatives live in the
-[rendering proposal](../../proposals/0000_rendering_and_composition.md).

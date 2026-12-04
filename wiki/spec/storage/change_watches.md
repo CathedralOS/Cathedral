@@ -1,12 +1,5 @@
 # Object-rooted change watches and durable capture
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | None |
-| Last reviewed | 2026-10-25 |
-
 ## Ownership and scope
 
 The storage service owns watch registration, hierarchy matching, event
@@ -150,7 +143,7 @@ limits and cancellation govern when history becomes reclaimable.
 
 Preparation and delivery may run concurrently while commit ordering and capture
 reservation stay coordinated, including with group commit. One logical producer
-per ring is enough initially; neither lock-free queues nor a global serial
+per ring is sufficient; neither lock-free queues nor a global serial
 application callback is required. Post-commit delivery cannot replace atomic
 durable capture.
 
@@ -170,21 +163,3 @@ authorized history deletion and policy edits remain explicit administrative
 events. This guarantee covers mutations mediated by the storage service under
 its trusted backing assumptions, not bypasses by a raw-device writer or a
 compromised service.
-
-## Implementation boundary
-
-The [object storage service](../../../source-rs/platform/services/storage/README.md)
-and [object library](../../../source-rs/platform/libraries/database-objects/README.md)
-supply the starting transaction and hierarchy mechanisms, not this watch
-contract. Existing shared-buffer and notification proofs do not implement
-watches either. Remaining acceptance lives in the
-[watch outcome](../../../TASKS_RUST.md#object-rooted-watches-and-durable-capture).
-
-Wire format, queue layout, log segmentation, and indexing are engineering work.
-[Explicit atomic batches](atomic_batches.md) define revision prerequisites and
-all-or-nothing mutations within one service domain, not general query-aware
-isolation. [Deletion and erasure](deletion_and_erasure.md) separately defines
-reference-scoped retention policies and does not waive audit retention. Aliases
-and cross-realm key design stay outside this contract. Raise new semantic or
-trust gaps through [owner questions](../../../OWNER_QUESTIONS.md) instead of
-silently weakening this contract.

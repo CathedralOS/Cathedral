@@ -1,15 +1,8 @@
 # Rendering resources and backing lifetime
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-12-01 |
-
 ## Identity, authority and backing
 
-On 2026-10-23 the owner accepted these resource boundaries. The
+This contract defines rendering-resource custody and backing lifetime. The
 [presentation contract](rendering.md) owns placement and rendering demand; the
 [IPC contract](../communication/ipc.md) owns access custody and mapping
 obligations.
@@ -28,13 +21,13 @@ reader under the IPC contract.
 
 ## Command backing and submission custody
 
-On 2026-10-25 the owner accepted caller-funded shared command backing. Producers
-allocate and fill a batch, publish stable read access and submit it over their
-authorized rendering connection. Resource grants and bounded offsets identify
-the agreed layout; raw pointers and handle bytes grant no access. The renderer
-validates commands and referenced resources before executing them. Publication
-must prevent conflicting writes across all aliases during validation and use
-under the [IPC custody contract](../communication/ipc.md#checked-protocol-access).
+Command submission uses caller-funded shared command backing. Producers allocate
+and fill a batch, publish stable read access and submit it over their authorized
+rendering connection. Resource grants and bounded offsets identify the agreed
+layout; raw pointers and handle bytes grant no access. The renderer validates
+commands and referenced resources before executing them. Publication must
+prevent conflicting writes across all aliases during validation and use under
+the [IPC custody contract](../communication/ipc.md#checked-protocol-access).
 
 One-shot command backing can be released only once no CPU or device reader still
 references it. Retained scenes keep funded stable backing for as long as they
@@ -72,13 +65,12 @@ let unrelated consumers import or capture them.
 
 ### Remote hosting
 
-On 2026-10-25 the owner accepted the remote-hosting boundary. A destination-side
-viewer or host owns or explicitly sponsors local backing for uploaded resources
-and submits through the ordinary local drawing/image interface. It may forward
-validated commands to the rendering service without rasterizing them itself.
-Remote names resolve only to authorized local resource versions, never directly
-to local memory authority. Hosting one app or a desktop subtree uses this same
-boundary.
+A destination-side viewer or host owns or explicitly sponsors local backing for
+uploaded resources and submits through the ordinary local drawing/image
+interface. It may forward validated commands to the rendering service without
+rasterizing them itself. Remote names resolve only to authorized local resource
+versions, never directly to local memory authority. Hosting one app or a desktop
+subtree uses this same boundary.
 
 Commands can reuse uploaded image and font resources until their versions change
 or their backing is released. Continuously changing framebuffers still need
@@ -88,12 +80,13 @@ network-shared pointer.
 
 ## Unavailable resources and submission results
 
-On 2026-10-25 the owner chose omission over implicit fallback. If a resource is
-unavailable when needed for drawing, the renderer skips the draw requiring it
-and continues unrelated work. Never silently substitute a stale version, a new
-object behind a reused ID, a placeholder or retained old pixels. The host may
-explicitly submit authorized fallback content as ordinary work. Incremental
-output updates must not accidentally retain an omitted draw from an older frame.
+Unavailable resources are omitted rather than replaced by an implicit fallback.
+If a resource is unavailable when needed for drawing, the renderer skips the
+draw requiring it and continues unrelated work. Never silently substitute a
+stale version, a new object behind a reused ID, a placeholder or retained old
+pixels. The host may explicitly submit authorized fallback content as ordinary
+work. Incremental output updates must not accidentally retain an omitted draw
+from an older frame.
 
 Report unavailable resources in a result tied to the exact submission;
 asynchronous completion is allowed, and a global last-error slot is not enough.
@@ -161,35 +154,10 @@ page under the
 Destination hosts own and budget their local uploads; source memory is not
 destination credit.
 
-On 2026-12-01 the owner closed shared render-cache billing and cross-frame
-residency guarantees. Any internal derived cache the renderer allocates (decoded
-images, glyph atlases, staging copies) belongs to the renderer's own bounded
-memory and may be evicted whenever no active draw or reader uses it. Cathedral
-defines neither a multi-app shared render-cache accounting service nor
-cross-frame residency guarantees for derived caches or GPU objects. Registration
-is not a promise that decoded resources stay resident across frames; active
-acquisitions pin backing only through completed use.
-
-## Evidence and limits
-
-The [Rust page contract](../../../source-rs/kernel/contracts/memory.rs) and
-[memory lab](../../../source-rs/distribution/lab/memory/main.rs) exercise
-private writes, sealed transferable reads and reader lifetime, not the general
-image-provider service, remote upload or GPU completion contract above.
-
-The Rust
-[capture mechanisms](../../../source-rs/platform/libraries/matrix/capture/README.md)
-have host-tested bounded lease/result lifetime and masked software output. The
-installed Split provider connects source frame acknowledgement to funded private
-raster output and sealed IPC delivery to a separate viewer, which checks
-redaction and padding under a disposable probe feature. Retained source images
-stay sealed and map only during the provider's bounded raster dispatch.
-Source/recipient failure tests and ordinary delivery are recorded in
-[the handoff](../../../TASKS_RUST.md). Fixed owner-selected masks and one Notes
-source do not establish a general privacy metadata protocol, recursive capture
-readiness, remote transfer or GPU lifetime behavior.
-
-Internal renderer cache eviction, negotiated capacities and exact
-publication/transfer schemas are left to implementations. Design notes for those
-internal choices remain in the
-[resource proposal](../../proposals/0000_rendering_and_composition/resource_custody.md).
+Any internal derived cache the renderer allocates (decoded images, glyph
+atlases, staging copies) belongs to the renderer's own bounded memory and may
+be evicted whenever no active draw or reader uses it. Cathedral defines neither
+a multi-app shared render-cache accounting service nor cross-frame residency
+guarantees for derived caches or GPU objects. Registration is not a promise
+that decoded resources stay resident across frames; active acquisitions pin
+backing only through completed use.

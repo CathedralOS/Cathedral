@@ -1,19 +1,12 @@
 # Input channels and discovery
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-10-25 |
-
 ## Channel model
 
-On 2026-10-23 the owner accepted this refinement of the
-[input foundation](input.md). A logical input channel is an independently routed
-control stream within granted authority. It is not a user account, device ID,
-app view, rendering frame or kernel IPC channel; multiple logical channels can
-share one IPC connection or event ring.
+This contract refines the [input foundation](input.md) with logical input
+channels. A logical input channel is an independently routed control stream
+within granted authority. It is not a user account, device ID, app view,
+rendering frame or kernel IPC channel; multiple logical channels can share one
+IPC connection or event ring.
 
 The protocol supports a resource-bounded number of channels instead of two
 built-in human/agent classes. Sources may be physical devices, agents, remote
@@ -149,78 +142,3 @@ stable for valid readers, with safe publication for updates. The service must
 never overwrite an entry still referenced by unread events and call it a new
 channel. Directory storage, retained records and event capacity are funded
 resources.
-
-## Implementation boundary
-
-The Rust lab's
-[physical-key transport](../../../source-rs/platform/contracts/input/input.rs)
-and [matrix queues](../../../source-rs/platform/libraries/matrix/world/children/children.rs)
-implement a bounded routed-binding directory, not the general descriptor
-registry or shared-table/ring interface:
-
-- **Multiplexing and retirement:** Matrix transport multiplexes four bounded
-  streams with child-local channel and group names (never reused within a view
-  binding). Channels share selection while keeping independent capture and held
-  state; queues preserve intra-group order and drain independent groups fairly.
-  Owner-authorized registration and explicit retirement reclaim table slots
-  without reusing IDs, keeping local and inherited names in separate internal
-  namespaces. Host and IPC proofs cover isolation, overflow, selective
-  cancellation, nested forwarding, repeated retirement, receiver cleanup and
-  retained group selection across channel replacements. Upstream polling pauses
-  while descendant retirement boundaries drain, adding backpressure on that
-  shared path rather than a production latency guarantee.
-- **Child producers and ceilings:** Owner-granted child producers have reserved
-  quotas, connection/view checks, per-child generations, private channel
-  ordinals and disconnect retirement. Nested stock hosts negotiate an incoming
-  channel/group ceiling before admitting local producers and restore capacity
-  after retirement. Reducing the ceiling below retained aliases fails; new
-  deliveries above it cannot alter focus, capture or held state, and explicit
-  producers see refusal. Already-consumed device or upstream samples interrupt
-  only that stream and suppress residual holds while keeping the adapter and
-  parent grant intact. This bounded lab protocol gives neither end-to-end
-  delivery acknowledgement nor a latency guarantee.
-- **Broker and Split proofs:** The stock broker supports opt-in manifest
-  acquisition on a separate producer pair with bounded admission and disconnect
-  retirement; ordinary stock app offers exclude production (see the
-  [Rust service contract](../../../source-rs/platform/contracts/services/README.md)
-  for limits and disposable desktop proofs). The installed
-  [Split matrix](../../../source-rs/distribution/applications/split/README.md)
-  admits a separate AUTO participant with independent focus and a scoped cursor.
-  Its disposable fault variants test held-input retirement, endpoint loss and
-  per-channel overflow over real IPC: an unaffected channel targeting the same
-  stalled consumer survives, fresh input works after cancellation, and repeated
-  admission checks non-reuse of retired IDs.
-- **Binding directory and labels:** The
-  [binding directory](../../../source-rs/platform/libraries/matrix/world/children/directory.rs)
-  exposes channel/group aliases, retirement state and the receiver's key ceiling
-  for input already routed into that child. Enumeration is revision-checked and
-  bounded; concurrent membership changes return BUSY instead of mixing
-  snapshots, and the existing coalesced wake hints at changes. Retiring rows
-  stay until their boundary drains, reading does not consume input, and view
-  replacement invalidates old snapshots. Host tests cover sibling isolation,
-  nested renaming, stale reads, retirement and exhaustion; the disposable Notes
-  observer checks directory/event agreement over ordinary desktop IPC. This
-  neither exposes a global registry nor registers channels for the receiver or
-  grants production. The lab also carries an immutable UTF-8 label (up to 16
-  bytes) and advisory pointer/key control categories. A producer can publish
-  only for its granted channel ordinal and before delivery. A retained DESCRIBED
-  boundary precedes the channel's first event on each receiving edge, avoiding
-  per-event lookups and inline strings; cancellation and overflow preserve the
-  description. Unrouted registrations stay private, and retiring entries keep
-  metadata until their boundary drains. The stock adapter publishes generic
-  Pointer/Keyboard labels and AUTO publishes virtual descriptions; the observer
-  validates them against revision-checked directory reads, including
-  descriptions inherited through nested matrices. Labels are not authenticated
-  origin, and categories neither grant nor restrict authority.
-- **Other lab baselines:** F5 supplies one pointer channel and one keyboard
-  channel in one group; shared app-side reception tracks pointer edges
-  separately without imposing separate document/player state on apps. The
-  [pointer lab](../../../source-rs/distribution/lab/compositor/POINTERS.md) is
-  earlier bounded routing evidence, not conformance to this contract.
-
-Still unimplemented: general control/axis vocabularies, mutable descriptions,
-separately delegated discovery, shared tables, live channel reassociation,
-broader descriptor encodings, shared-table publication, reclamation and
-resynchronization algorithms. Focus topology, per-channel view arrangements,
-minimization behavior and rendering policy are separate contracts; general
-channels do not imply automatic app-created views.

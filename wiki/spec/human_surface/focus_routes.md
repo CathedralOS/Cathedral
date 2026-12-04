@@ -1,15 +1,8 @@
 # Focus groups and recursive routes
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-10-23 |
-
 ## Scope and ownership
 
-On 2026-10-23 the owner accepted this topology and transition baseline on top of
+This contract defines focus topology and transitions on top of
 [input delivery](input.md) and [logical channels](input_channels.md). Platform
 protocols supply scoped registration, routing and transition mechanisms; matrix
 programs pick local selection policy. The kernel supplies generic isolation, IPC
@@ -108,8 +101,8 @@ does not promise independent app state.
 
 ## Selection changes and outstanding input
 
-Standing routing grants are separate from whoever is currently selected.
-Switching selection never mints general authority over the new recipient.
+Standing routing grants are separate from which target is selected. Switching
+selection never mints general authority over the new recipient.
 
 When a switch interrupts an interaction:
 
@@ -133,38 +126,3 @@ stages. Concrete IPC enqueue/closure and shared-ring publication rules must
 define that boundary and ordering before freezing their APIs. There is no
 universal one-event exposure limit, and this contract does not solve general IPC
 revocation by claiming delivered work can be undone.
-
-## Evidence and limits
-
-Current Rust evidence:
-
-- The [local router](../../../source-rs/platform/libraries/matrix/world/input/input.rs)
-  and [child queues](../../../source-rs/platform/libraries/matrix/world/children/children.rs)
-  test separate targeting, cancellation and held-key suppression across four
-  bounded upstream streams. Host proofs cover independent selection, scoped
-  overflow, fair draining and recursive cancellation without dropping the next
-  fresh press.
-- Explicit associations let channels share a group's selection while keeping
-  independent capture. Group-local order survives recursive forwarding, and
-  keyboard-only cancellation leaves a pointer drag active. Host proofs cover
-  these transitions and refuse silent stream reassociation. The normal desktop
-  pairs distinct pointer and keyboard channels in one group.
-- The owner control endpoint creates/releases groups, registers/retires channels
-  and selects a local target. Group retirement follows channel retirement;
-  replacing the last channel preserves remembered selection through nested
-  routers. Ordinary child connections cannot call these operations.
-- Explicit producer grants supply a private group, with click-to-focus separate
-  from pointer delivery. Manifest/broker acquisition uses a separate producer
-  connection with bounded stock grants; default apps get no production
-  authority.
-
-Still unimplemented: general independent controller delegation, live
-reassociation, full capture semantics, wire schemas, group limits and transition
-acknowledgements. Recursive event forwarding is an implementation baseline, not
-a mandated production transport, and host proofs do not yet cover a full
-multi-group desktop or producer registration service.
-
-[Placement and rendering demand](rendering.md) live in a separate partial
-contract that also defines accepted-layout hit-testing and pointer-target cursor
-preferences independently of keyboard selection. Exact mask publication,
-protected indicators and protected-prompt protocols are not selected here.

@@ -1,16 +1,8 @@
 # Input delivery and interaction
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-10-25 |
-
 ## Scope and ownership
 
-On 2026-10-23 the owner accepted this input foundation. Each layer owns a clear
-role:
+Each layer owns a clear role in input delivery and interaction:
 
 - **Platform:** common input/interaction contracts and reusable mapping
   libraries.
@@ -22,7 +14,7 @@ role:
 
 These are roles, not a required process pipeline. A cursor renderer, mapping
 stage or service broker need not sit as an extra hop on every delivery.
-[Scoped bootstrap](../../../source-rs/platform/contracts/services/README.md)
+[Scoped application bootstrap](../execution/components_and_matrices.md#scoped-application-bootstrap)
 provides authorized connections; a manifest requests interfaces without creating
 authority. There is no ambient lookup of the physical operator's input devices.
 
@@ -199,32 +191,14 @@ injected actions cannot forge authenticated physical origin for an upstream
 operation. A child cannot intercept or remap the
 [outer recovery path](compositor_and_seat.md#protected-outer-recovery-chrome).
 
-## Transport and implementation evidence
+## Transport
 
-A bounded shared-memory event ring is a good transport candidate, not a frozen
-ABI or the only option. Any ring must enforce slot custody, publication order,
+A bounded shared-memory event ring is a supported transport, not a frozen ABI or
+the only option. Any ring must enforce slot custody, publication order,
 peer-index validation, mapping permissions and backing lifetime under the
 [IPC contract](../communication/ipc.md). Notifications can wake a consumer
 without carrying every event. Unrestricted writers sharing a page are not made
 safe just by agreeing which bytes each owns.
-
-Current Rust evidence is partial and does not prove conformance to every timing,
-semantic and lifecycle rule above:
-
-- The [Rust physical-key transport](../../../source-rs/platform/contracts/input/input.rs)
-  is a small experimental key-event ABI without the full text/layout model.
-- The [matrix child queues](../../../source-rs/platform/libraries/matrix/world/children/children.rs)
-  buffer 16 ordinary events per stream across four bounded streams plus one
-  reserved keyboard-cancellation boundary. They preserve button edges and
-  group-local order during motion coalescing, emit scoped cancellation on
-  overflow, and fetch events via IPC replies rather than a shared cross-process
-  event ring.
-- [Input routing](../../../source-rs/platform/libraries/matrix/world/input/input.rs)
-  exercises independent local targeting and held-state suppression.
-- Owner-only registration has explicit channel/group retirement notifications
-  that drain before table storage is reused; nested routers pause upstream
-  polling during that drain while continuing local dispatch.
-- Still open: restricted app producer grants, discovery and per-producer quotas.
 
 ## Boundaries not selected here
 
@@ -236,5 +210,4 @@ preferences.
 Not settled here: multi-controller app arbitration, multi-size rendering, exact
 scene/mask publication protocols (the shared interaction description does not
 fix them), wire encodings, key/control registries, timestamp clocks, queue
-limits, snapshot protocols, action schemas and text-input protocols. Existing
-Rust numeric constants are not production standards.
+limits, snapshot protocols, action schemas and text-input protocols.

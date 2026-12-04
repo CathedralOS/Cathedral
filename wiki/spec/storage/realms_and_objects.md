@@ -1,18 +1,11 @@
 # Realms and objects
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-10-25 |
-
 ## Scope
 
-Following the owner's 2026-10-18 decisions, this contract defines independent
-copies, path-based persisted references, queryable hierarchy metadata, and the
-split between hierarchy and stored backing. It leaves internal object IDs, alias
-semantics, and the production disk format open.
+This contract defines independent copies, path-based persisted references,
+queryable hierarchy metadata, and the split between hierarchy and stored
+backing. It leaves internal object IDs, alias semantics, and the production disk
+format open.
 
 ## Hierarchy and backing
 
@@ -91,19 +84,19 @@ rather than a path. Moving the watched root itself is invisible inside its
 rooted view; old and new parents see only edges they are authorized to observe.
 Independent copies stay independent watch subjects even when sharing backing.
 
-Stable persisted IDs or GUIDs that follow moved objects are deferred and are not
-needed for this path model. Internal object numbers and transient handles are
-implementation details that grant no ambient access.
+Stable persisted IDs or GUIDs that follow moved objects are outside this path
+model. Internal object numbers and transient handles are implementation details
+that grant no ambient access.
 
 ## Replacement, exclusive use and reclamation
 
-The initial implementation direction uses immutable backing with replacement
-writes. In-place reuse for exclusively held backing is optional, never required
-copy behavior. Any in-place reuse must preserve all retained views and crash
-consistency. A single visible namespace reference does not prove exclusive use:
-snapshots, retained history, and active readers may still depend on the old
-state, and concurrent acquisition must stay safe. Modified content must never
-keep its previous content digest.
+Immutable backing with replacement writes is the baseline model. In-place reuse
+for exclusively held backing is optional, never required copy behavior. Any
+in-place reuse must preserve all retained views and crash consistency. A single
+visible namespace reference does not prove exclusive use: snapshots, retained
+history, and active readers may still depend on the old state, and concurrent
+acquisition must stay safe. Modified content must never keep its previous
+content digest.
 
 Backing becomes eligible for reclamation only when no retained view or live
 consumer needs it. This contract chooses neither reference counting nor
@@ -114,36 +107,12 @@ recover.
 ## Exclusions
 
 Stable identity across views, aliases, and cross-realm mutable sharing are
-deferred. This contract requires neither fresh internal IDs for every copied
+excluded. This contract requires neither fresh internal IDs for every copied
 descendant nor unchanged IDs scoped to each view. It introduces no live
-inherited view with local overrides and no automatic managed-update policy. Any
-future managed updates need separate authorized enrollment and editing rules;
+inherited view with local overrides and no automatic managed-update policy.
+Managed updates require separate authorized enrollment and editing rules;
 ordinary clones do not enroll themselves.
 
 Metadata encoding, type vocabulary, exact path syntax and name comparison,
 encryption domains, retention budgets, and full snapshot and reclamation
-protocols fall outside this partial contract.
-
-## Implementation evidence
-
-The [Rust object store](../../../source-rs/platform/libraries/database-objects/README.md)
-implements independent copies sharing immutable manifests and chunks. Subtree
-copy allocates new numbered objects and metadata per descendant rather than
-sharing hierarchy roots. It implements bounded exact names and media types on
-edges, atomic index updates, scoped relative-path lookup, and indexed
-direct-child type filtering. The Rust wire protocol exposes these operations,
-and extensions supply neither types nor execution authority. Named creation
-publishes initial content, hierarchy metadata, and indexes in one transaction
-and refuses the whole operation on name collision. Callers reconcile an
-ambiguous reply by path inside the same authorized view before taking further
-action; ambiguity never grants authority to overwrite whatever occupies that
-name. Host tests cover independent edits, shared content, subtree copies, index
-rollback, and bounded reclamation with retained pins. Pins retain content
-revisions, not complete historical hierarchy metadata. The desktop proof uses
-names and a persisted launcher path: renaming the launcher works once the path
-is updated, and a missing path falls back to user selection.
-
-The [storage protocol](../../../source-rs/platform/contracts/storage.rs) exposes
-these bounded operations. The [storage proposal](../../proposals/0002_dbfs_storage_foundation.md)
-and [filesystem design](../../design/part_4_storage/00_filesystem_as_database.md)
-hold the broader candidate representation and design.
+protocols fall outside this contract.

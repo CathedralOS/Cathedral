@@ -1,12 +1,5 @@
 # UEFI boot-services ownership transition
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-12-03 |
-
 ## Scope
 
 This contract governs Cathedral's x86-64 transition from the firmware-supplied
@@ -43,9 +36,8 @@ following:
 If any check fails, Cathedral enters the unowned failure park without calling
 Boot Services through the rejected table.
 
-This contract does not check whole-table CRCs for either table. That check is a
-specification and implementation gap; consumers must not infer CRC validity from
-admission.
+This contract does not require whole-table CRC verification for either table;
+consumers must not infer CRC validity from admission.
 
 ## Memory-map transaction
 
@@ -61,7 +53,7 @@ range, enters the unowned failure park.
 
 Cathedral admits a returned map only when:
 
-- the descriptor revision equals the supported revision (currently 1);
+- the descriptor revision equals the supported revision (`1`);
 - the runtime descriptor stride is between 40 bytes and 64 KiB inclusive and a
   multiple of 8;
 - the map size is at least one descriptor and fits within both the advertised
@@ -82,7 +74,7 @@ all of these conditions:
 - its page count is nonzero and multiplies by the 4096-byte page size without
   overflow under the bootstrap bound;
 - its physical start is page-aligned; and
-- its half-open byte range has a representable one-past end in the current `u64`
+- its half-open byte range has a representable one-past end in the `u64`
   bootstrap geometry.
 
 If that largest provisional descriptor fails a later geometry or map-wide audit,
@@ -135,23 +127,7 @@ wake.
 
 Successful exit records a lifecycle transition, not open-ended memory authority.
 The final snapshot, exit occurrence, selection policy, and retained or excluded
-ranges must stay linked to any later post-exit inventory or qualified extent.
-Reconstructing the same base and length without that evidence cannot repeat the
-grant.
-
-Today's implementation passes one selected geometry to an admitted
-`ExtentRootProvider`. That route is transitional for the current milestone; the
-final handoff must replace its naked-geometry premise with the occurrence-scoped
-correspondence required by the entry-handoff contract.
-
-## Conformance evidence
-
-- Machine-readable UEFI shapes and function boundaries live in
-  [`source/contracts/uefi`](../../../source/contracts/uefi/firmware/boot_services.omg).
-- Checked transaction and failure paths live in
-  [`source/kernel/boot/uefi/firmware/ownership/ownership.omg`](../../../source/kernel/boot/uefi/firmware/ownership/ownership.omg).
-- Current implementation coverage is summarized in the
-  [boot charter](../../../source/kernel/boot/CHARTER.md).
-
-Generated build reports document a single build; they do not add specification
-rules.
+ranges must stay linked to any later post-exit inventory or qualified extent,
+preserving the occurrence-scoped correspondence required by the
+[entry-handoff contract](uefi_entry_handoff.md). Reconstructing the same base
+and length without that evidence cannot repeat the grant.

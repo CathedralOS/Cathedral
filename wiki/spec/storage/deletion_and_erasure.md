@@ -1,12 +1,5 @@
 # Reference deletion, retention and scoped erasure
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | None |
-| Last reviewed | 2026-10-25 |
-
 ## Service boundary
 
 Deletion is a storage-service operation with an explicit retention policy, not a
@@ -108,15 +101,3 @@ need not keep old file bytes. Removing audit history requires its own
 administrative authority and policy. Storage reclamation and cryptographic
 erasure are separate: neither successful deletion nor key destruction guarantees
 immediate return of physical space.
-
-## Implementation boundary
-
-The [object storage service](../../../source-rs/platform/services/storage/README.md)
-implements deletion and bounded reclamation, not this full retention-policy
-interface or cryptographic erasure. The current Rust implementation has neither
-encrypted realms nor per-reference key destruction. The
-[deletion outcome](../../../TASKS_RUST.md#reference-deletion-and-scoped-erasure)
-tracks the remaining service behavior and honest refusal of unsupported
-policies. Key hierarchy, persistent encoding, and device-specific erasure are
-engineering work; raise concrete new semantic or trust questions in
-[owner questions](../../../OWNER_QUESTIONS.md).

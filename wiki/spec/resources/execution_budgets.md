@@ -1,18 +1,11 @@
 # Execution budgets
 
-| Field | Value |
-| --- | --- |
-| Contract status | Current |
-| Specification coverage | Partial |
-| Implementation coverage | Partial |
-| Last reviewed | 2026-10-26 |
-
 ## Executing program pays
 
-On 2026-10-23 the owner decided that running a program spends that program's own
-CPU budget within its enclosing ownership ceilings. Each program's envelope
-bounds execution by itself and its descendants; it does not cover external work
-those programs request from other owners.
+Running a program spends that program's own CPU budget within its enclosing
+ownership ceilings. Each program's envelope bounds execution by itself and its
+descendants; it does not cover external work those programs request from other
+owners.
 
 Spawning children splits the parent's available budget rather than creating extra
 budget outside that envelope. A matrix is an ordinary program role, not a
@@ -33,11 +26,11 @@ its caller dies; cancellation never erases past usage.
 
 ## Owner-controlled subtree suspension
 
-On 2026-10-26 the owner accepted suspension as an execution gate on an owned
-program subtree. A caller with the required lifecycle authority can suspend a
-program to block execution of that program and all its owned descendants. The
-scheduler enforces the gate without relying on those programs to cooperate. This
-applies to every program, not only matrices.
+Suspension acts as an execution gate on an owned program subtree. A caller with
+the required lifecycle authority can suspend a program to block execution of
+that program and all its owned descendants. The scheduler enforces the gate
+without relying on those programs to cooperate. This applies to every program,
+not only matrices.
 
 Resume removes only its matching suspension gate. Descendant gates, other
 ancestor gates, ceilings, and accounting still apply; resume never mints fresh
@@ -70,31 +63,14 @@ An interaction need not have a single payer. An app rendering a large image and
 a compositor scaling it each pay for their own execution, including the cost of
 their own policies.
 
-## Scope and deferred mechanisms
+## Scope boundaries
 
-Caller-funded execution and CPU donation are deferred and are not required for
-the shipped coordination service. Any future CPU delegation requires a
-demonstrated workload and a separately accepted general capability contract for
-ordinary programs, never a privileged service class.
+This contract excludes caller-funded execution and CPU donation. Any CPU
+delegation mechanism must be a general capability contract for ordinary
+programs, never a privileged service class.
 
-This partial contract leaves out fairness, priority inheritance, hard real-time
-guarantees, exact kernel or interrupt cost attribution, CPU ceiling enforcement
-granularity, and metering of storage, network, or device usage.
+Fairness, priority inheritance, hard real-time guarantees, exact kernel or
+interrupt cost attribution, CPU ceiling enforcement granularity, and metering
+of storage, network, or device usage fall outside this contract.
 [Memory budgets](memory_budgets.md) separately cover backing conservation,
 retained charges, and allocator delegation; they do not imply CPU donation.
-
-## Implementation evidence
-
-The [Rust scheduler](../../../source-rs/kernel/core/scheduler/README.md) charges
-measured execution up the executing account's ownership chain and blocks
-exhausted branches. Independent providers spend their own tree's budget while
-serving requests from other trees. This matches the accepted baseline; the lab's
-timer granularity, overrun debt, and kernel cost attribution remain
-experimental, not production timing guarantees.
-
-Budget-exhaustion gating alone does not prove authorized suspend and resume. The
-[lifecycle outcome](../../../TASKS_RUST.md#next-work-in-recommended-order)
-tracks subtree suspension, nested gate composition, and session-lock acceptance.
-
-The broader [scheduler design](../../design/part_2_components/01_scheduler_and_resources.md)
-holds research on scheduling, physical reservations, and other resource families.
