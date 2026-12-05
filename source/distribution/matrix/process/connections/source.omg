@@ -10,6 +10,7 @@ use {shared}/host_probe.omg;
 use {runtime}/kernel.omg;
 use {runtime}/server/main.omg as server_main;
 use {runtime}/connection/main.omg as connection_main;
+use {runtime}/waiting.omg;
 use {world}/level.omg;
 use {world}/names.omg;
 use {world}/geometry.omg;
@@ -82,12 +83,21 @@ public machine cancel_streams(local: @mutable |level|::World) {
         |level|::cancel_stream(local, index);
     }
 }
-// One turn of the source listener: a departed driver leaves the slot idle.
+// One turn of the source listener: defer hardware input while a display
+// presentation transaction is in flight so post-commit clicks cannot overtake
+// the commit reply down nested matrices; a departed driver leaves the slot idle.
 public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     transition {
         context.source.peer.receiver == 0u64 || context.source.peer.fault != 0u64 -> (0u64),
+        context.presentation_work.active -> (0u64),
         context.source.pending != 0u64 -> blocks? held(gate, context, now),
         _ -> blocks? receive(gate, context, now)
+    }
+}
+public machine watch(context: @|shared_state|::State, set: @mutable |waiting|::Set) {
+    transition context.presentation_work.active {
+        true -> done(),
+        _ -> |server_main|::watch(@context.source, set)
     }
 }
 machine held(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {

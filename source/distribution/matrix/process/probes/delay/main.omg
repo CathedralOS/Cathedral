@@ -193,40 +193,41 @@ machine maybe_arm_storage_hold(gate: @|kernel|::Gate, context: @mutable |shared_
 machine maybe_release_storage_hold(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
 reaches none blocks? terminates? {
     transition context.probe.delay.hold_storage_active && |time|::reached(now, context.probe.delay.hold_storage_until) {
-        true -> blocks? release(gate, context),
+        true -> blocks? release(gate, context, now),
         _ -> done()
     }
-    machine release(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    machine release(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
         context.probe.delay.hold_storage_active = false;
         context.probe.delay.hold_storage_until = 0u64;
         let lbl: [u8; 26] = "interaction-delay-released";
         |probe|::sample0(gate, @lbl[..]);
-        blocks? release_slot(gate, context, 0u64);
-        blocks? release_slot(gate, context, 1u64);
-        blocks? release_slot(gate, context, 2u64);
-        blocks? release_slot(gate, context, 3u64);
-        blocks? release_slot(gate, context, 4u64);
+        blocks? release_slot(gate, context, now, 0u64);
+        blocks? release_slot(gate, context, now, 1u64);
+        blocks? release_slot(gate, context, now, 2u64);
+        blocks? release_slot(gate, context, now, 3u64);
+        blocks? release_slot(gate, context, now, 4u64);
     }
-    machine release_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64)
+    machine release_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64)
     requires slot <= 4u64
     reaches none blocks? terminates? {
         transition context.probe.delay.held_loss[slot] {
-            true -> blocks? send_loss(gate, context, slot),
+            true -> blocks? send_loss(gate, context, now, slot),
             _ -> done()
         }
     }
-    machine send_loss(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64)
+    machine send_loss(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64)
     requires slot <= 4u64
     reaches none blocks? terminates? {
         context.probe.delay.held_loss[slot] = false;
         transition context.slots[slot].live && context.opening[slot] == 0u64 && context.controls[slot].fault == 0u64 {
-            true -> blocks? begin_loss(gate, context, slot),
+            true -> blocks? begin_loss(gate, context, now, slot),
             _ -> done()
         }
     }
-    machine begin_loss(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64)
+    machine begin_loss(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64)
     requires slot <= 4u64
     reaches none blocks? terminates? {
+        context.forwards[slot].deadline = |time|::after(now, 100u64);
         let req: [u64; 8] = [|main|::LOSS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let ignored: u64 = blocks? |connection_main|::begin(gate, @mutable context.controls[slot], @req);
     }
@@ -257,11 +258,9 @@ machine track_poll_lateness(gate: @|kernel|::Gate, context: @mutable |shared_sta
 
 machine track_visual_lateness(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none {
     let vis_id: u64 = context.parent_work.visual;
-    let in_present: bool = context.presentation_work.active;
     transition {
         vis_id == 0u64 && context.probe.delay.visual_late -> mark_resumed(gate, context),
         vis_id == 0u64 -> clear_vis(context),
-        in_present -> done(),
         vis_id != context.probe.delay.visual_pending_id -> start_vis(context, vis_id, now),
         !context.probe.delay.visual_late && |time|::reached(now, context.probe.delay.visual_deadline) -> mark_delayed(gate, context),
         _ -> done()
@@ -440,7 +439,8 @@ reaches none {
         let armed: u64 = context.probe.delay.armed;
         let op: u64 = frame.payload[0];
         let hit: bool = armed != 0u64 && frame.bytes == 64u64
-            && (op == armed || (armed == |main|::POLL_TAGGED && op == |main|::MATRIX_POLL));
+            && (op == armed || (armed == |main|::POLL_TAGGED && op == |main|::MATRIX_POLL)
+                || (armed == |main|::PRESENT_RECTS && op == |matrix|::PRESENT_COMMIT));
         transition hit {
             true -> hold_interaction(gate, context, now, slot, armed, op, frame, issued, incarnation),
             _ -> (false)
