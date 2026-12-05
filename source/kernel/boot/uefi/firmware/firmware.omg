@@ -24,6 +24,7 @@ use {bootstrap_interrupts}/context.omg as interrupt_context;
 use {bootstrap_interrupts}/registrar.omg;
 use {bootstrap_interrupts}/table.omg as interrupt_table;
 use firmware/ownership/ownership.omg;
+use firmware/gop.omg as gop;
 use firmware/services.omg as services;
 use lab/memory/mapping/activation.omg;
 use lab/memory/mapping/custody.omg;
@@ -46,6 +47,7 @@ data Main {
     image_base: address;
     image_size: u64;
     image_retained_start: u64;
+    framebuffer: [u64; 6];
 }
 
 machine run(
@@ -62,6 +64,10 @@ invokes |table_views|::EfiSystemTableExtents
 invokes |services|::EfiLoadedImageExtents
 invokes |services|::UefiSimpleTextOutput
 invokes |services|::UefiHandleProtocol
+invokes |gop|::EfiBootServicesLocateExtents
+invokes |gop|::EfiGraphicsOutputExtents
+invokes |gop|::UefiLocateProtocol
+invokes |gop|::UefiGraphicsOutput
 invokes |handoff|::EfiPostExitRamProvider
 invokes |handoff|::EfiPostExitRuntimeExtents
 invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
@@ -135,12 +141,13 @@ terminates?
         bs_extent: |core_extent|::Extent in |core_extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent
     ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
     requires address::Bound == 18446744073709551616 &&
+             system_table.boot_services != 0u64 &&
              system_table.runtime_services != 0u64
     crashes? Trap crashes? Abort
     terminates?
     {
         let phase: |ownership|::BootPhaseResult =
-            |ownership|::execute_boot_services(context, session, @bs_extent);
+            |ownership|::execute_boot_services(context, session, system_table, @bs_extent);
         |table_views|::EfiSystemTableExtents::release_boot_services_extent(bs_extent);
         transition phase {
             |ownership|::BootPhaseResult::Exited { exited, snapshot, runtime, best_pages, best_index, geometry } ->

@@ -1,7 +1,7 @@
 # Cathedral Omega boot harness
 
 This host-only tool compiles the Omega boot source and boots that invocation's
-image under QEMU/OVMF. Smoke acceptance requires all eighteen ordered boot
+image under QEMU/OVMF. Smoke acceptance requires all twenty ordered boot
 markers, then exactly eight wake dots and the complete `Timer wakes 8` line. See the [boot frontier](../../source/kernel/boot/uefi/README.md)
 for the required compiler support and remaining kernel work. The Rust lab has its
 own harness and is not evidence that the Omega source works. The
@@ -104,7 +104,7 @@ firmware is an error. Split firmware gets a fresh writable variable store.
 Without `--smoke`, QEMU's serial console is interactive. With it, the guest
 runs headlessly for at most `--timeout` seconds (default 30), and this run's
 serial log must contain the greeting followed by a complete numeric
-`Owned N MiB` line, then `Boot map ready`, `Kernel entered`, `Memory split`, `Memory checked`,
+`Owned N MiB` line, then `Boot map ready`, `Kernel entered`, `GOP ready`, `Frames ready`, `Memory split`, `Memory checked`,
 `Memory paired`, `Page ready`, `Tables ready`, `CPU checked`, `Root located`, `Root read`,
 `Tables retained`, `Mapping retired`, `Mapping checked`, `GDT checked`, `TSS checked`,
 and `Segments ready`, followed by exactly `........Timer wakes 8` on a complete

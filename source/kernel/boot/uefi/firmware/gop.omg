@@ -1,0 +1,1103 @@
+// UEFI Graphics Output Protocol (GOP) freestanding table views and mode
+// discovery (`UEFI 2.11 §12.9`), matching `source-rs/kernel/boot/uefi/graphics.rs`.
+//
+// Projects `EFI_BOOT_SERVICES.LocateProtocol` (offset 320, table size 376),
+// `EFI_GRAPHICS_OUTPUT_PROTOCOL`, `EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE`, and
+// `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION` through domain-gated `Extent in Granted`
+// views and `FunctionFieldBinding` protocol calls. Selects 1024x768 RGB/BGR
+// when available, validates the resulting linear aperture against
+// `cathedral_kernel_contracts/framebuffer.omg`, and releases all firmware
+// extents before `ExitBootServices`.
+
+use {omega}/language/core/access/access.omg as access;
+use {omega}/language/core/extent.omg as extent;
+use {omega}/language/core/layout.omg as layout;
+use {omega}/language/core/nat.omg as nat;
+use {omega}/language/core/reflect/reflect.omg as reflect;
+use {system}/calling.omg as abi;
+use {system}/targets/uefi_x86_64/calling.omg as uefi_calling;
+use {system}/targets/uefi_x86_64/handoff.omg as handoff;
+use {system}/targets/uefi_x86_64/session.omg as session;
+use {system}/targets/uefi_x86_64/tables.omg as tables;
+use {system}/targets/uefi_x86_64/table_views.omg as table_views;
+use {system}/uefi_x86_64_handoff.omg as boot;
+use {kernel_contracts}/framebuffer.omg as fb;
+use firmware/services.omg as services;
+
+public const EFI_BOOT_SERVICES_FULL_BYTES: u64 = 376;
+public const EFI_BOOT_SERVICES_HEADER_SIZE_OFFSET: u64 = 12;
+public const EFI_BOOT_SERVICES_LOCATE_PROTOCOL_OFFSET: u64 = 320;
+public const EFI_GOP_BYTES: u64 = 32;
+public const EFI_GOP_MODE_BYTES: u64 = 40;
+public const EFI_GOP_MODE_INFO_BYTES: u64 = 36;
+const MAX_GOP_MODES_SCAN: u64 = 64;
+
+// --- Read-only field access helper -----------------------------------------
+
+machine readonly_field<'text>(field: |reflect|::FieldInfo<'text>) -> |layout|::AccessFieldEntry<'text>
+reaches none {
+    |layout|::AccessFieldEntry {
+        field: field,
+        access: |layout|::FieldAccess::Stable {
+            read: true,
+            take: false,
+            write: false,
+            swap: false,
+            exposure: |layout|::Exposure::Exported,
+        },
+    }
+}
+
+// --- Extended Boot Services view exposing LocateProtocol (offset 320) ------
+
+public data EfiBootServicesLocateFields {
+    header_size: u32;
+    locate_protocol: address;
+}
+
+public EfiBootServicesLocateLayout satisfies |layout|::FixedLayout<EfiBootServicesLocateFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: EFI_BOOT_SERVICES_HEADER_SIZE_OFFSET } };
+        entries[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: EFI_BOOT_SERVICES_LOCATE_PROTOCOL_OFFSET } };
+        |layout|::LayoutPlan { entries: entries, entry_count: 2, size_fixed: EFI_BOOT_SERVICES_FULL_BYTES, size_is_dynamic: false, align: 8 }
+    }
+}
+
+public data EfiBootServicesLocateTable = |layout|::LayoutStorage<EfiBootServicesLocateFields, EfiBootServicesLocateLayout>;
+
+public domain |extent|::Extent::EfiBootServicesLocateExtent
+access |layout|::IssuedBy<|reflect|::callable(EfiBootServicesLocateExtents::locate_extent)>;
+
+public boundary trait EfiBootServicesLocateExtents {
+    machine locate_extent<'s, 'st>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |extent|::Extent
+        requires system_table.boot_services != 0u64
+        ensures
+            result in |extent|::Extent::Granted & EfiBootServicesLocateExtent,
+            embed(result.base) == embed(system_table.boot_services),
+            result.length >= EFI_BOOT_SERVICES_FULL_BYTES
+        reaches none
+        crashes? Trap crashes? Abort;
+
+    machine release_locate_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & EfiBootServicesLocateExtent
+    ) reaches none;
+}
+
+public EfiBootServicesLocateAccess satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
+    reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readonly_field(|reflect|::field(EfiBootServicesLocateFields::header_size));
+        plan.fields[1] = readonly_field(|reflect|::field(EfiBootServicesLocateFields::locate_protocol));
+        plan.field_count = 2;
+        plan
+    }
+}
+
+public domain EfiBootServicesLocateFields::EfiBootServicesLocateFirmwareTable access EfiBootServicesLocateAccess;
+public domain EfiBootServicesLocateFields::EfiBootServicesLocateProvenance
+access |layout|::IssuedBy<|reflect|::callable(view_boot_services_locate_table)>;
+
+public machine view_boot_services_locate_table<'storage>(
+    storage: @'storage |extent|::Extent in |extent|::Extent::Granted & EfiBootServicesLocateExtent
+) -> |layout|::AccessOutcome<
+    @'storage EfiBootServicesLocateTable in EfiBootServicesLocateFirmwareTable & EfiBootServicesLocateProvenance,
+    |layout|::AccessBorrowReturn,
+    |layout|::AccessInitializationFailure
+>
+{
+    transition |access|::view_extent::<
+        EfiBootServicesLocateTable in EfiBootServicesLocateFirmwareTable,
+        |table_views|::EfiFirmwareTableRole
+    >(storage as = |extent|::Extent::Granted - EfiBootServicesLocateExtent) {
+        |layout|::AccessOutcome::Ready { view } ->
+            |layout|::AccessOutcome::Ready { view: view as = EfiBootServicesLocateFirmwareTable + EfiBootServicesLocateProvenance },
+        |layout|::AccessOutcome::Rejected { returned, reason } ->
+            |layout|::AccessOutcome::Rejected { returned: returned, reason: reason },
+    }
+}
+
+public boundary trait UefiLocateProtocol: |abi|::Calling<|uefi_calling|::UefiBootServicesCalling> {
+    machine locate_protocol(
+        this: @EfiBootServicesLocateTable in EfiBootServicesLocateFirmwareTable & EfiBootServicesLocateProvenance,
+        protocol: @|services|::EfiGuid,
+        registration: u64,
+        interface_out: @mutable u64
+    ) -> u64
+        requires protocol in |services|::EfiGuid::GraphicsOutputGuid
+        reaches |boot|::UefiBootServices
+        stack 4096 bytes;
+}
+
+// --- Protocol method calling policy (PassAll: RCX=this, RDX=u32, optional R8/R9 refs) ---
+
+machine uefi_register_place(bytes: u64, register: |abi|::MachineRegister) -> |abi|::ValuePlacement {
+    mutable place: |abi|::ValuePlacement;
+    place.shape = |abi|::AbiValueShape {
+        class: |abi|::AbiValueClass::Integer,
+        byte_size: bytes,
+        alignment: bytes,
+    };
+    place.location_count = 1;
+    place.locations[0] = |abi|::ValueLocation::Register {
+        register: register,
+        value_byte_offset: 0,
+        byte_size: bytes,
+    };
+    place
+}
+
+public UefiProtocolMethodCalling satisfies |abi|::CallingPolicy {
+    machine plan(signature: |abi|::BoundarySignature) -> |abi|::BoundaryPlanResult {
+        mutable plan: |abi|::BoundaryEntryPlan;
+        plan.call.stack_alignment = 16;
+        plan.call.shadow_bytes = 32;
+        plan.call.entry_control = |abi|::EntryControl::CallReturn;
+        plan.call.ordinary_clobbers.register_count = 13;
+        plan.call.ordinary_clobbers.registers[0] = |abi|::MachineRegister::X86Rax;
+        plan.call.ordinary_clobbers.registers[1] = |abi|::MachineRegister::X86Rcx;
+        plan.call.ordinary_clobbers.registers[2] = |abi|::MachineRegister::X86Rdx;
+        plan.call.ordinary_clobbers.registers[3] = |abi|::MachineRegister::X86R8;
+        plan.call.ordinary_clobbers.registers[4] = |abi|::MachineRegister::X86R9;
+        plan.call.ordinary_clobbers.registers[5] = |abi|::MachineRegister::X86R10;
+        plan.call.ordinary_clobbers.registers[6] = |abi|::MachineRegister::X86R11;
+        plan.call.ordinary_clobbers.registers[7] = |abi|::MachineRegister::X86Xmm { index: 0 };
+        plan.call.ordinary_clobbers.registers[8] = |abi|::MachineRegister::X86Xmm { index: 1 };
+        plan.call.ordinary_clobbers.registers[9] = |abi|::MachineRegister::X86Xmm { index: 2 };
+        plan.call.ordinary_clobbers.registers[10] = |abi|::MachineRegister::X86Xmm { index: 3 };
+        plan.call.ordinary_clobbers.registers[11] = |abi|::MachineRegister::X86Xmm { index: 4 };
+        plan.call.ordinary_clobbers.registers[12] = |abi|::MachineRegister::X86Xmm { index: 5 };
+        plan.state.initial_regime = |abi|::MachineRegime::X86Long64;
+        plan.state.permitted_transitive_use.general_registers = true;
+        plan.state.permitted_transitive_use.vector_registers = true;
+        plan.state.permitted_transitive_use.flags = true;
+        plan.state.permitted_transitive_use.instruction_pointer = true;
+        plan.state.permitted_transitive_use.stack_pointer = true;
+        plan.state.permitted_transitive_use.control_state = true;
+        plan.state.stack = |abi|::EntryStack::ProviderSelected;
+        plan.state.preemption = |abi|::Preemption::NotApplicable;
+        let accepted: bool = check_sig(@signature, @mutable plan);
+        transition accepted {
+            true -> |abi|::BoundaryPlanResult::Accepted { plan: plan },
+            _ -> |abi|::BoundaryPlanResult::Rejected { reason: |abi|::CallingPolicyRejection {
+                reason: "expected UEFI protocol receiver borrow, u32 mode number, optional reference outputs, and u64 EFI_STATUS result" as + |abi|::Utf8
+            } }
+        }
+    }
+}
+
+machine check_sig(
+    signature: @|abi|::BoundarySignature,
+    plan: @mutable |abi|::BoundaryEntryPlan
+) -> bool {
+    transition (signature.parameter_count == 2 || signature.parameter_count == 4)
+        && signature.parameter_count == signature.native_parameter_count
+        && signature.has_result
+        && signature.callback_binder_count == 0
+        && signature.callback_demand_count == 0 {
+        true -> check_common(signature, plan),
+        _ -> false
+    }
+
+    machine check_common(
+        signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan
+    ) -> bool
+    requires signature.parameter_count == 2 || signature.parameter_count == 4 {
+        let p0: u64 = signature.parameters[0];
+        let p1: u64 = signature.parameters[1];
+        let sr: u64 = signature.result;
+        transition p0 < signature.shape_count && p0 < 256
+            && p1 < signature.shape_count && p1 < 256
+            && sr < signature.shape_count && sr < 256 {
+            true -> check_first_two(signature, plan, @signature.shapes[p0], @signature.shapes[p1], @signature.shapes[sr]),
+            _ -> false
+        }
+    }
+
+    machine check_first_two(
+        signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan,
+        s0: @|abi|::ValueShape,
+        s1: @|abi|::ValueShape,
+        sr: @|abi|::ValueShape
+    ) -> bool
+    requires signature.parameter_count == 2 || signature.parameter_count == 4 {
+        let p0_ok: bool = match s0.class { |abi|::ValueClass::Reference -> s0.byte_size == 8 && s0.alignment == 8, _ -> false };
+        let p1_ok: bool = match s1.class { |abi|::ValueClass::Integer -> s1.byte_size == 4 && s1.alignment == 4, _ -> false };
+        let sr_ok: bool = match sr.class { |abi|::ValueClass::Integer -> sr.byte_size == 8 && sr.alignment == 8, _ -> false };
+        transition p0_ok && p1_ok && sr_ok {
+            true -> branch_arity(signature, plan),
+            _ -> false
+        }
+    }
+
+    machine branch_arity(
+        signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan
+    ) -> bool
+    requires signature.parameter_count == 2 || signature.parameter_count == 4 {
+        transition signature.parameter_count == 2 {
+            true -> fill_two(plan),
+            _ -> check_extra_two(signature, plan)
+        }
+    }
+
+    machine fill_two(plan: @mutable |abi|::BoundaryEntryPlan) -> bool {
+        plan.table_arguments = |abi|::TableArguments::PassAll;
+        plan.call.parameter_count = 2;
+        plan.call.parameters[0] = uefi_register_place(8, |abi|::MachineRegister::X86Rcx);
+        plan.call.parameters[1] = uefi_register_place(4, |abi|::MachineRegister::X86Rdx);
+        plan.call.has_result = true;
+        plan.call.result = uefi_register_place(8, |abi|::MachineRegister::X86Rax);
+        true
+    }
+
+    machine check_extra_two(
+        signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan
+    ) -> bool
+    requires signature.parameter_count == 4 {
+        let p2: u64 = signature.parameters[2];
+        let p3: u64 = signature.parameters[3];
+        transition p2 < signature.shape_count && p2 < 256
+            && p3 < signature.shape_count && p3 < 256 {
+            true -> check_refs(plan, @signature.shapes[p2], @signature.shapes[p3]),
+            _ -> false
+        }
+    }
+
+    machine check_refs(
+        plan: @mutable |abi|::BoundaryEntryPlan,
+        s2: @|abi|::ValueShape,
+        s3: @|abi|::ValueShape
+    ) -> bool {
+        let p2_ok: bool = match s2.class { |abi|::ValueClass::Reference -> s2.byte_size == 8 && s2.alignment == 8, _ -> false };
+        let p3_ok: bool = match s3.class { |abi|::ValueClass::Reference -> s3.byte_size == 8 && s3.alignment == 8, _ -> false };
+        transition p2_ok && p3_ok {
+            true -> fill_four(plan),
+            _ -> false
+        }
+    }
+
+    machine fill_four(plan: @mutable |abi|::BoundaryEntryPlan) -> bool {
+        plan.table_arguments = |abi|::TableArguments::PassAll;
+        plan.call.parameter_count = 4;
+        plan.call.parameters[0] = uefi_register_place(8, |abi|::MachineRegister::X86Rcx);
+        plan.call.parameters[1] = uefi_register_place(4, |abi|::MachineRegister::X86Rdx);
+        plan.call.parameters[2] = uefi_register_place(8, |abi|::MachineRegister::X86R8);
+        plan.call.parameters[3] = uefi_register_place(8, |abi|::MachineRegister::X86R9);
+        plan.call.has_result = true;
+        plan.call.result = uefi_register_place(8, |abi|::MachineRegister::X86Rax);
+        true
+    }
+}
+
+// --- EFI_GRAPHICS_OUTPUT_PROTOCOL / MODE / MODE_INFORMATION layouts --------
+
+public data EfiGraphicsOutputFields {
+    query_mode: address;
+    set_mode: address;
+    blt: address;
+    mode: u64;
+}
+
+public EfiGraphicsOutputLayout satisfies |layout|::FixedLayout<EfiGraphicsOutputFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        entries[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        entries[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 16 } };
+        entries[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 24 } };
+        |layout|::LayoutPlan { entries: entries, entry_count: 4, size_fixed: EFI_GOP_BYTES, size_is_dynamic: false, align: 8 }
+    }
+}
+
+public data EfiGraphicsOutputTable = |layout|::LayoutStorage<EfiGraphicsOutputFields, EfiGraphicsOutputLayout>;
+
+public data EfiGraphicsOutputModeFields {
+    max_mode: u32;
+    mode: u32;
+    info: u64;
+    size_of_info: u64;
+    frame_buffer_base: u64;
+    frame_buffer_size: u64;
+}
+
+public EfiGraphicsOutputModeLayout satisfies |layout|::FixedLayout<EfiGraphicsOutputModeFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        entries[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 4 } };
+        entries[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        entries[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 16 } };
+        entries[4] = |layout|::FieldEntry { key: schema.fields[4].key, representation: |layout|::FieldPlan::At { offset: 24 } };
+        entries[5] = |layout|::FieldEntry { key: schema.fields[5].key, representation: |layout|::FieldPlan::At { offset: 32 } };
+        |layout|::LayoutPlan { entries: entries, entry_count: 6, size_fixed: EFI_GOP_MODE_BYTES, size_is_dynamic: false, align: 8 }
+    }
+}
+
+public data EfiGraphicsOutputModeTable = |layout|::LayoutStorage<EfiGraphicsOutputModeFields, EfiGraphicsOutputModeLayout>;
+
+public data EfiGraphicsOutputModeInfoFields {
+    version: u32;
+    horizontal_resolution: u32;
+    vertical_resolution: u32;
+    pixel_format: u32;
+    pixels_per_scan_line: u32;
+}
+
+public EfiGraphicsOutputModeInfoLayout satisfies |layout|::FixedLayout<EfiGraphicsOutputModeInfoFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        entries[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 4 } };
+        entries[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        entries[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 12 } };
+        entries[4] = |layout|::FieldEntry { key: schema.fields[4].key, representation: |layout|::FieldPlan::At { offset: 32 } };
+        |layout|::LayoutPlan { entries: entries, entry_count: 5, size_fixed: EFI_GOP_MODE_INFO_BYTES, size_is_dynamic: false, align: 4 }
+    }
+}
+
+public data EfiGraphicsOutputModeInfoTable = |layout|::LayoutStorage<EfiGraphicsOutputModeInfoFields, EfiGraphicsOutputModeInfoLayout>;
+
+// --- Freestanding GOP table extent traits and access policies --------------
+
+public domain |extent|::Extent::EfiGopTableExtent
+access |layout|::IssuedBy<|reflect|::callable(EfiGraphicsOutputExtents::protocol_extent)>;
+
+public domain |extent|::Extent::EfiGopModeExtent
+access |layout|::IssuedBy<|reflect|::callable(EfiGraphicsOutputExtents::mode_extent)>;
+
+public domain |extent|::Extent::EfiGopModeInfoExtent
+access |layout|::IssuedBy<|reflect|::callable(EfiGraphicsOutputExtents::info_extent)>;
+
+public boundary trait EfiGraphicsOutputExtents {
+    machine protocol_extent<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        ptr: u64
+    ) -> |extent|::Extent
+        requires ptr != 0u64
+        ensures
+            result in |extent|::Extent::Granted & EfiGopTableExtent,
+            embed(result.base) == embed(ptr),
+            result.length >= EFI_GOP_BYTES
+        reaches none
+        crashes? Trap crashes? Abort;
+
+    machine release_protocol_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopTableExtent
+    ) reaches none;
+
+    machine mode_extent<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        ptr: u64
+    ) -> |extent|::Extent
+        requires ptr != 0u64
+        ensures
+            result in |extent|::Extent::Granted & EfiGopModeExtent,
+            embed(result.base) == embed(ptr),
+            result.length >= EFI_GOP_MODE_BYTES
+        reaches none
+        crashes? Trap crashes? Abort;
+
+    machine release_mode_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeExtent
+    ) reaches none;
+
+    machine info_extent<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        ptr: u64
+    ) -> |extent|::Extent
+        requires ptr != 0u64
+        ensures
+            result in |extent|::Extent::Granted & EfiGopModeInfoExtent,
+            embed(result.base) == embed(ptr),
+            result.length >= EFI_GOP_MODE_INFO_BYTES
+        reaches none
+        crashes? Trap crashes? Abort;
+
+    machine release_info_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeInfoExtent
+    ) reaches none;
+}
+
+public EfiGraphicsOutputAccess satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
+    reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readonly_field(|reflect|::field(EfiGraphicsOutputFields::query_mode));
+        plan.fields[1] = readonly_field(|reflect|::field(EfiGraphicsOutputFields::set_mode));
+        plan.fields[2] = readonly_field(|reflect|::field(EfiGraphicsOutputFields::blt));
+        plan.fields[3] = readonly_field(|reflect|::field(EfiGraphicsOutputFields::mode));
+        plan.field_count = 4;
+        plan
+    }
+}
+
+public domain EfiGraphicsOutputFields::EfiGopFirmwareTable access EfiGraphicsOutputAccess;
+public domain EfiGraphicsOutputFields::EfiGopTableProvenance
+access |layout|::IssuedBy<|reflect|::callable(view_gop_table)>;
+
+public EfiGraphicsOutputModeAccess satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
+    reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readonly_field(|reflect|::field(EfiGraphicsOutputModeFields::max_mode));
+        plan.fields[1] = readonly_field(|reflect|::field(EfiGraphicsOutputModeFields::mode));
+        plan.fields[2] = readonly_field(|reflect|::field(EfiGraphicsOutputModeFields::info));
+        plan.fields[3] = readonly_field(|reflect|::field(EfiGraphicsOutputModeFields::size_of_info));
+        plan.fields[4] = readonly_field(|reflect|::field(EfiGraphicsOutputModeFields::frame_buffer_base));
+        plan.fields[5] = readonly_field(|reflect|::field(EfiGraphicsOutputModeFields::frame_buffer_size));
+        plan.field_count = 6;
+        plan
+    }
+}
+
+public domain EfiGraphicsOutputModeFields::EfiGopModeReadable access EfiGraphicsOutputModeAccess;
+
+public EfiGraphicsOutputModeInfoAccess satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
+    reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readonly_field(|reflect|::field(EfiGraphicsOutputModeInfoFields::version));
+        plan.fields[1] = readonly_field(|reflect|::field(EfiGraphicsOutputModeInfoFields::horizontal_resolution));
+        plan.fields[2] = readonly_field(|reflect|::field(EfiGraphicsOutputModeInfoFields::vertical_resolution));
+        plan.fields[3] = readonly_field(|reflect|::field(EfiGraphicsOutputModeInfoFields::pixel_format));
+        plan.fields[4] = readonly_field(|reflect|::field(EfiGraphicsOutputModeInfoFields::pixels_per_scan_line));
+        plan.field_count = 5;
+        plan
+    }
+}
+
+public domain EfiGraphicsOutputModeInfoFields::EfiGopModeInfoReadable access EfiGraphicsOutputModeInfoAccess;
+
+public machine view_gop_table<'storage>(
+    storage: @'storage |extent|::Extent in |extent|::Extent::Granted & EfiGopTableExtent
+) -> |layout|::AccessOutcome<
+    @'storage EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance,
+    |layout|::AccessBorrowReturn,
+    |layout|::AccessInitializationFailure
+>
+{
+    transition |access|::view_extent::<
+        EfiGraphicsOutputTable in EfiGopFirmwareTable,
+        |table_views|::EfiFirmwareTableRole
+    >(storage as = |extent|::Extent::Granted - EfiGopTableExtent) {
+        |layout|::AccessOutcome::Ready { view } ->
+            |layout|::AccessOutcome::Ready { view: view as = EfiGopFirmwareTable + EfiGopTableProvenance },
+        |layout|::AccessOutcome::Rejected { returned, reason } ->
+            |layout|::AccessOutcome::Rejected { returned: returned, reason: reason },
+    }
+}
+
+public boundary trait UefiGraphicsOutput: |abi|::Calling<UefiProtocolMethodCalling> {
+    machine query_mode(
+        this: @EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance,
+        mode_number: u32,
+        size_of_info: @mutable u64,
+        info_out: @mutable u64
+    ) -> u64
+        reaches |boot|::UefiBootServices
+        stack 4096 bytes;
+
+    machine set_mode(
+        this: @EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance,
+        mode_number: u32
+    ) -> u64
+        reaches |boot|::UefiBootServices
+        stack 4096 bytes;
+}
+
+// --- Selected providers ----------------------------------------------------
+
+public CathedralBootServicesLocateExtents satisfies EfiBootServicesLocateExtents {
+    machine locate_extent<'s, 'st>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |extent|::Extent
+        requires system_table.boot_services != 0u64
+        ensures
+            result in |extent|::Extent::Granted,
+            embed(result.base) == embed(system_table.boot_services),
+            result.length >= EFI_BOOT_SERVICES_FULL_BYTES
+        reaches none
+        crashes? Trap crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let ptr: u64 = system_table.boot_services;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: expected_base,
+                length: EFI_BOOT_SERVICES_FULL_BYTES,
+            });
+        match granted.base == expected_base && granted.length >= EFI_BOOT_SERVICES_FULL_BYTES {
+            true -> granted,
+            false -> bad(granted),
+        }
+        machine bad(granted: |extent|::Extent) -> |extent|::Extent
+        crashes Trap {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine release_locate_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & EfiBootServicesLocateExtent
+    ) reaches none {
+        let raw: |extent|::Extent =
+            storage as - |extent|::Extent::Granted - EfiBootServicesLocateExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+}
+
+public CathedralGraphicsOutputExtents satisfies EfiGraphicsOutputExtents {
+    machine protocol_extent<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        ptr: u64
+    ) -> |extent|::Extent
+        requires ptr != 0u64
+        ensures
+            result in |extent|::Extent::Granted,
+            embed(result.base) == embed(ptr),
+            result.length >= EFI_GOP_BYTES
+        reaches none
+        crashes? Trap crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: expected_base,
+                length: EFI_GOP_BYTES,
+            });
+        match granted.base == expected_base && granted.length >= EFI_GOP_BYTES {
+            true -> granted,
+            false -> bad(granted),
+        }
+        machine bad(granted: |extent|::Extent) -> |extent|::Extent
+        crashes Trap {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine release_protocol_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopTableExtent
+    ) reaches none {
+        let raw: |extent|::Extent =
+            storage as - |extent|::Extent::Granted - EfiGopTableExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+
+    machine mode_extent<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        ptr: u64
+    ) -> |extent|::Extent
+        requires ptr != 0u64
+        ensures
+            result in |extent|::Extent::Granted,
+            embed(result.base) == embed(ptr),
+            result.length >= EFI_GOP_MODE_BYTES
+        reaches none
+        crashes? Trap crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: expected_base,
+                length: EFI_GOP_MODE_BYTES,
+            });
+        match granted.base == expected_base && granted.length >= EFI_GOP_MODE_BYTES {
+            true -> granted,
+            false -> bad(granted),
+        }
+        machine bad(granted: |extent|::Extent) -> |extent|::Extent
+        crashes Trap {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine release_mode_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeExtent
+    ) reaches none {
+        let raw: |extent|::Extent =
+            storage as - |extent|::Extent::Granted - EfiGopModeExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+
+    machine info_extent<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        ptr: u64
+    ) -> |extent|::Extent
+        requires ptr != 0u64
+        ensures
+            result in |extent|::Extent::Granted,
+            embed(result.base) == embed(ptr),
+            result.length >= EFI_GOP_MODE_INFO_BYTES
+        reaches none
+        crashes? Trap crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: expected_base,
+                length: EFI_GOP_MODE_INFO_BYTES,
+            });
+        match granted.base == expected_base && granted.length >= EFI_GOP_MODE_INFO_BYTES {
+            true -> granted,
+            false -> bad(granted),
+        }
+        machine bad(granted: |extent|::Extent) -> |extent|::Extent
+        crashes Trap {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine release_info_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeInfoExtent
+    ) reaches none {
+        let raw: |extent|::Extent =
+            storage as - |extent|::Extent::Granted - EfiGopModeInfoExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+}
+
+// --- Checked GOP discovery and 1024x768 selection --------------------------
+
+data ModeSnapshot [copy] {
+    valid: bool;
+    max_mode: u32;
+    info_ptr: u64;
+    size_of_info: u64;
+    frame_buffer_base: u64;
+    frame_buffer_size: u64;
+}
+
+data ModeInfoSnapshot [copy] {
+    valid: bool;
+    width: u32;
+    height: u32;
+    pixel_format: u32;
+    stride: u32;
+}
+
+machine zero_fb() -> [u64; 6] reaches none {
+    [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+}
+
+machine read_mode_snapshot<'s>(
+    session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    mode_ptr: u64
+) -> ModeSnapshot
+requires mode_ptr != 0u64
+invokes EfiGraphicsOutputExtents
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+crashes? Trap crashes? Abort
+{
+    let ext: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeExtent =
+        EfiGraphicsOutputExtents::mode_extent(session, mode_ptr)
+            as + |extent|::Extent::Granted + EfiGopModeExtent;
+    let snap: ModeSnapshot = inspect(@ext);
+    EfiGraphicsOutputExtents::release_mode_extent(ext);
+    snap
+
+    machine inspect(
+        ext: @|extent|::Extent in |extent|::Extent::Granted & EfiGopModeExtent
+    ) -> ModeSnapshot {
+        transition |access|::view_extent::<
+            EfiGraphicsOutputModeTable in EfiGopModeReadable,
+            |table_views|::EfiFirmwareTableRole
+        >(ext as = |extent|::Extent::Granted - EfiGopModeExtent) {
+            |layout|::AccessOutcome::Ready { view } -> (ModeSnapshot {
+                valid: true,
+                max_mode: view.max_mode,
+                info_ptr: view.info,
+                size_of_info: view.size_of_info,
+                frame_buffer_base: view.frame_buffer_base,
+                frame_buffer_size: view.frame_buffer_size,
+            }),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> (ModeSnapshot {
+                valid: false,
+                max_mode: 0u32,
+                info_ptr: 0u64,
+                size_of_info: 0u64,
+                frame_buffer_base: 0u64,
+                frame_buffer_size: 0u64,
+            }),
+        }
+    }
+}
+
+machine read_mode_info<'s>(
+    session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    info_ptr: u64
+) -> ModeInfoSnapshot
+requires info_ptr != 0u64
+invokes EfiGraphicsOutputExtents
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+crashes? Trap crashes? Abort
+{
+    let ext: |extent|::Extent in |extent|::Extent::Granted & EfiGopModeInfoExtent =
+        EfiGraphicsOutputExtents::info_extent(session, info_ptr)
+            as + |extent|::Extent::Granted + EfiGopModeInfoExtent;
+    let snap: ModeInfoSnapshot = inspect(@ext);
+    EfiGraphicsOutputExtents::release_info_extent(ext);
+    snap
+
+    machine inspect(
+        ext: @|extent|::Extent in |extent|::Extent::Granted & EfiGopModeInfoExtent
+    ) -> ModeInfoSnapshot {
+        transition |access|::view_extent::<
+            EfiGraphicsOutputModeInfoTable in EfiGopModeInfoReadable,
+            |table_views|::EfiFirmwareTableRole
+        >(ext as = |extent|::Extent::Granted - EfiGopModeInfoExtent) {
+            |layout|::AccessOutcome::Ready { view } -> (ModeInfoSnapshot {
+                valid: true,
+                width: view.horizontal_resolution,
+                height: view.vertical_resolution,
+                pixel_format: view.pixel_format,
+                stride: view.pixels_per_scan_line,
+            }),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> (ModeInfoSnapshot {
+                valid: false,
+                width: 0u32,
+                height: 0u32,
+                pixel_format: 0u32,
+                stride: 0u32,
+            }),
+        }
+    }
+}
+
+machine scan_limit(max_mode: u32) -> u64
+ensures result <= MAX_GOP_MODES_SCAN
+reaches none {
+    let m: u64 = max_mode as u64;
+    transition m <= MAX_GOP_MODES_SCAN {
+        true -> (m),
+        _ -> (MAX_GOP_MODES_SCAN),
+    }
+}
+
+public machine discover_framebuffer<'s, 'st, 'b>(
+    session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival,
+    bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance
+) -> [u64; 6]
+requires system_table.boot_services != 0u64
+reaches |boot|::UefiBootServices
+invokes EfiBootServicesLocateExtents
+invokes EfiGraphicsOutputExtents
+invokes UefiLocateProtocol
+invokes UefiGraphicsOutput
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+crashes? Trap crashes? Abort
+{
+    let locate_ext: |extent|::Extent in |extent|::Extent::Granted & EfiBootServicesLocateExtent =
+        EfiBootServicesLocateExtents::locate_extent(session, system_table)
+            as + |extent|::Extent::Granted + EfiBootServicesLocateExtent;
+    let gop_ptr: u64 = locate(@locate_ext);
+    EfiBootServicesLocateExtents::release_locate_extent(locate_ext);
+    transition gop_ptr != 0u64 {
+        true -> open_gop(session, bs, gop_ptr),
+        _ -> zero_fb(),
+    }
+
+    machine locate(
+        locate_ext: @|extent|::Extent in |extent|::Extent::Granted & EfiBootServicesLocateExtent
+    ) -> u64 {
+        transition view_boot_services_locate_table(locate_ext) {
+            |layout|::AccessOutcome::Ready { view } -> call_locate(view),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> (0u64),
+        }
+    }
+
+    machine call_locate(
+        view: @EfiBootServicesLocateTable in EfiBootServicesLocateFirmwareTable & EfiBootServicesLocateProvenance
+    ) -> u64 {
+        transition view.header_size >= (EFI_BOOT_SERVICES_FULL_BYTES as u32) {
+            true -> do_locate(view),
+            _ -> (0u64),
+        }
+    }
+
+    machine do_locate(
+        view: @EfiBootServicesLocateTable in EfiBootServicesLocateFirmwareTable & EfiBootServicesLocateProvenance
+    ) -> u64 {
+        mutable out_ptr: u64 = 0u64;
+        let status: u64 = UefiLocateProtocol::locate_protocol(
+            view,
+            @|services|::GRAPHICS_OUTPUT_PROTOCOL_GUID,
+            0u64,
+            @mutable out_ptr
+        );
+        transition status == |boot|::EFI_SUCCESS {
+            true -> (out_ptr),
+            _ -> (0u64),
+        }
+    }
+
+    machine open_gop<'s, 'b>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+        gop_ptr: u64
+    ) -> [u64; 6]
+    requires gop_ptr != 0u64
+    crashes? Trap crashes? Abort
+    {
+        let gop_ext: |extent|::Extent in |extent|::Extent::Granted & EfiGopTableExtent =
+            EfiGraphicsOutputExtents::protocol_extent(session, gop_ptr)
+                as + |extent|::Extent::Granted + EfiGopTableExtent;
+        let result: [u64; 6] = use_gop(session, bs, @gop_ext);
+        EfiGraphicsOutputExtents::release_protocol_extent(gop_ext);
+        result
+    }
+
+    machine use_gop<'s, 'b>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+        gop_ext: @|extent|::Extent in |extent|::Extent::Granted & EfiGopTableExtent
+    ) -> [u64; 6]
+    crashes? Trap crashes? Abort
+    {
+        transition view_gop_table(gop_ext) {
+            |layout|::AccessOutcome::Ready { view } -> configure_and_capture(session, bs, view),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> zero_fb(),
+        }
+    }
+
+    machine configure_and_capture<'s, 'b>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+        gop: @EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance
+    ) -> [u64; 6]
+    crashes? Trap crashes? Abort
+    {
+        let initial_mode_ptr: u64 = gop.mode;
+        transition initial_mode_ptr != 0u64 {
+            true -> probe_modes(session, bs, gop, initial_mode_ptr),
+            _ -> zero_fb(),
+        }
+    }
+
+    machine probe_modes<'s, 'b>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+        gop: @EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance,
+        initial_mode_ptr: u64
+    ) -> [u64; 6]
+    requires initial_mode_ptr != 0u64
+    crashes? Trap crashes? Abort
+    {
+        let initial: ModeSnapshot = read_mode_snapshot(session, initial_mode_ptr);
+        transition initial.valid {
+            true -> run_scan(session, bs, gop, scan_limit(initial.max_mode)),
+            _ -> zero_fb(),
+        }
+    }
+
+    machine run_scan<'s, 'b>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+        gop: @EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance,
+        limit: u64
+    ) -> [u64; 6]
+    requires limit <= MAX_GOP_MODES_SCAN
+    crashes? Trap crashes? Abort
+    {
+        select_preferred_mode(session, bs, gop, 0u64, limit);
+        capture_active(session, gop)
+    }
+
+    machine select_preferred_mode<'s, 'b>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+        gop: @EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance,
+        idx: u64,
+        limit: u64
+    )
+    requires idx <= limit && limit <= MAX_GOP_MODES_SCAN
+    crashes? Trap crashes? Abort
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit)
+    {
+        transition idx < limit {
+            true -> check_one_mode(session, bs, gop, idx, limit),
+            _ -> done(),
+        }
+    }
+
+    machine check_one_mode<'s, 'b>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+        gop: @EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance,
+        idx: u64,
+        limit: u64
+    )
+    requires idx < limit && limit <= MAX_GOP_MODES_SCAN
+    crashes? Trap crashes? Abort
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit)
+    {
+        mutable info_size: u64 = 0u64;
+        mutable info_ptr: u64 = 0u64;
+        let q_status: u64 = UefiGraphicsOutput::query_mode(gop, idx as u32, @mutable info_size, @mutable info_ptr);
+        transition q_status == |boot|::EFI_SUCCESS && info_ptr != 0u64 {
+            true -> inspect_and_free(session, bs, gop, idx, limit, info_size, info_ptr),
+            _ -> select_preferred_mode(session, bs, gop, idx + 1u64, limit),
+        }
+    }
+
+    machine inspect_and_free<'s, 'b>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+        gop: @EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance,
+        idx: u64,
+        limit: u64,
+        info_size: u64,
+        info_ptr: u64
+    )
+    requires idx < limit && limit <= MAX_GOP_MODES_SCAN && info_ptr != 0u64
+    crashes? Trap crashes? Abort
+    terminates by idx -> |nat|::Nat::IncreasingTo(limit)
+    {
+        let matched: bool = match_candidate(session, info_size, info_ptr);
+        let _freed: u64 = |handoff|::free_pool(|handoff|::active_memory_allocation(session), bs, info_ptr);
+        transition matched {
+            true -> apply_mode(gop, idx as u32),
+            _ -> select_preferred_mode(session, bs, gop, idx + 1u64, limit),
+        }
+    }
+
+    machine match_candidate<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        info_size: u64,
+        info_ptr: u64
+    ) -> bool
+    requires info_ptr != 0u64
+    crashes? Trap crashes? Abort
+    {
+        transition info_size >= EFI_GOP_MODE_INFO_BYTES {
+            true -> check_res(read_mode_info(session, info_ptr)),
+            _ -> (false),
+        }
+    }
+
+    machine check_res(info: ModeInfoSnapshot) -> bool reaches none {
+        info.valid
+            && info.width == 1024u32
+            && info.height == 768u32
+            && (info.pixel_format == 0u32 || info.pixel_format == 1u32)
+    }
+
+    machine apply_mode(
+        gop: @EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance,
+        mode_num: u32
+    ) {
+        let _set: u64 = UefiGraphicsOutput::set_mode(gop, mode_num);
+    }
+
+    machine capture_active<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        gop: @EfiGraphicsOutputTable in EfiGopFirmwareTable & EfiGopTableProvenance
+    ) -> [u64; 6]
+    crashes? Trap crashes? Abort
+    {
+        let mode_ptr: u64 = gop.mode;
+        transition mode_ptr != 0u64 {
+            true -> read_final_mode(session, mode_ptr),
+            _ -> zero_fb(),
+        }
+    }
+
+    machine read_final_mode<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        mode_ptr: u64
+    ) -> [u64; 6]
+    requires mode_ptr != 0u64
+    crashes? Trap crashes? Abort
+    {
+        let mode_snap: ModeSnapshot = read_mode_snapshot(session, mode_ptr);
+        transition mode_snap.valid && mode_snap.info_ptr != 0u64 && mode_snap.size_of_info >= EFI_GOP_MODE_INFO_BYTES {
+            true -> read_final_info(session, mode_snap, mode_snap.info_ptr),
+            _ -> zero_fb(),
+        }
+    }
+
+    machine read_final_info<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        mode_snap: ModeSnapshot,
+        info_ptr: u64
+    ) -> [u64; 6]
+    requires info_ptr != 0u64
+    crashes? Trap crashes? Abort
+    {
+        let info: ModeInfoSnapshot = read_mode_info(session, info_ptr);
+        transition info.valid && (info.pixel_format == 0u32 || info.pixel_format == 1u32) {
+            true -> validate_fb(mode_snap, info),
+            _ -> zero_fb(),
+        }
+    }
+
+    machine validate_fb(mode_snap: ModeSnapshot, info: ModeInfoSnapshot) -> [u64; 6]
+    requires info.pixel_format == 0u32 || info.pixel_format == 1u32
+    reaches none {
+        let format: u64 = pick_format(info.pixel_format);
+        let candidate: |fb|::Framebuffer = |fb|::Framebuffer {
+            physical: mode_snap.frame_buffer_base,
+            bytes: mode_snap.frame_buffer_size,
+            width: info.width as u64,
+            height: info.height as u64,
+            stride: info.stride as u64,
+            format: format,
+        };
+        transition |fb|::is_valid(@candidate) {
+            true -> ([
+                candidate.physical,
+                candidate.bytes,
+                candidate.width,
+                candidate.height,
+                candidate.stride,
+                candidate.format
+            ]),
+            _ -> zero_fb(),
+        }
+    }
+
+    machine pick_format(pf: u32) -> u64 reaches none {
+        transition pf == 0u32 {
+            true -> (|fb|::RGB),
+            _ -> (|fb|::BGR),
+        }
+    }
+
+    machine done() reaches none {}
+}
