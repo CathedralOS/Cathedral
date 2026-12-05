@@ -1,0 +1,177 @@
+// Pure-Omega self-tests for `elf-trim`.
+
+use cli.omg as cli;
+use elf.omg as elf;
+
+machine write_u16_le(buf: @mutable [u8], off: u64, val: u64)
+reaches none
+requires off <= 4096 && off + 2 <= buf.length {
+    buf[off] = (val & 255) as u8;
+    buf[off + 1] = ((val >> 8) & 255) as u8;
+}
+
+machine write_u32_le(buf: @mutable [u8], off: u64, val: u32)
+reaches none
+requires off <= 4096 && off + 4 <= buf.length {
+    buf[off] = (val & 255) as u8;
+    buf[off + 1] = ((val >> 8) & 255) as u8;
+    buf[off + 2] = ((val >> 16) & 255) as u8;
+    buf[off + 3] = ((val >> 24) & 255) as u8;
+}
+
+machine write_u64_le(buf: @mutable [u8], off: u64, val: u64)
+reaches none
+requires off <= 4096 && off + 8 <= buf.length {
+    buf[off] = (val & 255) as u8;
+    buf[off + 1] = ((val >> 8) & 255) as u8;
+    buf[off + 2] = ((val >> 16) & 255) as u8;
+    buf[off + 3] = ((val >> 24) & 255) as u8;
+    buf[off + 4] = ((val >> 32) & 255) as u8;
+    buf[off + 5] = ((val >> 40) & 255) as u8;
+    buf[off + 6] = ((val >> 48) & 255) as u8;
+    buf[off + 7] = ((val >> 56) & 255) as u8;
+}
+
+machine make_valid_elf(buf: @mutable [u8; 512])
+reaches none {
+    buf[0] = 127;
+    buf[1] = 69;
+    buf[2] = 76;
+    buf[3] = 70;
+    buf[4] = 2;
+    buf[5] = 1;
+    // phoff = 64
+    write_u64_le(@mutable buf[..], 32, 64);
+    // shoff = 400 (non-zero, should be cleared)
+    write_u64_le(@mutable buf[..], 40, 400);
+    // phentsize = 56, phnum = 2
+    write_u16_le(@mutable buf[..], 54, 56);
+    write_u16_le(@mutable buf[..], 56, 2);
+    // shentsize = 64, shnum = 3, shstrndx = 2
+    write_u16_le(@mutable buf[..], 58, 64);
+    write_u16_le(@mutable buf[..], 60, 3);
+    write_u16_le(@mutable buf[..], 62, 2);
+    // phdr[0]: PT_LOAD, offset=256, filesz=11
+    write_u32_le(@mutable buf[..], 64, 1);
+    write_u64_le(@mutable buf[..], 72, 256);
+    write_u64_le(@mutable buf[..], 96, 11);
+    // phdr[1]: PT_NOTE (4), offset=256, filesz=99999 (ignored)
+    write_u32_le(@mutable buf[..], 120, 4);
+    write_u64_le(@mutable buf[..], 128, 256);
+    write_u64_le(@mutable buf[..], 152, 99999);
+}
+
+machine test_valid_elf_and_zero_shdrs() -> bool
+reaches none
+terminates? {
+    mutable buf: [u8; 512];
+    make_valid_elf(@mutable buf);
+    let r: |elf|::ParseResult = |elf|::parse_elf64_loadable_end(@buf[..], 512, 1024);
+    let end_ok: bool = match r {
+        |elf|::ParseResult::Ok { end_offset } -> end_offset == 267,
+        _ -> false
+    };
+    |elf|::zero_section_headers(@mutable buf[..]);
+    let shoff: u64 = |elf|::read_u64_le(@buf[..], 40);
+    let shentsize: u64 = |elf|::read_u16_le(@buf[..], 58);
+    let shnum: u64 = |elf|::read_u16_le(@buf[..], 60);
+    let shstrndx: u64 = |elf|::read_u16_le(@buf[..], 62);
+    end_ok && shoff == 0 && shentsize == 0 && shnum == 0 && shstrndx == 0
+}
+
+machine test_rejects_bad_elfs() -> bool
+reaches none
+terminates? {
+    mutable buf: [u8; 512];
+    make_valid_elf(@mutable buf);
+
+    // 1. ELF32 rejected
+    buf[4] = 1;
+    let r1: |elf|::ParseResult = |elf|::parse_elf64_loadable_end(@buf[..], 512, 1024);
+    let ok1: bool = match r1 {
+        |elf|::ParseResult::Error { kind } -> match kind {
+            |elf|::ParseError::NotElf64 -> true,
+            _ -> false
+        },
+        _ -> false
+    };
+
+    // 2. Program headers past first page rejected
+    buf[4] = 2;
+    write_u64_le(@mutable buf[..], 32, 4090);
+    let r2: |elf|::ParseResult = |elf|::parse_elf64_loadable_end(@buf[..], 512, 8192);
+    let ok2: bool = match r2 {
+        |elf|::ParseResult::Error { kind } -> match kind {
+            |elf|::ParseError::ProgramHeadersOutsideFirstPage -> true,
+            _ -> false
+        },
+        _ -> false
+    };
+
+    // 3. PT_LOAD reaching past file rejected
+    write_u64_le(@mutable buf[..], 32, 64);
+    let r3: |elf|::ParseResult = |elf|::parse_elf64_loadable_end(@buf[..], 260, 260);
+    let ok3: bool = match r3 {
+        |elf|::ParseResult::Error { kind } -> match kind {
+            |elf|::ParseError::SegmentPastFile -> true,
+            _ -> false
+        },
+        _ -> false
+    };
+
+    ok1 && ok2 && ok3
+}
+
+machine test_title_records() -> bool
+reaches none
+terminates? {
+    mutable rec: [u8; 32];
+    let ok_valid: bool = |elf|::build_title_record("USER TEMPLATE", @mutable rec);
+    let magic_ok: bool = |cli|::slice_eq(@rec[0..8], "CTHTIT01")
+        && |cli|::slice_eq(@rec[8..21], "USER TEMPLATE")
+        && rec[21] == 0 && rec[31] == 0;
+
+    mutable rec2: [u8; 32];
+    let bad_empty: bool = !|elf|::build_title_record("", @mutable rec2);
+    let bad_long: bool = !|elf|::build_title_record("12345678901234", @mutable rec2);
+    let bad_lead: bool = !|elf|::build_title_record(" NOTES", @mutable rec2);
+    let bad_trail: bool = !|elf|::build_title_record("NOTES ", @mutable rec2);
+    let ctrl: [u8; 2] = [65, 9];
+    let bad_ctrl: bool = !|elf|::build_title_record(@ctrl[..], @mutable rec2);
+    let high: [u8; 2] = [65, 127];
+    let bad_high: bool = !|elf|::build_title_record(@high[..], @mutable rec2);
+
+    ok_valid && magic_ok && bad_empty && bad_long && bad_lead && bad_trail && bad_ctrl && bad_high
+}
+
+machine test_cli_and_hex() -> bool
+reaches none
+terminates? {
+    mutable av: |cli|::Argv;
+    let cmd: @[u8] = "\"C:\\path with spaces\\elf-trim.exe\" --title \"USER TEMPLATE\" in.elf out.elf";
+    |cli|::tokenize_cmdline(cmd, cmd.length, @mutable av);
+    let argc_ok: bool = av.argc == 4;
+    let s0: u64 = av.starts[0];
+    let l0: u64 = av.lens[0];
+    let s1: u64 = av.starts[1];
+    let l1: u64 = av.lens[1];
+    let a0_ok: bool = s0 <= |cli|::MAX_ARG_BUF && l0 <= |cli|::MAX_ARG_BUF - s0
+        && |cli|::slice_eq(@av.buf[s0..s0 + l0], "--title");
+    let a1_ok: bool = s1 <= |cli|::MAX_ARG_BUF && l1 <= |cli|::MAX_ARG_BUF - s1
+        && |cli|::slice_eq(@av.buf[s1..s1 + l1], "USER TEMPLATE");
+
+    mutable dec: [u8; 16];
+    let hr: |cli|::HexDecodeResult = |cli|::decode_hex("4e4f544553", @mutable dec[..]);
+    let hex_ok: bool = hr.ok && hr.len == 5 && |cli|::slice_eq(@dec[0..5], "NOTES");
+    let hr_bad: |cli|::HexDecodeResult = |cli|::decode_hex("4e4", @mutable dec[..]);
+    argc_ok && a0_ok && a1_ok && hex_ok && !hr_bad.ok
+}
+
+public machine run_all() -> bool
+reaches none
+terminates? {
+    test_valid_elf_and_zero_shdrs()
+        && test_rejects_bad_elfs()
+        && test_title_records()
+        && test_cli_and_hex()
+}

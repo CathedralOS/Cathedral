@@ -1,0 +1,263 @@
+// Command-line argument tokenizer and byte-slice helpers for `elf-trim`.
+// Handles double-quoted arguments (Windows `GetCommandLineA`) and unquoted
+// whitespace-delimited arguments (POSIX `/proc/self/cmdline`), skipping argv[0].
+
+use {omega}/language/core/process_authority.omg as process_auth;
+use {system}/arguments.omg as args_svc;
+
+public const MAX_ARGS: u64 = 16;
+public const MAX_ARG_BUF: u64 = 2048;
+
+public data Argv {
+    buf: [u8; 2048];
+    buf_len: u64;
+    starts: [u64; 16];
+    lens: [u64; 16];
+    argc: u64;
+}
+
+public machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        _ -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            _ -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine is_space(b: u8) -> bool
+reaches none {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+public machine tokenize_cmdline(raw: @[u8], raw_len: u64, out: @mutable Argv)
+reaches none
+requires raw_len <= raw.length && raw_len <= 4096
+terminates? {
+    out.buf_len = 0;
+    out.argc = 0;
+    skip_ws(raw, raw_len, 0, 0, out);
+
+    machine skip_ws(raw: @[u8], raw_len: u64, pos: u64, tok_idx: u64, out: @mutable Argv)
+    requires raw_len <= raw.length && raw_len <= 4096 && pos <= raw_len
+    terminates? {
+        transition pos < raw_len {
+            true -> check_ws(raw, raw_len, pos, tok_idx, out),
+            _ -> {}
+        }
+    }
+
+    machine check_ws(raw: @[u8], raw_len: u64, pos: u64, tok_idx: u64, out: @mutable Argv)
+    requires raw_len <= raw.length && raw_len <= 4096 && pos < raw_len
+    terminates? {
+        transition is_space(raw[pos]) {
+            true -> skip_ws(raw, raw_len, pos + 1, tok_idx, out),
+            _ -> start_tok(raw, raw_len, pos, tok_idx, out)
+        }
+    }
+
+    machine start_tok(raw: @[u8], raw_len: u64, pos: u64, tok_idx: u64, out: @mutable Argv)
+    requires raw_len <= raw.length && raw_len <= 4096 && pos < raw_len
+    terminates? {
+        let start_off: u64 = out.buf_len;
+        let keep: bool = tok_idx > 0 && out.argc < MAX_ARGS;
+        scan_tok(raw, raw_len, pos, tok_idx, false, keep, start_off, out);
+    }
+
+    machine scan_tok(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        tok_idx: u64,
+        in_quote: bool,
+        keep: bool,
+        start_off: u64,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos <= raw_len
+    terminates? {
+        transition pos < raw_len {
+            true -> step_tok(raw, raw_len, pos, tok_idx, in_quote, keep, start_off, out),
+            _ -> finish_tok(raw, raw_len, pos, tok_idx, keep, start_off, out)
+        }
+    }
+
+    machine step_tok(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        tok_idx: u64,
+        in_quote: bool,
+        keep: bool,
+        start_off: u64,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos < raw_len
+    terminates? {
+        let c: u8 = raw[pos];
+        transition {
+            !in_quote && is_space(c) -> finish_tok(raw, raw_len, pos, tok_idx, keep, start_off, out),
+            c == 34 -> scan_tok(raw, raw_len, pos + 1, tok_idx, !in_quote, keep, start_off, out),
+            in_quote && c == 92 && pos + 1 < raw_len && raw[pos + 1] == 34 ->
+                emit_escaped_quote(raw, raw_len, pos, tok_idx, in_quote, keep, start_off, out),
+            _ -> emit_char(raw, raw_len, pos, tok_idx, in_quote, keep, start_off, c, out)
+        }
+    }
+
+    machine emit_escaped_quote(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        tok_idx: u64,
+        in_quote: bool,
+        keep: bool,
+        start_off: u64,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos < raw_len && pos + 1 < raw_len
+    terminates? {
+        match keep && out.buf_len < MAX_ARG_BUF {
+            true -> {
+                let dst: u64 = out.buf_len;
+                out.buf[dst] = 34;
+                out.buf_len = dst + 1;
+            },
+            _ -> {}
+        };
+        transition { _ -> scan_tok(raw, raw_len, pos + 2, tok_idx, in_quote, keep, start_off, out) }
+    }
+
+    machine emit_char(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        tok_idx: u64,
+        in_quote: bool,
+        keep: bool,
+        start_off: u64,
+        c: u8,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos < raw_len
+    terminates? {
+        match keep && out.buf_len < MAX_ARG_BUF {
+            true -> {
+                let dst: u64 = out.buf_len;
+                out.buf[dst] = c;
+                out.buf_len = dst + 1;
+            },
+            _ -> {}
+        };
+        transition { _ -> scan_tok(raw, raw_len, pos + 1, tok_idx, in_quote, keep, start_off, out) }
+    }
+
+    machine finish_tok(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        tok_idx: u64,
+        keep: bool,
+        start_off: u64,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos <= raw_len
+    terminates? {
+        match keep && out.argc < MAX_ARGS && start_off <= out.buf_len {
+            true -> {
+                let slot: u64 = out.argc;
+                out.starts[slot] = start_off;
+                out.lens[slot] = out.buf_len - start_off;
+                out.argc = slot + 1;
+            },
+            _ -> {}
+        };
+        let next_idx: u64 = match tok_idx < 1000000 { true -> tok_idx + 1, _ -> tok_idx };
+        transition { _ -> skip_ws(raw, raw_len, pos, next_idx, out) }
+    }
+}
+
+public machine read_os_argv(out: @mutable Argv)
+reaches |process_auth|::ProcessArguments
+terminates? {
+    mutable raw: [u8; 4096];
+    let len: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    tokenize_cmdline(@raw[..], len, out);
+}
+
+public machine hex_nibble(c: u8) -> i32
+reaches none
+ensures result >= -1 && result < 16 {
+    transition {
+        c >= 48 && c <= 57 -> ((c - 48) as i32),
+        c >= 65 && c <= 70 -> ((c - 55) as i32),
+        c >= 97 && c <= 102 -> ((c - 87) as i32),
+        _ -> -1
+    }
+}
+
+public data HexDecodeResult [copy] {
+    ok: bool;
+    len: u64;
+}
+
+// Decode lowercase/uppercase ASCII hex into `out`. Rejects odd lengths,
+// non-hex digits, or decoded lengths exceeding `out.length`.
+public machine decode_hex(hex: @[u8], out: @mutable [u8]) -> HexDecodeResult
+reaches none
+terminates? {
+    let odd: bool = (hex.length % 2) != 0;
+    let half: u64 = hex.length / 2;
+    transition !odd && hex.length <= 4096 && half <= out.length {
+        true -> walk(hex, out, 0, 0),
+        _ -> (HexDecodeResult { ok: false, len: 0 })
+    }
+    machine walk(hex: @[u8], out: @mutable [u8], pos: u64, dst: u64) -> HexDecodeResult
+    requires hex.length <= 4096 && pos <= hex.length && dst <= out.length && dst <= 2048
+    terminates? {
+        transition pos + 1 < hex.length {
+            true -> check_dst(hex, out, pos, dst),
+            _ -> (HexDecodeResult { ok: true, len: dst })
+        }
+    }
+    machine check_dst(hex: @[u8], out: @mutable [u8], pos: u64, dst: u64) -> HexDecodeResult
+    requires hex.length <= 4096 && pos < hex.length && pos + 1 < hex.length && dst <= out.length && dst <= 2048
+    terminates? {
+        transition dst < out.length && dst < 2048 {
+            true -> step(hex, out, pos, dst),
+            _ -> (HexDecodeResult { ok: false, len: 0 })
+        }
+    }
+    machine step(hex: @[u8], out: @mutable [u8], pos: u64, dst: u64) -> HexDecodeResult
+    requires hex.length <= 4096 && pos < hex.length && pos + 1 < hex.length && dst < out.length && dst < 2048
+    terminates? {
+        let hi: i32 = hex_nibble(hex[pos]);
+        let lo: i32 = hex_nibble(hex[pos + 1]);
+        transition hi >= 0 && lo >= 0 {
+            true -> write_byte(hex, out, pos, dst, hi, lo),
+            _ -> (HexDecodeResult { ok: false, len: 0 })
+        }
+    }
+    machine write_byte(hex: @[u8], out: @mutable [u8], pos: u64, dst: u64, hi: i32, lo: i32) -> HexDecodeResult
+    requires hex.length <= 4096 && pos < hex.length && pos + 1 < hex.length && dst < out.length && dst < 2048 && hi >= 0 && hi < 16 && lo >= 0 && lo < 16
+    terminates? {
+        let byte_val: u64 = (hi as u64) * 16 + (lo as u64);
+        out[dst] = byte_val as u8;
+        transition { _ -> walk(hex, out, pos + 2, dst + 1) }
+    }
+}

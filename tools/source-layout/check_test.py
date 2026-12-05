@@ -1,6 +1,7 @@
 """Dependency-law regressions: public API exceptions must not admit implementations."""
+import subprocess
 import unittest
-from check import check_edge
+from check import check_edge, ensure_binary
 
 
 class OwnershipTests(unittest.TestCase):
@@ -71,6 +72,13 @@ class OwnershipTests(unittest.TestCase):
             for target in ('distribution/matrix', 'distribution/matrix/contracts', 'distribution/desktop'):
                 with self.assertRaises(ValueError):
                     check_edge(source, target)
+
+    def test_pure_omega_self_tests_pass(self):
+        binary = ensure_binary()
+        result = subprocess.run([str(binary), '--self-test'], stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS: source-layout self-tests', result.stdout)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,220 @@
+// Pure-Omega self-tests for `cathedral_source_layout`.
+// Mirrors every test in `tools/source-layout/check_test.py` and adds unit tests
+// for path normalization, `build.omg` scanning, Cargo.toml parsing, and JSON
+// distribution profile extraction.
+
+use bytes.omg as bytes;
+use json_scan.omg as json;
+use omega_scan.omg as omega_scan;
+use rules.omg as rules;
+use toml_scan.omg as toml;
+
+machine is_ok(r: |rules|::EdgeResult) -> bool
+reaches none {
+    transition r {
+        |rules|::EdgeResult::Ok -> true,
+        _ -> false
+    }
+}
+
+machine is_err(r: |rules|::EdgeResult, expected: |rules|::EdgeError) -> bool
+reaches none {
+    transition r {
+        |rules|::EdgeResult::Error { kind } -> same_err(kind, expected),
+        _ -> false
+    }
+    machine same_err(a: |rules|::EdgeError, b: |rules|::EdgeError) -> bool {
+        transition a {
+            |rules|::EdgeError::UnknownSourceLayer -> match b { |rules|::EdgeError::UnknownSourceLayer -> true, _ -> false },
+            |rules|::EdgeError::IndependentMatrixImportsDistribution -> match b { |rules|::EdgeError::IndependentMatrixImportsDistribution -> true, _ -> false },
+            |rules|::EdgeError::PublicBoundaryImportsImplementation -> match b { |rules|::EdgeError::PublicBoundaryImportsImplementation -> true, _ -> false },
+            |rules|::EdgeError::ReverseDistributionDependency -> match b { |rules|::EdgeError::ReverseDistributionDependency -> true, _ -> false },
+            |rules|::EdgeError::UserspaceImportsKernelImplementation -> match b { |rules|::EdgeError::UserspaceImportsKernelImplementation -> true, _ -> false },
+            |rules|::EdgeError::SharedRootImportsImplementation -> match b { |rules|::EdgeError::SharedRootImportsImplementation -> true, _ -> false },
+            |rules|::EdgeError::KernelImportsPlatformImplementation -> match b { |rules|::EdgeError::KernelImportsPlatformImplementation -> true, _ -> false }
+        }
+    }
+}
+
+machine test_userspace_can_import_public_kernel_contracts() -> bool
+reaches none
+terminates? {
+    is_ok(|rules|::check_edge("platform/libraries/user-runtime", "kernel/contracts"))
+        && is_ok(|rules|::check_edge("platform/contracts", "kernel/contracts"))
+        && is_ok(|rules|::check_edge("distribution/applications/example", "kernel/contracts"))
+}
+
+machine test_userspace_cannot_import_kernel_implementation_or_lookalike() -> bool
+reaches none
+terminates? {
+    let e: |rules|::EdgeError = |rules|::EdgeError::UserspaceImportsKernelImplementation;
+    is_err(|rules|::check_edge("platform/services/display", "kernel/core"), e)
+        && is_err(|rules|::check_edge("platform/services/display", "kernel/arch"), e)
+        && is_err(|rules|::check_edge("platform/services/display", "kernel/boot/uefi"), e)
+        && is_err(|rules|::check_edge("platform/services/display", "kernel/contracts-extra"), e)
+        && is_err(|rules|::check_edge("platform/services/display", "kernel/contracts/internal-provider"), e)
+        && is_err(|rules|::check_edge("distribution/desktop", "kernel/core"), e)
+        && is_err(|rules|::check_edge("distribution/desktop", "kernel/arch"), e)
+        && is_err(|rules|::check_edge("distribution/desktop", "kernel/boot/uefi"), e)
+        && is_err(|rules|::check_edge("distribution/desktop", "kernel/contracts-extra"), e)
+        && is_err(|rules|::check_edge("distribution/desktop", "kernel/contracts/internal-provider"), e)
+}
+
+machine test_contracts_cannot_hide_provider_dependencies() -> bool
+reaches none
+terminates? {
+    let e: |rules|::EdgeError = |rules|::EdgeError::PublicBoundaryImportsImplementation;
+    let kc: bool = is_err(|rules|::check_edge("kernel/contracts", "kernel/core"), e)
+        && is_err(|rules|::check_edge("kernel/contracts", "platform/services/display"), e)
+        && is_err(|rules|::check_edge("kernel/contracts", "platform/libraries/user-runtime"), e)
+        && is_err(|rules|::check_edge("kernel/contracts", "distribution/libraries/boot-scene"), e)
+        && is_err(|rules|::check_edge("kernel/contracts/nested", "kernel/core"), e)
+        && is_err(|rules|::check_edge("kernel/contracts/nested", "platform/services/display"), e)
+        && is_err(|rules|::check_edge("kernel/contracts/nested", "platform/libraries/user-runtime"), e)
+        && is_err(|rules|::check_edge("kernel/contracts/nested", "distribution/libraries/boot-scene"), e);
+    let pc: bool = is_err(|rules|::check_edge("platform/contracts", "kernel/core"), e)
+        && is_err(|rules|::check_edge("platform/contracts", "platform/services/display"), e)
+        && is_err(|rules|::check_edge("platform/contracts", "platform/libraries/user-runtime"), e)
+        && is_err(|rules|::check_edge("platform/contracts", "distribution/libraries/boot-scene"), e)
+        && is_err(|rules|::check_edge("platform/contracts/display", "kernel/core"), e)
+        && is_err(|rules|::check_edge("platform/contracts/display", "platform/services/display"), e)
+        && is_err(|rules|::check_edge("platform/contracts/display", "platform/libraries/user-runtime"), e)
+        && is_err(|rules|::check_edge("platform/contracts/display", "distribution/libraries/boot-scene"), e);
+    let blk: bool = is_err(|rules|::check_edge("platform/libraries/block-device", "kernel/core"), e)
+        && is_err(|rules|::check_edge("platform/libraries/block-device", "platform/services/display"), e)
+        && is_err(|rules|::check_edge("platform/libraries/block-device", "platform/libraries/user-runtime"), e)
+        && is_err(|rules|::check_edge("platform/libraries/block-device", "distribution/libraries/boot-scene"), e);
+    let dc: bool = is_err(|rules|::check_edge("distribution/matrix/contracts", "kernel/core"), e)
+        && is_err(|rules|::check_edge("distribution/matrix/contracts", "platform/services/display"), e)
+        && is_err(|rules|::check_edge("distribution/matrix/contracts", "platform/libraries/user-runtime"), e)
+        && is_err(|rules|::check_edge("distribution/matrix/contracts", "distribution/libraries/boot-scene"), e);
+    kc && pc && blk && dc
+}
+
+machine test_kernel_cannot_import_platform_protocols() -> bool
+reaches none
+terminates? {
+    let ek: |rules|::EdgeError = |rules|::EdgeError::KernelImportsPlatformImplementation;
+    let ep: |rules|::EdgeError = |rules|::EdgeError::PublicBoundaryImportsImplementation;
+    is_err(|rules|::check_edge("kernel/core", "platform/contracts"), ek)
+        && is_err(|rules|::check_edge("kernel/arch", "platform/contracts"), ek)
+        && is_err(|rules|::check_edge("kernel/boot/uefi", "platform/contracts"), ek)
+        && is_err(|rules|::check_edge("kernel/contracts", "platform/contracts"), ep)
+}
+
+machine test_existing_bootstrap_and_distribution_boundaries() -> bool
+reaches none
+terminates? {
+    is_ok(|rules|::check_edge("kernel/boot/uefi", "platform/drivers/uart_16550"))
+        && is_ok(|rules|::check_edge("kernel/arch", "platform/drivers/facts"))
+        && is_ok(|rules|::check_edge("contracts/uefi/raw", "contracts/uefi/scalars"))
+        && is_ok(|rules|::check_edge("distribution/desktop", "distribution/libraries/boot-scene"))
+        && is_err(|rules|::check_edge("platform/libraries/matrix", "distribution/libraries/boot-scene"), |rules|::EdgeError::ReverseDistributionDependency)
+        && is_err(|rules|::check_edge("kernel/core", "distribution/libraries/boot-scene"), |rules|::EdgeError::ReverseDistributionDependency)
+        && is_err(|rules|::check_edge("kernel/contracts", "platform/drivers/facts"), |rules|::EdgeError::PublicBoundaryImportsImplementation)
+        && is_err(|rules|::check_edge("contracts/uefi/raw", "platform/libraries/uefi"), |rules|::EdgeError::SharedRootImportsImplementation)
+}
+
+machine test_stock_matrix_extensions_cannot_become_platform_dependencies() -> bool
+reaches none
+terminates? {
+    is_ok(|rules|::check_edge("distribution/matrix", "platform/libraries/matrix"))
+        && is_ok(|rules|::check_edge("distribution/matrix/contracts", "platform/contracts"))
+        && is_err(|rules|::check_edge("platform/libraries/matrix", "distribution/matrix/contracts"), |rules|::EdgeError::ReverseDistributionDependency)
+        && is_err(|rules|::check_edge("platform/contracts", "distribution/matrix/contracts"), |rules|::EdgeError::PublicBoundaryImportsImplementation)
+        && is_err(|rules|::check_edge("kernel/core", "distribution/matrix/contracts"), |rules|::EdgeError::ReverseDistributionDependency)
+        && is_err(|rules|::check_edge("distribution/matrix/contracts", "distribution/matrix"), |rules|::EdgeError::PublicBoundaryImportsImplementation)
+}
+
+machine test_independent_omega_matrix_pieces() -> bool
+reaches none
+terminates? {
+    let ei: |rules|::EdgeError = |rules|::EdgeError::IndependentMatrixImportsDistribution;
+    is_ok(|rules|::check_edge("distribution/lab/matrix-composition/native", "distribution/lab/matrix-composition/process"))
+        && is_ok(|rules|::check_edge("distribution/applications/split/native", "distribution/applications/split/process"))
+        && is_err(|rules|::check_edge("distribution/lab/matrix-composition/native", "distribution/matrix/configuration"), ei)
+        && is_err(|rules|::check_edge("distribution/lab/matrix-composition/native", "distribution/lab/matrix-composition-extra"), ei)
+        && is_err(|rules|::check_edge("distribution/lab/matrix-composition/native", "distribution/applications/chooser/app"), ei)
+        && is_err(|rules|::check_edge("distribution/applications/split/native", "distribution/matrix/configuration"), ei)
+        && is_err(|rules|::check_edge("distribution/applications/split/native", "distribution/lab/matrix-composition-extra"), ei)
+        && is_err(|rules|::check_edge("distribution/applications/split/native", "distribution/applications/chooser/app"), ei)
+        && is_err(|rules|::check_edge("distribution/applications/split", "distribution/lab/matrix-composition/process"), ei)
+}
+
+machine test_alternative_matrix_independent_of_stock_distribution() -> bool
+reaches none
+terminates? {
+    let ei: |rules|::EdgeError = |rules|::EdgeError::IndependentMatrixImportsDistribution;
+    is_ok(|rules|::check_edge("distribution/lab/matrix-composition/process", "platform/libraries/matrix"))
+        && is_ok(|rules|::check_edge("distribution/lab/matrix-composition/process", "platform/libraries/user-runtime"))
+        && is_ok(|rules|::check_edge("distribution/applications/split", "platform/libraries/matrix"))
+        && is_ok(|rules|::check_edge("distribution/applications/split", "platform/libraries/user-runtime"))
+        && is_err(|rules|::check_edge("distribution/lab/matrix-composition/process", "distribution/matrix"), ei)
+        && is_err(|rules|::check_edge("distribution/lab/matrix-composition/process", "distribution/matrix/contracts"), ei)
+        && is_err(|rules|::check_edge("distribution/lab/matrix-composition/process", "distribution/desktop"), ei)
+        && is_err(|rules|::check_edge("distribution/applications/split", "distribution/matrix"), ei)
+        && is_err(|rules|::check_edge("distribution/applications/split", "distribution/matrix/contracts"), ei)
+        && is_err(|rules|::check_edge("distribution/applications/split", "distribution/desktop"), ei)
+}
+
+machine test_unknown_layer_and_norm() -> bool
+reaches none
+terminates? {
+    let unk: bool = is_err(|rules|::check_edge("bogus/pkg", "kernel/contracts"), |rules|::EdgeError::UnknownSourceLayer);
+    mutable pb: |bytes|::PathBuf;
+    let ok1: bool = |bytes|::normalize_rel_path("kernel/boot/uefi", "../../../platform/drivers/uart_16550", @mutable pb);
+    let eq1: bool = ok1 && pb.len <= |bytes|::MAX_PATH_BYTES && |bytes|::slice_eq(@pb.buf[0..pb.len], "platform/drivers/uart_16550");
+    let esc: bool = !|bytes|::normalize_rel_path("kernel/boot", "../../../outside", @mutable pb);
+    unk && eq1 && esc
+}
+
+machine test_omega_and_toml_and_json_scanners() -> bool
+reaches none
+terminates? {
+    // 1. build.omg scanner
+    mutable buf: [u8; 512];
+    let sample_omg: @[u8] = "// location: \"../ignored\"\nlet a = Source::Path { location: \"../real_a\" };\nlet b = path(\"../../real_b\");\nlet c = mypath(\"../ignored2\");\n";
+    let copied: bool = |bytes|::copy_into(@mutable buf[..], 0, sample_omg);
+    mutable deps: |omega_scan|::OmegaDepList;
+    |omega_scan|::extract_omega_deps(@mutable buf[..], sample_omg.length, @mutable deps);
+    let omg_ok: bool = copied && deps.count == 2
+        && deps.items[0].start <= 512 && deps.items[0].len <= 512 - deps.items[0].start
+        && |bytes|::slice_eq(@buf[deps.items[0].start..deps.items[0].start + deps.items[0].len], "../real_a")
+        && deps.items[1].start <= 512 && deps.items[1].len <= 512 - deps.items[1].start
+        && |bytes|::slice_eq(@buf[deps.items[1].start..deps.items[1].start + deps.items[1].len], "../../real_b");
+
+    // 2. Cargo.toml parser
+    let sample_ws: @[u8] = "[workspace]\nmembers = [\n  \"kernel/core\",\n  \"platform/contracts\",\n]\n[workspace.dependencies]\ncathedral-core = { path = \"kernel/core\" }\n";
+    mutable ws: |toml|::WorkspaceManifest;
+    |toml|::parse_workspace_cargo(sample_ws, @mutable ws);
+    let ws_ok: bool = ws.member_count == 2 && ws.dep_count == 1;
+
+    let sample_mem: @[u8] = "[package]\nname = \"demo\"\n[[bin]]\nname = \"demo\"\npath = \"main.rs\"\n[dependencies]\ncathedral-core.workspace = true\nopt = { workspace = true, optional = true }\n[build-dependencies]\nloc = { path = \"../local\" }\n";
+    mutable mem: |toml|::MemberManifest;
+    |toml|::parse_member_cargo(sample_mem, @mutable mem);
+    let mem_ok: bool = mem.has_name && mem.bin_count == 1 && mem.dep_count == 3;
+
+    // 3. JSON profile scanner
+    let sample_json: @[u8] = "{\"name\":\"Cathedral\",\"target\":\"x86_64\",\"boot_entry\":\"kernel/boot/uefi/main.rs\",\"user_programs\":{\"a\":{\"package\":\"p1\",\"entry\":\"e1\",\"target\":\"x86_64-unknown-none\"}},\"startup\":{\"initial\":{\"package\":\"p2\",\"entry\":\"e2\",\"target\":\"x86_64-unknown-none\"},\"programs\":[{\"folder\":true},{\"package\":\"p3\",\"entry\":\"e3\",\"target\":\"x86_64-unknown-none\"}]}}";
+    let sum: |json|::ProfileSummary = |json|::parse_profile_summary(sample_json);
+    mutable users: |json|::UserEntryList;
+    let uok: bool = |json|::extract_profile_users(sample_json, true, @mutable users);
+    let json_ok: bool = sum.ok && sum.name.present && uok && users.count == 3;
+
+    omg_ok && ws_ok && mem_ok && json_ok
+}
+
+public machine run_all() -> bool
+reaches none
+terminates? {
+    test_userspace_can_import_public_kernel_contracts()
+        && test_userspace_cannot_import_kernel_implementation_or_lookalike()
+        && test_contracts_cannot_hide_provider_dependencies()
+        && test_kernel_cannot_import_platform_protocols()
+        && test_existing_bootstrap_and_distribution_boundaries()
+        && test_stock_matrix_extensions_cannot_become_platform_dependencies()
+        && test_independent_omega_matrix_pieces()
+        && test_alternative_matrix_independent_of_stock_distribution()
+        && test_unknown_layer_and_norm()
+        && test_omega_and_toml_and_json_scanners()
+}
