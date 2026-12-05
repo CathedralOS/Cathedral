@@ -50,11 +50,18 @@ def verify(stream, output, serial, pressure=False):
     if "private persisted colors, revoked writes, staged-work death and sibling recovery passed" not in serial:
         raise RuntimeError("Missing integrated storage/recovery proof")
     position = [40, 40]
+    absolute = "absolute pointer ready" in serial
 
     def send(events):
         capture.command(stream, "input-send-event", {"events": events})
 
     def move(x, y):
+        if absolute:
+            width, height, _ = pointer_test.read_scanout(stream, output)
+            send([{"type": "abs", "data": {"axis": "x", "value": round(x * 32767 / (width - 1))}},
+                  {"type": "abs", "data": {"axis": "y", "value": round(y * 32767 / (height - 1))}}])
+            time.sleep(0.07)
+            return
         while position != [x, y]:
             dx = max(-70, min(70, x - position[0]))
             dy = max(-70, min(70, y - position[1]))

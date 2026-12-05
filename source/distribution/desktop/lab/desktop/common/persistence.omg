@@ -1,0 +1,179 @@
+// Lab storage provider supervision and synchronous replacement matching
+// session/persistence/{persistence,replacement,policy}.rs for not(shell).
+use {matrix}/matrix.omg;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use admission.omg;
+use control.omg;
+use protocol.omg;
+use provider.omg;
+
+public machine supervise(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> bool
+reaches none blocks? terminates? {
+    transition session.storage_watch.offline || !session.storage.active {
+        true -> (true),
+        _ -> blocks? check_provider(gate, session)
+    }
+
+    machine check_provider(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> bool
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, session.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? inspect_at(gate, session, value),
+            |time|::Tick::Failed { code } -> (false)
+        }
+    }
+
+    machine inspect_at(gate: @|kernel|::Gate, session: @mutable |admission|::Session, now: u64) -> bool
+    reaches none blocks? terminates? {
+        let mutable rec: [u64; 8];
+        let wst: u64 = |kernel|::Kernel::task_try_wait(gate, session.storage.child, @mutable rec);
+        let dead: bool = wst < |kernel|::ERROR_BASE;
+        transition {
+            dead -> blocks? replace_provider(gate, session, true),
+            wst == |kernel|::WOULD_BLOCK || wst == |kernel|::TIMED_OUT -> blocks? check_matrix_status(gate, session, now),
+            _ -> (false)
+        }
+    }
+
+    machine check_matrix_status(gate: @|kernel|::Gate, session: @mutable |admission|::Session, now: u64) -> bool
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [|matrix|::STORAGE_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let res: |control|::PacketResult = blocks? |control|::request(gate, @mutable session.matrix, session.clock, @req);
+        transition res {
+            |control|::PacketResult::Ok { words } -> blocks? handle_status(gate, session, now, words[0], words[1]),
+            |control|::PacketResult::Failed { code } -> (false)
+        }
+    }
+
+    machine handle_status(gate: @|kernel|::Gate, session: @mutable |admission|::Session, now: u64, st: u64, retired: u64) -> bool
+    reaches none blocks? terminates? {
+        transition {
+            st != 0u64 -> (false),
+            retired != 0u64 -> blocks? replace_provider(gate, session, false),
+            _ -> blocks? check_watchdog(gate, session, now)
+        }
+    }
+
+    machine check_watchdog(gate: @|kernel|::Gate, session: @mutable |admission|::Session, now: u64) -> bool
+    reaches none blocks? terminates? {
+        transition {
+            session.storage_watch.has_pending -> blocks? poll_pending(gate, session, now),
+            |time|::reached(now, session.storage_watch.next_probe) -> blocks? start_probe(gate, session, now),
+            _ -> (true)
+        }
+    }
+
+    machine poll_pending(gate: @|kernel|::Gate, session: @mutable |admission|::Session, now: u64) -> bool
+    reaches none blocks? terminates? {
+        let poll: |provider|::ReadyPoll = blocks? |provider|::poll_health(gate, session.clock, @mutable session.storage);
+        transition poll {
+            |provider|::ReadyPoll::Ready -> mark_healthy(session, now),
+            |provider|::ReadyPoll::Pending -> blocks? check_timeout(gate, session, now),
+            |provider|::ReadyPoll::Failed { code } -> blocks? replace_provider(gate, session, false)
+        }
+    }
+
+    machine check_timeout(gate: @|kernel|::Gate, session: @mutable |admission|::Session, now: u64) -> bool
+    reaches none blocks? terminates? {
+        transition |time|::reached(now, session.storage_watch.pending_deadline) {
+            true -> blocks? replace_provider(gate, session, false),
+            _ -> (true)
+        }
+    }
+
+    machine start_probe(gate: @|kernel|::Gate, session: @mutable |admission|::Session, now: u64) -> bool
+    reaches none blocks? terminates? {
+        let st: u64 = blocks? |provider|::begin_health(gate, @mutable session.storage);
+        session.storage_watch.has_pending = true;
+        session.storage_watch.pending_deadline = |time|::after(now, |protocol|::PROBE_TIMEOUT);
+        transition st == 0u64 {
+            true -> (true),
+            _ -> blocks? replace_provider(gate, session, false)
+        }
+    }
+
+    machine mark_healthy(session: @mutable |admission|::Session, now: u64) -> bool reaches none {
+        session.storage_watch.has_pending = false;
+        session.storage_watch.next_probe = |time|::after(now, |protocol|::PROBE_INTERVAL);
+        true
+    }
+
+    machine replace_provider(gate: @|kernel|::Gate, session: @mutable |admission|::Session, dead: bool) -> bool
+    reaches none blocks? terminates? {
+        blocks? |provider|::retire(gate, @mutable session.storage);
+        maybe_log_stalled(gate, dead);
+        let r0: bool = blocks? |control|::owner(gate, @mutable session.matrix, session.clock, [|matrix|::STORAGE_REVOKE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let r1: bool = blocks? |control|::owner(gate, @mutable session.matrix, session.clock, [|matrix|::STORAGE_REVOKE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition r0 && r1 {
+            true -> blocks? check_budget(gate, session),
+            _ -> (false)
+        }
+    }
+
+    machine maybe_log_stalled(gate: @|kernel|::Gate, dead: bool) reaches none {
+        transition !dead {
+            true -> log_stalled(gate),
+            _ -> done()
+        }
+        machine log_stalled(gate: @|kernel|::Gate) reaches none {
+            let msg: [u8; 66] = "Cathedral matrix desktop: stalled storage cancelled and collected\n";
+            |protocol|::write_line(gate, @msg[..]);
+        }
+        machine done() reaches none {}
+    }
+
+    machine check_budget(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> bool
+    reaches none blocks? terminates? {
+        session.storage_watch.has_pending = false;
+        transition session.storage_watch.offline || session.storage_watch.restarts >= |protocol|::MAX_RESTARTS {
+            true -> mark_offline(gate, session),
+            _ -> blocks? restart_and_regrant(gate, session)
+        }
+    }
+
+    machine mark_offline(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> bool reaches none {
+        session.storage_watch.offline = true;
+        let msg: [u8; 68] = "Cathedral matrix desktop: storage offline; restart budget exhausted\n";
+        |protocol|::write_line(gate, @msg[..]);
+        true
+    }
+
+    machine restart_and_regrant(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> bool
+    reaches none blocks? terminates? {
+        session.storage_watch.restarts = session.storage_watch.restarts + 1u64;
+        let st: u64 = blocks? |provider|::start(gate, session.clock, @mutable session.storage);
+        transition st == 0u64 {
+            true -> blocks? regrant(gate, session),
+            _ -> fail_replacement(gate, session)
+        }
+    }
+
+    machine regrant(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> bool
+    reaches none blocks? terminates? {
+        let g0: bool = blocks? |control|::owner(gate, @mutable session.matrix, session.clock, [|matrix|::STORAGE_GRANT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let g1: bool = blocks? |control|::owner(gate, @mutable session.matrix, session.clock, [|matrix|::STORAGE_GRANT, 1u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let gi: bool = blocks? |control|::owner(gate, @mutable session.matrix, session.clock, |protocol|::route([|matrix|::STORAGE_GRANT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64));
+        transition g0 && g1 && gi {
+            true -> finish_regrant(gate, session),
+            _ -> (false)
+        }
+    }
+
+    machine finish_regrant(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> bool reaches none {
+        let msg: [u8; 69] = "Cathedral matrix desktop: storage replaced; explicit grants restored\n";
+        |protocol|::write_line(gate, @msg[..]);
+        let tick: |time|::Tick = |time|::read(gate, session.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> mark_healthy(session, value),
+            |time|::Tick::Failed { code } -> (false)
+        }
+    }
+
+    machine fail_replacement(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> bool reaches none {
+        session.storage_watch.offline = true;
+        let msg: [u8; 62] = "Cathedral matrix desktop: storage offline; replacement failed\n";
+        |protocol|::write_line(gate, @msg[..]);
+        true
+    }
+}

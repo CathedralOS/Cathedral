@@ -19,7 +19,7 @@ import run as harness
 
 def exercise(stream, output, serial, mode):
     width, height, _ = pointer_test.read_scanout(stream, output)
-    font = bytes.fromhex((harness.REPO / 'source-rs/platform/libraries/bitmap-font/font.hex').read_text(encoding='utf-8'))
+    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text(encoding='utf-8'))
 
     def click(x, y):
         capture.command(stream, 'input-send-event', {'events': [

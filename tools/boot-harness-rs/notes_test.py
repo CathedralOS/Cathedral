@@ -11,7 +11,7 @@ SIBLING = 'private sibling note 2'
 
 def desktop(stream, output, serial, reboot, recovery=False):
     position = [40, 40]
-    font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source-rs/platform/libraries/bitmap-font/font.hex').read_text())
+    font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
     def send(events):
         capture.command(stream, 'input-send-event', {'events': events})

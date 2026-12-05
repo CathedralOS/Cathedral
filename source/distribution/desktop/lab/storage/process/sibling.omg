@@ -1,0 +1,171 @@
+// Sibling launch, import policy, close, and lifecycle probes matching
+// storage/probes.rs::sibling (lines 187-395).
+use {fixture}/main.omg as fix;
+use {imports}/types.omg as imp;
+use {matrix}/matrix.omg;
+use {runtime}/kernel.omg;
+use helpers.omg;
+
+const IMPORTS_MISSING: u64 = 0x494d0001u64;
+
+machine check_w1(res: |fix|::PacketResult, expected: u64) -> bool reaches none {
+    transition res {
+        |fix|::PacketResult::Ok { words } -> (words[0] == 0u64 && words[1] == expected),
+        |fix|::PacketResult::Failed { code } -> (false)
+    }
+}
+
+machine check_pkt(res: |fix|::PacketResult, expected: [u64; 8]) -> bool reaches none {
+    transition res {
+        |fix|::PacketResult::Ok { words } -> (|fix|::words_equal(@words, @expected)),
+        |fix|::PacketResult::Failed { code } -> (false)
+    }
+}
+
+machine check_nonzero(res: |fix|::PacketResult) -> bool reaches none {
+    transition res {
+        |fix|::PacketResult::Ok { words } -> (!|fix|::words_all_zero(@words)),
+        |fix|::PacketResult::Failed { code } -> (false)
+    }
+}
+
+public machine exercise(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+reaches none blocks? terminates? {
+    let cp: |helpers|::ReplyResult = blocks? |helpers|::copy_obj(gate, f, 3u64, 1u64, 1u64, 1u64);
+    let e0: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::BUSY);
+    let o1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let e1: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+    let o2: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::LAUNCH_POLICY, 0u64, 4u64, 4u64, 3u64, 0u64, 0u64, 0u64]);
+    let o3: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::LAUNCH_IMPORTS, 0u64, |imp|::INTERACTION, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let e2: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], IMPORTS_MISSING);
+    let e3: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|matrix|::LAUNCH_IMPORTS, 0u64, 3u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+    let all_imp: u64 = |imp|::INTERACTION | |imp|::STORAGE;
+    let o4: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::LAUNCH_IMPORTS, 0u64, all_imp, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let e4: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAUNCH, 9u64, |imp|::STORAGE, 0u64, 0u64, 0u64, 0u64, 0u64], IMPORTS_MISSING);
+    let unsupported: u64 = 0xffffffffffffffffu64 ^ |imp|::SUPPORTED;
+    let e5: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAUNCH, 9u64, unsupported, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::INVALID_ARGUMENT);
+    let e6: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAUNCH, 8u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::BAD_EXECUTABLE);
+    let e7: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAUNCH, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+    let o5: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::LAUNCH_POLICY, 0u64, 4u64, 4u64, 3u64, 0u64, 0u64, 1u64]);
+    let nomem: bool = blocks? fail_surfaces_3(gate, f, 3u64);
+    transition check_cp(cp) && e0 && o1 && e1 && o2 && o3 && e2 && e3 && o4 && e4 && e5 && e6 && e7 && o5 && nomem {
+        true -> blocks? part2(gate, f),
+        _ -> (false)
+    }
+
+    machine check_cp(res: |helpers|::ReplyResult) -> bool reaches none {
+        transition res {
+            |helpers|::ReplyResult::Ok { words } -> (words[1] == 9u64 && words[2] == 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine fail_surfaces_3(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, n: u64) -> bool
+    reaches none blocks? terminates? {
+        transition n == 0u64 {
+            true -> (true),
+            _ -> blocks? step_fs(gate, f, n)
+        }
+    }
+
+    machine step_fs(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, n: u64) -> bool
+    requires n > 0u64
+    reaches none blocks? terminates? {
+        let a: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::NO_MEMORY);
+        let b: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|matrix|::LAUNCH_STATUS, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+        transition a && b {
+            true -> blocks? fail_surfaces_3(gate, f, n - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine part2(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+    reaches none blocks? terminates? {
+        let p_sib: [u8; 13] = "sibling state";
+        let o1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::LAUNCH_POLICY, 0u64, 4u64, 4u64, 3u64, 0u64, 0u64, 0u64]);
+        let l1: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let s1: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|matrix|::LAUNCH_STATUS, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let d1: bool = blocks? |helpers|::expect_query_err(gate, f, 1u64, [|matrix|::LAUNCH_STATUS, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+        let r1: |helpers|::ReplyResult = blocks? |helpers|::realm(gate, f, 1u64);
+        let pub1: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 1u64, 0u64, 0u64, @p_sib[..]);
+        let e1: bool = blocks? |helpers|::expect_text_err(gate, f, 1u64, 8u64, |kernel|::DENIED);
+        let list3: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 3u64);
+        let det1: bool = blocks? |fix|::owner(gate, f, 3u64, [|fix|::DETACHED_PROBE, |fix|::CLOSE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let last1: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAST_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let s1b: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|matrix|::LAUNCH_STATUS, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition o1 && check_pkt(l1, [0u64, 0u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+            && check_w1(s1, |matrix|::LAUNCH_RUNNING) && d1 && check_realm9(r1)
+            && check_pub10(pub1) && e1 && check_list3_89(list3)
+            && det1 && check_pkt(last1, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+            && check_w1(s1b, |matrix|::LAUNCH_STOPPED) {
+            true -> blocks? part3(gate, f),
+            _ -> (false)
+        }
+    }
+
+    machine check_realm9(r: |helpers|::ReplyResult) -> bool reaches none {
+        transition r { |helpers|::ReplyResult::Ok { words } -> (words[2] == 9u64), _ -> (false) }
+    }
+
+    machine check_pub10(r: |helpers|::ReplyResult) -> bool reaches none {
+        transition r { |helpers|::ReplyResult::Ok { words } -> (words[1] == 10u64 && words[2] == 1u64), _ -> (false) }
+    }
+
+    machine check_list3_89(r: |helpers|::ReplyResult) -> bool reaches none {
+        transition r { |helpers|::ReplyResult::Ok { words } -> (words[1] == 2u64 && words[2] == 8u64 && words[3] == 9u64), _ -> (false) }
+    }
+
+    machine part3(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+    reaches none blocks? terminates? {
+        let l2: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let d1: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|matrix|::LAUNCH_STATUS, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+        let s2a: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|matrix|::LAUNCH_STATUS, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let o1: bool = blocks? |fix|::owner(gate, f, 1u64, [|fix|::DROP_CONTROL_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let b1: bool = blocks? |helpers|::expect_query_err(gate, f, 1u64, [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::BUSY);
+        let o2: bool = blocks? |fix|::owner(gate, f, 3u64, [|fix|::DETACHED_PROBE, |fix|::CLOSE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let b2: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAST_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::BUSY);
+        let s2b: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|matrix|::LAUNCH_STATUS, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let st1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let l3: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let o3: bool = blocks? |fix|::owner(gate, f, 1u64, [|fix|::DROP_LOSS_REPLY_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let o4: bool = blocks? |fix|::owner(gate, f, 3u64, [|fix|::DETACHED_PROBE, |fix|::CLOSE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let b3: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAST_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::BUSY);
+        let s3: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|matrix|::LAUNCH_STATUS, 3u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let b4: bool = blocks? |helpers|::expect_query_err(gate, f, 1u64, [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::BUSY);
+        let st2: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition check_pkt(l2, [0u64, 0u64, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+            && d1 && check_w1(s2a, |matrix|::LAUNCH_RUNNING) && o1 && b1 && o2 && b2
+            && check_w1(s2b, |matrix|::LAUNCH_RUNNING) && st1
+            && check_pkt(l3, [0u64, 0u64, 3u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+            && o3 && o4 && b3 && check_w1(s3, |matrix|::LAUNCH_RUNNING) && b4 && st2 {
+            true -> blocks? part4(gate, f),
+            _ -> (false)
+        }
+    }
+
+    machine part4(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+    reaches none blocks? terminates? {
+        let l4: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let o1: bool = blocks? |fix|::owner(gate, f, 1u64, [|fix|::LOSS_PROBE, 0u64, 150u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let o2: bool = blocks? |fix|::owner(gate, f, 3u64, [|fix|::DETACHED_PROBE, |fix|::CLOSE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let st1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let last1: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAST_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let l5: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let o3: bool = blocks? |fix|::owner(gate, f, 1u64, [|fix|::EXIT_ON_LOSS_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let nz: |fix|::PacketResult = blocks? |fix|::query(gate, f, 0u64, [|matrix|::LOSS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let s5a: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|matrix|::LAUNCH_STATUS, 5u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let rp: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::RUN_PAGES, 0u64, 4u64, 4u64, 0u64, 0u64, 0u64, 0u64]);
+        let ro: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::RUN_OBJECT, 0u64, 9u64, 9u64, 0u64, 3u64, 0u64, 0u64]);
+        let s5b: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|matrix|::LAUNCH_STATUS, 5u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let d1: bool = blocks? |helpers|::expect_query_err(gate, f, 1u64, [|matrix|::LAUNCH_STATUS, 5u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+        let st2: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let pc1: bool = blocks? |helpers|::expect_query_err(gate, f, 1u64, [|matrix|::STORAGE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::PEER_CLOSED);
+        let o4: bool = blocks? |fix|::owner(gate, f, 3u64, [|fix|::DETACHED_PROBE, |fix|::CLOSE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let pc2: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAST_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::PEER_CLOSED);
+        check_pkt(l4, [0u64, 0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+            && o1 && o2 && st1 && check_pkt(last1, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+            && check_pkt(l5, [0u64, 0u64, 5u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+            && o3 && check_nonzero(nz) && check_w1(s5a, |matrix|::LAUNCH_EXITED)
+            && rp && ro && check_w1(s5b, |matrix|::LAUNCH_EXITED) && d1 && st2 && pc1 && o4 && pc2
+    }
+}

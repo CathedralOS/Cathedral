@@ -170,7 +170,7 @@ def verify(stream, output, serial, pressure=False):
 def snapshot(stream, output, values, selections, markers, physical, synthetic, status="READY", focus="NONE", pressure=False):
     width, height = 1024, 768
     expected = bytearray(bytes.fromhex("101827") * width * height)
-    font = (Path(__file__).resolve().parents[2] / "source-rs/platform/libraries/bitmap-font/font.hex").read_text().splitlines()
+    font = (Path(__file__).resolve().parents[2] / "source/platform/libraries/bitmap-font/font.hex").read_text().splitlines()
     def put(x, y, color):
         if 0 <= x < width and 0 <= y < height:
             offset = (y * width + x) * 3

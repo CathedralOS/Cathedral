@@ -9,7 +9,7 @@ import capture
 
 
 def exercise(stream, output, click, point, scan, width, height, reboot, timings, nested_depth=3):
-    font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source-rs/platform/libraries/bitmap-font/font.hex').read_text())
+    font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
     def pixel(w, data, x, y):
         return data[(y*w+x)*3:(y*w+x+1)*3]

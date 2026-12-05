@@ -13,17 +13,13 @@ The [UI library](../omega-ui/README.md#build) has its own `canonical-compiler`
 home.
 
 ```powershell
-python tools/omega-component/build.py source/distribution/applications/colors/bridge/native
-cd source-rs
-cargo test --locked -p cathedral-colors --lib
-cd ..
 python -m unittest discover -s tools/omega-component -p "test_*.py"
 python tools/boot-harness-rs/desktop_test.py --trace-storage
 python tools/boot-harness-rs/desktop_test.py --nested-desktop --nested-depth 4 --trace-storage
 ```
 
-Cargo invokes this through the apps' build scripts, including Background's
-`bridge/native` consumer; F5 needs no extra preparation
+Cargo invokes this through build scripts that still wrap an Omega component
+(`cathedral-stock-matrix`'s `bridge/native` policy consumer); F5 needs no extra preparation
 after the compiler has been built. Output is under `build/omega-component/`,
 with compiler/source fingerprints, ELF hash, entry offset and packaged byte
 hashes in `receipt.json`. Cache hits verify every packaged artifact. Concurrent

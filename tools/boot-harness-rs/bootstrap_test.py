@@ -53,7 +53,7 @@ def exercise(stream, folder, stage, mode, repeat, dynamic_tasks):
         assert text.count('shared root control ready') == (2 if stage == 'input' else 0), text
         assert 'storage startup attempt' not in text and 'bootstrap accepted' not in text
         if stage != 'display':
-            font = bytes.fromhex((harness.WORKSPACE / 'platform/libraries/bitmap-font/font.hex').read_text())
+            font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
             width, height, data = pointer_test.read_scanout(stream, folder)
             for title, y in [('COULD NOT START', height // 2 - 24), ('PLEASE RESTART', height // 2 + 12)]:
                 x = (width - len(title) * 12) // 2

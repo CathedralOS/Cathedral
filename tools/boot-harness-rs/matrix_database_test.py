@@ -117,19 +117,21 @@ def run(args):
         capture.run(command, output, args.timeout, flags, ready_marker='Cathedral matrix desktop: ready',
                     verify=lambda stream, output, serial: notes_test.desktop(stream, output, serial, boot == 2, args.notes_recovery) if args.notes else desktop(stream, output, serial, boot == 2))
         serial = (output / 'serial.log').read_text(encoding='utf-8', errors='replace')
-        expected_providers = 4 if args.recovery and boot == 1 else 2 if args.notes_recovery and boot == 1 else 1
+        expected_providers = 5 if args.recovery and boot == 1 else 2 if args.notes_recovery and boot == 1 else 1
         assert serial.count('shared storage control established') == expected_providers, serial
-        # The recovery peer establishes control before painting, even on cold
-        # boot where it is immediately stopped after its startup check.
-        assert serial.count('brokered startup and input wake ready') == 1, serial
-        expected_children = 4 if args.recovery else 3
+        # Boot 1 of recovery consumes the shared source endpoint during storage
+        # stall proofs, then retires and rebuilds a fresh tree before handing an
+        # untouched source to physical input (matching matrix_desktop_test.py).
+        expected_trees = 2 if args.recovery and boot == 1 else 1
+        assert serial.count('brokered startup and input wake ready') == expected_trees, serial
+        expected_children = 7 if args.recovery and boot == 1 else 4 if args.recovery else 3
         assert serial.count('shared child control ready') == expected_children, serial
         if not args.notes:
-            expected_colors = 3 if args.recovery else 2
+            expected_colors = 5 if args.recovery and boot == 1 else 3 if args.recovery else 2
             assert serial.count('Colors probe: shared interaction and storage ready') == expected_colors, serial
             assert serial.count('Colors probe: notification input wake ready') == expected_colors, serial
         for marker in ('shared root control ready', 'shared bootstrap display ready'):
-            assert serial.count(marker) == 1, (marker, serial)
+            assert serial.count(marker) == expected_trees, (marker, serial)
         for name in ('serial.log', 'qemu.log', 'display.png'):
             shutil.copyfile(output / name, output / f'boot-{boot}-{name}')
         if args.recovery or args.notes:
@@ -157,8 +159,7 @@ def run(args):
         print(result.stdout, end='')
     sources = [profile, Path(__file__), HERE / 'notes_test.py', HERE / 'storage_timing.py', HERE / 'database_image.py', ROOT / 'source-rs/Cargo.lock',
                *(ROOT / 'source/distribution/applications/notes').rglob('*.omg'),
-               *(ROOT / 'source-rs/distribution/desktop/session').rglob('*.rs'),
-               *(ROOT / 'source-rs/distribution/desktop/lab').rglob('*.rs'),
+               *(ROOT / 'source/distribution/desktop/lab').rglob('*.omg'),
                *(ROOT / 'source-rs/distribution/matrix/service').rglob('*.rs'),
                *(ROOT / 'source-rs/distribution/matrix/contracts').rglob('*.rs'),
                *(ROOT / 'source-rs/platform/libraries/matrix/world').rglob('*.rs'),

@@ -38,7 +38,7 @@ Add `--trace-storage` for opt-in timing. `python tools/boot-harness-rs/matrix_da
 
 `python tools/boot-harness-rs/volume_test.py --release` runs the [volume transport proof](../../source-rs/platform/libraries/storage-volume/CHARTER.md) via [profiles/volume.json](profiles/volume.json) across four boots (byte I/O/flush, cold reopen, damaged envelope), keeping artifacts in `build/boot-harness-rs/volume/` (omit `--release` for debug). This tests the volume envelope and block boundary while guest redb stays pending.
 
-`python tools/boot-harness-rs/run.py --matrix-storage-test --release` runs [profiles/matrix-storage.json](profiles/matrix-storage.json) from [storage/storage.rs](../../source-rs/distribution/desktop/storage/storage.rs) on a private reset disk (`build/boot-harness-rs/matrix-storage-test/test-storage.raw`) to test two-level catalog delegation, stale binding refusal, revocation, and tree/provider replacement.
+`python tools/boot-harness-rs/run.py --matrix-storage-test --release` runs [profiles/matrix-storage.json](profiles/matrix-storage.json) from [storage/process/main.omg](../../source/distribution/desktop/lab/storage/process/main.omg) on a private reset disk (`build/boot-harness-rs/matrix-storage-test/test-storage.raw`) to test two-level catalog delegation, stale binding refusal, revocation, and tree/provider replacement.
 
 `source-rs/distribution/profile.json` picks the boot package, target, and user ELFs while keeping kernel code in `kernel/` and UART in `platform/drivers/`. Normal boots build `startup.initial`, `startup.launches`, and the catalog; the kernel spawns `distribution/desktop`, which starts providers and recursive matrices. Kernel fixtures compile only with `--smoke`. `--kernel-only --smoke` tests kernel and raw-user paths without services; `--kernel-only` boots only the kernel; `--profile tools/boot-harness-rs/profiles/minimal.json` boots a bare hello task.
 
@@ -75,7 +75,7 @@ Startup skips destructive probes unless `--startup-probes` is passed. Session te
 
 ## Recursive matrix boundary profile
 
-`python tools/boot-harness-rs/run.py --matrix-test --timeout 60` runs [profiles/matrix.json](profiles/matrix.json) (headless, add `--release` for optimized): two matrix instances and two leaf apps checking local views, clamped capture, attenuated keys, ancestor revoke, resize, and replacement ([guide](../../source-rs/distribution/desktop/README.md)).
+`python tools/boot-harness-rs/run.py --matrix-test --timeout 60` runs [profiles/matrix.json](profiles/matrix.json) (headless, add `--release` for optimized): two matrix instances and two leaf apps checking local views, clamped capture, attenuated keys, ancestor revoke, resize, and replacement ([matrix lab](../../source/distribution/desktop/lab/matrix/process/main.omg)).
 
 ## CPU turn sharing and measured ceilings
 

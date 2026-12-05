@@ -20,7 +20,7 @@ import run as harness
 
 
 def exercise(depths, output, click, key, scan, width, height, reboot):
-    font = bytes.fromhex((harness.WORKSPACE/'platform/libraries/bitmap-font/font.hex').read_text())
+    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
     def pixel(w, data, x, y):
         return data[(y*w+x)*3:(y*w+x+1)*3]
     def text(w, data, x, y, value):

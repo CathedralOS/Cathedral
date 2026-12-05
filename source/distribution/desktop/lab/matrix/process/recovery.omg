@@ -1,0 +1,138 @@
+// Ancestor revoke/resize and replacement checks matching scenario/recovery.rs.
+use {fixture}/main.omg as fix;
+use {input}/input.omg as inp;
+use {matrix}/matrix.omg;
+use {runtime}/kernel.omg;
+use checks.omg;
+use helpers.omg;
+
+public machine exercise(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+reaches none blocks? terminates? {
+    let vres: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
+    transition vres {
+        |fix|::PacketResult::Ok { words } -> blocks? part1(gate, f, words[1]),
+        |fix|::PacketResult::Failed { code } -> (false)
+    }
+
+    machine part1(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, old: u64) -> bool
+    reaches none blocks? terminates? {
+        let p1: bool = blocks? |helpers|::pointer(gate, f, 115u64, 127u64, 1u64);
+        let r1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::REVOKE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let d1: bool = blocks? |helpers|::expect_error(gate, f, 2u64, [|matrix|::VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+        let d2: bool = blocks? expect_next_err(gate, f, old, |kernel|::DENIED);
+        let r2: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::PLACE, 0u64, 100u64, 100u64, 40u64, 30u64, |matrix|::KEY_MASK, 0u64]);
+        let d3: bool = blocks? |helpers|::expect_error(gate, f, 2u64, [|matrix|::VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+        let enter_mask: u64 = 1u64 << ((|inp|::ENTER as u64) - 1u64);
+        let r3: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::PLACE, 0u64, 10u64, 20u64, 60u64, 40u64, enter_mask, 0u64]);
+        transition p1 && r1 && d1 && d2 && r2 && d3 && r3 {
+            true -> blocks? part2(gate, f, old),
+            _ -> (false)
+        }
+    }
+
+    machine expect_next_err(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, expected_code: u64) -> bool
+    reaches none blocks? terminates? {
+        let exp: [u64; 8] = |matrix|::error(expected_code);
+        let res: |fix|::PacketResult = blocks? |helpers|::next_event(gate, f, 2u64, epoch);
+        transition res {
+            |fix|::PacketResult::Ok { words } -> (|fix|::words_equal(@words, @exp)),
+            |fix|::PacketResult::Failed { code } -> (false)
+        }
+    }
+
+    machine part2(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, old: u64) -> bool
+    reaches none blocks? terminates? {
+        let rres: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
+        transition rres {
+            |fix|::PacketResult::Ok { words } -> blocks? check_resized(gate, f, old, words),
+            |fix|::PacketResult::Failed { code } -> (false)
+        }
+    }
+
+    machine check_resized(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, old: u64, resized: [u64; 8]) -> bool
+    reaches none blocks? terminates? {
+        let ok0: bool = resized[2] == 30u64 && resized[3] == 10u64;
+        let d1: bool = blocks? expect_next_err(gate, f, old, |kernel|::DENIED);
+        let n1: bool = blocks? |helpers|::expect_next_kind(gate, f, 2u64, resized[1], |matrix|::NONE);
+        let p1: bool = blocks? |helpers|::pointer(gate, f, 799u64, 599u64, 0u64);
+        let p2: bool = blocks? |helpers|::pointer(gate, f, 115u64, 127u64, 1u64);
+        let ev1: |fix|::PacketResult = blocks? |helpers|::next_event(gate, f, 2u64, resized[1]);
+        let ev1_ok: bool = check_ev1(ev1);
+        let p3: bool = blocks? |helpers|::pointer(gate, f, 115u64, 127u64, 0u64);
+        let n2: bool = blocks? |helpers|::expect_next_kind(gate, f, 2u64, resized[1], |matrix|::POINTER);
+        transition ok0 && d1 && n1 && p1 && p2 && ev1_ok && p3 && n2 {
+            true -> blocks? part3(gate, f),
+            _ -> (false)
+        }
+    }
+
+    machine check_ev1(res: |fix|::PacketResult) -> bool reaches none {
+        transition res {
+            |fix|::PacketResult::Ok { words } -> (words[2] == |matrix|::POINTER && words[3] == 5u64 && words[4] == 7u64 && words[5] == 1u64 && words[6] == 1u64 && words[7] == 1u64),
+            |fix|::PacketResult::Failed { code } -> (false)
+        }
+    }
+
+    machine part3(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+    reaches none blocks? terminates? {
+        let sres: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 3u64);
+        transition sres {
+            |fix|::PacketResult::Ok { words } -> blocks? stop_and_replace(gate, f, words),
+            |fix|::PacketResult::Failed { code } -> (false)
+        }
+    }
+
+    machine stop_and_replace(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, sibling: [u64; 8]) -> bool
+    reaches none blocks? terminates? {
+        let o1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let e1: bool = blocks? |helpers|::expect_error(gate, f, 1u64, [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::PEER_CLOSED);
+        let a1: bool = blocks? |fix|::admit_inner(gate, f);
+        let o2: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let e2: bool = blocks? |helpers|::expect_error(gate, f, 2u64, [|matrix|::VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+        let s2: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 3u64);
+        let s2_ok: bool = match_pkt(s2, sibling);
+        let l1: bool = blocks? |helpers|::layout(gate, f);
+        let v2: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
+        let v2_ok: bool = check_w2(v2, 60u64);
+        let s3: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 3u64);
+        let s3_ok: bool = sibling[0] == 0u64 && check_w0(s3, 0u64);
+        let p1: bool = blocks? |helpers|::pointer(gate, f, 799u64, 599u64, 0u64);
+        let inp_ok: bool = blocks? |checks|::input(gate, f);
+        transition o1 && e1 && a1 && o2 && e2 && s2_ok && l1 && v2_ok && s3_ok && p1 && inp_ok {
+            true -> blocks? part4_exit_probe(gate, f),
+            _ -> (false)
+        }
+    }
+
+    machine part4_exit_probe(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+    reaches none blocks? terminates? {
+        let e1: bool = blocks? |helpers|::expect_error(gate, f, 2u64, [|fix|::EXIT_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::PEER_CLOSED);
+        let o1: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let o2: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::SPAWN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let l1: bool = blocks? |helpers|::layout(gate, f);
+        let v2: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
+        let v3: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 3u64);
+        e1 && o1 && o2 && l1 && check_w0(v2, 0u64) && check_w0(v3, 0u64)
+    }
+
+    machine match_pkt(res: |fix|::PacketResult, expected: [u64; 8]) -> bool reaches none {
+        transition res {
+            |fix|::PacketResult::Ok { words } -> (|fix|::words_equal(@words, @expected)),
+            |fix|::PacketResult::Failed { code } -> (false)
+        }
+    }
+
+    machine check_w2(res: |fix|::PacketResult, expected: u64) -> bool reaches none {
+        transition res {
+            |fix|::PacketResult::Ok { words } -> (words[2] == expected),
+            |fix|::PacketResult::Failed { code } -> (false)
+        }
+    }
+
+    machine check_w0(res: |fix|::PacketResult, expected: u64) -> bool reaches none {
+        transition res {
+            |fix|::PacketResult::Ok { words } -> (words[0] == expected),
+            |fix|::PacketResult::Failed { code } -> (false)
+        }
+    }
+}

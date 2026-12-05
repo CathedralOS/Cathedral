@@ -29,7 +29,7 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
     position = [40, 40]
     motion_step = 0
     timings = desktop_timing.Timings(output, reboot)
-    font = bytes.fromhex((ROOT / 'source-rs/platform/libraries/bitmap-font/font.hex').read_text())
+    font = bytes.fromhex((ROOT / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
     def send(events):
         capture.command(stream, 'input-send-event', {'events': events})

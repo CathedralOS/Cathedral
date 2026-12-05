@@ -34,7 +34,7 @@ def expected_scene(placements=((80, "e96f6f", "APP ONE"), (400, "79c99e", "APP T
         for row in range(y, y + h):
             start = (row * width + x) * 3
             expected[start:start + w * 3] = bytes.fromhex(rgb) * w
-    font = (Path(__file__).resolve().parents[2] / "source-rs/platform/libraries/bitmap-font/font.hex").read_text().splitlines()
+    font = (Path(__file__).resolve().parents[2] / "source/platform/libraries/bitmap-font/font.hex").read_text().splitlines()
     for x, color, title in placements:
         rect(x, 160, 256, 200, color)
         # Independent intersection of the two nested groups: 64 by 56, not 96 by 96.

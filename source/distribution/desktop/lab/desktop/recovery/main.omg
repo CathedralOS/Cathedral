@@ -1,0 +1,439 @@
+// Distribution-owned database recovery exercise matching lab/database_recovery.rs.
+// Opens the dedicated shared source endpoint so pointer/key interaction with the
+// volatile nested peer runs independently while root storage is stalled, then
+// retires and rebuilds a fresh tree before handing an untouched source to input.
+use {omega}/language/core/numeric_policy/numeric_policy.omg;
+use {common}/admission.omg;
+use {common}/control.omg;
+use {common}/persistence.omg;
+use {common}/protocol.omg;
+use {common}/provider.omg;
+use {common}/setup.omg;
+use {input}/input.omg as inp;
+use {matrix}/matrix.omg;
+use {runtime}/connection/call.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/entry.omg;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+
+data Source {
+    peer: |conn|::Peer;
+}
+
+public ProgramProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64
+    reaches none blocks? terminates? {
+        blocks? run_recovery(gate)
+    }
+}
+
+machine run_recovery(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition clock < |kernel|::ERROR_BASE {
+        true -> blocks? start_and_exercise(gate, clock),
+        _ -> (1u64)
+    }
+
+    machine start_and_exercise(gate: @|kernel|::Gate, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        let cfg: |protocol|::LabConfig = |protocol|::LabConfig { notes: false, notes_probes: false, database_probes: true };
+        let mutable session: |admission|::Session;
+        let ok1: bool = blocks? |setup|::setup_plain(gate, clock, @cfg, @mutable session);
+        transition ok1 {
+            true -> blocks? do_exercise(gate, clock, @mutable session),
+            _ -> (2u64)
+        }
+    }
+
+    machine do_exercise(gate: @|kernel|::Gate, clock: u64, session: @mutable |admission|::Session) -> u64
+    reaches none blocks? terminates? {
+        let code: u64 = blocks? exercise(gate, session);
+        transition code == 0u64 {
+            true -> blocks? maybe_rebuild_for_input(gate, clock, session),
+            _ -> (code)
+        }
+    }
+
+    machine maybe_rebuild_for_input(gate: @|kernel|::Gate, clock: u64, session: @mutable |admission|::Session) -> u64
+    reaches none blocks? terminates? {
+        transition !session.has_source {
+            true -> blocks? rebuild_tree(gate, clock, session),
+            _ -> blocks? |setup|::finish_and_supervise(gate, session)
+        }
+    }
+
+    machine rebuild_tree(gate: @|kernel|::Gate, clock: u64, session: @mutable |admission|::Session) -> u64
+    reaches none blocks? terminates? {
+        blocks? |admission|::stop_session(gate, session);
+        let plain_cfg: |protocol|::LabConfig = |protocol|::LabConfig { notes: false, notes_probes: false, database_probes: false };
+        let ok: bool = blocks? |setup|::setup_plain(gate, clock, @plain_cfg, session);
+        transition ok {
+            true -> blocks? |setup|::finish_and_supervise(gate, session),
+            _ -> (44u64)
+        }
+    }
+}
+
+machine source_request(gate: @|kernel|::Gate, src: @mutable Source, clock: u64, req: [u64; 8]) -> |control|::PacketResult
+reaches none blocks? terminates? {
+    let reply: |call|::CallReply = blocks? |call|::exchange(gate, @mutable src.peer, clock, @req);
+    transition reply {
+        |call|::CallReply::Received { frame, notification } -> check_plain(gate, frame, notification),
+        |call|::CallReply::Object { frame, object } -> blocks? drop_obj(gate, object),
+        |call|::CallReply::Endpoint { frame, endpoint } -> close_ep(gate, endpoint),
+        |call|::CallReply::Failed { code } -> (|control|::PacketResult::Failed { code: code })
+    }
+    machine check_plain(gate: @|kernel|::Gate, frame: |conn|::Frame, notification: u64) -> |control|::PacketResult reaches none {
+        transition notification == 0u64 && frame.bytes == 64u64 {
+            true -> (|control|::PacketResult::Ok { words: frame.payload }),
+            _ -> drop_notify(gate, notification)
+        }
+    }
+    machine drop_notify(gate: @|kernel|::Gate, notification: u64) -> |control|::PacketResult reaches none {
+        let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
+        |control|::PacketResult::Failed { code: |kernel|::IO_ERROR }
+    }
+    machine drop_obj(gate: @|kernel|::Gate, object: u64) -> |control|::PacketResult reaches none blocks? {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+        |control|::PacketResult::Failed { code: |kernel|::IO_ERROR }
+    }
+    machine close_ep(gate: @|kernel|::Gate, endpoint: u64) -> |control|::PacketResult reaches none {
+        let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+        |control|::PacketResult::Failed { code: |kernel|::IO_ERROR }
+    }
+}
+
+machine open_source(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source) -> bool
+reaches none blocks? terminates? {
+    transition session.has_source {
+        true -> blocks? do_open(gate, session, src),
+        _ -> (false)
+    }
+
+    machine do_open(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source) -> bool
+    reaches none blocks? terminates? {
+        let send: u64 = session.source_send;
+        let recv: u64 = session.source_recv;
+        session.has_source = false;
+        session.source_send = 0u64;
+        session.source_recv = 0u64;
+        |control|::reset_peer(@mutable src.peer);
+        let tick: |time|::Tick = |time|::read(gate, session.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? do_connect(gate, src, send, recv, |time|::after(value, 300u64)),
+            |time|::Tick::Failed { code } -> (false)
+        }
+    }
+
+    machine do_connect(gate: @|kernel|::Gate, src: @mutable Source, send: u64, recv: u64, deadline: u64) -> bool
+    reaches none blocks? terminates? {
+        let st: u64 = blocks? |conn|::connect(gate, @mutable src.peer, send, recv, deadline);
+        st == 0u64
+    }
+}
+
+machine src_ok(gate: @|kernel|::Gate, src: @mutable Source, clock: u64, req: [u64; 8]) -> bool
+reaches none blocks? terminates? {
+    let r: |control|::PacketResult = blocks? source_request(gate, src, clock, req);
+    transition r {
+        |control|::PacketResult::Ok { words } -> (words[0] == 0u64),
+        |control|::PacketResult::Failed { code } -> (false)
+    }
+}
+
+machine peer_health(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> |control|::PacketResult
+reaches none blocks? terminates? {
+    let inner_req: [u64; 8] = |protocol|::route([|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 1u64);
+    blocks? |setup|::inner_call(gate, @mutable session.matrix, session.clock, inner_req)
+}
+
+machine interact_peer(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source) -> u64
+reaches none blocks? terminates? {
+    let before: |control|::PacketResult = blocks? peer_health(gate, session);
+    transition before {
+        |control|::PacketResult::Ok { words } -> blocks? drive_peer(gate, session, src, words[4], words[6]),
+        |control|::PacketResult::Failed { code } -> (101u64)
+    }
+
+    machine drive_peer(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source, prev_alt: u64, prev_ptrs: u64) -> u64
+    reaches none blocks? terminates? {
+        let p1: bool = blocks? src_ok(gate, src, session.clock, [|matrix|::POINTER_SOURCE, 170u64, 330u64, 1u64, 0u64, 0u64, 0u64, 0u64]);
+        let p2: bool = blocks? src_ok(gate, src, session.clock, [|matrix|::POINTER_SOURCE, 170u64, 330u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let k1: bool = blocks? src_ok(gate, src, session.clock, [|matrix|::KEY_SOURCE, |inp|::ENTER as u64, |inp|::PRESS as u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let k2: bool = blocks? src_ok(gate, src, session.clock, [|matrix|::KEY_SOURCE, |inp|::ENTER as u64, |inp|::RELEASE as u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition {
+            !p1 -> (102u64),
+            !p2 -> (103u64),
+            !k1 -> (104u64),
+            !k2 -> (105u64),
+            _ -> blocks? wait_and_check(gate, session, prev_alt, prev_ptrs)
+        }
+    }
+
+    machine wait_and_check(gate: @|kernel|::Gate, session: @mutable |admission|::Session, prev_alt: u64, prev_ptrs: u64) -> u64
+    reaches none blocks? terminates? {
+        let expected_color: u64 = pick_color(prev_alt == 0u64);
+        let px: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 320u64, expected_color);
+        let after: |control|::PacketResult = blocks? peer_health(gate, session);
+        transition {
+            !px -> (106u64),
+            !check_after(after, prev_alt, prev_ptrs) -> (107u64),
+            _ -> (0u64)
+        }
+    }
+
+    machine pick_color(was_zero: bool) -> u64 reaches none {
+        transition was_zero { true -> (|protocol|::ALTERNATE), _ -> (|protocol|::RIGHT) }
+    }
+
+    machine check_after(res: |control|::PacketResult, prev_alt: u64, prev_ptrs: u64) -> bool reaches none {
+        let want_alt: u64 = pick_alt(prev_alt == 0u64);
+        transition res {
+            |control|::PacketResult::Ok { words } -> (words[4] == want_alt && words[6] > prev_ptrs),
+            |control|::PacketResult::Failed { code } -> (false)
+        }
+    }
+
+    machine pick_alt(was_zero: bool) -> u64 reaches none {
+        transition was_zero { true -> (1u64), _ -> (0u64) }
+    }
+}
+
+machine app_status(gate: @|kernel|::Gate, session: @mutable |admission|::Session, nested: bool, op: u64) -> u64
+reaches none blocks? terminates? {
+    let r: |control|::PacketResult = blocks? |setup|::app_call(gate, @mutable session.matrix, session.clock, nested, op);
+    transition r {
+        |control|::PacketResult::Ok { words } -> (words[0]),
+        |control|::PacketResult::Failed { code } -> (|kernel|::IO_ERROR)
+    }
+}
+
+machine retire_storage(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> bool
+reaches none blocks? terminates? {
+    let c: u64 = blocks? |task|::cancel(gate, session.storage.child);
+    let r13: u64 = blocks? app_status(gate, session, true, 13u64);
+    let rev0: bool = blocks? |control|::owner(gate, @mutable session.matrix, session.clock, [|matrix|::STORAGE_REVOKE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let rev1: bool = blocks? |control|::owner(gate, @mutable session.matrix, session.clock, [|matrix|::STORAGE_REVOKE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    c == 0u64 && r13 != 0u64 && rev0 && rev1
+}
+
+machine restart_storage(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> bool
+reaches none blocks? terminates? {
+    let sup: bool = blocks? |persistence|::supervise(gate, session);
+    let r0: u64 = blocks? app_status(gate, session, true, 7u64);
+    let r1: u64 = blocks? app_status(gate, session, false, 7u64);
+    sup && r0 == 0u64 && r1 == 0u64
+}
+
+machine exercise(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> u64
+reaches none blocks? terminates? {
+    transition !session.database_fresh {
+        true -> blocks? stop_not_fresh(gate, session),
+        _ -> blocks? fresh_with_source(gate, session)
+    }
+
+    machine stop_not_fresh(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> u64
+    reaches none blocks? terminates? {
+        transition blocks? |setup|::stalls_peer_stop(gate, session) {
+            true -> (0u64),
+            _ -> (30u64)
+        }
+    }
+
+    machine fresh_with_source(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> u64
+    reaches none blocks? terminates? {
+        let mutable src: Source;
+        let opened: bool = blocks? open_source(gate, session, @mutable src);
+        transition opened {
+            true -> blocks? run_fresh(gate, session, @mutable src),
+            _ -> (29u64)
+        }
+    }
+
+    machine run_fresh(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source) -> u64
+    reaches none blocks? terminates? {
+        let code: u64 = blocks? fresh_exercise(gate, session, src);
+        let ignored: u64 = blocks? |conn|::close(gate, @mutable src.peer);
+        code
+    }
+
+    machine fresh_exercise(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source) -> u64
+    reaches none blocks? terminates? {
+        let b0: bool = blocks? |provider|::gate_blocked(gate, session.clock, @mutable session.storage);
+        transition b0 {
+            true -> blocks? fresh_interact(gate, session, src),
+            _ -> (31u64)
+        }
+    }
+
+    machine fresh_interact(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source) -> u64
+    reaches none blocks? terminates? {
+        let i0: u64 = blocks? interact_peer(gate, session, src);
+        let tick: |time|::Tick = |time|::read(gate, session.clock);
+        transition i0 == 0u64 {
+            true -> blocks? expire_create(gate, session, src, tick),
+            _ -> (i0)
+        }
+    }
+
+    machine expire_create(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source, tick: |time|::Tick) -> u64
+    reaches none blocks? terminates? {
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? do_expire(gate, session, src, |time|::after(value, |matrix|::STORAGE_DEADLINE_TICKS + 50u64)),
+            |time|::Tick::Failed { code } -> (33u64)
+        }
+    }
+
+    machine do_expire(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let ist: u64 = blocks? |control|::idle(gate, @session.matrix, deadline);
+        let r13: u64 = blocks? app_status(gate, session, true, 13u64);
+        let red: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 170u64, 225u64, |protocol|::ERROR_RED);
+        let old: u64 = session.storage.child;
+        let tick: |time|::Tick = |time|::read(gate, session.clock);
+        transition ist == |kernel|::TIMED_OUT && r13 == |kernel|::TIMED_OUT && red {
+            true -> blocks? wait_watchdog_start(gate, session, src, old, tick),
+            _ -> (34u64)
+        }
+    }
+
+    machine wait_watchdog_start(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source, old: u64, tick: |time|::Tick) -> u64
+    reaches none blocks? terminates? {
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? wait_watchdog(gate, session, src, old, |time|::after(value, 1000u64)),
+            |time|::Tick::Failed { code } -> (35u64)
+        }
+    }
+
+    machine wait_watchdog(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source, old: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        transition session.storage.child != old {
+            true -> blocks? after_watchdog(gate, session, src),
+            _ -> blocks? step_watchdog(gate, session, src, old, deadline)
+        }
+    }
+
+    machine step_watchdog(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source, old: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let s: bool = blocks? |persistence|::supervise(gate, session);
+        let i: u64 = blocks? interact_peer(gate, session, src);
+        let tick: |time|::Tick = |time|::read(gate, session.clock);
+        transition s && i == 0u64 {
+            true -> blocks? check_wd_time(gate, session, src, old, deadline, tick),
+            _ -> (36u64)
+        }
+    }
+
+    machine check_wd_time(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source, old: u64, deadline: u64, tick: |time|::Tick) -> u64
+    reaches none blocks? terminates? {
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? maybe_wd_retry(gate, session, src, old, deadline, value),
+            |time|::Tick::Failed { code } -> (37u64)
+        }
+    }
+
+    machine maybe_wd_retry(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source, old: u64, deadline: u64, now: u64) -> u64
+    reaches none blocks? terminates? {
+        transition |time|::reached(now, deadline) {
+            true -> (38u64),
+            _ -> blocks? wait_watchdog(gate, session, src, old, deadline)
+        }
+    }
+
+    machine after_watchdog(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source) -> u64
+    reaches none blocks? terminates? {
+        let r0: u64 = blocks? app_status(gate, session, true, 7u64);
+        let r1: u64 = blocks? app_status(gate, session, false, 7u64);
+        let m1: [u8; 64] = "Cathedral database desktop: live stall watchdog restored grants\n";
+        |protocol|::write_line(gate, @m1[..]);
+        let h: |control|::PacketResult = blocks? |setup|::app_call(gate, @mutable session.matrix, session.clock, true, |matrix|::HEALTH);
+        let p: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::LEFT);
+        let m2: [u8; 76] = "Cathedral database desktop: uncertain CREATE reconciled without duplication\n";
+        |protocol|::write_line(gate, @m2[..]);
+        transition r0 == 0u64 && r1 == 0u64 && check_w7(h, 1u64) && p {
+            true -> blocks? run_phase(gate, session, src, 1u64),
+            _ -> (39u64)
+        }
+    }
+
+    machine check_w7(r: |control|::PacketResult, expected: u64) -> bool reaches none {
+        transition r { |control|::PacketResult::Ok { words } -> (words[7] == expected), _ -> (false) }
+    }
+
+    machine run_phase(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source, phase: u64) -> u64
+    reaches none blocks? terminates? {
+        let arm: bool = blocks? |provider|::gate_arm(gate, session.clock, @mutable session.storage, phase);
+        let t0: |time|::Tick = |time|::read(gate, session.clock);
+        let a12: u64 = blocks? app_status(gate, session, true, 12u64);
+        let blk: bool = blocks? |provider|::gate_blocked(gate, session.clock, @mutable session.storage);
+        let i1: u64 = blocks? interact_peer(gate, session, src);
+        let t1: |time|::Tick = |time|::read(gate, session.clock);
+        let fast: bool = elapsed_under(t0, t1, 150u64);
+        let ret: bool = blocks? retire_storage(gate, session);
+        let h0: |control|::PacketResult = blocks? |setup|::app_call(gate, @mutable session.matrix, session.clock, true, |matrix|::HEALTH);
+        let i2: u64 = blocks? interact_peer(gate, session, src);
+        let rst: bool = blocks? restart_storage(gate, session);
+        let h1: |control|::PacketResult = blocks? |setup|::app_call(gate, @mutable session.matrix, session.clock, true, |matrix|::HEALTH);
+        let want_alt: u64 = pick_alt_u64(phase == 2u64);
+        let want_rev: u64 = pick_rev(phase == 1u64);
+        let want_col: u64 = pick_col(phase == 1u64);
+        let px: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, want_col);
+        let ok: bool = arm && a12 == 0u64 && blk && i1 == 0u64 && fast && ret && check_w4(h0, 0u64)
+            && i2 == 0u64 && rst && check_w4_w7(h1, want_alt, want_rev) && px;
+        transition ok {
+            true -> blocks? next_phase(gate, session, src, phase),
+            _ -> (40u64 + phase)
+        }
+    }
+
+    machine elapsed_under(t0: |time|::Tick, t1: |time|::Tick, bound: u64) -> bool reaches none {
+        transition t0 {
+            |time|::Tick::Read { value } -> check_t1(value, t1, bound),
+            |time|::Tick::Failed { code } -> (false)
+        }
+        machine check_t1(start: u64, t1: |time|::Tick, bound: u64) -> bool reaches none {
+            transition t1 {
+                |time|::Tick::Read { value } -> ((((value as + |numeric_policy|::Wrapping) - (start as + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping) < bound),
+                |time|::Tick::Failed { code } -> (false)
+            }
+        }
+    }
+
+    machine pick_alt_u64(b: bool) -> u64 reaches none { transition b { true -> (1u64), _ -> (0u64) } }
+    machine pick_rev(is_p1: bool) -> u64 reaches none { transition is_p1 { true -> (1u64), _ -> (2u64) } }
+    machine pick_col(is_p1: bool) -> u64 reaches none { transition is_p1 { true -> (|protocol|::LEFT), _ -> (|protocol|::ALTERNATE) } }
+    machine check_w4(r: |control|::PacketResult, expected: u64) -> bool reaches none {
+        transition r { |control|::PacketResult::Ok { words } -> (words[4] == expected), _ -> (false) }
+    }
+    machine check_w4_w7(r: |control|::PacketResult, w4: u64, w7: u64) -> bool reaches none {
+        transition r { |control|::PacketResult::Ok { words } -> (words[4] == w4 && words[7] == w7), _ -> (false) }
+    }
+
+    machine next_phase(gate: @|kernel|::Gate, session: @mutable |admission|::Session, src: @mutable Source, phase: u64) -> u64
+    reaches none blocks? terminates? {
+        transition phase == 1u64 {
+            true -> blocks? run_phase(gate, session, src, 2u64),
+            _ -> blocks? finish_recovery(gate, session)
+        }
+    }
+
+    machine finish_recovery(gate: @|kernel|::Gate, session: @mutable |admission|::Session) -> u64
+    reaches none blocks? terminates? {
+        let t: u64 = blocks? app_status(gate, session, true, 8u64);
+        let h: |control|::PacketResult = blocks? |setup|::app_call(gate, @mutable session.matrix, session.clock, true, |matrix|::HEALTH);
+        let st: bool = blocks? |setup|::stalls_peer_stop(gate, session);
+        transition t == 0u64 && check_w7(h, 3u64) && st {
+            true -> announce_done(gate),
+            _ -> (43u64)
+        }
+    }
+
+    machine announce_done(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 109] = "Cathedral database desktop: precommit and lost-reply replacement preserved live siblings and exact revisions\n";
+        |protocol|::write_line(gate, @msg[..]);
+        0u64
+    }
+}
