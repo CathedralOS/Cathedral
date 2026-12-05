@@ -1,0 +1,626 @@
+// Minimal, exact JSON cursor and Cathedral distribution-profile extractor.
+
+use bytes.omg as bytes;
+
+public const MAX_JSON_BYTES: u64 = 65536;
+public const MAX_USER_ENTRIES: u64 = 64;
+
+public data Span [copy] {
+    present: bool;
+    start: u64;
+    len: u64;
+}
+
+public data StrResult [copy] {
+    ok: bool;
+    start: u64;
+    len: u64;
+    next: u64;
+}
+
+public data SkipResult [copy] {
+    ok: bool;
+    next: u64;
+}
+
+public data FieldResult [copy] {
+    found: bool;
+    val_pos: u64;
+}
+
+public data ProfileSummary [copy] {
+    ok: bool;
+    name: Span;
+    target: Span;
+    boot_entry: Span;
+    boot_package: Span;
+}
+
+public data UserEntrySpan [copy] {
+    pkg: Span;
+    entry: Span;
+    target: Span;
+}
+
+public data UserEntryList {
+    items: [UserEntrySpan; 64];
+    count: u64;
+    overflowed: bool;
+}
+
+machine is_ws(b: u8) -> bool
+reaches none {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+public machine skip_ws(data: @[u8], pos: u64) -> u64
+reaches none
+requires data.length <= MAX_JSON_BYTES && pos <= data.length
+ensures result <= data.length
+terminates? {
+    let r: u64 = walk(data, pos);
+    transition r <= data.length { true -> r, _ -> (data.length) }
+    machine walk(data: @[u8], p: u64) -> u64
+    requires data.length <= MAX_JSON_BYTES && p <= data.length
+    terminates? {
+        transition p < data.length {
+            true -> step(data, p),
+            _ -> p
+        }
+    }
+    machine step(data: @[u8], p: u64) -> u64
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        transition is_ws(data[p]) {
+            true -> walk(data, p + 1),
+            _ -> p
+        }
+    }
+}
+
+public machine parse_string(data: @[u8], pos: u64) -> StrResult
+reaches none
+requires data.length <= MAX_JSON_BYTES && pos <= data.length
+ensures result.next <= data.length && (!result.ok || (result.start <= data.length && result.len <= data.length - result.start))
+terminates? {
+    let p: u64 = skip_ws(data, pos);
+    let r: StrResult = match p < data.length {
+        true -> check_open(data, p),
+        _ -> StrResult { ok: false, start: 0, len: 0, next: p }
+    };
+    transition r.next <= data.length && (!r.ok || (r.start <= data.length && r.len <= data.length - r.start)) {
+        true -> r,
+        _ -> (StrResult { ok: false, start: 0, len: 0, next: data.length })
+    }
+    machine check_open(data: @[u8], p: u64) -> StrResult
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        transition data[p] == 34 {
+            true -> scan(data, p + 1, p + 1),
+            _ -> (StrResult { ok: false, start: 0, len: 0, next: p })
+        }
+    }
+    machine scan(data: @[u8], start: u64, cur: u64) -> StrResult
+    requires data.length <= MAX_JSON_BYTES && start <= cur && cur <= data.length
+    terminates? {
+        transition cur < data.length {
+            true -> step(data, start, cur),
+            _ -> (StrResult { ok: false, start: 0, len: 0, next: cur })
+        }
+    }
+    machine step(data: @[u8], start: u64, cur: u64) -> StrResult
+    requires data.length <= MAX_JSON_BYTES && start <= cur && cur < data.length
+    terminates? {
+        let c: u8 = data[cur];
+        transition {
+            c == 34 -> (StrResult { ok: true, start: start, len: cur - start, next: cur + 1 }),
+            c == 92 && cur + 1 < data.length -> scan(data, start, cur + 2),
+            c == 92 -> (StrResult { ok: false, start: 0, len: 0, next: cur + 1 }),
+            _ -> scan(data, start, cur + 1)
+        }
+    }
+}
+
+// Skip one JSON value starting at `pos` (after leading whitespace).
+public machine skip_value(data: @[u8], pos: u64) -> SkipResult
+reaches none
+requires data.length <= MAX_JSON_BYTES && pos <= data.length
+ensures result.next <= data.length
+terminates? {
+    let p: u64 = skip_ws(data, pos);
+    let r: SkipResult = match p < data.length {
+        true -> dispatch(data, p),
+        _ -> SkipResult { ok: false, next: p }
+    };
+    transition r.next <= data.length {
+        true -> r,
+        _ -> (SkipResult { ok: false, next: data.length })
+    }
+
+    machine dispatch(data: @[u8], p: u64) -> SkipResult
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        let c: u8 = data[p];
+        transition {
+            c == 34 -> skip_str(data, p),
+            c == 123 || c == 91 -> skip_compound(data, p + 1, 1),
+            _ -> skip_prim(data, p)
+        }
+    }
+
+    machine skip_str(data: @[u8], p: u64) -> SkipResult
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        let sr: StrResult = parse_string(data, p);
+        SkipResult { ok: sr.ok, next: sr.next }
+    }
+
+    machine skip_prim(data: @[u8], p: u64) -> SkipResult
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        transition { _ -> walk_prim(data, p, p) }
+    }
+
+    machine walk_prim(data: @[u8], start: u64, cur: u64) -> SkipResult
+    requires data.length <= MAX_JSON_BYTES && start <= cur && cur <= data.length
+    terminates? {
+        transition cur < data.length {
+            true -> check_prim(data, start, cur),
+            _ -> (SkipResult { ok: cur > start, next: cur })
+        }
+    }
+
+    machine check_prim(data: @[u8], start: u64, cur: u64) -> SkipResult
+    requires data.length <= MAX_JSON_BYTES && start <= cur && cur < data.length
+    terminates? {
+        let c: u8 = data[cur];
+        let stop: bool = is_ws(c) || c == 44 || c == 125 || c == 93;
+        transition stop {
+            true -> (SkipResult { ok: cur > start, next: cur }),
+            _ -> walk_prim(data, start, cur + 1)
+        }
+    }
+
+    machine skip_compound(data: @[u8], p: u64, depth: u64) -> SkipResult
+    requires data.length <= MAX_JSON_BYTES && p <= data.length && depth <= MAX_JSON_BYTES
+    terminates? {
+        transition depth == 0 {
+            true -> (SkipResult { ok: true, next: p }),
+            _ -> check_eof(data, p, depth)
+        }
+    }
+
+    machine check_eof(data: @[u8], p: u64, depth: u64) -> SkipResult
+    requires data.length <= MAX_JSON_BYTES && p <= data.length && depth > 0 && depth <= MAX_JSON_BYTES
+    terminates? {
+        transition p < data.length {
+            true -> step_compound(data, p, depth),
+            _ -> (SkipResult { ok: false, next: p })
+        }
+    }
+
+    machine step_compound(data: @[u8], p: u64, depth: u64) -> SkipResult
+    requires data.length <= MAX_JSON_BYTES && p < data.length && depth > 0 && depth <= MAX_JSON_BYTES
+    terminates? {
+        let c: u8 = data[p];
+        transition {
+            c == 34 -> step_str_in_compound(data, p, depth),
+            (c == 123 || c == 91) && depth < MAX_JSON_BYTES -> skip_compound(data, p + 1, depth + 1),
+            c == 125 || c == 93 -> skip_compound(data, p + 1, depth - 1),
+            _ -> skip_compound(data, p + 1, depth)
+        }
+    }
+
+    machine step_str_in_compound(data: @[u8], p: u64, depth: u64) -> SkipResult
+    requires data.length <= MAX_JSON_BYTES && p < data.length && depth > 0 && depth <= MAX_JSON_BYTES
+    terminates? {
+        let sr: StrResult = parse_string(data, p);
+        transition sr.ok {
+            true -> skip_compound(data, sr.next, depth),
+            _ -> (SkipResult { ok: false, next: sr.next })
+        }
+    }
+}
+
+// Find a top-level field named `key` inside the JSON object starting at `obj_pos`.
+public machine find_field(data: @[u8], obj_pos: u64, key: @[u8]) -> FieldResult
+reaches none
+requires data.length <= MAX_JSON_BYTES && obj_pos <= data.length
+ensures !result.found || result.val_pos <= data.length
+terminates? {
+    let p: u64 = skip_ws(data, obj_pos);
+    let r: FieldResult = match p < data.length {
+        true -> check_brace(data, p, key),
+        _ -> FieldResult { found: false, val_pos: 0 }
+    };
+    transition !r.found || r.val_pos <= data.length {
+        true -> r,
+        _ -> (FieldResult { found: false, val_pos: 0 })
+    }
+
+    machine check_brace(data: @[u8], p: u64, key: @[u8]) -> FieldResult
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        transition data[p] == 123 {
+            true -> next_member(data, p + 1, key),
+            _ -> (FieldResult { found: false, val_pos: 0 })
+        }
+    }
+
+    machine next_member(data: @[u8], pos: u64, key: @[u8]) -> FieldResult
+    requires data.length <= MAX_JSON_BYTES && pos <= data.length
+    terminates? {
+        let p: u64 = skip_ws(data, pos);
+        transition p < data.length {
+            true -> inspect_member(data, p, key),
+            _ -> (FieldResult { found: false, val_pos: 0 })
+        }
+    }
+
+    machine inspect_member(data: @[u8], p: u64, key: @[u8]) -> FieldResult
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        transition data[p] == 125 {
+            true -> (FieldResult { found: false, val_pos: 0 }),
+            _ -> read_key(data, p, key)
+        }
+    }
+
+    machine read_key(data: @[u8], p: u64, key: @[u8]) -> FieldResult
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        let kr: StrResult = parse_string(data, p);
+        transition kr.ok {
+            true -> check_colon(data, kr, key),
+            _ -> (FieldResult { found: false, val_pos: 0 })
+        }
+    }
+
+    machine check_colon(data: @[u8], kr: StrResult, key: @[u8]) -> FieldResult
+    requires data.length <= MAX_JSON_BYTES && kr.next <= data.length && kr.start <= data.length && kr.len <= data.length - kr.start
+    terminates? {
+        let colon_pos: u64 = skip_ws(data, kr.next);
+        transition colon_pos < data.length {
+            true -> match_colon(data, kr, colon_pos, key),
+            _ -> (FieldResult { found: false, val_pos: 0 })
+        }
+    }
+
+    machine match_colon(data: @[u8], kr: StrResult, colon_pos: u64, key: @[u8]) -> FieldResult
+    requires data.length <= MAX_JSON_BYTES && colon_pos < data.length && kr.start <= data.length && kr.len <= data.length - kr.start
+    terminates? {
+        transition data[colon_pos] == 58 {
+            true -> check_key_eq(data, kr, skip_ws(data, colon_pos + 1), key),
+            _ -> (FieldResult { found: false, val_pos: 0 })
+        }
+    }
+
+    machine check_key_eq(data: @[u8], kr: StrResult, val_pos: u64, key: @[u8]) -> FieldResult
+    requires data.length <= MAX_JSON_BYTES && val_pos <= data.length && kr.start <= data.length && kr.len <= data.length - kr.start
+    terminates? {
+        transition |bytes|::slice_eq(@data[kr.start..kr.start + kr.len], key) {
+            true -> (FieldResult { found: true, val_pos: val_pos }),
+            _ -> skip_and_continue(data, val_pos, key)
+        }
+    }
+
+    machine skip_and_continue(data: @[u8], val_pos: u64, key: @[u8]) -> FieldResult
+    requires data.length <= MAX_JSON_BYTES && val_pos <= data.length
+    terminates? {
+        let sk: SkipResult = skip_value(data, val_pos);
+        transition sk.ok {
+            true -> after_val(data, skip_ws(data, sk.next), key),
+            _ -> (FieldResult { found: false, val_pos: 0 })
+        }
+    }
+
+    machine after_val(data: @[u8], p: u64, key: @[u8]) -> FieldResult
+    requires data.length <= MAX_JSON_BYTES && p <= data.length
+    terminates? {
+        transition p < data.length {
+            true -> check_comma(data, p, key),
+            _ -> (FieldResult { found: false, val_pos: 0 })
+        }
+    }
+
+    machine check_comma(data: @[u8], p: u64, key: @[u8]) -> FieldResult
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        transition data[p] == 44 {
+            true -> next_member(data, p + 1, key),
+            _ -> (FieldResult { found: false, val_pos: 0 })
+        }
+    }
+}
+
+public machine read_string_field(data: @[u8], obj_pos: u64, key: @[u8]) -> Span
+reaches none
+requires data.length <= MAX_JSON_BYTES && obj_pos <= data.length
+ensures !result.present || (result.start <= data.length && result.len <= data.length - result.start)
+terminates? {
+    let f: FieldResult = find_field(data, obj_pos, key);
+    let r: Span = match f.found {
+        true -> read_val(data, f.val_pos),
+        _ -> Span { present: false, start: 0, len: 0 }
+    };
+    transition !r.present || (r.start <= data.length && r.len <= data.length - r.start) {
+        true -> r,
+        _ -> (Span { present: false, start: 0, len: 0 })
+    }
+    machine read_val(data: @[u8], val_pos: u64) -> Span
+    requires data.length <= MAX_JSON_BYTES && val_pos <= data.length
+    terminates? {
+        let sr: StrResult = parse_string(data, val_pos);
+        transition sr.ok {
+            true -> (Span { present: true, start: sr.start, len: sr.len }),
+            _ -> (Span { present: false, start: 0, len: 0 })
+        }
+    }
+}
+
+public machine parse_profile_summary(data: @[u8]) -> ProfileSummary
+reaches none
+requires data.length <= MAX_JSON_BYTES
+terminates? {
+    let p: u64 = skip_ws(data, 0);
+    let is_obj: bool = p < data.length && data[p] == 123;
+    transition is_obj {
+        true -> extract(data, p),
+        _ -> (ProfileSummary {
+            ok: false,
+            name: Span { present: false, start: 0, len: 0 },
+            target: Span { present: false, start: 0, len: 0 },
+            boot_entry: Span { present: false, start: 0, len: 0 },
+            boot_package: Span { present: false, start: 0, len: 0 }
+        })
+    }
+    machine extract(data: @[u8], p: u64) -> ProfileSummary
+    requires data.length <= MAX_JSON_BYTES && p <= data.length
+    terminates? {
+        ProfileSummary {
+            ok: true,
+            name: read_string_field(data, p, "name"),
+            target: read_string_field(data, p, "target"),
+            boot_entry: read_string_field(data, p, "boot_entry"),
+            boot_package: read_string_field(data, p, "boot_package")
+        }
+    }
+}
+
+machine push_user_object(data: @[u8], obj_pos: u64, require_package: bool, out: @mutable UserEntryList) -> bool
+reaches none
+requires data.length <= MAX_JSON_BYTES && obj_pos <= data.length
+terminates? {
+    let pkg: Span = read_string_field(data, obj_pos, "package");
+    transition require_package && !pkg.present {
+        true -> true,
+        _ -> emit(data, obj_pos, pkg, out)
+    }
+    machine emit(data: @[u8], obj_pos: u64, pkg: Span, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && obj_pos <= data.length
+    terminates? {
+        let entry: Span = read_string_field(data, obj_pos, "entry");
+        let target: Span = read_string_field(data, obj_pos, "target");
+        let idx: u64 = out.count;
+        transition idx < MAX_USER_ENTRIES {
+            true -> store(idx, pkg, entry, target, out),
+            _ -> overflow(out)
+        }
+    }
+    machine store(idx: u64, pkg: Span, entry: Span, target: Span, out: @mutable UserEntryList) -> bool
+    requires idx < MAX_USER_ENTRIES {
+        out.items[idx] = UserEntrySpan { pkg: pkg, entry: entry, target: target };
+        out.count = idx + 1;
+        true
+    }
+    machine overflow(out: @mutable UserEntryList) -> bool {
+        out.overflowed = true;
+        false
+    }
+}
+
+machine collect_object_values(data: @[u8], obj_pos: u64, out: @mutable UserEntryList) -> bool
+reaches none
+requires data.length <= MAX_JSON_BYTES && obj_pos <= data.length
+terminates? {
+    let p: u64 = skip_ws(data, obj_pos);
+    transition p < data.length && data[p] == 123 {
+        true -> next_item(data, p + 1, out),
+        _ -> false
+    }
+    machine next_item(data: @[u8], pos: u64, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && pos <= data.length
+    terminates? {
+        let p: u64 = skip_ws(data, pos);
+        transition p < data.length {
+            true -> check_end(data, p, out),
+            _ -> false
+        }
+    }
+    machine check_end(data: @[u8], p: u64, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        transition data[p] == 125 {
+            true -> true,
+            _ -> read_entry(data, p, out)
+        }
+    }
+    machine read_entry(data: @[u8], p: u64, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        let kr: StrResult = parse_string(data, p);
+        let colon_pos: u64 = skip_ws(data, kr.next);
+        transition kr.ok && colon_pos < data.length && data[colon_pos] == 58 {
+            true -> handle_val(data, skip_ws(data, colon_pos + 1), out),
+            _ -> false
+        }
+    }
+    machine handle_val(data: @[u8], val_pos: u64, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && val_pos <= data.length
+    terminates? {
+        let ok_push: bool = push_user_object(data, val_pos, false, out);
+        let sk: SkipResult = skip_value(data, val_pos);
+        transition ok_push && sk.ok {
+            true -> after(data, skip_ws(data, sk.next), out),
+            _ -> false
+        }
+    }
+    machine after(data: @[u8], p: u64, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && p <= data.length
+    terminates? {
+        transition p < data.length {
+            true -> check_sep(data, p, out),
+            _ -> false
+        }
+    }
+    machine check_sep(data: @[u8], p: u64, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        transition {
+            data[p] == 44 -> next_item(data, p + 1, out),
+            data[p] == 125 -> true,
+            _ -> false
+        }
+    }
+}
+
+machine collect_array_objects(data: @[u8], arr_pos: u64, require_package: bool, out: @mutable UserEntryList) -> bool
+reaches none
+requires data.length <= MAX_JSON_BYTES && arr_pos <= data.length
+terminates? {
+    let p: u64 = skip_ws(data, arr_pos);
+    transition p < data.length && data[p] == 91 {
+        true -> next_elem(data, p + 1, require_package, out),
+        _ -> false
+    }
+    machine next_elem(data: @[u8], pos: u64, require_package: bool, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && pos <= data.length
+    terminates? {
+        let p: u64 = skip_ws(data, pos);
+        transition p < data.length {
+            true -> check_close(data, p, require_package, out),
+            _ -> false
+        }
+    }
+    machine check_close(data: @[u8], p: u64, require_package: bool, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        transition data[p] == 93 {
+            true -> true,
+            _ -> handle_elem(data, p, require_package, out)
+        }
+    }
+    machine handle_elem(data: @[u8], p: u64, require_package: bool, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        let ok_push: bool = push_user_object(data, p, require_package, out);
+        let sk: SkipResult = skip_value(data, p);
+        transition ok_push && sk.ok {
+            true -> after(data, skip_ws(data, sk.next), require_package, out),
+            _ -> false
+        }
+    }
+    machine after(data: @[u8], p: u64, require_package: bool, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && p <= data.length
+    terminates? {
+        transition p < data.length {
+            true -> check_sep(data, p, require_package, out),
+            _ -> false
+        }
+    }
+    machine check_sep(data: @[u8], p: u64, require_package: bool, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && p < data.length
+    terminates? {
+        transition {
+            data[p] == 44 -> next_elem(data, p + 1, require_package, out),
+            data[p] == 93 -> true,
+            _ -> false
+        }
+    }
+}
+
+// Extract every user-program entry checked by `check_rust` from either
+// `source-rs/distribution/profile.json` (`is_main_profile = true`) or a lab
+// profile in `tools/boot-harness-rs/profiles/*.json` (`is_main_profile = false`).
+public machine extract_profile_users(data: @[u8], is_main_profile: bool, out: @mutable UserEntryList) -> bool
+reaches none
+requires data.length <= MAX_JSON_BYTES
+terminates? {
+    out.count = 0;
+    out.overflowed = false;
+    let ok_up: bool = match is_main_profile {
+        true -> collect_up(data, out),
+        _ -> true
+    };
+    let sf: FieldResult = find_field(data, 0, "startup");
+    transition ok_up && sf.found {
+        true -> collect_startup(data, sf.val_pos, is_main_profile, out),
+        _ -> false
+    }
+
+    machine collect_up(data: @[u8], out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES
+    terminates? {
+        let up: FieldResult = find_field(data, 0, "user_programs");
+        transition up.found {
+            true -> collect_object_values(data, up.val_pos, out),
+            _ -> false
+        }
+    }
+
+    machine collect_startup(data: @[u8], startup_pos: u64, is_main_profile: bool, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && startup_pos <= data.length
+    terminates? {
+        let init_f: FieldResult = find_field(data, startup_pos, "initial");
+        let ok_init: bool = match init_f.found {
+            true -> push_user_object(data, init_f.val_pos, false, out),
+            _ -> false
+        };
+        let ok_launches: bool = match ok_init {
+            true -> collect_launches(data, startup_pos, out),
+            _ -> false
+        };
+        let ok_execs: bool = match ok_launches {
+            true -> collect_opt_array(data, startup_pos, "executables", false, out),
+            _ -> false
+        };
+        let ok_realm: bool = match ok_execs && is_main_profile {
+            true -> collect_opt_array(data, startup_pos, "realm_programs", true, out),
+            _ -> ok_execs
+        };
+        match ok_realm {
+            true -> collect_opt_array(data, startup_pos, "programs", true, out),
+            _ -> false
+        }
+    }
+
+    machine collect_launches(data: @[u8], startup_pos: u64, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && startup_pos <= data.length
+    terminates? {
+        let ls: FieldResult = find_field(data, startup_pos, "launches");
+        transition ls.found {
+            true -> collect_array_objects(data, ls.val_pos, false, out),
+            _ -> check_single_launch(data, startup_pos, out)
+        }
+    }
+
+    machine check_single_launch(data: @[u8], startup_pos: u64, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && startup_pos <= data.length
+    terminates? {
+        let l: FieldResult = find_field(data, startup_pos, "launch");
+        transition l.found {
+            true -> push_user_object(data, l.val_pos, false, out),
+            _ -> true
+        }
+    }
+
+    machine collect_opt_array(data: @[u8], startup_pos: u64, key: @[u8], require_package: bool, out: @mutable UserEntryList) -> bool
+    requires data.length <= MAX_JSON_BYTES && startup_pos <= data.length
+    terminates? {
+        let f: FieldResult = find_field(data, startup_pos, key);
+        transition f.found {
+            true -> collect_array_objects(data, f.val_pos, require_package, out),
+            _ -> true
+        }
+    }
+}

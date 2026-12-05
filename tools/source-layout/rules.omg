@@ -1,0 +1,119 @@
+// Cathedral source ownership and layer-boundary dependency law.
+// Mirrors `tools/source-layout/check.py:check_edge` rule for rule.
+
+use bytes.omg as bytes;
+
+public data EdgeError [copy] {
+    case UnknownSourceLayer;
+    case IndependentMatrixImportsDistribution;
+    case PublicBoundaryImportsImplementation;
+    case ReverseDistributionDependency;
+    case UserspaceImportsKernelImplementation;
+    case SharedRootImportsImplementation;
+    case KernelImportsPlatformImplementation;
+}
+
+public data EdgeResult [copy] {
+    case Ok;
+    case Error(kind: EdgeError);
+}
+
+public machine is_known_layer(layer: @[u8]) -> bool
+reaches none
+terminates? {
+    |bytes|::slice_eq(layer, "kernel")
+        || |bytes|::slice_eq(layer, "platform")
+        || |bytes|::slice_eq(layer, "distribution")
+        || |bytes|::slice_eq(layer, "contracts")
+        || |bytes|::slice_eq(layer, "foundation")
+}
+
+// Validate a package dependency edge `source -> target`, where both paths are
+// POSIX-normalized package roots relative to `source/` or `source-rs/`.
+public machine check_edge(source: @[u8], target: @[u8]) -> EdgeResult
+reaches none
+terminates? {
+    let owner_len: u64 = |bytes|::first_segment_len(source);
+    let dep_len: u64 = |bytes|::first_segment_len(target);
+    let owner: @[u8] = @source[0..owner_len];
+    let dep: @[u8] = @target[0..dep_len];
+
+    let layers_ok: bool = is_known_layer(owner) && is_known_layer(dep);
+    transition layers_ok {
+        true -> check_independent(source, target, owner, dep),
+        _ -> (EdgeResult::Error { kind: EdgeError::UnknownSourceLayer })
+    }
+
+    machine check_independent(source: @[u8], target: @[u8], owner: @[u8], dep: @[u8]) -> EdgeResult
+    terminates? {
+        let independent: bool = |bytes|::within(source, "distribution/lab/matrix-composition");
+        let split: bool = |bytes|::within(source, "distribution/applications/split");
+        let same_proof: bool =
+            (independent && |bytes|::within(target, "distribution/lab/matrix-composition"))
+            || (split && |bytes|::within(target, "distribution/applications/split"));
+        let dep_is_dist: bool = |bytes|::slice_eq(dep, "distribution");
+        transition (independent || split) && dep_is_dist && !same_proof {
+            true -> (EdgeResult::Error { kind: EdgeError::IndependentMatrixImportsDistribution }),
+            _ -> check_public_boundary(source, target, owner, dep)
+        }
+    }
+
+    machine check_public_boundary(source: @[u8], target: @[u8], owner: @[u8], dep: @[u8]) -> EdgeResult
+    terminates? {
+        let kernel_contract: bool = |bytes|::within(source, "kernel/contracts");
+        let platform_contract: bool = |bytes|::within(source, "platform/contracts");
+        let dist_contract: bool = |bytes|::within(source, "distribution/matrix/contracts");
+        let block_boundary: bool = |bytes|::slice_eq(source, "platform/libraries/block-device");
+        let is_boundary: bool = kernel_contract || platform_contract || dist_contract || block_boundary;
+        let allowed: bool = |bytes|::slice_eq(dep, "foundation")
+            || (kernel_contract && |bytes|::within(target, "kernel/contracts"))
+            || (platform_contract && (|bytes|::within(target, "platform/contracts") || |bytes|::slice_eq(target, "kernel/contracts")))
+            || (dist_contract && (|bytes|::within(target, "platform/contracts") || |bytes|::slice_eq(target, "kernel/contracts")));
+        transition is_boundary && !allowed {
+            true -> (EdgeResult::Error { kind: EdgeError::PublicBoundaryImportsImplementation }),
+            _ -> check_remaining(source, target, owner, dep)
+        }
+    }
+
+    machine check_remaining(source: @[u8], target: @[u8], owner: @[u8], dep: @[u8]) -> EdgeResult
+    terminates? {
+        let owner_is_dist: bool = |bytes|::slice_eq(owner, "distribution");
+        let owner_is_plat: bool = |bytes|::slice_eq(owner, "platform");
+        let owner_is_kern: bool = |bytes|::slice_eq(owner, "kernel");
+        let owner_is_shared: bool = |bytes|::slice_eq(owner, "contracts") || |bytes|::slice_eq(owner, "foundation");
+
+        let dep_is_dist: bool = |bytes|::slice_eq(dep, "distribution");
+        let dep_is_plat: bool = |bytes|::slice_eq(dep, "platform");
+        let dep_is_kern: bool = |bytes|::slice_eq(dep, "kernel");
+        let dep_is_shared: bool = |bytes|::slice_eq(dep, "contracts") || |bytes|::slice_eq(dep, "foundation");
+
+        let kernel_platform_ok: bool =
+            |bytes|::slice_eq(target, "platform/drivers/facts")
+            || (|bytes|::slice_eq(source, "kernel/boot/uefi") && |bytes|::slice_eq(target, "platform/drivers/uart_16550"));
+
+        transition {
+            dep_is_dist && !owner_is_dist ->
+                (EdgeResult::Error { kind: EdgeError::ReverseDistributionDependency }),
+            (owner_is_plat || owner_is_dist) && dep_is_kern && !|bytes|::slice_eq(target, "kernel/contracts") ->
+                (EdgeResult::Error { kind: EdgeError::UserspaceImportsKernelImplementation }),
+            owner_is_shared && !dep_is_shared ->
+                (EdgeResult::Error { kind: EdgeError::SharedRootImportsImplementation }),
+            owner_is_kern && dep_is_plat && !kernel_platform_ok ->
+                (EdgeResult::Error { kind: EdgeError::KernelImportsPlatformImplementation }),
+            _ -> EdgeResult::Ok
+        }
+    }
+}
+
+public machine edge_error_label(err: EdgeError) -> @[u8]
+reaches none {
+    transition err {
+        EdgeError::UnknownSourceLayer -> "Unknown source layer: ",
+        EdgeError::IndependentMatrixImportsDistribution -> "Independent matrix proof imports distribution code: ",
+        EdgeError::PublicBoundaryImportsImplementation -> "Public boundary imports implementation: ",
+        EdgeError::ReverseDistributionDependency -> "Reverse distribution dependency: ",
+        EdgeError::UserspaceImportsKernelImplementation -> "Userspace imports kernel implementation: ",
+        EdgeError::SharedRootImportsImplementation -> "Shared root imports implementation: ",
+        EdgeError::KernelImportsPlatformImplementation -> "Kernel imports platform implementation: "
+    }
+}

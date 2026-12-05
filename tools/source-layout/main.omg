@@ -1,0 +1,2015 @@
+// Entry point for `cathedral_source_layout`.
+// Usage:
+//   source-layout                      (check repository rooted at `.`)
+//   source-layout --root <repo_root>   (check repository rooted at `<repo_root>`)
+//   source-layout --check-edge <src> <dst>
+//   source-layout --self-test
+
+use bytes.omg as bytes;
+use cli.omg as cli;
+use json_scan.omg as json;
+use omega_scan.omg as omega_scan;
+use rules.omg as rules;
+use self_test.omg as self_test;
+use toml_scan.omg as toml;
+use {omega}/language/core/byte_observation/byte_observation.omg as byte_obs;
+use {omega}/language/core/filesystem_authority.omg as authority;
+use {omega}/language/core/process_authority.omg as process_auth;
+use {omega}/language/core/process_exit.omg as process;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const FILE_BUF_CAP: u64 = 65536;
+const WS_BUF_CAP: u64 = 16384;
+const DIR_STACK_SLOTS: u64 = 512;
+const DIR_POOL_CAP: u64 = 32768;
+const MAX_RUST_PKGS: u64 = 64;
+const MAX_PKG_BINS: u64 = 8;
+const PKG_STR_POOL_CAP: u64 = 16384;
+
+data FileReadRes [copy] {
+    ok: bool;
+    len: u64;
+}
+
+data CountRes [copy] {
+    ok: bool;
+    count: u64;
+}
+
+data DirStack {
+    pool: [u8; 32768];
+    pool_used: u64;
+    starts: [u64; 512];
+    lens: [u64; 512];
+    top: u64;
+}
+
+data StrSpan [copy] {
+    start: u64;
+    len: u64;
+}
+
+data RustPkgRecord [copy] {
+    name: StrSpan;
+    bin_starts: [u64; 8];
+    bin_lens: [u64; 8];
+    bin_count: u64;
+}
+
+data RustPkgTable {
+    pool: [u8; 16384];
+    pool_used: u64;
+    pkgs: [RustPkgRecord; 64];
+    count: u64;
+}
+
+// --- Output and Error Helpers ---
+
+machine write_u64_dec(value: u64)
+reaches |process_auth|::StandardOutput
+terminates? {
+    mutable buf: [u8; 24];
+    match value == 0 {
+        true -> write_zero(),
+        _ -> format(value, @mutable buf, 24)
+    };
+    machine write_zero() reaches |process_auth|::StandardOutput terminates? {
+        |console|::Console::write("0");
+    }
+    machine format(v: u64, buf: @mutable [u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        transition v > 0 && pos > 0 {
+            true -> step(v, buf, pos),
+            _ -> emit(buf, pos)
+        }
+    }
+    machine step(v: u64, buf: @mutable [u8; 24], pos: u64)
+    requires pos > 0 && pos <= 24
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        let next_pos: u64 = pos - 1;
+        buf[next_pos] = ((v % 10) + 48) as u8;
+        transition { _ -> format(v / 10, buf, next_pos) }
+    }
+    machine emit(buf: @[u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write(@buf[pos..24]);
+    }
+}
+
+machine err_line(msg: @[u8])
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+}
+
+machine err_2(a: @[u8], b: @[u8])
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write(a);
+    |stderr|::ErrorConsole::write_line(b);
+}
+
+machine err_3(a: @[u8], b: @[u8], c: @[u8])
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write(a);
+    |stderr|::ErrorConsole::write(b);
+    |stderr|::ErrorConsole::write_line(c);
+}
+
+machine err_4(a: @[u8], b: @[u8], c: @[u8], d: @[u8])
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write(a);
+    |stderr|::ErrorConsole::write(b);
+    |stderr|::ErrorConsole::write(c);
+    |stderr|::ErrorConsole::write_line(d);
+}
+
+machine report_edge_error(kind: |rules|::EdgeError, source: @[u8], target: @[u8])
+reaches |process_auth|::StandardError {
+    err_4(|rules|::edge_error_label(kind), source, " -> ", target);
+}
+
+// --- Filesystem Helpers ---
+
+machine path_exists(p: @[u8]) -> bool
+blocks?
+reaches |authority|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(p) {
+        true -> blocks? check(p),
+        _ -> false
+    }
+    machine check(p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |authority|::FilesystemMetadataQuery {
+        blocks? |fs|::Filesystem::exists(p as + |paths|::Path)
+    }
+}
+
+machine path_is_file(p: @[u8]) -> bool
+blocks?
+reaches |authority|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(p) {
+        true -> blocks? check(p),
+        _ -> false
+    }
+    machine check(p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |authority|::FilesystemMetadataQuery {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
+            _ -> false
+        }
+    }
+}
+
+machine path_is_dir(p: @[u8]) -> bool
+blocks?
+reaches |authority|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(p) {
+        true -> blocks? check(p),
+        _ -> false
+    }
+    machine check(p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |authority|::FilesystemMetadataQuery {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_dir(@meta),
+            _ -> false
+        }
+    }
+}
+
+// Read an entire file into `buf`, failing cleanly if the file does not exist or
+// exceeds `buf.length`.
+machine read_entire_file(path: @[u8], buf: @mutable [u8]) -> FileReadRes
+requires buf.length <= FILE_BUF_CAP
+ensures !result.ok || result.len <= buf.length
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let r: FileReadRes = match |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, buf),
+        _ -> FileReadRes { ok: false, len: 0 }
+    };
+    transition !r.ok || r.len <= buf.length {
+        true -> r,
+        _ -> (FileReadRes { ok: false, len: 0 })
+    }
+
+    machine do_open(path: @[u8], buf: @mutable [u8]) -> FileReadRes
+    requires |byte_obs|::no_nul(path) && buf.length <= FILE_BUF_CAP
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? check_size(file, buf),
+            _ -> (FileReadRes { ok: false, len: 0 })
+        }
+    }
+
+    machine check_size(file: |fs|::File, buf: @mutable [u8]) -> FileReadRes
+    requires buf.length <= FILE_BUF_CAP
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemMetadataQuery {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata(file);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> blocks? validate_len(file, meta.length, buf),
+            _ -> blocks? close_fail(file)
+        }
+    }
+
+    machine validate_len(file: |fs|::File, flen_i: i64, buf: @mutable [u8]) -> FileReadRes
+    requires buf.length <= FILE_BUF_CAP
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition flen_i >= 0 {
+            true -> blocks? check_cap(file, flen_i as u64, buf),
+            _ -> blocks? close_fail(file)
+        }
+    }
+
+    machine check_cap(file: |fs|::File, flen: u64, buf: @mutable [u8]) -> FileReadRes
+    requires buf.length <= FILE_BUF_CAP
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition flen <= buf.length {
+            true -> blocks? read_loop(file, buf, 0, flen),
+            _ -> blocks? close_fail(file)
+        }
+    }
+
+    machine read_loop(file: |fs|::File, buf: @mutable [u8], got: u64, want: u64) -> FileReadRes
+    requires buf.length <= FILE_BUF_CAP && want <= buf.length && got <= want
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition got < want {
+            true -> blocks? read_step(file, buf, got, want),
+            _ -> blocks? close_done(file, got, want, buf)
+        }
+    }
+
+    machine read_step(file: |fs|::File, buf: @mutable [u8], got: u64, want: u64) -> FileReadRes
+    requires buf.length <= FILE_BUF_CAP && want <= buf.length && got < want
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let rem: u64 = want - got;
+        let chunk: u64 = match rem > 4096 { true -> 4096, _ -> rem };
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable buf[got..got + chunk], chunk);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> blocks? advance(file, buf, got, want, count),
+            _ -> blocks? close_fail(file)
+        }
+    }
+
+    machine advance(file: |fs|::File, buf: @mutable [u8], got: u64, want: u64, count: u64) -> FileReadRes
+    requires buf.length <= FILE_BUF_CAP && want <= buf.length && got < want
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let rem: u64 = want - got;
+        transition {
+            count == 0 -> blocks? close_done(file, got, want, buf),
+            count <= rem -> blocks? read_loop(file, buf, got + count, want),
+            _ -> blocks? close_fail(file)
+        }
+    }
+
+    machine close_done(file: |fs|::File, got: u64, want: u64, buf: @mutable [u8]) -> FileReadRes
+    requires buf.length <= FILE_BUF_CAP && want <= buf.length && got <= want
+    blocks? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        FileReadRes { ok: true, len: got }
+    }
+
+    machine close_fail(file: |fs|::File) -> FileReadRes
+    blocks? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        FileReadRes { ok: false, len: 0 }
+    }
+}
+
+// --- Part 1: check_profiles ---
+
+machine check_one_obsolete(root: @[u8], tree_name: @[u8], old_name: @[u8]) -> bool
+blocks?
+terminates?
+reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+    mutable pb: |bytes|::PathBuf;
+    let ok: bool = |bytes|::path_join3(root, tree_name, old_name, @mutable pb);
+    transition ok && pb.len <= |bytes|::MAX_PATH_BYTES && blocks? path_exists(@pb.buf[0..pb.len]) {
+        true -> fail_obs(tree_name, old_name),
+        _ -> true
+    }
+    machine fail_obs(tree_name: @[u8], old_name: @[u8]) -> bool
+    reaches |process_auth|::StandardError {
+        err_4("Obsolete source root: ", tree_name, "/", old_name);
+        false
+    }
+}
+
+machine check_one_profile(root: @[u8], tree_name: @[u8], file_buf: @mutable [u8; 65536]) -> bool
+blocks?
+terminates?
+reaches |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let ok_obs: bool = blocks? check_one_obsolete(root, tree_name, "boot")
+        && blocks? check_one_obsolete(root, tree_name, "core")
+        && blocks? check_one_obsolete(root, tree_name, "arch")
+        && blocks? check_one_obsolete(root, tree_name, "drivers")
+        && blocks? check_one_obsolete(root, tree_name, "libraries")
+        && blocks? check_one_obsolete(root, tree_name, "services")
+        && blocks? check_one_obsolete(root, tree_name, "applications")
+        && blocks? check_one_obsolete(root, tree_name, "distributions");
+    transition ok_obs {
+        true -> blocks? load_profile(root, tree_name, file_buf),
+        _ -> false
+    }
+
+    machine load_profile(root: @[u8], tree_name: @[u8], file_buf: @mutable [u8; 65536]) -> bool
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable prof_path: |bytes|::PathBuf;
+        let ok_p: bool = |bytes|::path_join3(root, tree_name, "distribution/profile.json", @mutable prof_path);
+        match ok_p && prof_path.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? read_prof(root, tree_name, @prof_path.buf[0..prof_path.len], file_buf),
+            _ -> fail_msg("Path buffer overflow for profile.json")
+        }
+    }
+
+    machine read_prof(root: @[u8], tree_name: @[u8], prof_path: @[u8], file_buf: @mutable [u8; 65536]) -> bool
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let rr: FileReadRes = blocks? read_entire_file(prof_path, @mutable file_buf[..]);
+        transition rr.ok && rr.len <= FILE_BUF_CAP {
+            true -> blocks? verify_prof(root, tree_name, file_buf, rr.len),
+            _ -> fail_read(tree_name)
+        }
+    }
+
+    machine verify_prof(root: @[u8], tree_name: @[u8], buf: @[u8; 65536], len: u64) -> bool
+    requires len <= FILE_BUF_CAP
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let data: @[u8] = @buf[0..len];
+        let sum: |json|::ProfileSummary = |json|::parse_profile_summary(data);
+        let bs: u64 = sum.boot_entry.start;
+        let bl: u64 = sum.boot_entry.len;
+        transition sum.ok && sum.boot_entry.present && bs <= len && bl <= len - bs {
+            true -> blocks? verify_boot_entry(root, tree_name, @buf[bs..bs + bl], sum),
+            _ -> fail_boot(tree_name)
+        }
+    }
+
+    machine verify_boot_entry(root: @[u8], tree_name: @[u8], boot_entry: @[u8], sum: |json|::ProfileSummary) -> bool
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        mutable norm: |bytes|::PathBuf;
+        let ok_norm: bool = |bytes|::normalize_rel_path("", boot_entry, @mutable norm);
+        mutable full: |bytes|::PathBuf;
+        let in_boot: bool = ok_norm && norm.len <= |bytes|::MAX_PATH_BYTES && |bytes|::within(@norm.buf[0..norm.len], "kernel/boot");
+        let ok_join: bool = match in_boot {
+            true -> |bytes|::path_join3(root, tree_name, @norm.buf[0..norm.len], @mutable full),
+            _ -> false
+        };
+        let exists_file: bool = match ok_join && full.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? path_is_file(@full.buf[0..full.len]),
+            _ -> false
+        };
+        transition exists_file {
+            true -> verify_fields(tree_name, sum),
+            _ -> fail_boot(tree_name)
+        }
+    }
+
+    machine verify_fields(tree_name: @[u8], sum: |json|::ProfileSummary) -> bool
+    reaches |process_auth|::StandardError {
+        let complete: bool = sum.name.present && sum.name.len > 0 && sum.target.present && sum.target.len > 0;
+        transition complete {
+            true -> true,
+            _ -> fail_incomplete(tree_name)
+        }
+    }
+
+    machine fail_msg(m: @[u8]) -> bool reaches |process_auth|::StandardError {
+        err_line(m);
+        false
+    }
+    machine fail_read(tree_name: @[u8]) -> bool reaches |process_auth|::StandardError {
+        err_3("Failed to read ", tree_name, "/distribution/profile.json");
+        false
+    }
+    machine fail_boot(tree_name: @[u8]) -> bool reaches |process_auth|::StandardError {
+        err_3("Invalid boot entry in ", tree_name, "/distribution/profile.json");
+        false
+    }
+    machine fail_incomplete(tree_name: @[u8]) -> bool reaches |process_auth|::StandardError {
+        err_2("Incomplete distribution profile: ", tree_name);
+        false
+    }
+}
+
+machine check_profiles(root: @[u8], file_buf: @mutable [u8; 65536]) -> bool
+blocks?
+terminates?
+reaches |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    blocks? check_one_profile(root, "source", file_buf)
+        && blocks? check_one_profile(root, "source-rs", file_buf)
+}
+
+// --- Part 2: check_omega ---
+
+machine dir_stack_copy(st: @DirStack, s: u64, l: u64, out: @mutable |bytes|::PathBuf) -> bool
+reaches none
+terminates? {
+    transition s <= DIR_POOL_CAP && l <= DIR_POOL_CAP - s {
+        true -> |bytes|::path_join2("", @st.pool[s..s + l], out),
+        _ -> false
+    }
+}
+
+machine dir_stack_push(st: @mutable DirStack, rel: @[u8]) -> bool
+reaches none
+terminates? {
+    let slot: u64 = st.top;
+    let off: u64 = st.pool_used;
+    transition slot < DIR_STACK_SLOTS && off <= DIR_POOL_CAP && rel.length <= DIR_POOL_CAP - off {
+        true -> do_push(st, slot, off, rel),
+        _ -> false
+    }
+    machine do_push(st: @mutable DirStack, slot: u64, off: u64, rel: @[u8]) -> bool
+    requires slot < DIR_STACK_SLOTS && off <= DIR_POOL_CAP && rel.length <= DIR_POOL_CAP - off
+    terminates? {
+        let ok: bool = |bytes|::copy_into(@mutable st.pool[..], off, rel);
+        st.starts[slot] = off;
+        st.lens[slot] = rel.length;
+        st.pool_used = off + rel.length;
+        st.top = slot + 1;
+        ok
+    }
+}
+
+machine check_omega_manifest(
+    root: @[u8],
+    rel_dir: @[u8],
+    manifest_full: @[u8],
+    file_buf: @mutable [u8; 65536]
+) -> CountRes
+blocks?
+terminates?
+reaches |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let rr: FileReadRes = blocks? read_entire_file(manifest_full, @mutable file_buf[..]);
+    transition rr.ok && rr.len <= FILE_BUF_CAP {
+        true -> blocks? scan_deps(root, rel_dir, manifest_full, file_buf, rr.len),
+        _ -> fail_read(manifest_full)
+    }
+
+    machine scan_deps(root: @[u8], rel_dir: @[u8], manifest_full: @[u8], file_buf: @mutable [u8; 65536], len: u64) -> CountRes
+    requires len <= FILE_BUF_CAP
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        mutable deps: |omega_scan|::OmegaDepList;
+        |omega_scan|::extract_omega_deps(@mutable file_buf[..], len, @mutable deps);
+        match !deps.overflowed {
+            true -> blocks? walk_deps(root, rel_dir, manifest_full, file_buf, @deps, 0),
+            _ -> fail_cap(manifest_full)
+        }
+    }
+
+    machine walk_deps(root: @[u8], rel_dir: @[u8], manifest_full: @[u8], text: @[u8; 65536], deps: @|omega_scan|::OmegaDepList, idx: u64) -> CountRes
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        transition idx < deps.count && idx < |omega_scan|::MAX_OMEGA_DEPS {
+            true -> blocks? check_one(root, rel_dir, manifest_full, text, deps, idx),
+            _ -> (CountRes { ok: true, count: deps.count })
+        }
+    }
+
+    machine check_one(root: @[u8], rel_dir: @[u8], manifest_full: @[u8], text: @[u8; 65536], deps: @|omega_scan|::OmegaDepList, idx: u64) -> CountRes
+    requires idx < |omega_scan|::MAX_OMEGA_DEPS
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let sp: |omega_scan|::DepSpan = deps.items[idx];
+        transition sp.start <= FILE_BUF_CAP && sp.len <= FILE_BUF_CAP - sp.start {
+            true -> blocks? verify_edge(root, rel_dir, manifest_full, sp, text, deps, idx),
+            _ -> fail_dep(manifest_full, "")
+        }
+    }
+
+    machine verify_edge(
+        root: @[u8],
+        rel_dir: @[u8],
+        manifest_full: @[u8],
+        sp: |omega_scan|::DepSpan,
+        text: @[u8; 65536],
+        deps: @|omega_scan|::OmegaDepList,
+        idx: u64
+    ) -> CountRes
+    requires idx < |omega_scan|::MAX_OMEGA_DEPS && sp.start <= FILE_BUF_CAP && sp.len <= FILE_BUF_CAP - sp.start
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let rel_dep: @[u8] = @text[sp.start..sp.start + sp.len];
+        mutable norm_target: |bytes|::PathBuf;
+        let ok_norm: bool = |bytes|::normalize_rel_path(rel_dir, rel_dep, @mutable norm_target);
+        mutable target_full: |bytes|::PathBuf;
+        let ok_join: bool = match ok_norm && norm_target.len <= |bytes|::MAX_PATH_BYTES {
+            true -> |bytes|::path_join3(root, "source", @norm_target.buf[0..norm_target.len], @mutable target_full),
+            _ -> false
+        };
+        let is_dir: bool = match ok_join && target_full.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? path_is_dir(@target_full.buf[0..target_full.len]),
+            _ -> false
+        };
+        let rule_ok: bool = match is_dir && norm_target.len <= |bytes|::MAX_PATH_BYTES {
+            true -> check_and_report_edge(rel_dir, @norm_target.buf[0..norm_target.len]),
+            _ -> report_invalid_dep(manifest_full, rel_dep)
+        };
+        transition rule_ok {
+            true -> blocks? walk_deps(root, rel_dir, manifest_full, text, deps, idx + 1),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine check_and_report_edge(src: @[u8], dst: @[u8]) -> bool
+    reaches |process_auth|::StandardError
+    terminates? {
+        let er: |rules|::EdgeResult = |rules|::check_edge(src, dst);
+        transition er {
+            |rules|::EdgeResult::Ok -> true,
+            |rules|::EdgeResult::Error { kind } -> fail_rule_bool(kind, src, dst)
+        }
+    }
+
+    machine fail_rule_bool(kind: |rules|::EdgeError, src: @[u8], dst: @[u8]) -> bool
+    reaches |process_auth|::StandardError {
+        report_edge_error(kind, src, dst);
+        false
+    }
+
+    machine report_invalid_dep(manifest_full: @[u8], rel_dep: @[u8]) -> bool
+    reaches |process_auth|::StandardError {
+        err_4("Invalid Omega dependency: ", manifest_full, ": ", rel_dep);
+        false
+    }
+    machine fail_dep(manifest_full: @[u8], rel_dep: @[u8]) -> CountRes
+    reaches |process_auth|::StandardError {
+        err_4("Invalid Omega dependency: ", manifest_full, ": ", rel_dep);
+        CountRes { ok: false, count: 0 }
+    }
+    machine fail_read(manifest_full: @[u8]) -> CountRes
+    reaches |process_auth|::StandardError {
+        err_2("Failed to read Omega manifest: ", manifest_full);
+        CountRes { ok: false, count: 0 }
+    }
+    machine fail_cap(manifest_full: @[u8]) -> CountRes
+    reaches |process_auth|::StandardError {
+        err_2("Too many dependencies in Omega manifest: ", manifest_full);
+        CountRes { ok: false, count: 0 }
+    }
+}
+
+machine walk_omega_layer(root: @[u8], layer: @[u8], st: @mutable DirStack, file_buf: @mutable [u8; 65536]) -> CountRes
+blocks?
+terminates?
+reaches |process_auth|::StandardError
+      + |authority|::DirectoryEnumeration
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    st.top = 0;
+    st.pool_used = 0;
+    mutable layer_full: |bytes|::PathBuf;
+    let ok_j: bool = |bytes|::path_join3(root, "source", layer, @mutable layer_full);
+    let exists: bool = match ok_j && layer_full.len <= |bytes|::MAX_PATH_BYTES {
+        true -> blocks? path_is_dir(@layer_full.buf[0..layer_full.len]),
+        _ -> false
+    };
+    transition exists {
+        true -> blocks? start_walk(root, layer, st, file_buf),
+        _ -> (CountRes { ok: true, count: 0 })
+    }
+
+    machine start_walk(root: @[u8], layer: @[u8], st: @mutable DirStack, file_buf: @mutable [u8; 65536]) -> CountRes
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::DirectoryEnumeration
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let pushed: bool = dir_stack_push(st, layer);
+        transition pushed {
+            true -> blocks? pop_loop(root, st, file_buf, 0),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine pop_loop(root: @[u8], st: @mutable DirStack, file_buf: @mutable [u8; 65536], total: u64) -> CountRes
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::DirectoryEnumeration
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition st.top > 0 && st.top <= DIR_STACK_SLOTS {
+            true -> blocks? pop_one(root, st, file_buf, total),
+            _ -> (CountRes { ok: true, count: total })
+        }
+    }
+
+    machine pop_one(root: @[u8], st: @mutable DirStack, file_buf: @mutable [u8; 65536], total: u64) -> CountRes
+    requires st.top > 0 && st.top <= DIR_STACK_SLOTS
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::DirectoryEnumeration
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let slot: u64 = st.top - 1;
+        let s: u64 = st.starts[slot];
+        let l: u64 = st.lens[slot];
+        st.top = slot;
+        st.pool_used = s;
+        mutable cur_rel: |bytes|::PathBuf;
+        let ok_copy: bool = dir_stack_copy(st, s, l, @mutable cur_rel);
+        let dir_res: CountRes = match ok_copy && cur_rel.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? scan_dir(root, @cur_rel.buf[0..cur_rel.len], st, file_buf, total),
+            _ -> (CountRes { ok: false, count: 0 })
+        };
+        transition dir_res.ok {
+            true -> blocks? pop_loop(root, st, file_buf, dir_res.count),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine scan_dir(root: @[u8], rel_dir: @[u8], st: @mutable DirStack, file_buf: @mutable [u8; 65536], total: u64) -> CountRes
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::DirectoryEnumeration
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable full_dir: |bytes|::PathBuf;
+        let ok_j: bool = |bytes|::path_join3(root, "source", rel_dir, @mutable full_dir);
+        match ok_j && full_dir.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? check_dir_nul(root, rel_dir, @full_dir.buf[0..full_dir.len], st, file_buf, total),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine check_dir_nul(root: @[u8], rel_dir: @[u8], full_dir: @[u8], st: @mutable DirStack, file_buf: @mutable [u8; 65536], total: u64) -> CountRes
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::DirectoryEnumeration
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition |byte_obs|::no_nul(full_dir) {
+            true -> blocks? enum_entries(root, rel_dir, full_dir, 0, st, file_buf, total),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine enum_entries(
+        root: @[u8],
+        rel_dir: @[u8],
+        full_dir: @[u8],
+        ordinal: u64,
+        st: @mutable DirStack,
+        file_buf: @mutable [u8; 65536],
+        total: u64
+    ) -> CountRes
+    requires |byte_obs|::no_nul(full_dir)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::DirectoryEnumeration
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition ordinal < 1000000 {
+            true -> blocks? read_nth(root, rel_dir, full_dir, ordinal, st, file_buf, total),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine read_nth(
+        root: @[u8],
+        rel_dir: @[u8],
+        full_dir: @[u8],
+        ordinal: u64,
+        st: @mutable DirStack,
+        file_buf: @mutable [u8; 65536],
+        total: u64
+    ) -> CountRes
+    requires |byte_obs|::no_nul(full_dir) && ordinal < 1000000
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::DirectoryEnumeration
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let res: |fs|::DirEntryResult = blocks? |fs|::Filesystem::read_dir_nth(full_dir as + |paths|::Path, ordinal);
+        transition res {
+            |fs|::DirEntryResult::End -> (CountRes { ok: true, count: total }),
+            |fs|::DirEntryResult::Ok { entry } -> blocks? handle_entry(root, rel_dir, full_dir, ordinal, entry, st, file_buf, total),
+            |fs|::DirEntryResult::Error { kind } -> fail_enum(full_dir)
+        }
+    }
+
+    machine handle_entry(
+        root: @[u8],
+        rel_dir: @[u8],
+        full_dir: @[u8],
+        ordinal: u64,
+        entry: |fs|::DirEntry,
+        st: @mutable DirStack,
+        file_buf: @mutable [u8; 65536],
+        total: u64
+    ) -> CountRes
+    requires |byte_obs|::no_nul(full_dir) && ordinal < 1000000
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::DirectoryEnumeration
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let res: CountRes = match entry.name_len <= 765 {
+            true -> blocks? dispatch_entry(root, rel_dir, full_dir, @entry.name[0..entry.name_len], entry.is_dir, entry.is_file, st, file_buf, total),
+            _ -> (CountRes { ok: true, count: total })
+        };
+        transition res.ok {
+            true -> blocks? enum_entries(root, rel_dir, full_dir, ordinal + 1, st, file_buf, res.count),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine dispatch_entry(
+        root: @[u8],
+        rel_dir: @[u8],
+        full_dir: @[u8],
+        name: @[u8],
+        is_dir: bool,
+        is_file: bool,
+        st: @mutable DirStack,
+        file_buf: @mutable [u8; 65536],
+        total: u64
+    ) -> CountRes
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::DirectoryEnumeration
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition {
+            is_file && |bytes|::slice_eq(name, "build.omg") ->
+                blocks? run_manifest(root, rel_dir, full_dir, file_buf, total),
+            is_dir ->
+                push_child(rel_dir, full_dir, name, st, total),
+            _ -> (CountRes { ok: true, count: total })
+        }
+    }
+
+    machine run_manifest(
+        root: @[u8],
+        rel_dir: @[u8],
+        full_dir: @[u8],
+        file_buf: @mutable [u8; 65536],
+        total: u64
+    ) -> CountRes
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable mf_full: |bytes|::PathBuf;
+        let ok_j: bool = |bytes|::path_join2(full_dir, "build.omg", @mutable mf_full);
+        let cr: CountRes = match ok_j && mf_full.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? check_omega_manifest(root, rel_dir, @mf_full.buf[0..mf_full.len], file_buf),
+            _ -> (CountRes { ok: false, count: 0 })
+        };
+        transition cr.ok && total <= 1000000000 && cr.count <= 1000000000 {
+            true -> (CountRes { ok: true, count: total + cr.count }),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine push_child(
+        rel_dir: @[u8],
+        full_dir: @[u8],
+        name: @[u8],
+        st: @mutable DirStack,
+        total: u64
+    ) -> CountRes
+    terminates?
+    reaches |process_auth|::StandardError {
+        mutable child_rel: |bytes|::PathBuf;
+        let ok_j: bool = |bytes|::path_join2(rel_dir, name, @mutable child_rel);
+        let ok_p: bool = match ok_j && child_rel.len <= |bytes|::MAX_PATH_BYTES {
+            true -> dir_stack_push(st, @child_rel.buf[0..child_rel.len]),
+            _ -> false
+        };
+        transition ok_p {
+            true -> (CountRes { ok: true, count: total }),
+            _ -> fail_stack(full_dir)
+        }
+    }
+
+    machine fail_enum(dir: @[u8]) -> CountRes reaches |process_auth|::StandardError {
+        err_2("Failed to enumerate directory: ", dir);
+        CountRes { ok: false, count: 0 }
+    }
+    machine fail_stack(dir: @[u8]) -> CountRes reaches |process_auth|::StandardError {
+        err_2("Directory traversal stack overflow at: ", dir);
+        CountRes { ok: false, count: 0 }
+    }
+}
+
+machine check_omega(root: @[u8], file_buf: @mutable [u8; 65536]) -> CountRes
+blocks?
+terminates?
+reaches |process_auth|::StandardError
+      + |authority|::DirectoryEnumeration
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    mutable st: DirStack;
+    let r0: CountRes = blocks? walk_omega_layer(root, "kernel", @mutable st, file_buf);
+    match r0.ok {
+        true -> blocks? step1(root, @mutable st, file_buf, r0.count),
+        _ -> r0
+    }
+    machine step1(root: @[u8], st: @mutable DirStack, file_buf: @mutable [u8; 65536], acc: u64) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let r: CountRes = blocks? walk_omega_layer(root, "platform", st, file_buf);
+        transition r.ok && acc <= 1000000000 && r.count <= 1000000000 {
+            true -> blocks? step2(root, st, file_buf, acc + r.count),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+    machine step2(root: @[u8], st: @mutable DirStack, file_buf: @mutable [u8; 65536], acc: u64) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let r: CountRes = blocks? walk_omega_layer(root, "distribution", st, file_buf);
+        transition r.ok && acc <= 1000000000 && r.count <= 1000000000 {
+            true -> blocks? step3(root, st, file_buf, acc + r.count),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+    machine step3(root: @[u8], st: @mutable DirStack, file_buf: @mutable [u8; 65536], acc: u64) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let r: CountRes = blocks? walk_omega_layer(root, "contracts", st, file_buf);
+        transition r.ok && acc <= 1000000000 && r.count <= 1000000000 {
+            true -> blocks? step4(root, st, file_buf, acc + r.count),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+    machine step4(root: @[u8], st: @mutable DirStack, file_buf: @mutable [u8; 65536], acc: u64) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let r: CountRes = blocks? walk_omega_layer(root, "foundation", st, file_buf);
+        transition r.ok && acc <= 1000000000 && r.count <= 1000000000 {
+            true -> (CountRes { ok: true, count: acc + r.count }),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+}
+
+// --- Part 3: check_rust ---
+
+machine intern_pkg_str(tbl: @mutable RustPkgTable, s: @[u8]) -> StrSpan
+reaches none
+terminates? {
+    let off: u64 = tbl.pool_used;
+    transition off <= PKG_STR_POOL_CAP && s.length <= PKG_STR_POOL_CAP - off {
+        true -> do_copy(tbl, off, s),
+        _ -> (StrSpan { start: 0, len: 0 })
+    }
+    machine do_copy(tbl: @mutable RustPkgTable, off: u64, s: @[u8]) -> StrSpan
+    requires off <= PKG_STR_POOL_CAP && s.length <= PKG_STR_POOL_CAP - off
+    terminates? {
+        let _ok: bool = |bytes|::copy_into(@mutable tbl.pool[..], off, s);
+        tbl.pool_used = off + s.length;
+        StrSpan { start: off, len: s.length }
+    }
+}
+
+machine find_rust_pkg(tbl: @RustPkgTable, name: @[u8]) -> u64
+reaches none
+terminates? {
+    walk(tbl, name, 0)
+    machine walk(tbl: @RustPkgTable, name: @[u8], i: u64) -> u64
+    terminates? {
+        transition i < tbl.count && i < MAX_RUST_PKGS {
+            true -> step(tbl, name, i),
+            _ -> MAX_RUST_PKGS
+        }
+    }
+    machine step(tbl: @RustPkgTable, name: @[u8], i: u64) -> u64
+    requires i < MAX_RUST_PKGS
+    terminates? {
+        let sp: StrSpan = tbl.pkgs[i].name;
+        let hit: bool = sp.start <= PKG_STR_POOL_CAP && sp.len <= PKG_STR_POOL_CAP - sp.start
+            && |bytes|::slice_eq(@tbl.pool[sp.start..sp.start + sp.len], name);
+        transition hit {
+            true -> i,
+            _ -> walk(tbl, name, i + 1)
+        }
+    }
+}
+
+machine pkg_has_bin(tbl: @RustPkgTable, pkg_idx: u64, norm_entry: @[u8]) -> bool
+reaches none
+requires pkg_idx < MAX_RUST_PKGS
+terminates? {
+    walk(tbl, pkg_idx, norm_entry, 0)
+    machine walk(tbl: @RustPkgTable, pkg_idx: u64, norm_entry: @[u8], i: u64) -> bool
+    requires pkg_idx < MAX_RUST_PKGS
+    terminates? {
+        transition i < tbl.pkgs[pkg_idx].bin_count && i < MAX_PKG_BINS {
+            true -> step(tbl, pkg_idx, norm_entry, i),
+            _ -> false
+        }
+    }
+    machine step(tbl: @RustPkgTable, pkg_idx: u64, norm_entry: @[u8], i: u64) -> bool
+    requires pkg_idx < MAX_RUST_PKGS && i < MAX_PKG_BINS
+    terminates? {
+        let s: u64 = tbl.pkgs[pkg_idx].bin_starts[i];
+        let l: u64 = tbl.pkgs[pkg_idx].bin_lens[i];
+        let hit: bool = s <= PKG_STR_POOL_CAP && l <= PKG_STR_POOL_CAP - s
+            && |bytes|::slice_eq(@tbl.pool[s..s + l], norm_entry);
+        transition hit {
+            true -> true,
+            _ -> walk(tbl, pkg_idx, norm_entry, i + 1)
+        }
+    }
+}
+
+data WsLookupRes [copy] {
+    found: bool;
+    path: |toml|::TextSpan;
+}
+
+machine lookup_ws_dep(ws_data: @[u8], ws: @|toml|::WorkspaceManifest, dep_name: @[u8]) -> WsLookupRes
+reaches none
+requires ws_data.length <= WS_BUF_CAP
+terminates? {
+    walk(ws_data, ws, dep_name, 0)
+    machine walk(ws_data: @[u8], ws: @|toml|::WorkspaceManifest, dep_name: @[u8], i: u64) -> WsLookupRes
+    requires ws_data.length <= WS_BUF_CAP
+    terminates? {
+        transition i < ws.dep_count && i < |toml|::MAX_WS_DEPS {
+            true -> step(ws_data, ws, dep_name, i),
+            _ -> (WsLookupRes { found: false, path: |toml|::TextSpan { start: 0, len: 0 } })
+        }
+    }
+    machine step(ws_data: @[u8], ws: @|toml|::WorkspaceManifest, dep_name: @[u8], i: u64) -> WsLookupRes
+    requires ws_data.length <= WS_BUF_CAP && i < |toml|::MAX_WS_DEPS
+    terminates? {
+        let e: |toml|::WsDepEntry = ws.deps[i];
+        let hit: bool = e.name.start <= ws_data.length && e.name.len <= ws_data.length - e.name.start
+            && |bytes|::slice_eq(@ws_data[e.name.start..e.name.start + e.name.len], dep_name);
+        transition hit {
+            true -> (WsLookupRes { found: true, path: e.path }),
+            _ -> walk(ws_data, ws, dep_name, i + 1)
+        }
+    }
+}
+
+machine validate_user_entry(
+    root: @[u8],
+    tbl: @RustPkgTable,
+    data: @[u8],
+    user: |json|::UserEntrySpan
+) -> bool
+requires data.length <= FILE_BUF_CAP
+blocks?
+terminates?
+reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+    let entry_ok: bool = user.entry.present && user.entry.start <= data.length && user.entry.len <= data.length - user.entry.start;
+    let target_ok: bool = user.target.present && user.target.start <= data.length && user.target.len <= data.length - user.target.start;
+    transition entry_ok && target_ok {
+        true -> blocks? dispatch(root, tbl, data, user),
+        _ -> fail_msg("Profile user entry missing entry or target")
+    }
+
+    machine dispatch(root: @[u8], tbl: @RustPkgTable, data: @[u8], user: |json|::UserEntrySpan) -> bool
+    requires data.length <= FILE_BUF_CAP && user.entry.start <= data.length && user.entry.len <= data.length - user.entry.start && user.target.start <= data.length && user.target.len <= data.length - user.target.start
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let entry: @[u8] = @data[user.entry.start..user.entry.start + user.entry.len];
+        let target: @[u8] = @data[user.target.start..user.target.start + user.target.len];
+        transition |bytes|::ends_with(entry, ".omg") {
+            true -> blocks? check_omega_user(root, entry, target),
+            _ -> check_rust_user_spans(tbl, data, user)
+        }
+    }
+
+    machine check_rust_user_spans(tbl: @RustPkgTable, data: @[u8], user: |json|::UserEntrySpan) -> bool
+    requires data.length <= FILE_BUF_CAP && user.entry.start <= data.length && user.entry.len <= data.length - user.entry.start && user.target.start <= data.length && user.target.len <= data.length - user.target.start
+    reaches |process_auth|::StandardError
+    terminates? {
+        let entry: @[u8] = @data[user.entry.start..user.entry.start + user.entry.len];
+        let target: @[u8] = @data[user.target.start..user.target.start + user.target.len];
+        let pkg_sp: |json|::Span = user.pkg;
+        mutable norm: |bytes|::PathBuf;
+        let ok_norm: bool = |bytes|::normalize_rel_path("", entry, @mutable norm);
+        let pkg_ok: bool = pkg_sp.present && pkg_sp.start <= data.length && pkg_sp.len <= data.length - pkg_sp.start;
+        match ok_norm && norm.len <= |bytes|::MAX_PATH_BYTES && pkg_ok {
+            true -> check_rust_pkg(tbl, @data[pkg_sp.start..pkg_sp.start + pkg_sp.len], @norm.buf[0..norm.len], target),
+            _ -> fail_msg("Rust profile user entry must name a distribution or platform service executable")
+        }
+    }
+
+    machine check_omega_user(root: @[u8], entry: @[u8], target: @[u8]) -> bool
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        mutable norm: |bytes|::PathBuf;
+        let ok_norm: bool = |bytes|::normalize_rel_path("", entry, @mutable norm);
+        match ok_norm && norm.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? check_omega_parts(root, @norm.buf[0..norm.len], target),
+            _ -> fail_msg("Omega profile user entry must name a distribution or platform service package")
+        }
+    }
+
+    machine check_omega_parts(root: @[u8], norm: @[u8], target: @[u8]) -> bool
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let owner_ok: bool = |bytes|::within(norm, "distribution") || |bytes|::within(norm, "platform/services");
+        let slash: u64 = |bytes|::last_slash(norm);
+        let name_ok: bool = slash < norm.length && |bytes|::slice_eq(@norm[slash + 1..norm.length], "main.omg");
+        mutable main_full: |bytes|::PathBuf;
+        mutable build_rel: |bytes|::PathBuf;
+        mutable build_full: |bytes|::PathBuf;
+        let ok_m: bool = owner_ok && name_ok && |bytes|::path_join3(root, "source", norm, @mutable main_full);
+        let ok_br: bool = match ok_m && slash < norm.length {
+            true -> |bytes|::path_join2(@norm[0..slash], "build.omg", @mutable build_rel),
+            _ -> false
+        };
+        let ok_bf: bool = match ok_br && build_rel.len <= |bytes|::MAX_PATH_BYTES {
+            true -> |bytes|::path_join3(root, "source", @build_rel.buf[0..build_rel.len], @mutable build_full),
+            _ -> false
+        };
+        let files_ok: bool = match ok_bf && main_full.len <= |bytes|::MAX_PATH_BYTES && build_full.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? path_is_file(@main_full.buf[0..main_full.len]) && blocks? path_is_file(@build_full.buf[0..build_full.len]),
+            _ -> false
+        };
+        transition files_ok {
+            true -> check_omega_target(target),
+            _ -> fail_msg("Omega profile user entry must name a distribution or platform service package")
+        }
+    }
+
+    machine check_omega_target(target: @[u8]) -> bool
+    reaches |process_auth|::StandardError
+    terminates? {
+        transition |bytes|::slice_eq(target, "x86_64-unknown-none") {
+            true -> true,
+            _ -> fail_msg("standalone Omega profile requires the implemented x86-64 ELF target")
+        }
+    }
+
+    machine check_rust_pkg(tbl: @RustPkgTable, pkg_name: @[u8], norm: @[u8], target: @[u8]) -> bool
+    reaches |process_auth|::StandardError
+    terminates? {
+        let owner_ok: bool = |bytes|::within(norm, "distribution") || |bytes|::within(norm, "platform/services");
+        let idx: u64 = find_rust_pkg(tbl, pkg_name);
+        let bin_ok: bool = match owner_ok && idx < MAX_RUST_PKGS {
+            true -> pkg_has_bin(tbl, idx, norm),
+            _ -> false
+        };
+        transition bin_ok {
+            true -> check_rust_target(target),
+            _ -> fail_msg("Rust profile user entry must name a distribution or platform service executable")
+        }
+    }
+
+    machine check_rust_target(target: @[u8]) -> bool
+    reaches |process_auth|::StandardError
+    terminates? {
+        transition |bytes|::slice_eq(target, "x86_64-unknown-none") {
+            true -> true,
+            _ -> fail_msg("Rust user profile requires the implemented x86-64 ELF target")
+        }
+    }
+
+    machine fail_msg(m: @[u8]) -> bool reaches |process_auth|::StandardError {
+        err_line(m);
+        false
+    }
+}
+
+machine validate_user_list(root: @[u8], tbl: @RustPkgTable, data: @[u8], users: @|json|::UserEntryList) -> bool
+requires data.length <= FILE_BUF_CAP
+blocks?
+terminates?
+reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+    blocks? walk(root, tbl, data, users, 0)
+    machine walk(root: @[u8], tbl: @RustPkgTable, data: @[u8], users: @|json|::UserEntryList, i: u64) -> bool
+    requires data.length <= FILE_BUF_CAP
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        transition i < users.count && i < |json|::MAX_USER_ENTRIES {
+            true -> blocks? step(root, tbl, data, users, i),
+            _ -> true
+        }
+    }
+    machine step(root: @[u8], tbl: @RustPkgTable, data: @[u8], users: @|json|::UserEntryList, i: u64) -> bool
+    requires data.length <= FILE_BUF_CAP && i < |json|::MAX_USER_ENTRIES
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let ok: bool = blocks? validate_user_entry(root, tbl, data, users.items[i]);
+        transition ok {
+            true -> blocks? walk(root, tbl, data, users, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine check_one_rust_edge(rel_dir: @[u8], target_rel: @[u8]) -> bool
+reaches |process_auth|::StandardError
+terminates? {
+    let er: |rules|::EdgeResult = |rules|::check_edge(rel_dir, target_rel);
+    transition er {
+        |rules|::EdgeResult::Ok -> true,
+        |rules|::EdgeResult::Error { kind } -> fail_rule_edge(kind, rel_dir, target_rel)
+    }
+    machine fail_rule_edge(kind: |rules|::EdgeError, src: @[u8], dst: @[u8]) -> bool
+    reaches |process_auth|::StandardError {
+        report_edge_error(kind, src, dst);
+        false
+    }
+}
+
+machine check_dep_edge_with_base(rel_dir: @[u8], base_dir: @[u8], raw_path: @[u8]) -> bool
+reaches |process_auth|::StandardError
+terminates? {
+    mutable norm: |bytes|::PathBuf;
+    let ok_n: bool = |bytes|::normalize_rel_path(base_dir, raw_path, @mutable norm);
+    match ok_n && norm.len <= |bytes|::MAX_PATH_BYTES {
+        true -> check_one_rust_edge(rel_dir, @norm.buf[0..norm.len]),
+        _ -> fail_invalid()
+    }
+    machine fail_invalid() -> bool reaches |process_auth|::StandardError {
+        err_line("Invalid Rust path dependency");
+        false
+    }
+}
+
+machine check_member_deps(
+    ws_data: @[u8],
+    ws: @|toml|::WorkspaceManifest,
+    rel_dir: @[u8],
+    mdata: @[u8],
+    mem: @|toml|::MemberManifest,
+    edge_count: u64
+) -> CountRes
+requires ws_data.length <= WS_BUF_CAP && mdata.length <= FILE_BUF_CAP
+reaches |process_auth|::StandardError
+terminates? {
+    walk(ws_data, ws, rel_dir, mdata, mem, 0, edge_count)
+
+    machine walk(
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        rel_dir: @[u8],
+        mdata: @[u8],
+        mem: @|toml|::MemberManifest,
+        di: u64,
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP && mdata.length <= FILE_BUF_CAP
+    reaches |process_auth|::StandardError
+    terminates? {
+        transition di < mem.dep_count && di < |toml|::MAX_MEMBER_DEPS {
+            true -> step(ws_data, ws, rel_dir, mdata, mem, di, edge_count),
+            _ -> (CountRes { ok: true, count: edge_count })
+        }
+    }
+
+    machine step(
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        rel_dir: @[u8],
+        mdata: @[u8],
+        mem: @|toml|::MemberManifest,
+        di: u64,
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP && mdata.length <= FILE_BUF_CAP && di < |toml|::MAX_MEMBER_DEPS
+    reaches |process_auth|::StandardError
+    terminates? {
+        let dep: |toml|::MemberDep = mem.deps[di];
+        let sp_ok: bool = dep.span.start <= mdata.length && dep.span.len <= mdata.length - dep.span.start;
+        transition sp_ok {
+            true -> check_one(ws_data, ws, rel_dir, mdata, mem, di, dep, edge_count),
+            _ -> walk(ws_data, ws, rel_dir, mdata, mem, di + 1, edge_count)
+        }
+    }
+
+    machine check_one(
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        rel_dir: @[u8],
+        mdata: @[u8],
+        mem: @|toml|::MemberManifest,
+        di: u64,
+        dep: |toml|::MemberDep,
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP && mdata.length <= FILE_BUF_CAP && di < |toml|::MAX_MEMBER_DEPS && dep.span.start <= mdata.length && dep.span.len <= mdata.length - dep.span.start
+    reaches |process_auth|::StandardError
+    terminates? {
+        transition dep.is_workspace {
+            true -> do_ws(ws_data, ws, rel_dir, mdata, mem, di, dep.span, edge_count),
+            _ -> do_direct(ws_data, ws, rel_dir, mdata, mem, di, dep.span, edge_count)
+        }
+    }
+
+    machine do_ws(
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        rel_dir: @[u8],
+        mdata: @[u8],
+        mem: @|toml|::MemberManifest,
+        di: u64,
+        sp: |toml|::TextSpan,
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP && mdata.length <= FILE_BUF_CAP && di < |toml|::MAX_MEMBER_DEPS && sp.start <= mdata.length && sp.len <= mdata.length - sp.start
+    reaches |process_auth|::StandardError
+    terminates? {
+        let lk: WsLookupRes = lookup_ws_dep(ws_data, ws, @mdata[sp.start..sp.start + sp.len]);
+        transition lk.found && lk.path.start <= ws_data.length && lk.path.len <= ws_data.length - lk.path.start {
+            true -> eval_ws(ws_data, ws, rel_dir, mdata, mem, di, lk.path, edge_count),
+            _ -> walk(ws_data, ws, rel_dir, mdata, mem, di + 1, edge_count)
+        }
+    }
+
+    machine eval_ws(
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        rel_dir: @[u8],
+        mdata: @[u8],
+        mem: @|toml|::MemberManifest,
+        di: u64,
+        psp: |toml|::TextSpan,
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP && mdata.length <= FILE_BUF_CAP && di < |toml|::MAX_MEMBER_DEPS && psp.start <= ws_data.length && psp.len <= ws_data.length - psp.start
+    reaches |process_auth|::StandardError
+    terminates? {
+        let ok: bool = check_dep_edge_with_base(rel_dir, "", @ws_data[psp.start..psp.start + psp.len]);
+        transition ok && edge_count < 1000000000 {
+            true -> walk(ws_data, ws, rel_dir, mdata, mem, di + 1, edge_count + 1),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine do_direct(
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        rel_dir: @[u8],
+        mdata: @[u8],
+        mem: @|toml|::MemberManifest,
+        di: u64,
+        sp: |toml|::TextSpan,
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP && mdata.length <= FILE_BUF_CAP && di < |toml|::MAX_MEMBER_DEPS && sp.start <= mdata.length && sp.len <= mdata.length - sp.start
+    reaches |process_auth|::StandardError
+    terminates? {
+        let ok: bool = check_dep_edge_with_base(rel_dir, rel_dir, @mdata[sp.start..sp.start + sp.len]);
+        transition ok && edge_count < 1000000000 {
+            true -> walk(ws_data, ws, rel_dir, mdata, mem, di + 1, edge_count + 1),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+}
+
+machine check_rust(root: @[u8], file_buf: @mutable [u8; 65536]) -> CountRes
+blocks?
+terminates?
+reaches |process_auth|::StandardError
+      + |authority|::DirectoryEnumeration
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    mutable contracts_p: |bytes|::PathBuf;
+    let ok_cp: bool = |bytes|::path_join3(root, "source-rs", "contracts", @mutable contracts_p);
+    transition ok_cp && contracts_p.len <= |bytes|::MAX_PATH_BYTES && blocks? path_exists(@contracts_p.buf[0..contracts_p.len]) {
+        true -> fail_msg("Rust contracts must live with their kernel/platform owner"),
+        _ -> blocks? load_workspace(root, file_buf)
+    }
+
+    machine load_workspace(root: @[u8], file_buf: @mutable [u8; 65536]) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        mutable ws_path: |bytes|::PathBuf;
+        let ok_j: bool = |bytes|::path_join3(root, "source-rs", "Cargo.toml", @mutable ws_path);
+        mutable ws_buf: [u8; 16384];
+        match ok_j && ws_path.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? read_ws(root, @ws_path.buf[0..ws_path.len], @mutable ws_buf, file_buf),
+            _ -> fail_msg("Failed to build source-rs/Cargo.toml path")
+        }
+    }
+
+    machine read_ws(root: @[u8], ws_path: @[u8], ws_buf: @mutable [u8; 16384], file_buf: @mutable [u8; 65536]) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let rr: FileReadRes = blocks? read_entire_file(ws_path, @mutable ws_buf[..]);
+        transition rr.ok && rr.len <= WS_BUF_CAP {
+            true -> blocks? parse_ws(root, ws_buf, rr.len, file_buf),
+            _ -> fail_msg("Failed to read source-rs/Cargo.toml")
+        }
+    }
+
+    machine parse_ws(root: @[u8], ws_buf: @[u8; 16384], ws_len: u64, file_buf: @mutable [u8; 65536]) -> CountRes
+    requires ws_len <= WS_BUF_CAP
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let ws_data: @[u8] = @ws_buf[0..ws_len];
+        mutable ws: |toml|::WorkspaceManifest;
+        |toml|::parse_workspace_cargo(ws_data, @mutable ws);
+        mutable tbl: RustPkgTable;
+        tbl.pool_used = 0;
+        tbl.count = 0;
+        match !ws.overflowed {
+            true -> blocks? scan_members(root, ws_data, @ws, 0, @mutable tbl, file_buf, 0),
+            _ -> fail_msg("Workspace Cargo.toml exceeded parser capacity")
+        }
+    }
+
+    machine scan_members(
+        root: @[u8],
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        idx: u64,
+        tbl: @mutable RustPkgTable,
+        file_buf: @mutable [u8; 65536],
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        transition idx < ws.member_count && idx < |toml|::MAX_WS_MEMBERS {
+            true -> blocks? step_member(root, ws_data, ws, idx, tbl, file_buf, edge_count),
+            _ -> blocks? check_rust_profiles(root, tbl, file_buf, edge_count)
+        }
+    }
+
+    machine step_member(
+        root: @[u8],
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        idx: u64,
+        tbl: @mutable RustPkgTable,
+        file_buf: @mutable [u8; 65536],
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP && idx < |toml|::MAX_WS_MEMBERS
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let res: CountRes = blocks? process_one_member(root, ws_data, ws, idx, tbl, file_buf, edge_count);
+        transition res.ok {
+            true -> blocks? scan_members(root, ws_data, ws, idx + 1, tbl, file_buf, res.count),
+            _ -> res
+        }
+    }
+
+    machine process_one_member(
+        root: @[u8],
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        idx: u64,
+        tbl: @mutable RustPkgTable,
+        file_buf: @mutable [u8; 65536],
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP && idx < |toml|::MAX_WS_MEMBERS
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let msp: |toml|::TextSpan = ws.members[idx];
+        transition msp.start <= ws_data.length && msp.len <= ws_data.length - msp.start {
+            true -> blocks? load_member(root, ws_data, ws, @ws_data[msp.start..msp.start + msp.len], tbl, file_buf, edge_count),
+            _ -> fail_msg("Invalid member span in workspace Cargo.toml")
+        }
+    }
+
+    machine load_member(
+        root: @[u8],
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        raw_member: @[u8],
+        tbl: @mutable RustPkgTable,
+        file_buf: @mutable [u8; 65536],
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        mutable rel_dir: |bytes|::PathBuf;
+        let ok_n: bool = |bytes|::normalize_rel_path("", raw_member, @mutable rel_dir);
+        mutable cargo_rel: |bytes|::PathBuf;
+        mutable cargo_full: |bytes|::PathBuf;
+        let ok_cr: bool = match ok_n && rel_dir.len <= |bytes|::MAX_PATH_BYTES {
+            true -> |bytes|::path_join2(@rel_dir.buf[0..rel_dir.len], "Cargo.toml", @mutable cargo_rel),
+            _ -> false
+        };
+        let ok_cf: bool = match ok_cr && cargo_rel.len <= |bytes|::MAX_PATH_BYTES {
+            true -> |bytes|::path_join3(root, "source-rs", @cargo_rel.buf[0..cargo_rel.len], @mutable cargo_full),
+            _ -> false
+        };
+        match ok_cf && cargo_full.len <= |bytes|::MAX_PATH_BYTES && rel_dir.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? read_member(root, ws_data, ws, @rel_dir.buf[0..rel_dir.len], @cargo_full.buf[0..cargo_full.len], tbl, file_buf, edge_count),
+            _ -> fail_msg("Failed to build member Cargo.toml path")
+        }
+    }
+
+    machine read_member(
+        root: @[u8],
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        rel_dir: @[u8],
+        cargo_full: @[u8],
+        tbl: @mutable RustPkgTable,
+        file_buf: @mutable [u8; 65536],
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let rr: FileReadRes = blocks? read_entire_file(cargo_full, @mutable file_buf[..]);
+        transition rr.ok && rr.len <= FILE_BUF_CAP {
+            true -> blocks? parse_member(root, ws_data, ws, rel_dir, file_buf, rr.len, tbl, edge_count),
+            _ -> fail_msg("Failed to read member Cargo.toml")
+        }
+    }
+
+    machine parse_member(
+        root: @[u8],
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        rel_dir: @[u8],
+        buf: @[u8; 65536],
+        mlen: u64,
+        tbl: @mutable RustPkgTable,
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP && mlen <= FILE_BUF_CAP
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let mdata: @[u8] = @buf[0..mlen];
+        mutable mem: |toml|::MemberManifest;
+        |toml|::parse_member_cargo(mdata, @mutable mem);
+        match mem.has_name && !mem.overflowed && mem.name.start <= mdata.length && mem.name.len <= mdata.length - mem.name.start && tbl.count < MAX_RUST_PKGS {
+            true -> blocks? record_and_check_member(root, ws_data, ws, rel_dir, mdata, @mem, tbl, edge_count),
+            _ -> fail_msg("Failed to parse member Cargo.toml")
+        }
+    }
+
+    machine record_and_check_member(
+        root: @[u8],
+        ws_data: @[u8],
+        ws: @|toml|::WorkspaceManifest,
+        rel_dir: @[u8],
+        mdata: @[u8],
+        mem: @|toml|::MemberManifest,
+        tbl: @mutable RustPkgTable,
+        edge_count: u64
+    ) -> CountRes
+    requires ws_data.length <= WS_BUF_CAP && mdata.length <= FILE_BUF_CAP && mem.name.start <= mdata.length && mem.name.len <= mdata.length - mem.name.start && tbl.count < MAX_RUST_PKGS
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let pslot: u64 = tbl.count;
+        let name_sp: StrSpan = intern_pkg_str(tbl, @mdata[mem.name.start..mem.name.start + mem.name.len]);
+        tbl.pkgs[pslot].name = name_sp;
+        tbl.pkgs[pslot].bin_count = 0;
+        tbl.count = pslot + 1;
+        blocks? record_bins(root, rel_dir, mdata, mem, tbl, pslot, 0);
+        check_member_deps(ws_data, ws, rel_dir, mdata, mem, edge_count)
+    }
+
+    machine record_bins(
+        root: @[u8],
+        rel_dir: @[u8],
+        mdata: @[u8],
+        mem: @|toml|::MemberManifest,
+        tbl: @mutable RustPkgTable,
+        pslot: u64,
+        bi: u64
+    )
+    requires mdata.length <= FILE_BUF_CAP && pslot < MAX_RUST_PKGS
+    blocks? terminates?
+    reaches |authority|::FilesystemMetadataQuery {
+        transition bi < mem.bin_count && bi < |toml|::MAX_MEMBER_BINS {
+            true -> blocks? add_bin(root, rel_dir, mdata, mem, tbl, pslot, bi),
+            _ -> blocks? check_default_bin(root, rel_dir, tbl, pslot)
+        }
+    }
+
+    machine add_bin(
+        root: @[u8],
+        rel_dir: @[u8],
+        mdata: @[u8],
+        mem: @|toml|::MemberManifest,
+        tbl: @mutable RustPkgTable,
+        pslot: u64,
+        bi: u64
+    )
+    requires mdata.length <= FILE_BUF_CAP && pslot < MAX_RUST_PKGS && bi < |toml|::MAX_MEMBER_BINS
+    blocks? terminates?
+    reaches |authority|::FilesystemMetadataQuery {
+        let bsp: |toml|::TextSpan = mem.bins[bi];
+        mutable norm: |bytes|::PathBuf;
+        let ok_n: bool = bsp.start <= mdata.length && bsp.len <= mdata.length - bsp.start
+            && |bytes|::normalize_rel_path(rel_dir, @mdata[bsp.start..bsp.start + bsp.len], @mutable norm);
+        let bc: u64 = tbl.pkgs[pslot].bin_count;
+        match ok_n && norm.len <= |bytes|::MAX_PATH_BYTES && bc < MAX_PKG_BINS {
+            true -> {
+                let sp: StrSpan = intern_pkg_str(tbl, @norm.buf[0..norm.len]);
+                tbl.pkgs[pslot].bin_starts[bc] = sp.start;
+                tbl.pkgs[pslot].bin_lens[bc] = sp.len;
+                tbl.pkgs[pslot].bin_count = bc + 1;
+            },
+            _ -> {}
+        };
+        transition { _ -> blocks? record_bins(root, rel_dir, mdata, mem, tbl, pslot, bi + 1) }
+    }
+
+    machine check_default_bin(root: @[u8], rel_dir: @[u8], tbl: @mutable RustPkgTable, pslot: u64)
+    requires pslot < MAX_RUST_PKGS
+    blocks? terminates?
+    reaches |authority|::FilesystemMetadataQuery {
+        transition tbl.pkgs[pslot].bin_count == 0 {
+            true -> blocks? probe_src_main(root, rel_dir, tbl, pslot),
+            _ -> {}
+        }
+    }
+
+    machine probe_src_main(root: @[u8], rel_dir: @[u8], tbl: @mutable RustPkgTable, pslot: u64)
+    requires pslot < MAX_RUST_PKGS
+    blocks? terminates?
+    reaches |authority|::FilesystemMetadataQuery {
+        mutable rel_main: |bytes|::PathBuf;
+        mutable full_main: |bytes|::PathBuf;
+        let ok1: bool = |bytes|::normalize_rel_path(rel_dir, "src/main.rs", @mutable rel_main);
+        let ok2: bool = match ok1 && rel_main.len <= |bytes|::MAX_PATH_BYTES {
+            true -> |bytes|::path_join3(root, "source-rs", @rel_main.buf[0..rel_main.len], @mutable full_main),
+            _ -> false
+        };
+        let is_f: bool = match ok2 && full_main.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? path_is_file(@full_main.buf[0..full_main.len]),
+            _ -> false
+        };
+        match is_f && rel_main.len <= |bytes|::MAX_PATH_BYTES {
+            true -> {
+                let sp: StrSpan = intern_pkg_str(tbl, @rel_main.buf[0..rel_main.len]);
+                tbl.pkgs[pslot].bin_starts[0] = sp.start;
+                tbl.pkgs[pslot].bin_lens[0] = sp.len;
+                tbl.pkgs[pslot].bin_count = 1;
+            },
+            _ -> {}
+        };
+    }
+
+    machine check_rust_profiles(root: @[u8], tbl: @RustPkgTable, file_buf: @mutable [u8; 65536], edge_count: u64) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let main_ok: bool = blocks? check_main_profile_file(root, tbl, file_buf);
+        transition main_ok {
+            true -> blocks? scan_lab_profiles(root, tbl, file_buf, edge_count),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine check_main_profile_file(root: @[u8], tbl: @RustPkgTable, file_buf: @mutable [u8; 65536]) -> bool
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        mutable prof_path: |bytes|::PathBuf;
+        let ok_j: bool = |bytes|::path_join3(root, "source-rs", "distribution/profile.json", @mutable prof_path);
+        match ok_j && prof_path.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? read_main_profile(root, @prof_path.buf[0..prof_path.len], tbl, file_buf),
+            _ -> fail_bool("Failed to build source-rs profile path")
+        }
+    }
+
+    machine read_main_profile(root: @[u8], prof_path: @[u8], tbl: @RustPkgTable, file_buf: @mutable [u8; 65536]) -> bool
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let rr: FileReadRes = blocks? read_entire_file(prof_path, @mutable file_buf[..]);
+        transition rr.ok && rr.len <= FILE_BUF_CAP {
+            true -> blocks? verify_main_profile(root, file_buf, rr.len, tbl),
+            _ -> fail_bool("Failed to read source-rs/distribution/profile.json")
+        }
+    }
+
+    machine verify_main_profile(root: @[u8], buf: @[u8; 65536], len: u64, tbl: @RustPkgTable) -> bool
+    requires len <= FILE_BUF_CAP
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let data: @[u8] = @buf[0..len];
+        let sum: |json|::ProfileSummary = |json|::parse_profile_summary(data);
+        let bp_ok: bool = sum.ok && sum.boot_package.present && sum.boot_entry.present
+            && sum.boot_package.start <= data.length && sum.boot_package.len <= data.length - sum.boot_package.start
+            && sum.boot_entry.start <= data.length && sum.boot_entry.len <= data.length - sum.boot_entry.start;
+        transition bp_ok {
+            true -> blocks? check_boot_pkg(root, data, sum, tbl),
+            _ -> fail_bool("Rust profile boot entry does not match its Cargo package")
+        }
+    }
+
+    machine check_boot_pkg(root: @[u8], data: @[u8], sum: |json|::ProfileSummary, tbl: @RustPkgTable) -> bool
+    requires data.length <= FILE_BUF_CAP && sum.boot_package.start <= data.length && sum.boot_package.len <= data.length - sum.boot_package.start && sum.boot_entry.start <= data.length && sum.boot_entry.len <= data.length - sum.boot_entry.start
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let boot_pkg: @[u8] = @data[sum.boot_package.start..sum.boot_package.start + sum.boot_package.len];
+        let boot_entry: @[u8] = @data[sum.boot_entry.start..sum.boot_entry.start + sum.boot_entry.len];
+        mutable norm_be: |bytes|::PathBuf;
+        let ok_n: bool = |bytes|::normalize_rel_path("", boot_entry, @mutable norm_be);
+        let pidx: u64 = find_rust_pkg(tbl, boot_pkg);
+        let match_ok: bool = match ok_n && norm_be.len <= |bytes|::MAX_PATH_BYTES && pidx < MAX_RUST_PKGS {
+            true -> pkg_has_bin(tbl, pidx, @norm_be.buf[0..norm_be.len]),
+            _ -> false
+        };
+        transition match_ok {
+            true -> blocks? check_main_users(root, data, tbl),
+            _ -> fail_bool("Rust profile boot entry does not match its Cargo package")
+        }
+    }
+
+    machine check_main_users(root: @[u8], data: @[u8], tbl: @RustPkgTable) -> bool
+    requires data.length <= FILE_BUF_CAP
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        mutable users: |json|::UserEntryList;
+        let extracted: bool = |json|::extract_profile_users(data, true, @mutable users);
+        match extracted && !users.overflowed {
+            true -> blocks? validate_user_list(root, tbl, data, @users),
+            _ -> fail_bool("Failed to parse source-rs/distribution/profile.json users")
+        }
+    }
+
+    machine scan_lab_profiles(root: @[u8], tbl: @RustPkgTable, file_buf: @mutable [u8; 65536], edge_count: u64) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        mutable lab_dir: |bytes|::PathBuf;
+        let ok_j: bool = |bytes|::path_join2(root, "tools/boot-harness-rs/profiles", @mutable lab_dir);
+        let exists: bool = match ok_j && lab_dir.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? path_is_dir(@lab_dir.buf[0..lab_dir.len]),
+            _ -> false
+        };
+        match exists && lab_dir.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? check_lab_nul(root, @lab_dir.buf[0..lab_dir.len], tbl, file_buf, edge_count),
+            _ -> (CountRes { ok: true, count: edge_count })
+        }
+    }
+
+    machine check_lab_nul(root: @[u8], lab_dir: @[u8], tbl: @RustPkgTable, file_buf: @mutable [u8; 65536], edge_count: u64) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        transition |byte_obs|::no_nul(lab_dir) {
+            true -> blocks? enum_labs(root, lab_dir, 0, tbl, file_buf, edge_count),
+            _ -> (CountRes { ok: true, count: edge_count })
+        }
+    }
+
+    machine enum_labs(root: @[u8], lab_dir: @[u8], ordinal: u64, tbl: @RustPkgTable, file_buf: @mutable [u8; 65536], edge_count: u64) -> CountRes
+    requires |byte_obs|::no_nul(lab_dir)
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        transition ordinal < 10000 {
+            true -> blocks? read_lab_nth(root, lab_dir, ordinal, tbl, file_buf, edge_count),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine read_lab_nth(root: @[u8], lab_dir: @[u8], ordinal: u64, tbl: @RustPkgTable, file_buf: @mutable [u8; 65536], edge_count: u64) -> CountRes
+    requires |byte_obs|::no_nul(lab_dir) && ordinal < 10000
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let res: |fs|::DirEntryResult = blocks? |fs|::Filesystem::read_dir_nth(lab_dir as + |paths|::Path, ordinal);
+        transition res {
+            |fs|::DirEntryResult::End -> (CountRes { ok: true, count: edge_count }),
+            |fs|::DirEntryResult::Ok { entry } -> blocks? check_lab_entry(root, lab_dir, ordinal, entry, tbl, file_buf, edge_count),
+            |fs|::DirEntryResult::Error { kind } -> fail_msg("Failed to enumerate tools/boot-harness-rs/profiles")
+        }
+    }
+
+    machine check_lab_entry(root: @[u8], lab_dir: @[u8], ordinal: u64, entry: |fs|::DirEntry, tbl: @RustPkgTable, file_buf: @mutable [u8; 65536], edge_count: u64) -> CountRes
+    requires |byte_obs|::no_nul(lab_dir) && ordinal < 10000
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let is_json: bool = entry.is_file && entry.name_len <= 765 && |bytes|::ends_with(@entry.name[0..entry.name_len], ".json");
+        transition is_json {
+            true -> blocks? step_one_lab(root, lab_dir, ordinal, @entry.name[0..entry.name_len], tbl, file_buf, edge_count),
+            _ -> blocks? enum_labs(root, lab_dir, ordinal + 1, tbl, file_buf, edge_count)
+        }
+    }
+
+    machine step_one_lab(root: @[u8], lab_dir: @[u8], ordinal: u64, name: @[u8], tbl: @RustPkgTable, file_buf: @mutable [u8; 65536], edge_count: u64) -> CountRes
+    requires |byte_obs|::no_nul(lab_dir) && ordinal < 10000
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let ok_lab: bool = blocks? check_one_lab_file(root, lab_dir, name, tbl, file_buf);
+        transition ok_lab {
+            true -> blocks? enum_labs(root, lab_dir, ordinal + 1, tbl, file_buf, edge_count),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine check_one_lab_file(root: @[u8], lab_dir: @[u8], name: @[u8], tbl: @RustPkgTable, file_buf: @mutable [u8; 65536]) -> bool
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        mutable lab_path: |bytes|::PathBuf;
+        let ok_j: bool = |bytes|::path_join2(lab_dir, name, @mutable lab_path);
+        match ok_j && lab_path.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? read_one_lab(root, @lab_path.buf[0..lab_path.len], tbl, file_buf),
+            _ -> fail_bool("Failed to build lab profile path")
+        }
+    }
+
+    machine read_one_lab(root: @[u8], lab_path: @[u8], tbl: @RustPkgTable, file_buf: @mutable [u8; 65536]) -> bool
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let rr: FileReadRes = blocks? read_entire_file(lab_path, @mutable file_buf[..]);
+        transition rr.ok && rr.len <= FILE_BUF_CAP {
+            true -> blocks? verify_one_lab(root, file_buf, rr.len, tbl),
+            _ -> fail_bool("Failed to read lab profile")
+        }
+    }
+
+    machine verify_one_lab(root: @[u8], buf: @[u8; 65536], len: u64, tbl: @RustPkgTable) -> bool
+    requires len <= FILE_BUF_CAP
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemMetadataQuery {
+        let data: @[u8] = @buf[0..len];
+        mutable users: |json|::UserEntryList;
+        let extracted: bool = |json|::extract_profile_users(data, false, @mutable users);
+        match extracted && !users.overflowed {
+            true -> blocks? validate_user_list(root, tbl, data, @users),
+            _ -> fail_bool("Failed to parse lab profile")
+        }
+    }
+
+    machine fail_rule(kind: |rules|::EdgeError, src: @[u8], dst: @[u8]) -> CountRes
+    reaches |process_auth|::StandardError {
+        report_edge_error(kind, src, dst);
+        CountRes { ok: false, count: 0 }
+    }
+    machine fail_msg(m: @[u8]) -> CountRes reaches |process_auth|::StandardError {
+        err_line(m);
+        CountRes { ok: false, count: 0 }
+    }
+    machine fail_bool(m: @[u8]) -> bool reaches |process_auth|::StandardError {
+        err_line(m);
+        false
+    }
+}
+
+// --- Full Repo Runner & CLI Dispatch ---
+
+machine run_repo_check(root: @[u8]) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::DirectoryEnumeration
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    mutable file_buf: [u8; 65536];
+    let prof_ok: bool = blocks? check_profiles(root, @mutable file_buf);
+    match prof_ok {
+        true -> blocks? step_omega(root, @mutable file_buf),
+        _ -> 1
+    }
+    machine step_omega(root: @[u8], file_buf: @mutable [u8; 65536]) -> i32
+    blocks? terminates?
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let omg: CountRes = blocks? check_omega(root, file_buf);
+        transition omg.ok {
+            true -> blocks? step_rust(root, file_buf, omg.count),
+            _ -> 1
+        }
+    }
+    machine step_rust(root: @[u8], file_buf: @mutable [u8; 65536], omega_edges: u64) -> i32
+    blocks? terminates?
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let rs: CountRes = blocks? check_rust(root, file_buf);
+        transition rs.ok {
+            true -> report_pass(omega_edges, rs.count),
+            _ -> 1
+        }
+    }
+    machine report_pass(omega_edges: u64, rust_edges: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("PASS: both distribution profiles; ");
+        write_u64_dec(omega_edges);
+        |console|::Console::write(" Omega and ");
+        write_u64_dec(rust_edges);
+        |console|::Console::write_line(" Rust package edges");
+        0
+    }
+}
+
+machine run_cli(av: @|cli|::Argv) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::DirectoryEnumeration
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition {
+        av.argc == 0 -> blocks? run_repo_check("."),
+        av.argc == 1 && |cli|::arg_is(av, 0, "--self-test") -> run_tests(),
+        av.argc == 2 && |cli|::arg_is(av, 0, "--root") -> blocks? run_with_root(av),
+        av.argc == 3 && |cli|::arg_is(av, 0, "--check-edge") -> run_check_edge(av),
+        _ -> usage_error()
+    }
+
+    machine run_tests() -> i32
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError
+    terminates? {
+        transition |self_test|::run_all() {
+            true -> pass(),
+            _ -> fail()
+        }
+        machine pass() -> i32 reaches |process_auth|::StandardOutput {
+            |console|::Console::write_line("PASS: source-layout self-tests");
+            0
+        }
+        machine fail() -> i32 reaches |process_auth|::StandardError {
+            err_line("FAIL: source-layout self-tests");
+            1
+        }
+    }
+
+    machine run_with_root(av: @|cli|::Argv) -> i32
+    blocks? terminates?
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let s: u64 = av.starts[1];
+        let l: u64 = av.lens[1];
+        transition s <= |cli|::MAX_ARG_BUF && l <= |cli|::MAX_ARG_BUF - s {
+            true -> blocks? run_repo_check(@av.buf[s..s + l]),
+            _ -> usage_error()
+        }
+    }
+
+    machine run_check_edge(av: @|cli|::Argv) -> i32
+    reaches |process_auth|::StandardError
+    terminates? {
+        let s1: u64 = av.starts[1];
+        let l1: u64 = av.lens[1];
+        let s2: u64 = av.starts[2];
+        let l2: u64 = av.lens[2];
+        transition s1 <= |cli|::MAX_ARG_BUF && l1 <= |cli|::MAX_ARG_BUF - s1
+            && s2 <= |cli|::MAX_ARG_BUF && l2 <= |cli|::MAX_ARG_BUF - s2 {
+            true -> eval_edge(@av.buf[s1..s1 + l1], @av.buf[s2..s2 + l2]),
+            _ -> usage_error()
+        }
+    }
+
+    machine eval_edge(src: @[u8], dst: @[u8]) -> i32
+    reaches |process_auth|::StandardError
+    terminates? {
+        let r: |rules|::EdgeResult = |rules|::check_edge(src, dst);
+        transition r {
+            |rules|::EdgeResult::Ok -> 0,
+            |rules|::EdgeResult::Error { kind } -> fail_edge(kind, src, dst)
+        }
+        machine fail_edge(kind: |rules|::EdgeError, src: @[u8], dst: @[u8]) -> i32
+        reaches |process_auth|::StandardError {
+            report_edge_error(kind, src, dst);
+            1
+        }
+    }
+
+    machine usage_error() -> i32 reaches |process_auth|::StandardError {
+        err_line("usage: source-layout [--root <path> | --check-edge <source> <target> | --self-test]");
+        1
+    }
+}
+
+public machine entry_start()
+blocks?
+terminates?
+reaches |process_auth|::ProcessArguments
+      + |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |process|::ProcessExit
+      + |authority|::DirectoryEnumeration
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    mutable av: |cli|::Argv;
+    |cli|::read_os_argv(@mutable av);
+    let code: i32 = blocks? run_cli(@av);
+    |process|::ProcessExit::exit_process(code);
+}

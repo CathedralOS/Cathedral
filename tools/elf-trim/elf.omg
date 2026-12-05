@@ -1,0 +1,300 @@
+// Pure ELF64 header/program-header analysis, section-header zeroing,
+// and CTHTIT01 display-title footer construction.
+
+public const FIRST_PAGE_BYTES: u64 = 4096;
+public const ELF64_HEADER_BYTES: u64 = 64;
+public const PT_LOAD: u32 = 1;
+public const TITLE_RECORD_BYTES: u64 = 32;
+
+public data ParseError [copy] {
+    case NotElf64;
+    case ProgramHeadersOutsideFirstPage;
+    case SegmentPastFile;
+}
+
+public data ParseResult [copy] {
+    case Ok(end_offset: u64);
+    case Error(kind: ParseError);
+}
+
+public machine read_u16_le(buf: @[u8], off: u64) -> u64
+reaches none
+requires off <= 65536 && off + 2 <= buf.length
+ensures result <= 65535 {
+    (buf[off] as u64) + (buf[off + 1] as u64) * 256
+}
+
+public machine read_u32_le(buf: @[u8], off: u64) -> u32
+reaches none
+requires off <= 65536 && off + 4 <= buf.length {
+    (buf[off] as u32)
+        | ((buf[off + 1] as u32) << 8)
+        | ((buf[off + 2] as u32) << 16)
+        | ((buf[off + 3] as u32) << 24)
+}
+
+public machine read_u64_le(buf: @[u8], off: u64) -> u64
+reaches none
+requires off <= 65536 && off + 8 <= buf.length {
+    (buf[off] as u64)
+        | ((buf[off + 1] as u64) << 8)
+        | ((buf[off + 2] as u64) << 16)
+        | ((buf[off + 3] as u64) << 24)
+        | ((buf[off + 4] as u64) << 32)
+        | ((buf[off + 5] as u64) << 40)
+        | ((buf[off + 6] as u64) << 48)
+        | ((buf[off + 7] as u64) << 56)
+}
+
+// Analyze the first page of an ELF64 image and return the trimmed byte length
+// covering the ELF header, program headers, and every PT_LOAD segment.
+public machine parse_elf64_loadable_end(page: @[u8], page_len: u64, file_len: u64) -> ParseResult
+reaches none
+requires page_len <= page.length && page_len <= FIRST_PAGE_BYTES
+terminates? {
+    transition page_len >= ELF64_HEADER_BYTES && file_len >= ELF64_HEADER_BYTES {
+        true -> check_magic(@page[0..page_len], file_len),
+        _ -> (ParseResult::Error { kind: ParseError::NotElf64 })
+    }
+
+    machine check_magic(page: @[u8], file_len: u64) -> ParseResult
+    requires page.length <= FIRST_PAGE_BYTES && page.length >= ELF64_HEADER_BYTES
+    terminates? {
+        let ok_magic: bool = page[0] == 127
+            && page[1] == 69
+            && page[2] == 76
+            && page[3] == 70
+            && page[4] == 2;
+        transition ok_magic {
+            true -> check_phdrs(page, file_len),
+            _ -> (ParseResult::Error { kind: ParseError::NotElf64 })
+        }
+    }
+
+    machine check_phdrs(page: @[u8], file_len: u64) -> ParseResult
+    requires page.length <= FIRST_PAGE_BYTES && page.length >= ELF64_HEADER_BYTES
+    terminates? {
+        let phoff: u64 = read_u64_le(page, 32);
+        let phentsize: u64 = read_u16_le(page, 54);
+        let phnum: u64 = read_u16_le(page, 56);
+        let table_bytes: u64 = phnum * phentsize;
+        let fits_page: bool = phoff <= FIRST_PAGE_BYTES && table_bytes <= FIRST_PAGE_BYTES - phoff;
+        transition fits_page {
+            true -> check_table_in_file(page, file_len, phoff, phentsize, phnum, phoff + table_bytes),
+            _ -> (ParseResult::Error { kind: ParseError::ProgramHeadersOutsideFirstPage })
+        }
+    }
+
+    machine check_table_in_file(
+        page: @[u8],
+        file_len: u64,
+        phoff: u64,
+        phentsize: u64,
+        phnum: u64,
+        table_end: u64
+    ) -> ParseResult
+    requires page.length <= FIRST_PAGE_BYTES && table_end <= FIRST_PAGE_BYTES && phoff <= table_end && phentsize <= 65535 && phnum <= 65535
+    terminates? {
+        let phdr_shape_ok: bool = phnum == 0 || (phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024);
+        transition table_end <= page.length && table_end <= file_len && phdr_shape_ok {
+            true -> scan_phdrs(page, file_len, phoff, phentsize, phnum, 0, table_end),
+            _ -> (ParseResult::Error { kind: ParseError::SegmentPastFile })
+        }
+    }
+
+    machine scan_phdrs(
+        page: @[u8],
+        file_len: u64,
+        phoff: u64,
+        phentsize: u64,
+        phnum: u64,
+        index: u64,
+        best_end: u64
+    ) -> ParseResult
+    requires page.length <= FIRST_PAGE_BYTES && phoff <= FIRST_PAGE_BYTES && (phnum == 0 || (phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024))
+    terminates? {
+        transition index < phnum {
+            true -> check_entry(page, file_len, phoff, phentsize, phnum, index, best_end),
+            _ -> finish(file_len, best_end)
+        }
+    }
+
+    machine check_entry(
+        page: @[u8],
+        file_len: u64,
+        phoff: u64,
+        phentsize: u64,
+        phnum: u64,
+        index: u64,
+        best_end: u64
+    ) -> ParseResult
+    requires page.length <= FIRST_PAGE_BYTES && phoff <= FIRST_PAGE_BYTES && index < phnum && phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024
+    terminates? {
+        let base: u64 = phoff + index * phentsize;
+        transition base <= FIRST_PAGE_BYTES && base + 40 <= page.length {
+            true -> inspect_entry(page, file_len, phoff, phentsize, phnum, index, best_end, base),
+            _ -> (ParseResult::Error { kind: ParseError::SegmentPastFile })
+        }
+    }
+
+    machine inspect_entry(
+        page: @[u8],
+        file_len: u64,
+        phoff: u64,
+        phentsize: u64,
+        phnum: u64,
+        index: u64,
+        best_end: u64,
+        base: u64
+    ) -> ParseResult
+    requires page.length <= FIRST_PAGE_BYTES && phoff <= FIRST_PAGE_BYTES && index < phnum && phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024 && base <= FIRST_PAGE_BYTES && base + 40 <= page.length
+    terminates? {
+        let kind: u32 = read_u32_le(page, base);
+        transition kind == PT_LOAD {
+            true -> inspect_load(page, file_len, phoff, phentsize, phnum, index, best_end, base),
+            _ -> scan_phdrs(page, file_len, phoff, phentsize, phnum, index + 1, best_end)
+        }
+    }
+
+    machine inspect_load(
+        page: @[u8],
+        file_len: u64,
+        phoff: u64,
+        phentsize: u64,
+        phnum: u64,
+        index: u64,
+        best_end: u64,
+        base: u64
+    ) -> ParseResult
+    requires page.length <= FIRST_PAGE_BYTES && phoff <= FIRST_PAGE_BYTES && index < phnum && phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024 && base <= FIRST_PAGE_BYTES && base + 40 <= page.length
+    terminates? {
+        let offset: u64 = read_u64_le(page, base + 8);
+        let filesz: u64 = read_u64_le(page, base + 32);
+        transition offset <= file_len && filesz <= file_len - offset {
+            true -> update_end(page, file_len, phoff, phentsize, phnum, index, best_end, offset + filesz),
+            _ -> (ParseResult::Error { kind: ParseError::SegmentPastFile })
+        }
+    }
+
+    machine update_end(
+        page: @[u8],
+        file_len: u64,
+        phoff: u64,
+        phentsize: u64,
+        phnum: u64,
+        index: u64,
+        best_end: u64,
+        seg_end: u64
+    ) -> ParseResult
+    requires page.length <= FIRST_PAGE_BYTES && phoff <= FIRST_PAGE_BYTES && index < phnum && phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024
+    terminates? {
+        let next_end: u64 = match seg_end > best_end { true -> seg_end, _ -> best_end };
+        transition { _ -> scan_phdrs(page, file_len, phoff, phentsize, phnum, index + 1, next_end) }
+    }
+
+    machine finish(file_len: u64, best_end: u64) -> ParseResult
+    terminates? {
+        transition best_end <= file_len {
+            true -> (ParseResult::Ok { end_offset: best_end }),
+            _ -> (ParseResult::Error { kind: ParseError::SegmentPastFile })
+        }
+    }
+}
+
+// Clear ELF64 section-header metadata: e_shoff (0x28..0x30) and
+// e_shentsize, e_shnum, e_shstrndx (0x3a..0x40).
+public machine zero_section_headers(page: @mutable [u8])
+reaches none
+requires page.length >= ELF64_HEADER_BYTES {
+    page[40] = 0;
+    page[41] = 0;
+    page[42] = 0;
+    page[43] = 0;
+    page[44] = 0;
+    page[45] = 0;
+    page[46] = 0;
+    page[47] = 0;
+    page[58] = 0;
+    page[59] = 0;
+    page[60] = 0;
+    page[61] = 0;
+    page[62] = 0;
+    page[63] = 0;
+}
+
+// Validate a distribution display title (1..13 printable ASCII bytes without
+// leading or trailing spaces) and construct its 32-byte CTHTIT01 footer.
+public machine build_title_record(title: @[u8], out: @mutable [u8; 32]) -> bool
+reaches none
+terminates? {
+    transition title.length >= 1 && title.length <= 13 {
+        true -> check_outer(title, out),
+        _ -> false
+    }
+
+    machine check_outer(title: @[u8], out: @mutable [u8; 32]) -> bool
+    requires title.length >= 1 && title.length <= 13
+    terminates? {
+        let first: u8 = title[0];
+        let last: u8 = title[title.length - 1];
+        transition first != 32 && last != 32 {
+            true -> check_ascii(title, 0, out),
+            _ -> false
+        }
+    }
+
+    machine check_ascii(title: @[u8], i: u64, out: @mutable [u8; 32]) -> bool
+    requires title.length >= 1 && title.length <= 13
+    terminates? {
+        transition i < title.length {
+            true -> step_ascii(title, i, out),
+            _ -> write_record(title, out)
+        }
+    }
+
+    machine step_ascii(title: @[u8], i: u64, out: @mutable [u8; 32]) -> bool
+    requires title.length >= 1 && title.length <= 13 && i < title.length
+    terminates? {
+        let c: u8 = title[i];
+        transition c >= 32 && c <= 126 {
+            true -> check_ascii(title, i + 1, out),
+            _ -> false
+        }
+    }
+
+    machine write_record(title: @[u8], out: @mutable [u8; 32]) -> bool
+    requires title.length >= 1 && title.length <= 13
+    terminates? {
+        // Magic: "CTHTIT01"
+        out[0] = 67;
+        out[1] = 84;
+        out[2] = 72;
+        out[3] = 84;
+        out[4] = 73;
+        out[5] = 84;
+        out[6] = 48;
+        out[7] = 49;
+        fill_body(title, 0, out);
+        true
+    }
+
+    machine fill_body(title: @[u8], i: u64, out: @mutable [u8; 32])
+    requires title.length >= 1 && title.length <= 13
+    terminates? {
+        transition i < 24 {
+            true -> step_body(title, i, out),
+            _ -> {}
+        }
+    }
+
+    machine step_body(title: @[u8], i: u64, out: @mutable [u8; 32])
+    requires title.length >= 1 && title.length <= 13 && i < 24
+    terminates? {
+        let b: u8 = match i < title.length {
+            true -> title[i],
+            _ -> 0
+        };
+        out[8 + i] = b;
+        transition { _ -> fill_body(title, i + 1, out) }
+    }
+}

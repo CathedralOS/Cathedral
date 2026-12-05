@@ -1,0 +1,704 @@
+// Entry point for `cathedral_elf_trim`.
+// Usage:
+//   elf-trim --self-test
+//   elf-trim --check-title <title>
+//   elf-trim --check-title-hex <hex>
+//   elf-trim [--title <title> | --title-hex <hex>] <source> <destination>
+
+use cli.omg as cli;
+use elf.omg as elf;
+use self_test.omg as self_test;
+use {omega}/language/core/byte_observation/byte_observation.omg as bytes;
+use {omega}/language/core/filesystem_authority.omg as authority;
+use {omega}/language/core/process_authority.omg as process_auth;
+use {omega}/language/core/process_exit.omg as process;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+machine write_u64_dec(value: u64)
+reaches |process_auth|::StandardOutput
+terminates? {
+    mutable buf: [u8; 24];
+    transition value == 0 {
+        true -> write_zero(),
+        _ -> format(value, @mutable buf, 24)
+    }
+    machine write_zero() reaches |process_auth|::StandardOutput terminates? {
+        |console|::Console::write_line("0");
+    }
+    machine format(v: u64, buf: @mutable [u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        transition v > 0 && pos > 0 {
+            true -> step(v, buf, pos),
+            _ -> emit(buf, pos)
+        }
+    }
+    machine step(v: u64, buf: @mutable [u8; 24], pos: u64)
+    requires pos > 0 && pos <= 24
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        let next_pos: u64 = pos - 1;
+        buf[next_pos] = ((v % 10) + 48) as u8;
+        transition { _ -> format(v / 10, buf, next_pos) }
+    }
+    machine emit(buf: @[u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write_line(@buf[pos..24]);
+    }
+}
+
+machine fail_with(msg: @[u8]) -> i32
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine fail_with_path(path: @[u8], suffix: @[u8]) -> i32
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write(path);
+    |stderr|::ErrorConsole::write_line(suffix);
+    1
+}
+
+machine write_all_handle(file: |fs|::File, data: @[u8]) -> bool
+requires data.length <= 4096
+blocks?
+terminates?
+reaches |authority|::FilesystemContentWrite {
+    blocks? loop_write(file, data, 0)
+    machine loop_write(file: |fs|::File, data: @[u8], off: u64) -> bool
+    requires data.length <= 4096 && off <= data.length
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        transition off < data.length {
+            true -> blocks? step(file, data, off),
+            _ -> true
+        }
+    }
+    machine step(file: |fs|::File, data: @[u8], off: u64) -> bool
+    requires data.length <= 4096 && off < data.length
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::write(file, @data[off..data.length]);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? advance(file, data, off, count),
+            _ -> false
+        }
+    }
+    machine advance(file: |fs|::File, data: @[u8], off: u64, count: u64) -> bool
+    requires data.length <= 4096 && off < data.length
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        let rem: u64 = data.length - off;
+        transition count > 0 && count <= rem {
+            true -> blocks? loop_write(file, data, off + count),
+            _ -> false
+        }
+    }
+}
+
+data ReadChunkResult [copy] {
+    ok: bool;
+    count: u64;
+}
+
+// Read up to `want` bytes from `file` into `buf[0..want]`, stopping early only at EOF.
+machine read_up_to(file: |fs|::File, buf: @mutable [u8], want: u64) -> ReadChunkResult
+requires want <= buf.length && want <= 4096
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    blocks? loop_read(file, buf, 0, want)
+    machine loop_read(file: |fs|::File, buf: @mutable [u8], got: u64, want: u64) -> ReadChunkResult
+    requires want <= buf.length && want <= 4096 && got <= want
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition got < want {
+            true -> blocks? step(file, buf, got, want),
+            _ -> (ReadChunkResult { ok: true, count: got })
+        }
+    }
+    machine step(file: |fs|::File, buf: @mutable [u8], got: u64, want: u64) -> ReadChunkResult
+    requires want <= buf.length && want <= 4096 && got < want
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let rem: u64 = want - got;
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable buf[got..want], rem);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? advance(file, buf, got, want, count),
+            _ -> (ReadChunkResult { ok: false, count: got })
+        }
+    }
+    machine advance(file: |fs|::File, buf: @mutable [u8], got: u64, want: u64, count: u64) -> ReadChunkResult
+    requires want <= buf.length && want <= 4096 && got < want
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let rem: u64 = want - got;
+        transition {
+            count == 0 -> (ReadChunkResult { ok: true, count: got }),
+            count <= rem -> blocks? loop_read(file, buf, got + count, want),
+            _ -> (ReadChunkResult { ok: false, count: got })
+        }
+    }
+}
+
+// Find the index of the last `/` or `\` in `path`, or `path.length` when none exists.
+machine last_path_sep(path: @[u8]) -> u64
+reaches none
+terminates? {
+    walk(path, path.length)
+    machine walk(path: @[u8], i: u64) -> u64
+    requires i <= path.length
+    terminates? {
+        transition i > 0 {
+            true -> step(path, i - 1),
+            _ -> (path.length)
+        }
+    }
+    machine step(path: @[u8], idx: u64) -> u64
+    requires idx < path.length
+    terminates? {
+        let c: u8 = path[idx];
+        transition c == 47 || c == 92 {
+            true -> idx,
+            _ -> walk(path, idx)
+        }
+    }
+}
+
+machine ensure_parent_dir(dest: @[u8]) -> bool
+blocks?
+terminates?
+reaches |authority|::FilesystemMetadataMutation + |authority|::FilesystemNamespaceMutation + |authority|::FilesystemMetadataQuery {
+    let sep: u64 = last_path_sep(dest);
+    transition sep > 0 && sep < dest.length {
+        true -> blocks? make_parent(@dest[0..sep]),
+        _ -> true
+    }
+    machine make_parent(parent: @[u8]) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemMetadataMutation + |authority|::FilesystemNamespaceMutation + |authority|::FilesystemMetadataQuery {
+        // Skip bare Windows drive roots like "C:" (len 2, ends with ':').
+        let is_drive_only: bool = parent.length == 2 && parent[1] == 58;
+        transition !is_drive_only && |bytes|::no_nul(parent) {
+            true -> blocks? do_mkdir(parent),
+            _ -> true
+        }
+    }
+    machine do_mkdir(parent: @[u8]) -> bool
+    requires |bytes|::no_nul(parent)
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemMetadataMutation + |authority|::FilesystemNamespaceMutation + |authority|::FilesystemMetadataQuery {
+        let res: |fs|::UnitResult = blocks? |fs|::Filesystem::create_dir_all(parent as + |paths|::Path);
+        transition res {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+}
+
+machine stream_remaining(src: |fs|::File, dst: |fs|::File, remaining: u64) -> bool
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+    mutable chunk: [u8; 4096];
+    blocks? pump(src, dst, remaining, @mutable chunk)
+    machine pump(src: |fs|::File, dst: |fs|::File, rem: u64, chunk: @mutable [u8; 4096]) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        transition rem > 0 {
+            true -> blocks? step(src, dst, rem, chunk),
+            _ -> true
+        }
+    }
+    machine step(src: |fs|::File, dst: |fs|::File, rem: u64, chunk: @mutable [u8; 4096]) -> bool
+    requires rem > 0
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let want: u64 = match rem > 4096 { true -> 4096, _ -> rem };
+        let rr: ReadChunkResult = blocks? read_up_to(src, @mutable chunk[..], want);
+        transition rr.ok && rr.count == want && want <= 4096 {
+            true -> blocks? write_step(src, dst, rem, want, chunk),
+            _ -> false
+        }
+    }
+    machine write_step(src: |fs|::File, dst: |fs|::File, rem: u64, want: u64, chunk: @mutable [u8; 4096]) -> bool
+    requires want > 0 && want <= 4096 && want <= rem
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let ok: bool = blocks? write_all_handle(dst, @chunk[0..want]);
+        transition ok {
+            true -> blocks? pump(src, dst, rem - want, chunk),
+            _ -> false
+        }
+    }
+}
+
+machine trim_file(
+    source_path: @[u8],
+    dest_path: @[u8],
+    has_title: bool,
+    title: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition |bytes|::no_nul(source_path) && |bytes|::no_nul(dest_path) {
+        true -> blocks? open_source(source_path, dest_path, has_title, title),
+        _ -> fail_with("invalid path containing NUL byte")
+    }
+
+    machine open_source(source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8]) -> i32
+    requires |bytes|::no_nul(source_path) && |bytes|::no_nul(dest_path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(source_path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_meta(file, source_path, dest_path, has_title, title),
+            _ -> fail_with_path(source_path, ": failed to open source ELF")
+        }
+    }
+
+    machine read_meta(src: |fs|::File, source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8]) -> i32
+    requires |bytes|::no_nul(dest_path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata(src);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> blocks? check_meta(src, meta.length, source_path, dest_path, has_title, title),
+            _ -> blocks? close_and_fail(src, source_path, ": failed to read source metadata")
+        }
+    }
+
+    machine check_meta(src: |fs|::File, file_len_i: i64, source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8]) -> i32
+    requires |bytes|::no_nul(dest_path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition file_len_i >= 0 {
+            true -> blocks? read_first_page(src, file_len_i as u64, source_path, dest_path, has_title, title),
+            _ -> blocks? close_and_fail(src, source_path, ": negative file length")
+        }
+    }
+
+    machine read_first_page(src: |fs|::File, file_len: u64, source_path: @[u8], dest_path: @[u8], has_title: bool, title: @[u8]) -> i32
+    requires |bytes|::no_nul(dest_path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable page: [u8; 4096];
+        let want: u64 = match file_len > 4096 { true -> 4096, _ -> file_len };
+        let rr: ReadChunkResult = blocks? read_up_to(src, @mutable page[..], want);
+        transition rr.ok && rr.count <= 4096 {
+            true -> blocks? parse_and_write(src, @mutable page, rr.count, file_len, source_path, dest_path, has_title, title),
+            _ -> blocks? close_and_fail(src, source_path, ": failed to read ELF header")
+        }
+    }
+
+    machine parse_and_write(
+        src: |fs|::File,
+        page: @mutable [u8; 4096],
+        page_len: u64,
+        file_len: u64,
+        source_path: @[u8],
+        dest_path: @[u8],
+        has_title: bool,
+        title: @[u8]
+    ) -> i32
+    requires page_len <= 4096 && |bytes|::no_nul(dest_path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let parsed: |elf|::ParseResult = |elf|::parse_elf64_loadable_end(@page[..], page_len, file_len);
+        transition parsed {
+            |elf|::ParseResult::Ok { end_offset } -> blocks? check_title_and_emit(src, page, page_len, end_offset, dest_path, has_title, title),
+            |elf|::ParseResult::Error { kind } -> blocks? report_parse_error(src, source_path, kind)
+        }
+    }
+
+    machine report_parse_error(src: |fs|::File, source_path: @[u8], kind: |elf|::ParseError) -> i32
+    blocks?
+    reaches |process_auth|::StandardError {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(src);
+        transition kind {
+            |elf|::ParseError::NotElf64 -> fail_with_path(source_path, " is not an ELF64 file"),
+            |elf|::ParseError::ProgramHeadersOutsideFirstPage -> fail_with_path(source_path, ": program headers must sit in the first page"),
+            |elf|::ParseError::SegmentPastFile -> fail_with_path(source_path, ": a loadable segment reaches past the file")
+        }
+    }
+
+    machine check_title_and_emit(
+        src: |fs|::File,
+        page: @mutable [u8; 4096],
+        page_len: u64,
+        end_offset: u64,
+        dest_path: @[u8],
+        has_title: bool,
+        title: @[u8]
+    ) -> i32
+    requires page_len <= 4096 && |bytes|::no_nul(dest_path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable title_rec: [u8; 32];
+        let title_ok: bool = match has_title {
+            true -> |elf|::build_title_record(title, @mutable title_rec),
+            _ -> true
+        };
+        transition title_ok {
+            true -> blocks? emit_output(src, page, page_len, end_offset, dest_path, has_title, @title_rec),
+            _ -> blocks? close_and_fail_plain(src, "display_title must be 1..13 printable ASCII characters without outer spaces")
+        }
+    }
+
+    machine emit_output(
+        src: |fs|::File,
+        page: @mutable [u8; 4096],
+        page_len: u64,
+        end_offset: u64,
+        dest_path: @[u8],
+        has_title: bool,
+        title_rec: @[u8; 32]
+    ) -> i32
+    requires page_len <= 4096 && |bytes|::no_nul(dest_path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        |elf|::zero_section_headers(@mutable page[..]);
+        let parent_ok: bool = blocks? ensure_parent_dir(dest_path);
+        transition parent_ok {
+            true -> blocks? create_dest(src, page, page_len, end_offset, dest_path, has_title, title_rec),
+            _ -> blocks? close_and_fail(src, dest_path, ": failed to create destination directory")
+        }
+    }
+
+    machine create_dest(
+        src: |fs|::File,
+        page: @[u8; 4096],
+        page_len: u64,
+        end_offset: u64,
+        dest_path: @[u8],
+        has_title: bool,
+        title_rec: @[u8; 32]
+    ) -> i32
+    requires page_len <= 4096 && |bytes|::no_nul(dest_path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let created: |fs|::OpenResult = blocks? |fs|::Filesystem::create(dest_path as + |paths|::Path);
+        transition created {
+            |fs|::OpenResult::Ok { file } -> blocks? write_all_parts(src, file, page, page_len, end_offset, dest_path, has_title, title_rec),
+            _ -> blocks? close_and_fail(src, dest_path, ": failed to create destination file")
+        }
+    }
+
+    machine write_all_parts(
+        src: |fs|::File,
+        dst: |fs|::File,
+        page: @[u8; 4096],
+        page_len: u64,
+        end_offset: u64,
+        dest_path: @[u8],
+        has_title: bool,
+        title_rec: @[u8; 32]
+    ) -> i32
+    requires page_len <= 4096
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite {
+        let head_len: u64 = match end_offset < page_len { true -> end_offset, _ -> page_len };
+        let head_ok: bool = blocks? write_all_handle(dst, @page[0..head_len]);
+        let rem: u64 = match end_offset > page_len { true -> end_offset - page_len, _ -> 0 };
+        let body_ok: bool = match head_ok {
+            true -> blocks? stream_remaining(src, dst, rem),
+            _ -> false
+        };
+        let tail_ok: bool = match body_ok && has_title {
+            true -> blocks? write_all_handle(dst, @title_rec[..]),
+            _ -> body_ok
+        };
+        let _cs: |fs|::UnitResult = blocks? |fs|::Filesystem::close(src);
+        let _cd: |fs|::UnitResult = blocks? |fs|::Filesystem::close(dst);
+        transition tail_ok {
+            true -> report_ok(end_offset, has_title),
+            _ -> fail_with_path(dest_path, ": failed while writing trimmed ELF")
+        }
+    }
+
+    machine report_ok(end_offset: u64, has_title: bool) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        let total: u64 = match has_title && end_offset <= 9223372036854775807 { true -> end_offset + 32, _ -> end_offset };
+        write_u64_dec(total);
+        0
+    }
+
+    machine close_and_fail(src: |fs|::File, path: @[u8], suffix: @[u8]) -> i32
+    blocks?
+    reaches |process_auth|::StandardError {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(src);
+        fail_with_path(path, suffix)
+    }
+
+    machine close_and_fail_plain(src: |fs|::File, msg: @[u8]) -> i32
+    blocks?
+    reaches |process_auth|::StandardError {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(src);
+        fail_with(msg)
+    }
+}
+
+machine arg_is(av: @|cli|::Argv, idx: u64, expected: @[u8]) -> bool
+reaches none
+requires idx < |cli|::MAX_ARGS
+terminates? {
+    let s: u64 = av.starts[idx];
+    let l: u64 = av.lens[idx];
+    transition idx < av.argc && s <= |cli|::MAX_ARG_BUF && l <= |cli|::MAX_ARG_BUF - s {
+        true -> |cli|::slice_eq(@av.buf[s..s + l], expected),
+        _ -> false
+    }
+}
+
+machine run_cli(av: @|cli|::Argv) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition {
+        av.argc == 1 && arg_is(av, 0, "--self-test") -> run_tests(),
+        av.argc == 2 && arg_is(av, 0, "--check-title") -> run_check_title(av, false),
+        av.argc == 2 && arg_is(av, 0, "--check-title-hex") -> run_check_title(av, true),
+        av.argc == 2 -> blocks? dispatch_two(av),
+        av.argc == 4 && arg_is(av, 0, "--title") -> blocks? dispatch_four(av, false),
+        av.argc == 4 && arg_is(av, 0, "--title-hex") -> blocks? dispatch_four(av, true),
+        _ -> fail_with("usage: elf-trim [--title <text> | --title-hex <hex>] <source> <destination> | --check-title[-hex] <title> | --self-test")
+    }
+
+    machine run_tests() -> i32
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError
+    terminates? {
+        transition |self_test|::run_all() {
+            true -> pass_tests(),
+            _ -> fail_with("FAIL: elf-trim self-tests")
+        }
+        machine pass_tests() -> i32 reaches |process_auth|::StandardOutput {
+            |console|::Console::write_line("PASS: elf-trim self-tests");
+            0
+        }
+    }
+
+    machine run_check_title(av: @|cli|::Argv, hex_mode: bool) -> i32
+    reaches |process_auth|::StandardError
+    terminates? {
+        let s: u64 = av.starts[1];
+        let l: u64 = av.lens[1];
+        transition s <= |cli|::MAX_ARG_BUF && l <= |cli|::MAX_ARG_BUF - s {
+            true -> check_title_slice(@av.buf[s..s + l], hex_mode),
+            _ -> fail_with("display_title must be 1..13 printable ASCII characters without outer spaces")
+        }
+    }
+
+    machine check_title_slice(raw: @[u8], hex_mode: bool) -> i32
+    reaches |process_auth|::StandardError
+    terminates? {
+        mutable rec: [u8; 32];
+        mutable dec: [u8; 64];
+        transition hex_mode {
+            true -> check_hex(raw, @mutable dec, @mutable rec),
+            _ -> check_plain(raw, @mutable rec)
+        }
+        machine check_plain(t: @[u8], rec: @mutable [u8; 32]) -> i32
+        reaches |process_auth|::StandardError terminates? {
+            transition |elf|::build_title_record(t, rec) {
+                true -> 0,
+                _ -> fail_with("display_title must be 1..13 printable ASCII characters without outer spaces")
+            }
+        }
+        machine check_hex(h: @[u8], dec: @mutable [u8; 64], rec: @mutable [u8; 32]) -> i32
+        reaches |process_auth|::StandardError terminates? {
+            let hr: |cli|::HexDecodeResult = |cli|::decode_hex(h, @mutable dec[..]);
+            transition hr.ok && hr.len <= 64 {
+                true -> check_plain(@dec[0..hr.len], rec),
+                _ -> fail_with("display_title must be 1..13 printable ASCII characters without outer spaces")
+            }
+        }
+    }
+
+    machine dispatch_two(av: @|cli|::Argv) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let s0: u64 = av.starts[0];
+        let l0: u64 = av.lens[0];
+        let s1: u64 = av.starts[1];
+        let l1: u64 = av.lens[1];
+        transition s0 <= |cli|::MAX_ARG_BUF && l0 <= |cli|::MAX_ARG_BUF - s0
+            && s1 <= |cli|::MAX_ARG_BUF && l1 <= |cli|::MAX_ARG_BUF - s1 {
+            true -> blocks? trim_file(@av.buf[s0..s0 + l0], @av.buf[s1..s1 + l1], false, ""),
+            _ -> fail_with("invalid argument slice")
+        }
+    }
+
+    machine dispatch_four(av: @|cli|::Argv, hex_mode: bool) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let st: u64 = av.starts[1];
+        let lt: u64 = av.lens[1];
+        let s0: u64 = av.starts[2];
+        let l0: u64 = av.lens[2];
+        let s1: u64 = av.starts[3];
+        let l1: u64 = av.lens[3];
+        transition st <= |cli|::MAX_ARG_BUF && lt <= |cli|::MAX_ARG_BUF - st
+            && s0 <= |cli|::MAX_ARG_BUF && l0 <= |cli|::MAX_ARG_BUF - s0
+            && s1 <= |cli|::MAX_ARG_BUF && l1 <= |cli|::MAX_ARG_BUF - s1 {
+            true -> blocks? dispatch_four_slices(@av.buf[st..st + lt], @av.buf[s0..s0 + l0], @av.buf[s1..s1 + l1], hex_mode),
+            _ -> fail_with("invalid argument slice")
+        }
+    }
+
+    machine dispatch_four_slices(raw_title: @[u8], src: @[u8], dst: @[u8], hex_mode: bool) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable dec: [u8; 64];
+        transition hex_mode {
+            true -> blocks? with_hex(raw_title, src, dst, @mutable dec),
+            _ -> blocks? trim_file(src, dst, true, raw_title)
+        }
+        machine with_hex(h: @[u8], src: @[u8], dst: @[u8], dec: @mutable [u8; 64]) -> i32
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardOutput
+              + |process_auth|::StandardError
+              + |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            let hr: |cli|::HexDecodeResult = |cli|::decode_hex(h, @mutable dec[..]);
+            transition hr.ok && hr.len <= 64 {
+                true -> blocks? trim_file(src, dst, true, @dec[0..hr.len]),
+                _ -> fail_with("display_title must be 1..13 printable ASCII characters without outer spaces")
+            }
+        }
+    }
+}
+
+public machine entry_start()
+blocks?
+terminates?
+reaches |process_auth|::ProcessArguments
+      + |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |process|::ProcessExit
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    mutable av: |cli|::Argv;
+    |cli|::read_os_argv(@mutable av);
+    let code: i32 = blocks? run_cli(@av);
+    |process|::ProcessExit::exit_process(code);
+}

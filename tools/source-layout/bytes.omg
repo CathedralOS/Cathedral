@@ -1,0 +1,367 @@
+// Byte-slice, path-joining, and POSIX relative-path normalization helpers.
+
+public const MAX_PATH_BYTES: u64 = 1024;
+
+public data PathBuf [copy] {
+    buf: [u8; 1024];
+    len: u64;
+}
+
+public data NormResult [copy] {
+    ok: bool;
+    len: u64;
+}
+
+public machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        _ -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            _ -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            _ -> false
+        }
+    }
+}
+
+public machine starts_with(s: @[u8], prefix: @[u8]) -> bool
+reaches none
+terminates? {
+    transition prefix.length <= s.length {
+        true -> slice_eq(@s[0..prefix.length], prefix),
+        _ -> false
+    }
+}
+
+public machine ends_with(s: @[u8], suffix: @[u8]) -> bool
+reaches none
+terminates? {
+    transition suffix.length <= s.length {
+        true -> slice_eq(@s[s.length - suffix.length..s.length], suffix),
+        _ -> false
+    }
+}
+
+// `path == root || path.startswith(root + '/')`
+public machine within(path: @[u8], root: @[u8]) -> bool
+reaches none
+terminates? {
+    transition {
+        slice_eq(path, root) -> true,
+        path.length > root.length && starts_with(path, root) -> check_sep(path, root.length),
+        _ -> false
+    }
+    machine check_sep(path: @[u8], idx: u64) -> bool
+    requires idx < path.length {
+        path[idx] == 47
+    }
+}
+
+// Return the byte length of the first `/` component in `path`.
+public machine first_segment_len(path: @[u8]) -> u64
+reaches none
+ensures result <= path.length
+terminates? {
+    let r: u64 = walk(path, 0);
+    transition r <= path.length { true -> r, _ -> (path.length) }
+    machine walk(path: @[u8], i: u64) -> u64
+    requires i <= path.length
+    terminates? {
+        transition i < path.length {
+            true -> step(path, i),
+            _ -> (path.length)
+        }
+    }
+    machine step(path: @[u8], i: u64) -> u64
+    requires i < path.length
+    terminates? {
+        transition path[i] == 47 {
+            true -> i,
+            _ -> walk(path, i + 1)
+        }
+    }
+}
+
+public machine copy_into(dst: @mutable [u8], dst_off: u64, src: @[u8]) -> bool
+reaches none
+requires dst_off <= dst.length && dst.length <= 65536
+terminates? {
+    transition src.length <= dst.length - dst_off {
+        true -> walk(dst, dst_off, src, 0),
+        _ -> false
+    }
+    machine walk(dst: @mutable [u8], dst_off: u64, src: @[u8], i: u64) -> bool
+    requires dst.length <= 65536 && dst_off <= dst.length && src.length <= dst.length - dst_off && i <= src.length
+    terminates? {
+        transition i < src.length {
+            true -> step(dst, dst_off, src, i),
+            _ -> true
+        }
+    }
+    machine step(dst: @mutable [u8], dst_off: u64, src: @[u8], i: u64) -> bool
+    requires dst.length <= 65536 && dst_off <= dst.length && src.length <= dst.length - dst_off && i < src.length
+    terminates? {
+        dst[dst_off + i] = src[i];
+        transition { _ -> walk(dst, dst_off, src, i + 1) }
+    }
+}
+
+public machine path_reset(p: @mutable PathBuf)
+reaches none {
+    p.len = 0;
+}
+
+public machine path_push_bytes(p: @mutable PathBuf, src: @[u8]) -> bool
+reaches none
+terminates? {
+    let cur: u64 = p.len;
+    transition cur <= MAX_PATH_BYTES && src.length <= MAX_PATH_BYTES - cur {
+        true -> do_push(p, cur, src),
+        _ -> false
+    }
+    machine do_push(p: @mutable PathBuf, cur: u64, src: @[u8]) -> bool
+    requires cur <= MAX_PATH_BYTES && src.length <= MAX_PATH_BYTES - cur
+    terminates? {
+        let ok: bool = copy_into(@mutable p.buf[..], cur, src);
+        p.len = cur + src.length;
+        ok
+    }
+}
+
+public machine path_push_byte(p: @mutable PathBuf, b: u8) -> bool
+reaches none {
+    let cur: u64 = p.len;
+    transition cur < MAX_PATH_BYTES {
+        true -> write_one(p, cur, b),
+        _ -> false
+    }
+    machine write_one(p: @mutable PathBuf, cur: u64, b: u8) -> bool
+    requires cur < MAX_PATH_BYTES {
+        p.buf[cur] = b;
+        p.len = cur + 1;
+        true
+    }
+}
+
+// Build `a + "/" + b` into `out` (avoiding duplicate `/` when `a` is empty or ends in `/` or `\`).
+public machine path_join2(a: @[u8], b: @[u8], out: @mutable PathBuf) -> bool
+reaches none
+terminates? {
+    path_reset(out);
+    transition {
+        a.length == 0 -> path_push_bytes(out, b),
+        b.length == 0 -> path_push_bytes(out, a),
+        _ -> join_both(a, b, out)
+    }
+    machine join_both(a: @[u8], b: @[u8], out: @mutable PathBuf) -> bool
+    requires a.length > 0 && b.length > 0
+    terminates? {
+        let ok1: bool = path_push_bytes(out, a);
+        let last: u8 = a[a.length - 1];
+        let need_sep: bool = last != 47 && last != 92;
+        let ok2: bool = match ok1 && need_sep {
+            true -> path_push_byte(out, 47),
+            _ -> ok1
+        };
+        match ok2 {
+            true -> path_push_bytes(out, b),
+            _ -> false
+        }
+    }
+}
+
+public machine path_join3(a: @[u8], b: @[u8], c: @[u8], out: @mutable PathBuf) -> bool
+reaches none
+terminates? {
+    let ok1: bool = path_join2(a, b, out);
+    transition ok1 && c.length > 0 {
+        true -> append_third(c, out),
+        _ -> ok1
+    }
+    machine append_third(c: @[u8], out: @mutable PathBuf) -> bool
+    requires c.length > 0
+    terminates? {
+        let ok_sep: bool = match out.len > 0 && out.len <= MAX_PATH_BYTES && out.buf[out.len - 1] != 47 && out.buf[out.len - 1] != 92 {
+            true -> path_push_byte(out, 47),
+            _ -> true
+        };
+        match ok_sep {
+            true -> path_push_bytes(out, c),
+            _ -> false
+        }
+    }
+}
+
+machine is_sep(b: u8) -> bool
+reaches none {
+    b == 47 || b == 92
+}
+
+machine is_absolute_path(p: @[u8]) -> bool
+reaches none {
+    transition {
+        p.length >= 1 && is_sep(p[0]) -> true,
+        p.length >= 2 && p[1] == 58 -> true,
+        _ -> false
+    }
+}
+
+// Normalize `base` + `rel` into a canonical POSIX path inside a tree root.
+// Rejects absolute `rel` paths or `..` segments that escape above the root.
+public machine normalize_rel_path(base: @[u8], rel: @[u8], out: @mutable PathBuf) -> bool
+reaches none
+terminates? {
+    path_reset(out);
+    transition !is_absolute_path(rel) && base.length <= MAX_PATH_BYTES && rel.length <= MAX_PATH_BYTES {
+        true -> run_norm(base, rel, out),
+        _ -> false
+    }
+
+    machine run_norm(base: @[u8], rel: @[u8], out: @mutable PathBuf) -> bool
+    requires base.length <= MAX_PATH_BYTES && rel.length <= MAX_PATH_BYTES
+    terminates? {
+        let ok1: bool = feed_segments(base, 0, out);
+        transition ok1 {
+            true -> feed_segments(rel, 0, out),
+            _ -> false
+        }
+    }
+
+    machine feed_segments(src: @[u8], pos: u64, out: @mutable PathBuf) -> bool
+    requires src.length <= MAX_PATH_BYTES && pos <= src.length
+    terminates? {
+        transition pos < src.length {
+            true -> skip_seps(src, pos, out),
+            _ -> true
+        }
+    }
+
+    machine skip_seps(src: @[u8], pos: u64, out: @mutable PathBuf) -> bool
+    requires src.length <= MAX_PATH_BYTES && pos < src.length
+    terminates? {
+        transition is_sep(src[pos]) {
+            true -> feed_segments(src, pos + 1, out),
+            _ -> find_end(src, pos, pos, out)
+        }
+    }
+
+    machine find_end(src: @[u8], start: u64, cur: u64, out: @mutable PathBuf) -> bool
+    requires src.length <= MAX_PATH_BYTES && start <= cur && cur <= src.length
+    terminates? {
+        transition cur < src.length {
+            true -> check_end(src, start, cur, out),
+            _ -> apply_seg(src, start, cur, out)
+        }
+    }
+
+    machine check_end(src: @[u8], start: u64, cur: u64, out: @mutable PathBuf) -> bool
+    requires src.length <= MAX_PATH_BYTES && start <= cur && cur < src.length
+    terminates? {
+        transition is_sep(src[cur]) {
+            true -> apply_seg(src, start, cur, out),
+            _ -> find_end(src, start, cur + 1, out)
+        }
+    }
+
+    machine apply_seg(src: @[u8], start: u64, end_pos: u64, out: @mutable PathBuf) -> bool
+    requires src.length <= MAX_PATH_BYTES && start <= end_pos && end_pos <= src.length
+    terminates? {
+        let seg: @[u8] = @src[start..end_pos];
+        transition {
+            seg.length == 0 -> feed_segments(src, end_pos, out),
+            slice_eq(seg, ".") -> feed_segments(src, end_pos, out),
+            slice_eq(seg, "..") -> pop_seg(src, end_pos, out),
+            _ -> push_seg(src, start, end_pos, out)
+        }
+    }
+
+    machine pop_seg(src: @[u8], next_pos: u64, out: @mutable PathBuf) -> bool
+    requires src.length <= MAX_PATH_BYTES && next_pos <= src.length
+    terminates? {
+        let cur_len: u64 = out.len;
+        transition cur_len > 0 && cur_len <= MAX_PATH_BYTES {
+            true -> scan_back(src, next_pos, out, cur_len),
+            _ -> false
+        }
+    }
+
+    machine scan_back(src: @[u8], next_pos: u64, out: @mutable PathBuf, i: u64) -> bool
+    requires src.length <= MAX_PATH_BYTES && next_pos <= src.length && i <= MAX_PATH_BYTES
+    terminates? {
+        transition i > 0 {
+            true -> check_back(src, next_pos, out, i - 1),
+            _ -> clear_and_continue(src, next_pos, out, 0)
+        }
+    }
+
+    machine check_back(src: @[u8], next_pos: u64, out: @mutable PathBuf, idx: u64) -> bool
+    requires src.length <= MAX_PATH_BYTES && next_pos <= src.length && idx < MAX_PATH_BYTES
+    terminates? {
+        transition out.buf[idx] == 47 {
+            true -> clear_and_continue(src, next_pos, out, idx),
+            _ -> scan_back(src, next_pos, out, idx)
+        }
+    }
+
+    machine clear_and_continue(src: @[u8], next_pos: u64, out: @mutable PathBuf, new_len: u64) -> bool
+    requires src.length <= MAX_PATH_BYTES && next_pos <= src.length && new_len <= MAX_PATH_BYTES
+    terminates? {
+        out.len = new_len;
+        transition { _ -> feed_segments(src, next_pos, out) }
+    }
+
+    machine push_seg(src: @[u8], start: u64, end_pos: u64, out: @mutable PathBuf) -> bool
+    requires src.length <= MAX_PATH_BYTES && start <= end_pos && end_pos <= src.length
+    terminates? {
+        let sep_ok: bool = match out.len > 0 {
+            true -> path_push_byte(out, 47),
+            _ -> true
+        };
+        let seg_ok: bool = match sep_ok {
+            true -> path_push_bytes(out, @src[start..end_pos]),
+            _ -> false
+        };
+        transition seg_ok {
+            true -> feed_segments(src, end_pos, out),
+            _ -> false
+        }
+    }
+}
+
+// Return the index of the last `/` in a POSIX path, or `path.length` when none exists.
+public machine last_slash(path: @[u8]) -> u64
+reaches none
+ensures result <= path.length
+terminates? {
+    let r: u64 = walk(path, path.length);
+    transition r <= path.length { true -> r, _ -> (path.length) }
+    machine walk(path: @[u8], i: u64) -> u64
+    requires i <= path.length
+    terminates? {
+        transition i > 0 {
+            true -> step(path, i - 1),
+            _ -> (path.length)
+        }
+    }
+    machine step(path: @[u8], idx: u64) -> u64
+    requires idx < path.length
+    terminates? {
+        transition path[idx] == 47 {
+            true -> idx,
+            _ -> walk(path, idx)
+        }
+    }
+}
