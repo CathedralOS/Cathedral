@@ -37,6 +37,9 @@ const LOSS_QUESTION: u64 = 1u64;
 const CLOSE_QUESTION: u64 = 2u64;
 // Clean LOSS accepted; waiting to reap the child before replying to the requester.
 const CLOSE_COLLECT: u64 = 3u64;
+// Child control was already PEER_CLOSED before LOSS could be sent; wait briefly
+// to distinguish an already-exiting child from a live child that dropped control.
+const LOSS_EXITING: u64 = 4u64;
 // Deadline (in ticks) for a child to answer LOSS.
 const LOSS_TICKS: u64 = 100u64;
 
@@ -273,17 +276,23 @@ machine settled(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
     loss_reply(gate, context.clock, context.trace_origin, slot, forward.purpose, words);
     let live: bool = context.slots[slot].live;
     transition {
-        forward.purpose == LOSS_QUESTION -> blocks? surveyed(gate, context, slot, survey_answer(live, words)),
+        forward.purpose == LOSS_QUESTION -> blocks? surveyed(gate, context, slot, answer_of(words)),
+        forward.purpose == LOSS_EXITING -> blocks? surveyed_exiting(gate, context, slot, live, words),
         forward.purpose == CLOSE_QUESTION -> blocks? closed(gate, context, slot, forward, answer_of(words), words[0], words[1]),
         _ -> blocks? respond_to(gate, context, forward.ticket, words)
     }
 }
-// A child reaped before answering LOSS has already stopped and has nothing left
-// to lose; any still-live child must explicitly answer all-zero NothingToLose.
-machine survey_answer(live: bool, words: [u64; 8]) -> |children_control_main|::LossAnswer {
+// If a child whose control stream was already closed before LOSS finished exiting
+// within the grace window, clear its survey slot and treat it as already gone;
+// if it stayed live, report Uncertain.
+machine surveyed_exiting(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, live: bool, words: [u64; 8]) reaches none requires slot <= 4u64 blocks? terminates? {
     transition !live {
-        true -> (|children_control_main|::LossAnswer::NothingToLose),
-        _ -> answer_of(words)
+        true -> blocks? exited(gate, context, slot),
+        _ -> blocks? surveyed(gate, context, slot, answer_of(words))
+    }
+    machine exited(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+        context.survey_members[slot] = 0u64;
+        blocks? surveyed(gate, context, slot, |children_control_main|::LossAnswer::NothingToLose);
     }
 }
 machine loss_reply(gate: @|kernel|::Gate, clock: u64, owner: u64, slot: u64, purpose: u64, words: [u64; 8]) reaches none {
@@ -356,8 +365,7 @@ machine member(context: @|shared_state|::State, slot: u64) -> u64 requires slot 
 machine same_members(context: @|shared_state|::State, slot: u64) -> bool requires slot <= 5u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
     transition slot < 5u64 { true -> same(context, slot), _ -> (true) }
     machine same(context: @|shared_state|::State, slot: u64) -> bool requires slot <= 4u64 terminates by slot -> |nat|::Nat::IncreasingTo(5u64) {
-        let current: u64 = member(context, slot);
-        transition current == 0u64 || current == context.survey_members[slot] {
+        transition context.survey_members[slot] == member(context, slot) {
             true -> same_members(context, slot + 1u64),
             _ -> (false)
         }
@@ -521,7 +529,7 @@ machine question(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
         |report|::control(gate, context.clock, context.trace_origin, 1u64, slot, status);
         transition {
             status == 0u64 -> (pending_question(context, now, slot, purpose, requester, request, 0u64)),
-            status == |kernel|::PEER_CLOSED && purpose == LOSS_QUESTION -> (pending_question(context, now, slot, purpose, requester, request, |time|::after(now, 20u64))),
+            status == |kernel|::PEER_CLOSED && purpose == LOSS_QUESTION -> (pending_question(context, now, slot, LOSS_EXITING, requester, request, |time|::after(now, 20u64))),
             _ -> (false)
         }
     }
