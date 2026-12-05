@@ -90,7 +90,7 @@ revoked manager rights on disposable copies.
 Integrated proofs (run from repo root):
 `python tools/boot-harness-rs/run.py --matrix-desktop-test --release` checks recursive
 atomic presentation; `--matrix-storage-test --release` checks
-[private root delegation](platform/libraries/matrix/world/storage/README.md); smoke
+[private root delegation](../source/platform/libraries/matrix/world/README.md); smoke
 covers [combined IPC/IRQ/deadline waits](kernel/core/user_tasks/devices/README.md).
 
 `python tools/boot-harness-rs/matrix_composition_test.py` tests an
@@ -184,8 +184,7 @@ vanishes in the Omega port; small leaves stay plain files.
 | `platform/libraries/user-runtime/` | Entry stub, syscall and protocol clients, linker script and optional funded heap |
 | `platform/services/display/` | Separately compiled userspace provider for linear framebuffer drawing |
 | `platform/services/input/` | Userspace PS/2 configuration, keyboard/mouse decoding and IPC event delivery |
-| `platform/libraries/matrix/` | Reusable view/input/surface/scope authority with caller-selected child capacity |
-| `distribution/matrix/contracts/` | Shared stock matrix wire contracts used by remaining Rust crates; the stock matrix itself lives in [source/distribution/matrix/](../source/distribution/matrix/README.md) |
+| `distribution/matrix/contracts/` | Shared stock matrix wire contracts used by remaining Rust crates; the stock matrix and matrix world library live in [source/distribution/matrix/](../source/distribution/matrix/README.md) and [source/platform/libraries/matrix/world/](../source/platform/libraries/matrix/world/README.md) |
 | `distribution/libraries/boot-scene/` | Retained test-pattern drawing client shared by the display lab |
 | `kernel/core/ipc/link.rs` | Boot-approved peer graph without lifecycle rights |
 | `distribution/lab/display/` | Test-pattern layout, display client and restart policy |

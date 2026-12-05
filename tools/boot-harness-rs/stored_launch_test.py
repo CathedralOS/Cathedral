@@ -91,5 +91,6 @@ def exercise(output, click, key, scan, width, height, reboot, mode, stage="read"
     else:
         n.focus_note(1); key('f1'); n.note(1, base+'ab')
         n.app_close(1)
+    n.background(1)
     n.task_close(0); n.background(0)
     print(f'PASS: ordinary launch {stage} {mode}, protected draft, ' + ('explicit discard after storage retirement' if mode == 'timeout' else 'save') + ' and subtree reclamation', flush=True)

@@ -9,7 +9,7 @@ outcomes below remain requirements; their order does not override this direction
 Continue Rust work where it enables an Omega migration, fixes a regression, or
 supplies a missing mechanism needed by that migration.
 
-Current work: standalone pure-Omega `cathedral-stock-matrix` (`365/496` load pages) is now the default F5 matrix in `source-rs/distribution/profile.json` across root, user template, and nested desktops; explicit Rust probe witnesses (`bootstrap-probes`, `recovery-delay`, `launch-delay`, `binding-delay`, `scene-delay`, `selection-delay`, `control-delay`, `interaction-delay`, `input-producer`, `startup-fault`, and `omega_parent_poll_test`) route via `tools/boot-harness-rs/probe_programs.py`. Earlier migration entries below are historical milestones.
+Current work: all shipping F5 desktop components — the desktop shell, display/input/storage services, stock and independent matrices, installed apps (`background`, `chooser`, `colors`, `notes`, `split`, `input-demo`, `capture-demo`, `startup-recovery`), and every fault-injection/observation probe routed via `tools/boot-harness-rs/probe_programs.py` — run as standalone pure-Omega ELFs. Both `source-rs/distribution/matrix/` (`cathedral-stock-matrix`) and `source-rs/platform/libraries/matrix/` (`cathedral-matrix`) are retired, leaving only the kernel and kernel hostile-fault/ARM64/benchmark labs in `source-rs/`. Earlier migration entries below are historical milestones.
 
 Latest-main reconciliation: `origin/work/omega-segment-selectors` at `ed9f8924` has two commit
 IDs outside main's ancestry, but their content is already squash-merged as

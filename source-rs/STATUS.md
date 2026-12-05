@@ -34,7 +34,7 @@ This map links implemented mechanisms to their consumers, tests, and limits. See
 [lab guide](README.md) for ABI/build details and [Owner questions](../OWNER_QUESTIONS.md)
 for open design choices.
 
-The [matrix input entrance](platform/libraries/matrix/world/input/input.rs) separates
+The [matrix input entrance](../source/platform/libraries/matrix/world/input/input.omg) separates
 four bounded channels from focus groups: F5 puts keyboard and pointer in one group,
 nested matrices preserve group membership and event order, and capture/button edges stay
 channel-local. Owner control registers and retires channels/groups, freeing slots once
@@ -53,7 +53,7 @@ arrive once per receiving edge before first input and stay queryable under the d
 revision (virtual hints, not verified device IDs). General controls, mutable labels, and
 shared read-only registries remain unimplemented.
 
-The [surface path](platform/libraries/matrix/world/surface/README.md#bounded-cursor-presentation)
+The [surface path](../source/platform/libraries/matrix/world/surfaces.omg)
 draws a bounded transparent arrow via normal surface rights, clipping, stacking, and
 atomic commits with no full-screen buffer (used by Split's AUTO). General cursor settings,
 suppression, and verified attribution remain unimplemented.
@@ -99,7 +99,7 @@ a full window manager.
 
 `distribution/matrix/` owns the stock matrix binary, saved desktop layout, launcher
 recovery, five-child control router, and its extension wire/config formats in
-`contracts/`. `platform/libraries/matrix/` owns shared state for caller-selected child
+`contracts/`. [Omega matrix world](../source/platform/libraries/matrix/world/README.md) owns shared state for caller-selected child
 counts and layouts (tested with 3-child visual and 4-child headless suites with no
 distribution imports), though the stock IPC loop still targets five children rather than
 a generic server runtime. The
@@ -303,7 +303,7 @@ within stack/image limits without widening kernel caps.
 
 ## Recursive storage delegation
 
-[Matrix storage scopes](platform/libraries/matrix/world/storage/README.md) pass private
+[Matrix storage scopes](../source/platform/libraries/matrix/world/scopes.omg) pass private
 object roots or subtrees through the matrix binary (which becomes storage root solely by
 holding provider links). Realms are attenuated views; matrices attenuate them. Each hop
 checks connection and revision and stamps its scope for the provider to enforce; full
@@ -417,8 +417,8 @@ engineering proofs; see [TASKS_RUST.md](../TASKS_RUST.md).
 | [Recursive launch loans](kernel/core/user_tasks/lifecycle/supervision/delegation.rs) | Matrices own direct children, lend budgets further, reclaim subtrees | `--ipc-test` plus matrix replacement tests | Static launch loans plus executable-authorized process pools; fixed account arena |
 | [Executable-authorized admission](kernel/core/user_tasks/admission/pool/README.md) | Apps and the matrix desktop construct descendants from code authority and a process pool; the shell admits code from sealed objects read out of the store | `--admission-test`: recursive launch, exhaustion, load rollback, retained funding, sibling survival; `--matrix-storage-test` and `desktop_test.py` admit programs from the realm | Boot catalogue or a sealed object, admitted once per reservation; twelve accounts; device grants remain static |
 | [Matrix lifecycle](distribution/matrix/service/children/children.rs) | Same provider above apps and another matrix | `--matrix-test`: replacement preserves an outside sibling | Stock desktop has five direct slots; headless fixture uses two; distribution owns policy |
-| [Local viewport, focus and capture](platform/libraries/matrix/world/world.rs) | Nested and sibling visible apps | Host policy tests; `--matrix-test`; `--matrix-desktop-test` physical focus | Four channels/groups, bounded physical keys and per-stream queues; tagged asynchronous upstream polling; owner-only registration; restricted producer service pending |
-| [Owned surfaces](platform/libraries/matrix/world/surface/README.md) | App rectangles cross actual matrix boundaries to the existing compositor | Host quota/name/clipping/stacking tests; scanout removal and teardown checks | Sixteen surfaces; bounded immutable RGBX images; no text surfaces or vblank guarantees |
+| [Local viewport, focus and capture](../source/platform/libraries/matrix/world/README.md) | Nested and sibling visible apps | Host policy tests; `--matrix-test`; `--matrix-desktop-test` physical focus | Four channels/groups, bounded physical keys and per-stream queues; tagged asynchronous upstream polling; owner-only registration; restricted producer service pending |
+| [Owned surfaces](../source/platform/libraries/matrix/world/surfaces.omg) | App rectangles cross actual matrix boundaries to the existing compositor | Host quota/name/clipping/stacking tests; scanout removal and teardown checks | Sixteen surfaces; bounded immutable RGBX images; no text surfaces or vblank guarantees |
 | [Retained compositor and hardware input](platform/services/display/compositor/compositor.rs) | Root adapter uses existing scanout/cursor and shared input decoders | `--matrix-desktop-test`; `--session-test --pressure` | Existing richer scenes/hosting remain in the earlier session fixture |
 | [Private/shared page lifetime](kernel/core/user_tasks/memory/README.md) | Matrix bitmaps and existing rendering/storage labs | Host transactions; both CPU boot proofs; matrix desktop | Four shared-region slots per task, grants capped at 64 pages; sealed objects only; original sponsor retained |
 | [Object storage and recovery](platform/services/storage/service.rs) | Notes and the probe desktop's colors through delegated roots | Store host tests; `objects_test.py`; `desktop_test.py`; `matrix_database_test.py` with and without faults | Two provider roots, whole-root delegation; not the production filesystem |
