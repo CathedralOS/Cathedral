@@ -1,0 +1,168 @@
+// Shared constants, LabConfig, wire helpers, and serial output for the desktop lab.
+use {omega}/language/core/nat.omg;
+use {matrix}/matrix.omg;
+use {runtime}/kernel.omg;
+
+public const STAGE_DISPLAY: u64 = 0u64;
+public const STAGE_INPUT: u64 = 1u64;
+public const STAGE_ROOT: u64 = 2u64;
+public const STAGE_STORAGE: u64 = 3u64;
+
+public const BACKGROUND: u64 = 0x101827u64;
+public const LEFT: u64 = 0x315ca8u64;
+public const RIGHT: u64 = 0x2c8762u64;
+public const ALTERNATE: u64 = 0xd18b35u64;
+public const ACCENT: u64 = 0xe5e7ebu64;
+public const ERROR_RED: u64 = 0xe96f6fu64;
+
+public const APP_CHANNELS: u64 = 3u64;
+public const ROOT_CAPACITY: u64 = 4u64;
+
+public const READY_TICKS: u64 = 300u64;
+public const STARTUP_TIMEOUT: u64 = 3000u64;
+public const PROBE_INTERVAL: u64 = 500u64;
+public const PROBE_TIMEOUT: u64 = |matrix|::STORAGE_DEADLINE_TICKS + 100u64;
+public const MAX_RESTARTS: u64 = 3u64;
+public const CONFIGURE: u64 = 122u64;
+public const CONFIGURE_DEADLINE_TICKS: u64 = 8u64 * |matrix|::STORAGE_DEADLINE_TICKS + 100u64;
+public const RUN_OBJECT_DEADLINE_TICKS: u64 = 3u64 * |matrix|::STORAGE_DEADLINE_TICKS + 200u64;
+
+public const STORAGE_HEALTH_WORD: u64 = 0x000068746c616568u64;
+public const STORAGE_HEALTH_BYTES: u64 = 6u64;
+public const STORAGE_READY_WORD: u64 = 0x0000007964616572u64;
+public const STORAGE_READY_BYTES: u64 = 5u64;
+public const STORAGE_ARMED_WORD: u64 = 0x00000064656d7261u64;
+public const STORAGE_ARMED_BYTES: u64 = 5u64;
+public const STORAGE_BLOCKED_WORD: u64 = 0x0064656b636f6c62u64; // "blocked"
+public const STORAGE_BLOCKED_BYTES: u64 = 7u64;
+public const STORAGE_RELEASED_WORD: u64 = 0x64657361656c6572u64; // "released"
+public const STORAGE_RELEASED_BYTES: u64 = 8u64;
+
+public data LabConfig [copy] {
+    notes: bool;
+    notes_probes: bool;
+    database_probes: bool;
+}
+
+public machine app_pages(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (43u64), _ -> (5u64) }
+}
+public machine app_readers(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (7u64), _ -> (3u64) }
+}
+public machine matrix_pages(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (59u64), _ -> (19u64) }
+}
+public machine matrix_readers(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (51u64), _ -> (19u64) }
+}
+public machine app_surfaces(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (6u64), _ -> (4u64) }
+}
+public machine inner_surfaces(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (10u64), _ -> (8u64) }
+}
+public machine sibling_surfaces(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (6u64), _ -> (8u64) }
+}
+public machine inner_channels(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (21u64), _ -> (25u64) }
+}
+public machine root_private_pages(cfg: @LabConfig) -> u64 ensures result <= 1024u64 reaches none {
+    transition cfg.notes { true -> (153u64), _ -> (45u64) }
+}
+public machine root_reader_pages(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (153u64), _ -> (37u64) }
+}
+public machine root_channels(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (45u64), _ -> (49u64) }
+}
+public machine keys_mask(cfg: @LabConfig) -> u64 reaches none {
+    transition cfg.notes { true -> (|matrix|::VALID_KEY_MASK), _ -> (|matrix|::KEY_MASK) }
+}
+
+public machine route(words: [u64; 8], child: u64) -> [u64; 8]
+requires child <= 4u64
+reaches none {
+    let mutable out: [u64; 8] = words;
+    let op: u64 = words[0] & 0xffffu64;
+    let prior: u64 = (words[0] >> 16u64) & 0x1fffffffffffu64;
+    let hop: u64 = (prior * 8u64) + child + 1u64;
+    out[0] = op | ((hop & 0xffffffffffffu64) << 16u64);
+    out
+}
+
+public machine words_all_zero(words: @[u64; 8]) -> bool reaches none {
+    words[0] == 0u64 && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64
+        && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64
+}
+
+public machine words_equal(a: @[u64; 8], b: @[u64; 8]) -> bool reaches none {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+        && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && a[7] == b[7]
+}
+
+public machine display_reply_zero(words: @[u64; 8]) -> bool reaches none {
+    words[0] == 0u64 && words[1] == 0u64 && words[2] == 0u64
+        && words[3] == 0u64 && words[4] == 0u64 && words[5] == 0u64
+}
+
+public machine bytes_to_words(src: @[u8], len: u64) -> [u64; 8]
+requires len <= 64u64 && len <= src.length
+reaches none {
+    let mutable out: [u64; 8];
+    pack(src, @mutable out, 0u64, len);
+    out
+    machine pack(src: @[u8], dst: @mutable [u64; 8], idx: u64, len: u64)
+    requires idx <= len && len <= 64u64 && len <= src.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+        transition idx < len {
+            true -> put_byte(src, dst, idx, len),
+            _ -> done()
+        }
+    }
+    machine put_byte(src: @[u8], dst: @mutable [u64; 8], idx: u64, len: u64)
+    requires idx < len && len <= 64u64 && len <= src.length
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+        let wi: u64 = idx / 8u64;
+        let sh: u64 = (idx % 8u64) * 8u64;
+        dst[wi] = dst[wi] | ((src[idx] as u64) << sh);
+        pack(src, dst, idx + 1u64, len)
+    }
+    machine done() reaches none {}
+}
+
+public machine write_line(gate: @|kernel|::Gate, text: @[u8]) reaches none {
+    let mutable out: [u8; 256];
+    let n: u64 = copy_bytes(@mutable out, text, 0u64);
+    transition n > 0u64 && n <= 256u64 {
+        true -> emit(gate, @out, n),
+        _ -> done()
+    }
+    machine copy_bytes(out: @mutable [u8; 256], src: @[u8], i: u64) -> u64
+    requires i <= 256u64
+    ensures result <= 256u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(256u64) {
+        transition i < src.length && i < 256u64 {
+            true -> step(out, src, i),
+            _ -> (i)
+        }
+    }
+    machine step(out: @mutable [u8; 256], src: @[u8], i: u64) -> u64
+    requires i < src.length && i < 256u64
+    ensures result <= 256u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(256u64) {
+        out[i] = src[i];
+        copy_bytes(out, src, i + 1u64)
+    }
+    machine emit(gate: @|kernel|::Gate, out: @[u8; 256], len: u64)
+    requires len <= 256u64
+    reaches none {
+        let ignored: u64 = |kernel|::Kernel::write_bytes(gate, out, len);
+    }
+    machine done() reaches none {}
+}

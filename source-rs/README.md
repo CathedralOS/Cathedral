@@ -185,10 +185,8 @@ vanishes in the Omega port; small leaves stay plain files.
 | `platform/services/display/` | Separately compiled userspace provider for linear framebuffer drawing |
 | `platform/services/input/` | Userspace PS/2 configuration, keyboard/mouse decoding and IPC event delivery |
 | `platform/libraries/matrix/` | Reusable view/input/surface/scope authority with caller-selected child capacity |
-| `distribution/matrix/` | Stock matrix executable, desktop configuration and recovery; [headless boundary lab](distribution/desktop/README.md) |
-| `distribution/desktop/` | Default desktop: provider admission, chooser and user-matrix policy, storage supervision |
+| `distribution/matrix/` | Stock matrix executable, desktop configuration and recovery |
 | `distribution/libraries/boot-scene/` | Retained test-pattern drawing client shared by the display lab |
-| `platform/libraries/bitmap-font/` | Original 5-by-7 printable ASCII glyphs |
 | `kernel/core/ipc/link.rs` | Boot-approved peer graph without lifecycle rights |
 | `distribution/lab/display/` | Test-pattern layout, display client and restart policy |
 | `distribution/lab/supervision/` | Userspace restart policy, persistent client and crashing echo service |
@@ -240,8 +238,7 @@ copies.
 
 `python tools/boot-harness-rs/provider_startup_test.py PATH_TO_ONE_USER_IMAGE` tests
 crashed/hung/bad storage startup, damaged headers, live input while waiting, and manual
-retry; `python tools/boot-harness-rs/recovery_policy_test.py` runs the restart-budget
-policy tests.
+retry.
 
 `python tools/boot-harness-rs/provider_live_test.py PATH_TO_ONE_USER_IMAGE` injects
 precommit/lost-reply stalls into F5 storage while Notes holds a draft, checking

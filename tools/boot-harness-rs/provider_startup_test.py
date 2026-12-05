@@ -18,7 +18,7 @@ import run as harness
 
 def exercise(stream, folder, mode):
     width, height, _ = pointer_test.read_scanout(stream, folder)
-    font = bytes.fromhex((harness.WORKSPACE / 'platform/libraries/bitmap-font/font.hex').read_text())
+    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
     permanent = mode in ('repeat-crash', 'bad-volume')
 
     def log():

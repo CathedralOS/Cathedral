@@ -23,7 +23,7 @@ def exercise(stream, folder, mode, saved=None):
     offset_y = 64 if mode == 'deep' else 32 if nested else 0
     loaded = 4 if mode == 'deep' else 2 if nested else 1
     width, height, _ = pointer_test.read_scanout(stream, folder)
-    font = bytes.fromhex((harness.WORKSPACE / 'platform/libraries/bitmap-font/font.hex').read_text())
+    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
     def log():
         value = (folder / 'serial.log').read_text(errors='replace')

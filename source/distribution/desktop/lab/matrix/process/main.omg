@@ -1,0 +1,115 @@
+// Headless recursive matrix scenario driver matching scenario/scenario.rs.
+use {fixture}/main.omg as fix;
+use {runtime}/entry.omg;
+use {runtime}/kernel.omg;
+use checks.omg;
+use helpers.omg;
+use loss.omg;
+use producers.omg;
+use recovery.omg;
+use registration.omg;
+
+public ProgramProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64
+    reaches none blocks? terminates? {
+        blocks? run_scenario(gate)
+    }
+}
+
+machine run_scenario(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition clock < |kernel|::ERROR_BASE {
+        true -> blocks? open_and_run(gate, clock),
+        _ -> (1u64)
+    }
+
+    machine open_and_run(gate: @|kernel|::Gate, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        let mutable f: |fix|::Fixture;
+        let st: u64 = blocks? |fix|::open(gate, clock, @mutable f);
+        transition st == 0u64 {
+            true -> blocks? step_layout(gate, @mutable f),
+            _ -> (st)
+        }
+    }
+
+    machine step_layout(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> u64
+    reaches none blocks? terminates? {
+        transition blocks? |helpers|::layout(gate, f) {
+            true -> blocks? step_confinement(gate, f),
+            _ -> (30u64)
+        }
+    }
+
+    machine step_confinement(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> u64
+    reaches none blocks? terminates? {
+        transition blocks? |checks|::confinement(gate, f) {
+            true -> blocks? step_input(gate, f),
+            _ -> (31u64)
+        }
+    }
+
+    machine step_input(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> u64
+    reaches none blocks? terminates? {
+        transition blocks? |checks|::input(gate, f) {
+            true -> blocks? step_recovery(gate, f),
+            _ -> (32u64)
+        }
+    }
+
+    machine step_recovery(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> u64
+    reaches none blocks? terminates? {
+        transition blocks? |recovery|::exercise(gate, f) {
+            true -> blocks? step_loss(gate, f),
+            _ -> (33u64)
+        }
+    }
+
+    machine step_loss(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> u64
+    reaches none blocks? terminates? {
+        transition blocks? |loss|::exercise(gate, f) {
+            true -> blocks? step_registration(gate, f),
+            _ -> (34u64)
+        }
+    }
+
+    machine step_registration(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> u64
+    reaches none blocks? terminates? {
+        transition blocks? |registration|::exercise(gate, f) {
+            true -> blocks? step_producers(gate, f),
+            _ -> (35u64)
+        }
+    }
+
+    machine step_producers(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> u64
+    reaches none blocks? terminates? {
+        transition blocks? |producers|::exercise(gate, f) {
+            true -> blocks? announce_and_idle(gate, f),
+            _ -> (36u64)
+        }
+    }
+
+    machine announce_and_idle(gate: @|kernel|::Gate, f: @|fix|::Fixture) -> u64
+    reaches none blocks? terminates? {
+        let msg: [u8; 95] = "Cathedral matrix: two identical worlds, local-only views, attenuated input and recovery passed\n";
+        |fix|::write_line(gate, @msg[..]);
+        blocks? idle_loop(gate, f)
+    }
+
+    machine idle_loop(gate: @|kernel|::Gate, f: @|fix|::Fixture) -> u64
+    reaches none blocks? terminates? {
+        let mutable rec: [u64; 8];
+        let st: u64 = |kernel|::Kernel::task_try_wait(gate, f.root, @mutable rec);
+        transition st == |kernel|::WOULD_BLOCK || st == |kernel|::TIMED_OUT {
+            true -> blocks? park_and_repeat(gate, f),
+            _ -> (37u64)
+        }
+    }
+
+    machine park_and_repeat(gate: @|kernel|::Gate, f: @|fix|::Fixture) -> u64
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |fix|::idle(gate, f);
+        blocks? idle_loop(gate, f)
+    }
+}

@@ -21,7 +21,7 @@ import run as harness
 def exercise(stream, output, serial, mode, saved=None):
     recover = mode in ('recovered', 'revoked')
     width, height, _ = pointer_test.read_scanout(stream, output)
-    font = bytes.fromhex((harness.WORKSPACE / 'platform/libraries/bitmap-font/font.hex').read_text())
+    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
     def click(x, y):
         capture.command(stream, 'input-send-event', {'events': [

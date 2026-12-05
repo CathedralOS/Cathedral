@@ -1,0 +1,259 @@
+// Startup replacement, quiet-client CPU, retained move, surface quotas,
+// atomic presentation, and cursor probes matching lab/probes.rs.
+use {common}/control.omg;
+use {common}/protocol.omg;
+use {common}/setup.omg;
+use {matrix}/matrix.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use recovery.omg;
+
+machine app_ok(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, op: u64) -> bool
+reaches none blocks? terminates? {
+    let r: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, true, op);
+    transition r {
+        |control|::PacketResult::Ok { words } -> (words[0] == 0u64),
+        |control|::PacketResult::Failed { code } -> (false)
+    }
+}
+
+machine idle_ticks(gate: @|kernel|::Gate, matrix: @|conn|::Peer, clock: u64, ticks: u64) -> bool
+requires ticks <= 9223372036854775807u64
+reaches none blocks? {
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? do_idle(gate, matrix, |time|::after(value, ticks)),
+        |time|::Tick::Failed { code } -> (false)
+    }
+    machine do_idle(gate: @|kernel|::Gate, matrix: @|conn|::Peer, deadline: u64) -> bool reaches none blocks? {
+        let ignored: u64 = blocks? |control|::idle(gate, matrix, deadline);
+        true
+    }
+}
+
+public machine startup(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, cfg: @|protocol|::LabConfig, pressure: bool) -> u64
+reaches none blocks? terminates? {
+    // Returns 0 = ran fresh startup probes, 1 = restored (skipped), 2 = failed.
+    let rst: u64 = blocks? |recovery|::restored(gate, matrix, clock);
+    transition {
+        rst == 1u64 -> (1u64),
+        rst == 0u64 -> blocks? run_fresh(gate, matrix, clock, cfg, pressure),
+        _ -> (2u64)
+    }
+
+    machine run_fresh(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, cfg: @|protocol|::LabConfig, pressure: bool) -> u64
+    reaches none blocks? terminates? {
+        let p0: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::LEFT);
+        let p1: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::RIGHT);
+        let bm: bool = blocks? |setup|::bitmap(gate, matrix, clock);
+        let clip: bool = blocks? |setup|::pixel(gate, matrix, clock, 334u64, 310u64, |protocol|::BACKGROUND);
+        let rep: bool = blocks? replace_3(gate, matrix, clock, cfg, pressure, 3u64);
+        transition p0 && p1 && bm && clip && rep {
+            true -> blocks? after_replace(gate, matrix, clock, cfg, pressure),
+            _ -> (2u64)
+        }
+    }
+
+    machine replace_3(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, cfg: @|protocol|::LabConfig, pressure: bool, n: u64) -> bool
+    reaches none blocks? terminates? {
+        transition n == 0u64 {
+            true -> (true),
+            _ -> blocks? replace_one(gate, matrix, clock, cfg, pressure, n)
+        }
+    }
+
+    machine replace_one(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, cfg: @|protocol|::LabConfig, pressure: bool, n: u64) -> bool
+    requires n > 0u64
+    reaches none blocks? terminates? {
+        let st: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let p1: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::BACKGROUND);
+        let p2: bool = blocks? |setup|::pixel(gate, matrix, clock, 316u64, 292u64, |protocol|::BACKGROUND);
+        let p3: bool = blocks? |setup|::pixel(gate, matrix, clock, 682u64, 292u64, 0xffcc44u64);
+        let p4: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::RIGHT);
+        let inn: bool = blocks? |setup|::inner(gate, matrix, clock, cfg, pressure);
+        let p5: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::LEFT);
+        let bm: bool = blocks? |setup|::bitmap(gate, matrix, clock);
+        transition st && p1 && p2 && p3 && p4 && inn && p5 && bm {
+            true -> blocks? replace_3(gate, matrix, clock, cfg, pressure, n - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine after_replace(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, cfg: @|protocol|::LabConfig, pressure: bool) -> u64
+    reaches none blocks? terminates? {
+        let m1: [u8; 86] = "Cathedral matrix desktop: dynamic catalogue admission, rollback and pool reuse passed\n";
+        let m2: [u8; 83] = "Cathedral matrix desktop: subtree replacement cleared pixels and preserved sibling\n";
+        |protocol|::write_line(gate, @m1[..]);
+        |protocol|::write_line(gate, @m2[..]);
+        let ex: bool = blocks? exercise(gate, matrix, clock);
+        let rec: u64 = blocks? |recovery|::exercise(gate, matrix, clock, cfg, pressure);
+        transition {
+            !ex -> (400u64),
+            rec != 0u64 -> (rec),
+            _ -> (0u64)
+        }
+    }
+}
+
+machine exercise(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64) -> bool
+reaches none blocks? terminates? {
+    let i0: bool = blocks? idle_ticks(gate, matrix, clock, 30u64);
+    let b0: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, true, |matrix|::HEALTH);
+    let b1: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, false, |matrix|::HEALTH);
+    let i1: bool = blocks? idle_ticks(gate, matrix, clock, 100u64);
+    let a0: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, true, |matrix|::HEALTH);
+    let a1: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, false, |matrix|::HEALTH);
+    transition i0 && i1 && quiet_ok(b0, a0) && quiet_ok(b1, a1) {
+        true -> blocks? move_check(gate, matrix, clock, a0),
+        _ -> (false)
+    }
+
+    machine quiet_ok(b: |control|::PacketResult, a: |control|::PacketResult) -> bool reaches none {
+        transition b {
+            |control|::PacketResult::Ok { words } -> check_pair(words, a),
+            |control|::PacketResult::Failed { code } -> (false)
+        }
+        machine check_pair(bw: [u64; 8], a: |control|::PacketResult) -> bool reaches none {
+            transition a {
+                |control|::PacketResult::Ok { words } -> (bw[0] == words[0] && bw[1] == words[1] && bw[2] == words[2] && words[3] >= bw[3] && (words[3] - bw[3]) < 20000u64),
+                |control|::PacketResult::Failed { code } -> (false)
+            }
+        }
+    }
+
+    machine move_check(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, after0: |control|::PacketResult) -> bool
+    reaches none blocks? terminates? {
+        let o1: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::PLACE, 0u64, 160u64, 140u64, 280u64, 220u64, |matrix|::KEY_MASK, 0u64]);
+        let p1: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::BACKGROUND);
+        let p2: bool = blocks? |setup|::pixel(gate, matrix, clock, 190u64, 190u64, |protocol|::LEFT);
+        let p3: bool = blocks? |setup|::pixel(gate, matrix, clock, 316u64, 292u64, |protocol|::LEFT);
+        let p4: bool = blocks? |setup|::pixel(gate, matrix, clock, 366u64, 292u64, 0xffcc44u64);
+        let p5: bool = blocks? |setup|::pixel(gate, matrix, clock, 366u64, 299u64, 0x7755ddu64);
+        let a_moved: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, true, |matrix|::HEALTH);
+        let same: bool = same_prefix3(a_moved, after0);
+        let o2: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::PLACE, 0u64, 110u64, 140u64, 280u64, 220u64, |matrix|::KEY_MASK, 0u64]);
+        let p6: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::LEFT);
+        let bm: bool = blocks? |setup|::bitmap(gate, matrix, clock);
+        transition o1 && p1 && p2 && p3 && p4 && p5 && same && o2 && p6 && bm {
+            true -> blocks? rest_probes(gate, matrix, clock),
+            _ -> (false)
+        }
+    }
+
+    machine same_prefix3(a: |control|::PacketResult, b: |control|::PacketResult) -> bool reaches none {
+        transition a {
+            |control|::PacketResult::Ok { words } -> cmp_b(words, b),
+            |control|::PacketResult::Failed { code } -> (false)
+        }
+        machine cmp_b(aw: [u64; 8], b: |control|::PacketResult) -> bool reaches none {
+            transition b {
+                |control|::PacketResult::Ok { words } -> (aw[0] == words[0] && aw[1] == words[1] && aw[2] == words[2]),
+                |control|::PacketResult::Failed { code } -> (false)
+            }
+        }
+    }
+
+    machine rest_probes(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64) -> bool
+    reaches none blocks? terminates? {
+        let m1: [u8; 100] = "Cathedral matrix desktop: sealed bitmap forwarding, clipping, replay and subtree reclamation passed\n";
+        |protocol|::write_line(gate, @m1[..]);
+        let s: bool = blocks? surfaces(gate, matrix, clock);
+        let pr: bool = blocks? presentation(gate, matrix, clock);
+        let cu: bool = blocks? cursor(gate, matrix, clock);
+        transition s && pr && cu {
+            true -> announce_quiet(gate),
+            _ -> (false)
+        }
+    }
+
+    machine announce_quiet(gate: @|kernel|::Gate) -> bool reaches none {
+        let msg: [u8; 98] = "Cathedral matrix desktop: quiet apps below 20ms CPU per second; retained move without app repaint\n";
+        |protocol|::write_line(gate, @msg[..]);
+        true
+    }
+}
+
+machine surfaces(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64) -> bool
+reaches none blocks? terminates? {
+    let p0: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, |protocol|::ACCENT);
+    let a1: bool = blocks? app_ok(gate, matrix, clock, 1u64);
+    let p1: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, |protocol|::LEFT);
+    let p2: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::RIGHT);
+    let a2: bool = blocks? app_ok(gate, matrix, clock, 2u64);
+    let p3: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, |protocol|::ACCENT);
+    let o1: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::PLACE, 0u64, 500u64, 140u64, 280u64, 220u64, |matrix|::KEY_MASK, 0u64]);
+    let p4: bool = blocks? |setup|::pixel(gate, matrix, clock, 530u64, 190u64, |protocol|::RIGHT);
+    let o2: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::PLACE, 0u64, 110u64, 140u64, 280u64, 220u64, |matrix|::KEY_MASK, 0u64]);
+    let p5: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, |protocol|::ACCENT);
+    transition p0 && a1 && p1 && p2 && a2 && p3 && o1 && p4 && o2 && p5 {
+        true -> announce(gate),
+        _ -> (false)
+    }
+    machine announce(gate: @|kernel|::Gate) -> bool reaches none {
+        let msg: [u8; 97] = "Cathedral matrix desktop: owned surface quotas, stale names, removal and subtree stacking passed\n";
+        |protocol|::write_line(gate, @msg[..]);
+        true
+    }
+}
+
+machine presentation(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64) -> bool
+reaches none blocks? terminates? {
+    let a3: bool = blocks? app_ok(gate, matrix, clock, 3u64);
+    let p0: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::LEFT);
+    let p1: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, |protocol|::ACCENT);
+    let a4a: bool = blocks? app_ok(gate, matrix, clock, 4u64);
+    let a4b: bool = blocks? app_ok(gate, matrix, clock, 4u64);
+    let p2: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, 0x884422u64);
+    let p3: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, 0x224488u64);
+    let a5: bool = blocks? app_ok(gate, matrix, clock, 5u64);
+    let p4: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, 0x884422u64);
+    let p5: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, 0x224488u64);
+    let p6: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::RIGHT);
+    let a11: bool = blocks? app_ok(gate, matrix, clock, 11u64);
+    let p7: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, 0x884422u64);
+    let a6: bool = blocks? app_ok(gate, matrix, clock, 6u64);
+    let a4c: bool = blocks? app_ok(gate, matrix, clock, 4u64);
+    let p8: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::LEFT);
+    let p9: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, |protocol|::ACCENT);
+    transition a3 && p0 && p1 && a4a && a4b && p2 && p3 && a5 && p4 && p5 && p6 && a11 && p7 && a6 && a4c && p8 && p9 {
+        true -> announce(gate),
+        _ -> (false)
+    }
+    machine announce(gate: @|kernel|::Gate) -> bool reaches none {
+        let msg: [u8; 81] = "Cathedral matrix desktop: atomic presentation, rejection and commit retry passed\n";
+        |protocol|::write_line(gate, @msg[..]);
+        true
+    }
+}
+
+machine cursor(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64) -> bool
+reaches none blocks? terminates? {
+    let a14: bool = blocks? app_ok(gate, matrix, clock, 14u64);
+    let p0: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, |protocol|::ACCENT);
+    let a4a: bool = blocks? app_ok(gate, matrix, clock, 4u64);
+    let p1: bool = blocks? |setup|::pixel(gate, matrix, clock, 164u64, 220u64, 0xffd166u64);
+    let p2: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, |protocol|::LEFT);
+    let o1: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::PLACE, 0u64, 160u64, 140u64, 280u64, 220u64, |matrix|::KEY_MASK, 0u64]);
+    let p3: bool = blocks? |setup|::pixel(gate, matrix, clock, 214u64, 220u64, 0xffd166u64);
+    let p4: bool = blocks? |setup|::pixel(gate, matrix, clock, 164u64, 220u64, |protocol|::BACKGROUND);
+    let o2: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::PLACE, 0u64, 110u64, 140u64, 280u64, 220u64, |matrix|::KEY_MASK, 0u64]);
+    let a15: bool = blocks? app_ok(gate, matrix, clock, 15u64);
+    let p5: bool = blocks? |setup|::pixel(gate, matrix, clock, 164u64, 220u64, 0xffd166u64);
+    let a4b: bool = blocks? app_ok(gate, matrix, clock, 4u64);
+    let p6: bool = blocks? |setup|::pixel(gate, matrix, clock, 332u64, 180u64, 0xffd166u64);
+    let p7: bool = blocks? |setup|::pixel(gate, matrix, clock, 333u64, 182u64, 0xffd166u64);
+    let p8: bool = blocks? |setup|::pixel(gate, matrix, clock, 334u64, 182u64, |protocol|::BACKGROUND);
+    let a6: bool = blocks? app_ok(gate, matrix, clock, 6u64);
+    let p9: bool = blocks? |setup|::pixel(gate, matrix, clock, 332u64, 180u64, |protocol|::LEFT);
+    let p10: bool = blocks? |setup|::pixel(gate, matrix, clock, 170u64, 225u64, |protocol|::ACCENT);
+    transition a14 && p0 && a4a && p1 && p2 && o1 && p3 && p4 && o2 && a15 && p5 && a4b && p6 && p7 && p8 && a6 && p9 && p10 {
+        true -> announce(gate),
+        _ -> (false)
+    }
+    machine announce(gate: @|kernel|::Gate) -> bool reaches none {
+        let msg: [u8; 108] = "Cathedral matrix desktop: scoped cursor clipping, transparency, retained move and atomic publication passed\n";
+        |protocol|::write_line(gate, @msg[..]);
+        true
+    }
+}

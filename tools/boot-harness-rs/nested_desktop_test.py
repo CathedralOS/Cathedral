@@ -14,7 +14,7 @@ class Nested:
     def __init__(self, click, key, scan, width, height, pointer_stress=False):
         self.click, self.key, self.scan = click, key, scan
         self.width, self.height, self.pointer_stress = width, height, pointer_stress
-        self.font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source-rs/platform/libraries/bitmap-font/font.hex').read_text())
+        self.font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
     @staticmethod
     def pixel(w, data, x, y):

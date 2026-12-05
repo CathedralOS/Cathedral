@@ -70,7 +70,7 @@ HEALTHY = 'e5e7eb'
 CHECKER = ('ffcc44', '7755dd')
 BACKDROP = '101827'
 TILE_CARD = '202d43'
-FONT = bytes.fromhex((ROOT / 'source-rs/platform/libraries/bitmap-font/font.hex').read_text())
+FONT = bytes.fromhex((ROOT / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
 
 

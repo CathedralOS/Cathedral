@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil
 
 def exercise(output, click, key, scan, width, height, resumed=False, deep=False):
-    font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source-rs/platform/libraries/bitmap-font/font.hex').read_text())
+    font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source/platform/libraries/bitmap-font/font.hex').read_text())
     def pixel(w,d,x,y): return d[(y*w+x)*3:(y*w+x+1)*3]
     def text(w,d,x,y,value):
         for i,ch in enumerate(value):

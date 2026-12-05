@@ -20,7 +20,7 @@ import run as harness
 
 def exercise(stream, output, serial, mode, saved=None):
     width, height, _ = pointer_test.read_scanout(stream, output)
-    font = bytes.fromhex((harness.WORKSPACE / 'platform/libraries/bitmap-font/font.hex').read_text())
+    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
     margin, bar = (8, 112) if saved is not None else (8, 80)
 
     def log():

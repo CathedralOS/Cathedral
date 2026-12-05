@@ -9,7 +9,7 @@ ELF; [native-probes/](native-probes/main.omg) enables the F7/F8 launcher-fallbac
 termination probes for harness tests.
 
 The distribution profile bundles this executable in the boot catalogue. The
-[startup owner](../../../../source-rs/distribution/desktop/session/shell/login.rs)
+[startup owner](../shell/process/login/main.omg)
 runs it in root slot 0 when the stored picker cannot start or dies, and while
 the storage provider starts. It receives a scoped service broker, local matrix
 interaction and a wait-only notification, with no device grants, executable

@@ -1,0 +1,203 @@
+// Persistence, revocation, staged-work death, and reboot restoration checks
+// matching lab/recovery.rs.
+use {common}/control.omg;
+use {common}/protocol.omg;
+use {common}/setup.omg;
+use {input}/input.omg as inp;
+use {matrix}/matrix.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+
+public machine restored(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64) -> u64
+reaches none blocks? terminates? {
+    // Returns 0 = fresh (both 0), 1 = restored (both 1), 2 = error.
+    let v0: u64 = blocks? |setup|::visible(gate, matrix, clock, true);
+    let v1: u64 = blocks? |setup|::visible(gate, matrix, clock, false);
+    let h0: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, true, |matrix|::HEALTH);
+    let h1: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, false, |matrix|::HEALTH);
+    transition v0 != 0u64 && v1 != 0u64 {
+        true -> blocks? check_states(gate, matrix, clock, h0, h1),
+        _ -> (2u64)
+    }
+
+    machine check_states(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, h0: |control|::PacketResult, h1: |control|::PacketResult) -> u64
+    reaches none blocks? terminates? {
+        transition h0 {
+            |control|::PacketResult::Ok { words } -> blocks? check_second(gate, matrix, clock, words[4], h1),
+            |control|::PacketResult::Failed { code } -> (2u64)
+        }
+    }
+
+    machine check_second(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, s0: u64, h1: |control|::PacketResult) -> u64
+    reaches none blocks? terminates? {
+        transition h1 {
+            |control|::PacketResult::Ok { words } -> blocks? classify(gate, matrix, clock, s0, words[4]),
+            |control|::PacketResult::Failed { code } -> (2u64)
+        }
+    }
+
+    machine classify(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, s0: u64, s1: u64) -> u64
+    reaches none blocks? terminates? {
+        transition {
+            s0 == 1u64 && s1 == 1u64 -> blocks? verify_restored(gate, matrix, clock),
+            s0 == 0u64 && s1 == 0u64 -> (0u64),
+            _ -> (2u64)
+        }
+    }
+
+    machine verify_restored(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        let p0: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::ALTERNATE);
+        let p1: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::ALTERNATE);
+        transition p0 && p1 {
+            true -> announce_restored(gate),
+            _ -> (2u64)
+        }
+    }
+
+    machine announce_restored(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 65] = "Cathedral matrix desktop: persisted colors restored after reboot\n";
+        |protocol|::write_line(gate, @msg[..]);
+        1u64
+    }
+}
+
+public machine exercise(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, cfg: @|protocol|::LabConfig, pressure: bool) -> u64
+reaches none blocks? terminates? {
+    let t0: bool = blocks? app_st(gate, matrix, clock, true, 8u64, 0u64);
+    let p0: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::ALTERNATE);
+    let p1: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::RIGHT);
+    let rev: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::STORAGE_REVOKE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let d0: bool = blocks? app_st(gate, matrix, clock, true, 8u64, |kernel|::DENIED);
+    let p2: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::ALTERNATE);
+    let t1: bool = blocks? app_st(gate, matrix, clock, false, 8u64, 0u64);
+    let p3: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::ALTERNATE);
+    let g0: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::STORAGE_GRANT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let d1: bool = blocks? app_st(gate, matrix, clock, true, 8u64, |kernel|::DENIED);
+    let g1: bool = blocks? |control|::owner(gate, matrix, clock, |protocol|::route([|matrix|::STORAGE_GRANT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64));
+    let d2: bool = blocks? app_st(gate, matrix, clock, true, 8u64, |kernel|::DENIED);
+    let rel_r: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, true, 7u64);
+    let rel: u64 = check_zero_code(rel_r);
+    let cyc0: u64 = blocks? death_cycle(gate, matrix, clock, cfg, pressure, false);
+    let cyc1: u64 = blocks? death_cycle(gate, matrix, clock, cfg, pressure, true);
+    let r0: bool = blocks? app_st(gate, matrix, clock, true, 8u64, 0u64);
+    let r1: bool = blocks? app_st(gate, matrix, clock, false, 8u64, 0u64);
+    let pf0: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::LEFT);
+    let pf1: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::RIGHT);
+    transition {
+        !t0 -> (401u64),
+        !p0 -> (402u64),
+        !p1 -> (403u64),
+        !rev -> (404u64),
+        !d0 -> (405u64),
+        !p2 -> (406u64),
+        !t1 -> (407u64),
+        !p3 -> (408u64),
+        !g0 -> (409u64),
+        !d1 -> (410u64),
+        !g1 -> (411u64),
+        !d2 -> (412u64),
+        rel != 0u64 -> (rel),
+        cyc0 != 0u64 -> (420u64 + cyc0),
+        cyc1 != 0u64 -> (450u64 + cyc1),
+        !r0 -> (414u64),
+        !r1 -> (415u64),
+        !pf0 -> (416u64),
+        !pf1 -> (417u64),
+        _ -> announce(gate)
+    }
+
+    machine check_zero_code(r: |control|::PacketResult) -> u64 reaches none {
+        transition r {
+            |control|::PacketResult::Ok { words } -> zero_or_code(words[0]),
+            |control|::PacketResult::Failed { code } -> (2900u64 + (code & 255u64))
+        }
+        machine zero_or_code(st: u64) -> u64 reaches none {
+            transition st == 0u64 { true -> (0u64), _ -> (2000u64 + (st & 255u64)) }
+        }
+    }
+
+    machine death_cycle(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, cfg: @|protocol|::LabConfig, pressure: bool, death: bool) -> u64
+    ensures result <= 2000u64
+    reaches none blocks? terminates? {
+        let p0: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::POINTER_SOURCE, 170u64, 220u64, 1u64, 0u64, 0u64, 0u64, 0u64]);
+        let p1: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::POINTER_SOURCE, 170u64, 220u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let s9: bool = blocks? app_st(gate, matrix, clock, true, 9u64, 0u64);
+        let px0: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::ALTERNATE);
+        let d_res: u64 = blocks? maybe_kill(gate, matrix, clock, death);
+        let st: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let px1: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::BACKGROUND);
+        let px2: bool = blocks? |setup|::pixel(gate, matrix, clock, 316u64, 292u64, |protocol|::BACKGROUND);
+        let px3: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::ALTERNATE);
+        let sib_h: bool = blocks? app_st(gate, matrix, clock, false, |matrix|::HEALTH, 0u64);
+        let inn: bool = blocks? |setup|::inner(gate, matrix, clock, cfg, pressure);
+        let px4: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::ALTERNATE);
+        let bm: bool = blocks? |setup|::bitmap(gate, matrix, clock);
+        let k1: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::KEY_SOURCE, |inp|::ENTER as u64, |inp|::PRESS as u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let k2: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::KEY_SOURCE, |inp|::ENTER as u64, |inp|::RELEASE as u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let h: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, true, |matrix|::HEALTH);
+        transition {
+            !p0 || !p1 -> (1u64),
+            !s9 -> (2u64),
+            !px0 -> (3u64),
+            d_res != 0u64 -> (d_res),
+            !st -> (5u64),
+            !px1 -> (6u64),
+            !px2 -> (7u64),
+            !px3 -> (8u64),
+            !sib_h -> (9u64),
+            !inn -> (10u64),
+            !px4 -> (11u64),
+            !bm -> (12u64),
+            !k1 || !k2 -> (13u64),
+            !check_w4_one(h) -> (14u64),
+            _ -> (0u64)
+        }
+    }
+
+    machine maybe_kill(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, death: bool) -> u64
+    ensures result <= 2000u64
+    reaches none blocks? terminates? {
+        transition death {
+            true -> blocks? do_kill(gate, matrix, clock),
+            _ -> (0u64)
+        }
+    }
+
+    machine do_kill(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64) -> u64
+    ensures result <= 2000u64
+    reaches none blocks? terminates? {
+        let r: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, true, 10u64);
+        let bg: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::BACKGROUND);
+        transition r {
+            |control|::PacketResult::Ok { words } -> check_kill_ok(words[0], bg),
+            |control|::PacketResult::Failed { code } -> (900u64 + (code & 255u64))
+        }
+        machine check_kill_ok(st: u64, bg: bool) -> u64 ensures result <= 2000u64 reaches none {
+            transition {
+                st != |kernel|::PEER_CLOSED -> (1000u64 + (st & 255u64)),
+                !bg -> (999u64),
+                _ -> (0u64)
+            }
+        }
+    }
+
+    machine app_st(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, nested: bool, op: u64, want: u64) -> bool
+    reaches none blocks? terminates? {
+        let r: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, nested, op);
+        transition r {
+            |control|::PacketResult::Ok { words } -> (words[0] == want),
+            |control|::PacketResult::Failed { code } -> (false)
+        }
+    }
+
+    machine check_w4_one(r: |control|::PacketResult) -> bool reaches none {
+        transition r { |control|::PacketResult::Ok { words } -> (words[4] == 1u64), _ -> (false) }
+    }
+
+    machine announce(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 114] = "Cathedral matrix desktop: private persisted colors, revoked writes, staged-work death and sibling recovery passed\n";
+        |protocol|::write_line(gate, @msg[..]);
+        0u64
+    }
+}

@@ -358,9 +358,10 @@ machine process_root_slot(
         r: @|wire|::Request
     ) -> u64 reaches none blocks? terminates? {
         blocks? |fgate|::gate_wait(fg, gate, clock, ctrl, 1u8, r.op, root);
+        let fresh_now: u64 = pick_now(|time|::read(gate, clock), now);
         let obj: u64 = slot.listener.object;
         let mutable pkt: [u8; 64];
-        let res: |dispatch|::DispatchReply = blocks? |dispatch|::handle_request(engine, gate, clock, vol, root, now, r, obj, @mutable pkt);
+        let res: |dispatch|::DispatchReply = blocks? |dispatch|::handle_request(engine, gate, clock, vol, root, fresh_now, r, obj, @mutable pkt);
         // Release the input attachment BEFORE replying so synchronous callers can
         // reuse their pages immediately upon observing completion.
         let ignored_rel: u64 = blocks? release_slot_object(gate, @mutable slot.listener);
@@ -369,6 +370,12 @@ machine process_root_slot(
             |dispatch|::DispatchReply::Fatal { error } -> (2u64),
             |dispatch|::DispatchReply::Packet -> blocks? send_pkt(gate, slot, @pkt),
             |dispatch|::DispatchReply::ObjectReply { object } -> blocks? send_obj(gate, slot, @pkt, object)
+        }
+    }
+    machine pick_now(t: |time|::Tick, fallback: u64) -> u64 reaches none {
+        transition t {
+            |time|::Tick::Read { value } -> (value),
+            |time|::Tick::Failed { code } -> (fallback)
         }
     }
     machine send_pkt(gate: @|kernel|::Gate, slot: @mutable PeerSlot, pkt: @[u8; 64]) -> u64 reaches none blocks? terminates? {

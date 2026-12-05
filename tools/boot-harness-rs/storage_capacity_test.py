@@ -14,7 +14,7 @@ import run as harness
 
 
 def exercise(output, click, key, scan, width, height, reboot):
-    font = bytes.fromhex((harness.WORKSPACE/'platform/libraries/bitmap-font/font.hex').read_text())
+    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
     def pixel(w,d,x,y): return d[(y*w+x)*3:(y*w+x+1)*3].hex()
     def text(w,d,x,y,value):
         return all((pixel(w,d,x+i*12+c*2,y+r*2)=='ffffff') == bool(bits & (1<<(4-c)))

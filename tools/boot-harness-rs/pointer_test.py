@@ -149,7 +149,7 @@ def screenshot(stream, output):
     for y in range(200, 212):
         for x in range(281, 293):
             put(x, y, "101827")
-    font = (Path(__file__).resolve().parents[2] / "source-rs/platform/libraries/bitmap-font/font.hex").read_text().splitlines()
+    font = (Path(__file__).resolve().parents[2] / "source/platform/libraries/bitmap-font/font.hex").read_text().splitlines()
     for x, y, color, tag in ((281, 200, "ffffff", "1"), (321, 240, "ffd166", "2")):
         for row in range(8):
             for column in range(row // 2 + 1):

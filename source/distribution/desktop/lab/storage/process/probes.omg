@@ -1,0 +1,229 @@
+// Delegation, revocation, replacement, sharing, attenuation, and launching
+// probes matching storage/probes.rs (lines 1-186).
+use {fixture}/main.omg as fix;
+use {matrix}/matrix.omg;
+use {storage}/storage.omg as store;
+use {runtime}/kernel.omg;
+use helpers.omg;
+
+machine check_list1(res: |helpers|::ReplyResult, expected_count: u64) -> bool reaches none {
+    transition res {
+        |helpers|::ReplyResult::Ok { words } -> (words[1] == expected_count),
+        _ -> (false)
+    }
+}
+
+machine check_list2(res: |helpers|::ReplyResult, c: u64, i0: u64) -> bool reaches none {
+    transition res {
+        |helpers|::ReplyResult::Ok { words } -> (words[1] == c && words[2] == i0),
+        _ -> (false)
+    }
+}
+
+machine check_list3(res: |helpers|::ReplyResult, c: u64, i0: u64, i1: u64) -> bool reaches none {
+    transition res {
+        |helpers|::ReplyResult::Ok { words } -> (words[1] == c && words[2] == i0 && words[3] == i1),
+        _ -> (false)
+    }
+}
+
+machine check_list4(res: |helpers|::ReplyResult, c: u64, i0: u64, i1: u64, i2: u64) -> bool reaches none {
+    transition res {
+        |helpers|::ReplyResult::Ok { words } -> (words[1] == c && words[2] == i0 && words[3] == i1 && words[4] == i2),
+        _ -> (false)
+    }
+}
+
+machine check_list6(res: |helpers|::ReplyResult, c: u64, i0: u64, i1: u64, i2: u64, i3: u64, i4: u64) -> bool reaches none {
+    transition res {
+        |helpers|::ReplyResult::Ok { words } -> (words[1] == c && words[2] == i0 && words[3] == i1 && words[4] == i2 && words[5] == i3 && words[6] == i4),
+        _ -> (false)
+    }
+}
+
+machine check_err(res: |helpers|::ReplyResult, expected: u64) -> bool reaches none {
+    transition res {
+        |helpers|::ReplyResult::Err { code } -> (code == expected),
+        _ -> (false)
+    }
+}
+
+machine check_obj_rev(res: |helpers|::ReplyResult, obj: u64, rev: u64) -> bool reaches none {
+    transition res {
+        |helpers|::ReplyResult::Ok { words } -> (words[1] == obj && words[2] == rev),
+        _ -> (false)
+    }
+}
+
+machine check_obj_rev_len(res: |helpers|::ReplyResult, obj: u64, rev: u64, len: u64) -> bool reaches none {
+    transition res {
+        |helpers|::ReplyResult::Ok { words } -> (words[1] == obj && words[2] == rev && words[3] == len),
+        _ -> (false)
+    }
+}
+
+public machine delegation(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+reaches none blocks? terminates? {
+    let l0: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 2u64);
+    let g: bool = blocks? |helpers|::grant(gate, f);
+    let b1: bool = blocks? |helpers|::expect_query_err(gate, f, 0u64, [|matrix|::STORAGE_GRANT, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::BUSY);
+    let o1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STORAGE_GRANT, 1u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let d1: bool = blocks? |helpers|::expect_query_err(gate, f, 1u64, [|matrix|::STORAGE_GRANT, 1u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+    let l2: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 2u64);
+    let l3: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 3u64);
+    let p_nested: [u8; 11] = "nested root";
+    let nested: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 2u64, 0u64, 0u64, @p_nested[..]);
+    let l3b: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 3u64);
+    let miss: bool = blocks? |helpers|::expect_text_err(gate, f, 3u64, 1u64, |store|::MISSING);
+    let p_outside: [u8; 12] = "outside root";
+    let outside: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 3u64, 0u64, 0u64, @p_outside[..]);
+    let t2: bool = blocks? |helpers|::expect_text(gate, f, 2u64, 2u64, @p_nested[..]);
+    let t3: bool = blocks? |helpers|::expect_text(gate, f, 3u64, 1u64, @p_outside[..]);
+    let d2: bool = blocks? |helpers|::expect_query_err(gate, f, 2u64, [|matrix|::STORAGE_GRANT, 0u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+    check_err(l0, |kernel|::DENIED) && g && b1 && o1 && d1
+        && check_list2(l2, 1u64, 1u64) && check_list1(l3, 0u64)
+        && check_obj_rev(nested, 2u64, 1u64) && check_list1(l3b, 0u64) && miss
+        && check_obj_rev(outside, 1u64, 1u64) && t2 && t3 && d2
+}
+
+public machine revocation(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+reaches none blocks? terminates? {
+    let p_nested: [u8; 11] = "nested root";
+    let p_outside: [u8; 12] = "outside root";
+    let p_fail: [u8; 9] = "must fail";
+    let p_stale: [u8; 5] = "stale";
+    let o1: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::STORAGE_REVOKE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let o2: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::RESTORE_STORAGE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let e1: bool = blocks? |helpers|::expect_text_err(gate, f, 2u64, 2u64, |kernel|::DENIED);
+    let o3: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::STORAGE_GRANT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let e2: bool = blocks? |helpers|::expect_query_err(gate, f, 2u64, [|matrix|::STORAGE_BASE + |store|::HEAD, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
+    let t1: bool = blocks? |helpers|::expect_text(gate, f, 2u64, 2u64, @p_nested[..]);
+    let o4: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STORAGE_REVOKE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let o5: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::RESTORE_STORAGE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let t2: bool = blocks? |helpers|::expect_text(gate, f, 3u64, 1u64, @p_outside[..]);
+    let pub1: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 2u64, 2u64, 1u64, @p_fail[..]);
+    let o6: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STORAGE_GRANT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let e3: bool = blocks? |helpers|::expect_text_err(gate, f, 2u64, 2u64, |kernel|::DENIED);
+    let o7: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::STORAGE_GRANT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let t3: bool = blocks? |helpers|::expect_text(gate, f, 2u64, 2u64, @p_nested[..]);
+    let pub2: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 2u64, 2u64, 7u64, @p_stale[..]);
+    let t4: bool = blocks? |helpers|::expect_text(gate, f, 2u64, 2u64, @p_nested[..]);
+    o1 && o2 && e1 && o3 && e2 && t1 && o4 && o5 && t2
+        && check_err(pub1, |kernel|::DENIED) && o6 && e3 && o7 && t3
+        && check_err(pub2, |kernel|::WOULD_BLOCK) && t4
+}
+
+public machine replacement(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+reaches none blocks? terminates? {
+    let p_nested: [u8; 11] = "nested root";
+    let p_outside: [u8; 12] = "outside root";
+    let o1: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let o2: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::SPAWN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let o3: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::RESTORE_STORAGE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let e1: bool = blocks? |helpers|::expect_text_err(gate, f, 2u64, 2u64, |kernel|::DENIED);
+    let o4: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::STORAGE_GRANT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let t1: bool = blocks? |helpers|::expect_text(gate, f, 2u64, 2u64, @p_nested[..]);
+    let t2: bool = blocks? |helpers|::expect_text(gate, f, 3u64, 1u64, @p_outside[..]);
+    o1 && o2 && o3 && e1 && o4 && t1 && t2
+}
+
+public machine sharing(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+reaches none blocks? terminates? {
+    let p_nested: [u8; 11] = "nested root";
+    let p_copy: [u8; 11] = "nested copy";
+    let c1: |helpers|::ReplyResult = blocks? |helpers|::copy_obj(gate, f, 2u64, 2u64, 1u64, 0u64);
+    let t1: bool = blocks? |helpers|::expect_text(gate, f, 2u64, 3u64, @p_nested[..]);
+    let ed: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 2u64, 3u64, 1u64, @p_copy[..]);
+    let t2: bool = blocks? |helpers|::expect_text(gate, f, 2u64, 2u64, @p_nested[..]);
+    let t3: bool = blocks? |helpers|::expect_text(gate, f, 2u64, 3u64, @p_copy[..]);
+    let l2: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 2u64);
+    let l3: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 3u64);
+    let cm: |helpers|::ReplyResult = blocks? |helpers|::copy_obj(gate, f, 2u64, 9u64, 1u64, 0u64);
+    check_obj_rev_len(c1, 3u64, 1u64, 11u64) && t1 && check_obj_rev(ed, 3u64, 2u64) && t2 && t3
+        && check_list4(l2, 3u64, 1u64, 2u64, 3u64) && check_list1(l3, 1u64)
+        && check_err(cm, |store|::MISSING)
+}
+
+public machine attenuation(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+reaches none blocks? terminates? {
+    let empty: [u8; 0] = [];
+    let p_inside: [u8; 12] = "inside realm";
+    let p_icopy: [u8; 11] = "inside copy";
+    let r_res: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 2u64, 0u64, 0u64, @empty[..]);
+    let ok_r: bool = check_obj_rev_len(r_res, 4u64, 1u64, 0u64);
+    let realm_id: u64 = 4u64;
+    let rg1: bool = blocks? |helpers|::regrant_scoped(gate, f, realm_id);
+    let l0: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 2u64);
+    let e1: bool = blocks? |helpers|::expect_text_err(gate, f, 2u64, 2u64, |kernel|::DENIED);
+    let e2: bool = blocks? |helpers|::expect_text_err(gate, f, 2u64, 99u64, |kernel|::DENIED);
+    let ins: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 2u64, 0u64, 0u64, @p_inside[..]);
+    let l1: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 2u64);
+    let c_out: |helpers|::ReplyResult = blocks? |helpers|::copy_obj(gate, f, 2u64, 2u64, 1u64, realm_id);
+    let c_esc: |helpers|::ReplyResult = blocks? |helpers|::copy_obj(gate, f, 2u64, 5u64, 1u64, 0u64);
+    let q1: bool = blocks? query_status_zero(gate, f, 2u64, [|matrix|::STORAGE_BASE + |store|::HEAD, 5u64, 0u64, 0u64, 0u64, 5u64, 0u64, 0u64]);
+    let q2: bool = blocks? |helpers|::expect_query_err(gate, f, 2u64, [|matrix|::STORAGE_BASE + |store|::HEAD, 5u64, 0u64, 0u64, 0u64, 2u64, 0u64, 0u64], |kernel|::DENIED);
+    let q3: bool = blocks? |helpers|::expect_query_err(gate, f, 2u64, [|matrix|::STORAGE_BASE + |store|::HEAD, 5u64, 0u64, 0u64, 0u64, 5u64, 2u64, 0u64], |kernel|::DENIED);
+    let q4: bool = blocks? query_status_zero(gate, f, 2u64, [|matrix|::STORAGE_BASE + |store|::HEAD, 5u64, 0u64, 0u64, 0u64, 5u64, 5u64, 0u64]);
+    let q5: bool = blocks? |helpers|::expect_query_err(gate, f, 2u64, [|matrix|::STORAGE_BASE + |store|::HEAD, 5u64, 0u64, 0u64, 0u64, 0u64, 0u64, 1u64], |kernel|::TIMED_OUT);
+    let q6: bool = blocks? query_status_zero(gate, f, 2u64, [|matrix|::STORAGE_BASE + |store|::HEAD, 5u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let self_ct: |helpers|::ReplyResult = blocks? |helpers|::copy_tree(gate, f, 2u64, realm_id, 1u64, realm_id);
+    let rg2: bool = blocks? |helpers|::regrant_scoped(gate, f, 0u64);
+    let del_busy: |helpers|::ReplyResult = blocks? |helpers|::delete_obj(gate, f, 2u64, realm_id, 1u64);
+    let copied: |helpers|::ReplyResult = blocks? |helpers|::copy_tree(gate, f, 2u64, realm_id, 1u64, 0u64);
+    let rg3: bool = blocks? |helpers|::regrant_scoped(gate, f, 6u64);
+    let l_cp: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 2u64);
+    let t_cp: bool = blocks? |helpers|::expect_text(gate, f, 2u64, 7u64, @p_inside[..]);
+    let ed_cp: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 2u64, 7u64, 1u64, @p_icopy[..]);
+    let rg4: bool = blocks? |helpers|::regrant_scoped(gate, f, realm_id);
+    let t_orig: bool = blocks? |helpers|::expect_text(gate, f, 2u64, 5u64, @p_inside[..]);
+    let e_other: bool = blocks? |helpers|::expect_text_err(gate, f, 2u64, 7u64, |kernel|::DENIED);
+    let rg5: bool = blocks? |helpers|::regrant_scoped(gate, f, 0u64);
+    let l_all: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 2u64);
+    ok_r && rg1 && check_list1(l0, 0u64) && e1 && e2 && check_obj_rev(ins, 5u64, 1u64)
+        && check_list2(l1, 1u64, 5u64) && check_err(c_out, |kernel|::DENIED) && check_err(c_esc, |kernel|::DENIED)
+        && q1 && q2 && q3 && q4 && q5 && q6 && check_err(self_ct, |kernel|::INVALID_ARGUMENT)
+        && rg2 && check_err(del_busy, |kernel|::BUSY) && check_obj_rev(copied, 6u64, 1u64)
+        && rg3 && check_list2(l_cp, 1u64, 7u64) && t_cp && check_obj_rev(ed_cp, 7u64, 2u64)
+        && rg4 && t_orig && e_other && rg5 && check_list6(l_all, 5u64, 1u64, 2u64, 3u64, 4u64, 6u64)
+
+    machine query_status_zero(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, index: u64, req: [u64; 8]) -> bool
+    requires index <= 3u64
+    reaches none blocks? terminates? {
+        let res: |fix|::PacketResult = blocks? |fix|::query(gate, f, index, req);
+        transition res {
+            |fix|::PacketResult::Ok { words } -> (words[0] == 0u64),
+            |fix|::PacketResult::Failed { code } -> (false)
+        }
+    }
+}
+
+public machine launching(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
+reaches none blocks? terminates? {
+    let elf_magic: [u8; 4] = [127u8, 69u8, 76u8, 70u8];
+    let p_state: [u8; 13] = "program state";
+    let p_code: [u8; 4] = "code";
+    let o1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STOP, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let o2: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::RUN_PAGES, 1u64, 4u64, 4u64, 0u64, 0u64, 0u64, 0u64]);
+    let e1: bool = blocks? |helpers|::expect_query_err(gate, f, 0u64, [|matrix|::RUN_OBJECT, 1u64, 99u64, 99u64, 0u64, 3u64, 0u64, 0u64], |store|::MISSING);
+    let o3: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::RUN_OBJECT, 1u64, 1u64, 1u64, 0u64, 3u64, 0u64, 0u64]);
+    let r3: |helpers|::ReplyResult = blocks? |helpers|::realm(gate, f, 3u64);
+    let l3a: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 3u64);
+    let pfx: bool = blocks? |helpers|::expect_prefix(gate, f, 3u64, 1u64, 4u64, @elf_magic[..]);
+    let st: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 3u64, 0u64, 0u64, @p_state[..]);
+    let l3b: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 3u64);
+    let e2: bool = blocks? |helpers|::expect_text_err(gate, f, 3u64, 2u64, |kernel|::DENIED);
+    let pub_deny: |helpers|::ReplyResult = blocks? |helpers|::publish(gate, f, 3u64, 1u64, 1u64, @p_code[..]);
+    let del_deny: |helpers|::ReplyResult = blocks? |helpers|::delete_obj(gate, f, 3u64, 1u64, 1u64);
+    let l2: |helpers|::ReplyResult = blocks? |helpers|::listing(gate, f, 2u64);
+    o1 && o2 && e1 && o3 && check_realm_id(r3, 1u64) && check_list1(l3a, 0u64) && pfx
+        && check_obj_rev(st, 8u64, 1u64) && check_list2(l3b, 1u64, 8u64) && e2
+        && check_err(pub_deny, |kernel|::DENIED) && check_err(del_deny, |kernel|::DENIED)
+        && check_list6(l2, 5u64, 1u64, 2u64, 3u64, 4u64, 6u64)
+
+    machine check_realm_id(res: |helpers|::ReplyResult, expected: u64) -> bool reaches none {
+        transition res {
+            |helpers|::ReplyResult::Ok { words } -> (words[2] == expected),
+            _ -> (false)
+        }
+    }
+}

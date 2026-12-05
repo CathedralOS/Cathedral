@@ -1,0 +1,675 @@
+// Colors lab probe app combining colors/session/session.rs and lab/commands.rs.
+use {omega}/language/core/nat.omg;
+use {omega}/language/core/numeric_policy/numeric_policy.omg;
+use {input}/input.omg as inp;
+use {matrix}/matrix.omg;
+use {runtime}/connection/call.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/entry.omg;
+use {runtime}/kernel.omg;
+use {runtime}/main.omg as rt;
+use {runtime}/server/main.omg as server;
+use {runtime}/server/owner.omg;
+use {runtime}/services/endpoints.omg;
+use {runtime}/services/main.omg as services;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use state.omg as app_state;
+use surfaces.omg;
+
+const APPLY_LAYOUT: u64 = 16u64;
+
+data ProbeCtx {
+    clock: u64;
+    style: u64;
+    control: |server|::Server;
+    parent: |services|::Services;
+    state: |app_state|::State;
+    scene: |surfaces|::Scene;
+    has_painted: bool;
+    painted_view: [u64; 8];
+    painted_color: u64;
+    painted_error: u64;
+    paints: u64;
+    wakes: u64;
+    save_status: u64;
+    pointers: u64;
+    exit_requested: bool;
+    exit_code: u64;
+}
+
+public ProgramProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64
+    reaches none blocks? terminates? {
+        blocks? run_probe(gate, second)
+    }
+}
+
+machine write_line(gate: @|kernel|::Gate, text: @[u8]) reaches none {
+    let mutable out: [u8; 256];
+    let n: u64 = copy_bytes(@mutable out, text, 0u64);
+    transition n > 0u64 && n <= 256u64 {
+        true -> emit(gate, @out, n),
+        _ -> done()
+    }
+    machine copy_bytes(out: @mutable [u8; 256], src: @[u8], i: u64) -> u64
+    requires i <= 256u64
+    ensures result <= 256u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(256u64) {
+        transition i < src.length && i < 256u64 {
+            true -> step(out, src, i),
+            _ -> (i)
+        }
+    }
+    machine step(out: @mutable [u8; 256], src: @[u8], i: u64) -> u64
+    requires i < src.length && i < 256u64
+    ensures result <= 256u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(256u64) {
+        out[i] = src[i];
+        copy_bytes(out, src, i + 1u64)
+    }
+    machine emit(gate: @|kernel|::Gate, out: @[u8; 256], len: u64)
+    requires len <= 256u64
+    reaches none {
+        let ignored: u64 = |kernel|::Kernel::write_bytes(gate, out, len);
+    }
+    machine done() reaches none {}
+}
+
+machine bump(v: u64) -> u64 reaches none {
+    ((v as + |numeric_policy|::Wrapping) + (1u64 as + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping
+}
+
+machine words_eq(a: @[u64; 8], b: @[u64; 8]) -> bool reaches none {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+        && a[4] == b[4] && a[5] == b[5] && a[6] == b[6] && a[7] == b[7]
+}
+
+machine run_probe(gate: @|kernel|::Gate, style: u64) -> u64
+reaches none blocks? terminates? {
+    let startup: |rt|::Startup = |rt|::start(gate);
+    transition startup {
+        |rt|::Startup::Ready { environment } -> blocks? open_clock(gate, @environment, style),
+        _ -> (1u64)
+    }
+
+    machine open_clock(gate: @|kernel|::Gate, env: @|rt|::Environment, style: u64) -> u64
+    reaches none blocks? terminates? {
+        let clock: u64 = |kernel|::Kernel::clock(gate);
+        transition clock < |kernel|::ERROR_BASE {
+            true -> blocks? read_deadline(gate, env, clock, style),
+            _ -> (2u64)
+        }
+    }
+
+    machine read_deadline(gate: @|kernel|::Gate, env: @|rt|::Environment, clock: u64, style: u64) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? init_ctx(gate, env, clock, style, |time|::after(value, 300u64)),
+            |time|::Tick::Failed { code } -> (3u64)
+        }
+    }
+
+    machine init_ctx(gate: @|kernel|::Gate, env: @|rt|::Environment, clock: u64, style: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let mutable ctx: ProbeCtx;
+        ctx.clock = clock;
+        ctx.style = style;
+        let ctrl_st: u64 = blocks? |owner|::open(gate, @mutable ctx.control, deadline);
+        let mutable vp_reply: [u32; 4];
+        let vp_st: u64 = |kernel|::Kernel::input_virtual_pointer(gate, 10u64, 0u64, @mutable vp_reply);
+        transition ctrl_st == 0u64 && vp_st == |kernel|::DENIED {
+            true -> blocks? open_services(gate, env, @mutable ctx, deadline),
+            _ -> (4u64)
+        }
+    }
+
+    machine open_services(gate: @|kernel|::Gate, env: @|rt|::Environment, ctx: @mutable ProbeCtx, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let st: u64 = blocks? |services|::open(gate, @mutable ctx.parent, env, deadline);
+        transition st == 0u64 {
+            true -> blocks? acquire_interaction(gate, ctx),
+            _ -> (5u64)
+        }
+    }
+
+    machine acquire_interaction(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx) -> u64
+    reaches none blocks? terminates? {
+        let st: u64 = blocks? |services|::interaction(gate, @mutable ctx.parent, ctx.clock, 1u64, 1u64);
+        let sig_st: u64 = |kernel|::Kernel::notify_signal(gate, ctx.parent.wake);
+        let cls_st: u64 = |kernel|::Kernel::notify_control(gate, ctx.parent.wake, 0u64);
+        transition st == 0u64 && ctx.parent.wake != 0u64 && sig_st == |kernel|::DENIED && cls_st == |kernel|::DENIED {
+            true -> blocks? acquire_storage_0(gate, ctx),
+            _ -> (6u64)
+        }
+    }
+
+    machine acquire_storage_0(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx) -> u64
+    reaches none blocks? terminates? {
+        let p0: |endpoints|::Part = blocks? |endpoints|::acquire(gate, @mutable ctx.parent, ctx.clock, 2u64, 0u64);
+        transition p0 {
+            |endpoints|::Part::Granted { endpoint } -> blocks? acquire_storage_1(gate, ctx, endpoint),
+            |endpoints|::Part::Refused { code } -> (7u64)
+        }
+    }
+
+    machine acquire_storage_1(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, sender: u64) -> u64
+    reaches none blocks? terminates? {
+        let p1: |endpoints|::Part = blocks? |endpoints|::acquire(gate, @mutable ctx.parent, ctx.clock, 2u64, 1u64);
+        transition p1 {
+            |endpoints|::Part::Granted { endpoint } -> blocks? connect_storage(gate, ctx, sender, endpoint),
+            |endpoints|::Part::Refused { code } -> close_sender(gate, sender)
+        }
+    }
+
+    machine close_sender(gate: @|kernel|::Gate, sender: u64) -> u64 reaches none {
+        let ignored: u64 = |kernel|::Kernel::close(gate, sender);
+        8u64
+    }
+
+    machine connect_storage(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, sender: u64, receiver: u64) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, ctx.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? do_connect(gate, ctx, sender, receiver, |time|::after(value, 300u64)),
+            |time|::Tick::Failed { code } -> (9u64)
+        }
+    }
+
+    machine do_connect(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, sender: u64, receiver: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let st: u64 = blocks? |conn|::connect(gate, @mutable ctx.state.scope.peer, sender, receiver, deadline);
+        transition st == 0u64 {
+            true -> blocks? check_boundaries(gate, ctx),
+            _ -> (10u64)
+        }
+    }
+
+    machine check_boundaries(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx) -> u64
+    reaches none blocks? terminates? {
+        let m1: [u8; 54] = "Cathedral Colors probe: notification input wake ready\n";
+        let m2: [u8; 61] = "Cathedral Colors probe: shared interaction and storage ready\n";
+        write_line(gate, @m1[..]);
+        write_line(gate, @m2[..]);
+        let mutable disp: [u64; 6];
+        let l_st: u64 = |task|::launch(gate, 0u64);
+        let lk_st: u64 = |kernel|::Kernel::link_handle(gate, 0u64);
+        let d_st: u64 = |kernel|::Kernel::display_info(gate, @mutable disp);
+        let r1: |surfaces|::PacketResult = blocks? |surfaces|::call_parent(gate, @mutable ctx.parent, ctx.clock, [APPLY_LAYOUT, 0u64, 24u64, 192u64, 16u64, 0u64, 0u64, 0u64]);
+        let r2: |surfaces|::PacketResult = blocks? |surfaces|::call_parent(gate, @mutable ctx.parent, ctx.clock, [|matrix|::STORAGE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let s1: bool = blocks? storage_denied(gate, ctx, |matrix|::VIEW);
+        let s2: bool = blocks? storage_denied(gate, ctx, |matrix|::POINTER_SOURCE);
+        transition l_st >= |kernel|::ERROR_BASE && lk_st >= |kernel|::ERROR_BASE && d_st >= |kernel|::ERROR_BASE
+            && is_denied_status(r1) && is_denied_status(r2) && s1 && s2 {
+            true -> blocks? main_loop(gate, ctx),
+            _ -> (11u64)
+        }
+    }
+
+    machine is_denied_status(r: |surfaces|::PacketResult) -> bool reaches none {
+        transition r {
+            |surfaces|::PacketResult::Ok { words } -> (words[0] == |kernel|::DENIED),
+            |surfaces|::PacketResult::Failed -> (false)
+        }
+    }
+
+    machine storage_denied(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, op: u64) -> bool
+    reaches none blocks? terminates? {
+        let req: [u64; 8] = [op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |call|::CallReply = blocks? |call|::exchange(gate, @mutable ctx.state.scope.peer, ctx.clock, @req);
+        let exp: [u64; 8] = |matrix|::error(|kernel|::DENIED);
+        transition reply {
+            |call|::CallReply::Received { frame, notification } -> (notification == 0u64 && frame.bytes == 64u64 && words_eq(@frame.payload, @exp)),
+            _ -> (false)
+        }
+    }
+}
+
+machine main_loop(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx) -> u64
+reaches none blocks? terminates? {
+    let snap_res: |surfaces|::PacketResult = blocks? |surfaces|::call_parent(gate, @mutable ctx.parent, ctx.clock, [|matrix|::POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    transition snap_res {
+        |surfaces|::PacketResult::Ok { words } -> blocks? process_poll(gate, ctx, words),
+        |surfaces|::PacketResult::Failed -> (12u64)
+    }
+
+    machine process_poll(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, snapshot: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let view: [u64; 8] = |matrix|::poll_view(snapshot);
+        transition view[0] == 0u64 {
+            true -> blocks? active_view(gate, ctx, snapshot, view),
+            _ -> blocks? clear_view(gate, ctx, view)
+        }
+    }
+
+    machine clear_view(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        ctx.has_painted = false;
+        ctx.scene.active = false;
+        blocks? wait_loop(gate, ctx, view)
+    }
+
+    machine active_view(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, snapshot: [u64; 8], view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        blocks? ensure_state_open(gate, ctx);
+        blocks? drain_events(gate, ctx, snapshot, view, 0u64)
+    }
+
+    machine ensure_state_open(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx)
+    reaches none blocks? terminates? {
+        transition !ctx.state.opened {
+            true -> blocks? |app_state|::open(gate, ctx.clock, @mutable ctx.state, ctx.style),
+            _ -> noop()
+        }
+        machine noop() reaches none {}
+    }
+
+    machine drain_events(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, snapshot: [u64; 8], view: [u64; 8], step: u64) -> u64
+    requires step <= 8u64
+    reaches none blocks? terminates? {
+        let ev: [u64; 8] = |matrix|::poll_event(snapshot);
+        transition step < 8u64 && ev[0] == 0u64 && ev[2] != |matrix|::NONE {
+            true -> blocks? handle_event(gate, ctx, snapshot, view, ev, step),
+            _ -> blocks? maybe_paint(gate, ctx, snapshot, view)
+        }
+    }
+
+    machine handle_event(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, snapshot: [u64; 8], view: [u64; 8], ev: [u64; 8], step: u64) -> u64
+    requires step < 8u64
+    reaches none blocks? terminates? {
+        transition {
+            ev[2] == |matrix|::POINTER -> blocks? handle_pointer(gate, ctx, snapshot, view, ev, step),
+            ev[2] == |matrix|::KEY && ev[3] == (|inp|::ENTER as u64) && ev[4] == (|inp|::PRESS as u64) -> blocks? handle_enter(gate, ctx, snapshot, view, step),
+            _ -> blocks? next_poll(gate, ctx, snapshot, view, step)
+        }
+    }
+
+    machine handle_pointer(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, snapshot: [u64; 8], view: [u64; 8], ev: [u64; 8], step: u64) -> u64
+    requires step < 8u64
+    reaches none blocks? terminates? {
+        ctx.pointers = bump(ctx.pointers);
+        transition ev[3] < view[2] && ev[4] < view[3] {
+            true -> blocks? next_poll(gate, ctx, snapshot, view, step),
+            _ -> (13u64)
+        }
+    }
+
+    machine handle_enter(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, snapshot: [u64; 8], view: [u64; 8], step: u64) -> u64
+    requires step < 8u64
+    reaches none blocks? terminates? {
+        let res: u64 = blocks? toggle_or_reload(gate, ctx);
+        maybe_log_key(gate, ctx.style, res);
+        blocks? next_poll(gate, ctx, snapshot, view, step)
+    }
+
+    machine toggle_or_reload(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx) -> u64
+    reaches none blocks? terminates? {
+        transition ctx.state.error != 0u64 {
+            true -> blocks? |app_state|::reload(gate, ctx.clock, @mutable ctx.state),
+            _ -> blocks? |app_state|::toggle(gate, ctx.clock, @mutable ctx.state)
+        }
+    }
+
+    machine maybe_log_key(gate: @|kernel|::Gate, style: u64, res: u64) reaches none {
+        transition res == 0u64 {
+            true -> log_key(gate, style),
+            _ -> done()
+        }
+        machine log_key(gate: @|kernel|::Gate, style: u64) reaches none {
+            transition {
+                style == 0u64 -> log0(gate),
+                style == 1u64 -> log1(gate),
+                _ -> log2(gate)
+            }
+        }
+        machine log0(gate: @|kernel|::Gate) reaches none {
+            let m: [u8; 33] = "Cathedral matrix app: nested key\n";
+            write_line(gate, @m[..]);
+        }
+        machine log1(gate: @|kernel|::Gate) reaches none {
+            let m: [u8; 34] = "Cathedral matrix app: sibling key\n";
+            write_line(gate, @m[..]);
+        }
+        machine log2(gate: @|kernel|::Gate) reaches none {
+            let m: [u8; 39] = "Cathedral matrix app: nested probe key\n";
+            write_line(gate, @m[..]);
+        }
+        machine done() reaches none {}
+    }
+
+    machine next_poll(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, snapshot: [u64; 8], view: [u64; 8], step: u64) -> u64
+    requires step < 8u64
+    reaches none blocks? terminates? {
+        transition (snapshot[5] & |matrix|::MORE) == 0u64 {
+            true -> blocks? maybe_paint(gate, ctx, snapshot, view),
+            _ -> blocks? fetch_next(gate, ctx, step)
+        }
+    }
+
+    machine fetch_next(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, step: u64) -> u64
+    requires step < 8u64
+    reaches none blocks? terminates? {
+        let r: |surfaces|::PacketResult = blocks? |surfaces|::call_parent(gate, @mutable ctx.parent, ctx.clock, [|matrix|::POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition r {
+            |surfaces|::PacketResult::Ok { words } -> blocks? drain_events(gate, ctx, words, |matrix|::poll_view(words), step + 1u64),
+            |surfaces|::PacketResult::Failed -> (14u64)
+        }
+    }
+
+    machine maybe_paint(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, snapshot: [u64; 8], view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let color: u64 = |app_state|::color(@ctx.state);
+        let err: u64 = ctx.state.error;
+        let same: bool = ctx.has_painted && words_eq(@ctx.painted_view, @view)
+            && ctx.painted_color == color && ctx.painted_error == err;
+        transition |matrix|::poll_frames(snapshot) && !same {
+            true -> blocks? do_paint(gate, ctx, view, color, err),
+            _ -> blocks? wait_loop(gate, ctx, view)
+        }
+    }
+
+    machine do_paint(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], color: u64, err: u64) -> u64
+    reaches none blocks? terminates? {
+        transition !ctx.scene.active || ctx.scene.epoch != view[1] {
+            true -> blocks? recreate_scene(gate, ctx, view, color, err),
+            _ -> blocks? paint_now(gate, ctx, view, color, err)
+        }
+    }
+
+    machine recreate_scene(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], color: u64, err: u64) -> u64
+    reaches none blocks? terminates? {
+        let ok: bool = blocks? |surfaces|::init_scene(gate, @mutable ctx.parent, ctx.clock, view, @mutable ctx.scene);
+        transition ok {
+            true -> blocks? paint_now(gate, ctx, view, color, err),
+            _ -> (15u64)
+        }
+    }
+
+    machine paint_now(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], color: u64, err: u64) -> u64
+    reaches none blocks? terminates? {
+        let st: u64 = blocks? |surfaces|::paint(gate, @mutable ctx.parent, ctx.clock, @mutable ctx.scene, view, color, err);
+        transition st == 0u64 {
+            true -> blocks? painted_ok(gate, ctx, view, color, err),
+            _ -> blocks? check_epoch_moved(gate, ctx, view)
+        }
+    }
+
+    machine painted_ok(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], color: u64, err: u64) -> u64
+    reaches none blocks? terminates? {
+        ctx.has_painted = true;
+        ctx.painted_view = view;
+        ctx.painted_color = color;
+        ctx.painted_error = err;
+        ctx.paints = bump(ctx.paints);
+        blocks? wait_loop(gate, ctx, view)
+    }
+
+    machine check_epoch_moved(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let now_v: |surfaces|::PacketResult = blocks? |surfaces|::call_parent(gate, @mutable ctx.parent, ctx.clock, [|matrix|::VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition now_v {
+            |surfaces|::PacketResult::Ok { words } -> blocks? verify_epoch_changed(gate, ctx, view[1], words[0], words[1]),
+            |surfaces|::PacketResult::Failed -> (16u64)
+        }
+    }
+
+    machine verify_epoch_changed(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, old_epoch: u64, st: u64, new_epoch: u64) -> u64
+    reaches none blocks? terminates? {
+        transition st != 0u64 || new_epoch != old_epoch {
+            true -> blocks? reset_and_repoll(gate, ctx),
+            _ -> (17u64)
+        }
+    }
+
+    machine reset_and_repoll(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx) -> u64
+    reaches none blocks? terminates? {
+        ctx.scene.active = false;
+        ctx.has_painted = false;
+        blocks? main_loop(gate, ctx)
+    }
+}
+
+machine wait_loop(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+reaches none blocks? terminates? {
+    let tick: |time|::Tick = |time|::read(gate, ctx.clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? poll_ctrl(gate, ctx, view, value),
+        |time|::Tick::Failed { code } -> (18u64)
+    }
+
+    machine poll_ctrl(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], now: u64) -> u64
+    reaches none blocks? terminates? {
+        let ev: |server|::Event = blocks? |server|::poll(gate, @mutable ctx.control, now);
+        transition ev {
+            |server|::Event::Request { frame } -> blocks? handle_ctrl(gate, ctx, view, frame),
+            |server|::Event::Failed { code } -> (0u64),
+            |server|::Event::Pending -> blocks? check_wake(gate, ctx, view, now)
+        }
+    }
+
+    machine check_wake(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], now: u64) -> u64
+    reaches none blocks? terminates? {
+        let wst: u64 = blocks? |kernel|::Kernel::notify_wait(gate, ctx.parent.wake, 0u64, 1u64);
+        transition wst == |kernel|::NOTIFY_SIGNALED {
+            true -> blocks? on_wake(gate, ctx),
+            _ -> blocks? park(gate, ctx, view, now)
+        }
+    }
+
+    machine on_wake(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx) -> u64
+    reaches none blocks? terminates? {
+        ctx.wakes = bump(ctx.wakes);
+        blocks? main_loop(gate, ctx)
+    }
+
+    machine park(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], now: u64) -> u64
+    reaches none blocks? terminates? {
+        let mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, |time|::after(now, 100u64));
+        |server|::watch(@ctx.control, @mutable set);
+        |waiting|::add(@mutable set, |waiting|::NOTIFICATION, ctx.parent.wake);
+        let ignored: u64 = blocks? |waiting|::wait(gate, @set);
+        blocks? wait_loop(gate, ctx, view)
+    }
+
+    machine handle_ctrl(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], frame: |conn|::Frame) -> u64
+    reaches none blocks? terminates? {
+        let op: u64 = op_from_frame(@frame);
+        transition op == |matrix|::LOSS {
+            true -> blocks? reply_loss(gate, ctx, view),
+            _ -> blocks? run_command(gate, ctx, view, op)
+        }
+    }
+
+    machine op_from_frame(frame: @|conn|::Frame) -> u64 reaches none {
+        transition frame.bytes == 64u64 { true -> (frame.payload[0]), _ -> (0u64) }
+    }
+
+    machine reply_loss(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let dirty: u64 = dirty_flag(ctx.save_status != 0u64 || (ctx.state.opened && ctx.state.error != 0u64));
+        let words: [u64; 8] = [0u64, dirty, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let st: u64 = blocks? |server|::reply(gate, @mutable ctx.control, @words);
+        transition st == 0u64 {
+            true -> blocks? wait_loop(gate, ctx, view),
+            _ -> (20u64)
+        }
+    }
+
+    machine dirty_flag(d: bool) -> u64 reaches none {
+        transition d { true -> (1u64), _ -> (0u64) }
+    }
+
+    machine run_command(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], op: u64) -> u64
+    reaches none blocks? terminates? {
+        transition {
+            op == 1u64 -> blocks? cmd_remove_accent(gate, ctx, view),
+            op == 2u64 -> blocks? cmd_restore_accent(gate, ctx, view),
+            op == 3u64 || op == 9u64 -> blocks? cmd_staged(gate, ctx, view),
+            op == 4u64 -> blocks? cmd_commit(gate, ctx, view),
+            op == 5u64 -> blocks? cmd_rejected(gate, ctx, view),
+            op == 6u64 -> blocks? cmd_paint_default(gate, ctx, view),
+            op == 7u64 -> blocks? cmd_reload(gate, ctx, view),
+            op == 8u64 -> blocks? cmd_toggle(gate, ctx, view),
+            op == 10u64 -> (19u64),
+            op == 11u64 -> blocks? cmd_compact(gate, ctx, view),
+            op == 12u64 -> blocks? cmd_async_toggle(gate, ctx, view),
+            op == 13u64 -> blocks? cmd_readiness(gate, ctx, view),
+            op == 14u64 || op == 15u64 -> blocks? cmd_cursor(gate, ctx, view, op == 15u64),
+            _ -> blocks? reply_stats(gate, ctx, view, 0u64)
+        }
+    }
+
+    machine cmd_remove_accent(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let ok: bool = blocks? |surfaces|::remove_accent(gate, @mutable ctx.parent, ctx.clock, @mutable ctx.scene);
+        transition ok { true -> blocks? reply_stats(gate, ctx, view, 0u64), _ -> (21u64) }
+    }
+
+    machine cmd_restore_accent(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let ok: bool = blocks? |surfaces|::restore_accent(gate, @mutable ctx.parent, ctx.clock, @mutable ctx.scene);
+        transition ok { true -> blocks? reply_stats(gate, ctx, view, 0u64), _ -> (22u64) }
+    }
+
+    machine cmd_staged(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let ok: bool = blocks? |surfaces|::staged_probe(gate, @mutable ctx.parent, ctx.clock, @mutable ctx.scene);
+        transition ok { true -> blocks? reply_stats(gate, ctx, view, 0u64), _ -> (23u64) }
+    }
+
+    machine cmd_commit(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let ok: bool = blocks? |surfaces|::commit(gate, @mutable ctx.parent, ctx.clock, @ctx.scene);
+        transition ok { true -> blocks? reply_stats(gate, ctx, view, 0u64), _ -> (24u64) }
+    }
+
+    machine cmd_rejected(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let ok: bool = blocks? |surfaces|::rejected_probe(gate, @mutable ctx.parent, ctx.clock, @mutable ctx.scene);
+        transition ok { true -> blocks? reply_stats(gate, ctx, view, 0u64), _ -> (25u64) }
+    }
+
+    machine cmd_paint_default(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let color: u64 = default_color(ctx.style);
+        let st: u64 = blocks? |surfaces|::paint(gate, @mutable ctx.parent, ctx.clock, @mutable ctx.scene, view, color, 0u64);
+        transition st == 0u64 { true -> blocks? reply_stats(gate, ctx, view, 0u64), _ -> (26u64) }
+    }
+
+    machine default_color(style: u64) -> u64 reaches none {
+        transition style == 0u64 { true -> (|app_state|::LEFT), _ -> (|app_state|::RIGHT) }
+    }
+
+    machine repaint(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], record: bool) -> bool
+    reaches none blocks? terminates? {
+        let color: u64 = |app_state|::color(@ctx.state);
+        let err: u64 = ctx.state.error;
+        let st: u64 = blocks? |surfaces|::paint(gate, @mutable ctx.parent, ctx.clock, @mutable ctx.scene, view, color, err);
+        transition st == 0u64 {
+            true -> maybe_record(ctx, view, color, err, record),
+            _ -> (false)
+        }
+    }
+
+    machine maybe_record(ctx: @mutable ProbeCtx, view: [u64; 8], color: u64, err: u64, record: bool) -> bool reaches none {
+        transition record {
+            true -> do_record(ctx, view, color, err),
+            _ -> (true)
+        }
+    }
+
+    machine do_record(ctx: @mutable ProbeCtx, view: [u64; 8], color: u64, err: u64) -> bool reaches none {
+        ctx.has_painted = true;
+        ctx.painted_view = view;
+        ctx.painted_color = color;
+        ctx.painted_error = err;
+        true
+    }
+
+    machine cmd_reload(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let st: u64 = blocks? |app_state|::reload(gate, ctx.clock, @mutable ctx.state);
+        let ok: bool = blocks? repaint(gate, ctx, view, false);
+        transition ok { true -> blocks? reply_stats(gate, ctx, view, st), _ -> (27u64) }
+    }
+
+    machine cmd_toggle(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let st: u64 = blocks? |app_state|::toggle(gate, ctx.clock, @mutable ctx.state);
+        let ok: bool = blocks? repaint(gate, ctx, view, true);
+        transition ok { true -> blocks? reply_stats(gate, ctx, view, st), _ -> (28u64) }
+    }
+
+    machine cmd_compact(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let ok: bool = blocks? |surfaces|::compact_probe(gate, @mutable ctx.parent, ctx.clock, @mutable ctx.scene);
+        transition ok { true -> blocks? reply_stats(gate, ctx, view, 0u64), _ -> (29u64) }
+    }
+
+    machine cmd_async_toggle(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let z: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let r_st: u64 = blocks? |server|::reply(gate, @mutable ctx.control, @z);
+        transition r_st == 0u64 {
+            true -> blocks? do_async_toggle(gate, ctx, view),
+            _ -> (30u64)
+        }
+    }
+
+    machine do_async_toggle(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        ctx.save_status = blocks? |app_state|::toggle(gate, ctx.clock, @mutable ctx.state);
+        let ok: bool = blocks? repaint(gate, ctx, view, true);
+        transition ok { true -> blocks? wait_loop(gate, ctx, view), _ -> (31u64) }
+    }
+
+    machine cmd_readiness(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8]) -> u64
+    reaches none blocks? terminates? {
+        let st: u64 = readiness_status(ctx.state.opened, ctx.state.error);
+        blocks? reply_stats(gate, ctx, view, st)
+    }
+
+    machine readiness_status(opened: bool, err: u64) -> u64 reaches none {
+        transition opened { true -> (err), _ -> (|kernel|::BUSY) }
+    }
+
+    machine cmd_cursor(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], clipped: bool) -> u64
+    reaches none blocks? terminates? {
+        let ok: bool = blocks? |surfaces|::cursor_probe(gate, @mutable ctx.parent, ctx.clock, @mutable ctx.scene, view, clipped);
+        transition ok { true -> blocks? reply_stats(gate, ctx, view, 0u64), _ -> (32u64) }
+    }
+
+    machine reply_stats(gate: @|kernel|::Gate, ctx: @mutable ProbeCtx, view: [u64; 8], status: u64) -> u64
+    reaches none blocks? terminates? {
+        let stamp: |time|::Stamp = |time|::stamp(gate, ctx.clock);
+        let cpu: u64 = cpu_from_stamp(stamp);
+        let alt: u64 = alt_u64(ctx.state.opened && ctx.state.alternate);
+        let rev: u64 = rev_u64(ctx.state.opened, ctx.state.revision);
+        let words: [u64; 8] = [status, ctx.paints, ctx.wakes, cpu, alt, ctx.save_status, ctx.pointers, rev];
+        let st: u64 = blocks? |server|::reply(gate, @mutable ctx.control, @words);
+        transition st == 0u64 {
+            true -> blocks? wait_loop(gate, ctx, view),
+            _ -> (33u64)
+        }
+    }
+
+    machine cpu_from_stamp(s: |time|::Stamp) -> u64 reaches none {
+        transition s {
+            |time|::Stamp::Read { ticks, micros, cpu } -> (cpu),
+            |time|::Stamp::Failed { code } -> (0u64)
+        }
+    }
+
+    machine alt_u64(a: bool) -> u64 reaches none {
+        transition a { true -> (1u64), _ -> (0u64) }
+    }
+
+    machine rev_u64(opened: bool, rev: u64) -> u64 reaches none {
+        transition opened { true -> (rev), _ -> (0u64) }
+    }
+}
