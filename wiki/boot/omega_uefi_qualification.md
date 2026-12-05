@@ -4,16 +4,95 @@ Cathedral's pure-Omega UEFI kernel compiles directly onto `uefi_x86_64::Physical
 with domain-gated freestanding firmware table views, a three-state linear
 `EfiBootSession`, a transaction-bound `EfiMemoryMapSnapshot`, live UEFI GOP
 framebuffer discovery (`LocateProtocol` / `QueryMode` / `SetMode` 1024x768 RGB/BGR),
-full-UEFI-map `BootMemory` + reclaiming `FrameAllocator` initialization, and a
-direct typed continuation into `|kernel_memory|::start`. Under real QEMU/OVMF,
-it exits UEFI firmware, validates the handed-off GOP framebuffer, populates the
-full physical memory map and exercises bitmap frame reclamation, retains its
-memory roots and post-exit handles, installs all 33 exception and timer IDT
-entries, prints all 20 ordered boot milestones, and wakes ordinary kernel code
-eight times from hardware timer interrupts. This qualifies a single-CPU kernel
-boot milestone; PE32+ W^X kernel-section enforcement, persistent kernel mappings,
-scheduling, Ring-3 user transitions, a desktop, SMP, and real hardware are still
-unfinished.
+full-UEFI-map `BootMemory` + reclaiming `FrameAllocator` initialization, live
+PE32+ W^X kernel-section parsing (`pe_image_parse_header` over the running
+image's 4 KiB header page) + huge-page W^X page-table splitting (`pt_inherited_copy`
+preserving PAT) & `boot_policy` layout checks, and a direct typed continuation
+into `|kernel_memory|::start`. Under real QEMU/OVMF, it exits UEFI firmware,
+validates the handed-off GOP framebuffer, populates the full physical memory map
+and exercises bitmap frame reclamation, parses its own relocated PE32+ sections
+and verifies strict W^X page-table policy, retains its memory roots and post-exit
+handles, installs all 33 exception and timer IDT entries, prints all 22 ordered
+boot milestones, and wakes ordinary kernel code eight times from hardware timer
+interrupts. This qualifies a single-CPU kernel boot milestone; persistent kernel
+address-space activation, scheduling, Ring-3 user transitions, a desktop, SMP,
+and real hardware are still unfinished.
+
+## Live PE32+ W^X kernel-section parsing and page-table/boot-layout policy, 2026-12-05 UTC
+
+Omega `15bfb948b0` compiled the 159-file [UEFI boot kernel](../../source/kernel/boot/uefi/build.omg)
+end-to-end (1,319 lowered machines, 34 emitted native bodies, 32,113,944 Psi bytes)
+into a fresh **15,782,400-byte** x86-64 PE32+ EFI application (`BOOTX64.EFI`,
+SHA-256: `a1856ba14a72797c46b666fe50b39b0d439b977c077ca09f29ac1c296e40429d`).
+
+New live kernel subsystems exercised on real QEMU/OVMF:
+
+- [pe_image.omg](../../source/kernel/core/memory/pe_image.omg): added
+  `pe_image_parse_header(bytes, base, full_image_bytes)` (with `pe_image_parse`
+  delegating to it) to validate a relocated PE32+ image from a bounded 4 KiB
+  header prefix against UEFI `LoadedImage.image_size`.
+- [lab/memory/image_policy.omg](../../source/kernel/boot/uefi/lab/memory/image_policy.omg):
+  snapshots the running kernel's own 4 KiB PE32+ header page through the read-only
+  `FirmwareMemory` profile, unpacks and parses its relocated sections (`.text` RX,
+  `.rdata` RO, `.bss` RW) into `KernelState.kernel_image`, verifies strict W^X
+  and RO/NX header permissions (`Image ready`), then checks
+  `cathedral_arch::boot_policy` (`boot_layout_geometry`, `boot_layout_tss_stacks`,
+  `cathedral_user_selectors`, and `cathedral_idt_gate_policy`) and runs
+  `cathedral_kernel_memory::page_tables::pt_inherited_copy` over a 2 MiB
+  firmware-style RWX+PAT huge leaf covering the live image base and `.text` base,
+  verifying via `pt_translate` that the split 4 KiB leaves enforce RO+NX+PAT on
+  the PE header and RX+PAT on `.text` (`Policy ready`).
+
+| Input or result | Size / identity or SHA-256 |
+| --- | --- |
+| Omega commit | `15bfb948b0` |
+| Compiler executable (`omega`, dev opt-level 1) | 192,826,456 bytes · `e4b91f878e60696dc74b63691c73fb1640a6ae13772f388c7f7e0bf7bb88cd91` |
+| Canonical `terminal-m2.psi` (format 321, vocab 143) | `255e43826514726e2a667d20903c428e24b79a5ac967fb1d9f2bff171e8189e3` |
+| Semantic fingerprint (`MachineId(1)`, `OperationId(37)`) | `70243635c97e26fa0c2aad22a425d35dd7e986177abcb9ac8c6d9b3fe947ca01` |
+| Reviewed `environment.md` | `cd7c126a917a5f9bc7442671e0bcaaf81f9d92a67c6ac9d61d385d012e0f4452` |
+| Bootstrap condition (`OMGINST1`, 206 bytes) | `931f43ec516f565f7fb0b02b13b3756550ed43b0ec6789be2296337b19aa2ead` |
+| Interrupt-delivery condition (`OMGINST1`, 207 bytes) | `31ebaa55b5b8b3a3b260def7394802addc2477e6f1e73625cfa3d798259198f5` |
+| Fresh kernel `BOOTX64.EFI` | 15,782,400 bytes · `a1856ba14a72797c46b666fe50b39b0d439b977c077ca09f29ac1c296e40429d` |
+| OVMF combined firmware (`/usr/share/ovmf/OVMF.fd`) | 4,194,304 bytes · `7104ea759145e347d036a48045c38a7c24fb8885b314a9366f61e5b682429186` |
+| QEMU emulator | `QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)` (`q35`, `-smp 1`, TCG) |
+| Observed `serial.log` | 647 bytes · `c559c2bea8ab337a3a67f4a4dacecea2dbb44aa9e77e86d4598bf76307dc143d` |
+
+`python3 tools/boot-harness/run.py --smoke --timings --timeout 60` passed on the
+fresh image, observing all 22 ordered boot milestones and eight advancing timer
+wakes on COM1:
+
+```text
+BdsDxe: loading Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+Hello from Omega
+Owned 36 MiB
+Boot map ready
+Kernel entered
+GOP ready
+Frames ready
+Image ready
+Policy ready
+Memory split
+Memory checked
+Memory paired
+Page ready
+Tables ready
+CPU checked
+Root located
+Root read
+Tables retained
+Mapping retired
+Mapping checked
+GDT checked
+TSS checked
+Segments ready
+........Timer wakes 8
+```
+
+On the same compiler (`15bfb948b0`):
+- `tools/ports/kernel-memory` (including positive and negative twins for `pe_image_parse_header`) passed both Psi (`Psi exit 0`) and native `linux_x86_64` execution.
+- `python3 -m unittest discover -s tools/boot-harness -p "test_*.py"` passed 27/27.
+- `python3 tools/source-layout/check.py` passed (`630 Omega and 43 Rust package edges`).
 
 ## Live GOP framebuffer discovery and full-map reclaiming `FrameAllocator`, 2026-12-05 UTC
 

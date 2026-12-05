@@ -41,8 +41,10 @@ use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/mapping.omg;
 use lab/memory/mapping/activation.omg;
 use lab/memory/frames.omg as frames;
+use lab/memory/image_policy.omg as image_policy;
 use {kernel_contracts}/framebuffer.omg as fb;
 use {core_memory}/allocator.omg as allocator;
+use {core_memory}/image.omg as img;
 
 data KernelState {
     entered: bool;
@@ -53,6 +55,7 @@ data KernelState {
     boot_information: |handoff|::BootInformation;
     framebuffer: |fb|::Framebuffer;
     frames: |allocator|::FrameAllocator;
+    kernel_image: |img|::KernelImage;
 }
 
 // Reads live CPU control registers for this boot target. The shared check in
@@ -331,6 +334,78 @@ terminates?
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         |markers|::frames_ready();
+        let img_ok: bool = |image_policy|::verify_live_kernel_image(
+            @image,
+            @context.boot_information,
+            @mutable context.kernel_image
+        );
+        transition img_ok {
+            true -> image_wait(context, image, initial_storage, 1000000),
+            _ -> retain(context, image, initial_storage)
+        }
+    }
+
+    machine image_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                       initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        mutable status: u8 = 0;
+        asm { in status, 1021 }
+        transition (status & 32) != 0 {
+            true -> image_report(context, image, initial_storage),
+            _ -> image_retry(context, image, initial_storage, remaining)
+        }
+    }
+
+    machine image_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                        initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        transition remaining > 1 {
+            true -> image_wait(context, image, initial_storage, remaining - 1),
+            _ -> retain(context, image, initial_storage)
+        }
+    }
+
+    machine image_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                         initial_storage: |extent|::Extent in |extent|::Extent::Granted)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        |markers|::image_ready();
+        let policy_ok: bool = |image_policy|::verify_wx_paging_policy(@context.kernel_image);
+        transition policy_ok {
+            true -> policy_wait(context, image, initial_storage, 1000000),
+            _ -> retain(context, image, initial_storage)
+        }
+    }
+
+    machine policy_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                        initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        mutable status: u8 = 0;
+        asm { in status, 1021 }
+        transition (status & 32) != 0 {
+            true -> policy_report(context, image, initial_storage),
+            _ -> policy_retry(context, image, initial_storage, remaining)
+        }
+    }
+
+    machine policy_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                         initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        transition remaining > 1 {
+            true -> policy_wait(context, image, initial_storage, remaining - 1),
+            _ -> retain(context, image, initial_storage)
+        }
+    }
+
+    machine policy_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                          initial_storage: |extent|::Extent in |extent|::Extent::Granted)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        |markers|::policy_ready();
         let vacant: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |extent|::VacantContentTransfer::transfer(initial_storage) as + |extent|::Extent::Granted + |extent|::Extent::Vacant;
         transition vacant.length >= 4096 {
             true -> reserve(context, image, vacant),
