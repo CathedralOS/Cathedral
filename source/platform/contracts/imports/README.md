@@ -51,12 +51,8 @@ Record encoding remains in Rust. The ordinary matrix uses this Omega scanner,
 decoder and matcher; its host supplies checked reads from the sealed mapping. Its
 [declaration adapter](../../../distribution/matrix/bridge/policy/launch/declaration.omg)
 unpacks bytes and publishes metadata only after full validation. Discovery does
-not substitute for content validation. Compiled
-[conformance tests](../../../../source-rs/distribution/matrix/tests/imports.rs)
-compare versions, optionality, duplicates, unknown identities and refusal
-precedence against the Rust contract. The [decoder tests](../../../../source-rs/distribution/matrix/tests/declaration.rs)
-compare record forms, bit mutations, truncation, metadata and ELF boundary
-failures against the original Rust parser. The [image tests](../../../../source-rs/distribution/matrix/tests/image.rs)
-compare header/prefix mutations, segment kinds and ranges, duplicate records,
-table limits and reply sequencing. This is implementation evidence for
-the existing bounded protocol, not a new manifest format.
+not substitute for content validation. Host tests in
+[matrix-policy-test](../../../../tools/omega-user/matrix-policy-test/main.rs)
+verify versions, optionality, duplicates, unknown identities, record forms,
+truncation, metadata, ELF boundary failures, and reply sequencing. This is
+implementation evidence for the existing bounded protocol, not a new manifest format.

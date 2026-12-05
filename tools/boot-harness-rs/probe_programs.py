@@ -100,24 +100,43 @@ def display_service(program, variant):
 def stock_matrix(program, *features):
     if program.get('package') != 'cathedral-stock-matrix':
         raise ValueError('Stock matrix probe requires a stock matrix program entry')
-    allowed = {
-        'desktop-host', 'bootstrap-probes', 'trace-storage', 'trace-input',
-        'startup-fault', 'interaction-delay', 'construction-probe', 'handoff-probe',
-        'funding-delay', 'loss-query-probe', 'recovery-delay', 'launch-delay',
-        'binding-delay', 'binding-drop-reply', 'launch-bind-failure',
-        'launch-place-failure', 'input-producer-probe', 'control-failure-probe',
-        'selection-delay', 'scene-delay', 'scene-failure', 'scene-commit-hold',
+    omega_variants = {
+        frozenset({'bootstrap-probes'}): 'bootstrap',
+        frozenset({'startup-fault'}): 'startup-fault',
+        frozenset({'input-producer-probe'}): 'input-producer',
+        frozenset({'control-failure-probe'}): 'control-failure',
+        frozenset({'recovery-delay'}): 'recovery-delay',
+        frozenset({'launch-delay'}): 'launch-delay',
+        frozenset({'launch-delay', 'launch-bind-failure'}): 'launch-bind-failure',
+        frozenset({'launch-delay', 'launch-place-failure'}): 'launch-place-failure',
+        frozenset({'binding-delay'}): 'binding-delay',
+        frozenset({'binding-delay', 'binding-drop-reply'}): 'binding-timeout',
+        frozenset({'scene-delay'}): 'scene-delay',
+        frozenset({'scene-delay', 'scene-failure'}): 'scene-failure',
+        frozenset({'scene-delay', 'scene-commit-hold'}): 'scene-commit-hold',
+        frozenset({'selection-delay'}): 'selection-delay',
+        frozenset({'selection-delay', 'scene-failure'}): 'selection-failure',
+        frozenset({'selection-delay', 'scene-commit-hold'}): 'selection-commit-hold',
+        frozenset({'interaction-delay'}): 'interaction-delay',
+        frozenset({'interaction-delay', 'loss-query-probe'}): 'loss-query',
+        frozenset({'interaction-delay', 'funding-delay'}): 'funding-delay',
+        frozenset({'interaction-delay', 'construction-probe'}): 'construction',
+        frozenset({'interaction-delay', 'handoff-probe'}): 'handoff',
+        frozenset({'interaction-delay', 'construction-probe', 'handoff-probe'}): 'handoff',
     }
-    for feature in features:
-        if feature not in allowed:
-            raise ValueError(f'Unknown Rust stock matrix probe: {feature}')
-    program['entry'] = 'distribution/matrix/main.rs'
-    selected = program.setdefault('features', [])
-    if program.get('path') == 'Nested' and 'desktop-host' not in selected:
-        selected.append('desktop-host')
-    for feature in features:
-        if feature not in selected:
-            selected.append(feature)
+    if features == ('trace-storage',):
+        program['entry'] = 'distribution/matrix/probes/trace-storage/main.omg'
+        program.pop('features', None)
+        return
+    key = frozenset(f for f in features if f not in ('trace-storage', 'trace-input', 'desktop-host'))
+    if not key:
+        program['entry'] = 'distribution/matrix/native/main.omg'
+        program.pop('features', None)
+        return
+    if key not in omega_variants:
+        raise ValueError(f'Unknown stock matrix probe: {features}')
+    program['entry'] = f'distribution/matrix/probes/{omega_variants[key]}/main.omg'
+    program.pop('features', None)
 
 
 _DESKTOP_VARIANTS = {

@@ -115,11 +115,11 @@ def run(source):
                                      ('user', 'cathedral-stock-matrix', 'startup-fault')]:
         entry = {'package': package, 'target': 'x86_64-unknown-none',
                  'entry': 'distribution/applications/notes/native/main.omg' if package == 'cathedral-notes'
-                 else 'distribution/matrix/main.rs'}
+                 else 'distribution/matrix/native/main.omg'}
         if package == 'cathedral-notes':
             probe_programs.notes(entry, feature)
         else:
-            probe_programs.stock_matrix(entry, 'desktop-host', feature)
+            probe_programs.stock_matrix(entry, feature)
         built = program_build.build(entry, True, entry.get('features', []))
         image = output / f'{target}-fault.elf'
         elf_trim.trim(built, image, None)

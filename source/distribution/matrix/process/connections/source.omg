@@ -6,9 +6,11 @@
 use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {shared}/state.omg as shared_state;
+use {shared}/host_probe.omg;
 use {runtime}/kernel.omg;
 use {runtime}/server/main.omg as server_main;
 use {runtime}/connection/main.omg as connection_main;
+use {runtime}/waiting.omg;
 use {world}/level.omg;
 use {world}/names.omg;
 use {world}/geometry.omg;
@@ -81,12 +83,21 @@ public machine cancel_streams(local: @mutable |level|::World) {
         |level|::cancel_stream(local, index);
     }
 }
-// One turn of the source listener: a departed driver leaves the slot idle.
+// One turn of the source listener: defer hardware input while a display
+// presentation transaction is in flight so post-commit clicks cannot overtake
+// the commit reply down nested matrices; a departed driver leaves the slot idle.
 public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     transition {
         context.source.peer.receiver == 0u64 || context.source.peer.fault != 0u64 -> (0u64),
+        context.presentation_work.active -> (0u64),
         context.source.pending != 0u64 -> blocks? held(gate, context, now),
         _ -> blocks? receive(gate, context, now)
+    }
+}
+public machine watch(context: @|shared_state|::State, set: @mutable |waiting|::Set) {
+    transition context.presentation_work.active {
+        true -> done(),
+        _ -> |server_main|::watch(@context.source, set)
     }
 }
 machine held(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
@@ -96,16 +107,41 @@ machine held(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now
 machine receive(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
     let event: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable context.source, now);
     transition event {
-        |server_main|::Event::Request { frame } -> blocks? served(gate, context, frame),
+        |server_main|::Event::Request { frame } -> blocks? served(gate, context, now, frame),
         |server_main|::Event::Pending -> (0u64),
-        |server_main|::Event::Failed { code } -> (0u64)
+        |server_main|::Event::Failed { code } -> blocks? lost(gate, context)
+    }
+    machine lost(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
+        cancel_streams(@mutable context.world);
+        blocks? |server_main|::close(gate, @mutable context.source);
+        0u64
     }
 }
-machine served(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine served(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
     let issued: |server_main|::Ticket = |server_main|::ticket(@context.source);
-    let answer: [u64; 8] = dispatch(context, frame);
-    let status: u64 = blocks? |server_main|::reply_to(gate, @mutable context.source, issued, @answer);
-    0u64
+    let is_key: bool = !context.has_parent && frame.bytes == 64u64
+        && frame.payload[0] == |main|::KEY_SOURCE && |geometry|::zeros_from(@frame.payload, 3u64);
+    transition is_key {
+        true -> blocks? maybe_probe_key(gate, context, now, issued, frame),
+        _ -> blocks? normal_served(gate, context, issued, frame)
+    }
+    machine maybe_probe_key(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, issued: |server_main|::Ticket, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+        let handled: bool = blocks? |host_probe|::HostProbe::on_source_key(gate, context, now, frame.payload[1], frame.payload[2]);
+        transition handled {
+            true -> blocks? reply_ok(gate, context, issued),
+            _ -> blocks? normal_served(gate, context, issued, frame)
+        }
+    }
+    machine reply_ok(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, issued: |server_main|::Ticket) -> u64 reaches none blocks? terminates? {
+        let answer: [u64; 8] = ok();
+        let status: u64 = blocks? |server_main|::reply_to(gate, @mutable context.source, issued, @answer);
+        0u64
+    }
+    machine normal_served(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, issued: |server_main|::Ticket, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+        let answer: [u64; 8] = dispatch(context, frame);
+        let status: u64 = blocks? |server_main|::reply_to(gate, @mutable context.source, issued, @answer);
+        0u64
+    }
 }
 // Samples outside the bound extent and any other word are denied; the driver
 // checks that owner words are refused on this connection before it trusts it.

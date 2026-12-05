@@ -2,6 +2,7 @@ use {runtime}/time.omg;
 // Per-child custody: authenticate once, retain the exact ticket and grant,
 // prove containment if needed, then forward. No link has two receivers.
 use {shared}/state.omg as shared_state;
+use {shared}/host_probe.omg;
 use {shared}/storage.omg;
 use {shared}/report.omg;
 use {runtime}/kernel.omg;
@@ -156,12 +157,22 @@ machine slot_receive(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
     }
 }
 machine serve(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64, frame: |connection_main|::Frame) reaches none requires slot <= 4u64 blocks? terminates? {
-    let mutable work: |storage|::Relay;
-    work.ticket = |main|::ticket(@context.store.listeners[slot]);
-    work.incarnation = context.store.listeners[slot].incarnation;
-    work.revision = |scope|::revision(frame.payload[0]);
-    work.object = context.store.listeners[slot].object;
+    let ticket: |main|::Ticket = |main|::ticket(@context.store.listeners[slot]);
+    let incarnation: u64 = context.store.listeners[slot].incarnation;
+    let obj: u64 = context.store.listeners[slot].object;
     context.store.listeners[slot].object = 0u64;
+    let held: bool = blocks? |host_probe|::HostProbe::on_storage(gate, context, now, slot, frame, ticket, incarnation, obj);
+    transition held {
+        true -> done(),
+        _ -> blocks? serve_held(gate, context, slot, now, frame, ticket, incarnation, obj)
+    }
+}
+public machine serve_held(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64, frame: |connection_main|::Frame, ticket: |main|::Ticket, incarnation: u64, obj: u64) reaches none requires slot <= 4u64 blocks? terminates? {
+    let mutable work: |storage|::Relay;
+    work.ticket = ticket;
+    work.incarnation = incarnation;
+    work.revision = |scope|::revision(frame.payload[0]);
+    work.object = obj;
     context.store.relays[slot] = work;
     transition frame.bytes == 64u64 {
         true -> blocks? prepared(gate, context, slot, now, frame.payload),

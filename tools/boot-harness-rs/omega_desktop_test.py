@@ -264,18 +264,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile-only', action='store_true',
                         help='write the composition and print its path, for desktop_test.py --profile to measure F5 parity')
-    parser.add_argument('--rust-user', action='store_true',
-                        help='keep the Rust user/nested matrices with their desktop resource declaration; test the reverse IPC boundary')
     args = parser.parse_args()
     output = harness.BUILD / 'omega-desktop' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
-    profile = compose(output, rust_user=args.rust_user)
+    profile = compose(output)
     if args.profile_only:
         print(profile)
-        return
-    if args.rust_user:
-        import desktop_test
-        desktop_test.run(240, source_profile=profile)
         return
     subprocess.run([sys.executable, str(Path(__file__).with_name('run.py')),
                     '--profile', str(profile), '--release', '--build-only'], cwd=ROOT, check=True)

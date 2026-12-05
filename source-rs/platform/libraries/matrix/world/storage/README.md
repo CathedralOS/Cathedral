@@ -72,13 +72,12 @@ exposing no PID, fault address, sibling state, or later slot occupant. A new lau
 replaces the receipt; caller disconnect clears it. Failed admission or placement issues
 no receipt and cleans up the child. Headless policies may omit placement.
 
-[Child lifecycle](../../../../../distribution/matrix/service/children/lifecycle.rs)
+[Child lifecycle](../../../../../../source/distribution/matrix/process/children/lifecycle.omg)
 captures the kernel exit outcome before tearing down connections and funding, then wakes
 the observer. A failed control send/receive alone does not prove exit: the matrix polls a
 nonblocking task wait, saving any terminal outcome for cleanup, and otherwise answers
 CLOSE and probes with BUSY. Missing consent never kills a live child; owner STOP and
-delegated `TERMINATE_TASK` are separate rights (see
-[task management](../../../../../distribution/matrix/CHARTER.md#delegated-task-management)).
+delegated `TERMINATE_TASK` are separate rights.
 Pending close/survey replies can race owner STOP or exit without leaking slots or
 double-collecting, and disconnects seen mid-reply carry into cleanup.
 

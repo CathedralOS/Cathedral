@@ -1,0 +1,672 @@
+// DelayHostProbe: full Category C host-side and nested-child interaction-delay
+// probe provider (delay_probe.rs + cancellation + controller + view + storage +
+// funding + construction/handoff + F4 close-storage-busy + late-call tracing).
+use {protocol}/main.omg;
+use {protocol}/matrix.omg;
+use {shared}/state.omg as shared_state;
+use {shared}/probe.omg;
+use {shared}/host_probe.omg;
+use {connections}/responses.omg;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/server/main.omg as server_main;
+use {runtime}/connection/main.omg as connection_main;
+use {world}/main.omg as world_main;
+use control.omg;
+use cancellation.omg;
+use requester.omg;
+use view.omg;
+use storage.omg as storage_probe;
+use funding.omg as funding_probe;
+use construction.omg as construction_probe;
+
+public DelayHostProbe satisfies |host_probe|::HostProbe {
+    machine active(context: @|shared_state|::State) -> bool reaches none {
+        context.probe.delay.pending || context.probe.delay.health_active
+            || context.probe.delay.cancel_active || context.probe.delay.ctrl_active
+            || context.probe.delay.view_active || |storage_probe|::active(context)
+            || |funding_probe|::active(context) || |construction_probe|::active(context)
+            || context.probe.delay.hold_storage_requested || context.probe.delay.hold_storage_active
+            || context.parent_work.poll != 0u64 || context.parent_work.visual != 0u64
+            || context.presentation_work.active
+    }
+
+    machine holding_storage(context: @|shared_state|::State) -> bool reaches none {
+        context.probe.delay.hold_storage_active
+    }
+
+    machine on_source_key(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, key: u64, state: u64) -> bool
+    reaches none blocks? terminates? {
+        transition {
+            |construction_probe|::on_key(gate, context, now, key, state) -> (true),
+            |funding_probe|::on_key(gate, context, key, state) -> (true),
+            |storage_probe|::on_key(gate, context, key, state) -> (true),
+            key == |control|::F4 -> (false),
+            _ -> handle_interaction_key(gate, context, now, key, state)
+        }
+    }
+
+    machine on_child(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, frame: |connection_main|::Frame, issued: |server_main|::Ticket, incarnation: u64) -> bool
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        transition context.has_parent {
+            true -> observe_nested_child(gate, context, frame.payload[0]),
+            _ -> intercept_root_child(gate, context, now, slot, frame, issued, incarnation)
+        }
+    }
+
+    machine on_storage(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, frame: |connection_main|::Frame, ticket: |server_main|::Ticket, incarnation: u64, object: u64) -> bool
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        transition context.has_parent {
+            true -> (false),
+            _ -> (|storage_probe|::on_storage(gate, context, now, slot, frame, ticket, incarnation, object))
+        }
+    }
+
+    machine step_child(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> |host_probe|::ChildRelease
+    reaches none blocks? terminates? {
+        let empty: |host_probe|::ChildRelease;
+        transition context.has_parent {
+            true -> blocks? step_nested(gate, context, now, empty),
+            _ -> blocks? step_root(gate, context, now, empty)
+        }
+    }
+
+    machine step_storage(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> |host_probe|::StorageRelease
+    reaches none blocks? terminates? {
+        let empty: |host_probe|::StorageRelease;
+        transition context.has_parent {
+            true -> (empty),
+            _ -> blocks? |storage_probe|::step(gate, context, now)
+        }
+    }
+
+    machine on_close_hold(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, target: u64) -> bool
+    requires target <= 4u64
+    reaches none {
+        transition context.probe.delay.hold_storage_armed {
+            true -> arm_close_hold(gate, context, now, target),
+            _ -> (false)
+        }
+    }
+
+    machine on_poll_reply(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, poll_id: u64, reply: [u64; 8]) reaches none {
+        maybe_poll_resumed(gate, context, poll_id);
+        let kind: u64 = reply[5] & 255u64;
+        maybe_input_during_present(gate, context, poll_id, kind, reply[6]);
+        maybe_arm_f4(context, kind, reply[6], reply[7]);
+    }
+
+    machine on_poll_late(context: @mutable |shared_state|::State) reaches none {
+        |control|::notify_all(context);
+    }
+}
+
+machine arm_close_hold(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, target: u64) -> bool
+requires target <= 4u64
+reaches none {
+    context.probe.delay.hold_storage_armed = false;
+    context.probe.delay.hold_storage_until = |time|::after(now, 200u64);
+    context.probe.delay.hold_storage_active = true;
+    context.probe.delay.held_loss[target] = true;
+    let lbl: [u8; 22] = "interaction-delay-held";
+    |probe|::sample1(gate, @lbl[..], |main|::LOSS);
+    true
+}
+
+machine maybe_poll_resumed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, poll_id: u64) reaches none {
+    let was_late: bool = context.probe.delay.poll_late;
+    context.probe.delay.poll_late = false;
+    context.probe.delay.poll_pending_id = 0u64;
+    transition was_late {
+        true -> emit_resumed(gate, poll_id),
+        _ -> done()
+    }
+    machine emit_resumed(gate: @|kernel|::Gate, id: u64) reaches none {
+        let lbl: [u8; 19] = "matrix-poll-resumed";
+        |probe|::sample1(gate, @lbl[..], id);
+    }
+    machine done() {}
+}
+
+machine maybe_input_during_present(gate: @|kernel|::Gate, context: @|shared_state|::State, poll_id: u64, kind: u64, key: u64) reaches none {
+    transition context.presentation_work.active && kind == |main|::KEY {
+        true -> emit(gate, context.store.realm, poll_id, key),
+        _ -> done()
+    }
+    machine emit(gate: @|kernel|::Gate, realm: u64, id: u64, key: u64) reaches none {
+        let lbl: [u8; 27] = "matrix-input-during-present";
+        |probe|::sample3(gate, @lbl[..], realm, id, key);
+    }
+    machine done() {}
+}
+
+machine maybe_arm_f4(context: @mutable |shared_state|::State, kind: u64, key: u64, state: u64) {
+    transition kind == |main|::KEY && key == |control|::F4 && state == |control|::PRESS {
+        true -> request_hold(context),
+        _ -> done()
+    }
+    machine request_hold(context: @mutable |shared_state|::State) {
+        context.probe.delay.hold_storage_requested = true;
+    }
+    machine done() {}
+}
+
+machine observe_nested_child(gate: @|kernel|::Gate, context: @|shared_state|::State, op: u64) -> bool reaches none {
+    transition context.probe.delay.poll_late && (op == |main|::MATRIX_POLL || op == |main|::POLL_TAGGED) {
+        true -> emit_local(gate),
+        _ -> (false)
+    }
+    machine emit_local(gate: @|kernel|::Gate) -> bool reaches none {
+        let lbl: [u8; 17] = "matrix-poll-local";
+        |probe|::sample0(gate, @lbl[..]);
+        false
+    }
+}
+
+// Nested-child per-turn progress: F4 storage hold & late poll/visual/present markers.
+machine step_nested(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, empty: |host_probe|::ChildRelease) -> |host_probe|::ChildRelease
+reaches none blocks? terminates? {
+    maybe_arm_storage_hold(gate, context);
+    blocks? maybe_release_storage_hold(gate, context, now);
+    track_poll_lateness(gate, context, now);
+    track_visual_lateness(gate, context, now);
+    track_present_lateness(gate, context, now);
+    empty
+}
+
+machine maybe_arm_storage_hold(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+    transition context.probe.delay.hold_storage_requested {
+        true -> arm(gate, context),
+        _ -> done()
+    }
+    machine arm(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        context.probe.delay.hold_storage_requested = false;
+        context.probe.delay.hold_storage_armed = true;
+        let lbl: [u8; 23] = "interaction-delay-armed";
+        |probe|::sample1(gate, @lbl[..], |matrix|::STORAGE_BASE);
+    }
+    machine done() {}
+}
+
+machine maybe_release_storage_hold(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
+reaches none blocks? terminates? {
+    transition context.probe.delay.hold_storage_active && |time|::reached(now, context.probe.delay.hold_storage_until) {
+        true -> blocks? release(gate, context, now),
+        _ -> done()
+    }
+    machine release(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+        context.probe.delay.hold_storage_active = false;
+        context.probe.delay.hold_storage_until = 0u64;
+        let lbl: [u8; 26] = "interaction-delay-released";
+        |probe|::sample0(gate, @lbl[..]);
+        blocks? release_slot(gate, context, now, 0u64);
+        blocks? release_slot(gate, context, now, 1u64);
+        blocks? release_slot(gate, context, now, 2u64);
+        blocks? release_slot(gate, context, now, 3u64);
+        blocks? release_slot(gate, context, now, 4u64);
+    }
+    machine release_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64)
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        transition context.probe.delay.held_loss[slot] {
+            true -> blocks? send_loss(gate, context, now, slot),
+            _ -> done()
+        }
+    }
+    machine send_loss(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64)
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        context.probe.delay.held_loss[slot] = false;
+        transition context.slots[slot].live && context.opening[slot] == 0u64 && context.controls[slot].fault == 0u64 {
+            true -> blocks? begin_loss(gate, context, now, slot),
+            _ -> done()
+        }
+    }
+    machine begin_loss(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64)
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        context.forwards[slot].deadline = |time|::after(now, 100u64);
+        let req: [u64; 8] = [|main|::LOSS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let ignored: u64 = blocks? |connection_main|::begin(gate, @mutable context.controls[slot], @req);
+    }
+    machine done() {}
+}
+
+machine track_poll_lateness(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none {
+    let poll_id: u64 = context.parent_work.poll;
+    transition {
+        poll_id == 0u64 -> done(),
+        poll_id != context.probe.delay.poll_pending_id -> start_poll(context, poll_id, now),
+        !context.probe.delay.poll_late && |time|::reached(now, context.probe.delay.poll_deadline) -> mark_late(gate, context, poll_id),
+        _ -> done()
+    }
+    machine start_poll(context: @mutable |shared_state|::State, id: u64, now: u64) {
+        context.probe.delay.poll_pending_id = id;
+        context.probe.delay.poll_deadline = |time|::after(now, 100u64);
+        context.probe.delay.poll_late = false;
+    }
+    machine mark_late(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, id: u64) reaches none {
+        context.probe.delay.poll_late = true;
+        |control|::notify_all(context);
+        let lbl: [u8; 19] = "matrix-poll-delayed";
+        |probe|::sample1(gate, @lbl[..], id);
+    }
+    machine done() {}
+}
+
+machine track_visual_lateness(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none {
+    let vis_id: u64 = context.parent_work.visual;
+    transition {
+        vis_id == 0u64 && context.probe.delay.visual_late -> mark_resumed(gate, context),
+        vis_id == 0u64 -> clear_vis(context),
+        vis_id != context.probe.delay.visual_pending_id -> start_vis(context, vis_id, now),
+        !context.probe.delay.visual_late && |time|::reached(now, context.probe.delay.visual_deadline) -> mark_delayed(gate, context),
+        _ -> done()
+    }
+    machine clear_vis(context: @mutable |shared_state|::State) {
+        context.probe.delay.visual_pending_id = 0u64;
+        context.probe.delay.visual_late = false;
+    }
+    machine start_vis(context: @mutable |shared_state|::State, id: u64, now: u64) {
+        context.probe.delay.visual_pending_id = id;
+        context.probe.delay.visual_deadline = |time|::after(now, 100u64);
+        context.probe.delay.visual_late = false;
+    }
+    machine mark_delayed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        context.probe.delay.visual_late = true;
+        let lbl: [u8; 19] = "shared-call-delayed";
+        |probe|::sample0(gate, @lbl[..]);
+    }
+    machine mark_resumed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        context.probe.delay.visual_pending_id = 0u64;
+        context.probe.delay.visual_late = false;
+        let lbl: [u8; 19] = "shared-call-resumed";
+        |probe|::sample0(gate, @lbl[..]);
+    }
+    machine done() {}
+}
+
+machine track_present_lateness(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none {
+    let active: bool = context.presentation_work.active;
+    transition {
+        !active && context.probe.delay.present_late -> mark_resumed(gate, context),
+        !active -> clear_pres(context),
+        !context.probe.delay.present_started -> start_pres(context, now),
+        !context.probe.delay.present_late && |time|::reached(now, context.probe.delay.present_deadline) -> mark_delayed(gate, context),
+        _ -> done()
+    }
+    machine clear_pres(context: @mutable |shared_state|::State) {
+        context.probe.delay.present_started = false;
+        context.probe.delay.present_late = false;
+    }
+    machine start_pres(context: @mutable |shared_state|::State, now: u64) {
+        context.probe.delay.present_started = true;
+        context.probe.delay.present_deadline = |time|::after(now, 100u64);
+        context.probe.delay.present_late = false;
+    }
+    machine mark_delayed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        context.probe.delay.present_late = true;
+        let lbl: [u8; 22] = "matrix-present-delayed";
+        |probe|::sample0(gate, @lbl[..]);
+    }
+    machine mark_resumed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        context.probe.delay.present_started = false;
+        context.probe.delay.present_late = false;
+        let lbl: [u8; 22] = "matrix-present-resumed";
+        |probe|::sample0(gate, @lbl[..]);
+    }
+    machine done() {}
+}
+
+// Root-side interaction key handler (delay_probe.rs lines 202-296).
+machine handle_interaction_key(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, key: u64, state: u64) -> bool reaches none {
+    let held_commit: bool = context.probe.delay.pending && context.probe.delay.probe
+        && context.probe.delay.health_kind == |matrix|::PRESENT_COMMIT;
+    let is_f1_or_f8_commit: bool = (key == |control|::F1 || key == |control|::F8) && held_commit;
+    let is_arm_key: bool = key == |control|::F3 || key == |control|::F5
+        || key == |control|::F6 || key == |control|::F7 || key == |control|::F8;
+    transition {
+        is_f1_or_f8_commit -> handle_commit_action(gate, context, key, state),
+        is_arm_key -> handle_arm_key(gate, context, key, state),
+        _ -> (false)
+    }
+    machine handle_commit_action(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64, state: u64) -> bool reaches none {
+        transition state == |control|::PRESS {
+            true -> start_commit_action(gate, context, key),
+            _ -> (true)
+        }
+    }
+    machine start_commit_action(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64) -> bool reaches none {
+        let idle: bool = !context.probe.delay.health_active && !context.probe.delay.cancel_active
+            && !context.probe.delay.ctrl_active && !context.probe.delay.view_active;
+        let slot: u64 = context.probe.delay.pending_slot;
+        let inc: u64 = context.probe.delay.pending_incarnation;
+        let until: u64 = context.probe.delay.pending_until;
+        transition {
+            !idle || slot >= 5u64 -> bad(context),
+            key == |control|::F1 && slot <= 4u64 -> start_ctrl(gate, context, slot, inc, until),
+            slot <= 4u64 -> start_view(gate, context, slot, inc, until),
+            _ -> bad(context)
+        }
+    }
+    machine bad(context: @mutable |shared_state|::State) -> bool { |control|::fail(context); true }
+    machine start_ctrl(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, inc: u64, until: u64) -> bool
+    requires slot <= 4u64
+    reaches none {
+        let req: [u64; 8] = [|main|::MATRIX_VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let v: [u64; 8] = |world_main|::request(@mutable context.world, slot, inc, @req);
+        |requester|::start_controller(gate, context, slot, inc, until, v);
+        true
+    }
+    machine start_view(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, inc: u64, until: u64) -> bool
+    requires slot <= 4u64
+    reaches none {
+        |view|::start(gate, context, slot, inc, until);
+        true
+    }
+    machine handle_arm_key(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64, state: u64) -> bool reaches none {
+        transition state != |control|::PRESS {
+            true -> (true),
+            _ -> press_arm_key(gate, context, key)
+        }
+    }
+    machine press_arm_key(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64) -> bool reaches none {
+        let can_cancel: bool = (key == |control|::F6 || key == |control|::F7)
+            && context.probe.delay.pending && context.probe.delay.probe
+            && !context.probe.delay.health_active && !context.probe.delay.cancel_active;
+        let can_refuse: bool = key == |control|::F3 && context.probe.delay.pending
+            && context.probe.delay.health_kind == |matrix|::PRESENT_COMMIT;
+        transition {
+            can_cancel -> start_cancel(context, key),
+            can_refuse -> arm_refuse(gate, context),
+            !context.probe.delay.pending -> arm_delay(gate, context, key),
+            _ -> (true)
+        }
+    }
+    machine start_cancel(context: @mutable |shared_state|::State, key: u64) -> bool {
+        let hops: u64 = cancel_hops(key);
+        let slot: u64 = context.probe.delay.pending_slot;
+        let inc: u64 = context.probe.delay.pending_incarnation;
+        let until: u64 = context.probe.delay.pending_until;
+        |cancellation|::start(context, slot, inc, until, hops, 1u64);
+        true
+    }
+    machine cancel_hops(key: u64) -> u64 { transition key == |control|::F7 { true -> (2u64), _ -> (0u64) } }
+    machine arm_refuse(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
+        context.probe.delay.reject_commit = true;
+        let lbl: [u8; 20] = "commit-refusal-armed";
+        |probe|::sample0(gate, @lbl[..]);
+        true
+    }
+    machine arm_delay(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64) -> bool reaches none {
+        let armed: u64 = armed_op(key);
+        context.probe.delay.probe = key == |control|::F5 || key == |control|::F3;
+        context.probe.delay.reject_commit = false;
+        context.probe.delay.armed = armed;
+        |control|::notify_all(context);
+        let lbl: [u8; 23] = "interaction-delay-armed";
+        |probe|::sample1(gate, @lbl[..], armed);
+        true
+    }
+    machine armed_op(key: u64) -> u64 {
+        transition {
+            key == |control|::F3 -> (|matrix|::PRESENT_COMMIT),
+            key == |control|::F8 -> (|main|::POLL_TAGGED),
+            key == |control|::F7 || key == |control|::F5 -> (|main|::SURFACE_IMAGE),
+            _ -> (|main|::PRESENT_RECTS)
+        }
+    }
+}
+
+// Root-side child request interceptor (delay_probe.rs lines 157-317).
+machine intercept_root_child(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, frame: |connection_main|::Frame, issued: |server_main|::Ticket, incarnation: u64) -> bool
+requires slot <= 4u64
+reaches none {
+    |construction_probe|::observe_child_poll(gate, context, slot, incarnation, frame.payload[0]);
+    let funded: bool = |funding_probe|::on_child(gate, context, now, slot, frame, issued, incarnation);
+    transition funded {
+        true -> (true),
+        _ -> check_storage_and_delay(gate, context, now, slot, frame, issued, incarnation)
+    }
+    machine check_storage_and_delay(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, frame: |connection_main|::Frame, issued: |server_main|::Ticket, incarnation: u64) -> bool
+    requires slot <= 4u64
+    reaches none {
+        |storage_probe|::observe_child_poll(gate, context, slot, frame.payload[0]);
+        observe_abort(gate, context, slot, incarnation, frame.payload[0], frame.payload[2]);
+        observe_poll_during_hold(gate, context, slot, incarnation, frame.payload[0]);
+        let armed: u64 = context.probe.delay.armed;
+        let op: u64 = frame.payload[0];
+        let hit: bool = armed != 0u64 && frame.bytes == 64u64
+            && (op == armed || (armed == |main|::POLL_TAGGED && op == |main|::MATRIX_POLL)
+                || (armed == |main|::PRESENT_RECTS && op == |matrix|::PRESENT_COMMIT));
+        transition hit {
+            true -> hold_interaction(gate, context, now, slot, armed, op, frame, issued, incarnation),
+            _ -> (false)
+        }
+    }
+    machine observe_abort(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, op: u64, rev: u64) reaches none {
+        let hit: bool = context.probe.delay.abort_active && slot == context.probe.delay.abort_slot
+            && incarnation == context.probe.delay.abort_incarnation
+            && op == |matrix|::PRESENT_ABORT && rev == context.probe.delay.abort_revision;
+        transition hit {
+            true -> emit_abort(gate, context),
+            _ -> done()
+        }
+    }
+    machine emit_abort(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        let lbl: [u8; 21] = "commit-abort-received";
+        |probe|::sample0(gate, @lbl[..]);
+        context.probe.delay.abort_active = false;
+    }
+    machine observe_poll_during_hold(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, op: u64) reaches none {
+        let hit: bool = !context.probe.delay.polled && context.probe.delay.probe
+            && context.probe.delay.pending && op == |main|::MATRIX_POLL
+            && slot == context.probe.delay.pending_slot
+            && incarnation == context.probe.delay.pending_incarnation;
+        transition hit {
+            true -> emit_poll(gate, context),
+            _ -> done()
+        }
+    }
+    machine emit_poll(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        context.probe.delay.polled = true;
+        transition context.probe.delay.health_kind == |matrix|::PRESENT_COMMIT {
+            true -> lbl_commit(gate),
+            _ -> lbl_image(gate)
+        }
+    }
+    machine lbl_commit(gate: @|kernel|::Gate) reaches none { let s: [u8; 23] = "commit-poll-during-hold"; |probe|::sample0(gate, @s[..]); }
+    machine lbl_image(gate: @|kernel|::Gate) reaches none { let s: [u8; 22] = "image-poll-during-hold"; |probe|::sample0(gate, @s[..]); }
+    machine hold_interaction(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, armed: u64, op: u64, frame: |connection_main|::Frame, issued: |server_main|::Ticket, incarnation: u64) -> bool
+    requires slot <= 4u64
+    reaches none {
+        let st: u64 = |responses|::retain(context, slot, issued);
+        transition st == 0u64 {
+            true -> retained(gate, context, now, slot, armed, op, frame, issued, incarnation),
+            _ -> bad(context)
+        }
+    }
+    machine bad(context: @mutable |shared_state|::State) -> bool { |control|::fail(context); false }
+    machine retained(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, armed: u64, op: u64, frame: |connection_main|::Frame, issued: |server_main|::Ticket, incarnation: u64) -> bool
+    requires slot <= 4u64
+    reaches none {
+        let lbl: [u8; 22] = "interaction-delay-held";
+        |probe|::sample1(gate, @lbl[..], armed);
+        let ask_health: bool = op == |main|::MATRIX_POLL || context.probe.delay.probe;
+        context.probe.delay.health_active = ask_health;
+        context.probe.delay.health_slot = slot;
+        context.probe.delay.health_incarnation = incarnation;
+        context.probe.delay.health_asked = false;
+        context.probe.delay.health_kind = op;
+        context.probe.delay.polled = false;
+        context.probe.delay.armed = 0u64;
+        context.probe.delay.pending = true;
+        context.probe.delay.pending_slot = slot;
+        context.probe.delay.pending_incarnation = incarnation;
+        context.probe.delay.pending_ticket = issued;
+        context.probe.delay.pending_frame = frame;
+        context.probe.delay.pending_until = |time|::after(now, 500u64);
+        true
+    }
+    machine done() {}
+}
+
+// Root-side per-turn progress (delay_probe.rs lines 55-149).
+machine step_root(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, empty: |host_probe|::ChildRelease) -> |host_probe|::ChildRelease
+reaches none blocks? terminates? {
+    blocks? |construction_probe|::step(gate, context, now);
+    let funded: |host_probe|::ChildRelease = blocks? |funding_probe|::step(gate, context, now);
+    transition funded.active {
+        true -> (funded),
+        _ -> blocks? step_interaction(gate, context, now, empty)
+    }
+    machine step_interaction(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, empty: |host_probe|::ChildRelease) -> |host_probe|::ChildRelease
+    reaches none blocks? terminates? {
+        let held: bool = context.probe.delay.pending;
+        blocks? |view|::step(gate, context, now, held);
+        blocks? |requester|::step_controller(gate, context, now, held);
+        blocks? maybe_standalone_cancel(gate, context, now, held);
+        blocks? maybe_health(gate, context, now);
+        transition context.probe.delay.pending && |time|::reached(now, context.probe.delay.pending_until) {
+            true -> blocks? release_pending(gate, context, now, empty),
+            _ -> (empty)
+        }
+    }
+    machine maybe_standalone_cancel(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, held: bool)
+    reaches none blocks? terminates? {
+        transition context.probe.delay.cancel_active && !context.probe.delay.ctrl_active {
+            true -> blocks? run_cancel(gate, context, now, held),
+            _ -> done()
+        }
+    }
+    machine run_cancel(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, held: bool)
+    reaches none blocks? terminates? {
+        let ignored: bool = blocks? |cancellation|::step(gate, context, now, held);
+    }
+    machine maybe_health(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
+    reaches none blocks? terminates? {
+        transition !context.probe.delay.health_active {
+            true -> done(),
+            _ -> blocks? poll_health(gate, context, now)
+        }
+    }
+    machine poll_health(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
+    reaches none blocks? terminates? {
+        let slot: u64 = context.probe.delay.health_slot;
+        let bad: bool = slot >= 5u64 || !context.slots[slot].live
+            || context.slots[slot].listener.incarnation != context.probe.delay.health_incarnation
+            || !context.probe.delay.pending
+            || |time|::reached(now, context.probe.delay.pending_until);
+        transition {
+            bad -> fail_health(context),
+            slot <= 4u64 -> blocks? ask_health(gate, context, slot, now),
+            _ -> fail_health(context)
+        }
+    }
+    machine fail_health(context: @mutable |shared_state|::State) {
+        |control|::fail(context);
+        context.probe.delay.health_active = false;
+    }
+    machine ask_health(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64)
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        let loss: bool = |probe|::has(context.probe.flags, |probe|::FLAG_LOSS_QUERY)
+            && context.probe.delay.health_kind == |main|::SURFACE_IMAGE;
+        let op: u64 = health_op(loss);
+        let ask: bool = !context.probe.delay.health_asked;
+        let words: [u64; 8] = [op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::ProbeReply = blocks? |control|::poll_control(gate, context, slot, ask, words, now);
+        transition context.opening[slot] != 0u64 {
+            true -> done(),
+            _ -> finish_health(gate, context, reply)
+        }
+    }
+    machine health_op(loss: bool) -> u64 { transition loss { true -> (|main|::LOSS), _ -> (|main|::HEALTH) } }
+    machine finish_health(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, reply: |control|::ProbeReply) reaches none {
+        context.probe.delay.health_asked = true;
+        transition reply {
+            |control|::ProbeReply::Pending -> done(),
+            |control|::ProbeReply::Failed { code } -> fail_health(context),
+            |control|::ProbeReply::Answered { words } -> on_health(gate, context, words)
+        }
+    }
+    machine on_health(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8]) reaches none {
+        context.probe.delay.health_active = false;
+        let loss: bool = |probe|::has(context.probe.flags, |probe|::FLAG_LOSS_QUERY)
+            && context.probe.delay.health_kind == |main|::SURFACE_IMAGE;
+        transition {
+            loss -> emit_loss(gate, words[0], words[1]),
+            words[0] == 0u64 -> emit_health(gate, context.probe.delay.health_kind),
+            _ -> fail_health(context)
+        }
+    }
+    machine emit_loss(gate: @|kernel|::Gate, w0: u64, w1: u64) reaches none {
+        let lbl: [u8; 22] = "image-loss-during-hold";
+        |probe|::sample2(gate, @lbl[..], w0, w1);
+    }
+    machine emit_health(gate: @|kernel|::Gate, kind: u64) reaches none {
+        transition {
+            kind == |matrix|::PRESENT_COMMIT -> lbl_commit(gate),
+            kind == |main|::SURFACE_IMAGE -> lbl_image(gate),
+            _ -> lbl_poll(gate)
+        }
+    }
+    machine lbl_commit(gate: @|kernel|::Gate) reaches none { let s: [u8; 25] = "commit-health-during-hold"; |probe|::sample0(gate, @s[..]); }
+    machine lbl_image(gate: @|kernel|::Gate) reaches none { let s: [u8; 24] = "image-health-during-hold"; |probe|::sample0(gate, @s[..]); }
+    machine lbl_poll(gate: @|kernel|::Gate) reaches none { let s: [u8; 23] = "poll-health-during-hold"; |probe|::sample0(gate, @s[..]); }
+    machine release_pending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, empty: |host_probe|::ChildRelease) -> |host_probe|::ChildRelease
+    reaches none blocks? terminates? {
+        let slot: u64 = context.probe.delay.pending_slot;
+        let inc: u64 = context.probe.delay.pending_incarnation;
+        let ticket: |server_main|::Ticket = context.probe.delay.pending_ticket;
+        let frame: |connection_main|::Frame = context.probe.delay.pending_frame;
+        context.probe.delay.pending = false;
+        let alive: bool = slot < 5u64 && context.slots[slot].live && context.slots[slot].listener.incarnation == inc;
+        transition {
+            !alive -> (empty),
+            context.probe.delay.reject_commit && slot <= 4u64 -> blocks? refuse_commit(gate, context, slot, inc, ticket, frame, now, empty),
+            slot <= 4u64 -> released(gate, slot, inc, ticket, frame),
+            _ -> (empty)
+        }
+    }
+    machine refuse_commit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, inc: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame, now: u64, empty: |host_probe|::ChildRelease) -> |host_probe|::ChildRelease
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        let words: [u64; 8] = [|kernel|::DENIED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let st: u64 = blocks? |server_main|::reply_to(gate, @mutable context.slots[slot].listener, ticket, @words);
+        transition {
+            st == 0u64 -> refused_ok(gate, context, slot, inc, frame.payload[2], empty),
+            st == |kernel|::WOULD_BLOCK -> retry_refuse(context, now, empty),
+            _ -> fail_refuse(context, empty)
+        }
+    }
+    machine refused_ok(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, inc: u64, rev: u64, empty: |host_probe|::ChildRelease) -> |host_probe|::ChildRelease reaches none {
+        context.probe.delay.abort_active = true;
+        context.probe.delay.abort_slot = slot;
+        context.probe.delay.abort_incarnation = inc;
+        context.probe.delay.abort_revision = rev;
+        context.probe.delay.reject_commit = false;
+        let lbl: [u8; 14] = "commit-refused";
+        |probe|::sample0(gate, @lbl[..]);
+        empty
+    }
+    machine retry_refuse(context: @mutable |shared_state|::State, now: u64, empty: |host_probe|::ChildRelease) -> |host_probe|::ChildRelease {
+        context.probe.delay.pending = true;
+        context.probe.delay.pending_until = now;
+        empty
+    }
+    machine fail_refuse(context: @mutable |shared_state|::State, empty: |host_probe|::ChildRelease) -> |host_probe|::ChildRelease {
+        |control|::fail(context);
+        empty
+    }
+    machine released(gate: @|kernel|::Gate, slot: u64, inc: u64, ticket: |server_main|::Ticket, frame: |connection_main|::Frame) -> |host_probe|::ChildRelease
+    requires slot <= 4u64
+    reaches none {
+        let lbl: [u8; 26] = "interaction-delay-released";
+        |probe|::sample0(gate, @lbl[..]);
+        |host_probe|::ChildRelease { active: true, slot: slot, incarnation: inc, ticket: ticket, frame: frame }
+    }
+    machine done() {}
+}

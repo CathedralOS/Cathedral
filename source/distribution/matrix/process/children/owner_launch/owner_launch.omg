@@ -50,15 +50,9 @@ public machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
         let mutable work: |owner_launch|::Work;
         work.slot = slot as + |bounds|::ChildSlot; work.words = frame.payload;
         work.ticket = |server_main|::ticket(@context.owner);
-        work.private_pages = context.staged_private[slot];
-        work.reader_pages = context.staged_reader[slot];
-        work.frames = context.staged_frames[slot];
         work.offered = |authority|::offered(context, slot);
         let limit: u64 = |exchange|::budget(|exchange|::link_of(context, 0u64));
         work.deadline = |scope|::deadline(now, 0u64, limit);
-        context.staged_private[slot] = 0u64;
-        context.staged_reader[slot] = 0u64;
-        context.staged_frames[slot] = 0u64;
         transition !context.retire_after_present[slot] && !context.slots[slot].live && context.slots[slot].pending == 0u64
             && frame.payload[6] < 64u64 && frame.payload[2] != 0u64 {
             true -> queued(context, work),
@@ -133,12 +127,21 @@ machine planned(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
         _ -> blocks? declared(gate, context, image)
     }
     machine declared(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, image: |storage|::Outcome) reaches none blocks? terminates? {
+        let slot: u64 = |bounds|::child_slot(context.owner_launch.slot);
+        let private_pages: u64 = context.staged_private[slot];
+        let reader_pages: u64 = context.staged_reader[slot];
+        let frames: u64 = context.staged_frames[slot];
+        context.staged_private[slot] = 0u64;
+        context.staged_reader[slot] = 0u64;
+        context.staged_frames[slot] = 0u64;
+        context.owner_launch.private_pages = private_pages;
+        context.owner_launch.reader_pages = reader_pages;
+        context.owner_launch.frames = frames;
         let work: |owner_launch|::Work = context.owner_launch;
-        let slot: u64 = |bounds|::child_slot(work.slot);
-        let capacity: |resources_main|::Capacity = |resources_main|::Capacity { private_pages: work.private_pages, reader_pages: work.reader_pages,
+        let capacity: |resources_main|::Capacity = |resources_main|::Capacity { private_pages: private_pages, reader_pages: reader_pages,
             channels: work.words[5], descendants: work.words[6] };
         let desktop: bool = context.desktop && slot >= 1u64 && slot <= 3u64;
-        let plan: |admission|::Plan = blocks? |resources|::prepare(gate, image.attachment, image.words[4], work.offered, capacity, work.frames, desktop);
+        let plan: |admission|::Plan = blocks? |resources|::prepare(gate, image.attachment, image.words[4], work.offered, capacity, frames, desktop);
         transition plan.status == 0u64 {
             true -> blocks? funding_requested(gate, context, plan),
             _ -> blocks? answer(gate, context, plan.status)

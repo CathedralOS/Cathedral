@@ -79,6 +79,10 @@ def run(source, source_profile=None):
             failure={'package':package,'target':'x86_64-unknown-none','entry':'distribution/applications/chooser/native/main.omg'}
             probe_programs.chooser(failure,feature)
             built=program_build.build(failure,True,[])
+        elif mode=='user':
+            failure={'package':package,'target':'x86_64-unknown-none','entry':'distribution/matrix/native/main.omg'}
+            probe_programs.stock_matrix(failure,feature)
+            built=program_build.build(failure,True,[])
         else:
             subprocess.run(['cargo','build','--locked','--release','--target','x86_64-unknown-none','--target-dir',str(harness.BUILD/'cargo'),'--package',package,'--features',feature],cwd=harness.WORKSPACE,check=True)
             built=harness.BUILD/'cargo/x86_64-unknown-none/release'/package

@@ -120,6 +120,21 @@ class ProgramBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unknown'):
             probe_programs.chooser(chooser, 'rust-probes')
 
+        matrix = dict(self.program, package='cathedral-stock-matrix',
+                      entry='distribution/matrix/native/main.omg',
+                      features=['stale'])
+        probe_programs.stock_matrix(matrix, 'bootstrap-probes')
+        self.assertEqual(matrix['entry'], 'distribution/matrix/probes/bootstrap/main.omg')
+        self.assertNotIn('features', matrix)
+        probe_programs.stock_matrix(matrix, 'interaction-delay', 'loss-query-probe')
+        self.assertEqual(matrix['entry'], 'distribution/matrix/probes/loss-query/main.omg')
+        probe_programs.stock_matrix(matrix, 'trace-storage')
+        self.assertEqual(matrix['entry'], 'distribution/matrix/probes/trace-storage/main.omg')
+        with self.assertRaisesRegex(ValueError, 'Unknown'):
+            probe_programs.stock_matrix(matrix, 'unknown')
+        with self.assertRaisesRegex(ValueError, 'stock matrix'):
+            probe_programs.stock_matrix(self.program, 'bootstrap-probes')
+
     def test_desktop_probe_switches_to_omega_shell_probe(self):
         initial = dict(self.program, package='cathedral-desktop',
                        entry='distribution/desktop/shell/native/main.omg',

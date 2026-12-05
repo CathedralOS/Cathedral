@@ -16,8 +16,7 @@ use transfers/retirement.omg;
 use presentation.omg as presentation_file;
 use responses.omg;
 
-public machine begin(context: @mutable |shared_state|::State, slot: u64, revision: u64, compact: bool) -> u64 requires slot <= 4u64 {
-    let ticket: |main|::Ticket = |main|::ticket(@context.slots[slot].listener);
+public machine begin(context: @mutable |shared_state|::State, slot: u64, ticket: |main|::Ticket, revision: u64, compact: bool) -> u64 requires slot <= 4u64 {
     transition context.slots[slot].listener.peer.pipeline {
         true -> held(context, slot, ticket, revision, compact),
         _ -> retained(context, slot, ticket, revision, compact)
@@ -179,30 +178,32 @@ machine finished(context: @mutable |shared_state|::State) { context.presentation
 machine finish(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
     let valid: bool = |transfer|::current(context);
     transition valid && context.presentation_work.status == 0u64 {
-        true -> commit(context),
+        true -> blocks? commit(gate, context),
         _ -> blocks? refused(gate, context, valid)
     }
-    machine commit(context: @mutable |shared_state|::State) {
+    machine commit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
         let work: |presentation|::Transfer = context.presentation_work;
         let slot: u64 = |bounds|::child_slot(work.slot);
         let answer: [u64; 8] = |presentation_file|::commit_batch(context, slot, work.ticket.incarnation, work.local_revision);
         retiring(context, answer[0]);
+        blocks? |retirement|::drain(gate, context);
+        blocks? reply(gate, context, answer[0]);
     }
     machine refused(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, valid: bool) reaches none blocks? terminates? {
         transition context.presentation_work.compact || !valid {
-            true -> discarded(context, valid),
+            true -> blocks? discarded(gate, context, valid),
             _ -> blocks? rejected(gate, context, valid)
         }
     }
-    machine discarded(context: @mutable |shared_state|::State, valid: bool) {
+    machine discarded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, valid: bool) reaches none blocks? terminates? {
         let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
         let revision: u64 = context.presentation_work.local_revision;
         let status: u64 = context.presentation_work.status;
         |retirement|::discard_batch(context, slot, revision, !valid);
-        transition valid {
-            true -> retiring(context, status),
-            _ -> retiring(context, |kernel|::DENIED)
-        }
+        let final_status: u64 = match valid { true -> status, false -> |kernel|::DENIED };
+        retiring(context, final_status);
+        blocks? |retirement|::drain(gate, context);
+        blocks? reply(gate, context, final_status);
     }
     machine rejected(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, valid: bool) reaches none blocks? terminates? {
         let status: u64 = context.presentation_work.status;

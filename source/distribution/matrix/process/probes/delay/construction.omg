@@ -1,0 +1,230 @@
+// Port of construction_probe.rs: owner-side probes for the Omega construction
+// and handoff observation windows (F8 HEALTH, F7 STOP slot 1, F6 revoke/restore
+// imports, F5 stop/replace requesting launcher).
+use {protocol}/main.omg;
+use {protocol}/matrix.omg;
+use {shared}/state.omg as shared_state;
+use {shared}/probe.omg;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {world}/main.omg as world_main;
+use control.omg;
+use requester.omg;
+
+public machine active(context: @|shared_state|::State) -> bool {
+    context.probe.delay.cons_active
+}
+
+public machine on_key(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, key: u64, state: u64) -> bool reaches none {
+    let enabled: bool = |probe|::has(context.probe.flags, |probe|::FLAG_CONSTRUCTION_PROBE);
+    let handoff: bool = |probe|::has(context.probe.flags, |probe|::FLAG_HANDOFF_PROBE);
+    let is_key: bool = key == |control|::F8 || key == |control|::F7 || key == |control|::F6
+        || (key == |control|::F5 && !handoff);
+    transition enabled && is_key {
+        true -> handle(gate, context, now, key, state),
+        _ -> (false)
+    }
+    machine handle(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, key: u64, state: u64) -> bool reaches none {
+        transition state == |control|::PRESS {
+            true -> start(gate, context, now, key),
+            _ -> (true)
+        }
+    }
+    machine start(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, key: u64) -> bool reaches none {
+        transition context.probe.delay.cons_active || !context.slots[1].live {
+            true -> bad(context),
+            _ -> armed(gate, context, now, mode_of(key))
+        }
+    }
+    machine bad(context: @mutable |shared_state|::State) -> bool { |control|::fail(context); true }
+    machine mode_of(key: u64) -> u64 {
+        transition {
+            key == |control|::F8 -> (0u64),
+            key == |control|::F7 -> (1u64),
+            key == |control|::F6 -> (2u64),
+            _ -> (3u64)
+        }
+    }
+    machine armed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, mode: u64) -> bool reaches none {
+        let inc: u64 = context.slots[1].listener.incarnation;
+        context.probe.delay.cons_active = true;
+        context.probe.delay.cons_incarnation = inc;
+        context.probe.delay.cons_mode = mode;
+        context.probe.delay.cons_stage = 0u64;
+        context.probe.delay.cons_asked = false;
+        context.probe.delay.cons_polls = 0u64;
+        context.probe.delay.cons_until = |time|::after(now, 200u64);
+        context.probe.delay.cons_has_rep = mode == 3u64;
+        maybe_init_rep(context, inc, mode);
+        let lbl: [u8; 21] = "admission-owner-probe";
+        |probe|::sample1(gate, @lbl[..], mode);
+        true
+    }
+    machine maybe_init_rep(context: @mutable |shared_state|::State, inc: u64, mode: u64) {
+        transition mode == 3u64 {
+            true -> init_rep(context, inc),
+            _ -> done()
+        }
+    }
+    machine init_rep(context: @mutable |shared_state|::State, inc: u64) {
+        let req: [u64; 8] = [|main|::MATRIX_VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let view: [u64; 8] = |world_main|::request(@mutable context.world, 1u64, inc, @req);
+        |requester|::start_replacement(context, view, true, false);
+    }
+    machine done() {}
+}
+
+public machine observe_child_poll(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, incarnation: u64, op: u64) reaches none {
+    let hit: bool = context.probe.delay.cons_active && slot == 1u64
+        && incarnation == context.probe.delay.cons_incarnation
+        && (op == |main|::MATRIX_POLL || op == |main|::POLL_TAGGED)
+        && context.probe.delay.cons_polls < 2u64;
+    transition hit {
+        true -> record(gate, context),
+        _ -> done()
+    }
+    machine record(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        let next: u64 = context.probe.delay.cons_polls +% 1u64;
+        context.probe.delay.cons_polls = next;
+        transition next == 1u64 {
+            true -> first(gate),
+            _ -> second(gate)
+        }
+    }
+    machine first(gate: @|kernel|::Gate) reaches none {
+        let lbl: [u8; 26] = "admission-input-first-poll";
+        |probe|::sample0(gate, @lbl[..]);
+    }
+    machine second(gate: @|kernel|::Gate) reaches none {
+        let lbl: [u8; 22] = "admission-input-polled";
+        |probe|::sample0(gate, @lbl[..]);
+    }
+    machine done() {}
+}
+
+public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
+reaches none blocks? terminates? {
+    transition !context.probe.delay.cons_active {
+        true -> done(),
+        _ -> blocks? advance(gate, context, now)
+    }
+    machine advance(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
+    reaches none blocks? terminates? {
+        let bad: bool = !context.slots[1].live
+            || context.slots[1].listener.incarnation != context.probe.delay.cons_incarnation
+            || |time|::reached(now, context.probe.delay.cons_until);
+        let stage: u64 = context.probe.delay.cons_stage;
+        transition {
+            bad -> failed(context),
+            stage == 3u64 -> blocks? finish_stage(gate, context, now),
+            stage == 1u64 && context.probe.delay.cons_polls < 2u64 -> done(),
+            _ -> blocks? issue(gate, context, stage, now)
+        }
+    }
+    machine failed(context: @mutable |shared_state|::State) {
+        |control|::fail(context);
+        context.probe.delay.cons_active = false;
+    }
+    machine finish_stage(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
+    reaches none blocks? terminates? {
+        transition context.probe.delay.cons_polls < 2u64 {
+            true -> done(),
+            _ -> blocks? maybe_replace(gate, context, now)
+        }
+    }
+    machine maybe_replace(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
+    reaches none blocks? terminates? {
+        transition context.probe.delay.cons_has_rep {
+            true -> blocks? step_rep(gate, context, now),
+            _ -> complete(gate, context)
+        }
+    }
+    machine step_rep(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64)
+    reaches none blocks? terminates? {
+        let done_rep: bool = blocks? |requester|::step_replacement(gate, context, now);
+        transition done_rep {
+            true -> complete(gate, context),
+            _ -> done()
+        }
+    }
+    machine complete(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none {
+        let lbl: [u8; 24] = "admission-probe-complete";
+        |probe|::sample0(gate, @lbl[..]);
+        context.probe.delay.cons_active = false;
+    }
+    machine issue(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, stage: u64, now: u64)
+    reaches none blocks? terminates? {
+        let mode: u64 = context.probe.delay.cons_mode;
+        let ask: bool = !context.probe.delay.cons_asked;
+        let base: [u64; 8] = command_words(stage, mode);
+        let hops: u64 = handoff_hops(context.probe.flags);
+        let words: [u64; 8] = |control|::route_hops(base, 1u64, hops);
+        let reply: |control|::ProbeReply = blocks? |control|::poll_control(gate, context, 1u64, ask, words, now);
+        transition context.opening[1] != 0u64 {
+            true -> done(),
+            _ -> handle(gate, context, stage, mode, now, reply)
+        }
+    }
+    machine handoff_hops(flags: u64) -> u64 {
+        transition |probe|::has(flags, |probe|::FLAG_HANDOFF_PROBE) { true -> (1u64), _ -> (0u64) }
+    }
+    machine command_words(stage: u64, mode: u64) -> [u64; 8] {
+        transition {
+            stage == 0u64 -> ([|main|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            stage == 1u64 && mode == 3u64 -> ([|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            stage == 1u64 && mode == 1u64 -> ([|matrix|::STOP, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            stage == 1u64 -> ([|matrix|::LAUNCH_IMPORTS, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            _ -> ([|matrix|::LAUNCH_IMPORTS, 1u64, |control|::IMPORTS_ALL, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+    machine handle(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, stage: u64, mode: u64, now: u64, reply: |control|::ProbeReply) reaches none {
+        context.probe.delay.cons_asked = true;
+        transition reply {
+            |control|::ProbeReply::Pending -> done(),
+            |control|::ProbeReply::Failed { code } -> failed(context),
+            |control|::ProbeReply::Answered { words } -> on_reply(gate, context, stage, mode, now, words)
+        }
+    }
+    machine on_reply(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, stage: u64, mode: u64, now: u64, words: [u64; 8]) reaches none {
+        transition |control|::is_zero_reply(@words) {
+            true -> advance_stage(gate, context, stage, mode, now),
+            _ -> failed(context)
+        }
+    }
+    machine advance_stage(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, stage: u64, mode: u64, now: u64) reaches none {
+        emit_stage(gate, stage, mode);
+        maybe_extend_deadline(context, stage, mode, now);
+        context.probe.delay.cons_stage = next_stage(stage, mode);
+        context.probe.delay.cons_asked = false;
+    }
+    machine emit_stage(gate: @|kernel|::Gate, stage: u64, mode: u64) reaches none {
+        transition {
+            stage == 0u64 -> lbl0(gate),
+            stage == 1u64 && mode == 1u64 -> lbl1(gate),
+            stage == 1u64 && mode == 3u64 -> lbl3(gate),
+            stage == 1u64 -> lbl2(gate),
+            _ -> lbl4(gate)
+        }
+    }
+    machine lbl0(gate: @|kernel|::Gate) reaches none { let s: [u8; 16] = "admission-health"; |probe|::sample0(gate, @s[..]); }
+    machine lbl1(gate: @|kernel|::Gate) reaches none { let s: [u8; 17] = "admission-stopped"; |probe|::sample0(gate, @s[..]); }
+    machine lbl2(gate: @|kernel|::Gate) reaches none { let s: [u8; 24] = "admission-policy-revoked"; |probe|::sample0(gate, @s[..]); }
+    machine lbl3(gate: @|kernel|::Gate) reaches none { let s: [u8; 27] = "admission-requester-stopped"; |probe|::sample0(gate, @s[..]); }
+    machine lbl4(gate: @|kernel|::Gate) reaches none { let s: [u8; 25] = "admission-policy-restored"; |probe|::sample0(gate, @s[..]); }
+    machine maybe_extend_deadline(context: @mutable |shared_state|::State, stage: u64, mode: u64, now: u64) {
+        transition stage == 1u64 && mode == 3u64 {
+            true -> set_deadline(context, now),
+            _ -> done()
+        }
+    }
+    machine set_deadline(context: @mutable |shared_state|::State, now: u64) {
+        context.probe.delay.cons_until = |time|::after(now, |matrix|::RUN_OBJECT_DEADLINE_TICKS);
+    }
+    machine next_stage(stage: u64, mode: u64) -> u64 {
+        transition {
+            (stage == 0u64 && mode == 0u64) || (stage == 1u64 && (mode == 1u64 || mode == 3u64)) || stage >= 2u64 -> (3u64),
+            _ -> (stage + 1u64)
+        }
+    }
+    machine done() {}
+}

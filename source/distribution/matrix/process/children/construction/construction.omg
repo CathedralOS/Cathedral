@@ -13,6 +13,19 @@ use construction/configuration.omg;
 use {connections}/storage/storage.omg;
 use {world}/level.omg;
 use lifecycle.omg;
+use producer.omg;
+
+public machine start_lent(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, launch: u64,
+    loans: @[u64; 14], loan_count: u64, argument: u64, granted: u64) -> u64
+    reaches none requires slot <= 4u64 && loan_count <= 14u64 blocks? terminates? {
+    |level|::disconnected(@mutable context.world, slot);
+    let clock: u64 = context.clock;
+    let status: u64 = blocks? |admission_main|::admit(gate, @mutable context.slots[slot], launch, argument, loans, loan_count, granted, clock, |lifecycle|::HANDSHAKE_TICKS, true);
+    transition status == 0u64 {
+        true -> blocks? open(gate, context, slot, false),
+        _ -> blocks? refused(gate, context, slot, status, false)
+    }
+}
 
 public machine start_reserved(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, launch: u64, argument: u64,
     images: u64, cpu: u64, granted: u64, deferred: bool) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
@@ -82,10 +95,14 @@ machine open(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slo
     machine storing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, deferred: bool) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
         context.opening[slot] = |time|::after(now, |lifecycle|::HANDSHAKE_TICKS);
         let status: u64 = |storage|::listen(context, slot, now);
-        transition status == 0u64 || status == |kernel|::INVALID_ARGUMENT {
+        let prod: u64 = |producer|::listen(context, slot, now);
+        transition (status == 0u64 || status == |kernel|::INVALID_ARGUMENT) && prod == 0u64 {
             true -> (0u64),
-            _ -> blocks? refused(gate, context, slot, status, deferred)
+            _ -> blocks? refused(gate, context, slot, fail_code(status, prod), deferred)
         }
+    }
+    machine fail_code(status: u64, prod: u64) -> u64 {
+        transition status != 0u64 && status != |kernel|::INVALID_ARGUMENT { true -> (status), _ -> (prod) }
     }
 }
 // Deferred callers retain their request until lifecycle finishes retirement.

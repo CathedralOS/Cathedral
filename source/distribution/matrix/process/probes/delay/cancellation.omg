@@ -1,0 +1,169 @@
+// Port of cancellation_probe.rs: while the parent holds scene work, ask LOSS
+// then STOP through real control IPC; STOP must settle only after release.
+use {protocol}/main.omg;
+use {protocol}/matrix.omg;
+use {shared}/state.omg as shared_state;
+use {shared}/probe.omg;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use control.omg;
+
+const STAGE_LOSS: u64 = 0u64;
+const STAGE_STOP: u64 = 1u64;
+const STAGE_RECOVER: u64 = 2u64;
+
+public machine start(context: @mutable |shared_state|::State, slot: u64, incarnation: u64, held_until: u64, hops: u64, target: u64) {
+    context.probe.delay.cancel_active = true;
+    context.probe.delay.cancel_slot = slot;
+    context.probe.delay.cancel_incarnation = incarnation;
+    context.probe.delay.cancel_until = |time|::after(held_until, 300u64);
+    context.probe.delay.cancel_stage = STAGE_LOSS;
+    context.probe.delay.cancel_hops = hops;
+    context.probe.delay.cancel_target = target;
+    context.probe.delay.cancel_next_probe = 0u64;
+    context.probe.delay.cancel_asked = false;
+}
+
+// Returns true once the cancellation probe has finished.
+public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, held: bool) -> bool
+reaches none blocks? terminates? {
+    transition !context.probe.delay.cancel_active {
+        true -> (false),
+        _ -> blocks? run(gate, context, now, held)
+    }
+    machine run(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, held: bool) -> bool
+    reaches none blocks? terminates? {
+        let slot: u64 = context.probe.delay.cancel_slot;
+        let bad_slot: bool = slot >= 5u64 || !context.slots[slot].live
+            || context.slots[slot].listener.incarnation != context.probe.delay.cancel_incarnation;
+        transition {
+            bad_slot || |time|::reached(now, context.probe.delay.cancel_until) -> failed(context),
+            context.probe.delay.cancel_stage == STAGE_RECOVER
+                && (held || !|time|::reached(now, context.probe.delay.cancel_next_probe)) -> (false),
+            slot <= 4u64 -> blocks? poll_step(gate, context, slot, now, held),
+            _ -> failed(context)
+        }
+    }
+    machine failed(context: @mutable |shared_state|::State) -> bool {
+        |control|::fail(context);
+        context.probe.delay.cancel_active = false;
+        false
+    }
+    machine poll_step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64, held: bool) -> bool
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        let stage: u64 = context.probe.delay.cancel_stage;
+        let ask: bool = !context.probe.delay.cancel_asked;
+        transition ask && (stage == STAGE_LOSS || stage == STAGE_STOP) && !held {
+            true -> failed(context),
+            _ -> blocks? issue(gate, context, slot, stage, ask, now, held)
+        }
+    }
+    machine issue(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, stage: u64, ask: bool, now: u64, held: bool) -> bool
+    requires slot <= 4u64
+    reaches none blocks? terminates? {
+        let hops: u64 = context.probe.delay.cancel_hops;
+        let target: u64 = context.probe.delay.cancel_target;
+        maybe_log_stop(gate, ask && stage == STAGE_STOP, hops);
+        let base: [u64; 8] = command_words(stage, target);
+        let words: [u64; 8] = |control|::route_hops(base, 1u64, hops);
+        let reply: |control|::ProbeReply = blocks? |control|::poll_control(gate, context, slot, ask, words, now);
+        transition context.opening[slot] != 0u64 {
+            true -> (false),
+            _ -> finish_poll(gate, context, stage, hops, now, held, reply)
+        }
+    }
+    machine maybe_log_stop(gate: @|kernel|::Gate, do_log: bool, hops: u64) reaches none {
+        transition do_log {
+            true -> log_stop(gate, hops),
+            _ -> done()
+        }
+    }
+    machine log_stop(gate: @|kernel|::Gate, hops: u64) reaches none {
+        let lbl: [u8; 24] = "selection-stop-requested";
+        |probe|::sample1(gate, @lbl[..], hops);
+    }
+    machine command_words(stage: u64, target: u64) -> [u64; 8] {
+        transition {
+            stage == STAGE_LOSS -> ([|main|::LOSS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            stage == STAGE_STOP -> ([|matrix|::STOP, target, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            _ -> ([|matrix|::STORAGE_BINDING, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+    machine finish_poll(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, stage: u64, hops: u64, now: u64, held: bool, reply: |control|::ProbeReply) -> bool reaches none {
+        context.probe.delay.cancel_asked = true;
+        transition reply {
+            |control|::ProbeReply::Pending -> (false),
+            |control|::ProbeReply::Failed { code } -> failed(context),
+            |control|::ProbeReply::Answered { words } -> handle_reply(gate, context, stage, hops, now, held, words)
+        }
+    }
+    machine handle_reply(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, stage: u64, hops: u64, now: u64, held: bool, words: [u64; 8]) -> bool reaches none {
+        transition {
+            stage == STAGE_LOSS -> handle_loss(gate, context, hops, held, words),
+            stage == STAGE_STOP && hops != 0u64 -> handle_stop_routed(gate, context, hops, now, held, words),
+            stage == STAGE_STOP -> handle_stop_local(gate, context, held, words),
+            words[0] == |kernel|::BUSY || words[0] == |kernel|::TIMED_OUT -> retry_recover(context, now),
+            _ -> handle_recover(gate, context, hops, words)
+        }
+    }
+    machine handle_loss(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, hops: u64, held: bool, words: [u64; 8]) -> bool reaches none {
+        transition held && |control|::is_error_reply(@words, |kernel|::BUSY) {
+            true -> loss_ok(gate, context, hops),
+            _ -> failed(context)
+        }
+    }
+    machine loss_ok(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, hops: u64) -> bool reaches none {
+        let lbl: [u8; 19] = "selection-loss-busy";
+        |probe|::sample1(gate, @lbl[..], hops);
+        context.probe.delay.cancel_stage = STAGE_STOP;
+        context.probe.delay.cancel_asked = false;
+        false
+    }
+    machine handle_stop_routed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, hops: u64, now: u64, held: bool, words: [u64; 8]) -> bool reaches none {
+        transition held && |control|::is_error_reply(@words, |kernel|::TIMED_OUT) {
+            true -> stop_timed_out(gate, context, hops, now),
+            _ -> failed(context)
+        }
+    }
+    machine stop_timed_out(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, hops: u64, now: u64) -> bool reaches none {
+        let lbl: [u8; 24] = "selection-stop-timed-out";
+        |probe|::sample1(gate, @lbl[..], hops);
+        context.probe.delay.cancel_stage = STAGE_RECOVER;
+        context.probe.delay.cancel_asked = false;
+        context.probe.delay.cancel_next_probe = now;
+        false
+    }
+    machine handle_stop_local(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, held: bool, words: [u64; 8]) -> bool reaches none {
+        transition !held && |control|::is_zero_reply(@words) {
+            true -> stop_acked(gate, context),
+            _ -> failed(context)
+        }
+    }
+    machine stop_acked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> bool reaches none {
+        let lbl: [u8; 27] = "selection-stop-acknowledged";
+        |probe|::sample0(gate, @lbl[..]);
+        context.probe.delay.cancel_active = false;
+        true
+    }
+    machine retry_recover(context: @mutable |shared_state|::State, now: u64) -> bool {
+        context.probe.delay.cancel_asked = false;
+        context.probe.delay.cancel_next_probe = |time|::after(now, 5u64);
+        false
+    }
+    machine handle_recover(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, hops: u64, words: [u64; 8]) -> bool reaches none {
+        let ok: bool = words[0] == 0u64 && words[1] < 2u64 && words[2] != 0u64
+            && words[3] == 0u64 && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64;
+        transition ok {
+            true -> recovered(gate, context, hops),
+            _ -> failed(context)
+        }
+    }
+    machine recovered(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, hops: u64) -> bool reaches none {
+        let lbl: [u8; 27] = "selection-control-recovered";
+        |probe|::sample1(gate, @lbl[..], hops);
+        context.probe.delay.cancel_active = false;
+        true
+    }
+    machine done() {}
+}

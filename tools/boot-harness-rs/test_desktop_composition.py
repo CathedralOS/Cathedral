@@ -38,14 +38,6 @@ class DesktopCompositionTests(unittest.TestCase):
                 else:
                     self.assertEqual(after, before)
 
-    def test_mixed_host_fixture_keeps_rust_descendants_bounded(self):
-        selected = profile.omega_matrix(self.stock, rust_user=True)
-        self.assertEqual(selected['startup']['programs'][2]['entry'], 'distribution/matrix/main.rs')
-        self.assertIn('desktop-host', selected['startup']['programs'][2]['features'])
-        nested = next(entry for entry in selected['startup']['realm_programs'] if entry.get('path') == 'Nested')
-        self.assertEqual(nested['entry'], 'distribution/matrix/main.rs')
-        self.assertIn('desktop-host', nested['features'])
-
     def test_stock_profile_defaults_to_omega_matrix(self):
         root = next(p for p in self.stock['startup']['launches'] if p.get('package') == 'cathedral-stock-matrix')
         self.assertEqual(root['entry'], 'distribution/matrix/native/main.omg')
