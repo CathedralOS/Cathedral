@@ -96,10 +96,19 @@ def check_boot_milestones(output):
     kernel = output.find(b'Kernel entered\r\n', owned.end() + handoff.end())
     if kernel < 0:
         raise ValueError('Expected selected kernel entry after the boot-map handoff.')
-    memory = output.find(b'Memory split\r\n', kernel + len(b'Kernel entered\r\n'))
+    after_kernel = output[kernel + len(b'Kernel entered\r\n'):]
+    gop = re.search(rb'(?:^|\n)GOP ready\r?\n', after_kernel)
+    if gop is None:
+        raise ValueError('Expected validated GOP framebuffer handoff after kernel entry.')
+    after_gop = after_kernel[gop.end():]
+    frames = re.search(rb'(?:^|\n)Frames ready\r?\n', after_gop)
+    if frames is None:
+        raise ValueError('Expected full-map reclaiming frame allocator readiness after GOP ready.')
+    after_frames = after_gop[frames.end():]
+    memory = after_frames.find(b'Memory split\r\n')
     if memory < 0:
-        raise ValueError('Expected checked memory partition after kernel entry.')
-    after_partition = output[memory + len(b'Memory split\r\n'):]
+        raise ValueError('Expected checked memory partition after frames ready.')
+    after_partition = after_frames[memory + len(b'Memory split\r\n'):]
     checked = re.search(rb'(?:^|\n)Memory checked\r?\n', after_partition)
     if checked is None:
         raise ValueError('Expected resident initialization, read/write and extraction after memory split.')

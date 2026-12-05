@@ -1,0 +1,404 @@
+// Post-exit framebuffer verification and full UEFI memory-map ingestion into
+// `cathedral_kernel_memory`'s `BootMemory` inventory and reclaiming
+// `FrameAllocator`.
+//
+// Populates `BootMemory` from the saved final UEFI memory map, marking any
+// descriptor overlapping the running kernel image or the already-granted
+// initial-storage root as Reserved so the reclaiming frame allocator never
+// aliases owned boot extents.
+
+use {omega}/language/core/nat.omg as nat;
+use {kernel_contracts}/framebuffer.omg as fb;
+use {core_memory}/inventory.omg as inventory;
+use {core_memory}/allocator.omg as allocator;
+use {uefi_memory}/memory_map.omg as uefi_map;
+use handoff/handoff.omg as handoff;
+
+const MAX_U64: u64 = 0xffffffffffffffffu64;
+const MAX_SAFE_PAGES: u64 = 0x000fffffffffffffu64;
+const MAX_SCAN_DESCRIPTORS: u64 = 1638u64; // 65536 / 40
+
+machine read_u32_le(bytes: @[u8; 65536], offset: u64) -> u32
+requires offset <= 65532u64
+reaches none {
+    let b0: u32 = bytes[offset] as u32;
+    let b1: u32 = bytes[offset + 1u64] as u32;
+    let b2: u32 = bytes[offset + 2u64] as u32;
+    let b3: u32 = bytes[offset + 3u64] as u32;
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+machine read_u64_le(bytes: @[u8; 65536], offset: u64) -> u64
+requires offset <= 65528u64
+reaches none {
+    let lo: u64 = read_u32_le(bytes, offset) as u64;
+    let hi: u64 = read_u32_le(bytes, offset + 4u64) as u64;
+    lo | (hi << 32u64)
+}
+
+machine ranges_overlap(a_base: u64, a_len: u64, b_base: u64, b_len: u64) -> bool reaches none {
+    transition a_len == 0u64 || b_len == 0u64 {
+        true -> (false),
+        _ -> check_nonempty(a_base, a_len, b_base, b_len),
+    }
+
+    machine check_nonempty(a_base: u64, a_len: u64, b_base: u64, b_len: u64) -> bool reaches none {
+        transition a_base > MAX_U64 - a_len || b_base > MAX_U64 - b_len {
+            true -> (true),
+            _ -> (a_base < b_base + b_len && b_base < a_base + a_len),
+        }
+    }
+}
+
+machine verify_framebuffer(
+    info: @|handoff|::BootInformation,
+    out: @mutable |fb|::Framebuffer
+) -> bool reaches none {
+    let candidate: |fb|::Framebuffer = |fb|::Framebuffer {
+        physical: info.framebuffer[0],
+        bytes: info.framebuffer[1],
+        width: info.framebuffer[2],
+        height: info.framebuffer[3],
+        stride: info.framebuffer[4],
+        format: info.framebuffer[5],
+    };
+    transition |fb|::is_valid(@candidate) {
+        true -> store_fb(candidate, out),
+        _ -> (false),
+    }
+
+    machine store_fb(candidate: |fb|::Framebuffer, out: @mutable |fb|::Framebuffer) -> bool reaches none {
+        out.physical = candidate.physical;
+        out.bytes = candidate.bytes;
+        out.width = candidate.width;
+        out.height = candidate.height;
+        out.stride = candidate.stride;
+        out.format = candidate.format;
+        true
+    }
+}
+
+machine populate_boot_memory(
+    info: @|handoff|::BootInformation,
+    image_base: u64,
+    image_size: u64,
+    storage_base: u64,
+    storage_len: u64,
+    mem: @mutable |inventory|::BootMemory
+) -> bool reaches none {
+    |inventory|::boot_memory_init(mem);
+    let map_size: u64 = info.map_size;
+    let desc_size: u64 = info.descriptor_size;
+    transition map_size > 0u64 && map_size <= 65536u64
+        && desc_size >= 40u64 && desc_size <= map_size
+        && desc_size % 8u64 == 0u64 && map_size % desc_size == 0u64 {
+        true -> walk(info, image_base, image_size, storage_base, storage_len, mem, 0u64, map_size, desc_size, 0u64),
+        _ -> (false),
+    }
+
+    machine walk(
+        info: @|handoff|::BootInformation,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64,
+        mem: @mutable |inventory|::BootMemory,
+        offset: u64,
+        map_size: u64,
+        desc_size: u64,
+        step_count: u64
+    ) -> bool
+    requires map_size <= 65536u64 && desc_size >= 40u64 && desc_size <= 65536u64
+        && offset <= map_size && step_count <= MAX_SCAN_DESCRIPTORS
+    reaches none
+    terminates by step_count -> |nat|::Nat::IncreasingTo(MAX_SCAN_DESCRIPTORS)
+    {
+        transition offset + desc_size <= map_size && step_count < MAX_SCAN_DESCRIPTORS {
+            true -> ingest_one(info, image_base, image_size, storage_base, storage_len, mem, offset, map_size, desc_size, step_count),
+            _ -> (|inventory|::boot_memory_usable_bytes(mem) >= 16384u64),
+        }
+    }
+
+    machine ingest_one(
+        info: @|handoff|::BootInformation,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64,
+        mem: @mutable |inventory|::BootMemory,
+        offset: u64,
+        map_size: u64,
+        desc_size: u64,
+        step_count: u64
+    ) -> bool
+    requires map_size <= 65536u64 && desc_size >= 40u64 && desc_size <= 65536u64
+        && offset <= map_size && offset + desc_size <= map_size
+        && step_count < MAX_SCAN_DESCRIPTORS
+    reaches none
+    terminates by step_count -> |nat|::Nat::IncreasingTo(MAX_SCAN_DESCRIPTORS)
+    {
+        let raw_kind: u32 = read_u32_le(@info.bytes, offset);
+        let phys_start: u64 = read_u64_le(@info.bytes, offset + 8u64);
+        let page_count: u64 = read_u64_le(@info.bytes, offset + 24u64);
+        maybe_push(mem, raw_kind, phys_start, page_count, image_base, image_size, storage_base, storage_len);
+        walk(info, image_base, image_size, storage_base, storage_len, mem, offset + desc_size, map_size, desc_size, step_count + 1u64)
+    }
+
+    machine maybe_push(
+        mem: @mutable |inventory|::BootMemory,
+        raw_kind: u32,
+        phys_start: u64,
+        page_count: u64,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64
+    ) reaches none {
+        transition page_count > 0u64 && page_count <= MAX_SAFE_PAGES && (phys_start % 4096u64) == 0u64 {
+            true -> classify_and_push(mem, raw_kind, phys_start, page_count, image_base, image_size, storage_base, storage_len),
+            _ -> done(),
+        }
+    }
+
+    machine classify_and_push(
+        mem: @mutable |inventory|::BootMemory,
+        raw_kind: u32,
+        phys_start: u64,
+        page_count: u64,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64
+    )
+    requires page_count > 0u64 && page_count <= MAX_SAFE_PAGES
+    reaches none {
+        let region_bytes: u64 = page_count * 4096u64;
+        let overlaps_owned: bool =
+            ranges_overlap(phys_start, region_bytes, image_base, image_size)
+            || ranges_overlap(phys_start, region_bytes, storage_base, storage_len);
+        let kind: |inventory|::MemoryKind = pick_kind(raw_kind, overlaps_owned);
+        let _ignored: |inventory|::PushOutcome = |inventory|::boot_memory_push(
+            mem,
+            |inventory|::MemoryRegion {
+                base: phys_start,
+                page_count: page_count,
+                kind: kind,
+            }
+        );
+    }
+
+    machine pick_kind(raw_kind: u32, overlaps_owned: bool) -> |inventory|::MemoryKind reaches none {
+        transition raw_kind == |uefi_map|::EFI_CONVENTIONAL_MEMORY && !overlaps_owned {
+            true -> (|inventory|::MemoryKind::Usable),
+            _ -> (|inventory|::MemoryKind::Reserved),
+        }
+    }
+
+    machine done() reaches none {}
+}
+
+machine initialize_and_verify_frames(
+    info: @|handoff|::BootInformation,
+    image_base: u64,
+    image_size: u64,
+    storage_base: u64,
+    storage_len: u64,
+    alloc: @mutable |allocator|::FrameAllocator
+) -> bool reaches none {
+    mutable mem: |inventory|::BootMemory;
+    let ok: bool = populate_boot_memory(info, image_base, image_size, storage_base, storage_len, @mutable mem);
+    |allocator|::frame_allocator_init(alloc, @mem);
+    transition ok {
+        true -> exercise_allocator(image_base, image_size, storage_base, storage_len, alloc),
+        _ -> (false),
+    }
+
+    machine exercise_allocator(
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        transition |allocator|::frame_allocator_allocate(alloc) {
+            |allocator|::AllocOutcome::Some { frame } ->
+                check_boot_frame(frame, image_base, image_size, storage_base, storage_len, alloc),
+            |allocator|::AllocOutcome::None -> (false),
+        }
+    }
+
+    machine frame_disjoint(
+        addr: u64,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64
+    ) -> bool reaches none {
+        addr != 0u64
+            && (addr % 4096u64) == 0u64
+            && !ranges_overlap(addr, 4096u64, image_base, image_size)
+            && !ranges_overlap(addr, 4096u64, storage_base, storage_len)
+    }
+
+    machine check_boot_frame(
+        boot_frame: |allocator|::PhysicalFrame,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        transition frame_disjoint(boot_frame.address, image_base, image_size, storage_base, storage_len) {
+            true -> enable_reclaim(boot_frame, image_base, image_size, storage_base, storage_len, alloc),
+            _ -> (false),
+        }
+    }
+
+    machine enable_reclaim(
+        boot_frame: |allocator|::PhysicalFrame,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        transition |allocator|::frame_allocator_enable_reclamation(alloc) {
+            |allocator|::EnableOutcome::Ok ->
+                check_permanent_and_alloc(boot_frame, image_base, image_size, storage_base, storage_len, alloc),
+            _ -> (false),
+        }
+    }
+
+    machine check_permanent_and_alloc(
+        boot_frame: |allocator|::PhysicalFrame,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        let perm_rejected: bool = match |allocator|::frame_allocator_release(alloc, boot_frame) {
+            |allocator|::ReleaseOutcome::Err { err } -> match err {
+                |allocator|::ReleaseError::PermanentFrame -> true,
+                _ -> false,
+            },
+            _ -> false,
+        };
+        transition perm_rejected {
+            true -> alloc_first(boot_frame.address, image_base, image_size, storage_base, storage_len, alloc),
+            _ -> (false),
+        }
+    }
+
+    machine alloc_first(
+        boot_addr: u64,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        transition |allocator|::frame_allocator_allocate(alloc) {
+            |allocator|::AllocOutcome::Some { frame } ->
+                check_first(boot_addr, frame, image_base, image_size, storage_base, storage_len, alloc),
+            |allocator|::AllocOutcome::None -> (false),
+        }
+    }
+
+    machine check_first(
+        boot_addr: u64,
+        f1: |allocator|::PhysicalFrame,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        transition f1.address != boot_addr
+            && frame_disjoint(f1.address, image_base, image_size, storage_base, storage_len) {
+            true -> alloc_second(boot_addr, f1, image_base, image_size, storage_base, storage_len, alloc),
+            _ -> (false),
+        }
+    }
+
+    machine alloc_second(
+        boot_addr: u64,
+        f1: |allocator|::PhysicalFrame,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        transition |allocator|::frame_allocator_allocate(alloc) {
+            |allocator|::AllocOutcome::Some { frame } ->
+                check_reclaim_cycle(boot_addr, f1, frame, image_base, image_size, storage_base, storage_len, alloc),
+            |allocator|::AllocOutcome::None -> (false),
+        }
+    }
+
+    machine check_reclaim_cycle(
+        boot_addr: u64,
+        f1: |allocator|::PhysicalFrame,
+        f2: |allocator|::PhysicalFrame,
+        image_base: u64,
+        image_size: u64,
+        storage_base: u64,
+        storage_len: u64,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        transition f2.address != boot_addr && f2.address != f1.address
+            && frame_disjoint(f2.address, image_base, image_size, storage_base, storage_len) {
+            true -> release_and_realloc(f1, f2, alloc),
+            _ -> (false),
+        }
+    }
+
+    machine release_and_realloc(
+        f1: |allocator|::PhysicalFrame,
+        f2: |allocator|::PhysicalFrame,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        let rel1: bool = match |allocator|::frame_allocator_release(alloc, f1) {
+            |allocator|::ReleaseOutcome::Ok -> true,
+            _ -> false,
+        };
+        let dup_rejected: bool = match |allocator|::frame_allocator_release(alloc, f1) {
+            |allocator|::ReleaseOutcome::Err { err } -> match err {
+                |allocator|::ReleaseError::AlreadyFree -> true,
+                _ -> false,
+            },
+            _ -> false,
+        };
+        transition rel1 && dup_rejected {
+            true -> realloc_third(f2, alloc),
+            _ -> (false),
+        }
+    }
+
+    machine realloc_third(
+        f2: |allocator|::PhysicalFrame,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        transition |allocator|::frame_allocator_allocate(alloc) {
+            |allocator|::AllocOutcome::Some { frame } -> finish_releases(f2, frame, alloc),
+            |allocator|::AllocOutcome::None -> (false),
+        }
+    }
+
+    machine finish_releases(
+        f2: |allocator|::PhysicalFrame,
+        f3: |allocator|::PhysicalFrame,
+        alloc: @mutable |allocator|::FrameAllocator
+    ) -> bool reaches none {
+        let r2: bool = match |allocator|::frame_allocator_release(alloc, f2) {
+            |allocator|::ReleaseOutcome::Ok -> true,
+            _ -> false,
+        };
+        let r3: bool = match |allocator|::frame_allocator_release(alloc, f3) {
+            |allocator|::ReleaseOutcome::Ok -> true,
+            _ -> false,
+        };
+        f3.address != f2.address && r2 && r3
+    }
+}

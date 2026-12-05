@@ -2,13 +2,101 @@
 
 Cathedral's pure-Omega UEFI kernel compiles directly onto `uefi_x86_64::PhysicalEntry`
 with domain-gated freestanding firmware table views, a three-state linear
-`EfiBootSession`, a transaction-bound `EfiMemoryMapSnapshot`, and a direct typed
-continuation into `|kernel_memory|::start`. Under real QEMU/OVMF, it exits UEFI
-firmware, retains its memory roots and post-exit handles, installs all 33
-exception and timer IDT entries, prints all 18 ordered boot milestones, and wakes
-ordinary kernel code eight times from hardware timer interrupts. This qualifies
-a single-CPU kernel boot milestone; scheduling, persistent kernel mappings, a
-desktop, SMP, and real hardware are still unfinished.
+`EfiBootSession`, a transaction-bound `EfiMemoryMapSnapshot`, live UEFI GOP
+framebuffer discovery (`LocateProtocol` / `QueryMode` / `SetMode` 1024x768 RGB/BGR),
+full-UEFI-map `BootMemory` + reclaiming `FrameAllocator` initialization, and a
+direct typed continuation into `|kernel_memory|::start`. Under real QEMU/OVMF,
+it exits UEFI firmware, validates the handed-off GOP framebuffer, populates the
+full physical memory map and exercises bitmap frame reclamation, retains its
+memory roots and post-exit handles, installs all 33 exception and timer IDT
+entries, prints all 20 ordered boot milestones, and wakes ordinary kernel code
+eight times from hardware timer interrupts. This qualifies a single-CPU kernel
+boot milestone; PE32+ W^X kernel-section enforcement, persistent kernel mappings,
+scheduling, Ring-3 user transitions, a desktop, SMP, and real hardware are still
+unfinished.
+
+## Live GOP framebuffer discovery and full-map reclaiming `FrameAllocator`, 2026-12-05 UTC
+
+Omega `15bfb948b0` compiled the 153-file [UEFI boot kernel](../../source/kernel/boot/uefi/build.omg)
+end-to-end (1,160 lowered machines, 34 emitted native bodies, 30,882,260 Psi bytes)
+into a fresh **15,666,688-byte** x86-64 PE32+ EFI application (`BOOTX64.EFI`,
+SHA-256: `313a40149ec88d0ae51e0a2a0643860818e713391bff0e747c35046ac5af26e6`).
+
+New live kernel subsystems exercised on real QEMU/OVMF:
+
+- [firmware/gop.omg](../../source/kernel/boot/uefi/firmware/gop.omg): opens a
+  domain-gated freestanding view of Boot Services `LocateProtocol` (offset 320),
+  locates `EFI_GRAPHICS_OUTPUT_PROTOCOL` (`9042a9de-23dc-4a38-96fb-7aded080516a`),
+  scans up to 64 firmware modes via `QueryMode` (freeing each firmware-allocated
+  info buffer with `FreePool`), selects a 1024x768 RGB/BGR mode via `SetMode`,
+  validates the resulting mode against `|framebuffer|::is_valid`, and releases
+  every temporary freestanding extent before `GetMemoryMap`/`ExitBootServices`.
+- [handoff/handoff.omg](../../source/kernel/boot/uefi/handoff/handoff.omg) and
+  [handoff_storage.omg](../../source/kernel/boot/policy/storage/handoff_storage.omg):
+  bumped `BootHandoff` to version 2 (`65,656` bytes), adding the 6-word
+  `framebuffer` descriptor (`physical`, `bytes`, `width`, `height`, `stride`,
+  `format`) covered by the copy-integrity checksum.
+- [lab/memory/frames.omg](../../source/kernel/boot/uefi/lab/memory/frames.omg):
+  post-exit verifies the handed-off framebuffer into `KernelState.framebuffer`
+  (`GOP ready`), ingests every descriptor from the saved final UEFI memory map
+  into `cathedral_kernel_memory`'s `BootMemory` (marking any overlap with the
+  running kernel image or initial storage as `Reserved`), initializes
+  `KernelState.frames` (`FrameAllocator`), exercises bootstrap bump allocation,
+  transitions into reclaiming bitmap mode, verifies `PermanentFrame` refusal,
+  disjoint allocation, `Ok` + `AlreadyFree` double-release rejection, and frame
+  reallocation (`Frames ready`).
+
+| Input or result | Size / identity or SHA-256 |
+| --- | --- |
+| Omega commit | `15bfb948b0` |
+| Compiler executable (`omega`, dev opt-level 1) | 192,826,456 bytes · `e4b91f878e60696dc74b63691c73fb1640a6ae13772f388c7f7e0bf7bb88cd91` |
+| Canonical `terminal.psi` (format 321, vocab 143) | `4ac6f4c7bf167756f24c07323afea337d0d86ec2e845017bfcfc11d162ea53a1` |
+| Semantic fingerprint (`MachineId(1)`, `OperationId(37)`) | `88012ef2e08dc4ad31fa5aa768a10bb3235c9c57217f35bb4b6c70fb0cb97b7f` |
+| Reviewed `environment.md` | `cd7c126a917a5f9bc7442671e0bcaaf81f9d92a67c6ac9d61d385d012e0f4452` |
+| Bootstrap condition (`OMGINST1`, 198 bytes) | `d6e8b6f324e91a196c966f52cef1e70ca4c2a9be0041a2237ee340c059c09802` |
+| Interrupt-delivery condition (`OMGINST1`, 199 bytes) | `0420549fabea8e8dce37babd12b895e602d70f3f79dfe3352adadbb5a2f1b66b` |
+| Fresh kernel `BOOTX64.EFI` | 15,666,688 bytes · `313a40149ec88d0ae51e0a2a0643860818e713391bff0e747c35046ac5af26e6` |
+| OVMF combined firmware (`/usr/share/ovmf/OVMF.fd`) | 4,194,304 bytes · `7104ea759145e347d036a48045c38a7c24fb8885b314a9366f61e5b682429186` |
+| QEMU emulator | `QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)` (`q35`, `-smp 1`, TCG) |
+| Observed `serial.log` | 620 bytes · `98c11d9fa489a1178c713af40ee291c8d563749f236cdbaf166db83162286e02` |
+| Fresh `--firmware-arrival` `BOOTX64.EFI` | 4,096 bytes · `c3c16ae333197abe42b373f2191988951fb4fb5006ba9cabe4274713e39583b3` |
+
+`python3 tools/boot-harness/run.py --smoke --timings --timeout 60` passed on the
+fresh image, observing all 20 ordered boot milestones and eight advancing timer
+wakes on COM1:
+
+```text
+BdsDxe: loading Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+Hello from Omega
+Owned 36 MiB
+Boot map ready
+Kernel entered
+GOP ready
+Frames ready
+Memory split
+Memory checked
+Memory paired
+Page ready
+Tables ready
+CPU checked
+Root located
+Root read
+Tables retained
+Mapping retired
+Mapping checked
+GDT checked
+TSS checked
+Segments ready
+........Timer wakes 8
+```
+
+On the same compiler (`15bfb948b0`):
+- `python3 tools/boot-harness/run.py --firmware-arrival --timeout 20` passed (`EFI_NOT_READY`).
+- All eight hosted boot policy fixtures (`python3 tools/boot-harness/policy_test.py`) passed both Psi (`Psi exit 0`) and native `linux_x86_64` execution, including the updated 65,656-byte `storage-layout` and v2 framebuffer `handoff-storage` checks.
+- `python3 -m unittest discover -s tools/boot-harness -p "test_*.py"` passed 26/26.
+- `python3 tools/source-layout/check.py` passed (`630 Omega and 43 Rust package edges`).
+- `cargo test --locked` in `source-rs/` passed.
 
 ## Direct `uefi_x86_64::PhysicalEntry` full kernel boot, 2026-12-05 UTC
 

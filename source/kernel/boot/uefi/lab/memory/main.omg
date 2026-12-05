@@ -40,6 +40,9 @@ use lab/memory/mapping/firmware/firmware.omg;
 use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/mapping.omg;
 use lab/memory/mapping/activation.omg;
+use lab/memory/frames.omg as frames;
+use {kernel_contracts}/framebuffer.omg as fb;
+use {core_memory}/allocator.omg as allocator;
 
 data KernelState {
     entered: bool;
@@ -48,6 +51,8 @@ data KernelState {
     initial_storage_base: u64;
     firmware_root: u64;
     boot_information: |handoff|::BootInformation;
+    framebuffer: |fb|::Framebuffer;
+    frames: |allocator|::FrameAllocator;
 }
 
 // Reads live CPU control registers for this boot target. The shared check in
@@ -251,6 +256,81 @@ terminates?
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         |markers|::entered();
+        let fb_ok: bool = |frames|::verify_framebuffer(@context.boot_information, @mutable context.framebuffer);
+        transition fb_ok {
+            true -> gop_wait(context, image, initial_storage, 1000000),
+            _ -> retain(context, image, initial_storage)
+        }
+    }
+
+    machine gop_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                     initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        mutable status: u8 = 0;
+        asm { in status, 1021 }
+        transition (status & 32) != 0 {
+            true -> gop_report(context, image, initial_storage),
+            _ -> gop_retry(context, image, initial_storage, remaining)
+        }
+    }
+
+    machine gop_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                      initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        transition remaining > 1 {
+            true -> gop_wait(context, image, initial_storage, remaining - 1),
+            _ -> retain(context, image, initial_storage)
+        }
+    }
+
+    machine gop_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                       initial_storage: |extent|::Extent in |extent|::Extent::Granted)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        |markers|::gop_ready();
+        let frames_ok: bool = |frames|::initialize_and_verify_frames(
+            @context.boot_information,
+            context.boot_information.image_base,
+            context.boot_information.image_size,
+            context.initial_storage_base,
+            context.initial_storage_bytes,
+            @mutable context.frames
+        );
+        transition frames_ok {
+            true -> frames_wait(context, image, initial_storage, 1000000),
+            _ -> retain(context, image, initial_storage)
+        }
+    }
+
+    machine frames_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                        initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        mutable status: u8 = 0;
+        asm { in status, 1021 }
+        transition (status & 32) != 0 {
+            true -> frames_report(context, image, initial_storage),
+            _ -> frames_retry(context, image, initial_storage, remaining)
+        }
+    }
+
+    machine frames_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                         initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        transition remaining > 1 {
+            true -> frames_wait(context, image, initial_storage, remaining - 1),
+            _ -> retain(context, image, initial_storage)
+        }
+    }
+
+    machine frames_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                          initial_storage: |extent|::Extent in |extent|::Extent::Granted)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        |markers|::frames_ready();
         let vacant: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |extent|::VacantContentTransfer::transfer(initial_storage) as + |extent|::Extent::Granted + |extent|::Extent::Vacant;
         transition vacant.length >= 4096 {
             true -> reserve(context, image, vacant),

@@ -27,6 +27,7 @@ use {bootstrap_interrupts}/context.omg as interrupt_context;
 use {bootstrap_interrupts}/registrar.omg;
 use {bootstrap_interrupts}/table.omg as interrupt_table;
 use firmware/firmware.omg;
+use firmware/gop.omg as gop;
 use firmware/services.omg as services;
 use handoff/handoff.omg as boot_handoff;
 use lab/memory/main.omg as kernel_memory;
@@ -555,19 +556,24 @@ crashes? Trap crashes? Abort terminates?
 machine execute_boot_services(
     context: @mutable |firmware|::Main,
     session: |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    system_table: @|tables|::EfiSystemTable in |session|::FirmwareArrival,
     bs_extent: @|core_extent|::Extent in |core_extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent
 ) -> BootPhaseResult
-requires address::Bound == 18446744073709551616
+requires address::Bound == 18446744073709551616 && system_table.boot_services != 0u64
 reaches |boot|::UefiBootServices + |program_image|::ProgramImage
 invokes |services|::UefiHandleProtocol
 invokes |services|::EfiLoadedImageExtents
+invokes |gop|::EfiBootServicesLocateExtents
+invokes |gop|::EfiGraphicsOutputExtents
+invokes |gop|::UefiLocateProtocol
+invokes |gop|::UefiGraphicsOutput
 invokes |program_image|::ProgramImage
 invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
 crashes? Trap crashes? Abort
 terminates?
 {
     transition |table_views|::view_boot_services_table(bs_extent) {
-        |layout|::AccessOutcome::Ready { view } -> discover_and_exit(context, session, view),
+        |layout|::AccessOutcome::Ready { view } -> discover_and_exit(context, session, system_table, view),
         |layout|::AccessOutcome::Rejected { returned, reason } ->
             BootPhaseResult::ActivePark { session: session },
     }
@@ -575,15 +581,17 @@ terminates?
     machine discover_and_exit(
         context: @mutable |firmware|::Main,
         session: |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @|tables|::EfiSystemTable in |session|::FirmwareArrival,
         bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance
     ) -> BootPhaseResult
-    requires address::Bound == 18446744073709551616
+    requires address::Bound == 18446744073709551616 && system_table.boot_services != 0u64
     crashes? Trap crashes? Abort terminates?
     {
         let loaded: |services|::LoadedImageGeometry = |services|::discover_loaded_image(@session, bs);
         context.image_base = |address_geometry|::address_at(loaded.image_base);
         context.image_size = loaded.image_size;
         context.image_retained_start = |address_geometry|::offset_of(|program_image|::ProgramImage::retained_suffix_start());
+        context.framebuffer = |gop|::discover_framebuffer(@session, system_table, bs);
         transition loaded.ok {
             true -> attempt_active_exit(context, session, bs),
             _ -> early_return_loaded_image(session, loaded.status),
@@ -896,7 +904,8 @@ crashes? Trap crashes? Abort terminates?
             ram as = |core_extent|::Extent::Granted - |handoff|::EfiPostExitRam;
         let published: bool = |boot_handoff|::publish(@mutable storage, @context.map_buf.bytes,
             context.final_map_size, context.final_descriptor_size,
-            |address_geometry|::offset_of(context.image_base), context.image_size, context.image_retained_start);
+            |address_geometry|::offset_of(context.image_base), context.image_size, context.image_retained_start,
+            @context.framebuffer);
         let roots: KernelRoots = KernelRoots {
             image: image,
             initial_storage: storage,
