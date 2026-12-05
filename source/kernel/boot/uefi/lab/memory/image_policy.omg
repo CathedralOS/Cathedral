@@ -1,0 +1,408 @@
+// Post-exit live PE32+ W^X kernel-section parsing and persistent kernel
+// page-table / boot-layout policy verification.
+//
+// Reads the running kernel's own 4 KiB PE32+ header page through the read-only
+// `FirmwareMemory` profile, parses its relocated sections through
+// `cathedral_kernel_memory::pe_image::pe_image_parse_header`, retains the
+// verified `KernelImage` in `KernelState`, and exercises huge-page W^X
+// splitting (`pt_inherited_copy`, preserving PAT bit 12 -> bit 7) plus
+// `cathedral_arch::boot_policy` layout and gate checks against the live image.
+
+use {omega}/language/core/extent.omg as extent;
+use {omega}/language/core/layout.omg as layout;
+use {omega}/language/core/nat.omg as nat;
+use {core_memory}/image.omg as img;
+use {core_memory}/pe_image.omg as pe_image;
+use {core_memory}/page_tables.omg as pt;
+use {arch}/isa/x86_64/boot_policy.omg as boot_policy;
+use handoff/handoff.omg as handoff;
+use lab/memory/mapping/firmware/root.omg as root;
+
+const TWO_MIB_MASK: u64 = 0xffffffffffe00000u64;
+
+machine unpack_header_words(
+    entries: @[u64; 512],
+    bytes: @mutable [u8; 4096],
+    word_idx: u64
+)
+requires word_idx <= 512u64
+reaches none
+terminates by word_idx -> |nat|::Nat::IncreasingTo(512u64)
+{
+    transition word_idx < 512u64 {
+        true -> step(entries, bytes, word_idx),
+        _ -> done(),
+    }
+
+    machine step(
+        entries: @[u64; 512],
+        bytes: @mutable [u8; 4096],
+        word_idx: u64
+    )
+    requires word_idx < 512u64
+    reaches none
+    terminates by word_idx -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        let w: u64 = entries[word_idx];
+        let off: u64 = word_idx * 8u64;
+        bytes[off] = (w & 255u64) as u8;
+        bytes[off + 1u64] = ((w >> 8u64) & 255u64) as u8;
+        bytes[off + 2u64] = ((w >> 16u64) & 255u64) as u8;
+        bytes[off + 3u64] = ((w >> 24u64) & 255u64) as u8;
+        bytes[off + 4u64] = ((w >> 32u64) & 255u64) as u8;
+        bytes[off + 5u64] = ((w >> 40u64) & 255u64) as u8;
+        bytes[off + 6u64] = ((w >> 48u64) & 255u64) as u8;
+        bytes[off + 7u64] = ((w >> 56u64) & 255u64) as u8;
+        unpack_header_words(entries, bytes, word_idx + 1u64)
+    }
+
+    machine done() reaches none {}
+}
+
+machine copy_sections(
+    src: @[|img|::ImageSection; 16],
+    dst: @mutable [|img|::ImageSection; 16],
+    idx: u64
+)
+requires idx <= 16u64
+reaches none
+terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+{
+    transition idx < 16u64 {
+        true -> step(src, dst, idx),
+        _ -> done(),
+    }
+
+    machine step(
+        src: @[|img|::ImageSection; 16],
+        dst: @mutable [|img|::ImageSection; 16],
+        idx: u64
+    )
+    requires idx < 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+    {
+        dst[idx] = src[idx];
+        copy_sections(src, dst, idx + 1u64)
+    }
+
+    machine done() reaches none {}
+}
+
+machine check_sections_wx(
+    parsed: @|img|::KernelImage,
+    idx: u64,
+    has_rx: bool,
+    has_rw: bool
+) -> bool
+requires parsed.count <= 16u64 && idx <= parsed.count
+reaches none
+terminates by idx -> |nat|::Nat::IncreasingTo(parsed.count)
+{
+    transition idx < parsed.count {
+        true -> inspect_one(parsed, idx, has_rx, has_rw),
+        _ -> (has_rx && has_rw),
+    }
+
+    machine inspect_one(
+        parsed: @|img|::KernelImage,
+        idx: u64,
+        has_rx: bool,
+        has_rw: bool
+    ) -> bool
+    requires parsed.count <= 16u64 && idx < parsed.count
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(parsed.count)
+    {
+        let sec: |img|::ImageSection = parsed.sections[idx];
+        let w: bool = sec.permissions.writable;
+        let x: bool = sec.permissions.executable;
+        transition w && x {
+            true -> (false),
+            _ -> check_sections_wx(parsed, idx + 1u64, has_rx || (!w && x), has_rw || (w && !x)),
+        }
+    }
+}
+
+machine header_is_ro(parsed: @|img|::KernelImage, base: u64) -> bool reaches none {
+    transition |img|::kernel_image_permissions(parsed, base) {
+        |img|::PermissionsOutcome::Some { permissions } -> (!permissions.writable && !permissions.executable),
+        _ -> (false),
+    }
+}
+
+machine find_exec_base(parsed: @|img|::KernelImage, idx: u64) -> u64
+requires parsed.count <= 16u64 && idx <= parsed.count
+reaches none
+terminates by idx -> |nat|::Nat::IncreasingTo(parsed.count)
+{
+    transition idx < parsed.count {
+        true -> inspect_exec(parsed, idx),
+        _ -> (0u64),
+    }
+
+    machine inspect_exec(parsed: @|img|::KernelImage, idx: u64) -> u64
+    requires parsed.count <= 16u64 && idx < parsed.count
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(parsed.count)
+    {
+        let sec: |img|::ImageSection = parsed.sections[idx];
+        transition sec.permissions.executable && !sec.permissions.writable && sec.range.bytes >= 4096u64 {
+            true -> (sec.range.base),
+            _ -> find_exec_base(parsed, idx + 1u64),
+        }
+    }
+}
+
+machine verify_live_kernel_image(
+    image: @|extent|::Extent in |extent|::Extent::Granted,
+    info: @|handoff|::BootInformation,
+    out: @mutable |img|::KernelImage
+) -> bool
+reaches |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
+{
+    let snap: |root|::FirmwareRootSnapshot = |root|::snapshot::<|root|::FirmwareMemory>(image);
+    match snap {
+        |root|::FirmwareRootSnapshot::Ready { entries } -> parse_snapshot(@entries, info, out),
+        |root|::FirmwareRootSnapshot::Unavailable -> false,
+    }
+
+    machine parse_snapshot(
+        entries: @[u64; 512],
+        info: @|handoff|::BootInformation,
+        out: @mutable |img|::KernelImage
+    ) -> bool reaches none {
+        mutable header_bytes: [u8; 4096];
+        unpack_header_words(entries, @mutable header_bytes, 0u64);
+        let outcome: |pe_image|::PeParseOutcome =
+            |pe_image|::pe_image_parse_header(@header_bytes[0..4096], info.image_base, info.image_size);
+        match outcome {
+            |pe_image|::PeParseOutcome::Ok { image as parsed } -> accept_image(@parsed, info, out),
+            |pe_image|::PeParseOutcome::Err { err } -> false,
+        }
+    }
+
+    machine accept_image(
+        parsed: @|img|::KernelImage,
+        info: @|handoff|::BootInformation,
+        out: @mutable |img|::KernelImage
+    ) -> bool reaches none {
+        let count_ok: bool = parsed.count >= 2u64 && parsed.count <= 16u64;
+        let range_ok: bool = parsed.range.base == info.image_base && parsed.range.bytes == info.image_size;
+        transition count_ok && range_ok {
+            true -> verify_and_store(parsed, info.image_base, out),
+            _ -> (false),
+        }
+    }
+
+    machine verify_and_store(
+        parsed: @|img|::KernelImage,
+        base: u64,
+        out: @mutable |img|::KernelImage
+    ) -> bool
+    requires parsed.count <= 16u64
+    reaches none {
+        let wx_ok: bool = check_sections_wx(parsed, 0u64, false, false) && header_is_ro(parsed, base);
+        transition wx_ok {
+            true -> store_image(parsed, out),
+            _ -> (false),
+        }
+    }
+
+    machine store_image(parsed: @|img|::KernelImage, out: @mutable |img|::KernelImage) -> bool reaches none {
+        out.range = parsed.range;
+        out.count = parsed.count;
+        copy_sections(@parsed.sections, @mutable out.sections, 0u64);
+        true
+    }
+}
+
+machine verify_boot_policy_geometry() -> bool reaches none {
+    let geom: |boot_policy|::BootLayout = |boot_policy|::boot_layout_geometry(0x100000u64, 16u64);
+    let tss: |boot_policy|::TssStacks = |boot_policy|::boot_layout_tss_stacks(@geom);
+    let sel: |boot_policy|::UserSelectors = |boot_policy|::cathedral_user_selectors();
+    let rt_sel: |boot_policy|::UserSelectors = |boot_policy|::unpack_user_selectors(|boot_policy|::pack_user_selectors(sel));
+    let df_gate: |boot_policy|::IdtGatePolicy = |boot_policy|::cathedral_idt_gate_policy(|boot_policy|::VECTOR_DOUBLE_FAULT);
+    let timer_gate: |boot_policy|::IdtGatePolicy = |boot_policy|::cathedral_idt_gate_policy(|boot_policy|::VECTOR_TIMER);
+    let sys_gate: |boot_policy|::IdtGatePolicy = |boot_policy|::cathedral_idt_gate_policy(|boot_policy|::VECTOR_SYSCALL);
+
+    let geom_ok: bool = geom.stack_bottom == |boot_policy|::STACK_BASE + 4096u64
+        && geom.stack_top > geom.stack_bottom
+        && geom.heap_start == |boot_policy|::HEAP_BASE + 4096u64
+        && geom.heap_bytes == |boot_policy|::HEAP_BYTES;
+    let tss_ok: bool = tss.rsp0 == tss.ist[3]
+        && tss.ist[0] > geom.stack_top
+        && tss.ist[1] > tss.ist[0]
+        && tss.ist[2] > tss.ist[1]
+        && tss.ist[3] > tss.ist[2];
+    let sel_ok: bool = rt_sel.code == |boot_policy|::USER_CODE_SELECTOR
+        && rt_sel.data_sel == |boot_policy|::USER_DATA_SELECTOR;
+    let gate_ok: bool = df_gate.has_ist && df_gate.ist_index == 0u8
+        && timer_gate.dpl == 0u8
+        && sys_gate.dpl == 3u8;
+
+    geom_ok && tss_ok && sel_ok && gate_ok
+}
+
+machine verify_wx_paging_policy(kernel_image: @|img|::KernelImage) -> bool reaches none {
+    transition verify_boot_policy_geometry() && kernel_image.count <= 16u64 {
+        true -> run_split_check(kernel_image),
+        _ -> (false),
+    }
+
+    machine run_split_check(kernel_image: @|img|::KernelImage) -> bool
+    requires kernel_image.count <= 16u64
+    reaches none {
+        let exec_addr: u64 = find_exec_base(kernel_image, 0u64);
+        transition exec_addr != 0u64 {
+            true -> setup_arena(kernel_image, exec_addr),
+            _ -> (false),
+        }
+    }
+
+    machine setup_arena(kernel_image: @|img|::KernelImage, exec_addr: u64) -> bool reaches none {
+        mutable arena: |pt|::PageTableArena;
+        |pt|::arena_init(@mutable arena);
+        let alloc_out: |pt|::TableOutcome = |pt|::arena_alloc(@mutable arena);
+        let ok: bool = match alloc_out {
+            |pt|::TableOutcome::Ok { table as src_root } -> check_src_root(@mutable arena, src_root, kernel_image, exec_addr),
+            |pt|::TableOutcome::Err { err } -> false,
+        };
+        ok
+    }
+
+    machine check_src_root(
+        arena: @mutable |pt|::PageTableArena,
+        src_root: u64,
+        kernel_image: @|img|::KernelImage,
+        exec_addr: u64
+    ) -> bool reaches none {
+        transition src_root < |pt|::MAX_TABLES {
+            true -> map_firmware_huge_pages(arena, src_root, kernel_image, exec_addr),
+            _ -> (false),
+        }
+    }
+
+    machine map_firmware_huge_pages(
+        arena: @mutable |pt|::PageTableArena,
+        src_root: u64,
+        kernel_image: @|img|::KernelImage,
+        exec_addr: u64
+    ) -> bool
+    requires src_root < |pt|::MAX_TABLES
+    reaches none {
+        // Seed firmware-style 2-MiB RWX + PAT huge leaves covering the live
+        // PE32+ header page and the live executable `.text` base page.
+        let huge0: u64 = kernel_image.range.base & TWO_MIB_MASK;
+        let huge1: u64 = exec_addr & TWO_MIB_MASK;
+        let fw_flags: u64 = |pt|::FLAG_PRESENT | |pt|::FLAG_WRITABLE | |pt|::FLAG_GLOBAL | |pt|::FLAG_USER;
+        transition |pt|::pt_map_2m(arena, src_root, huge0, huge0 | |pt|::FLAG_PAT_HUGE, fw_flags) {
+            |pt|::PtStatus::Ok -> maybe_map_second(arena, src_root, kernel_image, exec_addr, huge0, huge1, fw_flags),
+            |pt|::PtStatus::Err { err } -> (false),
+        }
+    }
+
+    machine maybe_map_second(
+        arena: @mutable |pt|::PageTableArena,
+        src_root: u64,
+        kernel_image: @|img|::KernelImage,
+        exec_addr: u64,
+        huge0: u64,
+        huge1: u64,
+        fw_flags: u64
+    ) -> bool
+    requires src_root < |pt|::MAX_TABLES
+    reaches none {
+        transition huge1 != huge0 {
+            true -> map_second(arena, src_root, kernel_image, exec_addr, huge1, fw_flags),
+            _ -> run_inherited_copy(arena, src_root, kernel_image, exec_addr),
+        }
+    }
+
+    machine map_second(
+        arena: @mutable |pt|::PageTableArena,
+        src_root: u64,
+        kernel_image: @|img|::KernelImage,
+        exec_addr: u64,
+        huge1: u64,
+        fw_flags: u64
+    ) -> bool
+    requires src_root < |pt|::MAX_TABLES
+    reaches none {
+        transition |pt|::pt_map_2m(arena, src_root, huge1, huge1 | |pt|::FLAG_PAT_HUGE, fw_flags) {
+            |pt|::PtStatus::Ok -> run_inherited_copy(arena, src_root, kernel_image, exec_addr),
+            |pt|::PtStatus::Err { err } -> (false),
+        }
+    }
+
+    machine run_inherited_copy(
+        arena: @mutable |pt|::PageTableArena,
+        src_root: u64,
+        kernel_image: @|img|::KernelImage,
+        exec_addr: u64
+    ) -> bool
+    requires src_root < |pt|::MAX_TABLES
+    reaches none {
+        transition |pt|::pt_inherited_copy(arena, src_root, 4u64, kernel_image) {
+            |pt|::TableOutcome::Ok { table as dst_root } -> check_dst_root(arena, dst_root, kernel_image.range.base, exec_addr),
+            |pt|::TableOutcome::Err { err } -> (false),
+        }
+    }
+
+    machine check_dst_root(
+        arena: @|pt|::PageTableArena,
+        dst_root: u64,
+        header_addr: u64,
+        exec_addr: u64
+    ) -> bool reaches none {
+        transition dst_root < |pt|::MAX_TABLES {
+            true -> verify_translations(arena, dst_root, header_addr, exec_addr),
+            _ -> (false),
+        }
+    }
+
+    machine verify_translations(
+        arena: @|pt|::PageTableArena,
+        dst_root: u64,
+        header_addr: u64,
+        exec_addr: u64
+    ) -> bool
+    requires dst_root < |pt|::MAX_TABLES
+    reaches none {
+        // PE32+ header page must split to 4 KiB RO + NX + PAT (not writable, not user, not global).
+        let hdr_ok: bool = check_4k_leaf(
+            |pt|::pt_translate(arena, dst_root, 4u64, header_addr),
+            header_addr,
+            false,
+            true
+        );
+        // Live `.text` base page must split to 4 KiB RX + PAT (not writable, not NX, not user, not global).
+        let exec_ok: bool = check_4k_leaf(
+            |pt|::pt_translate(arena, dst_root, 4u64, exec_addr),
+            exec_addr,
+            false,
+            false
+        );
+        hdr_ok && exec_ok
+    }
+
+    machine check_4k_leaf(
+        outcome: |pt|::TranslateOutcome,
+        expected_addr: u64,
+        expect_writable: bool,
+        expect_nx: bool
+    ) -> bool reaches none {
+        transition outcome {
+            |pt|::TranslateOutcome::Mapped { address, flags, level } -> (
+                level == 1u64
+                    && address == expected_addr
+                    && (flags & |pt|::FLAG_PRESENT) != 0u64
+                    && ((flags & |pt|::FLAG_WRITABLE) != 0u64) == expect_writable
+                    && ((flags & |pt|::FLAG_NO_EXECUTE) != 0u64) == expect_nx
+                    && (flags & |pt|::FLAG_HUGE_OR_PAT) != 0u64
+                    && (flags & (|pt|::FLAG_USER | |pt|::FLAG_GLOBAL)) == 0u64
+            ),
+            |pt|::TranslateOutcome::Unmapped -> (false),
+        }
+    }
+}

@@ -105,10 +105,18 @@ def check_boot_milestones(output):
     if frames is None:
         raise ValueError('Expected full-map reclaiming frame allocator readiness after GOP ready.')
     after_frames = after_gop[frames.end():]
-    memory = after_frames.find(b'Memory split\r\n')
+    image = re.search(rb'(?:^|\n)Image ready\r?\n', after_frames)
+    if image is None:
+        raise ValueError('Expected live PE32+ W^X kernel image verification after frames ready.')
+    after_image = after_frames[image.end():]
+    policy = re.search(rb'(?:^|\n)Policy ready\r?\n', after_image)
+    if policy is None:
+        raise ValueError('Expected W^X page-table and boot-layout policy verification after image ready.')
+    after_policy = after_image[policy.end():]
+    memory = after_policy.find(b'Memory split\r\n')
     if memory < 0:
-        raise ValueError('Expected checked memory partition after frames ready.')
-    after_partition = after_frames[memory + len(b'Memory split\r\n'):]
+        raise ValueError('Expected checked memory partition after policy ready.')
+    after_partition = after_policy[memory + len(b'Memory split\r\n'):]
     checked = re.search(rb'(?:^|\n)Memory checked\r?\n', after_partition)
     if checked is None:
         raise ValueError('Expected resident initialization, read/write and extraction after memory split.')

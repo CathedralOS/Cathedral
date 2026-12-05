@@ -67,94 +67,105 @@ machine is_pow2(v: u64) -> bool reaches none {
 // Parse a relocated PE32+ image at physical `base`, enforcing page alignment,
 // W^X, non-overlapping sections, and at least one executable section.
 public machine pe_image_parse(bytes: @[u8], base: u64) -> PeParseOutcome reaches none {
+    pe_image_parse_header(bytes, base, bytes.length)
+}
+
+// Parse a relocated PE32+ image from a bounded header prefix (`bytes`, e.g. the
+// first 4 KiB page) when the full mapped image length (`full_image_bytes`) is
+// known from UEFI LoadedImage. Enforces `SizeOfImage == full_image_bytes`,
+// `SizeOfHeaders <= bytes.length`, `SizeOfHeaders <= full_image_bytes`, page
+// alignment, strict W^X, non-overlapping sections, and at least one executable
+// section.
+public machine pe_image_parse_header(bytes: @[u8], base: u64, full_image_bytes: u64) -> PeParseOutcome reaches none {
     transition read_u16(bytes, 0u64) {
         U16Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-        U16Outcome::Ok { value } -> check_mz(bytes, base, value)
+        U16Outcome::Ok { value } -> check_mz(bytes, base, full_image_bytes, value)
     }
-    machine check_mz(bytes: @[u8], base: u64, mz: u64) -> PeParseOutcome reaches none {
+    machine check_mz(bytes: @[u8], base: u64, full_image_bytes: u64, mz: u64) -> PeParseOutcome reaches none {
         transition mz != 0x5a4du64 {
             true -> (PeParseOutcome::Err { err: PeError::MissingMz }),
-            _ -> read_pe_off(bytes, base)
+            _ -> read_pe_off(bytes, base, full_image_bytes)
         }
     }
-    machine read_pe_off(bytes: @[u8], base: u64) -> PeParseOutcome reaches none {
+    machine read_pe_off(bytes: @[u8], base: u64, full_image_bytes: u64) -> PeParseOutcome reaches none {
         transition read_u32(bytes, 0x3cu64) {
             U32Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U32Outcome::Ok { value } -> check_pe_sig(bytes, base, value)
+            U32Outcome::Ok { value } -> check_pe_sig(bytes, base, full_image_bytes, value)
         }
     }
-    machine check_pe_sig(bytes: @[u8], base: u64, pe: u64) -> PeParseOutcome reaches none {
+    machine check_pe_sig(bytes: @[u8], base: u64, full_image_bytes: u64, pe: u64) -> PeParseOutcome reaches none {
         transition read_u32(bytes, pe) {
             U32Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U32Outcome::Ok { value } -> check_pe_val(bytes, base, pe, value)
+            U32Outcome::Ok { value } -> check_pe_val(bytes, base, full_image_bytes, pe, value)
         }
     }
-    machine check_pe_val(bytes: @[u8], base: u64, pe: u64, sig: u64) -> PeParseOutcome reaches none {
+    machine check_pe_val(bytes: @[u8], base: u64, full_image_bytes: u64, pe: u64, sig: u64) -> PeParseOutcome reaches none {
         transition {
             sig != 0x4550u64 -> (PeParseOutcome::Err { err: PeError::MissingPe }),
             pe > 0xffffffffu64 -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            _ -> read_coff(bytes, base, pe)
+            _ -> read_coff(bytes, base, full_image_bytes, pe)
         }
     }
-    machine read_coff(bytes: @[u8], base: u64, pe: u64) -> PeParseOutcome
+    machine read_coff(bytes: @[u8], base: u64, full_image_bytes: u64, pe: u64) -> PeParseOutcome
     requires pe <= 0xffffffffu64
     reaches none {
         transition read_u16(bytes, pe + 6u64) {
             U16Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U16Outcome::Ok { value } -> read_opt_len(bytes, base, pe, value)
+            U16Outcome::Ok { value } -> read_opt_len(bytes, base, full_image_bytes, pe, value)
         }
     }
-    machine read_opt_len(bytes: @[u8], base: u64, pe: u64, count: u64) -> PeParseOutcome
+    machine read_opt_len(bytes: @[u8], base: u64, full_image_bytes: u64, pe: u64, count: u64) -> PeParseOutcome
     requires pe <= 0xffffffffu64
     reaches none {
         transition read_u16(bytes, pe + 20u64) {
             U16Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U16Outcome::Ok { value } -> read_magic(bytes, base, pe + 24u64, count, value)
+            U16Outcome::Ok { value } -> read_magic(bytes, base, full_image_bytes, pe + 24u64, count, value)
         }
     }
-    machine read_magic(bytes: @[u8], base: u64, opt: u64, count: u64, opt_bytes: u64) -> PeParseOutcome
+    machine read_magic(bytes: @[u8], base: u64, full_image_bytes: u64, opt: u64, count: u64, opt_bytes: u64) -> PeParseOutcome
     requires opt <= 0x100000018u64
     reaches none {
         transition read_u16(bytes, opt) {
             U16Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U16Outcome::Ok { value } -> check_opt(bytes, base, opt, count, opt_bytes, value)
+            U16Outcome::Ok { value } -> check_opt(bytes, base, full_image_bytes, opt, count, opt_bytes, value)
         }
     }
-    machine check_opt(bytes: @[u8], base: u64, opt: u64, count: u64, opt_bytes: u64, magic: u64) -> PeParseOutcome
+    machine check_opt(bytes: @[u8], base: u64, full_image_bytes: u64, opt: u64, count: u64, opt_bytes: u64, magic: u64) -> PeParseOutcome
     requires opt <= 0x100000018u64
     reaches none {
         transition {
             opt_bytes < 112u64 || opt_bytes > 0xffffu64 || magic != 0x20bu64 || count == 0u64 || count > |img|::MAX_IMAGE_SECTIONS -> (PeParseOutcome::Err { err: PeError::UnsupportedSectionTable }),
-            _ -> read_align(bytes, base, opt, count, opt_bytes)
+            _ -> read_align(bytes, base, full_image_bytes, opt, count, opt_bytes)
         }
     }
-    machine read_align(bytes: @[u8], base: u64, opt: u64, count: u64, opt_bytes: u64) -> PeParseOutcome
+    machine read_align(bytes: @[u8], base: u64, full_image_bytes: u64, opt: u64, count: u64, opt_bytes: u64) -> PeParseOutcome
     requires opt <= 0x100000018u64 && opt_bytes <= 0xffffu64 && count >= 1u64 && count <= |img|::MAX_IMAGE_SECTIONS
     reaches none {
         transition read_u32(bytes, opt + 32u64) {
             U32Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U32Outcome::Ok { value } -> read_img_bytes(bytes, base, opt, count, opt_bytes, value)
+            U32Outcome::Ok { value } -> read_img_bytes(bytes, base, full_image_bytes, opt, count, opt_bytes, value)
         }
     }
-    machine read_img_bytes(bytes: @[u8], base: u64, opt: u64, count: u64, opt_bytes: u64, align: u64) -> PeParseOutcome
+    machine read_img_bytes(bytes: @[u8], base: u64, full_image_bytes: u64, opt: u64, count: u64, opt_bytes: u64, align: u64) -> PeParseOutcome
     requires opt <= 0x100000018u64 && opt_bytes <= 0xffffu64 && count >= 1u64 && count <= |img|::MAX_IMAGE_SECTIONS
     reaches none {
         transition read_u32(bytes, opt + 56u64) {
             U32Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U32Outcome::Ok { value } -> read_hdrs(bytes, base, opt, count, opt_bytes, align, value)
+            U32Outcome::Ok { value } -> read_hdrs(bytes, base, full_image_bytes, opt, count, opt_bytes, align, value)
         }
     }
-    machine read_hdrs(bytes: @[u8], base: u64, opt: u64, count: u64, opt_bytes: u64, align: u64, img_bytes: u64) -> PeParseOutcome
+    machine read_hdrs(bytes: @[u8], base: u64, full_image_bytes: u64, opt: u64, count: u64, opt_bytes: u64, align: u64, img_bytes: u64) -> PeParseOutcome
     requires opt <= 0x100000018u64 && opt_bytes <= 0xffffu64 && count >= 1u64 && count <= |img|::MAX_IMAGE_SECTIONS
     reaches none {
         transition read_u32(bytes, opt + 60u64) {
             U32Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U32Outcome::Ok { value } -> check_geom(bytes, base, opt + opt_bytes, count, align, img_bytes, value)
+            U32Outcome::Ok { value } -> check_geom(bytes, base, full_image_bytes, opt + opt_bytes, count, align, img_bytes, value)
         }
     }
     machine check_geom(
         bytes: @[u8],
         base: u64,
+        full_image_bytes: u64,
         sec_table: u64,
         count: u64,
         align: u64,
@@ -165,7 +176,7 @@ public machine pe_image_parse(bytes: @[u8], base: u64) -> PeParseOutcome reaches
     reaches none {
         let table_end: u64 = sec_table + count * 40u64;
         transition {
-            align < |img|::PAGE || !is_pow2(align) || img_bytes != bytes.length || headers > bytes.length || table_end > headers -> (PeParseOutcome::Err { err: PeError::InvalidGeometry }),
+            align < |img|::PAGE || !is_pow2(align) || img_bytes != full_image_bytes || headers > bytes.length || headers > full_image_bytes || table_end > headers -> (PeParseOutcome::Err { err: PeError::InvalidGeometry }),
             _ -> parse_sections(bytes, base, sec_table, count, align, img_bytes, headers)
         }
     }

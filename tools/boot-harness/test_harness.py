@@ -44,8 +44,8 @@ class BootHarnessTests(unittest.TestCase):
             self.assertEqual((first / 'serial.log').read_bytes(), b'first')
 
     def test_smoke_requires_ordered_complete_reports_through_resident_readback(self):
-        boot.check_boot_milestones(b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\nRoot read\r\nTables retained\r\nMapping retired\r\nMapping checked\r\nGDT checked\r\nTSS checked\r\nSegments ready\r\n')
-        boot.check_boot_milestones(b'Hello from Omega\nOwned 99999+ MiB\nBoot map ready\nKernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\nMemory paired\nPage ready\nTables ready\nCPU checked\nRoot located\nRoot read\nTables retained\nMapping retired\nMapping checked\nGDT checked\nTSS checked\nSegments ready\n')
+        boot.check_boot_milestones(b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\nRoot read\r\nTables retained\r\nMapping retired\r\nMapping checked\r\nGDT checked\r\nTSS checked\r\nSegments ready\r\n')
+        boot.check_boot_milestones(b'Hello from Omega\nOwned 99999+ MiB\nBoot map ready\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\nMemory paired\nPage ready\nTables ready\nCPU checked\nRoot located\nRoot read\nTables retained\nMapping retired\nMapping checked\nGDT checked\nTSS checked\nSegments ready\n')
         for output in (b'', b'Hello from Omega\r\n',
                        b'Owned 128 MiB\nHello from Omega\n',
                        b'Hello from Omega\nOwned rubbish MiB\n',
@@ -62,7 +62,7 @@ class BootHarnessTests(unittest.TestCase):
                     boot.check_boot_milestones(output)
 
     def test_split_only_or_invalid_resident_report_cannot_satisfy_smoke(self):
-        through_split = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\n'
+        through_split = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\n'
         for output in (through_split,
                        through_split + b'Memory checked',
                        through_split + b'Memory checked\r',
@@ -76,7 +76,7 @@ class BootHarnessTests(unittest.TestCase):
 
     def test_missing_partial_or_misordered_handoff_does_not_count(self):
         before = b'Hello from Omega\r\nOwned 128 MiB\r\n'
-        after = b'Kernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\n'
+        after = b'Kernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\n'
         for output in (before + after,
                        before + b'Boot map ready' + after,
                        before + b'Not Boot map ready\r\n' + after,
@@ -88,7 +88,7 @@ class BootHarnessTests(unittest.TestCase):
 
     def test_missing_partial_or_misordered_gop_and_frames_do_not_count(self):
         before = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\n'
-        after = b'Memory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\nRoot read\r\nTables retained\r\nMapping retired\r\nMapping checked\r\nGDT checked\r\nTSS checked\r\nSegments ready\r\n'
+        after = b'Image ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\nRoot read\r\nTables retained\r\nMapping retired\r\nMapping checked\r\nGDT checked\r\nTSS checked\r\nSegments ready\r\n'
         for output in (before + b'Frames ready\r\n' + after,
                        before + b'GOP ready' + b'Frames ready\r\n' + after,
                        before + b'Not GOP ready\r\nFrames ready\r\n' + after,
@@ -102,6 +102,24 @@ class BootHarnessTests(unittest.TestCase):
                        before + b'Frames ready\r\nGOP ready\r\n' + after):
             with self.subTest(output=output):
                 with self.assertRaisesRegex(ValueError, 'frame allocator'):
+                    boot.check_boot_milestones(output)
+
+    def test_missing_partial_or_misordered_image_and_policy_do_not_count(self):
+        before = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\n'
+        after = b'Memory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\nRoot read\r\nTables retained\r\nMapping retired\r\nMapping checked\r\nGDT checked\r\nTSS checked\r\nSegments ready\r\n'
+        for output in (before + b'Policy ready\r\n' + after,
+                       before + b'Image ready' + b'Policy ready\r\n' + after,
+                       before + b'Not Image ready\r\nPolicy ready\r\n' + after,
+                       b'Image ready\r\n' + before + b'Policy ready\r\n' + after):
+            with self.subTest(output=output):
+                with self.assertRaisesRegex(ValueError, 'PE32\\+ W\\^X'):
+                    boot.check_boot_milestones(output)
+        for output in (before + b'Image ready\r\n' + after,
+                       before + b'Image ready\r\nPolicy ready' + after,
+                       before + b'Image ready\r\nNot Policy ready\r\n' + after,
+                       before + b'Policy ready\r\nImage ready\r\n' + after):
+            with self.subTest(output=output):
+                with self.assertRaisesRegex(ValueError, 'page-table and boot-layout'):
                     boot.check_boot_milestones(output)
 
     def test_source_checkout_uses_current_cli_package(self):
@@ -175,7 +193,7 @@ class BootHarnessTests(unittest.TestCase):
                 self.assertEqual(calls[1][calls[1].index(flag) + 1], str(record))
 
     def test_single_resident_or_invalid_pair_report_cannot_satisfy_smoke(self):
-        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\n'
+        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\n'
         for output in (prefix, prefix + b'Memory paired', prefix + b'Memory paired\r',
                        prefix + b'Not Memory paired\r\n', b'Memory paired\r\n' + prefix,
                        prefix.replace(b'Memory checked\r\n', b'Memory paired\r\nMemory checked\r\n')):
@@ -189,7 +207,7 @@ class BootHarnessTests(unittest.TestCase):
         self.assertEqual(directory, boot.ROOT)
 
     def test_pair_only_or_invalid_page_report_cannot_satisfy_smoke(self):
-        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\n'
+        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\n'
         for output in (prefix, prefix + b'Page ready', prefix + b'Page ready\r',
                        prefix + b'Not Page ready\r\n', b'Page ready\r\n' + prefix,
                        prefix.replace(b'Memory paired\r\n', b'Page ready\r\nMemory paired\r\n')):
@@ -209,7 +227,7 @@ class BootHarnessTests(unittest.TestCase):
             self.assertEqual(stale.read_bytes(), b'old')
 
     def test_page_only_or_invalid_table_report_cannot_satisfy_smoke(self):
-        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\n'
+        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\n'
         for output in (prefix, prefix + b'Tables ready', prefix + b'Tables ready\r',
                        prefix + b'Not Tables ready\r\n', b'Tables ready\r\n' + prefix,
                        prefix.replace(b'Page ready\r\n', b'Tables ready\r\nPage ready\r\n')):
@@ -226,7 +244,7 @@ class BootHarnessTests(unittest.TestCase):
                     boot.build_image(['omega'], Path('main.omg'), 'uefi_x86_64', directory)
 
     def test_tables_without_supported_cpu_report_cannot_satisfy_smoke(self):
-        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\n'
+        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\n'
         for output in (prefix, prefix + b'CPU checked', prefix + b'CPU checked\r',
                        prefix + b'Not CPU checked\r\n', b'CPU checked\r\n' + prefix,
                        prefix.replace(b'Tables ready\r\n', b'CPU checked\r\nTables ready\r\n')):
@@ -235,7 +253,7 @@ class BootHarnessTests(unittest.TestCase):
                     boot.check_boot_milestones(output)
 
     def test_cpu_without_complete_ordered_root_location_does_not_count(self):
-        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\n'
+        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\n'
         for output in (prefix, prefix + b'Root located', prefix + b'Root located\r',
                        prefix + b'Not Root located\r\n', b'Root located\r\n' + prefix,
                        prefix.replace(b'CPU checked\r\n', b'Root located\r\nCPU checked\r\n')):
@@ -244,7 +262,7 @@ class BootHarnessTests(unittest.TestCase):
                     boot.check_boot_milestones(output)
 
     def test_root_location_without_complete_ordered_snapshot_does_not_count(self):
-        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\n'
+        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\n'
         for output in (prefix, prefix + b'Root read', prefix + b'Root read\r',
                        prefix + b'Not Root read\r\n', b'Root read\r\n' + prefix,
                        prefix.replace(b'Root located\r\n', b'Root read\r\nRoot located\r\n')):
@@ -265,7 +283,7 @@ class BootHarnessTests(unittest.TestCase):
             self.assertEqual(list(directory.glob('compile-*')), [])
 
     def test_root_snapshot_without_complete_table_closure_does_not_count(self):
-        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\nRoot read\r\n'
+        prefix = b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\nRoot read\r\n'
         for output in (prefix, prefix + b'Tables retained',
                        prefix + b'Tables retained\r',
                        prefix + b'Not Tables retained\n',
@@ -275,7 +293,7 @@ class BootHarnessTests(unittest.TestCase):
                     boot.check_boot_milestones(output)
 
     def test_retirement_and_mapping_oracles_are_ordered_and_complete(self):
-        prefix = b'Hello from Omega\nOwned 128 MiB\nBoot map ready\nKernel entered\nGOP ready\nFrames ready\nMemory split\nMemory checked\nMemory paired\nPage ready\nTables ready\nCPU checked\nRoot located\nRoot read\nTables retained\n'.replace(b'\n', b'\r\n')
+        prefix = b'Hello from Omega\nOwned 128 MiB\nBoot map ready\nKernel entered\nGOP ready\nFrames ready\nImage ready\nPolicy ready\nMemory split\nMemory checked\nMemory paired\nPage ready\nTables ready\nCPU checked\nRoot located\nRoot read\nTables retained\n'.replace(b'\n', b'\r\n')
         for suffix in (b'', b'Mapping retired', b'Mapping retired\r',
                        b'Mapping checked\nMapping retired\n',
                        b'Not Mapping retired\nMapping checked\n'):
@@ -290,7 +308,7 @@ class BootHarnessTests(unittest.TestCase):
 
     def test_descriptor_report_requires_completed_readback_and_restoration(self):
         prefix = (b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\n'
-                  b'Kernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\n'
+                  b'Kernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\n'
                   b'Memory paired\r\nPage ready\r\nTables ready\r\n'
                   b'CPU checked\r\nRoot located\r\nRoot read\r\n'
                   b'Tables retained\r\nMapping retired\r\nMapping checked\r\n')
@@ -305,7 +323,7 @@ class BootHarnessTests(unittest.TestCase):
 
     def test_task_state_report_requires_complete_ordered_cpu_readback(self):
         prefix = (b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\n'
-                  b'Kernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\n'
+                  b'Kernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\n'
                   b'Memory paired\r\nPage ready\r\nTables ready\r\n'
                   b'CPU checked\r\nRoot located\r\nRoot read\r\n'
                   b'Tables retained\r\nMapping retired\r\nMapping checked\r\n'
@@ -321,7 +339,7 @@ class BootHarnessTests(unittest.TestCase):
 
     def test_selector_report_requires_complete_ordered_readback(self):
         prefix = (b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\n'
-                  b'Kernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\n'
+                  b'Kernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\n'
                   b'Memory paired\r\nPage ready\r\nTables ready\r\n'
                   b'CPU checked\r\nRoot located\r\nRoot read\r\n'
                   b'Tables retained\r\nMapping retired\r\nMapping checked\r\n'
@@ -337,7 +355,7 @@ class BootHarnessTests(unittest.TestCase):
 
     def test_final_smoke_requires_exact_ordered_eight_wake_line(self):
         prefix = (b'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\n'
-                  b'Kernel entered\r\nGOP ready\r\nFrames ready\r\nMemory split\r\nMemory checked\r\n'
+                  b'Kernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\n'
                   b'Memory paired\r\nPage ready\r\nTables ready\r\n'
                   b'CPU checked\r\nRoot located\r\nRoot read\r\n'
                   b'Tables retained\r\nMapping retired\r\nMapping checked\r\n'
