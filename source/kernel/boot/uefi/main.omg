@@ -1,52 +1,102 @@
-use memory/profile.omg as boot_profile;
 // Expected output contains: Timer wakes 8
 // Required earlier output: Segments ready
-// Check the firmware table before using its services to discover and acquire
-// memory. After firmware exit, execution continues with the kernel memory
-// and descriptor-table checks selected by build.omg, then observes eight
-// advancing timer wakes while retaining its memory owners.
-use firmware/firmware.omg;
+//
+// Direct freestanding `uefi_x86_64::PhysicalEntry`: validates the incoming
+// System Table (`EfiSystemTable in FirmwareArrival`), runs the checked UEFI
+// boot sequence under the linear `EfiBootSession`, exits Boot Services, and
+// enters the kernel continuation directly after `BootServicesExited`.
 
-use {uefi}/uefi.omg;
-use {uefi}/boot_services.omg;
-use {uefi}/loaded_image.omg;
-use {omega}/language/core/extent.omg;
 use {omega}/language/core/assembly.omg;
-use {omega}/language/core/program_image.omg;
+use {omega}/language/core/code_segment.omg;
+use {omega}/language/core/data_segment.omg;
+use {omega}/language/core/extent.omg as core_extent;
 use {omega}/language/core/layout.omg;
+use {omega}/language/core/program_image.omg;
+use {omega}/language/core/static_interrupt.omg;
+use {omega}/language/core/task_register.omg;
+use {system}/targets/uefi_x86_64/handoff.omg as handoff;
+use {system}/targets/uefi_x86_64/session.omg as session;
+use {system}/targets/uefi_x86_64/tables.omg as tables;
+use {system}/targets/uefi_x86_64/table_views.omg as table_views;
+use {system}/uefi_x86_64_entry.omg as firmware_entry;
+use {system}/uefi_x86_64_handoff.omg as boot;
+use {system}/uefi_x86_64_integrity.omg as integrity;
+use {arch}/isa/x86_64/interrupts/segments.omg;
+use {arch}/isa/x86_64/interrupts/selectors.omg;
+use {arch}/isa/x86_64/interrupts/task_state.omg;
+use {bootstrap_interrupts}/context.omg as interrupt_context;
+use {bootstrap_interrupts}/registrar.omg;
+use {bootstrap_interrupts}/table.omg as interrupt_table;
+use firmware/firmware.omg;
+use firmware/services.omg as services;
+use lab/memory/mapping/activation.omg;
+use lab/memory/mapping/custody.omg;
+use lab/memory/mapping/firmware/root.omg;
+use memory/access/page_access.omg;
+use memory/access/region_access.omg;
+use memory/access/word_access.omg;
+use memory/profile.omg as boot_profile;
+use {boot_storage}/page_storage.omg;
+use {boot_storage}/region_storage.omg;
+use {boot_storage}/word_storage.omg;
 
-// Firmware arrival is selected explicitly by build.omg. The receiving UEFI
-// profile supplies the validity/lifetime of this exact incoming table borrow;
-// the declaration itself neither creates that borrow nor grants any Extent.
-public CathedralBootstrap satisfies |uefi|::UefiPhysicalEntry<|boot_profile|::BootMemory> {
-    machine enter<'firmware>(handle: |uefi|::EfiHandle in |uefi|::EfiHandle::LoadedApplication, table: @'firmware |uefi|::EfiSystemTable<'firmware>) -> |uefi|::EfiStatus
-    reaches |uefi|::SimpleTextOutput + |loaded_image|::LoadedImageAccess + |boot_services|::BootServices + |extent|::ExtentRootProvider + |extent|::ProgramStorageEntry + |program_image|::ProgramImage + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory> + |assembly|::PortIo + |assembly|::MachineControl
-    invokes |uefi|::SimpleTextOutput
-    invokes |loaded_image|::LoadedImageAccess
-    invokes |boot_services|::BootServices
-    invokes |extent|::ExtentRootProvider
-    invokes |extent|::ProgramStorageEntry
-    invokes |program_image|::ProgramImage
-    invokes |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
-    requires address::Bound == 18446744073709551616
+public machine efi_main(
+    session: |firmware_entry|::EfiBootSession in |session|::EfiBootSession::Active,
+    system_table: @|firmware_entry|::EfiSystemTable in |session|::FirmwareArrival
+) -> |firmware_entry|::EfiReturn in |session|::EfiReturn::PreExitReturn
+requires address::Bound == 18446744073709551616
+reaches |boot|::UefiBootServices + |program_image|::ProgramImage + |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl + |core_extent|::ExtentRootProvider + |core_extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
+invokes |table_views|::EfiSystemTableExtents
+invokes |services|::EfiLoadedImageExtents
+invokes |services|::UefiSimpleTextOutput
+invokes |services|::UefiHandleProtocol
+invokes |handoff|::EfiPostExitRamProvider
+invokes |handoff|::EfiPostExitRuntimeExtents
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+invokes |program_image|::ProgramImage
+invokes |core_extent|::ExtentRootProvider
+invokes |core_extent|::VacantContentTransfer
+invokes |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
+invokes |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory>
+invokes |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
+invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
+invokes |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
+invokes |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>
+invokes |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
+invokes |activation|::BootVirtualReservation
+invokes |activation|::BootTranslation
+invokes |segments|::SegmentTablePreparation
+invokes |task_state|::TaskStatePreparation
+invokes |task_register|::TaskRegisterControl
+invokes |selectors|::KernelSelectorPreparation
+invokes |code_segment|::CodeSegmentControl
+invokes |data_segment|::DataSegmentControl
+invokes |registrar|::BootstrapInterruptRegistrar
+invokes |static_interrupt|::StaticInterruptTableValidation<|interrupt_table|::BootstrapIdt, |interrupt_table|::table_policy>
+invokes |static_interrupt|::StaticInterruptWork<|interrupt_context|::BootstrapInterruptContext>
+crashes? Trap crashes? Abort
+terminates?
+{
+    transition |integrity|::validate_system_table(system_table as - |session|::FirmwareArrival, |services|::EFI_MIN_SUPPORTED_REVISION) &&
+               system_table.boot_services != 0u64 &&
+               system_table.console_out != 0u64 &&
+               system_table.runtime_services != 0u64 {
+        true -> boot(session, system_table),
+        _ -> |firmware_entry|::return_to_firmware(session, |boot|::EFI_INVALID_PARAMETER)
+    }
+
+    machine boot(
+        session: |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @|tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
+    requires address::Bound == 18446744073709551616 &&
+             system_table.boot_services != 0u64 &&
+             system_table.console_out != 0u64 &&
+             system_table.runtime_services != 0u64
     crashes? Trap crashes? Abort
     terminates?
     {
-        transition table.header.signature == |uefi|::EFI_SYSTEM_TABLE_SIGNATURE &&
-                   table.header.revision >= |uefi|::EFI_MIN_SUPPORTED_REVISION &&
-                   table.header.header_size >= |uefi|::EFI_SYSTEM_TABLE_REQUIRED_SIZE &&
-                   table.header.reserved == 0 {
-            true -> boot(handle, table),
-            _ -> (|uefi|::EFI_INVALID_PARAMETER)
-        }
-
-        machine boot<'firmware>(handle: |uefi|::EfiHandle in |uefi|::EfiHandle::LoadedApplication, table: @'firmware |uefi|::EfiSystemTable<'firmware>) -> |uefi|::EfiStatus
-        requires address::Bound == 18446744073709551616
-        crashes? Trap crashes? Abort
-        terminates?
-        {
-            let mutable context: |firmware|::Main;
-            |firmware|::run(@mutable context, handle, table)
-        }
+        mutable context: |firmware|::Main;
+        |firmware|::run(@mutable context, session, system_table)
     }
 }

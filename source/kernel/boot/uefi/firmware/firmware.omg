@@ -1,22 +1,43 @@
-use memory/profile.omg as boot_profile;
-// Cathedral's intended Omega boot sequence: greet, validate the memory map,
-// exit Boot Services, report over COM1, then transfer both admitted roots to
-// the Build-selected kernel entry. See README.md for the fresh-image oracle
-// and the separate provider assumptions behind those grants.
+// Cathedral's UEFI boot sequence over `uefi_x86_64::PhysicalEntry`,
+// domain-gated freestanding table views (`con_out`, `boot_services`,
+// `runtime_services`, `LoadedImage`), linear `EfiBootSession`, and
+// transaction-bound `EfiMemoryMapSnapshot`.
 
-use {boot_geometry}/address_geometry.omg;
-use {uefi}/uefi.omg;            // EfiHandle, EfiStatus, EFI_SUCCESS, EfiSystemTable, TextOutputProtocol, SimpleTextOutput
-use {uefi}/boot_services.omg;   // BootServices
-use {uefi}/loaded_image.omg;
-use firmware/ownership/ownership.omg;
-use {omega}/language/core/assembly.omg; // PortIo, MachineControl
-use {omega}/language/core/extent.omg as core_extent;   // ExtentRootProvider
-use {omega}/language/core/program_image.omg;
+use {omega}/language/core/assembly.omg;
+use {omega}/language/core/code_segment.omg;
+use {omega}/language/core/data_segment.omg;
+use {omega}/language/core/extent.omg as core_extent;
 use {omega}/language/core/layout.omg;
+use {omega}/language/core/program_image.omg;
+use {omega}/language/core/static_interrupt.omg;
+use {omega}/language/core/task_register.omg;
+use {system}/targets/uefi_x86_64/handoff.omg as handoff;
+use {system}/targets/uefi_x86_64/session.omg as session;
+use {system}/targets/uefi_x86_64/tables.omg as tables;
+use {system}/targets/uefi_x86_64/table_views.omg as table_views;
+use {system}/uefi_x86_64_entry.omg as firmware_entry;
+use {system}/uefi_x86_64_handoff.omg as boot;
+use {arch}/isa/x86_64/interrupts/segments.omg;
+use {arch}/isa/x86_64/interrupts/selectors.omg;
+use {arch}/isa/x86_64/interrupts/task_state.omg;
+use {bootstrap_interrupts}/context.omg as interrupt_context;
+use {bootstrap_interrupts}/registrar.omg;
+use {bootstrap_interrupts}/table.omg as interrupt_table;
+use firmware/ownership/ownership.omg;
+use firmware/services.omg as services;
+use lab/memory/mapping/activation.omg;
+use lab/memory/mapping/custody.omg;
+use lab/memory/mapping/firmware/root.omg;
+use memory/access/page_access.omg;
+use memory/access/region_access.omg;
+use memory/access/word_access.omg;
+use memory/profile.omg as boot_profile;
+use {boot_storage}/page_storage.omg;
+use {boot_storage}/region_storage.omg;
+use {boot_storage}/word_storage.omg;
 
-// Invocation-owned storage. Provider implementations are selected in build.omg;
-// firmware handles and table borrows stay explicit arguments. Neither this
-// record nor provider selection grants authority to a firmware occurrence.
+// Invocation-owned storage. Neither this record nor provider selection grants
+// authority to a firmware occurrence.
 data Main {
     msg:      [u16; 19];         // "Hello from Omega\r\n\0" as UTF-16 CHAR16 code units
     map_buf:  |ownership|::UefiMemoryMapStorage; // aligned bounded map backing, no authority
@@ -27,62 +48,129 @@ data Main {
     image_retained_start: u64;
 }
 
-// Ordinary checked boot logic, not a physical firmware entry declaration.
-// Selecting PE's subsystem alone cannot install this function or establish
-// the validity of table. The target adapter must supply those premises.
-machine run<'firmware>(context: @mutable Main, handle: |uefi|::EfiHandle in |uefi|::EfiHandle::LoadedApplication, table: @'firmware |uefi|::EfiSystemTable<'firmware>) -> |uefi|::EfiStatus
-reaches |uefi|::SimpleTextOutput + |loaded_image|::LoadedImageAccess + |boot_services|::BootServices + |core_extent|::ExtentRootProvider + |core_extent|::ProgramStorageEntry + |program_image|::ProgramImage + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory> + |assembly|::PortIo + |assembly|::MachineControl
-invokes |uefi|::SimpleTextOutput
-invokes |loaded_image|::LoadedImageAccess
-invokes |boot_services|::BootServices
-invokes |core_extent|::ExtentRootProvider
-invokes |core_extent|::ProgramStorageEntry
+machine run(
+    context: @mutable Main,
+    session: |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    system_table: @|tables|::EfiSystemTable in |session|::FirmwareArrival
+) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
+requires address::Bound == 18446744073709551616 &&
+         system_table.boot_services != 0u64 &&
+         system_table.console_out != 0u64 &&
+         system_table.runtime_services != 0u64
+reaches |boot|::UefiBootServices + |program_image|::ProgramImage + |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl + |core_extent|::ExtentRootProvider + |core_extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
+invokes |table_views|::EfiSystemTableExtents
+invokes |services|::EfiLoadedImageExtents
+invokes |services|::UefiSimpleTextOutput
+invokes |services|::UefiHandleProtocol
+invokes |handoff|::EfiPostExitRamProvider
+invokes |handoff|::EfiPostExitRuntimeExtents
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
 invokes |program_image|::ProgramImage
+invokes |core_extent|::ExtentRootProvider
+invokes |core_extent|::VacantContentTransfer
 invokes |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
-requires address::Bound == 18446744073709551616
+invokes |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory>
+invokes |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
+invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
+invokes |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
+invokes |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>
+invokes |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
+invokes |activation|::BootVirtualReservation
+invokes |activation|::BootTranslation
+invokes |segments|::SegmentTablePreparation
+invokes |task_state|::TaskStatePreparation
+invokes |task_register|::TaskRegisterControl
+invokes |selectors|::KernelSelectorPreparation
+invokes |code_segment|::CodeSegmentControl
+invokes |data_segment|::DataSegmentControl
+invokes |registrar|::BootstrapInterruptRegistrar
+invokes |static_interrupt|::StaticInterruptTableValidation<|interrupt_table|::BootstrapIdt, |interrupt_table|::table_policy>
+invokes |static_interrupt|::StaticInterruptWork<|interrupt_context|::BootstrapInterruptContext>
 crashes? Trap crashes? Abort
 terminates?
 {
     context.msg = utf16"Hello from Omega\r\n\0";
-    // Project con_out through a frame local (the reference-param deref), then
-    // dispatch OutputString(con_out, &msg) through the firmware's own vtable.
-    // This borrow must originate from the adapter's validated firmware input.
-    let con_out: @|uefi|::TextOutputProtocol = table.con_out;
-    let status: |uefi|::EfiStatus = |uefi|::SimpleTextOutput::output_string(con_out, @context.msg);
-    // A failed greeting must not silently proceed into irreversible handoff.
-    // Preserve the firmware status while Boot Services are still available.
-    transition status.code == 0 {
-        true -> discover_image(context, handle, table),
-        _ -> (status)
+    let status: u64 = |services|::write_greeting(@session, system_table, @context.msg);
+    transition status == |boot|::EFI_SUCCESS {
+        true -> check_runtime_and_boot_services(context, session, system_table),
+        _ -> |firmware_entry|::return_to_firmware(session, status),
     }
-    machine discover_image<'firmware>(context: @mutable Main, handle: |uefi|::EfiHandle in |uefi|::EfiHandle::LoadedApplication,
-                         table: @'firmware |uefi|::EfiSystemTable<'firmware>) -> |uefi|::EfiStatus
-    requires address::Bound == 18446744073709551616
+
+    machine check_runtime_and_boot_services(
+        context: @mutable Main,
+        session: |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @|tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
+    requires address::Bound == 18446744073709551616 &&
+             system_table.boot_services != 0u64 &&
+             system_table.runtime_services != 0u64
     crashes? Trap crashes? Abort
     terminates?
     {
-        let empty: |loaded_image|::EfiLoadedImage;
-        let mutable output: |loaded_image|::LoadedImageOutput = |loaded_image|::LoadedImageOutput { image: @empty };
-        let status: |uefi|::EfiStatus = |loaded_image|::LoadedImageAccess::discover(
-            table.boot_services, handle, @|loaded_image|::LOADED_IMAGE_PROTOCOL_GUID, @mutable output
-        );
-        context.image_base = output.image.image_base;
-        context.image_size = output.image.image_size;
-        context.image_retained_start = |address_geometry|::offset_of(|program_image|::ProgramImage::retained_suffix_start());
-        transition status.code == 0 {
-            true -> take_ownership(context, handle as - |uefi|::EfiHandle::LoadedApplication, table),
-            _ -> (status)
+        let rt_ok: bool = |services|::inspect_runtime_services(@session, system_table);
+        let bs_extent: |core_extent|::Extent in |core_extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent =
+            |table_views|::boot_services_extent(@session, system_table);
+        let bs_header_ok: bool = |services|::validate_boot_services_header(@bs_extent, system_table.header.revision);
+        transition rt_ok && bs_header_ok {
+            true -> run_boot_services_phase(context, session, system_table, bs_extent),
+            _ -> reject_boot_services_table(session, bs_extent),
         }
     }
 
-    machine take_ownership<'firmware>(context: @mutable Main, handle: |uefi|::EfiHandle, table: @'firmware |uefi|::EfiSystemTable<'firmware>) -> |uefi|::EfiStatus
-    requires address::Bound == 18446744073709551616
+    machine reject_boot_services_table(
+        session: |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        bs_extent: |core_extent|::Extent in |core_extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent
+    ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
     crashes? Trap crashes? Abort
     terminates?
     {
-        // Walk the memory map, exit Boot Services, obtain the first qualified
-        // Extent, then idle retaining it. The success route does not return.
-        |ownership|::own_machine(context, handle, table);
-        transition { _ -> (|uefi|::EFI_SUCCESS) }
+        |table_views|::EfiSystemTableExtents::release_boot_services_extent(bs_extent);
+        transition { _ -> halt_active(session) }
+    }
+
+    machine run_boot_services_phase(
+        context: @mutable Main,
+        session: |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @|tables|::EfiSystemTable in |session|::FirmwareArrival,
+        bs_extent: |core_extent|::Extent in |core_extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent
+    ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
+    requires address::Bound == 18446744073709551616 &&
+             system_table.runtime_services != 0u64
+    crashes? Trap crashes? Abort
+    terminates?
+    {
+        let phase: |ownership|::BootPhaseResult =
+            |ownership|::execute_boot_services(context, session, @bs_extent);
+        |table_views|::EfiSystemTableExtents::release_boot_services_extent(bs_extent);
+        transition phase {
+            |ownership|::BootPhaseResult::Exited { exited, snapshot, runtime, best_pages, best_index, geometry } ->
+                |ownership|::continue_after_exit(context, system_table, exited, snapshot, runtime, best_pages, best_index, geometry),
+            |ownership|::BootPhaseResult::EarlyReturn { session as active_session, status } ->
+                |firmware_entry|::return_to_firmware(active_session, status),
+            |ownership|::BootPhaseResult::ActivePark { session as active_session } ->
+                halt_active(active_session),
+            |ownership|::BootPhaseResult::RetryPark { session as retry_session } ->
+                halt_retry(retry_session),
+        }
+    }
+
+    machine halt_active(
+        session: |session|::EfiBootSession in |session|::EfiBootSession::Active
+    ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
+    crashes? Trap crashes? Abort
+    terminates?
+    {
+        asm { hlt }
+        transition { _ -> halt_active(session) }
+    }
+
+    machine halt_retry(
+        session: |session|::EfiBootSession in |handoff|::ExitRetry
+    ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
+    crashes? Trap crashes? Abort
+    terminates?
+    {
+        asm { hlt }
+        transition { _ -> halt_retry(session) }
     }
 }

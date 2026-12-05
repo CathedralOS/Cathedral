@@ -1,12 +1,96 @@
 # Omega UEFI boot qualification
 
-On the November 8 toolchain, Cathedral's Omega kernel built with reviewed Git
-dependencies, exited UEFI firmware, and woke ordinary kernel code eight times
-from timer interrupts. Two fresh QEMU/OVMF boots passed: one ran undisturbed,
-and the other checked eight real interrupt returns along with the retained
-tables, stacks, and context. This qualifies a single-CPU kernel boot milestone;
-scheduling, persistent kernel mappings, a desktop, SMP, and real hardware are
-still unfinished.
+Cathedral's pure-Omega UEFI kernel compiles directly onto `uefi_x86_64::PhysicalEntry`
+with domain-gated freestanding firmware table views, a three-state linear
+`EfiBootSession`, a transaction-bound `EfiMemoryMapSnapshot`, and a direct typed
+continuation into `|kernel_memory|::start`. Under real QEMU/OVMF, it exits UEFI
+firmware, retains its memory roots and post-exit handles, installs all 33
+exception and timer IDT entries, prints all 18 ordered boot milestones, and wakes
+ordinary kernel code eight times from hardware timer interrupts. This qualifies
+a single-CPU kernel boot milestone; scheduling, persistent kernel mappings, a
+desktop, SMP, and real hardware are still unfinished.
+
+## Direct `uefi_x86_64::PhysicalEntry` full kernel boot, 2026-12-05 UTC
+
+Omega `f922325d1485b47390f21e019fb7a97931f51724` (including
+`CathedralOS/Omega#9053` `FREESTANDING-TABLE-VIEWS`, `#9066`, `#9151`, `#9157`,
+and `#9169`) compiled the migrated 148-file [UEFI boot kernel](../../source/kernel/boot/uefi/build.omg)
+end-to-end in **99.702 seconds** (958 lowered machines, 34 emitted native bodies,
+28,938,125 Psi bytes) into a fresh **15,078,400-byte** x86-64 PE32+ EFI
+application (`BOOTX64.EFI`, SHA-256:
+`819fad0cd244239ca180d0ba4e6b6499825b0be9b5123509c9155c53b4b8002d`).
+
+`source/kernel/boot/uefi/` no longer uses `ProgramStorageEntry`, `UefiPhysicalEntry`,
+`ProgramEntry`, raw `MapKey`, or `'firmware` table borrows:
+
+- `|main|::efi_main` binds directly to `uefi_x86_64::PhysicalEntry`, receiving
+  `EfiBootSession in Active` and `@EfiSystemTable in FirmwareArrival`.
+- `firmware/services.omg` opens domain-gated `Extent in Granted` freestanding
+  table views via `|access|::view_extent` for `con_out`, `boot_services`
+  (validated through `EfiTableHeaderAccess` before calling Boot Services),
+  `runtime_services`, and `LoadedImage`, with `FunctionFieldBinding` provenance
+  verified in Native 01 binding.
+- `firmware/ownership/ownership.omg` drives the linear `EfiBootSession`
+  (`Active` -> optional single `ExitRetry` -> `BootServicesExited`) over a
+  transaction-bound `EfiMemoryMapSnapshot` (`Acquired` -> `Finalized`), verifies
+  `EfiPostExitSystemTable`, claims the selected physical RAM extent via
+  `claim_post_exit_ram_extent` (`CathedralPostExitRamProvider`), retains
+  `EfiRuntimeServicesSession in PhysicalMode` (with the one-shot linear
+  `set_virtual_address_map` phase boundary wired in `relocate_runtime_services`),
+  and directly calls `|kernel_memory|::start(image, initial_storage)`.
+- `TimerEventLoop::run` and `BootstrapInterruptRegistrar::install` declare
+  explicit `|assembly|::InterruptControl` reach for post-publication `sti; hlt`,
+  and `PicTimerAcknowledgement::complete` is crash-free.
+
+| Input or result | Size / identity or SHA-256 |
+| --- | --- |
+| Omega commit | `f922325d1485b47390f21e019fb7a97931f51724` |
+| Compiler executable (`omega.exe`) | 140,915,200 bytes · `dcb1303e77a24ac2c9e79368013dd13c588388591e6d8215abba0e730e176dbd` |
+| Canonical `terminal.psi` (vocab 143) | `de4941b32dd06ab41850ac48ada7a9583d8125fd5633fbabeef8543e30171f08` |
+| Semantic fingerprint (`MachineId(1)`, `OperationId(37)` in `MachineId(12)`) | `b9cf29484d476fff87b25617c0e8299a673337cf2c41033d57d87a73a6bdce3e` |
+| Reviewed `environment.md` | `ae6fd6e6c8408517fa3b1f9ffe916feabd46eb57430b37a6c652569b931396fe` |
+| Bootstrap condition (`OMGINST1`) | `75eed9e2689c8f787fc8ab07d721677998a3655d0f59c6dd8f8db7c125f5d7ed` |
+| Interrupt-delivery condition (`OMGINST1`) | `6d3b13379e7ffc9b6177452182af5aa98e93822ca1fec7298737e4c1227ad093` |
+| Fresh kernel `BOOTX64.EFI` | 15,078,400 bytes · `819fad0cd244239ca180d0ba4e6b6499825b0be9b5123509c9155c53b4b8002d` |
+| OVMF code (`edk2-x86_64-code.fd`) | 3,653,632 bytes · `33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a` |
+| QEMU emulator | `QEMU emulator version 11.0.50 (v11.0.0-12631-g54e84cdc7a)` (`q35`, `-smp 1`, TCG) |
+| Observed `serial.log` | 595 bytes · `14793ddd7c84194c4f9a6b7d441b52734a4233d64bfee4200946f753ce16c9c6` |
+| Fresh `--firmware-arrival` `BOOTX64.EFI` | 4,096 bytes · `c3c16ae333197abe42b373f2191988951fb4fb5006ba9cabe4274713e39583b3` |
+
+`python tools/boot-harness/run.py --smoke --timings --timeout 60` passed on the
+fresh image, observing all 18 ordered boot milestones and eight advancing timer
+wakes on COM1:
+
+```text
+BdsDxe: loading Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+Hello from Omega
+Owned 34 MiB
+Boot map ready
+Kernel entered
+Memory split
+Memory checked
+Memory paired
+Page ready
+Tables ready
+CPU checked
+Root located
+Root read
+Tables retained
+Mapping retired
+Mapping checked
+GDT checked
+TSS checked
+Segments ready
+........Timer wakes 8
+```
+
+On the same compiler (`f922325d1485b`):
+- `python tools/boot-harness/run.py --firmware-arrival --timeout 20` passed (`EFI_NOT_READY`).
+- All eight hosted boot policy fixtures (`python tools/boot-harness/policy_test.py`) passed both Psi (`Psi exit 0`) and native `windows_x86_64` execution.
+- `python -m unittest discover -s tools/boot-harness -p "test_*.py"` passed 25/25.
+- `python tools/source-layout/check.py` passed (`629 Omega and 43 Rust package edges`, down from 630 after removing the legacy `contracts/uefi/firmware` edge from `source/kernel/boot/uefi/build.omg`).
+- `cargo test -j 6 --locked` in `source-rs/` passed.
 
 ## Direct `uefi_x86_64::PhysicalEntry` on current Omega, 2026-12-04 UTC
 

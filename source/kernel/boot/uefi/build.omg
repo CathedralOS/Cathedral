@@ -7,6 +7,7 @@ use {boot_storage}/region_storage.omg;
 use lab/memory/inactive_builder.omg;
 use {omega}/build/dependency.omg;
 use {omega}/language/core/assembly.omg;
+use {omega}/language/core/external_binding.omg as native;
 use {omega}/language/core/interrupt.omg;
 use {omega}/language/core/extent.omg as core_extent;
 use {omega}/language/core/code_segment.omg;
@@ -14,11 +15,17 @@ use {omega}/language/core/data_segment.omg;
 use {omega}/language/core/task_register.omg;
 use {omega}/language/core/layout.omg;
 use {omega}/language/core/program_image.omg;
+use {omega}/language/core/reflect/reflect.omg as reflect;
+use {omega}/language/core/static_interrupt.omg;
+use {system}/targets/uefi_x86_64/handoff.omg as handoff;
+use {system}/targets/uefi_x86_64/tables.omg as tables;
+use {system}/targets/uefi_x86_64/table_views.omg as table_views;
+use {system}/uefi_x86_64_handoff.omg as boot;
 use memory/profile.omg;
 use lab/memory/mapping/firmware/root.omg;
 use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/activation.omg;
-use {uefi}/uefi.omg;
+use firmware/services.omg as services;
 use main.omg;
 use lab/memory/main.omg as kernel_memory;
 
@@ -28,59 +35,85 @@ use {arch}/isa/x86_64/interrupts/selectors.omg;
 use {arch}/isa/x86_64/interrupts/task_state.omg;
 use {bootstrap_interrupts}/registrar.omg;
 use {core_memory}/extent.omg;
-use {omega}/language/core/static_interrupt.omg;
-// Firmware starts in CathedralBootstrap. After leaving firmware services,
-// Cathedral passes the image and initial allocation to start, which
-// owns the local context used by the kernel continuation.
 
-machine build(builder: @mutable BuildPlan) {
+// Firmware starts directly in `|main|::efi_main` via `uefi_x86_64::PhysicalEntry`.
+// After validating firmware tables through domain-gated freestanding views and
+// completing `ExitBootServices` on the linear `EfiBootSession`, Cathedral enters
+// `|kernel_memory|::start(image, initial_storage)` directly.
+
+machine build<'selection>(builder: @mutable BuildPlan) {
     builder.product = BuildProduct::Application { name: "cathedral" };
-    let mutable boot_storage_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/storage" });
+
+    let system_dependency: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "system" });
+    let system_reach: [BoundaryServiceReference; 2] = [
+        Build::service::<|boot|::UefiBootServices>(builder),
+        Build::service::<|boot|::UefiRuntimeServices>(builder)
+    ];
+    _ = |dependency|::add(builder, system_dependency, @system_reach[..]);
+
+    mutable boot_storage_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/storage" });
     |dependency|::with_alias(@mutable boot_storage_dependency, "boot_storage");
     _ = Build::dependency(builder, boot_storage_dependency);
-    let mutable boot_geometry_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/geometry" });
+    mutable boot_geometry_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/geometry" });
     |dependency|::with_alias(@mutable boot_geometry_dependency, "boot_geometry");
     _ = Build::dependency(builder, boot_geometry_dependency);
-    let mutable paging_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/x86_64-paging" });
+    mutable paging_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/x86_64-paging" });
     |dependency|::with_alias(@mutable paging_dependency, "paging");
     _ = Build::dependency(builder, paging_dependency);
-    let mutable bootstrap_interrupts_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "interrupts" });
+    mutable bootstrap_interrupts_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "interrupts" });
     |dependency|::with_alias(@mutable bootstrap_interrupts_dependency, "bootstrap_interrupts");
-    let interrupts_reach: [BoundaryServiceReference; 2] = [
+    let interrupts_reach: [BoundaryServiceReference; 3] = [
         Build::service::<|assembly|::MachineControl>(builder),
-        Build::service::<|assembly|::PortIo>(builder)
+        Build::service::<|assembly|::PortIo>(builder),
+        Build::service::<|assembly|::InterruptControl>(builder)
     ];
     _ = |dependency|::add(builder, bootstrap_interrupts_dependency, @interrupts_reach[..]);
     Build::select_provider::<|registrar|::BootstrapInterruptRegistrar, |registrar|::CheckedBootstrapInterruptRegistrar>(builder, uefi_x86_64);
     Build::select_representation::<|interrupt|::InterruptAcknowledgement, |entry|::CathedralAcknowledgementRepresentation>(builder);
     Build::select_representation::<|static_interrupt|::StaticInterruptCompletionPermit, |static_interrupt|::StaticInterruptCompletionPermitRepresentation>(builder);
-    // Load the firmware interfaces, kernel memory operations and allocator
-    // used to acquire memory and keep it owned after the firmware handoff.
-    let mutable uefi_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../contracts/uefi/firmware" });
-    |dependency|::with_alias(@mutable uefi_dependency, "uefi");
-    _ = Build::dependency(builder, uefi_dependency);
-    let mutable uefi_memory_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../contracts/uefi/memory" });
+
+    mutable uefi_memory_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../contracts/uefi/memory" });
     |dependency|::with_alias(@mutable uefi_memory_dependency, "uefi_memory");
     _ = Build::dependency(builder, uefi_memory_dependency);
-    let mutable core_memory_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../core/memory" });
+    mutable core_memory_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../core/memory" });
     |dependency|::with_alias(@mutable core_memory_dependency, "core_memory");
     _ = Build::dependency(builder, core_memory_dependency);
-    let mutable facts_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../platform/drivers/facts" });
+    mutable facts_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../platform/drivers/facts" });
     |dependency|::with_alias(@mutable facts_dependency, "facts");
     _ = Build::dependency(builder, facts_dependency);
-    let mutable arch_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../arch" });
+    mutable arch_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../arch" });
     |dependency|::with_alias(@mutable arch_dependency, "arch");
     let arch_reach: [BoundaryServiceReference; 2] = [
         Build::service::<|assembly|::MachineControl>(builder),
         Build::service::<|assembly|::PortIo>(builder)
     ];
     _ = |dependency|::add(builder, arch_dependency, @arch_reach[..]);
-    let mutable memory_map_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "firmware/memory_map" });
+    mutable memory_map_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "firmware/memory_map" });
     |dependency|::with_alias(@mutable memory_map_dependency, "memory_map");
     _ = Build::dependency(builder, memory_map_dependency);
-    let mutable alloc_dependency: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "allocation_bump" });
+    mutable alloc_dependency: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "allocation_bump" });
     |dependency|::with_alias(@mutable alloc_dependency, "alloc");
     _ = Build::dependency(builder, alloc_dependency);
+
+    // UEFI freestanding table views, post-exit RAM grants, and Runtime Services
+    Build::select_provider::<|table_views|::EfiSystemTableExtents, |services|::CathedralSystemTableExtents>(builder, uefi_x86_64);
+    Build::select_provider::<|layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>, |table_views|::EfiFirmwareTableProfileSupply>(builder, uefi_x86_64);
+    Build::select_provider::<|services|::EfiLoadedImageExtents, |services|::CathedralLoadedImageExtents>(builder, uefi_x86_64);
+    Build::select_provider::<|handoff|::EfiPostExitRamProvider, |services|::CathedralPostExitRamProvider>(builder, uefi_x86_64);
+    Build::select_provider::<|handoff|::EfiPostExitRuntimeExtents, |services|::CathedralPostExitRuntimeExtents>(builder, uefi_x86_64);
+
+    let output_string: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|services|::UefiSimpleTextOutput::output_string::console),
+        field: |reflect|::field(|tables|::EfiTextOutputProtocolFields::output_string),
+    };
+    Build::bind_native::<|services|::UefiSimpleTextOutput::output_string>(builder, uefi_x86_64, output_string);
+
+    let handle_protocol: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|services|::UefiHandleProtocol::handle_protocol::this),
+        field: |reflect|::field(|tables|::EfiBootServicesFields::handle_protocol),
+    };
+    Build::bind_native::<|services|::UefiHandleProtocol::handle_protocol>(builder, uefi_x86_64, handle_protocol);
+
     Build::accept_boundary::<|extent|::CathedralExtentRootProvider>(builder);
     Build::select_provider::<|core_extent|::ExtentRootProvider, |extent|::CathedralExtentRootProvider>(builder, uefi_x86_64);
     Build::accept_boundary::<|kernel_memory|::BootVacantStorageProvider>(builder);
@@ -125,10 +158,8 @@ machine build(builder: @mutable BuildPlan) {
         |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
         |layout|::NativeAccess<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion, |region_storage|::MappingRegionStorage, |profile|::BootMemory>
     >(builder, uefi_x86_64);
-    Build::select_provider::<|core_extent|::ProgramStorageEntry, |core_extent|::ProgramStorageEntryNativeProvider>(builder, uefi_x86_64);
     Build::select_provider::<|program_image|::ProgramImage, |program_image|::ProgramImageNativeProvider>(builder, uefi_x86_64);
-    Build::select_provider::<|uefi|::UefiPhysicalEntry<|profile|::BootMemory>, |main|::CathedralBootstrap>(builder, uefi_x86_64);
-    Build::bind(builder, uefi_x86_64::ProgramEntry, |kernel_memory|::start);
+    Build::bind(builder, uefi_x86_64::PhysicalEntry, |main|::efi_main);
 
     builder.subsystem    = Subsystem::EfiApplication;   // import-free PE32+ firmware loads directly
 }

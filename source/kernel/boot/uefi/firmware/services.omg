@@ -1,0 +1,861 @@
+// Freestanding UEFI table-view providers, protocol FunctionFieldBinding
+// surfaces (`SimpleTextOutput`, `HandleProtocol` -> `LoadedImage`), post-exit
+// RAM grant provider, and physical-mode Runtime Services survival up to
+// one-shot `SetVirtualAddressMap`.
+//
+// Raw pointer fields in `EfiSystemTable` stay inert `u64` values; every
+// firmware table (`console_out`, `boot_services`, `runtime_services`,
+// `LoadedImage`, and finalized memory-map descriptors) is projected through a
+// domain-gated `Extent in Granted` and `|access|::view_extent`.
+
+use {omega}/language/core/access/access.omg as access;
+use {omega}/language/core/c_layout.omg as c_layout;
+use {omega}/language/core/extent.omg as extent;
+use {omega}/language/core/layout.omg as layout;
+use {omega}/language/core/reflect/reflect.omg as reflect;
+use {system}/calling.omg as abi;
+use {system}/targets/uefi_x86_64/calling.omg as uefi_calling;
+use {system}/targets/uefi_x86_64/handoff.omg as handoff;
+use {system}/targets/uefi_x86_64/session.omg as session;
+use {system}/targets/uefi_x86_64/tables.omg as tables;
+use {system}/targets/uefi_x86_64/table_views.omg as table_views;
+use {system}/uefi_x86_64_handoff.omg as boot;
+
+public const EFI_BOOT_SERVICES_SIGNATURE: u64 = 0x5652_4553_544F_4F42;
+public const EFI_BOOT_SERVICES_REQUIRED_SIZE: u32 = 240;
+public const EFI_MIN_SUPPORTED_REVISION: u32 = 0x0002_0000;
+public const EFI_LOADED_IMAGE_TABLE_BYTES: u64 = 96;
+public const EFI_MEMORY_DESCRIPTOR_BYTES: u64 = 40;
+const MAX_RAM_PAGE_COUNT: u64 = 4503599627370495;
+
+// --- UEFI GUID for EFI_LOADED_IMAGE_PROTOCOL -------------------------------
+
+public data EfiGuid [copy] {
+    data1: u32;
+    data2: u16;
+    data3: u16;
+    data4: [u8; 8];
+}
+
+public domain EfiGuid::LoadedImageGuid
+requires self.data1 == 0x5b1b31a1 && self.data2 == 0x9562 &&
+         self.data3 == 0x11d2 && self.data4[0] == 0x8e &&
+         self.data4[1] == 0x3f && self.data4[2] == 0 &&
+         self.data4[3] == 0xa0 && self.data4[4] == 0xc9 &&
+         self.data4[5] == 0x69 && self.data4[6] == 0x72 &&
+         self.data4[7] == 0x3b;
+
+public const LOADED_IMAGE_PROTOCOL_GUID: EfiGuid = EfiGuid {
+    data1: 0x5b1b31a1,
+    data2: 0x9562,
+    data3: 0x11d2,
+    data4: [0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
+
+// --- Protocol calling policy (PassAll receiver in RCX, arg1 in RDX) --------
+
+machine uefi_register_place(register: |abi|::MachineRegister) -> |abi|::ValuePlacement {
+    mutable place: |abi|::ValuePlacement;
+    place.shape = |abi|::AbiValueShape {
+        class: |abi|::AbiValueClass::Integer,
+        byte_size: 8,
+        alignment: 8,
+    };
+    place.location_count = 1;
+    place.locations[0] = |abi|::ValueLocation::Register {
+        register: register,
+        value_byte_offset: 0,
+        byte_size: 8,
+    };
+    place
+}
+
+public UefiProtocolReceiverCalling satisfies |abi|::CallingPolicy {
+    machine plan(signature: |abi|::BoundarySignature) -> |abi|::BoundaryPlanResult {
+        mutable plan: |abi|::BoundaryEntryPlan;
+        plan.call.stack_alignment = 16;
+        plan.call.shadow_bytes = 32;
+        plan.call.entry_control = |abi|::EntryControl::CallReturn;
+        plan.call.ordinary_clobbers.register_count = 13;
+        plan.call.ordinary_clobbers.registers[0] = |abi|::MachineRegister::X86Rax;
+        plan.call.ordinary_clobbers.registers[1] = |abi|::MachineRegister::X86Rcx;
+        plan.call.ordinary_clobbers.registers[2] = |abi|::MachineRegister::X86Rdx;
+        plan.call.ordinary_clobbers.registers[3] = |abi|::MachineRegister::X86R8;
+        plan.call.ordinary_clobbers.registers[4] = |abi|::MachineRegister::X86R9;
+        plan.call.ordinary_clobbers.registers[5] = |abi|::MachineRegister::X86R10;
+        plan.call.ordinary_clobbers.registers[6] = |abi|::MachineRegister::X86R11;
+        plan.call.ordinary_clobbers.registers[7] = |abi|::MachineRegister::X86Xmm { index: 0 };
+        plan.call.ordinary_clobbers.registers[8] = |abi|::MachineRegister::X86Xmm { index: 1 };
+        plan.call.ordinary_clobbers.registers[9] = |abi|::MachineRegister::X86Xmm { index: 2 };
+        plan.call.ordinary_clobbers.registers[10] = |abi|::MachineRegister::X86Xmm { index: 3 };
+        plan.call.ordinary_clobbers.registers[11] = |abi|::MachineRegister::X86Xmm { index: 4 };
+        plan.call.ordinary_clobbers.registers[12] = |abi|::MachineRegister::X86Xmm { index: 5 };
+        plan.state.initial_regime = |abi|::MachineRegime::X86Long64;
+        plan.state.permitted_transitive_use.general_registers = true;
+        plan.state.permitted_transitive_use.vector_registers = true;
+        plan.state.permitted_transitive_use.flags = true;
+        plan.state.permitted_transitive_use.instruction_pointer = true;
+        plan.state.permitted_transitive_use.stack_pointer = true;
+        plan.state.permitted_transitive_use.control_state = true;
+        plan.state.stack = |abi|::EntryStack::ProviderSelected;
+        plan.state.preemption = |abi|::Preemption::NotApplicable;
+        let accepted: bool = receiver_signature(@signature, @mutable plan);
+        transition accepted {
+            true -> |abi|::BoundaryPlanResult::Accepted { plan: plan },
+            _ -> |abi|::BoundaryPlanResult::Rejected { reason: |abi|::CallingPolicyRejection {
+                reason: "expected UEFI protocol receiver borrow, one reference argument, and u64 EFI_STATUS result" as + |abi|::Utf8
+            } }
+        }
+    }
+}
+
+machine receiver_signature(
+    signature: @|abi|::BoundarySignature,
+    plan: @mutable |abi|::BoundaryEntryPlan
+) -> bool {
+    transition signature.parameter_count == 2
+        && signature.native_parameter_count == 2
+        && signature.has_result
+        && signature.callback_binder_count == 0
+        && signature.callback_demand_count == 0 {
+        true -> check_shapes(signature, plan, signature.parameters[0], signature.parameters[1], signature.result),
+        _ -> false
+    }
+
+    machine check_shapes(
+        signature: @|abi|::BoundarySignature,
+        plan: @mutable |abi|::BoundaryEntryPlan,
+        p0: u64,
+        p1: u64,
+        res: u64
+    ) -> bool {
+        transition p0 < signature.shape_count && p0 < 256
+            && p1 < signature.shape_count && p1 < 256
+            && res < signature.shape_count && res < 256 {
+            true -> check_types(plan, @signature.shapes[p0], @signature.shapes[p1], @signature.shapes[res]),
+            _ -> false
+        }
+    }
+
+    machine check_types(
+        plan: @mutable |abi|::BoundaryEntryPlan,
+        s0: @|abi|::ValueShape,
+        s1: @|abi|::ValueShape,
+        sr: @|abi|::ValueShape
+    ) -> bool {
+        let p0_ok: bool = match s0.class { |abi|::ValueClass::Reference -> s0.byte_size == 8 && s0.alignment == 8, _ -> false };
+        let p1_ok: bool = match s1.class { |abi|::ValueClass::Reference -> s1.byte_size == 8 && s1.alignment == 8, _ -> false };
+        let res_ok: bool = match sr.class { |abi|::ValueClass::Integer -> sr.byte_size == 8 && sr.alignment == 8, _ -> false };
+        transition p0_ok && p1_ok && res_ok {
+            true -> fill(plan),
+            _ -> false
+        }
+    }
+
+    machine fill(plan: @mutable |abi|::BoundaryEntryPlan) -> bool {
+        plan.table_arguments = |abi|::TableArguments::PassAll;
+        plan.call.parameter_count = 2;
+        plan.call.parameters[0] = uefi_register_place(|abi|::MachineRegister::X86Rcx);
+        plan.call.parameters[1] = uefi_register_place(|abi|::MachineRegister::X86Rdx);
+        plan.call.has_result = true;
+        plan.call.result = uefi_register_place(|abi|::MachineRegister::X86Rax);
+        true
+    }
+}
+
+// --- Provenance-checked FunctionFieldBinding boundaries --------------------
+
+public boundary trait UefiSimpleTextOutput: |abi|::Calling<UefiProtocolReceiverCalling> {
+    machine output_string(
+        console: @|tables|::EfiTextOutputProtocol in |table_views|::EfiTextOutputFirmwareTable & |table_views|::EfiTextOutputTableProvenance,
+        string: @[u16; 19]
+    ) -> u64
+        reaches |boot|::UefiBootServices
+        stack 4096 bytes;
+}
+
+public boundary trait UefiHandleProtocol: |abi|::Calling<|uefi_calling|::UefiBootServicesCalling> {
+    machine handle_protocol(
+        this: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+        handle: u64,
+        protocol: @EfiGuid,
+        interface_out: @mutable u64
+    ) -> u64
+        requires protocol in EfiGuid::LoadedImageGuid
+        reaches |boot|::UefiBootServices
+        stack 4096 bytes;
+}
+
+// --- Read-only access helpers ----------------------------------------------
+
+machine readonly_field<'text>(field: |reflect|::FieldInfo<'text>) -> |layout|::AccessFieldEntry<'text>
+reaches none {
+    |layout|::AccessFieldEntry {
+        field: field,
+        access: |layout|::FieldAccess::Stable {
+            read: true,
+            take: false,
+            write: false,
+            swap: false,
+            exposure: |layout|::Exposure::Exported,
+        },
+    }
+}
+
+// --- EFI_TABLE_HEADER read-only view for Boot Services admission -----------
+
+public EfiTableHeaderAccess satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
+    reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readonly_field(|reflect|::field(|tables|::EfiTableHeader::signature));
+        plan.fields[1] = readonly_field(|reflect|::field(|tables|::EfiTableHeader::revision));
+        plan.fields[2] = readonly_field(|reflect|::field(|tables|::EfiTableHeader::header_size));
+        plan.fields[3] = readonly_field(|reflect|::field(|tables|::EfiTableHeader::crc32));
+        plan.fields[4] = readonly_field(|reflect|::field(|tables|::EfiTableHeader::reserved));
+        plan.field_count = 5;
+        plan
+    }
+}
+
+public domain |tables|::EfiTableHeader::EfiTableHeaderReadable access EfiTableHeaderAccess;
+
+public machine validate_boot_services_header(
+    bs_extent: @|extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent,
+    expected_revision: u32
+) -> bool
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+{
+    transition |access|::view_extent::<
+        |c_layout|::CLayout<|tables|::EfiTableHeader> in EfiTableHeaderReadable,
+        |table_views|::EfiFirmwareTableRole
+    >(bs_extent as = |extent|::Extent::Granted - |table_views|::EfiBootServicesTableExtent) {
+        |layout|::AccessOutcome::Ready { view } ->
+            (view.signature == EFI_BOOT_SERVICES_SIGNATURE
+                && view.revision == expected_revision
+                && view.header_size >= EFI_BOOT_SERVICES_REQUIRED_SIZE
+                && view.reserved == 0u32),
+        |layout|::AccessOutcome::Rejected { returned, reason } -> (false),
+    }
+}
+
+// --- EFI_LOADED_IMAGE_PROTOCOL freestanding table view ---------------------
+
+public domain |extent|::Extent::EfiLoadedImageTableExtent
+access |layout|::IssuedBy<|reflect|::callable(EfiLoadedImageExtents::loaded_image_extent)>;
+
+public boundary trait EfiLoadedImageExtents {
+    machine loaded_image_extent<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        interface_ptr: u64
+    ) -> |extent|::Extent
+        requires interface_ptr != 0u64
+        ensures
+            result in |extent|::Extent::Granted & EfiLoadedImageTableExtent,
+            embed(result.base) == embed(interface_ptr),
+            result.length >= EFI_LOADED_IMAGE_TABLE_BYTES
+        reaches none
+        crashes? Trap crashes? Abort;
+
+    machine release_loaded_image_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & EfiLoadedImageTableExtent
+    ) reaches none;
+}
+
+public machine loaded_image_extent<'s>(
+    session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    interface_ptr: u64
+) -> |extent|::Extent in |extent|::Extent::Granted & EfiLoadedImageTableExtent
+requires interface_ptr != 0u64
+ensures
+    embed(result.base) == embed(interface_ptr),
+    result.length >= EFI_LOADED_IMAGE_TABLE_BYTES
+reaches none
+invokes EfiLoadedImageExtents
+crashes? Trap crashes? Abort
+{
+    EfiLoadedImageExtents::loaded_image_extent(session, interface_ptr)
+        as + |extent|::Extent::Granted + EfiLoadedImageTableExtent
+}
+
+public EfiLoadedImageTableAccess satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
+    reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::revision));
+        plan.fields[1] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::parent_handle));
+        plan.fields[2] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::system_table));
+        plan.fields[3] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::device_handle));
+        plan.fields[4] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::file_path));
+        plan.fields[5] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::reserved));
+        plan.fields[6] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::load_options_size));
+        plan.fields[7] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::load_options));
+        plan.fields[8] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::image_base));
+        plan.fields[9] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::image_size));
+        plan.fields[10] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::image_code_type));
+        plan.fields[11] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::image_data_type));
+        plan.fields[12] = readonly_field(|reflect|::field(|tables|::EfiLoadedImage::unload));
+        plan.field_count = 13;
+        plan
+    }
+}
+
+public domain |tables|::EfiLoadedImage::EfiLoadedImageFirmwareTable access EfiLoadedImageTableAccess;
+
+public machine view_loaded_image_table<'storage>(
+    storage: @'storage |extent|::Extent in |extent|::Extent::Granted & EfiLoadedImageTableExtent
+) -> |layout|::AccessOutcome<
+    @'storage |tables|::EfiLoadedImageTable in EfiLoadedImageFirmwareTable,
+    |layout|::AccessBorrowReturn,
+    |layout|::AccessInitializationFailure
+>
+{
+    |access|::view_extent::<
+        |tables|::EfiLoadedImageTable in EfiLoadedImageFirmwareTable,
+        |table_views|::EfiFirmwareTableRole
+    >(storage as = |extent|::Extent::Granted - EfiLoadedImageTableExtent)
+}
+
+public data LoadedImageGeometry [copy] {
+    ok: bool;
+    status: u64;
+    image_base: u64;
+    image_size: u64;
+}
+
+public machine discover_loaded_image<'s, 'b>(
+    session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    bs: @'b |tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance
+) -> LoadedImageGeometry
+reaches |boot|::UefiBootServices
+invokes UefiHandleProtocol
+invokes EfiLoadedImageExtents
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+crashes? Trap crashes? Abort
+{
+    mutable interface_ptr: u64 = 0u64;
+    let status: u64 = UefiHandleProtocol::handle_protocol(
+        bs,
+        session.image_handle,
+        @LOADED_IMAGE_PROTOCOL_GUID,
+        @mutable interface_ptr
+    );
+    transition status == |boot|::EFI_SUCCESS && interface_ptr != 0u64 {
+        true -> inspect_loaded_image(session, interface_ptr),
+        _ -> (LoadedImageGeometry {
+            ok: false,
+            status: status,
+            image_base: 0u64,
+            image_size: 0u64,
+        })
+    }
+
+    machine inspect_loaded_image<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        interface_ptr: u64
+    ) -> LoadedImageGeometry
+    requires interface_ptr != 0u64
+    crashes? Trap crashes? Abort
+    {
+        let li_extent: |extent|::Extent in |extent|::Extent::Granted & EfiLoadedImageTableExtent =
+            loaded_image_extent(session, interface_ptr);
+        let geometry: LoadedImageGeometry = read_fields(@li_extent);
+        EfiLoadedImageExtents::release_loaded_image_extent(li_extent);
+        geometry
+    }
+
+    machine read_fields(
+        li_extent: @|extent|::Extent in |extent|::Extent::Granted & EfiLoadedImageTableExtent
+    ) -> LoadedImageGeometry {
+        transition view_loaded_image_table(li_extent) {
+            |layout|::AccessOutcome::Ready { view } -> (LoadedImageGeometry {
+                ok: true,
+                status: |boot|::EFI_SUCCESS,
+                image_base: view.image_base,
+                image_size: view.image_size,
+            }),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> (LoadedImageGeometry {
+                ok: false,
+                status: |boot|::EFI_INVALID_PARAMETER,
+                image_base: 0u64,
+                image_size: 0u64,
+            }),
+        }
+    }
+}
+
+// --- EFI_MEMORY_DESCRIPTOR read-only view for post-exit RAM grants ---------
+
+public data EfiMemoryDescriptorFields {
+    kind: u32;
+    physical_start: u64;
+    virtual_start: u64;
+    number_of_pages: u64;
+    attribute: u64;
+}
+
+public EfiMemoryDescriptorLayout satisfies |layout|::FixedLayout<EfiMemoryDescriptorFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        entries[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        entries[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 16 } };
+        entries[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 24 } };
+        entries[4] = |layout|::FieldEntry { key: schema.fields[4].key, representation: |layout|::FieldPlan::At { offset: 32 } };
+        |layout|::LayoutPlan { entries: entries, entry_count: 5, size_fixed: 40, size_is_dynamic: false, align: 8 }
+    }
+}
+
+public data EfiMemoryDescriptorStorage = |layout|::LayoutStorage<EfiMemoryDescriptorFields, EfiMemoryDescriptorLayout>;
+
+public EfiMemoryDescriptorAccess satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
+    reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readonly_field(|reflect|::field(EfiMemoryDescriptorFields::kind));
+        plan.fields[1] = readonly_field(|reflect|::field(EfiMemoryDescriptorFields::physical_start));
+        plan.fields[2] = readonly_field(|reflect|::field(EfiMemoryDescriptorFields::virtual_start));
+        plan.fields[3] = readonly_field(|reflect|::field(EfiMemoryDescriptorFields::number_of_pages));
+        plan.fields[4] = readonly_field(|reflect|::field(EfiMemoryDescriptorFields::attribute));
+        plan.field_count = 5;
+        plan
+    }
+}
+
+public domain EfiMemoryDescriptorFields::EfiMemoryDescriptorReadable access EfiMemoryDescriptorAccess;
+
+data DecodedRamRange [copy] {
+    valid: bool;
+    physical_start: u64;
+    number_of_pages: u64;
+}
+
+// --- Selected providers for system UEFI table-view and post-exit traits ----
+
+public CathedralSystemTableExtents satisfies |table_views|::EfiSystemTableExtents {
+    machine boot_services_extent<'s, 'st>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |extent|::Extent
+        requires system_table.boot_services != 0u64
+        ensures
+            result in |extent|::Extent::Granted,
+            embed(result.base) == embed(system_table.boot_services),
+            result.length >= |tables|::EFI_BOOT_SERVICES_TABLE_BYTES
+        reaches none
+        crashes? Trap crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let ptr: u64 = system_table.boot_services;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: expected_base,
+                length: |tables|::EFI_BOOT_SERVICES_TABLE_BYTES,
+            });
+        match granted.base == expected_base && granted.length >= |tables|::EFI_BOOT_SERVICES_TABLE_BYTES {
+            true -> granted,
+            false -> bad(granted),
+        }
+        machine bad(granted: |extent|::Extent) -> |extent|::Extent
+        crashes Trap {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine console_out_extent<'s, 'st>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |extent|::Extent
+        requires system_table.console_out != 0u64
+        ensures
+            result in |extent|::Extent::Granted,
+            embed(result.base) == embed(system_table.console_out),
+            result.length >= |tables|::EFI_TEXT_OUTPUT_PROTOCOL_BYTES
+        reaches none
+        crashes? Trap crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let ptr: u64 = system_table.console_out;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: expected_base,
+                length: |tables|::EFI_TEXT_OUTPUT_PROTOCOL_BYTES,
+            });
+        match granted.base == expected_base && granted.length >= |tables|::EFI_TEXT_OUTPUT_PROTOCOL_BYTES {
+            true -> granted,
+            false -> bad(granted),
+        }
+        machine bad(granted: |extent|::Extent) -> |extent|::Extent
+        crashes Trap {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine runtime_services_extent<'s, 'st>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |extent|::Extent
+        requires system_table.runtime_services != 0u64
+        ensures
+            result in |extent|::Extent::Granted,
+            embed(result.base) == embed(system_table.runtime_services),
+            result.length >= |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES
+        reaches none
+        crashes? Trap crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let ptr: u64 = system_table.runtime_services;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: expected_base,
+                length: |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES,
+            });
+        match granted.base == expected_base && granted.length >= |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES {
+            true -> granted,
+            false -> bad(granted),
+        }
+        machine bad(granted: |extent|::Extent) -> |extent|::Extent
+        crashes Trap {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine release_boot_services_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent
+    ) reaches none {
+        let raw: |extent|::Extent =
+            storage as - |extent|::Extent::Granted - |table_views|::EfiBootServicesTableExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+
+    machine release_console_out_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiConsoleOutTableExtent
+    ) reaches none {
+        let raw: |extent|::Extent =
+            storage as - |extent|::Extent::Granted - |table_views|::EfiConsoleOutTableExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+
+    machine release_runtime_services_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiRuntimeServicesTableExtent
+    ) reaches none {
+        let raw: |extent|::Extent =
+            storage as - |extent|::Extent::Granted - |table_views|::EfiRuntimeServicesTableExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+}
+
+public CathedralLoadedImageExtents satisfies EfiLoadedImageExtents {
+    machine loaded_image_extent<'s>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        interface_ptr: u64
+    ) -> |extent|::Extent
+        requires interface_ptr != 0u64
+        ensures
+            result in |extent|::Extent::Granted,
+            embed(result.base) == embed(interface_ptr),
+            result.length >= EFI_LOADED_IMAGE_TABLE_BYTES
+        reaches none
+        crashes? Trap crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let expected_base: address = interface_ptr as address;
+        let granted: |extent|::Extent =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: expected_base,
+                length: EFI_LOADED_IMAGE_TABLE_BYTES,
+            });
+        match granted.base == expected_base && granted.length >= EFI_LOADED_IMAGE_TABLE_BYTES {
+            true -> granted,
+            false -> bad(granted),
+        }
+        machine bad(granted: |extent|::Extent) -> |extent|::Extent
+        crashes Trap {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine release_loaded_image_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & EfiLoadedImageTableExtent
+    ) reaches none {
+        let raw: |extent|::Extent =
+            storage as - |extent|::Extent::Granted - EfiLoadedImageTableExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+}
+
+machine decode_snapshot_descriptor<'m>(
+    snapshot: @'m |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Finalized,
+    descriptor_index: u64
+) -> DecodedRamRange
+requires descriptor_index < snapshot.map_size / snapshot.descriptor_size
+reaches none
+crashes? Trap crashes? Abort
+{
+    let offset: u64 = |handoff|::memory_map_descriptor_offset(snapshot, descriptor_index);
+    let buf_base: u64 = snapshot.buffer_base as u64;
+    transition offset <= snapshot.map_size && snapshot.map_size - offset >= EFI_MEMORY_DESCRIPTOR_BYTES
+        && buf_base <= 18446744073709551615u64 - offset {
+        true -> read_at(buf_base + offset),
+        _ -> (DecodedRamRange { valid: false, physical_start: 0u64, number_of_pages: 0u64 }),
+    }
+
+    machine read_at(desc_addr: u64) -> DecodedRamRange
+    crashes? Trap crashes? Abort
+    {
+        let desc_extent: |extent|::Extent in |extent|::Extent::Granted =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: desc_addr as address,
+                length: EFI_MEMORY_DESCRIPTOR_BYTES,
+            }) as + |extent|::Extent::Granted;
+        let decoded: DecodedRamRange = decode_descriptor(@desc_extent);
+        let raw_desc: |extent|::Extent = desc_extent as - |extent|::Extent::Granted;
+        let { base, length } = raw_desc;
+        let _b: address = base;
+        let _l: u64 = length;
+        decoded
+    }
+
+    machine decode_descriptor(
+        desc_extent: @|extent|::Extent in |extent|::Extent::Granted
+    ) -> DecodedRamRange {
+        transition |access|::view_extent::<
+            EfiMemoryDescriptorStorage in EfiMemoryDescriptorReadable,
+            |table_views|::EfiFirmwareTableRole
+        >(desc_extent) {
+            |layout|::AccessOutcome::Ready { view } -> (DecodedRamRange {
+                valid: true,
+                physical_start: view.physical_start,
+                number_of_pages: view.number_of_pages,
+            }),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> (DecodedRamRange {
+                valid: false,
+                physical_start: 0u64,
+                number_of_pages: 0u64,
+            }),
+        }
+    }
+}
+
+public CathedralPostExitRamProvider satisfies |handoff|::EfiPostExitRamProvider {
+    machine claim_ram_extent<'e, 'm>(
+        exited: @'e |session|::BootServicesExited in |handoff|::Exited,
+        snapshot: @'m |handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Finalized,
+        descriptor_index: u64
+    ) -> |extent|::Extent
+        requires descriptor_index < snapshot.map_size / snapshot.descriptor_size
+        ensures result in |extent|::Extent::Granted
+        reaches none
+        crashes? Trap crashes? Abort
+    {
+        let _h: u64 = exited.image_handle;
+        let decoded: DecodedRamRange = decode_snapshot_descriptor(snapshot, descriptor_index);
+        match decoded.valid && decoded.number_of_pages > 0u64 && decoded.number_of_pages <= MAX_RAM_PAGE_COUNT {
+            true -> {
+                let byte_length: u64 = decoded.number_of_pages * 4096u64;
+                |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                    base: decoded.physical_start as address,
+                    length: byte_length,
+                })
+            },
+            false -> reject_invalid(),
+        }
+
+        machine reject_invalid() -> |extent|::Extent
+        crashes Trap {
+            crash Trap;
+        }
+    }
+
+    machine release_ram_extent(
+        ram: |extent|::Extent in |extent|::Extent::Granted & |handoff|::EfiPostExitRam
+    ) reaches none {
+        let raw: |extent|::Extent =
+            ram as - |extent|::Extent::Granted - |handoff|::EfiPostExitRam;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+}
+
+public CathedralPostExitRuntimeExtents satisfies |handoff|::EfiPostExitRuntimeExtents {
+    machine runtime_services_extent<'r, 'st>(
+        runtime: @'r |session|::EfiRuntimeServicesSession in |handoff|::PhysicalMode,
+        system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |extent|::Extent
+        requires system_table.runtime_services != 0u64
+        ensures
+            result in |extent|::Extent::Granted,
+            embed(result.base) == embed(system_table.runtime_services),
+            result.length >= |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES
+        reaches none
+        crashes? Trap crashes? Abort
+    {
+        let _h: u64 = runtime.image_handle;
+        let ptr: u64 = system_table.runtime_services;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: expected_base,
+                length: |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES,
+            });
+        match granted.base == expected_base && granted.length >= |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES {
+            true -> granted,
+            false -> bad(granted),
+        }
+        machine bad(granted: |extent|::Extent) -> |extent|::Extent
+        crashes Trap {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine release_runtime_services_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & |handoff|::EfiPostExitRuntimeServicesTableExtent
+    ) reaches none {
+        let raw: |extent|::Extent =
+            storage as - |extent|::Extent::Granted - |handoff|::EfiPostExitRuntimeServicesTableExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+}
+
+// --- Checked table-view operations -----------------------------------------
+
+public machine write_greeting<'s, 'st>(
+    session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival,
+    msg: @[u16; 19]
+) -> u64
+requires system_table.console_out != 0u64
+reaches |boot|::UefiBootServices
+invokes |table_views|::EfiSystemTableExtents
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+invokes UefiSimpleTextOutput
+crashes? Trap crashes? Abort
+{
+    let con_extent: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiConsoleOutTableExtent =
+        |table_views|::console_out_extent(session, system_table);
+    let status: u64 = emit(@con_extent, msg);
+    |table_views|::EfiSystemTableExtents::release_console_out_extent(con_extent);
+    status
+
+    machine emit(
+        con_extent: @|extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiConsoleOutTableExtent,
+        msg: @[u16; 19]
+    ) -> u64 {
+        transition |table_views|::view_console_out_table(con_extent) {
+            |layout|::AccessOutcome::Ready { view } -> UefiSimpleTextOutput::output_string(view, msg),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> (|boot|::EFI_INVALID_PARAMETER),
+        }
+    }
+}
+
+public machine inspect_runtime_services<'s, 'st>(
+    session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+    system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
+) -> bool
+requires system_table.runtime_services != 0u64
+invokes |table_views|::EfiSystemTableExtents
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+crashes? Trap crashes? Abort
+{
+    let rt_extent: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiRuntimeServicesTableExtent =
+        |table_views|::runtime_services_extent(session, system_table);
+    let ok: bool = check_rt(@rt_extent);
+    |table_views|::EfiSystemTableExtents::release_runtime_services_extent(rt_extent);
+    ok
+
+    machine check_rt(
+        rt_extent: @|extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiRuntimeServicesTableExtent
+    ) -> bool {
+        transition |table_views|::view_runtime_services_table(rt_extent) {
+            |layout|::AccessOutcome::Ready { view } -> (view.set_virtual_address_map != 0),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> (false),
+        }
+    }
+}
+
+public machine verify_post_exit_runtime_services<'r>(
+    runtime: @'r |session|::EfiRuntimeServicesSession in |handoff|::PhysicalMode,
+    system_table: @'r |tables|::EfiSystemTable in |session|::FirmwareArrival
+) -> bool
+requires system_table.runtime_services != 0u64
+invokes |handoff|::EfiPostExitRuntimeExtents
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+crashes? Trap crashes? Abort
+{
+    let anchored: |handoff|::EfiPostExitSystemTable<'r> =
+        |handoff|::post_exit_system_table(runtime, system_table);
+    let rt_addr: u64 = |handoff|::post_exit_system_table_runtime_services(@anchored);
+    let post_rt_extent: |extent|::Extent in |extent|::Extent::Granted & |handoff|::EfiPostExitRuntimeServicesTableExtent =
+        |handoff|::post_exit_runtime_services_extent(runtime, anchored.system_table);
+    let ok: bool = check_post_rt(@post_rt_extent) && rt_addr == system_table.runtime_services;
+    |handoff|::EfiPostExitRuntimeExtents::release_runtime_services_extent(post_rt_extent);
+    ok
+
+    machine check_post_rt(
+        rt_extent: @|extent|::Extent in |extent|::Extent::Granted & |handoff|::EfiPostExitRuntimeServicesTableExtent
+    ) -> bool {
+        transition |handoff|::view_post_exit_runtime_services_table(rt_extent) {
+            |layout|::AccessOutcome::Ready { view } -> (view.set_virtual_address_map != 0),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> (false),
+        }
+    }
+}
+
+// One-shot linear `SetVirtualAddressMap` phase boundary (UEFI 2.11 §8.4).
+// Consumes physical-mode Runtime Services authority when Cathedral activates
+// virtual Runtime Services relocation.
+public machine relocate_runtime_services<'st>(
+    runtime: |session|::EfiRuntimeServicesSession in |handoff|::PhysicalMode,
+    system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival,
+    memory_map_size: u64,
+    descriptor_size: u64,
+    descriptor_version: u32,
+    virtual_map: u64
+) -> |handoff|::SetVirtualAddressMapOutcome
+requires system_table.runtime_services != 0u64
+reaches |boot|::UefiRuntimeServices
+invokes |handoff|::EfiPostExitRuntimeExtents
+invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+crashes? Trap crashes? Abort
+{
+    let post_rt_extent: |extent|::Extent in |extent|::Extent::Granted & |handoff|::EfiPostExitRuntimeServicesTableExtent =
+        |handoff|::post_exit_runtime_services_extent(@runtime, system_table);
+    |handoff|::set_virtual_address_map(
+        runtime,
+        post_rt_extent,
+        memory_map_size,
+        descriptor_size,
+        descriptor_version,
+        virtual_map
+    )
+}
