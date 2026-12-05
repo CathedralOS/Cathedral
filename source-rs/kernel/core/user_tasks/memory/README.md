@@ -104,7 +104,7 @@ updates the core ledger only on success. The
 max-size range spanning two tables and rejects invalid backing, verifying clean retry and
 an unchanged ledger on both CPUs.
 
-The [matrix image path](../../../../platform/libraries/matrix/world/surface/README.md)
+The [matrix image path](../../../../../source/platform/libraries/matrix/world/surfaces.omg)
 uses this API for retained bitmaps. Matrices clip metadata and hold unmapped read rights;
 only the root compositor maps the pixels. The app owns the content and funds its
 lifetime without pixel copies at intermediate matrices. Software rasterization still

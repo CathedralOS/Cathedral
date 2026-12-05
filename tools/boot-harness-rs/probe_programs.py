@@ -1,7 +1,7 @@
-"""Explicit Rust witnesses for mechanisms not implemented by standalone apps.
+"""Explicit pure-Omega probe variants for mechanisms not implemented by shipping apps.
 
-Only fixture setup calls these selectors. Normal builds never substitute a
-Rust host for a selected Omega executable.
+Only fixture setup calls these selectors. Every selector routes to a standalone
+Omega probe ELF under source/, leaving default shipping binaries probe-free.
 """
 
 

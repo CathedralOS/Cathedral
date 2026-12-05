@@ -81,6 +81,8 @@ machine command(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
         |forward|::routed(frame.payload[0]) -> blocks? dispatch(gate, context, now, frame),
         frame.payload[0] == |main|::LOSS && |geometry|::zeros_from(@frame.payload, 1u64) -> blocks? dispatch(gate, context, now, frame),
         frame.payload[0] == |matrix|::STOP -> blocks? |stopping|::begin(gate, context, frame),
+        frame.payload[0] == |matrix|::STORAGE_REVOKE && frame.bytes == 64u64 && frame.payload[1] < 5u64
+            && |geometry|::zeros_from(@frame.payload, 2u64) -> blocks? dispatch(gate, context, now, frame),
         context.presentation_work.active -> queued(context, frame),
         _ -> blocks? placed(gate, context, now, frame)
     }
@@ -196,8 +198,18 @@ machine producer_grant(gate: @|kernel|::Gate, context: @mutable |shared_state|::
     }
 }
 machine storage_owned(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
-    blocks? maybe_discard_slot0(gate, context, frame.payload[1] == 0u64 && (frame.payload[0] == |matrix|::STORAGE_GRANT || frame.payload[0] == |matrix|::STORAGE_REVOKE));
+    let op: u64 = frame.payload[0];
+    let slot: u64 = frame.payload[1];
+    blocks? maybe_discard_slot0(gate, context, slot == 0u64 && (op == |matrix|::STORAGE_GRANT || op == |matrix|::STORAGE_REVOKE));
+    maybe_cancel_storage(context, op, slot, |geometry|::zeros_from(@frame.payload, 2u64));
     blocks? |storage|::owner(gate, context, now, frame)
+    machine maybe_cancel_storage(context: @mutable |shared_state|::State, op: u64, slot: u64, revoke_zeros: bool) {
+        transition op == |matrix|::STORAGE_REVOKE && slot < 5u64 && revoke_zeros {
+            true -> |authority|::policy_changed(context, slot),
+            _ -> done()
+        }
+    }
+    machine done() {}
 }
 machine stored_owned(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
     blocks? maybe_discard_slot0(gate, context, frame.payload[1] == 0u64 && frame.payload[0] == |matrix|::LAUNCH_IMPORTS);
@@ -298,7 +310,11 @@ machine binding(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
     machine done() {}
 }
 machine revoke_on_bind(context: @mutable |shared_state|::State, ok: bool) {
-    transition ok { true -> |children_management|::revoke_all(context), _ -> done() }
+    transition ok { true -> bound_changed(context), _ -> done() }
+    machine bound_changed(context: @mutable |shared_state|::State) {
+        |authority|::owner_changed(context);
+        |children_management|::revoke_all(context);
+    }
     machine done() {}
 }
 // Policy for the next launch into a slot: permitted images, resource ceilings
@@ -352,9 +368,14 @@ machine arranged(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
     let slot: u64 = frame.payload[1];
     blocks? maybe_discard_slot0(gate, context, answer[0] == 0u64 && slot == 0u64
         && (op == |matrix|::PLACE || op == |matrix|::REVOKE || op == |matrix|::SURFACE_LIMIT));
+    maybe_cancel_arranged(context, answer[0] == 0u64 && (op == |matrix|::PLACE || op == |matrix|::REVOKE || op == |matrix|::SURFACE_LIMIT), slot);
     maybe_revoke_slot(context, answer[0] == 0u64 && op == |matrix|::REVOKE, slot);
     blocks? maybe_replay(gate, context, answer[0] == 0u64, op, slot);
     blocks? reply(gate, context, answer)
+    machine maybe_cancel_arranged(context: @mutable |shared_state|::State, changed: bool, slot: u64) {
+        transition changed && slot < 5u64 { true -> |authority|::policy_changed(context, slot), _ -> done() }
+    }
+    machine done() {}
 }
 // Slot 1 takes the top of the tile allowance so sibling slot 1 stacks above
 // slot 0 regardless of admission order (matching the legacy host's surface_limit).
