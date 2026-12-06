@@ -157,10 +157,14 @@ def check_boot_milestones(output):
     if mapping is None:
         raise ValueError('Expected mapped writes and physical readback after mapping retirement.')
     after_mapping = after_retired[mapping.end():]
-    segments = re.search(rb'(?:^|\n)GDT checked\r?\n', after_mapping)
+    wx = re.search(rb'(?:^|\n)W\^X active\r?\n', after_mapping)
+    if wx is None:
+        raise ValueError('Expected persistent W^X kernel page-table activation after Mapping checked.')
+    after_wx = after_mapping[wx.end():]
+    segments = re.search(rb'(?:^|\n)GDT checked\r?\n', after_wx)
     if segments is None:
-        raise ValueError('Expected descriptor-table load, readback and restoration after mapping checked.')
-    after_segments = after_mapping[segments.end():]
+        raise ValueError('Expected descriptor-table load, readback and restoration after W^X active.')
+    after_segments = after_wx[segments.end():]
     task = re.search(rb'(?:^|\n)TSS checked\r?\n', after_segments)
     if task is None:
         raise ValueError('Expected task-register selection and complete busy descriptor readback after GDT checked.')

@@ -7,21 +7,118 @@ framebuffer discovery (`LocateProtocol` / `QueryMode` / `SetMode` 1024x768 RGB/B
 full-UEFI-map `BootMemory` + reclaiming `FrameAllocator` initialization, live
 PE32+ W^X kernel-section parsing (`pe_image_parse_header` over the running
 image's 4 KiB header page) + huge-page W^X page-table splitting (`pt_inherited_copy`
-preserving PAT) & `boot_policy` layout checks, a live 7-entry Ring-0/Ring-3 GDT
-(`0x2b`/`0x33` user descriptors, GDTR limit 55), checked x86-64 `iretq`/`sysretq`
-privilege-exit primitives, live hardware `fxsave64`/`fxrstor64` round-trip over
-16-byte-aligned `LayoutStorage` (`FX ready`), and a direct typed continuation
-into `|kernel_memory|::start`. Under real QEMU/OVMF, it exits UEFI firmware,
-validates the handed-off GOP framebuffer, populates the full physical memory map
-and exercises bitmap frame reclamation, parses its own relocated PE32+ sections
-and verifies strict W^X page-table policy, activates its 7-entry Ring-3 GDT/TSS
-and kernel selectors, executes a live hardware `fxsave64`/`fxrstor64` round-trip,
-retains its memory roots and post-exit handles, installs all 33 exception and
-timer IDT entries, prints all 23 ordered boot milestones, and wakes ordinary
-kernel code eight times from hardware timer interrupts. This qualifies a
-single-CPU kernel boot milestone; persistent W^X kernel address-space activation,
-scheduling, live Ring-3 trap-return execution, a desktop, SMP, and real hardware
-are still unfinished.
+preserving PAT) & `boot_policy` layout checks, **persistent W^X kernel page-table
+activation** (`wx_activation.omg`: 48-page / 192 KiB `WxTablePoolStorage` cloning
+the live firmware hierarchy, splitting 1 GiB / 2 MiB huge leaves covering the
+relocated PE32+ image into strict W^X 4 KiB pages, hardening all non-image
+mappings supervisor-only NX, self-verifying, and switching `CR3` persistently),
+a live 7-entry Ring-0/Ring-3 GDT (`0x2b`/`0x33` user descriptors, GDTR limit 55),
+checked x86-64 `iretq`/`sysretq` privilege-exit primitives, live hardware
+`fxsave64`/`fxrstor64` round-trip over 16-byte-aligned `LayoutStorage`
+(`FX ready`), and a direct typed continuation into `|kernel_memory|::start`.
+Under real QEMU/OVMF, it exits UEFI firmware, validates the handed-off GOP
+framebuffer, populates the full physical memory map and exercises bitmap frame
+reclamation, parses its own relocated PE32+ sections, switches `CR3`
+persistently onto strict 4 KiB W^X kernel page tables (`W^X active`), activates
+its 7-entry Ring-3 GDT/TSS and kernel selectors under those W^X tables, executes
+a live hardware `fxsave64`/`fxrstor64` round-trip, retains its memory roots,
+W^X table pool, and post-exit handles, installs all 33 exception and timer IDT
+entries, prints all 24 ordered boot milestones, and wakes ordinary kernel code
+eight times from hardware timer interrupts under persistent W^X enforcement.
+This qualifies a single-CPU kernel boot milestone; general scheduling, live
+Ring-3 trap-return execution, a desktop, SMP, and real hardware are still
+unfinished.
+
+## Persistent W^X kernel page-table activation (`W^X active`), 2026-12-06 UTC
+
+Omega `23cc6c4c6a` (post-`CathedralOS/Omega#9500`, `#9572`, and `#9660`) compiled
+the 170-file [UEFI boot kernel](../../source/kernel/boot/uefi/build.omg)
+end-to-end (2,481 lowered machines, 34 emitted native bodies, 41,335,594 Psi
+bytes) into a fresh **18,698,752-byte** x86-64 PE32+ EFI application
+(`BOOTX64.EFI`, SHA-256:
+`57134c0237288b5c629b3e0877ee51d82bb5414abfbd9bce21abb6f0af8ed828`;
+`SizeOfImage = 0x27e9000` / 39.91 MiB: PE header RO+NX `0x0..0x1000`, `.text`
+RX `0x1000..0x11c7000`, `.rdata` RO+NX `0x11c7000..0x11d7000`, `.bss` + private
+stack RW+NX `0x11d7000..0x27e9000`).
+
+New live kernel subsystems exercised on real QEMU/OVMF:
+
+- [wx_pool_storage.omg](../../source/kernel/boot/policy/storage/wx_pool_storage.omg)
+  and [wx_table_access.omg](../../source/kernel/boot/uefi/memory/access/wx_table_access.omg):
+  define a 48-page (192 KiB, 4 KiB-aligned) `WxTablePoolStorage` layout and
+  external read/write `WxTablePoolView` over `HardwareTableMemory` (covering up
+  to 88 MiB of W^X-split kernel image; verified by the `storage-layout` canary).
+- [wx_activation.omg](../../source/kernel/boot/uefi/lab/memory/mapping/wx_activation.omg),
+  [mapping.omg](../../source/kernel/boot/uefi/lab/memory/mapping/mapping.omg),
+  and [main.omg](../../source/kernel/boot/uefi/lab/memory/main.omg):
+  after `Mapping checked`, carves the 48-page aligned `Extent in Granted & Vacant`
+  pool from `padding.tail`, clones the live firmware paging hierarchy along every
+  path intersecting `KernelImage`, splits 1 GiB / 2 MiB huge leaves covering
+  `[image_base, image_base + image_size)` into strict W^X 4 KiB pages (preserving
+  PAT bit 12 -> bit 7), marks all non-image entries supervisor-only NX,
+  self-verifies the PE header (RO+NX), `.text` (RX), and `.bss` (RW+NX) 4 KiB
+  leaves inside the pool, re-verifies `CR0.WP` + `EFER.NXE` + `IA32_PAT[0]=WB`,
+  executes persistent `mov cr3, wx_root` without restoring firmware tables,
+  independently re-reads `CR3` in `main.omg`, emits `W^X active` (24th ordered
+  milestone), and retains the live W^X pool forever through `GDT checked`,
+  `TSS checked`, `Segments ready`, `FX ready`, IDT publication, and all 8 timer
+  wakes.
+
+| Input or result | Size / identity or SHA-256 |
+| --- | --- |
+| Omega commit | `23cc6c4c6a` (post-`#9572`, `#9660`) |
+| Compiler executable (`omega`, dev opt-level 1) | 198,106,312 bytes · `f217be2787c417a35f2837242d71de04b4dea0afcf908f8a691b8decc1d1e547` |
+| Canonical `terminal_wx.psi` (format 321, vocab 143) | 45,098,734 bytes · `97e98ec0b1c31f2487f67d938cd9d931927aae73d996e0f8948696021e93c251` |
+| Psi manifest | `495177ba606dd6130d6065a93e72d005c5c7e6aefecbfd160b37fed59441af57` |
+| Semantic fingerprint (`MachineId(1)`, `OperationId(37)`) | `ecd7ccb7514b76bafb11d55df81508b4515fd76f8757ce6c6094b5153ed1d6de` |
+| Reviewed `environment.md` | `7e5a2a62e76988e15a26f3cfc7e08f41c6f5f35f7b32e79f9ee24f1695192bb3` |
+| Bootstrap condition (`OMGINST1`, 200 bytes) | `66efb90973a422aef07212062a56dc1c9f61e514b3e4085aca3338e233042a29` |
+| Interrupt-delivery condition (`OMGINST1`, 201 bytes) | `4c52331482d59c3876f0304037fd4206b1ca81bbbe80622dccc2304bcea712e4` |
+| Fresh kernel `BOOTX64.EFI` | 18,698,752 bytes · `57134c0237288b5c629b3e0877ee51d82bb5414abfbd9bce21abb6f0af8ed828` |
+| OVMF combined firmware (`/usr/share/ovmf/OVMF.fd`) | 4,194,304 bytes · `7104ea759145e347d036a48045c38a7c24fb8885b314a9366f61e5b682429186` |
+| QEMU emulator | `QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)` (`q35`, `-cpu qemu64,+nx`, `-m 256M`, `-smp 1`, TCG) |
+| Observed `serial.log` | 670 bytes · `0af5ac25e6bdc675723be75ee7bc02f34b997f7f538fef1b9111d92fb1003244` |
+
+Under QEMU/OVMF (`150`s TCG budget), the fresh image passed
+`tools/boot-harness/run.py::check_boot_output`, observing all 24 ordered boot
+milestones and eight advancing timer wakes executing live under the persistent
+W^X page tables:
+
+```text
+BdsDxe: loading Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+Hello from Omega
+Owned 124 MiB
+Boot map ready
+Kernel entered
+GOP ready
+Frames ready
+Image ready
+Policy ready
+Memory split
+Memory checked
+Memory paired
+Page ready
+Tables ready
+CPU checked
+Root located
+Root read
+Tables retained
+Mapping retired
+Mapping checked
+W^X active
+GDT checked
+TSS checked
+Segments ready
+FX ready
+........Timer wakes 8
+```
+
+On the same compiler (`23cc6c4c6a`):
+- `python3 tools/boot-harness/policy_test.py` passed all 8/8 hosted boot policy suites (including the 9-layout `storage-layout` canary covering `WxTablePoolStorage` 196,608 B / align 4096) in both Psi (`Psi exit 0`) and native `linux_x86_64`.
+- `python3 -m unittest discover -s tools/boot-harness -p "test_*.py"` passed 29/29 (including `test_wx_report_requires_complete_ordered_activation`).
+- `python3 tools/source-layout/check.py` passed (`630 Omega and 36 Rust package edges`).
+- `cargo test --locked` inside `source-rs/` passed.
 
 ## Live 7-entry Ring-3 GDT, checked privilege exits, and hardware `fxsave64`/`fxrstor64` round-trip, 2026-12-06 UTC
 

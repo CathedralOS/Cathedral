@@ -53,6 +53,7 @@ data KernelState {
     initial_storage_bytes: u64;
     initial_storage_base: u64;
     firmware_root: u64;
+    wx_root: u64;
     boot_information: |handoff|::BootInformation;
     framebuffer: |fb|::Framebuffer;
     frames: |allocator|::FrameAllocator;
@@ -1014,21 +1015,72 @@ terminates?
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         |markers|::mapping_checked();
+        let wx: |mapping|::RetainedWxMapping = |mapping|::activate_wx(attempt, @inventory, context.firmware_root, @context.kernel_image);
+        let root_val: u64 = |mapping|::wx_root(@wx);
+        // Independently re-read CR3 after persistent W^X activation to confirm
+        // the CPU is executing directly under the new W^X PML4 root.
+        mutable observed: u64 = 0;
+        asm { read_cr3 observed }
+        transition |mapping|::wx_active(@wx) && root_val != 0 && (observed & 0x000FFFFFFFFFF000) == root_val {
+            true -> wx_accept(context, image, pair, inventory, wx, root_val),
+            _ -> retain_wx(context, image, pair, inventory, wx)
+        }
+    }
+
+    machine wx_accept(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                      pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
+                      wx: |mapping|::RetainedWxMapping, root_val: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        context.wx_root = root_val;
+        transition { _ -> wx_wait(context, image, pair, inventory, wx, 1000000) }
+    }
+
+    machine wx_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                    pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
+                    wx: |mapping|::RetainedWxMapping, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        mutable status: u8 = 0;
+        asm { in status, 1021 }
+        transition (status & 32) != 0 {
+            true -> wx_report(context, image, pair, inventory, wx),
+            _ -> wx_retry(context, image, pair, inventory, wx, remaining)
+        }
+    }
+
+    machine wx_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                     pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
+                     wx: |mapping|::RetainedWxMapping, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        transition remaining > 1 {
+            true -> wx_wait(context, image, pair, inventory, wx, remaining - 1),
+            _ -> retain_wx(context, image, pair, inventory, wx)
+        }
+    }
+
+    machine wx_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                      pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
+                      wx: |mapping|::RetainedWxMapping)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        |markers|::wx_active();
         let checked: bool = |segments|::SegmentTablePreparation::check_descriptor_load();
         transition checked {
-            true -> segments_report(context, image, pair, inventory, attempt),
-            _ -> segments_failed(context, image, pair, inventory, attempt)
+            true -> segments_report(context, image, pair, inventory, wx),
+            _ -> segments_failed(context, image, pair, inventory, wx)
         }
     }
 
     machine segments_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                             pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                            attempt: |mapping|::MappingAttempt)
+                            wx: |mapping|::RetainedWxMapping)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         |markers|::segments_checked();
         mutable task_storage: |task_state|::TaskStateStorage;
-        activate_task_state(context, image, pair, inventory, attempt, @mutable task_storage);
+        activate_task_state(context, image, pair, inventory, wx, @mutable task_storage);
         // The CPU still names task_storage after activation. Normal return would
         // end its owner, so this continuation must retain its borrow forever.
         crash Abort;
@@ -1036,153 +1088,162 @@ terminates?
 
     machine activate_task_state(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                                 pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                                attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage)
+                                wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         let activated: bool = |task_state|::TaskStatePreparation::activate(storage);
         transition activated {
-            true -> task_state_wait(context, image, pair, inventory, attempt, storage, 1000000),
-            _ -> task_state_failed(context, image, pair, inventory, attempt, storage)
+            true -> task_state_wait(context, image, pair, inventory, wx, storage, 1000000),
+            _ -> task_state_failed(context, image, pair, inventory, wx, storage)
         }
     }
 
     machine task_state_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                             pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                            attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
+                            wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
-            true -> task_state_report(context, image, pair, inventory, attempt, storage),
-            _ -> task_state_retry(context, image, pair, inventory, attempt, storage, remaining)
+            true -> task_state_report(context, image, pair, inventory, wx, storage),
+            _ -> task_state_retry(context, image, pair, inventory, wx, storage, remaining)
         }
     }
 
     machine task_state_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                              pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                             attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
+                             wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         transition remaining > 1 {
-            true -> task_state_wait(context, image, pair, inventory, attempt, storage, remaining - 1),
-            _ -> retain_task_state(context, image, pair, inventory, attempt, storage)
+            true -> task_state_wait(context, image, pair, inventory, wx, storage, remaining - 1),
+            _ -> retain_task_state(context, image, pair, inventory, wx, storage)
         }
     }
 
     machine task_state_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                               pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                              attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage)
+                              wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         |markers|::task_state_checked();
-        transition { _ -> activate_selectors(context, image, pair, inventory, attempt, storage) }
+        transition { _ -> activate_selectors(context, image, pair, inventory, wx, storage) }
     }
 
     machine activate_selectors(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                                pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                               attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage)
+                               wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         let selected: bool = |selectors|::KernelSelectorPreparation::activate(storage);
         transition selected {
-            true -> selectors_wait(context, image, pair, inventory, attempt, storage, 1000000),
-            _ -> task_state_failed(context, image, pair, inventory, attempt, storage)
+            true -> selectors_wait(context, image, pair, inventory, wx, storage, 1000000),
+            _ -> task_state_failed(context, image, pair, inventory, wx, storage)
         }
     }
 
     machine selectors_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                            pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                           attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
+                           wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
-            true -> selectors_report(context, image, pair, inventory, attempt, storage),
-            _ -> selectors_retry(context, image, pair, inventory, attempt, storage, remaining)
+            true -> selectors_report(context, image, pair, inventory, wx, storage),
+            _ -> selectors_retry(context, image, pair, inventory, wx, storage, remaining)
         }
     }
 
     machine selectors_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                             pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                            attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
+                            wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         transition remaining > 1 {
-            true -> selectors_wait(context, image, pair, inventory, attempt, storage, remaining - 1),
-            _ -> retain_task_state(context, image, pair, inventory, attempt, storage)
+            true -> selectors_wait(context, image, pair, inventory, wx, storage, remaining - 1),
+            _ -> retain_task_state(context, image, pair, inventory, wx, storage)
         }
     }
 
     machine selectors_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                              pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                             attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage)
+                             wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         |markers|::selectors_checked();
         let fx_ok: bool = |fx_state|::verify_fx_state_roundtrip();
         transition fx_ok {
-            true -> fx_wait(context, image, pair, inventory, attempt, storage, 1000000),
-            _ -> task_state_failed(context, image, pair, inventory, attempt, storage)
+            true -> fx_wait(context, image, pair, inventory, wx, storage, 1000000),
+            _ -> task_state_failed(context, image, pair, inventory, wx, storage)
         }
     }
 
     machine fx_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                     pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                    attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
+                    wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
-            true -> fx_report(context, image, pair, inventory, attempt, storage),
-            _ -> fx_retry(context, image, pair, inventory, attempt, storage, remaining)
+            true -> fx_report(context, image, pair, inventory, wx, storage),
+            _ -> fx_retry(context, image, pair, inventory, wx, storage, remaining)
         }
     }
 
     machine fx_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                      pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                     attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
+                     wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         transition remaining > 1 {
-            true -> fx_wait(context, image, pair, inventory, attempt, storage, remaining - 1),
-            _ -> retain_task_state(context, image, pair, inventory, attempt, storage)
+            true -> fx_wait(context, image, pair, inventory, wx, storage, remaining - 1),
+            _ -> retain_task_state(context, image, pair, inventory, wx, storage)
         }
     }
 
     machine fx_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                       pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                      attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage)
+                      wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         |markers|::fx_ready();
-        // Keep every boot root and the whole TaskStateStorage owner in this
-        // activation while the installed scope runs without returning.
+        // Keep every boot root, the live W^X page-table pool, and the whole
+        // TaskStateStorage owner in this activation while the installed scope
+        // runs without returning.
         |install|::install_bootstrap_interrupts(storage);
     }
 
     machine retain_task_state(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                               pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                              attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage)
+                              wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         asm { hlt }
-        transition { _ -> retain_task_state(context, image, pair, inventory, attempt, storage) }
+        transition { _ -> retain_task_state(context, image, pair, inventory, wx, storage) }
     }
 
     machine task_state_failed(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                               pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                              attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage)
+                              wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
     crashes Abort ensures false
     { crash Abort; }
 
     machine segments_failed(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                             pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                            attempt: |mapping|::MappingAttempt)
+                            wx: |mapping|::RetainedWxMapping)
     crashes Abort ensures false
     { crash Abort; }
+
+    machine retain_wx(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                      pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory, wx: |mapping|::RetainedWxMapping)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        asm { hlt }
+        transition { _ -> retain_wx(context, image, pair, inventory, wx) }
+    }
 
     machine retain_mapping(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                          pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory, attempt: |mapping|::MappingAttempt)

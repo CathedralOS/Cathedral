@@ -106,7 +106,7 @@ runs headlessly for at most `--timeout` seconds (default 30), and this run's
 serial log must contain the greeting followed by a complete numeric
 `Owned N MiB` line, then `Boot map ready`, `Kernel entered`, `GOP ready`, `Frames ready`, `Image ready`, `Policy ready`, `Memory split`, `Memory checked`,
 `Memory paired`, `Page ready`, `Tables ready`, `CPU checked`, `Root located`, `Root read`,
-`Tables retained`, `Mapping retired`, `Mapping checked`, `GDT checked`, `TSS checked`,
+`Tables retained`, `Mapping retired`, `Mapping checked`, `W^X active`, `GDT checked`, `TSS checked`,
 `Segments ready`, and `FX ready`, followed by exactly `........Timer wakes 8` on a complete
 line. Missing or partial dots, a different count or a wake report before the
 startup markers fails. `Timer failed` also refuses the run.
