@@ -1,0 +1,637 @@
+// Allocation-free exact reachability collector for root records over `cow_rw::Engine`.
+// Retires unreachable history events (`e`), manifests (`m`), and chunks (`c`/`k`)
+// while preserving every live object head (`h`) and pin (`p`), then updates `'q'`.
+
+use {omega}/language/core/filesystem_authority.omg as authority;
+use {eng}/page.omg as page;
+use {db_fmt}/records.omg as db_rec;
+use cow_rw.omg as cow;
+use db_ops.omg as db;
+use file_vol.omg as fvol;
+
+machine check_pin_slot(
+    eng: @|cow|::Engine,
+    vol: @mutable |fvol|::FileVolume,
+    root: u8,
+    slot: u8,
+    want_obj: u64,
+    want_rev: u64
+) -> bool
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+    mutable pkey: [u8; 3];
+    pkey[0] = root;
+    pkey[1] = |db_rec|::KIND_PIN;
+    pkey[2] = slot;
+    mutable pbuf: [u8; 64];
+    let r: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @pkey[..], @mutable pbuf[..]);
+    let matched: bool = match r {
+        |cow|::GetOutcome::Found { len } -> (len == 64u64
+            && |db|::get_u64_be(@pbuf[..], 0u64) == want_obj
+            && |db|::get_u64_le(@pbuf[..], 8u64) == want_rev),
+        _ -> false
+    };
+    matched
+}
+
+machine check_pin_manifest(
+    eng: @|cow|::Engine,
+    vol: @mutable |fvol|::FileVolume,
+    root: u8,
+    slot: u8,
+    md: @[u8; 32]
+) -> bool
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+    mutable pkey: [u8; 3];
+    pkey[0] = root;
+    pkey[1] = |db_rec|::KIND_PIN;
+    pkey[2] = slot;
+    mutable pbuf: [u8; 64];
+    let r: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @pkey[..], @mutable pbuf[..]);
+    let matched: bool = match r {
+        |cow|::GetOutcome::Found { len } -> (len == 64u64 && |db|::bytes_eq(@pbuf[16..48], @md[..])),
+        _ -> false
+    };
+    matched
+}
+
+machine is_manifest_referenced_by_heads(
+    eng: @|cow|::Engine,
+    vol: @mutable |fvol|::FileVolume,
+    root: u8,
+    md: @[u8; 32]
+) -> bool
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+    let p0: bool = blocks? check_pin_manifest(eng, vol, root, 0u8, md);
+    let p1: bool = match p0 {
+        true -> true,
+        _ -> blocks? check_pin_manifest(eng, vol, root, 1u8, md)
+    };
+    transition p1 {
+        true -> true,
+        _ -> blocks? scan_heads(eng, vol, root, md)
+    }
+
+    machine scan_heads(
+        eng: @|cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        md: @[u8; 32]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable start: |page|::KeyBuf = |page|::key_empty();
+        start.bytes[0] = root;
+        start.bytes[1] = |db_rec|::KIND_HEAD;
+        start.len = 2u64;
+        mutable cur: |page|::KeyBuf = |page|::key_empty();
+        mutable hbuf: [u8; 56];
+        blocks? loop_h(eng, vol, root, md, @mutable start, @mutable cur, @mutable hbuf)
+    }
+
+    machine loop_h(
+        eng: @|cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        md: @[u8; 32],
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        hbuf: @mutable [u8; 56]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let slen: u64 = match start.len <= 64u64 { true -> start.len, _ -> 64u64 };
+        let r: |cow|::GetOutcome = blocks? |cow|::engine_next_key_gte(eng, vol, @start.bytes[0..slen], cur);
+        transition r {
+            |cow|::GetOutcome::Found { len as _ } -> blocks? check_h(eng, vol, root, md, start, cur, hbuf),
+            _ -> false
+        }
+    }
+
+    machine check_h(
+        eng: @|cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        md: @[u8; 32],
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        hbuf: @mutable [u8; 56]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let in_scope: bool = cur.len == 10u64 && cur.bytes[0] == root && cur.bytes[1] == |db_rec|::KIND_HEAD;
+        transition in_scope {
+            true -> blocks? read_h(eng, vol, root, md, start, cur, hbuf),
+            _ -> false
+        }
+    }
+
+    machine read_h(
+        eng: @|cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        md: @[u8; 32],
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        hbuf: @mutable [u8; 56]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let g: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @cur.bytes[0..10], @mutable hbuf[..]);
+        let hit: bool = match g {
+            |cow|::GetOutcome::Found { len } -> (len == 56u64 && |db|::bytes_eq(@hbuf[8..40], @md[..])),
+            _ -> false
+        };
+        let has_next: bool = match hit { true -> false, _ -> |db|::key_successor(cur, start) };
+        transition {
+            hit -> true,
+            has_next -> blocks? loop_h(eng, vol, root, md, start, cur, hbuf),
+            _ -> false
+        }
+    }
+}
+
+machine is_chunk_referenced_by_manifests(
+    eng: @|cow|::Engine,
+    vol: @mutable |fvol|::FileVolume,
+    root: u8,
+    cd: @[u8; 32]
+) -> bool
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+    mutable start: |page|::KeyBuf = |page|::key_empty();
+    start.bytes[0] = root;
+    start.bytes[1] = |db_rec|::KIND_MANIFEST;
+    start.len = 2u64;
+    mutable cur: |page|::KeyBuf = |page|::key_empty();
+    mutable mbuf: [u8; 16689];
+    blocks? loop_m(eng, vol, root, cd, @mutable start, @mutable cur, @mutable mbuf)
+
+    machine loop_m(
+        eng: @|cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        cd: @[u8; 32],
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        mbuf: @mutable [u8; 16689]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let slen: u64 = match start.len <= 64u64 { true -> start.len, _ -> 64u64 };
+        let r: |cow|::GetOutcome = blocks? |cow|::engine_next_key_gte(eng, vol, @start.bytes[0..slen], cur);
+        transition r {
+            |cow|::GetOutcome::Found { len as _ } -> blocks? check_m(eng, vol, root, cd, start, cur, mbuf),
+            _ -> false
+        }
+    }
+
+    machine check_m(
+        eng: @|cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        cd: @[u8; 32],
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        mbuf: @mutable [u8; 16689]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let in_scope: bool = cur.len == 34u64 && cur.bytes[0] == root && cur.bytes[1] == |db_rec|::KIND_MANIFEST;
+        transition in_scope {
+            true -> blocks? read_m(eng, vol, root, cd, start, cur, mbuf),
+            _ -> false
+        }
+    }
+
+    machine manifest_has_chunk(mbuf: @[u8; 16689], mlen: u64, cd: @[u8; 32]) -> bool
+    requires mlen <= 16689u64
+    reaches none
+    terminates? {
+        transition mlen >= 17u64 && mbuf[0] == 1u8 {
+            true -> scan_parts(mbuf, mlen, cd, 17u64),
+            _ -> false
+        }
+
+        machine scan_parts(mbuf: @[u8; 16689], mlen: u64, cd: @[u8; 32], off: u64) -> bool
+        requires mlen <= 16689u64 && off <= mlen
+        reaches none
+        terminates? {
+            transition mlen - off >= 32u64 {
+                true -> cmp_part(mbuf, mlen, cd, off),
+                _ -> false
+            }
+        }
+
+        machine cmp_part(mbuf: @[u8; 16689], mlen: u64, cd: @[u8; 32], off: u64) -> bool
+        requires mlen <= 16689u64 && off <= mlen && mlen - off >= 32u64
+        reaches none
+        terminates? {
+            transition |db|::bytes_eq(@mbuf[off..off + 32u64], @cd[..]) {
+                true -> true,
+                _ -> scan_parts(mbuf, mlen, cd, off + 32u64)
+            }
+        }
+    }
+
+    machine read_m(
+        eng: @|cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        cd: @[u8; 32],
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        mbuf: @mutable [u8; 16689]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let g: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @cur.bytes[0..34], @mutable mbuf[..]);
+        let hit: bool = match g {
+            |cow|::GetOutcome::Found { len } -> (match len <= 16689u64 {
+                true -> manifest_has_chunk(mbuf, len, cd),
+                _ -> false
+            }),
+            _ -> false
+        };
+        let has_next: bool = match hit { true -> false, _ -> |db|::key_successor(cur, start) };
+        transition {
+            hit -> true,
+            has_next -> blocks? loop_m(eng, vol, root, cd, start, cur, mbuf),
+            _ -> false
+        }
+    }
+}
+
+// Run complete mark-and-sweep GC on `root` (events -> manifests -> chunks -> quota update).
+// Expects `eng` to be outside a transaction; commits each pass cleanly.
+public machine collect_root(
+    eng: @mutable |cow|::Engine,
+    vol: @mutable |fvol|::FileVolume,
+    root: u8
+) -> |db|::OptU64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+    let r1: |db|::OptU64 = blocks? sweep_events(eng, vol, root);
+    let r2: |db|::OptU64 = match r1.found {
+        true -> blocks? sweep_manifests(eng, vol, root),
+        _ -> |db|::OptU64 { found: false, value: 0u64 }
+    };
+    let r3: |db|::OptU64 = match r2.found {
+        true -> blocks? sweep_chunks(eng, vol, root),
+        _ -> |db|::OptU64 { found: false, value: 0u64 }
+    };
+    let q_ok: bool = match r3.found {
+        true -> blocks? sync_quota(eng, vol, root),
+        _ -> false
+    };
+    match q_ok {
+        true -> |db|::OptU64 { found: true, value: r1.value +% r2.value +% r3.value },
+        _ -> |db|::OptU64 { found: false, value: 0u64 }
+    }
+
+    machine sweep_events(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let b: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        mutable start: |page|::KeyBuf = |page|::key_empty();
+        start.bytes[0] = root;
+        start.bytes[1] = |db_rec|::KIND_EVENT;
+        start.len = 2u64;
+        mutable cur: |page|::KeyBuf = |page|::key_empty();
+        let res: |db|::OptU64 = match b {
+            true -> blocks? loop_e(eng, vol, root, @mutable start, @mutable cur, 0u64),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        };
+        let c_ok: bool = match res.found {
+            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            _ -> false
+        };
+        match c_ok {
+            true -> res,
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        }
+    }
+
+    machine loop_e(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        removed: u64
+    ) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let slen: u64 = match start.len <= 64u64 { true -> start.len, _ -> 64u64 };
+        let r: |cow|::GetOutcome = blocks? |cow|::engine_next_key_gte(eng, vol, @start.bytes[0..slen], cur);
+        transition r {
+            |cow|::GetOutcome::NotFound -> |db|::OptU64 { found: true, value: removed },
+            |cow|::GetOutcome::Found { len as _ } -> blocks? check_e(eng, vol, root, start, cur, removed),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        }
+    }
+
+    machine check_e(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        removed: u64
+    ) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let in_scope: bool = cur.len == 18u64 && cur.bytes[0] == root && cur.bytes[1] == |db_rec|::KIND_EVENT;
+        transition in_scope {
+            true -> blocks? decide_e(eng, vol, root, start, cur, removed),
+            _ -> |db|::OptU64 { found: true, value: removed }
+        }
+    }
+
+    machine decide_e(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        removed: u64
+    ) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let obj: u64 = |db|::get_u64_be(@cur.bytes[0..18], 2u64);
+        let rev: u64 = |db|::get_u64_be(@cur.bytes[0..18], 10u64);
+        mutable hkey: [u8; 10];
+        hkey[0] = root;
+        hkey[1] = |db_rec|::KIND_HEAD;
+        |db|::put_u64_be(@mutable hkey[..], 2u64, obj);
+        mutable hbuf: [u8; 56];
+        let hg: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @hkey[..], @mutable hbuf[..]);
+        let is_head: bool = match hg {
+            |cow|::GetOutcome::Found { len } -> (len == 56u64 && |db|::get_u64_le(@hbuf[..], 0u64) == rev),
+            _ -> false
+        };
+        let is_p0: bool = match is_head { true -> true, _ -> blocks? check_pin_slot(eng, vol, root, 0u8, obj, rev) };
+        let keep: bool = match is_p0 { true -> true, _ -> blocks? check_pin_slot(eng, vol, root, 1u8, obj, rev) };
+        let has_next: bool = |db|::key_successor(cur, start);
+        let rm_ok: bool = match keep {
+            true -> true,
+            _ -> (match blocks? |cow|::engine_remove(eng, vol, @cur.bytes[0..18]) {
+                |cow|::RemoveOutcome::Removed -> true,
+                _ -> false
+            })
+        };
+        let next_rem: u64 = match keep { true -> removed, _ -> (removed +% 1u64) };
+        transition rm_ok && has_next {
+            true -> blocks? loop_e(eng, vol, root, start, cur, next_rem),
+            _ -> (match rm_ok { true -> |db|::OptU64 { found: true, value: next_rem }, _ -> |db|::OptU64 { found: false, value: 0u64 } })
+        }
+    }
+
+    machine sweep_manifests(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let b: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        mutable start: |page|::KeyBuf = |page|::key_empty();
+        start.bytes[0] = root;
+        start.bytes[1] = |db_rec|::KIND_MANIFEST;
+        start.len = 2u64;
+        mutable cur: |page|::KeyBuf = |page|::key_empty();
+        let res: |db|::OptU64 = match b {
+            true -> blocks? loop_ms(eng, vol, root, @mutable start, @mutable cur, 0u64),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        };
+        let c_ok: bool = match res.found {
+            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            _ -> false
+        };
+        match c_ok {
+            true -> res,
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        }
+    }
+
+    machine loop_ms(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        removed: u64
+    ) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let slen: u64 = match start.len <= 64u64 { true -> start.len, _ -> 64u64 };
+        let r: |cow|::GetOutcome = blocks? |cow|::engine_next_key_gte(eng, vol, @start.bytes[0..slen], cur);
+        transition r {
+            |cow|::GetOutcome::NotFound -> |db|::OptU64 { found: true, value: removed },
+            |cow|::GetOutcome::Found { len as _ } -> blocks? check_ms(eng, vol, root, start, cur, removed),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        }
+    }
+
+    machine check_ms(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        removed: u64
+    ) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let in_scope: bool = cur.len == 34u64 && cur.bytes[0] == root && cur.bytes[1] == |db_rec|::KIND_MANIFEST;
+        transition in_scope {
+            true -> blocks? decide_ms(eng, vol, root, start, cur, removed),
+            _ -> |db|::OptU64 { found: true, value: removed }
+        }
+    }
+
+    machine decide_ms(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        removed: u64
+    ) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable md: [u8; 32];
+        |db|::copy32_from(@cur.bytes[0..34], 2u64, @mutable md);
+        let live: bool = blocks? is_manifest_referenced_by_heads(eng, vol, root, @md);
+        let has_next: bool = |db|::key_successor(cur, start);
+        let rm_ok: bool = match live {
+            true -> true,
+            _ -> (match blocks? |cow|::engine_remove(eng, vol, @cur.bytes[0..34]) {
+                |cow|::RemoveOutcome::Removed -> true,
+                _ -> false
+            })
+        };
+        let next_rem: u64 = match live { true -> removed, _ -> (removed +% 1u64) };
+        transition rm_ok && has_next {
+            true -> blocks? loop_ms(eng, vol, root, start, cur, next_rem),
+            _ -> (match rm_ok { true -> |db|::OptU64 { found: true, value: next_rem }, _ -> |db|::OptU64 { found: false, value: 0u64 } })
+        }
+    }
+
+    machine sweep_chunks(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let b: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        mutable start: |page|::KeyBuf = |page|::key_empty();
+        start.bytes[0] = root;
+        start.bytes[1] = |db_rec|::KIND_CHUNK_INDEX;
+        start.len = 2u64;
+        mutable cur: |page|::KeyBuf = |page|::key_empty();
+        let res: |db|::OptU64 = match b {
+            true -> blocks? loop_ck(eng, vol, root, @mutable start, @mutable cur, 0u64),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        };
+        let c_ok: bool = match res.found {
+            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            _ -> false
+        };
+        match c_ok {
+            true -> res,
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        }
+    }
+
+    machine loop_ck(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        removed: u64
+    ) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let slen: u64 = match start.len <= 64u64 { true -> start.len, _ -> 64u64 };
+        let r: |cow|::GetOutcome = blocks? |cow|::engine_next_key_gte(eng, vol, @start.bytes[0..slen], cur);
+        transition r {
+            |cow|::GetOutcome::NotFound -> |db|::OptU64 { found: true, value: removed },
+            |cow|::GetOutcome::Found { len as _ } -> blocks? check_ck(eng, vol, root, start, cur, removed),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        }
+    }
+
+    machine check_ck(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        removed: u64
+    ) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let in_scope: bool = cur.len == 34u64 && cur.bytes[0] == root && cur.bytes[1] == |db_rec|::KIND_CHUNK_INDEX;
+        transition in_scope {
+            true -> blocks? decide_ck(eng, vol, root, start, cur, removed),
+            _ -> |db|::OptU64 { found: true, value: removed }
+        }
+    }
+
+    machine decide_ck(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        start: @mutable |page|::KeyBuf,
+        cur: @mutable |page|::KeyBuf,
+        removed: u64
+    ) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable cd: [u8; 32];
+        |db|::copy32_from(@cur.bytes[0..34], 2u64, @mutable cd);
+        let live: bool = blocks? is_chunk_referenced_by_manifests(eng, vol, root, @cd);
+        let has_next: bool = |db|::key_successor(cur, start);
+        let rm_ok: bool = match live {
+            true -> true,
+            _ -> blocks? rm_chunk_pair(eng, vol, root, @cur.bytes, @cd)
+        };
+        let next_rem: u64 = match live { true -> removed, _ -> (removed +% 2u64) };
+        transition rm_ok && has_next {
+            true -> blocks? loop_ck(eng, vol, root, start, cur, next_rem),
+            _ -> (match rm_ok { true -> |db|::OptU64 { found: true, value: next_rem }, _ -> |db|::OptU64 { found: false, value: 0u64 } })
+        }
+    }
+
+    machine rm_chunk_pair(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        root: u8,
+        kkey: @[u8; 64],
+        cd: @[u8; 32]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let r1: bool = match blocks? |cow|::engine_remove(eng, vol, @kkey[0..34]) {
+            |cow|::RemoveOutcome::Removed -> true,
+            _ -> false
+        };
+        mutable ckey: [u8; 34];
+        ckey[0] = root;
+        ckey[1] = |db_rec|::KIND_CHUNK;
+        |db|::copy32_into(@mutable ckey[..], 2u64, cd);
+        let r2: bool = match r1 {
+            true -> (match blocks? |cow|::engine_remove(eng, vol, @ckey[..]) {
+                |cow|::RemoveOutcome::Removed -> true,
+                |cow|::RemoveOutcome::NotFound -> true,
+                _ -> false
+            }),
+            _ -> false
+        };
+        r2
+    }
+
+    machine sync_quota(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let q: |db|::OptU64 = blocks? |db|::recompute_root_quota(eng, vol, root);
+        let b: bool = match q.found {
+            true -> (match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            _ -> false
+        };
+        mutable qkey: [u8; 2];
+        qkey[0] = root;
+        qkey[1] = |db_rec|::KIND_QUOTA;
+        let w: bool = match b {
+            true -> blocks? |db|::put_u64_le_key(eng, vol, @qkey[..], q.value),
+            _ -> false
+        };
+        match w {
+            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            _ -> false
+        }
+    }
+}

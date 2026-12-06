@@ -15,6 +15,7 @@ import pointer_test
 import probe_programs
 import program_build
 import run as harness
+import volume_cli
 
 
 def exercise(stream, output, serial, mode):
@@ -126,7 +127,6 @@ def run(source):
         fault_images[target] = image
     bad = output / 'bad-program.bin'
     bad.write_bytes(b'This executable entry contains no ELF program.')
-    oracle = database_image.oracle()
     programs = harness.seeded_programs(harness.WORKSPACE / 'distribution/profile.json', True)
     for mode, target, program in [('bad-program', 'notes', bad), ('early-fault', 'notes', fault_images['early']),
                                   ('app-fault', 'notes', fault_images['notes']),
@@ -137,8 +137,7 @@ def run(source):
         image = folder / 'guest.raw'
         shutil.copyfile(source, image)
         database_image.prepare(image, programs, harness.WORKSPACE / 'distribution/migrations/readable-labels.txt', True)
-        subprocess.run([str(oracle), 'engines', 'volume', 'failure-fixture', str(image),
-                        str(database_image.OFFSET), str(database_image.VOLUME_BYTES), target, str(program)], check=True)
+        volume_cli.failure_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES, target, program)
         qemu = harness.find_qemu()
         command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
         command += harness.firmware_args(qemu, folder)

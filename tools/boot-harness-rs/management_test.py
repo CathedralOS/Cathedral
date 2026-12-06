@@ -183,7 +183,6 @@ def run(source):
     probe_programs.chooser(launcher_probe, 'recovery-probes')
     images['launcher'] = output / 'launcher.elf'
     elf_trim.trim(program_build.build(launcher_probe, True, []), images['launcher'], None)
-    oracle = database_image.oracle()
     modes = ('original', 'recovered', 'revoked')
     for mode in modes:
         folder = output / mode
@@ -206,8 +205,7 @@ def run(source):
             # Upgrading old code and installing two probes can exhaust the small
             # engine's physical history. Compact only this disposable copy.
             volume_cli.compact(image, database_image.OFFSET, database_image.VOLUME_BYTES)
-            subprocess.run([str(oracle), 'engines', 'volume', 'failure-fixture', str(image),
-                            str(database_image.OFFSET), str(database_image.VOLUME_BYTES), target, str(program)], check=True)
+            volume_cli.failure_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES, target, program)
         qemu = harness.find_qemu()
         command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
         command += harness.firmware_args(qemu, folder)
