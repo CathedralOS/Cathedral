@@ -23,7 +23,6 @@ def run(source):
     output = harness.BUILD / 'hierarchy' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
     program_list = harness.seeded_programs(root / 'source-rs/distribution/profile.json', True)
-    executable = database_image.oracle()
     for mode in ('renamed', 'missing'):
         folder = output / mode
         folder.mkdir()
@@ -33,8 +32,7 @@ def run(source):
         database_image.prepare(image, program_list, root / 'source-rs/distribution/migrations/readable-labels.txt', True)
         volume_cli.configure_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES, mode)
         # An installer rerun must preserve the owner's edited hierarchy/configuration.
-        subprocess.run([str(executable), 'engines', 'volume', 'upgrade-hierarchy', str(image),
-                        str(database_image.OFFSET), str(database_image.VOLUME_BYTES)], check=True)
+        volume_cli.upgrade_hierarchy(image, database_image.OFFSET, database_image.VOLUME_BYTES)
         qemu = harness.find_qemu()
         command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
         command += harness.firmware_args(qemu, folder)

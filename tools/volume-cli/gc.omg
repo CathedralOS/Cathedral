@@ -285,17 +285,41 @@ public machine collect_root(
 blocks?
 terminates?
 reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
-    let r1: |db|::OptU64 = blocks? sweep_events(eng, vol, root);
+    blocks? collect_root_impl(eng, vol, root, false)
+}
+
+// Run complete mark-and-sweep GC on `root` inside an already-open write transaction.
+public machine collect_root_in_tx(
+    eng: @mutable |cow|::Engine,
+    vol: @mutable |fvol|::FileVolume,
+    root: u8
+) -> |db|::OptU64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+    blocks? collect_root_impl(eng, vol, root, true)
+}
+
+machine collect_root_impl(
+    eng: @mutable |cow|::Engine,
+    vol: @mutable |fvol|::FileVolume,
+    root: u8,
+    in_tx: bool
+) -> |db|::OptU64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+    let r1: |db|::OptU64 = blocks? sweep_events(eng, vol, root, in_tx);
     let r2: |db|::OptU64 = match r1.found {
-        true -> blocks? sweep_manifests(eng, vol, root),
+        true -> blocks? sweep_manifests(eng, vol, root, in_tx),
         _ -> |db|::OptU64 { found: false, value: 0u64 }
     };
     let r3: |db|::OptU64 = match r2.found {
-        true -> blocks? sweep_chunks(eng, vol, root),
+        true -> blocks? sweep_chunks(eng, vol, root, in_tx),
         _ -> |db|::OptU64 { found: false, value: 0u64 }
     };
     let q_ok: bool = match r3.found {
-        true -> blocks? sync_quota(eng, vol, root),
+        true -> blocks? sync_quota(eng, vol, root, in_tx),
         _ -> false
     };
     match q_ok {
@@ -303,11 +327,28 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
         _ -> |db|::OptU64 { found: false, value: 0u64 }
     }
 
-    machine sweep_events(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8) -> |db|::OptU64
+    machine maybe_begin(eng: @mutable |cow|::Engine, in_tx: bool) -> bool reaches none {
+        match in_tx {
+            true -> true,
+            _ -> (match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false })
+        }
+    }
+
+    machine maybe_commit(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, in_tx: bool) -> bool
     blocks?
     terminates?
     reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
-        let b: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        match in_tx {
+            true -> true,
+            _ -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false })
+        }
+    }
+
+    machine sweep_events(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8, in_tx: bool) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let b: bool = maybe_begin(eng, in_tx);
         mutable start: |page|::KeyBuf = |page|::key_empty();
         start.bytes[0] = root;
         start.bytes[1] = |db_rec|::KIND_EVENT;
@@ -318,7 +359,7 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
             _ -> |db|::OptU64 { found: false, value: 0u64 }
         };
         let c_ok: bool = match res.found {
-            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            true -> blocks? maybe_commit(eng, vol, in_tx),
             _ -> false
         };
         match c_ok {
@@ -405,11 +446,11 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
         }
     }
 
-    machine sweep_manifests(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8) -> |db|::OptU64
+    machine sweep_manifests(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8, in_tx: bool) -> |db|::OptU64
     blocks?
     terminates?
     reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
-        let b: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        let b: bool = maybe_begin(eng, in_tx);
         mutable start: |page|::KeyBuf = |page|::key_empty();
         start.bytes[0] = root;
         start.bytes[1] = |db_rec|::KIND_MANIFEST;
@@ -420,7 +461,7 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
             _ -> |db|::OptU64 { found: false, value: 0u64 }
         };
         let c_ok: bool = match res.found {
-            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            true -> blocks? maybe_commit(eng, vol, in_tx),
             _ -> false
         };
         match c_ok {
@@ -496,11 +537,11 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
         }
     }
 
-    machine sweep_chunks(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8) -> |db|::OptU64
+    machine sweep_chunks(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8, in_tx: bool) -> |db|::OptU64
     blocks?
     terminates?
     reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
-        let b: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        let b: bool = maybe_begin(eng, in_tx);
         mutable start: |page|::KeyBuf = |page|::key_empty();
         start.bytes[0] = root;
         start.bytes[1] = |db_rec|::KIND_CHUNK_INDEX;
@@ -511,7 +552,7 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
             _ -> |db|::OptU64 { found: false, value: 0u64 }
         };
         let c_ok: bool = match res.found {
-            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            true -> blocks? maybe_commit(eng, vol, in_tx),
             _ -> false
         };
         match c_ok {
@@ -613,13 +654,13 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
         r2
     }
 
-    machine sync_quota(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8) -> bool
+    machine sync_quota(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, root: u8, in_tx: bool) -> bool
     blocks?
     terminates?
     reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
         let q: |db|::OptU64 = blocks? |db|::recompute_root_quota(eng, vol, root);
         let b: bool = match q.found {
-            true -> (match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            true -> maybe_begin(eng, in_tx),
             _ -> false
         };
         mutable qkey: [u8; 2];
@@ -630,7 +671,7 @@ reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite
             _ -> false
         };
         match w {
-            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            true -> blocks? maybe_commit(eng, vol, in_tx),
             _ -> false
         }
     }

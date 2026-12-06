@@ -235,8 +235,90 @@ class VolumeCliTests(unittest.TestCase):
             self.assertIn('empty creation refused; collection cannot reclaim live data', out)
             self.assertIn('VOLUME ready=true', volume_cli.open_volume(disk, 4096, size))
 
+    def test_install_upgrade_hierarchy_and_args_file_with_spaces(self):
+        size = 32 * 1024 * 1024
+        mig = volume_cli.ROOT / 'source-rs/distribution/migrations/readable-labels.txt'
+
+        def make_elf(tag: bytes, title: str | None = None) -> bytes:
+            body = bytearray(b'\x7fELF\x02\x01\x01\x00' + tag + b'\x00' * 5000)[:5000]
+            if title is not None:
+                footer = bytearray(32)
+                footer[:8] = b'CTHTIT01'
+                tb = title.encode('ascii')
+                footer[8:8 + len(tb)] = tb
+                body += footer
+            return bytes(body)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw = root / 'vol.raw'
+            volume_cli.format_cow(raw, size, '1')
+            disk = root / 'disk.raw'
+            disk.write_bytes(b'\x5a' * 4096 + raw.read_bytes() + b'\xa5' * 4096)
+
+            p_login = root / 'login.elf'; p_login.write_bytes(make_elf(b'login', 'LOGIN'))
+            p_users = root / 'users.bin'; p_users.write_bytes(b'')
+            p_tpl   = root / 'tpl.elf';   p_tpl.write_bytes(make_elf(b'tpl'))
+            p_desk  = root / 'desk.elf';  p_desk.write_bytes(make_elf(b'desk', 'LAUNCHER'))
+            p_notes = root / 'notes.elf'; p_notes.write_bytes(make_elf(b'notes', 'NOTES'))
+            p_col   = root / 'col.elf';   p_col.write_bytes(make_elf(b'col', 'COLORS'))
+            p_nest  = root / 'nest.elf';  p_nest.write_bytes(make_elf(b'nest', 'NESTED'))
+            p_ui1   = root / 'ui1.elf';   p_ui1.write_bytes(make_elf(b'ui1', 'OMEGA UI'))
+            p_ui2   = root / 'ui2.elf';   p_ui2.write_bytes(make_elf(b'ui2', 'OMEGA UI'))
+
+            programs = [(0, p_login), (0, p_users), (0, p_tpl), (3, p_desk), (3, p_notes), (3, p_col)]
+            additions = [
+                'Nested', str(p_nest), '-',
+                'Nested/Login', str(p_desk), '-',
+                'Nested/Users', '@folder', '-',
+                'Nested/Users/Template', str(p_tpl), '-',
+                'Nested/Users/Template/Matrix', '@matrix-config', '-',
+                'Nested/Users/Template/Nested', '@copy=Nested', '-',
+                'Omega UI', str(p_ui1), '-',
+            ]
+            out1 = volume_cli.install(disk, 4096, size, str(mig), True, programs, additions)
+            self.assertIn('SEEDED 6 new and 0 updated program objects in root 0', out1)
+            self.assertIn('COMPACT: backup ', out1)
+            receipts = dict(
+                line.removeprefix('REALM_PROGRAM ').rsplit(' ', 1)
+                for line in out1.splitlines()
+                if line.startswith('REALM_PROGRAM ')
+            )
+            self.assertIn('Omega UI', receipts)
+            self.assertEqual(len(receipts['Omega UI']), 64)
+
+            # Update "Omega UI" passing previous digest from receipt.
+            additions2 = list(additions)
+            additions2[-2] = str(p_ui2)
+            additions2[-1] = receipts['Omega UI']
+            out2 = volume_cli.install(disk, 4096, size, str(mig), True, programs, additions2)
+            receipts2 = dict(
+                line.removeprefix('REALM_PROGRAM ').rsplit(' ', 1)
+                for line in out2.splitlines()
+                if line.startswith('REALM_PROGRAM ')
+            )
+            self.assertNotEqual(receipts2['Omega UI'], receipts['Omega UI'])
+
+            # Idempotent upgrade-hierarchy on already-upgraded image reports already installed.
+            uh = volume_cli.upgrade_hierarchy(disk, 4096, size, additions2)
+            self.assertIn('HIERARCHY: already installed', uh)
+
+            # Negative twin: verify-desktop must refuse an image with no User 1 / notes / colors.
+            realm_pairs = [
+                ('Nested', str(p_nest)),
+                ('Nested/Login', str(p_desk)),
+                ('Nested/Users', '@folder'),
+                ('Nested/Users/Template', str(p_tpl)),
+                ('Nested/Users/Template/Matrix', '@matrix-config'),
+                ('Nested/Users/Template/Nested', '@copy=Nested'),
+                ('Omega UI', str(p_ui2)),
+            ]
+            with self.assertRaises(RuntimeError):
+                volume_cli.verify_desktop(disk, 4096, size, programs, realm_pairs)
+
 
 if __name__ == '__main__':
     unittest.main()
+
 
 

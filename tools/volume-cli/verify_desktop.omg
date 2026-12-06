@@ -1,0 +1,1017 @@
+// Independent pure-Omega desktop storage oracle (`verify-desktop`) matching
+// `tools/storage-lab/engines/volume/desktop.rs`.
+// Constructs every expected record into a disposable CoW scratch volume without
+// reusing installer code, then compares the entire retained record set across
+// all roots against the guest disk via `tree::compare_all_records_at`.
+
+use {omega}/language/core/byte_observation/byte_observation.omg as bytes;
+use {omega}/language/core/filesystem_authority.omg as authority;
+use {omega}/language/core/process_authority.omg as process_auth;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+use {vol}/header.omg as vol_hdr;
+use {eng}/superblock.omg as superblock;
+use {db_fmt}/records.omg as db_rec;
+use cli.omg as cli;
+use cow_rw.omg as cow;
+use db_ext.omg as ext;
+use db_ops.omg as db;
+use file_vol.omg as fvol;
+use fixtures.omg as fix;
+use io.omg as io;
+use tree.omg as tree;
+
+const ROOT0: u8 = 0u8;
+const USERS: u64 = 2u64;
+const TEMPLATE: u64 = 3u64;
+const MAX_I64_AS_U64: u64 = 9223372036854775807u64;
+
+machine fail_vd(msg: @[u8]) -> i32
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine open_ro_p(path: @[u8]) -> |fs|::OpenResult
+requires |bytes|::no_nul(path)
+blocks?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    blocks? |fs|::Filesystem::open(path as + |paths|::Path)
+}
+
+machine open_ro_maybe(path: @[u8]) -> |fs|::OpenResult
+blocks?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition |bytes|::no_nul(path) {
+        true -> blocks? open_ro_p(path),
+        _ -> |fs|::OpenResult::Error { kind: |fs|::ErrorKind::InvalidInput }
+    }
+}
+
+machine create_trunc_p(path: @[u8]) -> |fs|::OpenResult
+requires |bytes|::no_nul(path)
+blocks?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let opts: |fs|::OpenOptions = |fs|::OpenOptions {
+        read: true, write: true, append: false, truncate: true, create: true, create_new: false
+    };
+    blocks? |fs|::Filesystem::open_with(path as + |paths|::Path, opts)
+}
+
+machine rm_if_ok(path: @[u8])
+blocks?
+reaches |authority|::FilesystemNamespaceMutation {
+    let _: bool = match |bytes|::no_nul(path) {
+        true -> blocks? do_rm(path),
+        _ -> false
+    };
+    machine do_rm(p: @[u8]) -> bool
+    requires |bytes|::no_nul(p)
+    blocks?
+    reaches |authority|::FilesystemNamespaceMutation {
+        _ = blocks? |fs|::Filesystem::remove(p as + |paths|::Path);
+        true
+    }
+}
+
+machine has_pre(s: @[u8], pre: @[u8]) -> bool reaches none terminates? {
+    transition s.length >= pre.length {
+        true -> |db|::bytes_eq(@s[0..pre.length], pre),
+        _ -> false
+    }
+}
+
+machine rfind_sl(s: @[u8]) -> u64
+ensures result <= s.length
+reaches none
+terminates? {
+    scan(s, 0u64, s.length)
+    machine scan(s: @[u8], i: u64, found: u64) -> u64
+    requires i <= s.length && found <= s.length
+    ensures result <= s.length
+    reaches none
+    terminates? {
+        transition i < s.length { true -> step(s, i, found), _ -> found }
+    }
+    machine step(s: @[u8], i: u64, found: u64) -> u64
+    requires i < s.length && found <= s.length
+    ensures result <= s.length
+    reaches none
+    terminates? {
+        let nf: u64 = match s[i] == 47u8 { true -> i, _ -> found };
+        scan(s, i + 1u64, nf)
+    }
+}
+
+// Format a brand-new empty CoW volume file at byte 0 of `f_scr` (`scr_bytes` total).
+machine format_scratch_cow(f_scr: |fs|::File, scr_bytes: u64, vid: @[u8; 16]) -> bool
+requires scr_bytes >= |vol_hdr|::DATA_START
+    && scr_bytes <= |vol_hdr|::DATA_START + |superblock|::MAX_PAGES * 4096u64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation {
+    let cap: u64 = scr_bytes - |vol_hdr|::DATA_START;
+    let pages: u64 = cap >> 12u64;
+    let l_ok: bool = match blocks? |fs|::Filesystem::set_len(f_scr, scr_bytes as i64) {
+        |fs|::UnitResult::Ok -> true,
+        _ -> false
+    };
+    let z_ok: bool = match l_ok {
+        true -> blocks? |io|::zero_range(f_scr, 0u64, scr_bytes),
+        _ -> false
+    };
+    let hdr: |vol_hdr|::Header = |vol_hdr|::Header {
+        id: $vid,
+        generation: 1u64,
+        region_bytes: scr_bytes,
+        length: cap,
+        ready: true,
+    };
+    mutable hpage: [u8; 4096];
+    |vol_hdr|::encode(@hdr, @mutable hpage);
+    let w0: bool = match z_ok { true -> blocks? |io|::write_page_at(f_scr, 0u64, @hpage), _ -> false };
+    let w1: bool = match w0 { true -> blocks? |io|::write_page_at(f_scr, 4096u64, @hpage), _ -> false };
+    mutable sb: |superblock|::Superblock;
+    let sb_ok: bool = match w1 && pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES {
+        true -> init_sb(@mutable sb, vid, pages),
+        _ -> false
+    };
+    mutable spage: [u8; 4096];
+    let enc_ok: bool = match sb_ok {
+        true -> enc_sb(@sb, @mutable spage),
+        _ -> false
+    };
+    let ws0: bool = match enc_ok { true -> blocks? |io|::write_page_at(f_scr, 8192u64, @spage), _ -> false };
+    match ws0 { true -> blocks? |io|::write_page_at(f_scr, 12288u64, @spage), _ -> false }
+
+    machine init_sb(sb: @mutable |superblock|::Superblock, vid: @[u8; 16], pages: u64) -> bool
+    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+    reaches none {
+        $sb = |superblock|::superblock_new(vid, pages);
+        true
+    }
+    machine enc_sb(sb: @|superblock|::Superblock, out: @mutable [u8; 4096]) -> bool reaches none {
+        |superblock|::superblock_encode(sb, out);
+        true
+    }
+}
+
+public machine cmd_verify_desktop(av: @|cli|::Argv) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition av.argc >= 16u64 && av.argc <= |cli|::MAX_ARGS && ((av.argc - 16u64) & 1u64) == 0u64 {
+        true -> blocks? parse_hdr(av),
+        _ -> fail_vd("verify-desktop: expected IMAGE OFFSET BYTES (PARENT FILE)x6 (PATH SOURCE)...")
+    }
+
+    machine parse_hdr(av: @|cli|::Argv) -> i32
+    requires av.argc >= 16u64 && av.argc <= |cli|::MAX_ARGS
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let po: |cli|::ParseU64Result = |cli|::parse_arg_u64(av, 2u64);
+        let pb: |cli|::ParseU64Result = |cli|::parse_arg_u64(av, 3u64);
+        let s1: u64 = av.starts[1]; let l1: u64 = av.lens[1];
+        transition po.ok && pb.ok && s1 <= |cli|::MAX_ARG_BUF && l1 <= |cli|::MAX_ARG_BUF - s1 {
+            true -> blocks? open_actual(av, @av.buf[s1..s1 + l1], po.value, pb.value),
+            _ -> fail_vd("verify-desktop: invalid image path, offset, or byte count")
+        }
+    }
+
+    machine open_actual(av: @|cli|::Argv, path: @[u8], offset: u64, region_bytes: u64) -> i32
+    requires av.argc >= 16u64 && av.argc <= |cli|::MAX_ARGS
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let r: |fs|::OpenResult = blocks? open_ro_maybe(path);
+        transition r {
+            |fs|::OpenResult::Ok { file as f_act } -> blocks? run_oracle(av, path, f_act, offset, region_bytes),
+            _ -> fail_vd("verify-desktop: could not open image")
+        }
+    }
+
+    machine run_oracle(av: @|cli|::Argv, path: @[u8], f_act: |fs|::File, offset: u64, region_bytes: u64) -> i32
+    requires av.argc >= 16u64 && av.argc <= |cli|::MAX_ARGS
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable act_hdr: |vol_hdr|::Header;
+        mutable act_vol: |fvol|::FileVolume;
+        mutable act_eng: |cow|::Engine;
+        let open_ok: bool = blocks? |db|::open_rw(f_act, offset, region_bytes, @mutable act_hdr, @mutable act_vol, @mutable act_eng);
+        mutable scr_path: [u8; 4096];
+        let scr_len: u64 = |io|::build_suffixed_path(path, ".verify-desktop.tmp", @mutable scr_path);
+        let max_region: u64 = |vol_hdr|::DATA_START + |superblock|::MAX_PAGES * 4096u64;
+        let scr_bytes: u64 = match region_bytes <= max_region / 2u64 { true -> (region_bytes * 2u64), _ -> max_region };
+        mutable copied_out: u64 = 0u64;
+        let match_ok: bool = match open_ok && scr_len > 0u64 && scr_len <= 4096u64
+            && scr_bytes >= |vol_hdr|::DATA_START && scr_bytes <= max_region
+            && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START {
+            true -> blocks? build_and_compare(
+                av, f_act, offset + |vol_hdr|::DATA_START, @act_hdr, @act_eng.committed,
+                @scr_path[0..scr_len], scr_bytes, @mutable copied_out
+            ),
+            _ -> false
+        };
+        let _: bool = match scr_len > 0u64 && scr_len <= 4096u64 {
+            true -> blocks? rm_tmp(@scr_path[0..scr_len]),
+            _ -> true
+        };
+        _ = blocks? |fs|::Filesystem::close(f_act);
+        transition match_ok {
+            true -> emit_ok((av.argc - 16u64) >> 1u64, copied_out, act_eng.committed.record_count),
+            _ -> fail_vd("verify-desktop: desktop records differ from the independent object oracle")
+        }
+    }
+
+    machine rm_tmp(p: @[u8]) -> bool blocks? reaches |authority|::FilesystemNamespaceMutation {
+        blocks? rm_if_ok(p);
+        true
+    }
+
+    machine emit_ok(realm_count: u64, copied: u64, recs: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("VERIFIED: six base objects, ");
+        |cli|::write_u64_dec(realm_count);
+        |console|::Console::write(" realm entries including the prebuilt nested desktops and matrix configurations, a named user copied from the template (");
+        |cli|::write_u64_dec(copied);
+        |console|::Console::write(" objects), two notes sharing one manifest under its Notes, the color under its Colors, exact heads/history/edges/quota, empty second root (");
+        |cli|::write_u64_dec(recs);
+        |console|::Console::write_line(" records)");
+        0
+    }
+
+    machine build_and_compare(
+        av: @|cli|::Argv,
+        f_act: |fs|::File,
+        act_data_off: u64,
+        act_hdr: @|vol_hdr|::Header,
+        act_sb: @|superblock|::Superblock,
+        scr_path: @[u8],
+        scr_bytes: u64,
+        copied_out: @mutable u64
+    ) -> bool
+    requires av.argc >= 16u64 && av.argc <= |cli|::MAX_ARGS
+        && scr_bytes >= |vol_hdr|::DATA_START
+        && scr_bytes <= |vol_hdr|::DATA_START + |superblock|::MAX_PAGES * 4096u64
+        && act_data_off <= MAX_I64_AS_U64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition |bytes|::no_nul(scr_path) {
+            true -> blocks? open_scr(av, f_act, act_data_off, act_hdr, act_sb, scr_path, scr_bytes, copied_out),
+            _ -> false
+        }
+    }
+
+    machine open_scr(
+        av: @|cli|::Argv,
+        f_act: |fs|::File,
+        act_data_off: u64,
+        act_hdr: @|vol_hdr|::Header,
+        act_sb: @|superblock|::Superblock,
+        scr_path: @[u8],
+        scr_bytes: u64,
+        copied_out: @mutable u64
+    ) -> bool
+    requires av.argc >= 16u64 && av.argc <= |cli|::MAX_ARGS
+        && scr_bytes >= |vol_hdr|::DATA_START
+        && scr_bytes <= |vol_hdr|::DATA_START + |superblock|::MAX_PAGES * 4096u64
+        && act_data_off <= MAX_I64_AS_U64
+        && |bytes|::no_nul(scr_path)
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let r: |fs|::OpenResult = blocks? create_trunc_p(scr_path);
+        transition r {
+            |fs|::OpenResult::Ok { file as f_scr } ->
+                blocks? populate_and_cmp(av, f_act, act_data_off, act_hdr, act_sb, f_scr, scr_bytes, copied_out),
+            _ -> false
+        }
+    }
+
+    machine populate_and_cmp(
+        av: @|cli|::Argv,
+        f_act: |fs|::File,
+        act_data_off: u64,
+        act_hdr: @|vol_hdr|::Header,
+        act_sb: @|superblock|::Superblock,
+        f_scr: |fs|::File,
+        scr_bytes: u64,
+        copied_out: @mutable u64
+    ) -> bool
+    requires av.argc >= 16u64 && av.argc <= |cli|::MAX_ARGS
+        && scr_bytes >= |vol_hdr|::DATA_START
+        && scr_bytes <= |vol_hdr|::DATA_START + |superblock|::MAX_PAGES * 4096u64
+        && act_data_off <= MAX_I64_AS_U64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let fmt_ok: bool = blocks? format_scratch_cow(f_scr, scr_bytes, @act_hdr.id);
+        mutable sh: |vol_hdr|::Header;
+        mutable sv: |fvol|::FileVolume;
+        mutable se: |cow|::Engine;
+        let open_s: bool = match fmt_ok {
+            true -> blocks? |db|::open_rw(f_scr, 0u64, scr_bytes, @mutable sh, @mutable sv, @mutable se),
+            _ -> false
+        };
+        // 1. Seed the 6 base objects independently
+        let seed_r: |fix|::SeedCounts = match open_s {
+            true -> blocks? |fix|::seed_range_committed(av, @mutable se, @mutable sv, 4u64, 16u64),
+            _ -> |fix|::SeedCounts { ok: false, installed: 0u64, updated: 0u64, next_id: 0u64, charged: 0u64 }
+        };
+        // 2. Construct hierarchy, realm entries, copied User 1, notes & colors in one tx
+        let pop_ok: bool = match seed_r.ok {
+            true -> blocks? build_expected_tx(av, f_act, act_data_off, act_sb, @mutable se, @mutable sv, copied_out),
+            _ -> false
+        };
+        // 3. Compare EVERY record in BOTH roots against actual image
+        let cmp_ok: bool = match pop_ok && act_sb.page_count <= |superblock|::MAX_PAGES && se.committed.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? |tree|::compare_all_records_at(f_act, act_data_off, act_sb, f_scr, |vol_hdr|::DATA_START, @se.committed),
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(f_scr);
+        cmp_ok
+    }
+
+    machine build_expected_tx(
+        av: @|cli|::Argv,
+        f_act: |fs|::File,
+        act_data_off: u64,
+        act_sb: @|superblock|::Superblock,
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        copied_out: @mutable u64
+    ) -> bool
+    requires av.argc >= 16u64 && av.argc <= |cli|::MAX_ARGS && act_data_off <= MAX_I64_AS_U64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let beg: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        transition beg {
+            true -> blocks? run_body(av, f_act, act_data_off, act_sb, eng, vol, copied_out),
+            _ -> false
+        }
+
+        machine run_body(
+            av: @|cli|::Argv,
+            f_act: |fs|::File,
+            act_data_off: u64,
+            act_sb: @|superblock|::Superblock,
+            eng: @mutable |cow|::Engine,
+            vol: @mutable |fvol|::FileVolume,
+            copied_out: @mutable u64
+        ) -> bool
+        requires av.argc >= 16u64 && av.argc <= |cli|::MAX_ARGS && act_data_off <= MAX_I64_AS_U64
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            mutable dq: u64 = 0u64;
+            let s1: bool = blocks? describe_stock(eng, vol, @mutable dq);
+            let s2: bool = match s1 {
+                true -> blocks? apply_realm_and_user(av, f_act, act_data_off, act_sb, eng, vol, copied_out, @mutable dq),
+                _ -> false
+            };
+            let s3: bool = match s2 {
+                true -> blocks? write_quota(eng, vol),
+                _ -> false
+            };
+            transition s3 {
+                true -> blocks? commit_tx(eng, vol),
+                _ -> ab(eng, vol, true)
+            }
+        }
+
+        machine describe_stock(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, dq: @mutable u64) -> bool
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            let exe: @[u8] = "application/x-executable";
+            transition blocks? |db|::describe_object(eng, vol, ROOT0, 1u64, "Login", exe, dq) {
+                true -> blocks? step2(eng, vol, dq),
+                _ -> false
+            }
+            machine step2(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, dq: @mutable u64) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                transition blocks? |db|::describe_object(eng, vol, ROOT0, 2u64, "Users", "", dq) {
+                    true -> blocks? step3(eng, vol, dq),
+                    _ -> false
+                }
+            }
+            machine step3(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, dq: @mutable u64) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                let exe: @[u8] = "application/x-executable";
+                transition blocks? |db|::describe_object(eng, vol, ROOT0, 3u64, "Template", exe, dq) {
+                    true -> blocks? step4(eng, vol, dq),
+                    _ -> false
+                }
+            }
+            machine step4(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, dq: @mutable u64) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                let exe: @[u8] = "application/x-executable";
+                transition blocks? |db|::describe_object(eng, vol, ROOT0, 4u64, "Desktop", exe, dq) {
+                    true -> blocks? step5(eng, vol, dq),
+                    _ -> false
+                }
+            }
+            machine step5(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, dq: @mutable u64) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                let exe: @[u8] = "application/x-executable";
+                transition blocks? |db|::describe_object(eng, vol, ROOT0, 5u64, "Notes", exe, dq) {
+                    true -> blocks? step6(eng, vol, dq),
+                    _ -> false
+                }
+            }
+            machine step6(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, dq: @mutable u64) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                let exe: @[u8] = "application/x-executable";
+                transition blocks? |db|::describe_object(eng, vol, ROOT0, 6u64, "Colors", exe, dq) {
+                    true -> blocks? step7(eng, vol, dq),
+                    _ -> false
+                }
+            }
+            machine step7(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, dq: @mutable u64) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                transition blocks? |ext|::insert_matrix_config(eng, vol, ROOT0, 7u64, TEMPLATE, dq) {
+                    true -> blocks? step8(eng, vol),
+                    _ -> false
+                }
+            }
+            machine step8(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                let nkey: [u8; 2] = [ROOT0, |db_rec|::KIND_NEXT_ID];
+                blocks? |db|::put_u64_le_key(eng, vol, @nkey[..], 8u64)
+            }
+        }
+
+        machine apply_realm_and_user(
+            av: @|cli|::Argv,
+            f_act: |fs|::File,
+            act_data_off: u64,
+            act_sb: @|superblock|::Superblock,
+            eng: @mutable |cow|::Engine,
+            vol: @mutable |fvol|::FileVolume,
+            copied_out: @mutable u64,
+            dq: @mutable u64
+        ) -> bool
+        requires av.argc >= 16u64 && av.argc <= |cli|::MAX_ARGS && act_data_off <= MAX_I64_AS_U64
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            transition blocks? loop_realm(av, eng, vol, 16u64, dq) {
+                true -> blocks? copy_and_apps(f_act, act_data_off, act_sb, eng, vol, copied_out, dq),
+                _ -> false
+            }
+            machine copy_and_apps(
+                f_act: |fs|::File,
+                act_data_off: u64,
+                act_sb: @|superblock|::Superblock,
+                eng: @mutable |cow|::Engine,
+                vol: @mutable |fvol|::FileVolume,
+                copied_out: @mutable u64,
+                dq: @mutable u64
+            ) -> bool
+            requires act_data_off <= MAX_I64_AS_U64
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                let u_opt: |db|::OptU64 = blocks? |ext|::copy_subtree(eng, vol, ROOT0, TEMPLATE, USERS, "User 1", dq, copied_out);
+                transition u_opt.found {
+                    true -> blocks? add_notes_and_colors(f_act, act_data_off, act_sb, eng, vol, u_opt.value, $copied_out, dq),
+                    _ -> false
+                }
+            }
+        }
+
+        machine write_quota(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume) -> bool
+        blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            let q_exact: |db|::OptU64 = blocks? |db|::recompute_root_quota(eng, vol, ROOT0);
+            let qkey: [u8; 2] = [ROOT0, |db_rec|::KIND_QUOTA];
+            transition q_exact.found {
+                true -> blocks? |db|::put_u64_le_key(eng, vol, @qkey[..], q_exact.value),
+                _ -> false
+            }
+        }
+
+        machine commit_tx(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume) -> bool
+        blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }
+        }
+    }
+
+    machine ab(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, beg: bool) -> bool reaches none {
+        let _: bool = match beg { true -> do_a(eng, vol), _ -> false };
+        false
+        machine do_a(e: @mutable |cow|::Engine, v: @mutable |fvol|::FileVolume) -> bool reaches none {
+            _ = |cow|::engine_abort(e, v);
+            false
+        }
+    }
+
+    machine loop_realm(
+        av: @|cli|::Argv,
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        arg_i: u64,
+        dq: @mutable u64
+    ) -> bool
+    requires av.argc <= |cli|::MAX_ARGS && arg_i <= av.argc
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition arg_i < av.argc && arg_i + 1u64 < av.argc {
+            true -> blocks? one_realm(av, eng, vol, arg_i, dq),
+            _ -> true
+        }
+    }
+
+    machine one_realm(
+        av: @|cli|::Argv,
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        arg_i: u64,
+        dq: @mutable u64
+    ) -> bool
+    requires av.argc <= |cli|::MAX_ARGS && arg_i < av.argc && arg_i + 1u64 < av.argc
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let sp: u64 = av.starts[arg_i]; let lp: u64 = av.lens[arg_i];
+        let ss: u64 = av.starts[arg_i + 1u64]; let ls: u64 = av.lens[arg_i + 1u64];
+        let ok: bool = match sp <= |cli|::MAX_ARG_BUF && lp <= |cli|::MAX_ARG_BUF - sp {
+            true -> blocks? check_s(av, eng, vol, sp, lp, ss, ls, dq),
+            _ -> false
+        };
+        transition ok {
+            true -> blocks? loop_realm(av, eng, vol, arg_i + 2u64, dq),
+            _ -> false
+        }
+
+        machine check_s(
+            av: @|cli|::Argv,
+            eng: @mutable |cow|::Engine,
+            vol: @mutable |fvol|::FileVolume,
+            sp: u64, lp: u64, ss: u64, ls: u64,
+            dq: @mutable u64
+        ) -> bool
+        requires sp <= |cli|::MAX_ARG_BUF && lp <= |cli|::MAX_ARG_BUF - sp
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            transition ss <= |cli|::MAX_ARG_BUF && ls <= |cli|::MAX_ARG_BUF - ss {
+                true -> blocks? do_apply(av, eng, vol, sp, lp, ss, ls, dq),
+                _ -> false
+            }
+        }
+
+        machine do_apply(
+            av: @|cli|::Argv,
+            eng: @mutable |cow|::Engine,
+            vol: @mutable |fvol|::FileVolume,
+            sp: u64, lp: u64, ss: u64, ls: u64,
+            dq: @mutable u64
+        ) -> bool
+        requires sp <= |cli|::MAX_ARG_BUF && lp <= |cli|::MAX_ARG_BUF - sp
+            && ss <= |cli|::MAX_ARG_BUF && ls <= |cli|::MAX_ARG_BUF - ss
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            blocks? apply_realm(eng, vol, @av.buf[sp..sp + lp], @av.buf[ss..ss + ls], dq)
+        }
+    }
+
+    machine apply_realm(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        path: @[u8],
+        source: @[u8],
+        dq: @mutable u64
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let sl: u64 = rfind_sl(path);
+        let p_opt: |db|::OptU64 = match sl == path.length {
+            true -> |db|::OptU64 { found: true, value: TEMPLATE },
+            _ -> blocks? |db|::resolve_path(eng, vol, ROOT0, TEMPLATE, @path[0..sl])
+        };
+        let nstart: u64 = match sl < path.length { true -> (sl + 1u64), _ -> 0u64 };
+        let name: @[u8] = @path[nstart..path.length];
+        transition p_opt.found {
+            true -> blocks? dispatch_r(eng, vol, p_opt.value, name, source, dq),
+            _ -> false
+        }
+    }
+
+    machine dispatch_r(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        parent: u64,
+        name: @[u8],
+        source: @[u8],
+        dq: @mutable u64
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition {
+            |cli|::slice_eq(source, "@folder") -> blocks? do_folder(eng, vol, parent, name, dq),
+            |cli|::slice_eq(source, "@matrix-config") -> blocks? do_mcfg(eng, vol, parent, name, dq),
+            has_pre(source, "@copy=") && source.length > 6u64 -> blocks? do_copy(eng, vol, parent, name, @source[6..source.length], dq),
+            _ -> blocks? do_file(eng, vol, parent, name, source, dq)
+        }
+
+        machine do_folder(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, parent: u64, name: @[u8], dq: @mutable u64) -> bool
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            let nid: |db|::OptU64 = blocks? |ext|::alloc_next_id(eng, vol, ROOT0);
+            let empty: [u8; 0];
+            let p_ok: bool = match nid.found { true -> blocks? |ext|::put_inline_object(eng, vol, ROOT0, nid.value, parent, @empty[..], dq), _ -> false };
+            match p_ok { true -> blocks? |db|::describe_object(eng, vol, ROOT0, nid.value, name, "", dq), _ -> false }
+        }
+
+        machine do_mcfg(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, parent: u64, name: @[u8], dq: @mutable u64) -> bool
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            let ok_name: bool = |cli|::slice_eq(name, "Matrix");
+            let nid: |db|::OptU64 = match ok_name { true -> blocks? |ext|::alloc_next_id(eng, vol, ROOT0), _ -> |db|::OptU64 { found: false, value: 0u64 } };
+            match nid.found { true -> blocks? |ext|::insert_matrix_config(eng, vol, ROOT0, nid.value, parent, dq), _ -> false }
+        }
+
+        machine do_copy(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, parent: u64, name: @[u8], from_p: @[u8], dq: @mutable u64) -> bool
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            let orig: |db|::OptU64 = blocks? |db|::resolve_path(eng, vol, ROOT0, TEMPLATE, from_p);
+            mutable cnt: u64 = 0u64;
+            let c: |db|::OptU64 = match orig.found {
+                true -> blocks? |ext|::copy_subtree(eng, vol, ROOT0, orig.value, parent, name, dq, @mutable cnt),
+                _ -> |db|::OptU64 { found: false, value: 0u64 }
+            };
+            c.found
+        }
+
+        machine do_file(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, parent: u64, name: @[u8], fpath: @[u8], dq: @mutable u64) -> bool
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            transition blocks? open_ro_maybe(fpath) {
+                |fs|::OpenResult::Ok { file as f } -> blocks? put_f(eng, vol, parent, name, f, dq),
+                _ -> false
+            }
+        }
+
+        machine put_f(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, parent: u64, name: @[u8], f: |fs|::File, dq: @mutable u64) -> bool
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataQuery {
+            let sz: |io|::SizeResult = blocks? |io|::file_size(f);
+            let nid: |db|::OptU64 = match sz.ok && sz.size <= |db_rec|::MAX_BYTES {
+                true -> blocks? |ext|::alloc_next_id(eng, vol, ROOT0),
+                _ -> |db|::OptU64 { found: false, value: 0u64 }
+            };
+            let p_ok: bool = match nid.found && sz.size <= |db_rec|::MAX_BYTES {
+                true -> blocks? |ext|::put_file_object(eng, vol, ROOT0, nid.value, parent, f, sz.size, dq),
+                _ -> false
+            };
+            _ = blocks? |fs|::Filesystem::close(f);
+            match p_ok {
+                true -> blocks? |db|::describe_object(eng, vol, ROOT0, nid.value, name, "application/x-executable", dq),
+                _ -> false
+            }
+        }
+    }
+
+    machine add_notes_and_colors(
+        f_act: |fs|::File,
+        act_data_off: u64,
+        act_sb: @|superblock|::Superblock,
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        user: u64,
+        copied: u64,
+        dq: @mutable u64
+    ) -> bool
+    requires act_data_off <= MAX_I64_AS_U64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let notes: u64 = user +% 2u64;
+        let colors: u64 = user +% 3u64;
+        let swatch: u64 = user +% copied;
+        let note: u64 = swatch +% 1u64;
+        let copy: u64 = swatch +% 2u64;
+        mutable first: [u8; 56];
+        mutable second: [u8; 56];
+        mutable created: [u8; 56];
+        mutable color: [u8; 56];
+        transition blocks? write_contents(eng, vol, notes, colors, dq, @mutable first, @mutable second, @mutable created, @mutable color) {
+            true -> blocks? write_objs_and_events(f_act, act_data_off, act_sb, eng, vol, notes, colors, swatch, note, copy, @first, @second, @created, @color, dq),
+            _ -> false
+        }
+
+        machine write_contents(
+            eng: @mutable |cow|::Engine,
+            vol: @mutable |fvol|::FileVolume,
+            notes: u64,
+            colors: u64,
+            dq: @mutable u64,
+            first: @mutable [u8; 56],
+            second: @mutable [u8; 56],
+            created: @mutable [u8; 56],
+            color: @mutable [u8; 56]
+        ) -> bool
+        blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            mutable m0: [u8; 32];
+            transition blocks? |db|::put_inline_content(eng, vol, ROOT0, "NTS1hello cathedral", dq, @mutable m0) {
+                true -> blocks? c1(eng, vol, notes, colors, dq, @m0, first, second, created, color),
+                _ -> false
+            }
+            machine c1(
+                eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume,
+                notes: u64, colors: u64, dq: @mutable u64, m0: @[u8; 32],
+                first: @mutable [u8; 56], second: @mutable [u8; 56],
+                created: @mutable [u8; 56], color: @mutable [u8; 56]
+            ) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                |db|::encode_head(1u64, m0, 19u64, notes, first);
+                mutable m1: [u8; 32];
+                transition blocks? |db|::put_inline_content(eng, vol, ROOT0, "NTS1hello cathedral two", dq, @mutable m1) {
+                    true -> blocks? c2(eng, vol, notes, colors, dq, @m1, second, created, color),
+                    _ -> false
+                }
+            }
+            machine c2(
+                eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume,
+                notes: u64, colors: u64, dq: @mutable u64, m1: @[u8; 32],
+                second: @mutable [u8; 56], created: @mutable [u8; 56], color: @mutable [u8; 56]
+            ) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                |db|::encode_head(2u64, m1, 23u64, notes, second);
+                let b_unset: [u8; 6] = [77u8, 67u8, 48u8, 49u8, 0u8, 0u8];
+                mutable m2: [u8; 32];
+                transition blocks? |db|::put_inline_content(eng, vol, ROOT0, @b_unset[..], dq, @mutable m2) {
+                    true -> blocks? c3(eng, vol, colors, dq, @m2, created, color),
+                    _ -> false
+                }
+            }
+            machine c3(
+                eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume,
+                colors: u64, dq: @mutable u64, m2: @[u8; 32],
+                created: @mutable [u8; 56], color: @mutable [u8; 56]
+            ) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                |db|::encode_head(1u64, m2, 6u64, colors, created);
+                let b_toggled: [u8; 6] = [77u8, 67u8, 48u8, 49u8, 0u8, 1u8];
+                mutable m3: [u8; 32];
+                let ok: bool = blocks? |db|::put_inline_content(eng, vol, ROOT0, @b_toggled[..], dq, @mutable m3);
+                |db|::encode_head(2u64, @m3, 6u64, colors, color);
+                ok
+            }
+        }
+
+        machine write_objs_and_events(
+            f_act: |fs|::File,
+            act_data_off: u64,
+            act_sb: @|superblock|::Superblock,
+            eng: @mutable |cow|::Engine,
+            vol: @mutable |fvol|::FileVolume,
+            notes: u64, colors: u64, swatch: u64, note: u64, copy: u64,
+            first: @[u8; 56], second: @[u8; 56], created: @[u8; 56], color: @[u8; 56],
+            dq: @mutable u64
+        ) -> bool
+        requires act_data_off <= MAX_I64_AS_U64
+        blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            transition blocks? put_obj_rec(eng, vol, notes, note, first, dq) {
+                true -> blocks? step_c(f_act, act_data_off, act_sb, eng, vol, notes, colors, swatch, note, copy, first, second, created, color, dq),
+                _ -> false
+            }
+            machine step_c(
+                f_act: |fs|::File, act_data_off: u64, act_sb: @|superblock|::Superblock,
+                eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume,
+                notes: u64, colors: u64, swatch: u64, note: u64, copy: u64,
+                first: @[u8; 56], second: @[u8; 56], created: @[u8; 56], color: @[u8; 56], dq: @mutable u64
+            ) -> bool
+            requires act_data_off <= MAX_I64_AS_U64
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                transition blocks? put_obj_rec(eng, vol, notes, copy, second, dq) {
+                    true -> blocks? step_s(f_act, act_data_off, act_sb, eng, vol, colors, swatch, note, copy, first, second, created, color, dq),
+                    _ -> false
+                }
+            }
+            machine step_s(
+                f_act: |fs|::File, act_data_off: u64, act_sb: @|superblock|::Superblock,
+                eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume,
+                colors: u64, swatch: u64, note: u64, copy: u64,
+                first: @[u8; 56], second: @[u8; 56], created: @[u8; 56], color: @[u8; 56], dq: @mutable u64
+            ) -> bool
+            requires act_data_off <= MAX_I64_AS_U64
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                transition blocks? put_obj_rec(eng, vol, colors, swatch, color, dq) {
+                    true -> blocks? step_ec1(f_act, act_data_off, act_sb, eng, vol, swatch, note, copy, first, second, created, color, dq),
+                    _ -> false
+                }
+            }
+            machine step_ec1(
+                f_act: |fs|::File, act_data_off: u64, act_sb: @|superblock|::Superblock,
+                eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume,
+                swatch: u64, note: u64, copy: u64,
+                first: @[u8; 56], second: @[u8; 56], created: @[u8; 56], color: @[u8; 56], dq: @mutable u64
+            ) -> bool
+            requires act_data_off <= MAX_I64_AS_U64
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                mutable ec1: [u8; 18];
+                ec1[0] = ROOT0; ec1[1] = |db_rec|::KIND_EVENT;
+                |db|::put_u64_be(@mutable ec1[..], 2u64, copy);
+                |db|::put_u64_be(@mutable ec1[..], 10u64, 1u64);
+                mutable dmy_v: [u8; 32768];
+                let act_has_c1: bool = match act_sb.page_count <= |superblock|::MAX_PAGES {
+                    true -> (match blocks? |tree|::lookup_exact(f_act, act_data_off, act_sb, @ec1[..], @mutable dmy_v) {
+                        |tree|::LookupOutcome::Found { val_len as _ } -> true,
+                        _ -> false
+                    }),
+                    _ -> false
+                };
+                let ok_ec1: bool = match act_has_c1 {
+                    true -> blocks? |db|::retain_kv(eng, vol, @ec1[..], @first[..], dq),
+                    _ -> true
+                };
+                transition ok_ec1 {
+                    true -> blocks? step_evs(eng, vol, swatch, note, copy, first, second, created, color, dq),
+                    _ -> false
+                }
+            }
+            machine step_evs(
+                eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume,
+                swatch: u64, note: u64, copy: u64,
+                first: @[u8; 56], second: @[u8; 56], created: @[u8; 56], color: @[u8; 56], dq: @mutable u64
+            ) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                transition blocks? put_ev(eng, vol, note, 1u64, first, dq) {
+                    true -> blocks? ev2(eng, vol, swatch, copy, second, created, color, dq),
+                    _ -> false
+                }
+            }
+            machine ev2(
+                eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume,
+                swatch: u64, copy: u64,
+                second: @[u8; 56], created: @[u8; 56], color: @[u8; 56], dq: @mutable u64
+            ) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                transition blocks? put_ev(eng, vol, copy, 2u64, second, dq) {
+                    true -> blocks? ev3(eng, vol, swatch, copy, created, color, dq),
+                    _ -> false
+                }
+            }
+            machine ev3(
+                eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume,
+                swatch: u64, copy: u64,
+                created: @[u8; 56], color: @[u8; 56], dq: @mutable u64
+            ) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                transition blocks? put_ev(eng, vol, swatch, 1u64, created, dq) {
+                    true -> blocks? ev4(eng, vol, swatch, copy, color, dq),
+                    _ -> false
+                }
+            }
+            machine ev4(
+                eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume,
+                swatch: u64, copy: u64, color: @[u8; 56], dq: @mutable u64
+            ) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                transition blocks? put_ev(eng, vol, swatch, 2u64, color, dq) {
+                    true -> blocks? write_next(eng, vol, copy),
+                    _ -> false
+                }
+            }
+            machine write_next(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, copy: u64) -> bool
+            blocks? terminates? reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+                let nkey: [u8; 2] = [ROOT0, |db_rec|::KIND_NEXT_ID];
+                blocks? |db|::put_u64_le_key(eng, vol, @nkey[..], copy +% 1u64)
+            }
+        }
+
+        machine put_obj_rec(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, parent: u64, id: u64, h: @[u8; 56], dq: @mutable u64) -> bool
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            mutable hkey: [u8; 10];
+            hkey[0] = ROOT0; hkey[1] = |db_rec|::KIND_HEAD;
+            |db|::put_u64_be(@mutable hkey[..], 2u64, id);
+            let h_ok: bool = blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @h[..], dq);
+            mutable tkey: [u8; 18];
+            tkey[0] = ROOT0; tkey[1] = |db_rec|::KIND_EDGE;
+            |db|::put_u64_be(@mutable tkey[..], 2u64, parent);
+            |db|::put_u64_be(@mutable tkey[..], 10u64, id);
+            let empty: [u8; 0];
+            match h_ok { true -> blocks? |db|::retain_kv(eng, vol, @tkey[..], @empty[..], dq), _ -> false }
+        }
+
+        machine put_ev(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, id: u64, rev: u64, h: @[u8; 56], dq: @mutable u64) -> bool
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            mutable ekey: [u8; 18];
+            ekey[0] = ROOT0; ekey[1] = |db_rec|::KIND_EVENT;
+            |db|::put_u64_be(@mutable ekey[..], 2u64, id);
+            |db|::put_u64_be(@mutable ekey[..], 10u64, rev);
+            blocks? |db|::retain_kv(eng, vol, @ekey[..], @h[..], dq)
+        }
+    }
+}

@@ -1,18 +1,22 @@
 // Command-line argument tokenizer and integer/hex parsers for `volume-cli`.
 
+use {omega}/language/core/byte_observation/byte_observation.omg as bytes;
+use {omega}/language/core/filesystem_authority.omg as authority;
 use {omega}/language/core/nat.omg as nat;
 use {omega}/language/core/process_authority.omg as process_auth;
 use {system}/arguments.omg as args_svc;
 use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
 
-public const MAX_ARGS: u64 = 128;
-public const MAX_ARG_BUF: u64 = 16384;
+public const MAX_ARGS: u64 = 256;
+public const MAX_ARG_BUF: u64 = 32768;
 
 public data Argv {
-    buf: [u8; 16384];
+    buf: [u8; 32768];
     buf_len: u64;
-    starts: [u64; 128];
-    lens: [u64; 128];
+    starts: [u64; 256];
+    lens: [u64; 256];
     argc: u64;
 }
 
@@ -247,6 +251,44 @@ terminates? {
     }
 }
 
+public machine parse_arg_u64(av: @Argv, idx: u64) -> ParseU64Result
+requires idx < MAX_ARGS
+reaches none
+terminates? {
+    let s: u64 = av.starts[idx];
+    let l: u64 = av.lens[idx];
+    transition s <= MAX_ARG_BUF && l <= MAX_ARG_BUF - s {
+        true -> do_parse(av, s, l),
+        _ -> ParseU64Result { ok: false, value: 0u64 }
+    }
+    machine do_parse(av: @Argv, s: u64, l: u64) -> ParseU64Result
+    requires s <= MAX_ARG_BUF && l <= MAX_ARG_BUF - s
+    reaches none
+    terminates? {
+        let e: u64 = s + l;
+        parse_u64_dec(@av.buf[s..e])
+    }
+}
+
+public machine arg_eq(av: @Argv, idx: u64, lit: @[u8]) -> bool
+requires idx < MAX_ARGS
+reaches none
+terminates? {
+    let s: u64 = av.starts[idx];
+    let l: u64 = av.lens[idx];
+    transition s <= MAX_ARG_BUF && l <= MAX_ARG_BUF - s {
+        true -> do_eq(av, s, l, lit),
+        _ -> false
+    }
+    machine do_eq(av: @Argv, s: u64, l: u64, lit: @[u8]) -> bool
+    requires s <= MAX_ARG_BUF && l <= MAX_ARG_BUF - s
+    reaches none
+    terminates? {
+        let e: u64 = s + l;
+        slice_eq(@av.buf[s..e], lit)
+    }
+}
+
 machine hex_nibble(b: u8) -> u8 reaches none {
     transition {
         b >= 48 && b <= 57 -> (b - 48),
@@ -389,3 +431,277 @@ reaches |process_auth|::StandardOutput {
     }
     machine done() reaches none {}
 }
+
+public machine parse_hex32(s: @[u8], out: @mutable [u8; 32]) -> bool
+reaches none
+terminates? {
+    transition s.length == 64u64 {
+        true -> step(s, out, 0u64),
+        _ -> false
+    }
+
+    machine step(s: @[u8], out: @mutable [u8; 32], i: u64) -> bool
+    requires s.length == 64u64 && i <= 32u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+        transition i < 32u64 {
+            true -> pair(s, out, i),
+            _ -> true
+        }
+    }
+
+    machine pair(s: @[u8], out: @mutable [u8; 32], i: u64) -> bool
+    requires s.length == 64u64 && i < 32u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+        let hi: u8 = hex_nibble(s[i * 2u64]);
+        let lo: u8 = hex_nibble(s[i * 2u64 + 1u64]);
+        transition hi < 16u8 && lo < 16u8 {
+            true -> put_b(s, out, i, hi, lo),
+            _ -> false
+        }
+    }
+
+    machine put_b(s: @[u8], out: @mutable [u8; 32], i: u64, hi: u8, lo: u8) -> bool
+    requires s.length == 64u64 && i < 32u64 && hi < 16u8 && lo < 16u8
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+        out[i] = (hi << 4u8) | lo;
+        step(s, out, i + 1u64)
+    }
+}
+
+public machine write_hex32(d: @[u8; 32])
+reaches |process_auth|::StandardOutput {
+    mutable out: [u8; 64];
+    fill(d, @mutable out, 0u64);
+    |console|::Console::write(@out[..]);
+
+    machine fill(d: @[u8; 32], out: @mutable [u8; 64], i: u64)
+    requires i <= 32u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+        transition i < 32u64 { true -> step(d, out, i), _ -> done() }
+    }
+    machine step(d: @[u8; 32], out: @mutable [u8; 64], i: u64)
+    requires i < 32u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(32u64) {
+        let b: u8 = d[i];
+        out[i * 2u64] = hex_digit((b >> 4u8) & 15u8);
+        out[i * 2u64 + 1u64] = hex_digit(b & 15u8);
+        fill(d, out, i + 1u64);
+    }
+    machine done() reaches none {}
+}
+
+// Parse newline-separated arguments from a host file (supporting paths/names with spaces
+// and argument lists exceeding the 4 KiB OS command-line buffer).
+public machine load_args_file(path: @[u8], out: @mutable Argv) -> bool
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition |bytes|::no_nul(path) {
+        true -> blocks? open_f(path, out),
+        _ -> false
+    }
+
+    machine open_f(path: @[u8], out: @mutable Argv) -> bool
+    requires |bytes|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition blocks? |fs|::Filesystem::open(path as + |paths|::Path) {
+            |fs|::OpenResult::Ok { file } -> blocks? read_all(file, out),
+            _ -> false
+        }
+    }
+
+    machine read_all(file: |fs|::File, out: @mutable Argv) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataQuery {
+        out.buf_len = 0u64;
+        out.argc = 0u64;
+        mutable chunk: [u8; 4096];
+        let ok: bool = blocks? loop_read(file, 0u64, @mutable chunk, 0u64, out);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok
+    }
+
+    machine loop_read(
+        file: |fs|::File,
+        pos: u64,
+        chunk: @mutable [u8; 4096],
+        cur_start: u64,
+        out: @mutable Argv
+    ) -> bool
+    requires pos <= 32768u64 && cur_start <= MAX_ARG_BUF
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read_at(file, @mutable chunk[..], 4096u64, pos as i64);
+        transition r {
+            |fs|::IoResult::Ok { count } -> blocks? on_chunk(file, pos, chunk, count, cur_start, out),
+            _ -> false
+        }
+    }
+
+    machine on_chunk(
+        file: |fs|::File,
+        pos: u64,
+        chunk: @mutable [u8; 4096],
+        count: u64,
+        cur_start: u64,
+        out: @mutable Argv
+    ) -> bool
+    requires pos <= 32768u64 && cur_start <= MAX_ARG_BUF
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition {
+            count == 0u64 -> finish_tail(cur_start, out),
+            count <= 4096u64 && pos <= 32768u64 - count -> blocks? scan_chunk(file, pos, chunk, count, 0u64, cur_start, out),
+            _ -> false
+        }
+    }
+
+    machine finish_tail(cur_start: u64, out: @mutable Argv) -> bool
+    requires cur_start <= MAX_ARG_BUF
+    reaches none {
+        transition out.buf_len > cur_start {
+            true -> record_end(cur_start, out),
+            _ -> true
+        }
+        machine record_end(cur_start: u64, out: @mutable Argv) -> bool
+        requires cur_start <= MAX_ARG_BUF && out.buf_len > cur_start
+        reaches none {
+            transition out.argc < MAX_ARGS {
+                true -> store_last(cur_start, out),
+                _ -> false
+            }
+            machine store_last(cur_start: u64, out: @mutable Argv) -> bool
+            requires cur_start <= MAX_ARG_BUF && out.buf_len > cur_start && out.argc < MAX_ARGS
+            reaches none {
+                let idx: u64 = out.argc;
+                out.starts[idx] = cur_start;
+                out.lens[idx] = out.buf_len - cur_start;
+                out.argc = idx + 1u64;
+                true
+            }
+        }
+    }
+
+    machine scan_chunk(
+        file: |fs|::File,
+        pos: u64,
+        chunk: @mutable [u8; 4096],
+        count: u64,
+        i: u64,
+        cur_start: u64,
+        out: @mutable Argv
+    ) -> bool
+    requires pos <= 32768u64 && count <= 4096u64 && pos <= 32768u64 - count && i <= count && cur_start <= MAX_ARG_BUF
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition i < count {
+            true -> blocks? step_byte(file, pos, chunk, count, i, cur_start, out),
+            _ -> blocks? loop_read(file, pos + count, chunk, cur_start, out)
+        }
+    }
+
+    machine step_byte(
+        file: |fs|::File,
+        pos: u64,
+        chunk: @mutable [u8; 4096],
+        count: u64,
+        i: u64,
+        cur_start: u64,
+        out: @mutable Argv
+    ) -> bool
+    requires pos <= 32768u64 && count <= 4096u64 && pos <= 32768u64 - count && i < count && cur_start <= MAX_ARG_BUF
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let b: u8 = chunk[i];
+        transition {
+            b == 13u8 -> blocks? scan_chunk(file, pos, chunk, count, i + 1u64, cur_start, out),
+            b == 10u8 -> blocks? commit_line(file, pos, chunk, count, i, cur_start, out),
+            out.buf_len < MAX_ARG_BUF -> blocks? push_byte(file, pos, chunk, count, i, cur_start, b, out),
+            _ -> false
+        }
+    }
+
+    machine push_byte(
+        file: |fs|::File,
+        pos: u64,
+        chunk: @mutable [u8; 4096],
+        count: u64,
+        i: u64,
+        cur_start: u64,
+        b: u8,
+        out: @mutable Argv
+    ) -> bool
+    requires pos <= 32768u64 && count <= 4096u64 && pos <= 32768u64 - count && i < count && cur_start <= MAX_ARG_BUF && out.buf_len < MAX_ARG_BUF
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let bl: u64 = out.buf_len;
+        out.buf[bl] = b;
+        out.buf_len = bl + 1u64;
+        blocks? scan_chunk(file, pos, chunk, count, i + 1u64, cur_start, out)
+    }
+
+    machine commit_line(
+        file: |fs|::File,
+        pos: u64,
+        chunk: @mutable [u8; 4096],
+        count: u64,
+        i: u64,
+        cur_start: u64,
+        out: @mutable Argv
+    ) -> bool
+    requires pos <= 32768u64 && count <= 4096u64 && pos <= 32768u64 - count && i < count && cur_start <= MAX_ARG_BUF
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition out.argc < MAX_ARGS && out.buf_len >= cur_start && out.buf_len <= MAX_ARG_BUF {
+            true -> blocks? store_line(file, pos, chunk, count, i, cur_start, out),
+            _ -> false
+        }
+    }
+
+    machine store_line(
+        file: |fs|::File,
+        pos: u64,
+        chunk: @mutable [u8; 4096],
+        count: u64,
+        i: u64,
+        cur_start: u64,
+        out: @mutable Argv
+    ) -> bool
+    requires pos <= 32768u64 && count <= 4096u64 && pos <= 32768u64 - count && i < count
+        && cur_start <= MAX_ARG_BUF && out.argc < MAX_ARGS && out.buf_len >= cur_start && out.buf_len <= MAX_ARG_BUF
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let idx: u64 = out.argc;
+        let next_start: u64 = out.buf_len;
+        out.starts[idx] = cur_start;
+        out.lens[idx] = next_start - cur_start;
+        out.argc = idx + 1u64;
+        blocks? scan_chunk(file, pos, chunk, count, i + 1u64, next_start, out)
+    }
+}
+

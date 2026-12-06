@@ -27,11 +27,9 @@ def command(*args, cwd=ROOT):
 
 
 def seed(executable, output, size=SIZE, cow=True):
+    assert cow, 'legacy redb format has been retired; only CoW volumes are supported'
     source = output / 'formatted.raw'
-    if cow:
-        volume_cli.format_cow(source, size, '1')
-    else:
-        command(str(executable), 'engines', 'volume', 'format', str(source), str(size), '1')
+    volume_cli.format_cow(source, size, '1')
     volume = source.read_bytes()
     scratch = bytearray([0xc3] * BLOCK)
     scratch[:256] = volume[8192:8192 + 256]

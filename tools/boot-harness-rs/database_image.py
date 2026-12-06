@@ -7,8 +7,6 @@ import json
 import os
 import shutil
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 
 import volume_cli
@@ -80,14 +78,6 @@ def require_available(path):
     kernel.CloseHandle(handle)
 
 
-def oracle():
-    """Build the host storage lab once and return its executable."""
-    root = Path(__file__).resolve().parents[2]
-    lab = root / 'tools/storage-lab'
-    subprocess.run(['cargo', 'build', '--locked', '--release', '--features', 'engines'], cwd=lab, check=True)
-    return lab / 'target/release' / ('storage-layout.exe' if os.name == 'nt' else 'storage-layout')
-
-
 def realm_fingerprint(source):
     """What a realm entry contributes to the installation receipt: a program's bytes or a directive."""
     if isinstance(source, str) and source.startswith('@'):
@@ -110,7 +100,6 @@ def prepare(path, programs=(), label_migration=None, app_close=False, realm_prog
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise RuntimeError(f'Database image must be a regular file: {path}')
-    executable = None
     sidecar = path.with_name(path.name + '.programs')
     existing = path.exists()
     if existing:
@@ -142,25 +131,16 @@ def prepare(path, programs=(), label_migration=None, app_close=False, realm_prog
     fingerprint = {k: v for k, v in previous.items() if k != 'realm_manifests'} if isinstance(previous, dict) else previous
     if fingerprint == installed:
         return
-    if executable is None:
-        executable = oracle()
-    lab = executable.parents[2]
-    # Stage the entire upgrade outside the fixed guest extent. In-place redb
-    # compaction/transactions can need more scratch pages than that extent holds.
+    # Stage the entire upgrade outside the fixed guest extent in pure-Omega volume-cli.
     # The host locks and backs up the source, verifies the result fits its original
     # capacity and cold-compares every resulting record before returning success.
     known = previous.get('realm_manifests', {}) if isinstance(previous, dict) else {}
     additions = [str(item) for name, file in realm_programs for item in (name, file, known.get(name, '-'))]
-    command = [str(executable), 'engines', 'volume', 'install', str(path), str(OFFSET), str(VOLUME_BYTES),
-               str(Path(label_migration).resolve()) if label_migration else '-', str(app_close).lower(), str(len(programs))]
-    command += [str(item) for parent, file in programs for item in (parent, file)]
+    migration = str(Path(label_migration).resolve()) if label_migration else '-'
     print('Preparing installed programs; saved users remain unchanged until verification passes.', flush=True)
-    result = subprocess.run(command + additions, cwd=lab, check=False, capture_output=True, text=True)
-    print(result.stdout, end='', flush=True)
-    if result.returncode:
-        print(result.stderr, end='', file=sys.stderr)
-        result.check_returncode()
+    stdout = volume_cli.install(path, OFFSET, VOLUME_BYTES, migration, app_close, programs, additions)
+    print(stdout, end='', flush=True)
     if label_migration is not None:
         installed['realm_manifests'] = dict(line.removeprefix('REALM_PROGRAM ').rsplit(' ', 1)
-                                            for line in result.stdout.splitlines() if line.startswith('REALM_PROGRAM '))
+                                            for line in stdout.splitlines() if line.startswith('REALM_PROGRAM '))
     sidecar.write_text(json.dumps(installed), encoding='utf-8')

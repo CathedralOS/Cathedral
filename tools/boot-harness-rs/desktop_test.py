@@ -16,6 +16,7 @@ import desktop_timing
 import pointer_test
 import probe_programs
 import run as harness
+import volume_cli
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -688,13 +689,15 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
     # in the ungranted root.
     snapshot = output / 'host-reopen.raw'
     snapshot.write_bytes(contents)
-    result = subprocess.run([str(database_image.oracle()), 'engines', 'volume', 'verify-desktop', str(snapshot),
-                             str(database_image.OFFSET), str(database_image.VOLUME_BYTES),
-                             *[str(item) for parent, file in programs for item in (parent, file)],
-                             *[str(item) for pair in harness.realm_programs(profile, True) for item in pair]],
-                            cwd=ROOT / 'tools/storage-lab', check=True, capture_output=True, text=True)
-    (output / 'host.txt').write_text(result.stdout, encoding='utf-8')
-    print(result.stdout, end='')
+    stdout = volume_cli.verify_desktop(
+        snapshot,
+        database_image.OFFSET,
+        database_image.VOLUME_BYTES,
+        programs,
+        harness.realm_programs(profile, True),
+    )
+    (output / 'host.txt').write_text(stdout, encoding='utf-8')
+    print(stdout, end='')
     label = 'default F5 desktop'
     if source_profile is not None:
         label = f'desktop profile {source_profile}'

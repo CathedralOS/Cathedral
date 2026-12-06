@@ -16,12 +16,15 @@ operation streams 4 KiB pages directly from disk.
 
 ```text
 volume-cli --self-test
+volume-cli @args-file <NEWLINE_DELIMITED_ARGS_FILE>
 volume-cli format-cow <NEW_IMAGE> <BYTES> <ID_HEX>
 volume-cli inspect <IMAGE> <OFFSET> <BYTES>
 volume-cli open <IMAGE> <OFFSET> <BYTES>
 volume-cli compact <IMAGE> <OFFSET> <BYTES>
 volume-cli grow <IMAGE> <OFFSET> <OLD_BYTES> <NEW_BYTES>
 volume-cli seed <IMAGE> <OFFSET> <BYTES> (<PARENT> <FILE>)...
+volume-cli upgrade-hierarchy <IMAGE> <OFFSET> <BYTES> [<PATH> <SOURCE> <PREV>]...
+volume-cli install <IMAGE> <OFFSET> <BYTES> <MIGRATION_OR_-> <APP_CLOSE> <COUNT> (<PARENT> <FILE>)... [<PATH> <SOURCE> <PREV>]...
 volume-cli failure-fixture <IMAGE> <OFFSET> <BYTES> <TARGET> <CONTENT_FILE>
 volume-cli startup-path-fixture <IMAGE> <OFFSET> <BYTES> <login|users>
 volume-cli capacity-fixture <IMAGE> <OFFSET> <BYTES>
@@ -32,6 +35,7 @@ volume-cli verify-objects <IMAGE> <OFFSET> <BYTES> <REVISION>
 volume-cli verify-retention <IMAGE> <OFFSET> <BYTES> <REVISION>
 volume-cli verify-colors <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 volume-cli verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
+volume-cli verify-desktop <IMAGE> <OFFSET> <BYTES> (<PARENT> <FILE>)... [<PATH> <SOURCE>]...
 ```
 
 ## Build & Test

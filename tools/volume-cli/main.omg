@@ -17,13 +17,19 @@
 //   volume-cli capacity-fixture <IMAGE> <OFFSET> <BYTES>
 //   volume-cli configure-fixture <IMAGE> <OFFSET> <BYTES> <missing|renamed>
 //   volume-cli seed <IMAGE> <OFFSET> <BYTES> <PARENT0> <FILE0> ...
+//   volume-cli upgrade-hierarchy <IMAGE> <OFFSET> <BYTES> [<PATH> <SRC> <PREV>]...
+//   volume-cli install <IMAGE> <OFFSET> <BYTES> <MIG_OR_-> <APP_CLOSE> <COUNT> (<PARENT> <FILE>)... [<PATH> <SRC> <PREV>]...
+//   volume-cli verify-desktop <IMAGE> <OFFSET> <BYTES> (<PARENT> <FILE>){6} (<PATH> <SOURCE>)...
+//   volume-cli @args-file <NEWLINE_ARGS_PATH>
 
 use cli.omg as cli;
 use fixtures.omg as fixtures;
 use io.omg as io;
+use migrate.omg as migrate;
 use pack.omg as pack;
 use tree.omg as tree;
 use verify.omg as verify;
+use verify_desktop.omg as verify_desktop;
 use {omega}/language/core/byte_observation/byte_observation.omg as bytes;
 use {omega}/language/core/filesystem_authority.omg as authority;
 use {omega}/language/core/process_authority.omg as process_auth;
@@ -694,7 +700,7 @@ reaches |process_auth|::StandardOutput
       + |authority|::FilesystemNamespaceMutation {
     transition av.argc >= 1u64 && av.argc <= |cli|::MAX_ARGS {
         true -> blocks? dispatch_cmd(av),
-        _ -> fail("usage: volume-cli --self-test | format-cow | inspect | open | compact | grow | verify-unchanged | verify-guest | verify-objects | verify-retention | verify-colors | verify-notes | failure-fixture | startup-path-fixture | capacity-fixture | configure-fixture | seed")
+        _ -> fail("usage: volume-cli --self-test | format-cow | inspect | open | compact | grow | verify-unchanged | verify-guest | verify-objects | verify-retention | verify-colors | verify-notes | failure-fixture | startup-path-fixture | capacity-fixture | configure-fixture | seed | upgrade-hierarchy | install | verify-desktop | @args-file")
     }
 
     machine dispatch_cmd(av: @|cli|::Argv) -> i32
@@ -711,29 +717,42 @@ reaches |process_auth|::StandardOutput
         let s0: u64 = av.starts[0];
         let l0: u64 = av.lens[0];
         transition s0 <= |cli|::MAX_ARG_BUF && l0 <= |cli|::MAX_ARG_BUF - s0 {
-            true -> blocks? route_cmd(av, @av.buf[s0..s0 + l0]),
+            true -> blocks? route_var(av, classify_var(@av.buf[s0..s0 + l0])),
             _ -> fail("invalid argument slice")
         }
-    }
 
-    machine route_cmd(av: @|cli|::Argv, cmd: @[u8]) -> i32
-    requires av.argc >= 1u64 && av.argc <= |cli|::MAX_ARGS
-    blocks?
-    terminates?
-    reaches |process_auth|::StandardOutput
-          + |process_auth|::StandardError
-          + |authority|::FilesystemContentRead
-          + |authority|::FilesystemContentWrite
-          + |authority|::FilesystemMetadataMutation
-          + |authority|::FilesystemMetadataQuery
-          + |authority|::FilesystemNamespaceMutation {
-        transition {
-            |cli|::slice_eq(cmd, "seed") -> blocks? |fixtures|::cmd_seed(av),
-            av.argc == 1 -> blocks? dispatch_one(av),
-            av.argc == 4 -> blocks? dispatch_four(av),
-            av.argc == 5 -> blocks? dispatch_five(av),
-            av.argc == 6 -> blocks? dispatch_six(av),
-            _ -> fail("unknown command or wrong argument count")
+        machine classify_var(cmd: @[u8]) -> u8 reaches none terminates? {
+            transition {
+                |cli|::slice_eq(cmd, "seed") -> 1u8,
+                |cli|::slice_eq(cmd, "upgrade-hierarchy") -> 2u8,
+                |cli|::slice_eq(cmd, "install") -> 3u8,
+                |cli|::slice_eq(cmd, "verify-desktop") -> 4u8,
+                _ -> 0u8
+            }
+        }
+
+        machine route_var(av: @|cli|::Argv, kind: u8) -> i32
+        requires av.argc >= 1u64 && av.argc <= |cli|::MAX_ARGS
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardOutput
+              + |process_auth|::StandardError
+              + |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            transition {
+                kind == 1u8 -> blocks? |fixtures|::cmd_seed(av),
+                kind == 2u8 -> blocks? |migrate|::cmd_upgrade_hierarchy(av),
+                kind == 3u8 -> blocks? |migrate|::cmd_install(av),
+                kind == 4u8 -> blocks? |verify_desktop|::cmd_verify_desktop(av),
+                av.argc == 1 -> blocks? dispatch_one(av),
+                av.argc == 4 -> blocks? dispatch_four(av),
+                av.argc == 5 -> blocks? dispatch_five(av),
+                av.argc == 6 -> blocks? dispatch_six(av),
+                _ -> fail("unknown command or wrong argument count")
+            }
         }
     }
 
@@ -1093,6 +1112,46 @@ reaches |process_auth|::ProcessArguments
       + |authority|::FilesystemNamespaceMutation {
     mutable av: |cli|::Argv;
     |cli|::read_os_argv(@mutable av);
-    let code: i32 = blocks? run_cli(@av);
+    let code: i32 = blocks? maybe_expand_args(@av);
     |process|::ProcessExit::exit_process(code);
+
+    machine maybe_expand_args(av: @|cli|::Argv) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let s0: u64 = av.starts[0]; let l0: u64 = av.lens[0];
+        let s1: u64 = av.starts[1]; let l1: u64 = av.lens[1];
+        let is_af: bool = av.argc == 2u64
+            && s0 <= |cli|::MAX_ARG_BUF && l0 <= |cli|::MAX_ARG_BUF - s0
+            && s1 <= |cli|::MAX_ARG_BUF && l1 <= |cli|::MAX_ARG_BUF - s1
+            && |cli|::slice_eq(@av.buf[s0..s0 + l0], "@args-file");
+        transition is_af && s1 <= |cli|::MAX_ARG_BUF && l1 <= |cli|::MAX_ARG_BUF - s1 {
+            true -> blocks? run_from_file(@av.buf[s1..s1 + l1]),
+            _ -> blocks? run_cli(av)
+        }
+    }
+
+    machine run_from_file(path: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable loaded: |cli|::Argv;
+        let ok: bool = blocks? |cli|::load_args_file(path, @mutable loaded);
+        transition ok {
+            true -> blocks? run_cli(@loaded),
+            _ -> fail("failed to read @args-file")
+        }
+    }
 }

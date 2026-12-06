@@ -11,6 +11,7 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOL_DIR = ROOT / 'tools/volume-cli'
@@ -105,12 +106,38 @@ def ensure_binary():
 
 def run(*args):
     binary = ensure_binary()
-    result = subprocess.run(
-        [str(binary), *(str(arg) for arg in args)],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
+    str_args = [str(arg) for arg in args]
+    needs_file = (
+        any(any(ch.isspace() for ch in arg) or arg == '' for arg in str_args)
+        or sum(len(arg.encode('utf-8')) + 1 for arg in str_args) > 2048
     )
+    if needs_file:
+        if any('\n' in arg or '\r' in arg for arg in str_args):
+            raise ValueError('volume-cli arguments may not contain newlines')
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode='w', encoding='utf-8', prefix='volume-cli-args-', suffix='.txt', delete=False
+            ) as fh:
+                fh.write('\n'.join(str_args) + '\n')
+                tmp_path = fh.name
+            cmd = [str(binary), '@args-file', tmp_path]
+            result = subprocess.run(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+            )
+        finally:
+            if tmp_path is not None:
+                Path(tmp_path).unlink(missing_ok=True)
+    else:
+        result = subprocess.run(
+            [str(binary), *str_args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip() or f'volume-cli exited {result.returncode}'
         raise RuntimeError(detail)
@@ -182,4 +209,36 @@ def seed(image, offset, volume_bytes, programs):
     for parent, path in programs:
         args.extend((parent, path))
     return run(*args)
+
+
+def upgrade_hierarchy(image, offset, volume_bytes, additions=()):
+    args = ['upgrade-hierarchy', image, offset, volume_bytes]
+    args.extend(additions)
+    return run(*args)
+
+
+def install(image, offset, volume_bytes, migration, app_close, programs, additions=()):
+    args = [
+        'install',
+        image,
+        offset,
+        volume_bytes,
+        migration,
+        'true' if app_close in (True, 'true') else 'false',
+        len(programs),
+    ]
+    for parent, path in programs:
+        args.extend((parent, path))
+    args.extend(additions)
+    return run(*args)
+
+
+def verify_desktop(image, offset, volume_bytes, programs, additions=()):
+    args = ['verify-desktop', image, offset, volume_bytes]
+    for parent, path in programs:
+        args.extend((parent, path))
+    for name, source in additions:
+        args.extend((name, source))
+    return run(*args)
+
 

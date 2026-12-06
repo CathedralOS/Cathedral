@@ -101,12 +101,13 @@ class DatabaseImageTests(unittest.TestCase):
             path.write_bytes(bytes(database_image.IMAGE_BYTES))
             program = Path(directory) / 'app.elf'
             program.write_bytes(b'app')
-            with patch.object(database_image, 'oracle', return_value=Path(directory) / 'target/release/oracle.exe'), patch.object(database_image.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
+            with patch.object(database_image.volume_cli, 'install', return_value='') as run_install:
                 database_image.prepare(path, [(0, program)])
-                self.assertEqual([call.args[0][3] for call in run.call_args_list], ['install'])
-                run.reset_mock()
+                self.assertEqual(run_install.call_count, 1)
+                self.assertEqual(run_install.call_args.args[0], path)
+                run_install.reset_mock()
                 database_image.prepare(path, [(0, program)])
-                run.assert_not_called()
+                run_install.assert_not_called()
 
     def test_failed_maintenance_never_installs_or_records_success(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -114,11 +115,10 @@ class DatabaseImageTests(unittest.TestCase):
             path.write_bytes(bytes(database_image.IMAGE_BYTES))
             program = Path(directory) / 'app.elf'
             program.write_bytes(b'app')
-            with patch.object(database_image, 'oracle', return_value=Path(directory) / 'target/release/oracle.exe'), patch.object(database_image.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'install')) as run:
-                with self.assertRaises(subprocess.CalledProcessError):
+            with patch.object(database_image.volume_cli, 'install', side_effect=RuntimeError('install failed')) as run_install:
+                with self.assertRaises(RuntimeError):
                     database_image.prepare(path, [(0, program)])
-                self.assertEqual(run.call_count, 1)
-                self.assertEqual(run.call_args.args[0][3], 'install')
+                self.assertEqual(run_install.call_count, 1)
             self.assertFalse(path.with_name(path.name + '.programs').exists())
 
     def test_new_volume_has_guarded_extent_and_existing_bytes_are_never_reformatted(self):
@@ -129,19 +129,19 @@ class DatabaseImageTests(unittest.TestCase):
             self.assertEqual(len(original), database_image.IMAGE_BYTES)
             self.assertEqual(original[:4096], b'\x5a' * 4096)
             self.assertEqual(original[-4096:], b'\xa5' * 4096)
-            with patch.object(database_image.subprocess, 'run') as run:
+            with patch.object(database_image.volume_cli, 'run') as run_cli:
                 database_image.prepare(path)
-                run.assert_not_called()
+                run_cli.assert_not_called()
             self.assertEqual(path.read_bytes(), original)
 
     def test_unknown_existing_media_is_not_replaced(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'desktop.raw'
             path.write_bytes(b'keep this unrelated file')
-            with patch.object(database_image.subprocess, 'run') as run:
+            with patch.object(database_image.volume_cli, 'run') as run_cli:
                 with self.assertRaises(RuntimeError):
                     database_image.prepare(path)
-                run.assert_not_called()
+                run_cli.assert_not_called()
             self.assertEqual(path.read_bytes(), b'keep this unrelated file')
 
 
