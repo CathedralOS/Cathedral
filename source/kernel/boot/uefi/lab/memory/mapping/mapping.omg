@@ -16,6 +16,8 @@ use memory/profile.omg;
 use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/activation.omg;
 use lab/memory/mapping/region.omg;
+use lab/memory/mapping/wx_activation.omg;
+use {core_memory}/image.omg as img;
 
 data InactivePageTables = |inactive_tables|::InactivePageTables;
 
@@ -193,3 +195,165 @@ crashes? Abort
         }
     }
 }
+
+data RetainedWxMapping {
+    case Active(
+        attempt: MappingAttempt,
+        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        wx_root: u64,
+        pages_used: u64
+    );
+    case Unchanged(attempt: MappingAttempt);
+    case SplitRejected(
+        attempt: MappingAttempt,
+        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    );
+}
+
+machine wx_active(retained: @RetainedWxMapping) -> bool {
+    transition retained {
+        RetainedWxMapping::Active { attempt, pool, wx_root, pages_used } -> true,
+        _ -> false
+    }
+}
+
+machine wx_root(retained: @RetainedWxMapping) -> u64 {
+    transition retained {
+        RetainedWxMapping::Active { attempt, pool, wx_root, pages_used } -> wx_root,
+        _ -> 0u64
+    }
+}
+
+machine activate_wx(
+    attempt: MappingAttempt,
+    inventory: @|firmware|::FirmwareTableInventory,
+    firmware_root: u64,
+    kernel_image: @|img|::KernelImage
+) -> RetainedWxMapping
+requires address::Bound == 18446744073709551616
+reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |assembly|::MachineControl
+crashes? Abort {
+    transition attempt {
+        MappingAttempt::Retired { padding, mapping, verified } -> from_retired(padding, mapping, verified, inventory, firmware_root, kernel_image),
+        MappingAttempt::Unchanged { tables, destination } -> unchanged_basic(tables, destination),
+        MappingAttempt::SourceHeld { tables, destination, source } -> unchanged_source(tables, destination, source),
+        MappingAttempt::Prepared { padding, mapping } -> unchanged_prepared(padding, mapping)
+    }
+    machine unchanged_basic(
+        tables: BootPageTables,
+        destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination
+    ) -> RetainedWxMapping {
+        RetainedWxMapping::Unchanged { attempt: MappingAttempt::Unchanged { tables: tables, destination: destination } }
+    }
+    machine unchanged_source(
+        tables: BootPageTables,
+        destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
+        source: |region|::MappingRegionPreparation
+    ) -> RetainedWxMapping {
+        RetainedWxMapping::Unchanged { attempt: MappingAttempt::SourceHeld { tables: tables, destination: destination, source: source } }
+    }
+    machine unchanged_prepared(
+        padding: MappingPadding,
+        mapping: |activation|::BootMapping
+    ) -> RetainedWxMapping {
+        RetainedWxMapping::Unchanged { attempt: MappingAttempt::Prepared { padding: padding, mapping: mapping } }
+    }
+    machine from_retired(
+        padding: MappingPadding,
+        mapping: |activation|::BootMapping,
+        verified: bool,
+        inventory: @|firmware|::FirmwareTableInventory,
+        firmware_root: u64,
+        kernel_image: @|img|::KernelImage
+    ) -> RetainedWxMapping
+    requires address::Bound == 18446744073709551616
+    reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |assembly|::MachineControl
+    crashes? Abort {
+        transition |wx_activation|::activate_persistent_wx(padding.tail, inventory, firmware_root, kernel_image) {
+            |wx_activation|::WxActivationOutcome::Activated { tables } -> finish_active(
+                padding.leading, padding.target, padding.baseline, padding.tables, mapping, verified, tables
+            ),
+            |wx_activation|::WxActivationOutcome::Unchanged { tail } -> finish_unchanged(
+                padding.leading, padding.target, padding.baseline, padding.tables, tail, mapping, verified
+            ),
+            |wx_activation|::WxActivationOutcome::Rejected { pool, rest } -> finish_rejected(
+                padding.leading, padding.target, padding.baseline, padding.tables, rest, mapping, verified, pool
+            )
+        }
+    }
+    machine finish_active(
+        leading: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        target: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        baseline: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>,
+        tables_pad: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        mapping: |activation|::BootMapping,
+        verified: bool,
+        tables: |wx_activation|::PersistentWxTables
+    ) -> RetainedWxMapping {
+        RetainedWxMapping::Active {
+            attempt: MappingAttempt::Retired {
+                padding: MappingPadding {
+                    leading: leading,
+                    target: target,
+                    baseline: baseline,
+                    tables: tables_pad,
+                    tail: tables.tail,
+                },
+                mapping: mapping,
+                verified: verified,
+            },
+            pool: tables.pool,
+            wx_root: tables.wx_root,
+            pages_used: tables.pages_used,
+        }
+    }
+    machine finish_unchanged(
+        leading: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        target: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        baseline: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>,
+        tables_pad: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        mapping: |activation|::BootMapping,
+        verified: bool
+    ) -> RetainedWxMapping {
+        RetainedWxMapping::Unchanged {
+            attempt: MappingAttempt::Retired {
+                padding: MappingPadding {
+                    leading: leading,
+                    target: target,
+                    baseline: baseline,
+                    tables: tables_pad,
+                    tail: tail,
+                },
+                mapping: mapping,
+                verified: verified,
+            },
+        }
+    }
+    machine finish_rejected(
+        leading: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        target: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        baseline: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>,
+        tables_pad: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        mapping: |activation|::BootMapping,
+        verified: bool,
+        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    ) -> RetainedWxMapping {
+        RetainedWxMapping::SplitRejected {
+            attempt: MappingAttempt::Retired {
+                padding: MappingPadding {
+                    leading: leading,
+                    target: target,
+                    baseline: baseline,
+                    tables: tables_pad,
+                    tail: rest,
+                },
+                mapping: mapping,
+                verified: verified,
+            },
+            pool: pool,
+        }
+    }
+}
+
