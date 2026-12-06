@@ -13,6 +13,7 @@ import disk_image
 import database_image
 import protocol_test
 import run as harness
+import volume_cli
 import volume_test
 
 HERE = Path(__file__).resolve().parent
@@ -24,16 +25,14 @@ def run(args):
     build = [sys.executable, str(HERE / 'run.py'), '--profile', str(profile), '--build-only']
     if args.release: build.append('--release')
     subprocess.run(build, cwd=ROOT, check=True)
-    lab = ROOT / 'tools/storage-lab'
-    subprocess.run(['cargo', 'build', '--locked', '--release', '--features', 'engines'], cwd=lab, check=True)
-    executable = lab / 'target/release' / ('storage-layout.exe' if os.name == 'nt' else 'storage-layout')
+    volume_cli.ensure_binary()
     output = harness.BUILD / 'objects' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
     shutil.copytree(harness.BUILD / f'{name}-interactive/esp', output / 'esp')
     # The object provider owns the database extent, not the smaller volume-IO
     # lab's extent. Keep neighbor guards while matching the provider's 8 MiB.
     size = database_image.VOLUME_BYTES
-    path, original = volume_test.seed(executable, output, size, cow=True)
+    path, original = volume_test.seed(None, output, size, cow=True)
     qemu = harness.find_qemu()
     command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
     command += harness.firmware_args(qemu, output)
@@ -71,23 +70,20 @@ def run(args):
         # before the next cold guest opens it.
         snapshot = output / f'host-reopen-{boot}.raw'
         with snapshot.open('xb') as file: file.write(actual)
-        result = subprocess.run([str(executable), 'engines', 'volume', ('verify-retention' if args.retention else 'verify-objects'), str(snapshot),
-                                 '4096', str(size), str(revision)], cwd=lab,
-                                check=True, capture_output=True, text=True)
-        (output / f'host-{boot}.txt').write_text(result.stdout, encoding='utf-8')
-        print(result.stdout, end='')
-    sources = [profile, Path(__file__), HERE / 'volume_test.py', HERE / 'database_image.py',
+        out = (volume_cli.verify_retention(snapshot, 4096, size, revision) if args.retention
+               else volume_cli.verify_objects(snapshot, 4096, size, revision))
+        (output / f'host-{boot}.txt').write_text(out, encoding='utf-8')
+        print(out, end='')
+    sources = [profile, Path(__file__), HERE / 'volume_test.py', HERE / 'database_image.py', HERE / 'volume_cli.py',
                ROOT / 'source-rs/Cargo.toml', ROOT / 'source-rs/Cargo.lock',
-               ROOT / 'source-rs/platform/libraries/block-device/lib.rs',
+               * (ROOT / 'tools/volume-cli').glob('*.omg'),
                * (ROOT / 'source/distribution/lab/objects').rglob('*.omg'),
                * (ROOT / 'source/platform/drivers/ata-pio').rglob('*.omg'),
-               * (ROOT / 'source/platform/libraries/storage-engine/disk').rglob('*.omg'),
-               * (ROOT / 'source-rs/platform/libraries/storage-volume').rglob('*.rs'),
-               * (ROOT / 'source-rs/platform/libraries/content-layout').rglob('*.rs'),
-               * (ROOT / 'source-rs/platform/libraries/database-objects').rglob('*.rs'),
-               * (ROOT / 'source/platform/services/storage').rglob('*.omg'),
-               ROOT / 'source-rs/platform/contracts/storage.rs',
-               ROOT / 'tools/storage-lab/engines/volume/objects.rs']
+               * (ROOT / 'source/platform/libraries/storage-engine').rglob('*.omg'),
+               * (ROOT / 'source/platform/libraries/storage-volume').rglob('*.omg'),
+               * (ROOT / 'source/platform/libraries/content-layout').rglob('*.omg'),
+               * (ROOT / 'source/platform/libraries/database-objects').rglob('*.omg'),
+               * (ROOT / 'source/platform/services/storage').rglob('*.omg')]
     context = {'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                'release': args.release, 'retention': args.retention,
                'rustc': subprocess.check_output(['rustc', '--version'], cwd=ROOT / 'source-rs', text=True).strip(),

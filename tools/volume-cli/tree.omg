@@ -859,16 +859,32 @@ requires sb_a.page_count <= |superblock|::MAX_PAGES && sb_b.page_count <= |super
 blocks?
 terminates?
 reaches |authority|::FilesystemContentRead {
+    blocks? compare_all_records_at(file_a, data_offset, sb_a, file_b, data_offset, sb_b)
+}
+
+public machine compare_all_records_at(
+    file_a: |fs|::File,
+    data_offset_a: u64,
+    sb_a: @|superblock|::Superblock,
+    file_b: |fs|::File,
+    data_offset_b: u64,
+    sb_b: @|superblock|::Superblock
+) -> bool
+requires sb_a.page_count <= |superblock|::MAX_PAGES && sb_b.page_count <= |superblock|::MAX_PAGES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
     transition sb_a.record_count == sb_b.record_count {
-        true -> blocks? run_both(file_a, file_b, data_offset, sb_a, sb_b),
+        true -> blocks? run_both(file_a, data_offset_a, sb_a, file_b, data_offset_b, sb_b),
         _ -> false
     }
 
     machine run_both(
         file_a: |fs|::File,
-        file_b: |fs|::File,
-        data_offset: u64,
+        data_offset_a: u64,
         sb_a: @|superblock|::Superblock,
+        file_b: |fs|::File,
+        data_offset_b: u64,
         sb_b: @|superblock|::Superblock
     ) -> bool
     requires sb_a.page_count <= |superblock|::MAX_PAGES && sb_b.page_count <= |superblock|::MAX_PAGES
@@ -881,11 +897,11 @@ reaches |authority|::FilesystemContentRead {
         mutable key_b: |page|::KeyBuf = |page|::key_empty();
         mutable val_a: [u8; 32768];
         mutable val_b: [u8; 32768];
-        let oa: bool = blocks? cursor_open(file_a, data_offset, sb_a.page_count, sb_a.root_page, @mutable cur_a);
-        let ob: bool = blocks? cursor_open(file_b, data_offset, sb_b.page_count, sb_b.root_page, @mutable cur_b);
+        let oa: bool = blocks? cursor_open(file_a, data_offset_a, sb_a.page_count, sb_a.root_page, @mutable cur_a);
+        let ob: bool = blocks? cursor_open(file_b, data_offset_b, sb_b.page_count, sb_b.root_page, @mutable cur_b);
         let ok: bool = match oa && ob {
             true -> blocks? loop_cmp(
-                file_a, file_b, data_offset, sb_a.page_count, sb_b.page_count, sb_a.record_count, 0u64,
+                file_a, data_offset_a, file_b, data_offset_b, sb_a.page_count, sb_b.page_count, sb_a.record_count, 0u64,
                 @mutable cur_a, @mutable cur_b, @mutable key_a, @mutable key_b, @mutable val_a, @mutable val_b
             ),
             _ -> false
@@ -895,8 +911,9 @@ reaches |authority|::FilesystemContentRead {
 
     machine loop_cmp(
         file_a: |fs|::File,
+        data_offset_a: u64,
         file_b: |fs|::File,
-        data_offset: u64,
+        data_offset_b: u64,
         pages_a: u64,
         pages_b: u64,
         expected: u64,
@@ -912,13 +929,13 @@ reaches |authority|::FilesystemContentRead {
     blocks?
     terminates?
     reaches |authority|::FilesystemContentRead {
-        let ra: NextOutcome = blocks? cursor_next(file_a, data_offset, pages_a, cur_a, key_a, val_a);
-        let rb: NextOutcome = blocks? cursor_next(file_b, data_offset, pages_b, cur_b, key_b, val_b);
+        let ra: NextOutcome = blocks? cursor_next(file_a, data_offset_a, pages_a, cur_a, key_a, val_a);
+        let rb: NextOutcome = blocks? cursor_next(file_b, data_offset_b, pages_b, cur_b, key_b, val_b);
         transition ra {
             NextOutcome::Exhausted -> check_both_done(rb, seen, expected),
             NextOutcome::Corrupt -> false,
             NextOutcome::Record { val_len as la } -> blocks? match_b(
-                file_a, file_b, data_offset, pages_a, pages_b, expected, seen, la, rb,
+                file_a, data_offset_a, file_b, data_offset_b, pages_a, pages_b, expected, seen, la, rb,
                 cur_a, cur_b, key_a, key_b, val_a, val_b
             )
         }
@@ -933,8 +950,9 @@ reaches |authority|::FilesystemContentRead {
 
     machine match_b(
         file_a: |fs|::File,
+        data_offset_a: u64,
         file_b: |fs|::File,
-        data_offset: u64,
+        data_offset_b: u64,
         pages_a: u64,
         pages_b: u64,
         expected: u64,
@@ -954,7 +972,7 @@ reaches |authority|::FilesystemContentRead {
     reaches |authority|::FilesystemContentRead {
         transition rb {
             NextOutcome::Record { val_len as lb } -> blocks? check_eq(
-                file_a, file_b, data_offset, pages_a, pages_b, expected, seen, la, lb,
+                file_a, data_offset_a, file_b, data_offset_b, pages_a, pages_b, expected, seen, la, lb,
                 cur_a, cur_b, key_a, key_b, val_a, val_b
             ),
             _ -> false
@@ -963,8 +981,9 @@ reaches |authority|::FilesystemContentRead {
 
     machine check_eq(
         file_a: |fs|::File,
+        data_offset_a: u64,
         file_b: |fs|::File,
-        data_offset: u64,
+        data_offset_b: u64,
         pages_a: u64,
         pages_b: u64,
         expected: u64,
@@ -987,7 +1006,7 @@ reaches |authority|::FilesystemContentRead {
             && check_vals(val_a, val_b, la);
         transition same {
             true -> blocks? loop_cmp(
-                file_a, file_b, data_offset, pages_a, pages_b, expected, seen + 1u64,
+                file_a, data_offset_a, file_b, data_offset_b, pages_a, pages_b, expected, seen + 1u64,
                 cur_a, cur_b, key_a, key_b, val_a, val_b
             ),
             _ -> false
@@ -1003,3 +1022,326 @@ reaches |authority|::FilesystemContentRead {
         }
     }
 }
+
+public data LookupOutcome [copy] {
+    case Found(val_len: u64);
+    case NotFound;
+    case Corrupt;
+}
+
+// Point lookup in a verified CoW B+tree (O(depth) 4-KiB disk reads).
+public machine lookup_exact(
+    file: |fs|::File,
+    data_offset: u64,
+    sb: @|superblock|::Superblock,
+    key: @[u8],
+    out_val: @mutable [u8; 32768]
+) -> LookupOutcome
+requires sb.page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    transition sb.root_page == 0u64 {
+        true -> LookupOutcome::NotFound,
+        _ -> blocks? run_descend(file, data_offset, sb.page_count, sb.root_page, key, out_val)
+    }
+
+    machine run_descend(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        root_page: u64,
+        key: @[u8],
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable page_buf: [u8; 4096];
+        let res: LookupOutcome = blocks? descend(file, data_offset, page_count, root_page, 0u64, key, @mutable page_buf, out_val);
+        res
+    }
+
+    machine descend(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        page_idx: u64,
+        depth: u64,
+        key: @[u8],
+        page_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition depth <= MAX_DEPTH {
+            true -> blocks? load_node(file, data_offset, page_count, page_idx, depth, key, page_buf, out_val),
+            _ -> LookupOutcome::Corrupt
+        }
+    }
+
+    machine load_node(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        page_idx: u64,
+        depth: u64,
+        key: @[u8],
+        page_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES && depth <= MAX_DEPTH
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let ok: bool = blocks? read_engine_page(file, data_offset, page_count, page_idx, page_buf);
+        transition ok {
+            true -> blocks? dispatch_node(file, data_offset, page_count, depth, key, page_buf, out_val),
+            _ -> LookupOutcome::Corrupt
+        }
+    }
+
+    machine dispatch_node(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        depth: u64,
+        key: @[u8],
+        page_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES && depth <= MAX_DEPTH
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let kind: u64 = |page|::get_u64_le(page_buf, 0u64);
+        transition {
+            kind == |page|::KIND_LEAF -> blocks? search_leaf(file, data_offset, page_count, key, page_buf, out_val),
+            kind == |page|::KIND_BRANCH -> blocks? step_branch(file, data_offset, page_count, depth, key, page_buf, out_val),
+            _ -> LookupOutcome::Corrupt
+        }
+    }
+
+    machine step_branch(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        depth: u64,
+        key: @[u8],
+        page_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES && depth <= MAX_DEPTH
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition |branch|::branch_validate(page_buf, page_count) {
+            |branch|::BranchValidateOutcome::Valid { key_count } -> blocks? go_child(file, data_offset, page_count, depth, key_count, key, page_buf, out_val),
+            _ -> LookupOutcome::Corrupt
+        }
+    }
+
+    machine go_child(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        depth: u64,
+        key_count: u64,
+        key: @[u8],
+        page_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES && depth <= MAX_DEPTH
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition key_count >= 1u64 && key_count <= |branch|::MAX_BRANCH_KEYS {
+            true -> blocks? follow_step(file, data_offset, page_count, depth, key_count, key, page_buf, out_val),
+            _ -> LookupOutcome::Corrupt
+        }
+    }
+
+    machine follow_step(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        depth: u64,
+        key_count: u64,
+        key: @[u8],
+        page_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+        && depth <= MAX_DEPTH && key_count >= 1u64 && key_count <= |branch|::MAX_BRANCH_KEYS
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let step: |branch|::BranchStep = |branch|::branch_descend(page_buf, key_count, key);
+        blocks? descend(file, data_offset, page_count, step.child_page, depth + 1u64, key, page_buf, out_val)
+    }
+
+    machine search_leaf(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        key: @[u8],
+        page_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition |leaf|::leaf_validate(page_buf, page_count) {
+            |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } ->
+                blocks? find_in_leaf(file, data_offset, page_count, entry_count, used_bytes, key, page_buf, out_val),
+            _ -> LookupOutcome::Corrupt
+        }
+    }
+
+    machine find_in_leaf(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        count: u64,
+        used: u64,
+        key: @[u8],
+        page_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition count <= |leaf|::MAX_LEAF_ENTRIES && used >= |leaf|::LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE {
+            true -> blocks? do_find(file, data_offset, page_count, count, used, key, page_buf, out_val),
+            _ -> LookupOutcome::Corrupt
+        }
+    }
+
+    machine do_find(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        count: u64,
+        used: u64,
+        key: @[u8],
+        page_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+        && count <= |leaf|::MAX_LEAF_ENTRIES && used >= |leaf|::LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition |leaf|::leaf_find(page_buf, count, used, key) {
+            |leaf|::LeafLookupOutcome::Found { entry } ->
+                blocks? load_entry_val(file, data_offset, page_count, page_buf, entry, out_val),
+            _ -> LookupOutcome::NotFound
+        }
+    }
+
+    machine load_entry_val(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        page_buf: @[u8; 4096],
+        e: |leaf|::LeafEntry,
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition e.is_overflow {
+            true -> blocks? load_ov(file, data_offset, page_count, e.overflow_page, e.val_len, out_val),
+            _ -> copy_inline(page_buf, e.val_offset, e.val_len, out_val)
+        }
+    }
+
+    machine copy_inline(
+        page_buf: @[u8; 4096],
+        voff: u64,
+        vlen: u64,
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    reaches none
+    terminates? {
+        transition vlen <= |page|::INLINE_VALUE_LIMIT && voff <= 4064u64 && voff <= 4064u64 - vlen {
+            true -> do_copy_inline(page_buf, voff, vlen, out_val),
+            _ -> LookupOutcome::Corrupt
+        }
+    }
+
+    machine do_copy_inline(
+        page_buf: @[u8; 4096],
+        voff: u64,
+        vlen: u64,
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires vlen <= |page|::INLINE_VALUE_LIMIT && voff <= 4064u64 && voff <= 4064u64 - vlen
+    reaches none
+    terminates? {
+        step_inl(page_buf, voff, vlen, 0u64, out_val);
+        LookupOutcome::Found { val_len: vlen }
+
+        machine step_inl(page_buf: @[u8; 4096], voff: u64, vlen: u64, i: u64, out_val: @mutable [u8; 32768])
+        requires vlen <= |page|::INLINE_VALUE_LIMIT && voff <= 4064u64 && voff <= 4064u64 - vlen && i <= vlen
+        reaches none
+        terminates? {
+            transition i < vlen {
+                true -> put_inl(page_buf, voff, vlen, i, out_val),
+                _ -> {}
+            }
+        }
+
+        machine put_inl(page_buf: @[u8; 4096], voff: u64, vlen: u64, i: u64, out_val: @mutable [u8; 32768])
+        requires vlen <= |page|::INLINE_VALUE_LIMIT && voff <= 4064u64 && voff <= 4064u64 - vlen && i < vlen
+        reaches none
+        terminates? {
+            out_val[i] = page_buf[voff + i];
+            step_inl(page_buf, voff, vlen, i + 1u64, out_val);
+        }
+    }
+
+    machine load_ov(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        first_page: u64,
+        total_len: u64,
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition total_len > 0u64 && total_len <= |page|::MAX_VALUE_BYTES {
+            true -> blocks? do_ov(file, data_offset, page_count, first_page, total_len, out_val),
+            _ -> LookupOutcome::Corrupt
+        }
+    }
+
+    machine do_ov(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        first_page: u64,
+        total_len: u64,
+        out_val: @mutable [u8; 32768]
+    ) -> LookupOutcome
+    requires page_count <= |superblock|::MAX_PAGES && total_len > 0u64 && total_len <= |page|::MAX_VALUE_BYTES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let ok: bool = blocks? read_overflow_chain(file, data_offset, page_count, first_page, total_len, out_val);
+        transition ok {
+            true -> LookupOutcome::Found { val_len: total_len },
+            _ -> LookupOutcome::Corrupt
+        }
+    }
+}
+
