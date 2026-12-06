@@ -40,7 +40,7 @@ for name,row in records.items():
   f'public {name}Policy<T> satisfies |layout|::FixedLayout<T> {{',
   '    public machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan',
   '    reaches none terminates {',
-  '        let mutable entries: [|layout|::FieldEntry; 64];',
+  '        mutable entries: [|layout|::FieldEntry; 64];',
  ]
  for i,(_,_,offset) in enumerate(row['fields']):plans.append(f'        entries[{i}] = |layout|::FieldEntry {{ key: schema.fields[{i}].key, representation: |layout|::FieldPlan::At {{ offset: {offset} }} }};')
  plans+=['        |layout|::LayoutPlan { entries: entries, entry_count: '+str(len(row['fields']))+', size_fixed: '+str(row['size'])+', size_is_dynamic: false, align: '+str(row['align'])+' }','    }','}','']

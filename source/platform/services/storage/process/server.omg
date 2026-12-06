@@ -68,7 +68,9 @@ machine try_connect_link(gate: @|kernel|::Gate, slot: @mutable PeerSlot) reaches
             _ -> done()
         }
     }
-    machine bind_handles(gate: @|kernel|::Gate, slot: @mutable PeerSlot, first: u64) reaches none {
+    machine bind_handles(gate: @|kernel|::Gate, slot: @mutable PeerSlot, first: u64)
+    requires first < |kernel|::ERROR_BASE
+    reaches none {
         // Service side of a boot link gets (receive = first, send = first + 1).
         let r: u64 = |kernel|::Kernel::bootstrap(gate, first);
         let s: u64 = |kernel|::Kernel::bootstrap(gate, first + 1u64);
@@ -101,7 +103,7 @@ machine check_armed(
         now: u64,
         objects: bool
     ) reaches none blocks? {
-        let mutable interests: [u64; 8];
+        mutable interests: [u64; 8];
         interests[1u64] = slot.recv;
         let st: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
         transition st == 0u64 {
@@ -207,7 +209,7 @@ machine handle_ctrl_event(
         }
     }
     machine send_ready(gate: @|kernel|::Gate, st: @mutable ServiceState) -> bool reaches none blocks? terminates? {
-        let mutable words: [u64; 8];
+        mutable words: [u64; 8];
         // "ready" in little-endian: 'r'=0x72, 'e'=0x65, 'a'=0x61, 'd'=0x64, 'y'=0x79
         words[0u64] = 0x7964616572u64;
         let ignored: u64 = blocks? |srv|::reply_bytes(gate, @mutable st.ctrl.listener, @words, 5u64);
@@ -360,7 +362,7 @@ machine process_root_slot(
         blocks? |fgate|::gate_wait(fg, gate, clock, ctrl, 1u8, r.op, root);
         let fresh_now: u64 = pick_now(|time|::read(gate, clock), now);
         let obj: u64 = slot.listener.object;
-        let mutable pkt: [u8; 64];
+        mutable pkt: [u8; 64];
         let res: |dispatch|::DispatchReply = blocks? |dispatch|::handle_request(engine, gate, clock, vol, root, fresh_now, r, obj, @mutable pkt);
         // Release the input attachment BEFORE replying so synchronous callers can
         // reuse their pages immediately upon observing completion.
@@ -429,7 +431,7 @@ reaches none blocks? terminates? {
 
     machine open_storage(gate: @|kernel|::Gate, clock: u64, probes: bool) -> u64
     reaches none blocks? terminates? {
-        let mutable st: ServiceState;
+        mutable st: ServiceState;
         st.fault_gate = |fgate|::gate_new(probes);
         let vo: |volume|::VolumeOpenOutcome = blocks? |volume|::volume_open(gate, clock, @mutable st.vol);
         transition vo {
@@ -537,7 +539,7 @@ reaches none blocks? terminates? {
 
     machine park(gate: @|kernel|::Gate, clock: u64, st: @mutable ServiceState, now: u64) -> u64
     reaches none blocks? terminates? {
-        let mutable set: |waiting|::Set;
+        mutable set: |waiting|::Set;
         // Shorter maintenance wake (10 ticks) when an optional root link is waiting for a client;
         // quiet connected clients wait up to 100 ticks.
         let waiting_link: bool = (st.root0.link != 0u64 && st.root0.state == SLOT_DISCONNECTED)
@@ -551,7 +553,9 @@ reaches none blocks? terminates? {
         blocks? event_loop(gate, clock, st)
     }
 
-    machine pick_timeout(waiting_link: bool) -> u64 reaches none {
+    machine pick_timeout(waiting_link: bool) -> u64
+    ensures result <= 100u64
+    reaches none {
         transition waiting_link { true -> (5u64), _ -> (100u64) }
     }
 
