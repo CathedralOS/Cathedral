@@ -16,6 +16,7 @@ import probe_programs
 import program_build
 from nested_desktop_test import Nested
 import run as harness
+import volume_cli
 
 
 def check(mode, output, click, key, scan, width, height, reboot):
@@ -70,7 +71,6 @@ def run(source, source_profile=None):
     specs=[('picker','cathedral-chooser','picker-startup-fault','Nested/Login','deliberate picker startup failure'),
            ('user','cathedral-stock-matrix','startup-fault','Nested/Users/User 1','deliberate matrix startup failure'),
            ('background','cathedral-background','startup-fault','Nested/Users/User 1/Background','deliberate background startup failure')]
-    oracle=database_image.oracle()
     for mode,package,feature,target,panic in specs:
         if mode=='background':
             failure=dict(background, entry='distribution/lab/background-startup-failure/native/main.omg')
@@ -91,7 +91,7 @@ def run(source, source_profile=None):
         folder=output/mode; folder.mkdir()
         shutil.copytree(harness.BUILD/'nested-failures-interactive/esp',folder/'esp')
         image=folder/'guest.raw';shutil.copyfile(source,image)
-        subprocess.run([str(oracle),'engines','volume','failure-fixture',str(image),str(database_image.OFFSET),str(database_image.VOLUME_BYTES),'path:'+target,str(fault)],check=True)
+        volume_cli.failure_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES, 'path:' + target, fault)
         qemu=harness.find_qemu()
         command=[qemu,'-machine','q35','-cpu','qemu64','-accel','tcg','-smp','1','-m','128']+harness.firmware_args(qemu,folder)
         command+=['-drive','format=raw,file=fat:rw:esp','-nic','none','-monitor','none','-no-reboot','-display','none']+disk_image.arguments(image)

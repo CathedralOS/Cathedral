@@ -1,0 +1,1560 @@
+// Pure-Omega host fixture mutations and program seeding directly over CoW volumes:
+//   failure-fixture <IMAGE> <OFFSET> <BYTES> <TARGET> <CONTENT_FILE>
+//   startup-path-fixture <IMAGE> <OFFSET> <BYTES> <login|users>
+//   capacity-fixture <IMAGE> <OFFSET> <BYTES>
+//   configure-fixture <IMAGE> <OFFSET> <BYTES> <missing|renamed>
+//   seed <IMAGE> <OFFSET> <BYTES> <PARENT0> <FILE0> ...
+
+use {omega}/language/core/byte_observation/byte_observation.omg as bytes;
+use {omega}/language/core/filesystem_authority.omg as authority;
+use {omega}/language/core/process_authority.omg as process_auth;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+use {vol}/header.omg as vol_hdr;
+use {db_fmt}/records.omg as db_rec;
+use {storage_c}/metadata.omg as meta;
+use cli.omg as cli;
+use cow_rw.omg as cow;
+use db_ops.omg as db;
+use file_vol.omg as fvol;
+use gc.omg as gc;
+use io.omg as io;
+
+const ROOT0: u8 = 0u8;
+
+machine fail_fix(msg: @[u8]) -> i32
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine open_rw_locked(path: @[u8]) -> |fs|::OpenResult
+requires |bytes|::no_nul(path)
+blocks?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let opts: |fs|::OpenOptions = |fs|::OpenOptions {
+        read: true, write: true, append: false, truncate: false, create: false, create_new: false
+    };
+    blocks? |fs|::Filesystem::open_with(path as + |paths|::Path, opts)
+}
+
+machine open_ro_path(path: @[u8]) -> |fs|::OpenResult
+requires |bytes|::no_nul(path)
+blocks?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    blocks? |fs|::Filesystem::open(path as + |paths|::Path)
+}
+
+machine lock_file(file: |fs|::File) -> bool
+blocks?
+reaches |authority|::FilesystemContentWrite {
+    match blocks? |fs|::Filesystem::lock(file) { |fs|::UnitResult::Ok -> true, _ -> false }
+}
+
+machine unlock_and_close(file: |fs|::File, locked: bool)
+blocks?
+reaches |authority|::FilesystemContentWrite {
+    let _: bool = match locked {
+        true -> blocks? do_ul(file),
+        _ -> true
+    };
+    _ = blocks? |fs|::Filesystem::close(file);
+
+    machine do_ul(file: |fs|::File) -> bool
+    blocks?
+    reaches |authority|::FilesystemContentWrite {
+        _ = blocks? |fs|::Filesystem::unlock(file);
+        true
+    }
+}
+
+machine has_prefix(s: @[u8], pre: @[u8]) -> bool
+reaches none
+terminates? {
+    transition s.length >= pre.length {
+        true -> |db|::bytes_eq(@s[0..pre.length], pre),
+        _ -> false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. failure-fixture <IMAGE> <OFFSET> <BYTES> <TARGET> <CONTENT_FILE>
+// ---------------------------------------------------------------------------
+public machine cmd_failure_fixture(
+    path: @[u8],
+    offset: u64,
+    region_bytes: u64,
+    target: @[u8],
+    content_path: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition |bytes|::no_nul(path) && |bytes|::no_nul(content_path) {
+        true -> blocks? open_content(path, offset, region_bytes, target, content_path),
+        _ -> fail_fix("failure-fixture: invalid path")
+    }
+
+    machine open_content(
+        path: @[u8],
+        offset: u64,
+        region_bytes: u64,
+        target: @[u8],
+        content_path: @[u8]
+    ) -> i32
+    requires |bytes|::no_nul(path) && |bytes|::no_nul(content_path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let cf: |fs|::OpenResult = blocks? |fs|::Filesystem::open(content_path as + |paths|::Path);
+        transition cf {
+            |fs|::OpenResult::Ok { file as f_src } -> blocks? check_src(path, offset, region_bytes, target, f_src),
+            _ -> fail_fix("failure-fixture: could not open content file")
+        }
+    }
+
+    machine check_src(
+        path: @[u8],
+        offset: u64,
+        region_bytes: u64,
+        target: @[u8],
+        f_src: |fs|::File
+    ) -> i32
+    requires |bytes|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let sz: |io|::SizeResult = blocks? |io|::file_size(f_src);
+        let rc: i32 = match sz.ok && sz.size <= |db_rec|::MAX_BYTES {
+            true -> blocks? open_img(path, offset, region_bytes, target, f_src, sz.size),
+            _ -> fail_fix("failure-fixture: fixture program too large")
+        };
+        _ = blocks? |fs|::Filesystem::close(f_src);
+        rc
+    }
+
+    machine open_img(
+        path: @[u8],
+        offset: u64,
+        region_bytes: u64,
+        target: @[u8],
+        f_src: |fs|::File,
+        content_len: u64
+    ) -> i32
+    requires |bytes|::no_nul(path) && content_len <= |db_rec|::MAX_BYTES
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let r: |fs|::OpenResult = blocks? open_rw_locked(path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> blocks? run_locked(file, offset, region_bytes, target, f_src, content_len),
+            _ -> fail_fix("failure-fixture: could not open image")
+        }
+    }
+
+    machine resolve_target(eng: @|cow|::Engine, vol: @mutable |fvol|::FileVolume, target: @[u8]) -> |db|::OptU64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        transition |cli|::slice_eq(target, "login") {
+            true -> blocks? |db|::lookup_named(eng, vol, ROOT0, 0u64, "Login"),
+            _ -> blocks? resolve_under_user(eng, vol, target)
+        }
+
+        machine resolve_under_user(eng: @|cow|::Engine, vol: @mutable |fvol|::FileVolume, target: @[u8]) -> |db|::OptU64
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            let users: |db|::OptU64 = blocks? |db|::lookup_named(eng, vol, ROOT0, 0u64, "Users");
+            let user: |db|::OptU64 = match users.found {
+                true -> blocks? |db|::lookup_named(eng, vol, ROOT0, users.value, "User 1"),
+                _ -> |db|::OptU64 { found: false, value: 0u64 }
+            };
+            transition user.found {
+                true -> blocks? match_target(eng, vol, user.value, target),
+                _ -> |db|::OptU64 { found: false, value: 0u64 }
+            }
+        }
+
+        machine match_target(eng: @|cow|::Engine, vol: @mutable |fvol|::FileVolume, user: u64, target: @[u8]) -> |db|::OptU64
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            transition {
+                has_prefix(target, "path:") -> blocks? resolve_sub(eng, vol, user, target),
+                |cli|::slice_eq(target, "notes") -> blocks? |db|::lookup_named(eng, vol, ROOT0, user, "Notes"),
+                |cli|::slice_eq(target, "launcher") -> blocks? |db|::lookup_named(eng, vol, ROOT0, user, "Desktop"),
+                |cli|::slice_eq(target, "user") -> |db|::OptU64 { found: true, value: user },
+                _ -> |db|::OptU64 { found: false, value: 0u64 }
+            }
+        }
+
+        machine resolve_sub(eng: @|cow|::Engine, vol: @mutable |fvol|::FileVolume, user: u64, target: @[u8]) -> |db|::OptU64
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+            transition target.length > 5u64 {
+                true -> blocks? |db|::resolve_path(eng, vol, ROOT0, user, @target[5..target.length]),
+                _ -> |db|::OptU64 { found: false, value: 0u64 }
+            }
+        }
+    }
+
+    machine run_locked(
+        file: |fs|::File,
+        offset: u64,
+        region_bytes: u64,
+        target: @[u8],
+        f_src: |fs|::File,
+        content_len: u64
+    ) -> i32
+    requires content_len <= |db_rec|::MAX_BYTES
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataQuery {
+        let locked: bool = blocks? lock_file(file);
+        mutable hdr: |vol_hdr|::Header;
+        mutable vol: |fvol|::FileVolume;
+        mutable eng: |cow|::Engine;
+        let opened: bool = match locked {
+            true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
+            _ -> false
+        };
+        let obj: |db|::OptU64 = match opened {
+            true -> blocks? resolve_target(@eng, @mutable vol, target),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        };
+        let ok: bool = match obj.found {
+            true -> blocks? replace_obj(@mutable eng, @mutable vol, obj.value, f_src, content_len),
+            _ -> false
+        };
+        blocks? unlock_and_close(file, locked);
+        transition ok {
+            true -> emit_ok(target, obj.value),
+            _ -> fail_fix("failure-fixture: target resolution, quota check, or commit failed")
+        }
+    }
+
+    machine replace_obj(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        id: u64,
+        f_src: |fs|::File,
+        content_len: u64
+    ) -> bool
+    requires content_len <= |db_rec|::MAX_BYTES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let beg: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        mutable hkey: [u8; 10];
+        hkey[0] = ROOT0;
+        hkey[1] = |db_rec|::KIND_HEAD;
+        |db|::put_u64_be(@mutable hkey[..], 2u64, id);
+        mutable hraw: [u8; 56];
+        let hg: |cow|::GetOutcome = match beg {
+            true -> blocks? |cow|::engine_get(eng, vol, @hkey[..], @mutable hraw[..]),
+            _ -> |cow|::GetOutcome::NotFound
+        };
+        let old_h: |db|::HeadInfo = match hg {
+            |cow|::GetOutcome::Found { len } -> (match len == 56u64 { true -> |db|::decode_head(@hraw[..]), _ -> |db|::decode_head(@hraw[0..0]) }),
+            _ -> |db|::decode_head(@hraw[0..0])
+        };
+        let qkey: [u8; 2] = [ROOT0, |db_rec|::KIND_QUOTA];
+        let qopt: |db|::OptU64 = match old_h.ok {
+            true -> blocks? |db|::get_u64_le_key(eng, vol, @qkey[..]),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        };
+        mutable charged: u64 = match qopt.found { true -> qopt.value, _ -> 10u64 };
+        mutable md: [u8; 32];
+        let c_ok: bool = match old_h.ok && old_h.revision < 0xffffffffffffffffu64 {
+            true -> blocks? |db|::put_content_file(eng, vol, ROOT0, f_src, content_len, @mutable charged, @mutable md),
+            _ -> false
+        };
+        let new_rev: u64 = old_h.revision +% 1u64;
+        mutable new_h: [u8; 56];
+        |db|::encode_head(new_rev, @md, content_len, old_h.parent, @mutable new_h);
+        let h_ok: bool = match c_ok {
+            true -> blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @new_h[..], @mutable charged),
+            _ -> false
+        };
+        mutable ekey: [u8; 18];
+        ekey[0] = ROOT0;
+        ekey[1] = |db_rec|::KIND_EVENT;
+        |db|::put_u64_be(@mutable ekey[..], 2u64, id);
+        |db|::put_u64_be(@mutable ekey[..], 10u64, new_rev);
+        let e_ok: bool = match h_ok {
+            true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @new_h[..], @mutable charged),
+            _ -> false
+        };
+        let q_ok: bool = match e_ok && charged <= |db_rec|::ROOT_QUOTA {
+            true -> blocks? |db|::put_u64_le_key(eng, vol, @qkey[..], charged),
+            _ -> false
+        };
+        match q_ok {
+            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            _ -> abort_false(eng, vol)
+        }
+    }
+
+    machine abort_false(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume) -> bool reaches none {
+        _ = |cow|::engine_abort(eng, vol);
+        false
+    }
+
+    machine emit_ok(target: @[u8], id: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("FAILURE FIXTURE: replaced ");
+        |console|::Console::write(target);
+        |console|::Console::write(", object ");
+        |cli|::write_u64_dec(id);
+        |console|::Console::write_line("; other state retained");
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. startup-path-fixture <IMAGE> <OFFSET> <BYTES> <login|users>
+// ---------------------------------------------------------------------------
+public machine cmd_startup_path_fixture(
+    path: @[u8],
+    offset: u64,
+    region_bytes: u64,
+    target: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let is_login: bool = |cli|::slice_eq(target, "login");
+    let is_users: bool = |cli|::slice_eq(target, "users");
+    transition |bytes|::no_nul(path) && (is_login || is_users) {
+        true -> blocks? do_open(path, offset, region_bytes, target, is_login),
+        _ -> fail_fix("startup-path-fixture: root path must be login or users")
+    }
+
+    machine do_open(path: @[u8], offset: u64, region_bytes: u64, target: @[u8], is_login: bool) -> i32
+    requires |bytes|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let r: |fs|::OpenResult = blocks? open_rw_locked(path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> blocks? run_locked(file, offset, region_bytes, target, is_login),
+            _ -> fail_fix("startup-path-fixture: could not open image")
+        }
+    }
+
+    machine run_locked(file: |fs|::File, offset: u64, region_bytes: u64, target: @[u8], is_login: bool) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataQuery {
+        let locked: bool = blocks? lock_file(file);
+        mutable hdr: |vol_hdr|::Header;
+        mutable vol: |fvol|::FileVolume;
+        mutable eng: |cow|::Engine;
+        let opened: bool = match locked {
+            true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
+            _ -> false
+        };
+        let old_name: @[u8] = match is_login { true -> "Login", _ -> "Users" };
+        let ok: bool = match opened {
+            true -> blocks? do_rename(@mutable eng, @mutable vol, old_name),
+            _ -> false
+        };
+        blocks? unlock_and_close(file, locked);
+        transition ok {
+            true -> emit_ok(target),
+            _ -> fail_fix("startup-path-fixture: missing root path or rename collision")
+        }
+    }
+
+    machine do_rename(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, old_name: @[u8]) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let beg: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        let id_opt: |db|::OptU64 = match beg {
+            true -> blocks? |db|::lookup_named(eng, vol, ROOT0, 0u64, old_name),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        };
+        let col_opt: |db|::OptU64 = match id_opt.found {
+            true -> blocks? |db|::lookup_named(eng, vol, ROOT0, 0u64, "Unavailable"),
+            _ -> |db|::OptU64 { found: true, value: 0u64 }
+        };
+        let ok: bool = match id_opt.found && !col_opt.found {
+            true -> blocks? apply_rename(eng, vol, old_name, id_opt.value),
+            _ -> false
+        };
+        match ok {
+            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            _ -> abort_f(eng, vol)
+        }
+    }
+
+    machine abort_f(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume) -> bool reaches none {
+        _ = |cow|::engine_abort(eng, vol);
+        false
+    }
+
+    machine apply_rename(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, old_name: @[u8], id: u64) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable tkey: [u8; 18];
+        tkey[0] = ROOT0;
+        tkey[1] = |db_rec|::KIND_EDGE;
+        |db|::put_u64_be(@mutable tkey[..], 2u64, 0u64);
+        |db|::put_u64_be(@mutable tkey[..], 10u64, id);
+        mutable traw: [u8; 64];
+        let tg: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @tkey[..], @mutable traw[..]);
+        let has_t: bool = match tg { |cow|::GetOutcome::Found { len } -> (len == 64u64), _ -> false };
+        transition has_t {
+            true -> blocks? rewrite_meta(eng, vol, old_name, id, @tkey, @traw),
+            _ -> false
+        }
+    }
+
+    machine rewrite_meta(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        old_name: @[u8],
+        id: u64,
+        tkey: @[u8; 18],
+        traw: @[u8; 64]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let dec: |meta|::MetadataOutcome = |meta|::decode(@traw[..]);
+        let old_f: |meta|::FieldOutcome = |meta|::parse_field(old_name);
+        let new_f: |meta|::FieldOutcome = |meta|::parse_field("Unavailable");
+        transition dec {
+            |meta|::MetadataOutcome::Valid { value as m_old } -> blocks? write_fields(eng, vol, id, tkey, m_old, old_f, new_f),
+            _ -> false
+        }
+    }
+
+    machine write_fields(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        id: u64,
+        tkey: @[u8; 18],
+        m_old: |meta|::Metadata,
+        old_f: |meta|::FieldOutcome,
+        new_f: |meta|::FieldOutcome
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        transition old_f {
+            |meta|::FieldOutcome::Valid { value as ofv } -> blocks? write_fields2(eng, vol, id, tkey, m_old, @ofv, new_f),
+            _ -> false
+        }
+    }
+
+    machine write_fields2(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        id: u64,
+        tkey: @[u8; 18],
+        m_old: |meta|::Metadata,
+        ofv: @[u8; 32],
+        new_f: |meta|::FieldOutcome
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        transition new_f {
+            |meta|::FieldOutcome::Valid { value as nfv } -> blocks? do_puts(eng, vol, id, tkey, m_old, ofv, nfv),
+            _ -> false
+        }
+    }
+
+    machine do_puts(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        id: u64,
+        tkey: @[u8; 18],
+        m_old: |meta|::Metadata,
+        ofv: @[u8; 32],
+        nfv: [u8; 32]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable d_old: [u8; 42];
+        d_old[0] = ROOT0; d_old[1] = |db_rec|::KIND_NAME;
+        |db|::put_u64_be(@mutable d_old[..], 2u64, 0u64);
+        |db|::copy32_into(@mutable d_old[..], 10u64, ofv);
+        let rm_ok: bool = match blocks? |cow|::engine_remove(eng, vol, @d_old[..]) {
+            |cow|::RemoveOutcome::Removed -> true,
+            _ -> false
+        };
+        mutable d_new: [u8; 42];
+        d_new[0] = ROOT0; d_new[1] = |db_rec|::KIND_NAME;
+        |db|::put_u64_be(@mutable d_new[..], 2u64, 0u64);
+        |db|::copy32_into(@mutable d_new[..], 10u64, @nfv);
+        mutable id_be: [u8; 8];
+        |db|::put_u64_be(@mutable id_be[..], 0u64, id);
+        let p1: bool = match rm_ok {
+            true -> (match blocks? |cow|::engine_put(eng, vol, @d_new[..], @id_be[..]) {
+                |cow|::PutOutcome::Inserted -> true,
+                _ -> false
+            }),
+            _ -> false
+        };
+        let m_new: |meta|::Metadata = |meta|::Metadata { name: nfv, media_type: m_old.media_type };
+        let enc: [u8; 64] = |meta|::encode(@m_new);
+        match p1 {
+            true -> (match blocks? |cow|::engine_put(eng, vol, @tkey[..], @enc[..]) {
+                |cow|::PutOutcome::Replaced -> true,
+                _ -> false
+            }),
+            _ -> false
+        }
+    }
+
+    machine emit_ok(target: @[u8]) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("FAILURE FIXTURE: renamed root ");
+        |console|::Console::write(target);
+        |console|::Console::write_line("; object contents retained");
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. capacity-fixture <IMAGE> <OFFSET> <BYTES>
+// ---------------------------------------------------------------------------
+public machine cmd_capacity_fixture(path: @[u8], offset: u64, region_bytes: u64) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition |bytes|::no_nul(path) {
+        true -> blocks? do_open(path, offset, region_bytes),
+        _ -> fail_fix("capacity-fixture: invalid path")
+    }
+
+    machine do_open(path: @[u8], offset: u64, region_bytes: u64) -> i32
+    requires |bytes|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let r: |fs|::OpenResult = blocks? open_rw_locked(path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> blocks? run_locked(file, offset, region_bytes),
+            _ -> fail_fix("capacity-fixture: could not open image")
+        }
+    }
+
+    machine run_locked(file: |fs|::File, offset: u64, region_bytes: u64) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataQuery {
+        let locked: bool = blocks? lock_file(file);
+        mutable hdr: |vol_hdr|::Header;
+        mutable vol: |fvol|::FileVolume;
+        mutable eng: |cow|::Engine;
+        let opened: bool = match locked {
+            true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
+            _ -> false
+        };
+        let gc0: |db|::OptU64 = match opened {
+            true -> blocks? |gc|::collect_root(@mutable eng, @mutable vol, ROOT0),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        };
+        mutable rng: u64 = 123456789u64;
+        let fill_res: |db|::OptU64 = match gc0.found {
+            true -> blocks? fill_loop(@mutable eng, @mutable vol, 65536u64, 0u64, @mutable rng),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        };
+        let gc1: |db|::OptU64 = match fill_res.found {
+            true -> blocks? |gc|::collect_root(@mutable eng, @mutable vol, ROOT0),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        };
+        let draft_refused: bool = match gc1.found && gc1.value == 0u64 {
+            true -> blocks? check_draft_refused(@mutable eng, @mutable vol),
+            _ -> false
+        };
+        blocks? unlock_and_close(file, locked);
+        transition draft_refused {
+            true -> emit_ok(fill_res.value),
+            _ -> fail_fix("capacity-fixture: failed to fill root quota cleanly")
+        }
+    }
+
+    // Returns 0 = published, 1 = quota exceeded, 2 = hard error
+    machine try_publish_filler(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        size: u64,
+        rng: @mutable u64
+    ) -> u64
+    requires size <= 65536u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let beg: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        let qkey: [u8; 2] = [ROOT0, |db_rec|::KIND_QUOTA];
+        let nkey: [u8; 2] = [ROOT0, |db_rec|::KIND_NEXT_ID];
+        let qopt: |db|::OptU64 = match beg { true -> blocks? |db|::get_u64_le_key(eng, vol, @qkey[..]), _ -> |db|::OptU64 { found: false, value: 0u64 } };
+        let nopt: |db|::OptU64 = match beg { true -> blocks? |db|::get_u64_le_key(eng, vol, @nkey[..]), _ -> |db|::OptU64 { found: false, value: 0u64 } };
+        mutable charged: u64 = match qopt.found { true -> qopt.value, _ -> 10u64 };
+        let id: u64 = match nopt.found { true -> nopt.value, _ -> 1u64 };
+        mutable md: [u8; 32];
+        let c_ok: bool = match beg {
+            true -> blocks? |db|::put_content_xorshift(eng, vol, ROOT0, size, rng, @mutable charged, @mutable md),
+            _ -> false
+        };
+        mutable head_b: [u8; 56];
+        |db|::encode_head(1u64, @md, size, 0u64, @mutable head_b);
+        mutable hkey: [u8; 10];
+        hkey[0] = ROOT0; hkey[1] = |db_rec|::KIND_HEAD;
+        |db|::put_u64_be(@mutable hkey[..], 2u64, id);
+        let h_ok: bool = match c_ok {
+            true -> blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @head_b[..], @mutable charged),
+            _ -> false
+        };
+        mutable ekey: [u8; 18];
+        ekey[0] = ROOT0; ekey[1] = |db_rec|::KIND_EVENT;
+        |db|::put_u64_be(@mutable ekey[..], 2u64, id);
+        |db|::put_u64_be(@mutable ekey[..], 10u64, 1u64);
+        let e_ok: bool = match h_ok {
+            true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @head_b[..], @mutable charged),
+            _ -> false
+        };
+        mutable tkey: [u8; 18];
+        tkey[0] = ROOT0; tkey[1] = |db_rec|::KIND_EDGE;
+        |db|::put_u64_be(@mutable tkey[..], 2u64, 0u64);
+        |db|::put_u64_be(@mutable tkey[..], 10u64, id);
+        let empty: [u8; 0];
+        let t_ok: bool = match e_ok {
+            true -> blocks? |db|::retain_kv(eng, vol, @tkey[..], @empty[..], @mutable charged),
+            _ -> false
+        };
+        let n_delta: u64 = match nopt.found { true -> 0u64, _ -> 10u64 };
+        let final_q: u64 = charged +% n_delta;
+        transition {
+            !t_ok -> abort_code(eng, vol, 2u64),
+            final_q > |db_rec|::ROOT_QUOTA -> abort_code(eng, vol, 1u64),
+            _ -> blocks? commit_filler(eng, vol, id +% 1u64, final_q)
+        }
+    }
+
+    machine abort_code(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, code: u64) -> u64 reaches none {
+        _ = |cow|::engine_abort(eng, vol);
+        code
+    }
+
+    machine commit_filler(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, next_id: u64, final_q: u64) -> u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let nkey: [u8; 2] = [ROOT0, |db_rec|::KIND_NEXT_ID];
+        let qkey: [u8; 2] = [ROOT0, |db_rec|::KIND_QUOTA];
+        let n_ok: bool = blocks? |db|::put_u64_le_key(eng, vol, @nkey[..], next_id);
+        let q_ok: bool = match n_ok { true -> blocks? |db|::put_u64_le_key(eng, vol, @qkey[..], final_q), _ -> false };
+        match q_ok {
+            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> 0u64, _ -> 2u64 }),
+            _ -> abort_code(eng, vol, 2u64)
+        }
+    }
+
+    machine fill_loop(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        size: u64,
+        count: u64,
+        rng: @mutable u64
+    ) -> |db|::OptU64
+    requires size <= 65536u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let r: u64 = blocks? try_publish_filler(eng, vol, size, rng);
+        transition {
+            r == 0u64 -> blocks? fill_loop(eng, vol, size, count +% 1u64, rng),
+            r == 1u64 && size > 0u64 -> blocks? fill_loop(eng, vol, size >> 1u64, count, rng),
+            r == 1u64 -> |db|::OptU64 { found: true, value: count },
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        }
+    }
+
+    machine check_draft_refused(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let qkey: [u8; 2] = [ROOT0, |db_rec|::KIND_QUOTA];
+        let qopt: |db|::OptU64 = blocks? |db|::get_u64_le_key(eng, vol, @qkey[..]);
+        // Publishing a 5-byte inline object costs at least 10+56 + 18+56 + 18 + 34+22 = 214 bytes.
+        qopt.found && (qopt.value +% 214u64 > |db_rec|::ROOT_QUOTA)
+    }
+
+    machine emit_ok(count: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("CAPACITY FIXTURE: ");
+        |cli|::write_u64_dec(count);
+        |console|::Console::write_line(" live filler objects; empty creation refused; collection cannot reclaim live data");
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. configure-fixture <IMAGE> <OFFSET> <BYTES> <missing|renamed>
+// ---------------------------------------------------------------------------
+public machine cmd_configure_fixture(
+    path: @[u8],
+    offset: u64,
+    region_bytes: u64,
+    mode: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let is_missing: bool = |cli|::slice_eq(mode, "missing");
+    let is_renamed: bool = |cli|::slice_eq(mode, "renamed");
+    transition |bytes|::no_nul(path) && (is_missing || is_renamed) {
+        true -> blocks? do_open(path, offset, region_bytes, is_missing),
+        _ -> fail_fix("configure-fixture: mode must be missing or renamed")
+    }
+
+    machine do_open(path: @[u8], offset: u64, region_bytes: u64, missing: bool) -> i32
+    requires |bytes|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let r: |fs|::OpenResult = blocks? open_rw_locked(path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> blocks? run_locked(file, offset, region_bytes, missing),
+            _ -> fail_fix("configure-fixture: could not open image")
+        }
+    }
+
+    machine run_locked(file: |fs|::File, offset: u64, region_bytes: u64, missing: bool) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataQuery {
+        let locked: bool = blocks? lock_file(file);
+        mutable hdr: |vol_hdr|::Header;
+        mutable vol: |fvol|::FileVolume;
+        mutable eng: |cow|::Engine;
+        let opened: bool = match locked {
+            true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
+            _ -> false
+        };
+        let ok: bool = match opened {
+            true -> blocks? apply_cfg(@mutable eng, @mutable vol, missing),
+            _ -> false
+        };
+        blocks? unlock_and_close(file, locked);
+        transition ok {
+            true -> 0,
+            _ -> fail_fix("configure-fixture: failed to update user hierarchy and Matrix config")
+        }
+    }
+
+    machine apply_cfg(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, missing: bool) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let beg: bool = match |cow|::engine_begin_write(eng) { |cow|::TxOutcome::Ok -> true, _ -> false };
+        let users: |db|::OptU64 = match beg { true -> blocks? |db|::lookup_named(eng, vol, ROOT0, 0u64, "Users"), _ -> |db|::OptU64 { found: false, value: 0u64 } };
+        let user: |db|::OptU64 = match users.found { true -> blocks? |db|::lookup_named(eng, vol, ROOT0, users.value, "User 1"), _ -> |db|::OptU64 { found: false, value: 0u64 } };
+        let launcher: |db|::OptU64 = match user.found { true -> blocks? |db|::lookup_named(eng, vol, ROOT0, user.value, "Desktop"), _ -> |db|::OptU64 { found: false, value: 0u64 } };
+        let config: |db|::OptU64 = match launcher.found { true -> blocks? |db|::lookup_named(eng, vol, ROOT0, user.value, "Matrix"), _ -> |db|::OptU64 { found: false, value: 0u64 } };
+        let ok: bool = match config.found {
+            true -> blocks? mutate_user(eng, vol, user.value, launcher.value, config.value, missing),
+            _ -> false
+        };
+        match ok {
+            true -> (match blocks? |cow|::engine_commit(eng, vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            _ -> abort_f(eng, vol)
+        }
+    }
+
+    machine abort_f(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume) -> bool reaches none {
+        _ = |cow|::engine_abort(eng, vol);
+        false
+    }
+
+    machine mutate_user(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        user: u64,
+        launcher: u64,
+        config: u64,
+        missing: bool
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        // 1. Rename launcher Desktop -> Workspace
+        let ren_ok: bool = blocks? rename_launcher(eng, vol, user, launcher);
+        // 2. Update Matrix config object with "./Workspace" or "Missing"
+        let qkey: [u8; 2] = [ROOT0, |db_rec|::KIND_QUOTA];
+        let qopt: |db|::OptU64 = match ren_ok { true -> blocks? |db|::get_u64_le_key(eng, vol, @qkey[..]), _ -> |db|::OptU64 { found: false, value: 0u64 } };
+        mutable charged: u64 = match qopt.found { true -> qopt.value, _ -> 10u64 };
+        let cfg_ok: bool = match ren_ok {
+            true -> blocks? update_matrix_cfg(eng, vol, user, config, missing, @mutable charged),
+            _ -> false
+        };
+        // 3. Add Fake.exe text document under user
+        let doc_ok: bool = match cfg_ok {
+            true -> blocks? add_fake_exe(eng, vol, user, @mutable charged),
+            _ -> false
+        };
+        // 4. Sync exact quota
+        let q_exact: |db|::OptU64 = match doc_ok {
+            true -> blocks? |db|::recompute_root_quota(eng, vol, ROOT0),
+            _ -> |db|::OptU64 { found: false, value: 0u64 }
+        };
+        match q_exact.found {
+            true -> blocks? |db|::put_u64_le_key(eng, vol, @qkey[..], q_exact.value),
+            _ -> false
+        }
+    }
+
+    machine rename_launcher(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, user: u64, launcher: u64) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable tkey: [u8; 18];
+        tkey[0] = ROOT0; tkey[1] = |db_rec|::KIND_EDGE;
+        |db|::put_u64_be(@mutable tkey[..], 2u64, user);
+        |db|::put_u64_be(@mutable tkey[..], 10u64, launcher);
+        mutable traw: [u8; 64];
+        let tg: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @tkey[..], @mutable traw[..]);
+        let has_t: bool = match tg { |cow|::GetOutcome::Found { len } -> (len == 64u64), _ -> false };
+        transition has_t {
+            true -> blocks? do_ren(eng, vol, user, launcher, @tkey, @traw),
+            _ -> false
+        }
+    }
+
+    machine do_ren(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        user: u64,
+        launcher: u64,
+        tkey: @[u8; 18],
+        traw: @[u8; 64]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        transition |meta|::decode(@traw[..]) {
+            |meta|::MetadataOutcome::Valid { value as m_old } -> blocks? do_ren2(eng, vol, user, launcher, tkey, m_old),
+            _ -> false
+        }
+    }
+
+    machine do_ren2(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        user: u64,
+        launcher: u64,
+        tkey: @[u8; 18],
+        m_old: |meta|::Metadata
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        transition |meta|::parse_field("Workspace") {
+            |meta|::FieldOutcome::Valid { value as ws_f } -> blocks? do_ren3(eng, vol, user, launcher, tkey, m_old, ws_f),
+            _ -> false
+        }
+    }
+
+    machine do_ren3(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        user: u64,
+        launcher: u64,
+        tkey: @[u8; 18],
+        m_old: |meta|::Metadata,
+        ws_f: [u8; 32]
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable d_old: [u8; 42];
+        d_old[0] = ROOT0; d_old[1] = |db_rec|::KIND_NAME;
+        |db|::put_u64_be(@mutable d_old[..], 2u64, user);
+        |db|::copy32_into(@mutable d_old[..], 10u64, @m_old.name);
+        let rm_ok: bool = match blocks? |cow|::engine_remove(eng, vol, @d_old[..]) {
+            |cow|::RemoveOutcome::Removed -> true,
+            _ -> false
+        };
+        mutable d_new: [u8; 42];
+        d_new[0] = ROOT0; d_new[1] = |db_rec|::KIND_NAME;
+        |db|::put_u64_be(@mutable d_new[..], 2u64, user);
+        |db|::copy32_into(@mutable d_new[..], 10u64, @ws_f);
+        mutable id_be: [u8; 8];
+        |db|::put_u64_be(@mutable id_be[..], 0u64, launcher);
+        let p1: bool = match rm_ok {
+            true -> (match blocks? |cow|::engine_put(eng, vol, @d_new[..], @id_be[..]) {
+                |cow|::PutOutcome::Inserted -> true,
+                |cow|::PutOutcome::Replaced -> true,
+                _ -> false
+            }),
+            _ -> false
+        };
+        let m_new: |meta|::Metadata = |meta|::Metadata { name: ws_f, media_type: m_old.media_type };
+        let enc: [u8; 64] = |meta|::encode(@m_new);
+        match p1 {
+            true -> (match blocks? |cow|::engine_put(eng, vol, @tkey[..], @enc[..]) {
+                |cow|::PutOutcome::Replaced -> true,
+                _ -> false
+            }),
+            _ -> false
+        }
+    }
+
+    machine update_matrix_cfg(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        user: u64,
+        config: u64,
+        missing: bool,
+        charged: @mutable u64
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable hkey: [u8; 10];
+        hkey[0] = ROOT0; hkey[1] = |db_rec|::KIND_HEAD;
+        |db|::put_u64_be(@mutable hkey[..], 2u64, config);
+        mutable hraw: [u8; 56];
+        let hg: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @hkey[..], @mutable hraw[..]);
+        let old_h: |db|::HeadInfo = match hg {
+            |cow|::GetOutcome::Found { len } -> (match len == 56u64 { true -> |db|::decode_head(@hraw[..]), _ -> |db|::decode_head(@hraw[0..0]) }),
+            _ -> |db|::decode_head(@hraw[0..0])
+        };
+        mutable cfg_bytes: [u8; 104];
+        let lname: @[u8] = match missing { true -> "Missing", _ -> "./Workspace" };
+        let enc_ok: bool = |db|::encode_matrix_config(lname, @mutable cfg_bytes);
+        mutable md: [u8; 32];
+        let c_ok: bool = match old_h.ok && enc_ok {
+            true -> blocks? |db|::put_inline_content(eng, vol, ROOT0, @cfg_bytes[..], charged, @mutable md),
+            _ -> false
+        };
+        let rev: u64 = old_h.revision +% 1u64;
+        mutable new_h: [u8; 56];
+        |db|::encode_head(rev, @md, |db|::MATRIX_CONFIG_SIZE, user, @mutable new_h);
+        let h_ok: bool = match c_ok {
+            true -> blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @new_h[..], charged),
+            _ -> false
+        };
+        mutable ekey: [u8; 18];
+        ekey[0] = ROOT0; ekey[1] = |db_rec|::KIND_EVENT;
+        |db|::put_u64_be(@mutable ekey[..], 2u64, config);
+        |db|::put_u64_be(@mutable ekey[..], 10u64, rev);
+        match h_ok {
+            true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @new_h[..], charged),
+            _ -> false
+        }
+    }
+
+    machine add_fake_exe(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, user: u64, charged: @mutable u64) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let nkey: [u8; 2] = [ROOT0, |db_rec|::KIND_NEXT_ID];
+        let nopt: |db|::OptU64 = blocks? |db|::get_u64_le_key(eng, vol, @nkey[..]);
+        let id: u64 = match nopt.found { true -> nopt.value, _ -> 0u64 };
+        let doc: @[u8] = "This is a document, not a program.";
+        mutable md: [u8; 32];
+        let c_ok: bool = match nopt.found {
+            true -> blocks? |db|::put_inline_content(eng, vol, ROOT0, doc, charged, @mutable md),
+            _ -> false
+        };
+        mutable head_b: [u8; 56];
+        |db|::encode_head(1u64, @md, doc.length, user, @mutable head_b);
+        mutable hkey: [u8; 10];
+        hkey[0] = ROOT0; hkey[1] = |db_rec|::KIND_HEAD;
+        |db|::put_u64_be(@mutable hkey[..], 2u64, id);
+        let h_ok: bool = match c_ok {
+            true -> blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @head_b[..], charged),
+            _ -> false
+        };
+        mutable ekey: [u8; 18];
+        ekey[0] = ROOT0; ekey[1] = |db_rec|::KIND_EVENT;
+        |db|::put_u64_be(@mutable ekey[..], 2u64, id);
+        |db|::put_u64_be(@mutable ekey[..], 10u64, 1u64);
+        let e_ok: bool = match h_ok {
+            true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @head_b[..], charged),
+            _ -> false
+        };
+        mutable tkey: [u8; 18];
+        tkey[0] = ROOT0; tkey[1] = |db_rec|::KIND_EDGE;
+        |db|::put_u64_be(@mutable tkey[..], 2u64, user);
+        |db|::put_u64_be(@mutable tkey[..], 10u64, id);
+        let empty: [u8; 0];
+        let t_ok: bool = match e_ok {
+            true -> blocks? |db|::retain_kv(eng, vol, @tkey[..], @empty[..], charged),
+            _ -> false
+        };
+        let d_ok: bool = match t_ok {
+            true -> blocks? |db|::describe_object(eng, vol, ROOT0, id, "Fake.exe", "text/plain", charged),
+            _ -> false
+        };
+        match d_ok {
+            true -> blocks? |db|::put_u64_le_key(eng, vol, @nkey[..], id +% 1u64),
+            _ -> false
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. seed <IMAGE> <OFFSET> <BYTES> <PARENT0> <FILE0> ...
+// ---------------------------------------------------------------------------
+data SeedCounts [copy] {
+    ok: bool;
+    installed: u64;
+    updated: u64;
+    next_id: u64;
+    charged: u64;
+}
+
+public machine cmd_seed(av: @|cli|::Argv) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition av.argc >= 6u64 && av.argc <= |cli|::MAX_ARGS && (av.argc & 1u64) == 0u64 {
+        true -> blocks? parse_header_args(av),
+        _ -> fail_fix("seed: expected seed IMAGE OFFSET BYTES (PARENT FILE)...")
+    }
+
+    machine parse_header_args(av: @|cli|::Argv) -> i32
+    requires av.argc >= 6u64 && av.argc <= |cli|::MAX_ARGS && (av.argc & 1u64) == 0u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let s1: u64 = av.starts[1]; let l1: u64 = av.lens[1];
+        let s2: u64 = av.starts[2]; let l2: u64 = av.lens[2];
+        let s3: u64 = av.starts[3]; let l3: u64 = av.lens[3];
+        transition s1 <= |cli|::MAX_ARG_BUF && l1 <= |cli|::MAX_ARG_BUF - s1
+            && s2 <= |cli|::MAX_ARG_BUF && l2 <= |cli|::MAX_ARG_BUF - s2
+            && s3 <= |cli|::MAX_ARG_BUF && l3 <= |cli|::MAX_ARG_BUF - s3 {
+            true -> blocks? check_nums(av, @av.buf[s1..s1 + l1], @av.buf[s2..s2 + l2], @av.buf[s3..s3 + l3]),
+            _ -> fail_fix("seed: invalid argument slice")
+        }
+    }
+
+    machine check_nums(av: @|cli|::Argv, path: @[u8], off_s: @[u8], bytes_s: @[u8]) -> i32
+    requires av.argc >= 6u64 && av.argc <= |cli|::MAX_ARGS && (av.argc & 1u64) == 0u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(off_s);
+        let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(bytes_s);
+        transition po.ok && pb.ok && |bytes|::no_nul(path) {
+            true -> blocks? open_target(av, path, po.value, pb.value),
+            _ -> fail_fix("seed: invalid path, offset, or byte count")
+        }
+    }
+
+    machine open_target(av: @|cli|::Argv, path: @[u8], offset: u64, region_bytes: u64) -> i32
+    requires av.argc >= 6u64 && av.argc <= |cli|::MAX_ARGS && (av.argc & 1u64) == 0u64 && |bytes|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let r: |fs|::OpenResult = blocks? open_rw_locked(path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> blocks? run_seed(av, file, offset, region_bytes),
+            _ -> fail_fix("seed: could not open image")
+        }
+    }
+
+    machine run_seed(av: @|cli|::Argv, file: |fs|::File, offset: u64, region_bytes: u64) -> i32
+    requires av.argc >= 6u64 && av.argc <= |cli|::MAX_ARGS && (av.argc & 1u64) == 0u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let locked: bool = blocks? lock_file(file);
+        mutable hdr: |vol_hdr|::Header;
+        mutable vol: |fvol|::FileVolume;
+        mutable eng: |cow|::Engine;
+        let opened: bool = match locked {
+            true -> blocks? |db|::open_rw(file, offset, region_bytes, @mutable hdr, @mutable vol, @mutable eng),
+            _ -> false
+        };
+        let beg: bool = match opened {
+            true -> (match |cow|::engine_begin_write(@mutable eng) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            _ -> false
+        };
+        let qkey: [u8; 2] = [ROOT0, |db_rec|::KIND_QUOTA];
+        let nkey: [u8; 2] = [ROOT0, |db_rec|::KIND_NEXT_ID];
+        let qopt: |db|::OptU64 = match beg { true -> blocks? |db|::get_u64_le_key(@eng, @mutable vol, @qkey[..]), _ -> |db|::OptU64 { found: false, value: 0u64 } };
+        let nopt: |db|::OptU64 = match beg { true -> blocks? |db|::get_u64_le_key(@eng, @mutable vol, @nkey[..]), _ -> |db|::OptU64 { found: false, value: 0u64 } };
+        let init_c: SeedCounts = SeedCounts {
+            ok: beg,
+            installed: 0u64,
+            updated: 0u64,
+            next_id: match nopt.found { true -> nopt.value, _ -> 1u64 },
+            charged: match qopt.found { true -> qopt.value, _ -> 10u64 },
+        };
+        let res: SeedCounts = match beg {
+            true -> blocks? loop_progs(av, @mutable eng, @mutable vol, 4u64, 1u64, init_c),
+            _ -> init_c
+        };
+        let final_charged: u64 = match nopt.found { true -> res.charged, _ -> (res.charged +% 10u64) };
+        let w_n: bool = match res.ok {
+            true -> blocks? |db|::put_u64_le_key(@mutable eng, @mutable vol, @nkey[..], res.next_id),
+            _ -> false
+        };
+        let w_q: bool = match w_n {
+            true -> blocks? |db|::put_u64_le_key(@mutable eng, @mutable vol, @qkey[..], final_charged),
+            _ -> false
+        };
+        let committed: bool = match w_q {
+            true -> (match blocks? |cow|::engine_commit(@mutable eng, @mutable vol) { |cow|::TxOutcome::Ok -> true, _ -> false }),
+            _ -> abort_seed(@mutable eng, @mutable vol, beg)
+        };
+        blocks? unlock_and_close(file, locked);
+        transition committed {
+            true -> emit_seeded(res.installed, res.updated),
+            _ -> fail_fix("seed: failed to seed programs into root 0")
+        }
+    }
+
+    machine abort_seed(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume, beg: bool) -> bool reaches none {
+        let _: bool = match beg {
+            true -> do_ab(eng, vol),
+            _ -> false
+        };
+        false
+        machine do_ab(eng: @mutable |cow|::Engine, vol: @mutable |fvol|::FileVolume) -> bool reaches none {
+            _ = |cow|::engine_abort(eng, vol);
+            false
+        }
+    }
+
+    machine loop_progs(
+        av: @|cli|::Argv,
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        arg_i: u64,
+        obj_id: u64,
+        st: SeedCounts
+    ) -> SeedCounts
+    requires av.argc <= |cli|::MAX_ARGS && arg_i <= av.argc
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition arg_i + 1u64 < av.argc {
+            true -> blocks? one_prog(av, eng, vol, arg_i, obj_id, st),
+            _ -> st
+        }
+    }
+
+    machine one_prog(
+        av: @|cli|::Argv,
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        arg_i: u64,
+        obj_id: u64,
+        st: SeedCounts
+    ) -> SeedCounts
+    requires av.argc <= |cli|::MAX_ARGS && arg_i < av.argc && arg_i + 1u64 < av.argc
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let sp: u64 = av.starts[arg_i]; let lp: u64 = av.lens[arg_i];
+        let pp: |cli|::ParseU64Result = match sp <= |cli|::MAX_ARG_BUF && lp <= |cli|::MAX_ARG_BUF - sp {
+            true -> |cli|::parse_u64_dec(@av.buf[sp..sp + lp]),
+            _ -> |cli|::ParseU64Result { ok: false, value: 0u64 }
+        };
+        transition pp.ok && pp.value < obj_id {
+            true -> blocks? open_prog(av, eng, vol, arg_i, obj_id, pp.value, st),
+            _ -> SeedCounts { ok: false, installed: 0u64, updated: 0u64, next_id: 0u64, charged: 0u64 }
+        }
+    }
+
+    machine open_prog(
+        av: @|cli|::Argv,
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        arg_i: u64,
+        obj_id: u64,
+        parent: u64,
+        st: SeedCounts
+    ) -> SeedCounts
+    requires av.argc <= |cli|::MAX_ARGS && arg_i < av.argc && arg_i + 1u64 < av.argc
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let sf: u64 = av.starts[arg_i + 1u64]; let lf: u64 = av.lens[arg_i + 1u64];
+        transition sf <= |cli|::MAX_ARG_BUF && lf <= |cli|::MAX_ARG_BUF - sf {
+            true -> blocks? try_open_path(av, eng, vol, arg_i, obj_id, parent, sf, lf, st),
+            _ -> SeedCounts { ok: false, installed: 0u64, updated: 0u64, next_id: 0u64, charged: 0u64 }
+        }
+    }
+
+    machine try_open_path(
+        av: @|cli|::Argv,
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        arg_i: u64,
+        obj_id: u64,
+        parent: u64,
+        sf: u64,
+        lf: u64,
+        st: SeedCounts
+    ) -> SeedCounts
+    requires av.argc <= |cli|::MAX_ARGS && arg_i < av.argc && arg_i + 1u64 < av.argc
+        && sf <= |cli|::MAX_ARG_BUF && lf <= |cli|::MAX_ARG_BUF - sf
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let ro: |fs|::OpenResult = blocks? open_ro_maybe(@av.buf[sf..sf + lf]);
+        transition ro {
+            |fs|::OpenResult::Ok { file as f_prog } -> blocks? install_one(av, eng, vol, arg_i, obj_id, parent, f_prog, st),
+            _ -> SeedCounts { ok: false, installed: 0u64, updated: 0u64, next_id: 0u64, charged: 0u64 }
+        }
+
+        machine open_ro_maybe(p: @[u8]) -> |fs|::OpenResult
+        blocks?
+        reaches |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            transition |bytes|::no_nul(p) {
+                true -> blocks? open_ro_path(p),
+                _ -> |fs|::OpenResult::Error { kind: |fs|::ErrorKind::InvalidInput }
+            }
+        }
+    }
+
+    machine install_one(
+        av: @|cli|::Argv,
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        arg_i: u64,
+        obj_id: u64,
+        parent: u64,
+        f_prog: |fs|::File,
+        st: SeedCounts
+    ) -> SeedCounts
+    requires av.argc <= |cli|::MAX_ARGS && arg_i < av.argc && arg_i + 1u64 < av.argc
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let sz: |io|::SizeResult = blocks? |io|::file_size(f_prog);
+        let nxt_st: SeedCounts = match sz.ok && sz.size <= |db_rec|::MAX_BYTES {
+            true -> blocks? apply_prog(eng, vol, obj_id, parent, f_prog, sz.size, st),
+            _ -> SeedCounts { ok: false, installed: 0u64, updated: 0u64, next_id: 0u64, charged: 0u64 }
+        };
+        _ = blocks? |fs|::Filesystem::close(f_prog);
+        transition nxt_st.ok {
+            true -> blocks? loop_progs(av, eng, vol, arg_i + 2u64, obj_id +% 1u64, nxt_st),
+            _ -> nxt_st
+        }
+    }
+
+    machine apply_prog(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        obj_id: u64,
+        parent: u64,
+        f_prog: |fs|::File,
+        plen: u64,
+        st: SeedCounts
+    ) -> SeedCounts
+    requires plen <= |db_rec|::MAX_BYTES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable hkey: [u8; 10];
+        hkey[0] = ROOT0; hkey[1] = |db_rec|::KIND_HEAD;
+        |db|::put_u64_be(@mutable hkey[..], 2u64, obj_id);
+        mutable hraw: [u8; 56];
+        let hg: |cow|::GetOutcome = blocks? |cow|::engine_get(eng, vol, @hkey[..], @mutable hraw[..]);
+        transition hg {
+            |cow|::GetOutcome::NotFound -> blocks? insert_new_prog(eng, vol, obj_id, parent, f_prog, plen, @hkey, st),
+            |cow|::GetOutcome::Found { len } -> blocks? maybe_update_prog(eng, vol, obj_id, parent, f_prog, plen, @hkey, @hraw, len, st),
+            _ -> SeedCounts { ok: false, installed: 0u64, updated: 0u64, next_id: 0u64, charged: 0u64 }
+        }
+    }
+
+    machine insert_new_prog(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        obj_id: u64,
+        parent: u64,
+        f_prog: |fs|::File,
+        plen: u64,
+        hkey: @[u8; 10],
+        st: SeedCounts
+    ) -> SeedCounts
+    requires plen <= |db_rec|::MAX_BYTES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable charged: u64 = st.charged;
+        mutable md: [u8; 32];
+        let ok_num: bool = st.next_id == obj_id;
+        let c_ok: bool = match ok_num {
+            true -> blocks? |db|::put_content_file(eng, vol, ROOT0, f_prog, plen, @mutable charged, @mutable md),
+            _ -> false
+        };
+        mutable head_b: [u8; 56];
+        |db|::encode_head(1u64, @md, plen, parent, @mutable head_b);
+        let h_ok: bool = match c_ok {
+            true -> blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @head_b[..], @mutable charged),
+            _ -> false
+        };
+        mutable ekey: [u8; 18];
+        ekey[0] = ROOT0; ekey[1] = |db_rec|::KIND_EVENT;
+        |db|::put_u64_be(@mutable ekey[..], 2u64, obj_id);
+        |db|::put_u64_be(@mutable ekey[..], 10u64, 1u64);
+        let e_ok: bool = match h_ok {
+            true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @head_b[..], @mutable charged),
+            _ -> false
+        };
+        mutable tkey: [u8; 18];
+        tkey[0] = ROOT0; tkey[1] = |db_rec|::KIND_EDGE;
+        |db|::put_u64_be(@mutable tkey[..], 2u64, parent);
+        |db|::put_u64_be(@mutable tkey[..], 10u64, obj_id);
+        let empty: [u8; 0];
+        let t_ok: bool = match e_ok {
+            true -> blocks? |db|::retain_kv(eng, vol, @tkey[..], @empty[..], @mutable charged),
+            _ -> false
+        };
+        SeedCounts {
+            ok: t_ok,
+            installed: st.installed +% 1u64,
+            updated: st.updated,
+            next_id: st.next_id +% 1u64,
+            charged: charged,
+        }
+    }
+
+    machine maybe_update_prog(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        obj_id: u64,
+        parent: u64,
+        f_prog: |fs|::File,
+        plen: u64,
+        hkey: @[u8; 10],
+        hraw: @[u8; 56],
+        hlen: u64,
+        st: SeedCounts
+    ) -> SeedCounts
+    requires plen <= |db_rec|::MAX_BYTES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let cur: |db|::HeadInfo = match hlen == 56u64 {
+            true -> |db|::decode_head(@hraw[..]),
+            _ -> |db|::decode_head(@hraw[0..0])
+        };
+        mutable charged: u64 = st.charged;
+        mutable md: [u8; 32];
+        // Compute manifest & store content (deduplicated if unchanged!)
+        let parent_ok: bool = cur.ok && cur.parent == parent;
+        let is_prog: bool = match parent_ok {
+            true -> blocks? |db|::is_elf_program(eng, vol, ROOT0, @cur.manifest),
+            _ -> false
+        };
+        let c_ok: bool = match parent_ok {
+            true -> blocks? |db|::put_content_file(eng, vol, ROOT0, f_prog, plen, @mutable charged, @mutable md),
+            _ -> false
+        };
+        let same: bool = c_ok && |db|::bytes_eq(@cur.manifest[..], @md[..]);
+        transition {
+            !c_ok -> SeedCounts { ok: false, installed: 0u64, updated: 0u64, next_id: 0u64, charged: 0u64 },
+            same -> SeedCounts { ok: true, installed: st.installed, updated: st.updated, next_id: st.next_id, charged: charged },
+            !is_prog -> SeedCounts { ok: false, installed: 0u64, updated: 0u64, next_id: 0u64, charged: 0u64 },
+            _ -> blocks? write_upd(eng, vol, obj_id, parent, plen, cur.revision +% 1u64, @md, hkey, st, charged)
+        }
+    }
+
+    machine write_upd(
+        eng: @mutable |cow|::Engine,
+        vol: @mutable |fvol|::FileVolume,
+        obj_id: u64,
+        parent: u64,
+        plen: u64,
+        new_rev: u64,
+        md: @[u8; 32],
+        hkey: @[u8; 10],
+        st: SeedCounts,
+        init_charged: u64
+    ) -> SeedCounts
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable charged: u64 = init_charged;
+        mutable head_b: [u8; 56];
+        |db|::encode_head(new_rev, md, plen, parent, @mutable head_b);
+        let h_ok: bool = blocks? |db|::put_kv_charged(eng, vol, @hkey[..], @head_b[..], @mutable charged);
+        mutable ekey: [u8; 18];
+        ekey[0] = ROOT0; ekey[1] = |db_rec|::KIND_EVENT;
+        |db|::put_u64_be(@mutable ekey[..], 2u64, obj_id);
+        |db|::put_u64_be(@mutable ekey[..], 10u64, new_rev);
+        let e_ok: bool = match h_ok {
+            true -> blocks? |db|::retain_kv(eng, vol, @ekey[..], @head_b[..], @mutable charged),
+            _ -> false
+        };
+        SeedCounts {
+            ok: e_ok,
+            installed: st.installed,
+            updated: st.updated +% 1u64,
+            next_id: st.next_id,
+            charged: charged,
+        }
+    }
+
+    machine emit_seeded(installed: u64, updated: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("SEEDED ");
+        |cli|::write_u64_dec(installed);
+        |console|::Console::write(" new and ");
+        |cli|::write_u64_dec(updated);
+        |console|::Console::write_line(" updated program objects in root 0");
+        0
+    }
+}

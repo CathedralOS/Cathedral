@@ -13,6 +13,7 @@ import database_image
 import disk_image
 import pointer_test
 import run as harness
+import volume_cli
 
 
 def run(source):
@@ -30,8 +31,7 @@ def run(source):
         image = folder / 'guest.raw'
         shutil.copyfile(source, image)
         database_image.prepare(image, program_list, root / 'source-rs/distribution/migrations/readable-labels.txt', True)
-        subprocess.run([str(executable), 'engines', 'volume', 'configure-fixture', str(image),
-                        str(database_image.OFFSET), str(database_image.VOLUME_BYTES), mode], check=True)
+        volume_cli.configure_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES, mode)
         # An installer rerun must preserve the owner's edited hierarchy/configuration.
         subprocess.run([str(executable), 'engines', 'volume', 'upgrade-hierarchy', str(image),
                         str(database_image.OFFSET), str(database_image.VOLUME_BYTES)], check=True)

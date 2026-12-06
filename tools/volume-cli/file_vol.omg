@@ -1,0 +1,132 @@
+// Host file-backed 4-KiB page volume adapter for `cow_rw.omg`.
+// Implements the exact page-level contract of `storage-engine/disk/volume.omg`
+// directly over Omega's portable `system/filesystem` (`read_at`, `write_at`,
+// `sync_data`) with zero whole-volume RAM buffers or dirty-page cache.
+
+use {omega}/language/core/filesystem_authority.omg as authority;
+use {system}/filesystem.omg as fs;
+use {eng}/page.omg as eng_page;
+use {eng}/superblock.omg as superblock;
+use io.omg as io;
+
+public data FileVolume [copy] {
+    file: |fs|::File;
+    data_offset: u64;
+    engine_pages: u64;
+    fault: u64;
+    last_verified: bool;
+}
+
+public machine file_volume_new(file: |fs|::File, data_offset: u64, engine_pages: u64) -> FileVolume
+requires engine_pages <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+reaches none {
+    FileVolume {
+        file: file,
+        data_offset: data_offset,
+        engine_pages: engine_pages,
+        fault: 0u64,
+        last_verified: false,
+    }
+}
+
+public machine vol_read_page(vol: @mutable FileVolume, page_idx: u64, out: @mutable [u8; 4096]) -> u64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    vol.last_verified = false;
+    transition vol.fault == 0u64 && page_idx < vol.engine_pages
+        && vol.engine_pages <= |superblock|::MAX_PAGES
+        && vol.data_offset <= 0x3fffffffffffffffu64 {
+        true -> blocks? do_read(vol, page_idx, out),
+        _ -> mark_err(vol)
+    }
+
+    machine do_read(vol: @mutable FileVolume, page_idx: u64, out: @mutable [u8; 4096]) -> u64
+    requires page_idx < |superblock|::MAX_PAGES && vol.data_offset <= 0x3fffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let ok: bool = blocks? |io|::read_page_at(vol.file, vol.data_offset + page_idx * 4096u64, out);
+        transition ok {
+            true -> 0u64,
+            _ -> mark_err(vol)
+        }
+    }
+
+    machine mark_err(vol: @mutable FileVolume) -> u64 reaches none {
+        vol.fault = 1u64;
+        1u64
+    }
+}
+
+public machine vol_write_page(vol: @mutable FileVolume, page_idx: u64, data: @[u8; 4096]) -> u64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentWrite {
+    transition vol.fault == 0u64 && page_idx < vol.engine_pages
+        && vol.engine_pages <= |superblock|::MAX_PAGES
+        && vol.data_offset <= 0x3fffffffffffffffu64 {
+        true -> blocks? do_write(vol, page_idx, data),
+        _ -> mark_err(vol)
+    }
+
+    machine do_write(vol: @mutable FileVolume, page_idx: u64, data: @[u8; 4096]) -> u64
+    requires page_idx < |superblock|::MAX_PAGES && vol.data_offset <= 0x3fffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        let ok: bool = blocks? |io|::write_page_at(vol.file, vol.data_offset + page_idx * 4096u64, data);
+        transition ok {
+            true -> 0u64,
+            _ -> mark_err(vol)
+        }
+    }
+
+    machine mark_err(vol: @mutable FileVolume) -> u64 reaches none {
+        vol.fault = 1u64;
+        1u64
+    }
+}
+
+public machine vol_write_tree_page(vol: @mutable FileVolume, page_idx: u64, data: @[u8; 4096]) -> u64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentWrite {
+    mutable sealed: [u8; 4096] = $data;
+    |eng_page|::seal_data_page(@mutable sealed);
+    blocks? vol_write_page(vol, page_idx, @sealed)
+}
+
+public machine vol_flush_dirty(vol: @mutable FileVolume) -> u64
+reaches none {
+    vol.fault
+}
+
+public machine vol_discard_unallocated_dirty(vol: @mutable FileVolume, bitmap: @[u8; 2048])
+reaches none {
+    let _b: u8 = bitmap[0];
+    let _f: u64 = vol.fault;
+}
+
+public machine vol_flush(vol: @mutable FileVolume) -> u64
+blocks?
+reaches |authority|::FilesystemContentWrite {
+    transition vol.fault == 0u64 {
+        true -> blocks? do_sync(vol),
+        _ -> 1u64
+    }
+
+    machine do_sync(vol: @mutable FileVolume) -> u64
+    blocks?
+    reaches |authority|::FilesystemContentWrite {
+        transition blocks? |fs|::Filesystem::sync_data(vol.file) {
+            |fs|::UnitResult::Ok -> 0u64,
+            _ -> mark_err(vol)
+        }
+    }
+
+    machine mark_err(vol: @mutable FileVolume) -> u64 reaches none {
+        vol.fault = 1u64;
+        1u64
+    }
+}

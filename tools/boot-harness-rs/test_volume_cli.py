@@ -178,7 +178,65 @@ class VolumeCliTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     fn()
 
+    def test_seed_fresh_idempotent_update_and_negative_twins(self):
+        size = 16 * 1024 * 1024
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw = root / 'vol.raw'
+            volume_cli.format_cow(raw, size, '1')
+            disk = root / 'disk.raw'
+            disk.write_bytes(b'\x5a' * 4096 + raw.read_bytes() + b'\xa5' * 4096)
+
+            login_v1 = root / 'login_v1.elf'
+            login_v1.write_bytes(b'\x7fELF' + b'L1' * 3000)
+            login_v2 = root / 'login_v2.elf'
+            login_v2.write_bytes(b'\x7fELF' + b'L2' * 3500)
+            users = root / 'users.empty'
+            users.write_bytes(b'')
+            matrix = root / 'matrix.elf'
+            matrix.write_bytes(b'\x7fELF' + b'MX' * 2500)
+            bad = root / 'bad.bin'
+            bad.write_bytes(b'Not an ELF.')
+            oversized = root / 'too_big.elf'
+            oversized.write_bytes(b'\x7fELF' + b'\x00' * (2 * 1024 * 1024 + 1))
+
+            out1 = volume_cli.seed(disk, 4096, size, [(0, login_v1), (0, users), (2, matrix)])
+            self.assertIn('SEEDED 3 new and 0 updated program objects in root 0', out1)
+
+            before_idem = root / 'before_idem.raw'
+            before_idem.write_bytes(disk.read_bytes())
+            out2 = volume_cli.seed(disk, 4096, size, [(0, login_v1), (0, users), (2, matrix)])
+            self.assertIn('SEEDED 0 new and 0 updated program objects in root 0', out2)
+            volume_cli.verify_unchanged(before_idem, disk, 4096, size)
+
+            out3 = volume_cli.seed(disk, 4096, size, [(0, login_v2), (0, users), (2, matrix)])
+            self.assertIn('SEEDED 0 new and 1 updated program objects in root 0', out3)
+
+            # Negative twins: oversized program and overwriting non-ELF Users folder must refuse.
+            with self.assertRaises(RuntimeError):
+                volume_cli.seed(disk, 4096, size, [(0, oversized)])
+            with self.assertRaises(RuntimeError):
+                volume_cli.seed(disk, 4096, size, [(0, login_v2), (0, bad)])
+
+    def test_capacity_fixture_fills_root_quota_cleanly(self):
+        size = 16 * 1024 * 1024
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw = root / 'vol.raw'
+            volume_cli.format_cow(raw, size, '1')
+            disk = root / 'disk.raw'
+            disk.write_bytes(b'\x5a' * 4096 + raw.read_bytes() + b'\xa5' * 4096)
+            prog = root / 'prog.elf'
+            prog.write_bytes(b'\x7fELF' + b'P' * 5000)
+            volume_cli.seed(disk, 4096, size, [(0, prog)])
+
+            out = volume_cli.capacity_fixture(disk, 4096, size)
+            self.assertIn('CAPACITY FIXTURE:', out)
+            self.assertIn('empty creation refused; collection cannot reclaim live data', out)
+            self.assertIn('VOLUME ready=true', volume_cli.open_volume(disk, 4096, size))
+
 
 if __name__ == '__main__':
     unittest.main()
+
 

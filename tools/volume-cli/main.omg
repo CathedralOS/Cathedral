@@ -12,8 +12,14 @@
 //   volume-cli verify-retention <IMAGE> <OFFSET> <BYTES> <REVISION>
 //   volume-cli verify-colors <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 //   volume-cli verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
+//   volume-cli failure-fixture <IMAGE> <OFFSET> <BYTES> <TARGET> <CONTENT_FILE>
+//   volume-cli startup-path-fixture <IMAGE> <OFFSET> <BYTES> <login|users>
+//   volume-cli capacity-fixture <IMAGE> <OFFSET> <BYTES>
+//   volume-cli configure-fixture <IMAGE> <OFFSET> <BYTES> <missing|renamed>
+//   volume-cli seed <IMAGE> <OFFSET> <BYTES> <PARENT0> <FILE0> ...
 
 use cli.omg as cli;
+use fixtures.omg as fixtures;
 use io.omg as io;
 use pack.omg as pack;
 use tree.omg as tree;
@@ -686,12 +692,49 @@ reaches |process_auth|::StandardOutput
       + |authority|::FilesystemMetadataMutation
       + |authority|::FilesystemMetadataQuery
       + |authority|::FilesystemNamespaceMutation {
-    transition {
-        av.argc == 1 -> blocks? dispatch_one(av),
-        av.argc == 4 -> blocks? dispatch_four(av),
-        av.argc == 5 -> blocks? dispatch_five(av),
-        av.argc == 6 -> blocks? dispatch_six(av),
-        _ -> fail("usage: volume-cli --self-test | format-cow NEW_IMAGE BYTES ID_HEX | inspect/open/compact IMAGE OFFSET BYTES | grow IMAGE OFFSET OLD_BYTES NEW_BYTES | verify-unchanged BEFORE AFTER OFFSET BYTES | verify-guest/verify-objects/verify-retention IMAGE OFFSET BYTES REVISION | verify-colors/verify-notes IMAGE OFFSET BYTES LAST0 LAST1")
+    transition av.argc >= 1u64 && av.argc <= |cli|::MAX_ARGS {
+        true -> blocks? dispatch_cmd(av),
+        _ -> fail("usage: volume-cli --self-test | format-cow | inspect | open | compact | grow | verify-unchanged | verify-guest | verify-objects | verify-retention | verify-colors | verify-notes | failure-fixture | startup-path-fixture | capacity-fixture | configure-fixture | seed")
+    }
+
+    machine dispatch_cmd(av: @|cli|::Argv) -> i32
+    requires av.argc >= 1u64 && av.argc <= |cli|::MAX_ARGS
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let s0: u64 = av.starts[0];
+        let l0: u64 = av.lens[0];
+        transition s0 <= |cli|::MAX_ARG_BUF && l0 <= |cli|::MAX_ARG_BUF - s0 {
+            true -> blocks? route_cmd(av, @av.buf[s0..s0 + l0]),
+            _ -> fail("invalid argument slice")
+        }
+    }
+
+    machine route_cmd(av: @|cli|::Argv, cmd: @[u8]) -> i32
+    requires av.argc >= 1u64 && av.argc <= |cli|::MAX_ARGS
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition {
+            |cli|::slice_eq(cmd, "seed") -> blocks? |fixtures|::cmd_seed(av),
+            av.argc == 1 -> blocks? dispatch_one(av),
+            av.argc == 4 -> blocks? dispatch_four(av),
+            av.argc == 5 -> blocks? dispatch_five(av),
+            av.argc == 6 -> blocks? dispatch_six(av),
+            _ -> fail("unknown command or wrong argument count")
+        }
     }
 
     machine dispatch_one(av: @|cli|::Argv) -> i32
@@ -755,7 +798,26 @@ reaches |process_auth|::StandardOutput
             |cli|::slice_eq(cmd, "inspect") -> blocks? cmd_inspect_or_open(a1, a2, a3, false),
             |cli|::slice_eq(cmd, "open") -> blocks? cmd_inspect_or_open(a1, a2, a3, true),
             |cli|::slice_eq(cmd, "compact") -> blocks? run_compact(a1, a2, a3),
+            |cli|::slice_eq(cmd, "capacity-fixture") -> blocks? run_capacity(a1, a2, a3),
             _ -> fail("unknown 4-argument command")
+        }
+    }
+
+    machine run_capacity(path: @[u8], off_s: @[u8], bytes_s: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(off_s);
+        let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(bytes_s);
+        transition po.ok && pb.ok {
+            true -> blocks? |fixtures|::cmd_capacity_fixture(path, po.value, pb.value),
+            _ -> fail("capacity-fixture: invalid offset or byte count")
         }
     }
 
@@ -821,7 +883,42 @@ reaches |process_auth|::StandardOutput
             |cli|::slice_eq(cmd, "verify-guest") -> blocks? run_ver_rev(a1, a2, a3, a4, 0u8),
             |cli|::slice_eq(cmd, "verify-objects") -> blocks? run_ver_rev(a1, a2, a3, a4, 1u8),
             |cli|::slice_eq(cmd, "verify-retention") -> blocks? run_ver_rev(a1, a2, a3, a4, 2u8),
+            |cli|::slice_eq(cmd, "startup-path-fixture") -> blocks? run_five_str(a1, a2, a3, a4, false),
+            |cli|::slice_eq(cmd, "configure-fixture") -> blocks? run_five_str(a1, a2, a3, a4, true),
             _ -> fail("unknown 5-argument command")
+        }
+    }
+
+    machine run_five_str(path: @[u8], off_s: @[u8], bytes_s: @[u8], arg: @[u8], is_cfg: bool) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(off_s);
+        let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(bytes_s);
+        transition po.ok && pb.ok {
+            true -> blocks? go_five_str(path, po.value, pb.value, arg, is_cfg),
+            _ -> fail("fixture: invalid offset or byte count")
+        }
+        machine go_five_str(path: @[u8], off: u64, nbytes: u64, arg: @[u8], is_cfg: bool) -> i32
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardOutput
+              + |process_auth|::StandardError
+              + |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            transition is_cfg {
+                true -> blocks? |fixtures|::cmd_configure_fixture(path, off, nbytes, arg),
+                _ -> blocks? |fixtures|::cmd_startup_path_fixture(path, off, nbytes, arg)
+            }
         }
     }
 
@@ -920,13 +1017,47 @@ reaches |process_auth|::StandardOutput
           + |authority|::FilesystemMetadataMutation
           + |authority|::FilesystemMetadataQuery
           + |authority|::FilesystemNamespaceMutation {
-        let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(a2);
-        let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(a3);
-        let p0: |cli|::ParseU64Result = |cli|::parse_u64_dec(a4);
-        let p1: |cli|::ParseU64Result = |cli|::parse_u64_dec(a5);
-        transition po.ok && pb.ok && p0.ok && p1.ok {
-            true -> blocks? dispatch_ver_pair(cmd, a1, po.value, pb.value, p0.value, p1.value),
-            _ -> fail("verify-colors/notes: invalid numeric argument")
+        transition |cli|::slice_eq(cmd, "failure-fixture") {
+            true -> blocks? run_failure(a1, a2, a3, a4, a5),
+            _ -> blocks? check_six_pair(cmd, a1, a2, a3, a4, a5)
+        }
+
+        machine run_failure(path: @[u8], off_s: @[u8], bytes_s: @[u8], target: @[u8], content_p: @[u8]) -> i32
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardOutput
+              + |process_auth|::StandardError
+              + |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(off_s);
+            let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(bytes_s);
+            transition po.ok && pb.ok {
+                true -> blocks? |fixtures|::cmd_failure_fixture(path, po.value, pb.value, target, content_p),
+                _ -> fail("failure-fixture: invalid offset or byte count")
+            }
+        }
+
+        machine check_six_pair(cmd: @[u8], a1: @[u8], a2: @[u8], a3: @[u8], a4: @[u8], a5: @[u8]) -> i32
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardOutput
+              + |process_auth|::StandardError
+              + |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(a2);
+            let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(a3);
+            let p0: |cli|::ParseU64Result = |cli|::parse_u64_dec(a4);
+            let p1: |cli|::ParseU64Result = |cli|::parse_u64_dec(a5);
+            transition po.ok && pb.ok && p0.ok && p1.ok {
+                true -> blocks? dispatch_ver_pair(cmd, a1, po.value, pb.value, p0.value, p1.value),
+                _ -> fail("verify-colors/notes: invalid numeric argument")
+            }
         }
 
         machine dispatch_ver_pair(cmd: @[u8], path: @[u8], off: u64, nbytes: u64, l0: u64, l1: u64) -> i32

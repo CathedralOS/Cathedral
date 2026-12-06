@@ -16,6 +16,7 @@ import pointer_test
 import probe_programs
 import program_build
 import run as harness
+import volume_cli
 
 
 def exercise(stream, output, serial, mode, saved=None):
@@ -239,7 +240,6 @@ def run(source, selected=None):
         built = program_build.build(probe, True, [])
         images[feature] = output / (feature + '.elf')
         elf_trim.trim(built, images[feature], None)
-    oracle = database_image.oracle()
     programs = harness.seeded_programs(profile, True)
     modes = ('recover', 'clean', 'startup', 'owner-stop', 'owner-revoke', 'fallback-clean', 'fallback-fault')
     if selected is not None:
@@ -268,9 +268,8 @@ def run(source, selected=None):
         image = folder / 'guest.raw'
         shutil.copyfile(source, image)
         database_image.prepare(image, programs, harness.WORKSPACE / 'distribution/migrations/readable-labels.txt', True)
-        subprocess.run([str(oracle), 'engines', 'volume', 'failure-fixture', str(image),
-                        str(database_image.OFFSET), str(database_image.VOLUME_BYTES), 'launcher',
-                        str(images['launcher-startup-fault' if mode == 'startup' else 'recovery-probes'])], check=True)
+        volume_cli.failure_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES, 'launcher',
+                                   images['launcher-startup-fault' if mode == 'startup' else 'recovery-probes'])
         qemu = harness.find_qemu()
         command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
         command += harness.firmware_args(qemu, folder)

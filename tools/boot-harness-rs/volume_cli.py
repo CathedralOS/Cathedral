@@ -17,6 +17,7 @@ TOOL_DIR = ROOT / 'tools/volume-cli'
 BUILD_DIR = ROOT / 'build/tools/volume-cli'
 SOURCE_DIRS = (
     TOOL_DIR,
+    ROOT / 'source/platform/contracts/storage',
     ROOT / 'source/platform/libraries/storage-volume',
     ROOT / 'source/platform/libraries/storage-engine',
     ROOT / 'source/platform/libraries/blake3',
@@ -158,4 +159,27 @@ def verify_colors(image, offset, volume_bytes, last0, last1):
 
 def verify_notes(image, offset, volume_bytes, last0, last1):
     return run('verify-notes', image, offset, volume_bytes, last0, last1)
+
+
+def failure_fixture(image, offset, volume_bytes, target, content_path):
+    return run('failure-fixture', image, offset, volume_bytes, target, content_path)
+
+
+def startup_path_fixture(image, offset, volume_bytes, mode):
+    return run('startup-path-fixture', image, offset, volume_bytes, mode)
+
+
+def capacity_fixture(image, offset, volume_bytes):
+    return run('capacity-fixture', image, offset, volume_bytes)
+
+
+def configure_fixture(image, offset, volume_bytes, mode):
+    return run('configure-fixture', image, offset, volume_bytes, mode)
+
+
+def seed(image, offset, volume_bytes, programs):
+    args = ['seed', image, offset, volume_bytes]
+    for parent, path in programs:
+        args.extend((parent, path))
+    return run(*args)
 

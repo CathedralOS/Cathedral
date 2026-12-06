@@ -127,7 +127,6 @@ def run(source):
     elf_trim.trim(built, fault, None)
     bad = output / 'invalid.bin'
     bad.write_bytes(b'Not an executable.')
-    oracle = database_image.oracle()
     for mode in ('missing-login', 'missing-users', 'bad-login', 'picker-fault', 'transient'):
         folder = output / mode
         folder.mkdir()
@@ -143,13 +142,12 @@ def run(source):
             shutil.copytree(output / 'esp', folder / 'esp')
         image = folder / 'guest.raw'
         shutil.copyfile(base, image)
-        region = [str(image), str(database_image.OFFSET), str(database_image.VOLUME_BYTES)]
         if mode.startswith('missing-'):
-            subprocess.run([str(oracle), 'engines', 'volume', 'startup-path-fixture', *region,
-                            mode.removeprefix('missing-')], check=True)
+            volume_cli.startup_path_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES,
+                                            mode.removeprefix('missing-'))
         elif mode in ('bad-login', 'picker-fault'):
-            subprocess.run([str(oracle), 'engines', 'volume', 'failure-fixture', *region, 'login',
-                            str(bad if mode == 'bad-login' else fault)], check=True)
+            volume_cli.failure_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES, 'login',
+                                       bad if mode == 'bad-login' else fault)
         before = folder / 'before.raw'
         shutil.copyfile(image, before)
         qemu = harness.find_qemu()
