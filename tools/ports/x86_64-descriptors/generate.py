@@ -46,7 +46,7 @@ for name,row in records.items():
   f'public {name}Policy<T> satisfies |layout|::FixedLayout<T> {{',
   '    public machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan',
   '    reaches none terminates {',
-  '        let mutable entries: [|layout|::FieldEntry; 64];',
+  '        mutable entries: [|layout|::FieldEntry; 64];',
  ]
  entry=0
  for i,(_,ty,offset) in enumerate(row['fields']):
@@ -65,7 +65,7 @@ for name,row in records.items():
   if ty.startswith('['):
    count=int(re.search(r'; (\d+)',ty)[1]);fields +=[(f'{field}[{i}]','u64',offset+i*8) for i in range(count)]
   else:fields.append((field,ty,offset))
- code +=[f'public machine encode_{name}(value: @|x86_descriptors|::{name}) -> [u8; {row["size"]}] {{',f'    let mutable output: [u8; {row["size"]}];']
+ code +=[f'public machine encode_{name}(value: @|x86_descriptors|::{name}) -> [u8; {row["size"]}] {{',f'    mutable output: [u8; {row["size"]}];']
  for field,ty,offset in fields:
   for b in range(int(ty[1:])//8):code.append(f'    output[{offset+b}] = ((value.{field} >> {b*8}) & 255) as u8;')
  code+=['    output','}',f'public machine decode_{name}(input: @[u8; {row["size"]}]) -> |x86_descriptors|::{name} {{']

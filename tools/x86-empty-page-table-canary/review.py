@@ -13,10 +13,10 @@ PACKAGE = '''use {omega}/build/dependency.omg;
 
 machine build(builder: @mutable BuildPlan) {
     builder.product = BuildProduct::Package { name: "cathedral_arch_page_validation" };
-    let mutable facts: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/platform/drivers/facts" });
+    mutable facts: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/platform/drivers/facts" });
     |dependency|::with_alias(@mutable facts, "facts");
     _ = Build::dependency(builder, facts);
-    let mutable paging: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/kernel/boot/policy/x86_64-paging" });
+    mutable paging: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/kernel/boot/policy/x86_64-paging" });
     |dependency|::with_alias(@mutable paging, "paging");
     _ = Build::dependency(builder, paging);
 }
@@ -33,10 +33,10 @@ use main.omg;
 
 machine build(builder: @mutable BuildPlan) {{
     builder.product = BuildProduct::Application {{ name: "cathedral_checked_empty_pages" }};
-    let mutable pages: DependencyDescription = |dependency|::from_source(Source::Path {{ location: "../{package.name}" }});
+    mutable pages: DependencyDescription = |dependency|::from_source(Source::Path {{ location: "../{package.name}" }});
     |dependency|::with_alias(@mutable pages, "paging_images");
     _ = Build::dependency(builder, pages);
-    let mutable facts: DependencyDescription = |dependency|::from_source(Source::Path {{ location: "../../source/platform/drivers/facts" }});
+    mutable facts: DependencyDescription = |dependency|::from_source(Source::Path {{ location: "../../source/platform/drivers/facts" }});
     |dependency|::with_alias(@mutable facts, "facts");
     _ = Build::dependency(builder, facts);
     Build::bind(builder, {target}::ProgramEntry, |main|::main);

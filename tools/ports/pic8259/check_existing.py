@@ -47,7 +47,7 @@ with tempfile.TemporaryDirectory(prefix='pic-source-', dir=output) as directory:
     (project / 'build.omg').write_text('''use {omega}/build/dependency.omg;
 machine build(builder: @mutable BuildPlan) {
     builder.product = BuildProduct::Package { name: "cathedral_pic_contract" };
-    let mutable facts: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/platform/drivers/facts" });
+    mutable facts: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/platform/drivers/facts" });
     |dependency|::with_alias(@mutable facts, "facts");
     _ = Build::dependency(builder, facts);
 }
