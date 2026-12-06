@@ -688,11 +688,15 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
     # in the ungranted root.
     snapshot = output / 'host-reopen.raw'
     snapshot.write_bytes(contents)
-    result = subprocess.run([str(database_image.oracle()), 'engines', 'volume', 'verify-desktop', str(snapshot),
-                             str(database_image.OFFSET), str(database_image.VOLUME_BYTES),
-                             *[str(item) for parent, file in programs for item in (parent, file)],
-                             *[str(item) for pair in harness.realm_programs(profile, True) for item in pair]],
-                            cwd=ROOT / 'tools/storage-lab', check=True, capture_output=True, text=True)
+    verify_cmd = [str(database_image.oracle()), 'engines', 'volume', 'verify-desktop', str(snapshot),
+                  str(database_image.OFFSET), str(database_image.VOLUME_BYTES),
+                  *[str(item) for parent, file in programs for item in (parent, file)],
+                  *[str(item) for pair in harness.realm_programs(profile, True) for item in pair]]
+    if sum(len(arg) + 3 for arg in verify_cmd) > 3000:
+        arg_file = output / 'verify-desktop-args.txt'
+        arg_file.write_text('\n'.join(verify_cmd[4:]) + '\n', encoding='utf-8')
+        verify_cmd = [*verify_cmd[:4], f'@{arg_file}']
+    result = subprocess.run(verify_cmd, cwd=ROOT / 'tools/storage-lab', check=True, capture_output=True, text=True)
     (output / 'host.txt').write_text(result.stdout, encoding='utf-8')
     print(result.stdout, end='')
     label = 'default F5 desktop'

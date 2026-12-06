@@ -788,7 +788,7 @@ machine upload_region(
         rect: |ui|::Rect,
         origin_x: u64,
         origin_y: u64,
-        mutable buffer: |staging|::Buffer
+        buffer: |staging|::Buffer
     ) -> u64
     requires rect.width >= 1u64 && rect.width <= 3840u64
         && rect.height >= 1u64 && rect.height <= 2160u64
@@ -797,11 +797,12 @@ machine upload_region(
         && origin_x <= 0xffffffffu64 - rect.x
         && origin_y <= 0xffffffffu64 - rect.y
     reaches none blocks? terminates? {
+        mutable cur: |staging|::Buffer = buffer;
         mutable chunk: [u64; 1024];
-        let filled: u64 = blocks? fill_rows(gate, @buffer, surface, packet, stats, rect, @mutable chunk, 0u64, 0u64, 0u64);
+        let filled: u64 = blocks? fill_rows(gate, @cur, surface, packet, stats, rect, @mutable chunk, 0u64, 0u64, 0u64);
         transition filled == 0u64 {
-            true -> blocks? seal_and_send(gate, services, clock, epoch, surface_name, rect, origin_x, origin_y, @mutable buffer),
-            _ -> blocks? abort_stage(gate, @mutable buffer, filled)
+            true -> blocks? seal_and_send(gate, services, clock, epoch, surface_name, rect, origin_x, origin_y, @mutable cur),
+            _ -> blocks? abort_stage(gate, @mutable cur, filled)
         }
     }
     machine abort_stage(gate: @|kernel|::Gate, buffer: @mutable |staging|::Buffer, code: u64) -> u64 reaches none blocks? {
@@ -1068,10 +1069,11 @@ machine upload_region(
         rect: |ui|::Rect,
         origin_x: u64,
         origin_y: u64,
-        mutable obj: |object|::Object
+        obj: |object|::Object
     ) -> u64
     requires rect.x <= 3840u64 && rect.y <= 2160u64 && origin_x <= 0xffffffffu64 - rect.x && origin_y <= 0xffffffffu64 - rect.y
     reaches none blocks? terminates? {
+        mutable cur_obj: |object|::Object = obj;
         let req: [u64; 8] = [
             |matrix|::SURFACE_IMAGE,
             epoch,
@@ -1082,8 +1084,8 @@ machine upload_region(
             rect.height,
             rect.width
         ];
-        let reply: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable services.broker, clock, @req, obj.handle);
-        let rel: u64 = blocks? |object|::release(gate, @mutable obj);
+        let reply: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable services.broker, clock, @req, cur_obj.handle);
+        let rel: u64 = blocks? |object|::release(gate, @mutable cur_obj);
         transition reply {
             |call|::CallReply::Received { frame, notification } -> blocks? check_img_reply(gate, services, frame, notification),
             |call|::CallReply::Object { frame, object } -> blocks? bad_obj(gate, services, object),

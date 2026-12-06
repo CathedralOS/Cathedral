@@ -1,0 +1,991 @@
+// Host fixture preparation commands: capacity-fixture, failure-fixture,
+// startup-path-fixture, and configure-fixture. All operate directly on
+// Cathedral's native CoW B+tree volume with zero redb dependency.
+use {omega}/language/core/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/nat.omg;
+use {omega}/language/core/process_authority.omg as proc_auth;
+use {system}/filesystem.omg as fs;
+use {db}/records.omg;
+use {wire}/metadata.omg;
+use io.omg;
+use host_volume.omg as hvol;
+use host_engine.omg as heng;
+use host_store.omg as hst;
+
+// Exhaust retained-record quota on root 0 with deterministic xorshift64 live
+// objects, halving size on Capacity until size == 0 refuses.
+public machine cmd_capacity_fixture(image_path: @[u8], offset: u64, bytes: u64) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation {
+    let opened: |fs|::OpenResult = blocks? |io|::open_rw(image_path);
+    transition opened {
+        |fs|::OpenResult::Ok { file } -> blocks? run_on(file, image_path, offset, bytes),
+        _ -> fail("capacity-fixture: cannot open image")
+    }
+    machine fail(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |io|::err_line(msg);
+        false
+    }
+    machine run_on(f: |fs|::File, image_path: @[u8], offset: u64, bytes: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let ok: bool = blocks? fill(f, image_path, offset, bytes);
+        _ = blocks? |fs|::Filesystem::sync_data(f);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+    machine fill(f: |fs|::File, image_path: @[u8], offset: u64, bytes: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        mutable vol: |hvol|::HostVolume;
+        let vo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(f, offset, bytes, @mutable vol);
+        let ok_v: bool = match vo { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false };
+        transition ok_v {
+            true -> blocks? open_eng(@mutable vol, image_path),
+            _ -> fail("capacity-fixture: invalid volume")
+        }
+    }
+    machine open_eng(vol: @mutable |hvol|::HostVolume, image_path: @[u8]) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        mutable eng: |heng|::Engine;
+        let vid: [u8; 16] = vol.volume_id;
+        let pages: u64 = vol.engine_pages;
+        let eo: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eng, vol, @vid, pages);
+        let bw: |heng|::TxOutcome = |heng|::engine_begin_write(@mutable eng);
+        let ok1: bool = match eo { |heng|::TxOutcome::Ok -> true, _ -> false };
+        let ok2: bool = match bw { |heng|::TxOutcome::Ok -> true, _ -> false };
+        transition ok1 && ok2 {
+            true -> blocks? collect_and_fill(@mutable eng, vol, image_path),
+            _ -> fail("capacity-fixture: cannot open CoW engine")
+        }
+    }
+    machine collect_and_fill(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, image_path: @[u8]) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        mutable gc_path: |io|::PathBuf;
+        let ok_p: bool = |io|::make_sibling_path(image_path, ".gc.tmp", @mutable gc_path);
+        transition ok_p && gc_path.len <= |io|::PATH_CAP {
+            true -> blocks? do_gc(eng, vol, @gc_path),
+            _ -> fail("capacity-fixture: scratch path too long")
+        }
+    }
+    machine do_gc(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, gc_path: @|io|::PathBuf) -> bool
+    requires gc_path.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let gc: |hst|::CollectOutcome = blocks? |hst|::store_collect_root(eng, vol, 0u8, @gc_path.bytes[0..gc_path.len]);
+        transition gc {
+            |hst|::CollectOutcome::Ok { removed, charged } -> blocks? start_fill(eng, vol, gc_path, charged),
+            _ -> fail("capacity-fixture: initial collection failed")
+        }
+    }
+    machine start_fill(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, gc_path: @|io|::PathBuf, initial_q: u64) -> bool
+    requires gc_path.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        mutable buf: [u8; 65536];
+        blocks? loop_fill(eng, vol, gc_path, 65536u64, 123456789u64, 0u64, initial_q, @mutable buf)
+    }
+    machine next_rng(s: u64) -> u64 reaches none {
+        let s1: u64 = s ^ ((s & 0x0007ffffffffffffu64) << 13u64);
+        let s2: u64 = s1 ^ (s1 >> 7u64);
+        s2 ^ ((s2 & 0x00007fffffffffffu64) << 17u64)
+    }
+    machine fill_rng(buf: @mutable [u8; 65536], size: u64, seed: u64, idx: u64) -> u64
+    requires idx <= size && size <= 65536u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(size) {
+        transition idx < size {
+            true -> step_rng(buf, size, next_rng(seed), idx),
+            _ -> (seed)
+        }
+    }
+    machine step_rng(buf: @mutable [u8; 65536], size: u64, next: u64, idx: u64) -> u64
+    requires idx < size && size <= 65536u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(size) {
+        buf[idx] = (next & 0xffu64) as u8;
+        fill_rng(buf, size, next, idx + 1u64)
+    }
+    // Predict exact quota delta for a brand-new object of `size` bytes (unique random chunks,
+    // new manifest, new head 66B, new event 74B, new edge 18B).
+    machine extra_charge_for_new(size: u64) -> u64
+    requires size <= 65536u64
+    reaches none {
+        // Head (10+56=66) + Event (18+56=74) + Edge (18+0=18) = 158 bytes.
+        let fixed: u64 = 158u64;
+        transition size <= |records|::INLINE_BYTES {
+            true -> (fixed + 34u64 + 17u64 + size),
+            _ -> chunked_delta(size, fixed)
+        }
+        machine chunked_delta(size: u64, fixed: u64) -> u64
+        requires size > |records|::INLINE_BYTES && size <= 65536u64 && fixed == 158u64
+        reaches none {
+            let chunks: u64 = (size - 1u64) / 4032u64 + 1u64;
+            // Manifest record: 34 + (17 + chunks * 32)
+            // Chunk records: chunks * 34 + size
+            // Chunk index records: chunks * 34
+            fixed + 34u64 + 17u64 + chunks * 32u64 + chunks * 68u64 + size
+        }
+    }
+    machine loop_fill(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @|io|::PathBuf,
+        size: u64,
+        rng: u64,
+        count: u64,
+        charged: u64,
+        buf: @mutable [u8; 65536]
+    ) -> bool
+    requires size <= 65536u64 && gc_path.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let next_seed: u64 = fill_rng(buf, size, rng, 0u64);
+        let delta: u64 = extra_charge_for_new(size);
+        let fits: bool = charged <= |records|::ROOT_QUOTA && delta <= |records|::ROOT_QUOTA - charged;
+        transition {
+            fits -> blocks? publish_filler(eng, vol, gc_path, size, next_seed, count, buf),
+            size != 0u64 -> blocks? loop_fill(eng, vol, gc_path, size / 2u64, next_seed, count, charged, buf),
+            _ -> blocks? verify_and_commit(eng, vol, gc_path, count)
+        }
+    }
+    machine publish_filler(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @|io|::PathBuf,
+        size: u64,
+        rng: u64,
+        count: u64,
+        buf: @mutable [u8; 65536]
+    ) -> bool
+    requires size <= 65536u64 && gc_path.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let pc: |hst|::PutContentOutcome = blocks? |hst|::store_put_bytes(eng, vol, 0u8, @buf[0..size]);
+        transition pc {
+            |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? add_object(eng, vol, gc_path, size, rng, count, manifest, len, buf),
+            _ -> fail("capacity-fixture: put_bytes failed")
+        }
+    }
+    machine add_object(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @|io|::PathBuf,
+        size: u64,
+        rng: u64,
+        count: u64,
+        manifest: [u8; 32],
+        len: u64,
+        buf: @mutable [u8; 65536]
+    ) -> bool
+    requires size <= 65536u64 && gc_path.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let id_opt: |hst|::OptU64 = blocks? |hst|::store_alloc_id(eng, vol, 0u8);
+        transition id_opt {
+            |hst|::OptU64::Some { value as id } -> blocks? write_obj_recs(eng, vol, gc_path, size, rng, count, id, manifest, len, buf),
+            _ -> fail("capacity-fixture: alloc_id failed")
+        }
+    }
+    machine write_obj_recs(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @|io|::PathBuf,
+        size: u64,
+        rng: u64,
+        count: u64,
+        id: u64,
+        manifest: [u8; 32],
+        len: u64,
+        buf: @mutable [u8; 65536]
+    ) -> bool
+    requires size <= 65536u64 && gc_path.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let h: |records|::Head = |records|::Head { revision: 1u64, manifest: manifest, len: len, parent: 0u64 };
+        let hb: [u8; 56] = |records|::encode_head(@h);
+        let hk: [u8; 10] = |records|::head_key(0u8, id);
+        let evk: [u8; 18] = |records|::event_key(0u8, id, 1u64);
+        let edk: [u8; 18] = |records|::edge_key(0u8, 0u64, id);
+        let empty: [u8; 0] = [];
+        let p1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @hb[..]);
+        let p2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @evk[..], @hb[..]);
+        let p3: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @edk[..], @empty[..]);
+        let ok: bool = match p1 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p2 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p3 { |heng|::PutOutcome::Err { error } -> false, _ -> true };
+        let q: |hst|::OptU64 = blocks? |hst|::store_recompute_quota(eng, vol, 0u8);
+        transition ok && count < 0xffffffffffffffffu64 {
+            true -> blocks? next_iter(eng, vol, gc_path, size, rng, count + 1u64, q, buf),
+            _ -> fail("capacity-fixture: write_obj_recs failed")
+        }
+    }
+    machine next_iter(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        gc_path: @|io|::PathBuf,
+        size: u64,
+        rng: u64,
+        count: u64,
+        q: |hst|::OptU64,
+        buf: @mutable [u8; 65536]
+    ) -> bool
+    requires size <= 65536u64 && gc_path.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition q {
+            |hst|::OptU64::Some { value as charged } -> blocks? loop_fill(eng, vol, gc_path, size, rng, count, charged, buf),
+            _ -> fail("capacity-fixture: quota recompute failed")
+        }
+    }
+    machine verify_and_commit(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, gc_path: @|io|::PathBuf, count: u64) -> bool
+    requires gc_path.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let gc2: |hst|::CollectOutcome = blocks? |hst|::store_collect_root(eng, vol, 0u8, @gc_path.bytes[0..gc_path.len]);
+        let ok_gc: bool = match gc2 { |hst|::CollectOutcome::Ok { removed, charged } -> removed == 0u64 && charged <= |records|::ROOT_QUOTA, _ -> false };
+        let cm: |heng|::TxOutcome = blocks? |heng|::engine_commit(eng, vol);
+        let ok_cm: bool = match cm { |heng|::TxOutcome::Ok -> true, _ -> false };
+        transition ok_gc && ok_cm {
+            true -> print_ok(count),
+            _ -> fail("capacity-fixture: commit/check failed")
+        }
+    }
+    machine print_ok(count: u64) -> bool reaches |proc_auth|::StandardOutput {
+        |io|::out_str("CAPACITY FIXTURE: ");
+        |io|::out_u64(count);
+        |io|::out_line(" live filler objects; empty creation refused; collection cannot reclaim live data");
+        true
+    }
+}
+
+// Replace one named installed program on a disposable image, retaining identity,
+// metadata, subtree and unrelated state (matching engines/volume/failure.rs::prepare).
+public machine cmd_failure_fixture(
+    image_path: @[u8],
+    offset: u64,
+    bytes: u64,
+    target: @[u8],
+    content_file: @[u8]
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation {
+    let opened: |fs|::OpenResult = blocks? |io|::open_rw(image_path);
+    transition opened {
+        |fs|::OpenResult::Ok { file } -> blocks? with_file(file, offset, bytes, target, content_file),
+        _ -> fail("failure-fixture: cannot open image")
+    }
+    machine fail(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |io|::err_line(msg);
+        false
+    }
+    machine with_file(f: |fs|::File, offset: u64, bytes: u64, target: @[u8], content_file: @[u8]) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let ok: bool = blocks? run(f, offset, bytes, target, content_file);
+        _ = blocks? |fs|::Filesystem::sync_data(f);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+    machine run(f: |fs|::File, offset: u64, bytes: u64, target: @[u8], content_file: @[u8]) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        mutable vol: |hvol|::HostVolume;
+        let vo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(f, offset, bytes, @mutable vol);
+        let ok_v: bool = match vo { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false };
+        transition ok_v {
+            true -> blocks? open_eng(@mutable vol, target, content_file),
+            _ -> fail("failure-fixture: invalid volume")
+        }
+    }
+    machine open_eng(vol: @mutable |hvol|::HostVolume, target: @[u8], content_file: @[u8]) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        mutable eng: |heng|::Engine;
+        let vid: [u8; 16] = vol.volume_id;
+        let pages: u64 = vol.engine_pages;
+        let eo: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eng, vol, @vid, pages);
+        let bw: |heng|::TxOutcome = |heng|::engine_begin_write(@mutable eng);
+        let ok: bool = match eo { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && match bw { |heng|::TxOutcome::Ok -> true, _ -> false };
+        transition ok {
+            true -> blocks? resolve_target(@mutable eng, vol, target, content_file),
+            _ -> fail("failure-fixture: engine open failed")
+        }
+    }
+    machine resolve_target(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, target: @[u8], content_file: @[u8]) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let id_opt: |hst|::OptU64 = blocks? find_target(eng, vol, target);
+        transition id_opt {
+            |hst|::OptU64::Some { value as id } -> blocks? replace_obj(eng, vol, target, id, content_file),
+            _ -> fail("failure-fixture: missing target object")
+        }
+    }
+    machine find_target(eng: @|heng|::Engine, vol: @mutable |hvol|::HostVolume, target: @[u8]) -> |hst|::OptU64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition |io|::bytes_eq(target, "login") {
+            true -> blocks? |hst|::store_named(eng, vol, 0u8, 0u64, "Login"),
+            _ -> blocks? under_user1(eng, vol, target)
+        }
+    }
+    machine under_user1(eng: @|heng|::Engine, vol: @mutable |hvol|::HostVolume, target: @[u8]) -> |hst|::OptU64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let u1: |hst|::OptU64 = blocks? |hst|::store_resolve(eng, vol, 0u8, 0u64, "Users/User 1");
+        transition u1 {
+            |hst|::OptU64::Some { value as user } -> blocks? pick_sub(eng, vol, user, target),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine pick_sub(eng: @|heng|::Engine, vol: @mutable |hvol|::HostVolume, user: u64, target: @[u8]) -> |hst|::OptU64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let tlen: u64 = target.length;
+        transition {
+            |io|::starts_with(target, "path:") && tlen > 5u64 -> blocks? |hst|::store_resolve(eng, vol, 0u8, user, @target[5..tlen]),
+            |io|::bytes_eq(target, "notes") -> blocks? |hst|::store_named(eng, vol, 0u8, user, "Notes"),
+            |io|::bytes_eq(target, "launcher") -> blocks? |hst|::store_named(eng, vol, 0u8, user, "Desktop"),
+            |io|::bytes_eq(target, "user") -> (|hst|::OptU64::Some { value: user }),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine replace_obj(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, target: @[u8], id: u64, content_file: @[u8]) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let hr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, id);
+        transition hr {
+            |records|::HeadOutcome::Valid { head } -> blocks? put_new(eng, vol, target, id, head, content_file),
+            _ -> fail("failure-fixture: missing head")
+        }
+    }
+    machine put_new(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, target: @[u8], id: u64, old: |records|::Head, content_file: @[u8]) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let pc: |hst|::PutContentOutcome = blocks? |hst|::store_put_file(eng, vol, 0u8, content_file, false, false);
+        transition pc {
+            |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? update_head(eng, vol, target, id, old, manifest, len),
+            _ -> fail("failure-fixture: cannot read content file")
+        }
+    }
+    machine update_head(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        target: @[u8],
+        id: u64,
+        old: |records|::Head,
+        manifest: [u8; 32],
+        len: u64
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition old.revision < 0xffffffffffffffffu64 {
+            true -> blocks? write_h(eng, vol, target, id, old.revision + 1u64, old.parent, manifest, len),
+            _ -> fail("failure-fixture: revision overflow")
+        }
+    }
+    machine write_h(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        target: @[u8],
+        id: u64,
+        rev: u64,
+        parent: u64,
+        manifest: [u8; 32],
+        len: u64
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let nh: |records|::Head = |records|::Head { revision: rev, manifest: manifest, len: len, parent: parent };
+        let hb: [u8; 56] = |records|::encode_head(@nh);
+        let hk: [u8; 10] = |records|::head_key(0u8, id);
+        let evk: [u8; 18] = |records|::event_key(0u8, id, rev);
+        let p1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @hb[..]);
+        let p2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @evk[..], @hb[..]);
+        let q: |hst|::OptU64 = blocks? |hst|::store_recompute_quota(eng, vol, 0u8);
+        let ok: bool = match p1 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p2 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match q { |hst|::OptU64::Some { value } -> value <= |records|::ROOT_QUOTA, _ -> false };
+        transition ok {
+            true -> blocks? do_commit(eng, vol, target, id),
+            _ -> abort_fail(eng, vol, "failure-fixture: quota exceeded or write failed")
+        }
+    }
+    machine abort_fail(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, msg: @[u8]) -> bool
+    reaches |proc_auth|::StandardError {
+        _ = |heng|::engine_abort(eng, vol);
+        |io|::err_line(msg);
+        false
+    }
+    machine do_commit(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, target: @[u8], id: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let cm: |heng|::TxOutcome = blocks? |heng|::engine_commit(eng, vol);
+        transition cm {
+            |heng|::TxOutcome::Ok -> ok_msg(target, id),
+            _ -> fail("failure-fixture: commit failed")
+        }
+    }
+    machine ok_msg(target: @[u8], id: u64) -> bool reaches |proc_auth|::StandardOutput {
+        |io|::out_str("FAILURE FIXTURE: replaced ");
+        |io|::out_str(target);
+        |io|::out_str(", object ");
+        |io|::out_u64(id);
+        |io|::out_line("; other state retained");
+        true
+    }
+}
+
+// Hide root child "Login" or "Users" by renaming it to "Unavailable".
+public machine cmd_startup_path_fixture(image_path: @[u8], offset: u64, bytes: u64, target: @[u8]) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation {
+    let is_login: bool = |io|::bytes_eq(target, "login");
+    let is_users: bool = |io|::bytes_eq(target, "users");
+    transition is_login || is_users {
+        true -> blocks? open_img(image_path, offset, bytes, target, is_login),
+        _ -> fail("startup-path-fixture: target must be login or users")
+    }
+    machine fail(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |io|::err_line(msg);
+        false
+    }
+    machine open_img(image_path: @[u8], offset: u64, bytes: u64, target: @[u8], is_login: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let opened: |fs|::OpenResult = blocks? |io|::open_rw(image_path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? with_f(file, offset, bytes, target, is_login),
+            _ -> fail("startup-path-fixture: cannot open image")
+        }
+    }
+    machine with_f(f: |fs|::File, offset: u64, bytes: u64, target: @[u8], is_login: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        let ok: bool = blocks? do_rename(f, offset, bytes, target, is_login);
+        _ = blocks? |fs|::Filesystem::sync_data(f);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+    machine do_rename(f: |fs|::File, offset: u64, bytes: u64, target: @[u8], is_login: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        mutable vol: |hvol|::HostVolume;
+        let vo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(f, offset, bytes, @mutable vol);
+        let ok_v: bool = match vo { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false };
+        transition ok_v {
+            true -> blocks? edit(@mutable vol, target, is_login),
+            _ -> fail("startup-path-fixture: invalid volume")
+        }
+    }
+    machine edit(vol: @mutable |hvol|::HostVolume, target: @[u8], is_login: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable eng: |heng|::Engine;
+        let vid: [u8; 16] = vol.volume_id;
+        let pages: u64 = vol.engine_pages;
+        let eo: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eng, vol, @vid, pages);
+        let bw: |heng|::TxOutcome = |heng|::engine_begin_write(@mutable eng);
+        let ok: bool = match eo { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && match bw { |heng|::TxOutcome::Ok -> true, _ -> false };
+        transition ok {
+            true -> blocks? apply(@mutable eng, vol, target, is_login),
+            _ -> fail("startup-path-fixture: engine open failed")
+        }
+    }
+    machine apply(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, target: @[u8], is_login: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let pf_old: |metadata|::FieldOutcome = match is_login {
+            true -> |metadata|::parse_field("Login"),
+            false -> |metadata|::parse_field("Users")
+        };
+        let pf_new: |metadata|::FieldOutcome = |metadata|::parse_field("Unavailable");
+        transition pf_old {
+            |metadata|::FieldOutcome::Valid { value as old_f } -> blocks? with_new(eng, vol, target, old_f, pf_new),
+            _ -> fail("startup-path-fixture: bad field")
+        }
+    }
+    machine with_new(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, target: @[u8], old_f: [u8; 32], pf_new: |metadata|::FieldOutcome) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition pf_new {
+            |metadata|::FieldOutcome::Valid { value as new_f } -> blocks? swap_keys(eng, vol, target, @old_f, @new_f),
+            _ -> fail("startup-path-fixture: bad new field")
+        }
+    }
+    machine swap_keys(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, target: @[u8], old_f: @[u8; 32], new_f: @[u8; 32]) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let old_dk: [u8; 42] = |records|::name_key(0u8, 0u64, old_f);
+        let new_dk: [u8; 42] = |records|::name_key(0u8, 0u64, new_f);
+        mutable idbuf: [u8; 8];
+        let g: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @old_dk[..], @mutable idbuf[..]);
+        let col: |heng|::GetOutcome = blocks? |heng|::engine_get_len(eng, vol, @new_dk[..]);
+        let found_ok: bool = match g { |heng|::GetOutcome::Found { len } -> len == 8u64, _ -> false };
+        let no_col: bool = match col { |heng|::GetOutcome::NotFound -> true, _ -> false };
+        transition found_ok && no_col {
+            true -> blocks? update_edge(eng, vol, target, @old_dk, @new_dk, new_f, @idbuf),
+            _ -> fail("startup-path-fixture: missing root path or collision")
+        }
+    }
+    machine update_edge(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        target: @[u8],
+        old_dk: @[u8; 42],
+        new_dk: @[u8; 42],
+        new_f: @[u8; 32],
+        idbuf: @[u8; 8]
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let id: u64 = |io|::get_u64_be(@idbuf[..], 0u64);
+        let ek: [u8; 18] = |records|::edge_key(0u8, 0u64, id);
+        mutable mbuf: [u8; 64];
+        let gm: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @ek[..], @mutable mbuf[..]);
+        let ok_m: bool = match gm { |heng|::GetOutcome::Found { len } -> len == 64u64, _ -> false };
+        transition ok_m {
+            true -> blocks? commit_rename(eng, vol, target, old_dk, new_dk, @ek, new_f, idbuf, |metadata|::decode(@mbuf[..])),
+            _ -> fail("startup-path-fixture: missing edge metadata")
+        }
+    }
+    machine commit_rename(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        target: @[u8],
+        old_dk: @[u8; 42],
+        new_dk: @[u8; 42],
+        ek: @[u8; 18],
+        new_f: @[u8; 32],
+        idbuf: @[u8; 8],
+        mo: |metadata|::MetadataOutcome
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition mo {
+            |metadata|::MetadataOutcome::Valid { value } -> blocks? write_out(eng, vol, target, old_dk, new_dk, ek, new_f, idbuf, value),
+            _ -> fail("startup-path-fixture: corrupt edge metadata")
+        }
+    }
+    machine write_out(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        target: @[u8],
+        old_dk: @[u8; 42],
+        new_dk: @[u8; 42],
+        ek: @[u8; 18],
+        new_f: @[u8; 32],
+        idbuf: @[u8; 8],
+        old_m: |metadata|::Metadata
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let updated: |metadata|::Metadata = |metadata|::Metadata { name: $new_f, media_type: old_m.media_type };
+        let enc: [u8; 64] = |metadata|::encode(@updated);
+        let rm: |heng|::RemoveOutcome = blocks? |heng|::engine_remove(eng, vol, @old_dk[..]);
+        let p1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @new_dk[..], @idbuf[..]);
+        let p2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @ek[..], @enc[..]);
+        let cm: |heng|::TxOutcome = blocks? |heng|::engine_commit(eng, vol);
+        let ok: bool = match rm { |heng|::RemoveOutcome::Err { error } -> false, _ -> true }
+            && match p1 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p2 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match cm { |heng|::TxOutcome::Ok -> true, _ -> false };
+        transition ok {
+            true -> done_ok(target),
+            _ -> fail("startup-path-fixture: commit failed")
+        }
+    }
+    machine done_ok(target: @[u8]) -> bool reaches |proc_auth|::StandardOutput {
+        |io|::out_str("FAILURE FIXTURE: renamed root ");
+        |io|::out_str(target);
+        |io|::out_line("; object contents retained");
+        true
+    }
+}
+
+// Rename Users/User 1/Desktop -> Workspace, update Matrix launcher to Missing or ./Workspace,
+// and add text object Fake.exe (matching engines/volume/configuration.rs).
+public machine cmd_configure_fixture(image_path: @[u8], offset: u64, bytes: u64, mode: @[u8]) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation {
+    let is_missing: bool = |io|::bytes_eq(mode, "missing");
+    let is_renamed: bool = |io|::bytes_eq(mode, "renamed");
+    transition is_missing || is_renamed {
+        true -> blocks? open_img(image_path, offset, bytes, is_missing),
+        _ -> fail("configure-fixture: mode must be missing or renamed")
+    }
+    machine fail(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |io|::err_line(msg);
+        false
+    }
+    machine open_img(image_path: @[u8], offset: u64, bytes: u64, missing: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let opened: |fs|::OpenResult = blocks? |io|::open_rw(image_path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? with_f(file, offset, bytes, missing),
+            _ -> fail("configure-fixture: cannot open image")
+        }
+    }
+    machine with_f(f: |fs|::File, offset: u64, bytes: u64, missing: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        let ok: bool = blocks? run(f, offset, bytes, missing);
+        _ = blocks? |fs|::Filesystem::sync_data(f);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+    machine run(f: |fs|::File, offset: u64, bytes: u64, missing: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        mutable vol: |hvol|::HostVolume;
+        let vo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(f, offset, bytes, @mutable vol);
+        let ok_v: bool = match vo { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false };
+        transition ok_v {
+            true -> blocks? open_e(@mutable vol, missing),
+            _ -> fail("configure-fixture: invalid volume")
+        }
+    }
+    machine open_e(vol: @mutable |hvol|::HostVolume, missing: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable eng: |heng|::Engine;
+        let vid: [u8; 16] = vol.volume_id;
+        let pages: u64 = vol.engine_pages;
+        let eo: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eng, vol, @vid, pages);
+        let bw: |heng|::TxOutcome = |heng|::engine_begin_write(@mutable eng);
+        let ok: bool = match eo { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && match bw { |heng|::TxOutcome::Ok -> true, _ -> false };
+        transition ok {
+            true -> blocks? locate(@mutable eng, vol, missing),
+            _ -> fail("configure-fixture: engine open failed")
+        }
+    }
+    machine locate(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, missing: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let u1: |hst|::OptU64 = blocks? |hst|::store_resolve(eng, vol, 0u8, 0u64, "Users/User 1");
+        transition u1 {
+            |hst|::OptU64::Some { value as user } -> blocks? find_children(eng, vol, user, missing),
+            _ -> fail("configure-fixture: missing Users/User 1")
+        }
+    }
+    machine find_children(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, user: u64, missing: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let l_opt: |hst|::OptU64 = blocks? |hst|::store_named(eng, vol, 0u8, user, "Desktop");
+        let c_opt: |hst|::OptU64 = blocks? |hst|::store_named(eng, vol, 0u8, user, "Matrix");
+        transition l_opt {
+            |hst|::OptU64::Some { value as launcher } -> blocks? with_cfg(eng, vol, user, launcher, c_opt, missing),
+            _ -> fail("configure-fixture: missing Desktop")
+        }
+    }
+    machine with_cfg(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, user: u64, launcher: u64, c_opt: |hst|::OptU64, missing: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition c_opt {
+            |hst|::OptU64::Some { value as cfg_id } -> blocks? apply_all(eng, vol, user, launcher, cfg_id, missing),
+            _ -> fail("configure-fixture: missing Matrix")
+        }
+    }
+    machine apply_all(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, user: u64, launcher: u64, cfg_id: u64, missing: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let ok1: bool = blocks? rename_launcher(eng, vol, user, launcher);
+        let ok2: bool = blocks? update_matrix_cfg(eng, vol, user, cfg_id, missing);
+        let ok3: bool = blocks? add_fake_exe(eng, vol, user);
+        let q: |hst|::OptU64 = blocks? |hst|::store_recompute_quota(eng, vol, 0u8);
+        let cm: |heng|::TxOutcome = blocks? |heng|::engine_commit(eng, vol);
+        let ok_q: bool = match q { |hst|::OptU64::Some { value } -> true, _ -> false };
+        let ok_c: bool = match cm { |heng|::TxOutcome::Ok -> true, _ -> false };
+        transition ok1 && ok2 && ok3 && ok_q && ok_c {
+            true -> (true),
+            _ -> fail("configure-fixture: update failed")
+        }
+    }
+    machine rename_launcher(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, user: u64, launcher: u64) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let ek: [u8; 18] = |records|::edge_key(0u8, user, launcher);
+        mutable mbuf: [u8; 64];
+        let g: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @ek[..], @mutable mbuf[..]);
+        let ok_g: bool = match g { |heng|::GetOutcome::Found { len } -> len == 64u64, _ -> false };
+        let pf_ws: |metadata|::FieldOutcome = |metadata|::parse_field("Workspace");
+        transition ok_g {
+            true -> blocks? do_ren(eng, vol, user, launcher, @ek, |metadata|::decode(@mbuf[..]), pf_ws),
+            _ -> (false)
+        }
+    }
+    machine do_ren(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64,
+        launcher: u64,
+        ek: @[u8; 18],
+        mo: |metadata|::MetadataOutcome,
+        pf_ws: |metadata|::FieldOutcome
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition mo {
+            |metadata|::MetadataOutcome::Valid { value as old_m } -> blocks? apply_ws(eng, vol, user, launcher, ek, old_m, pf_ws),
+            _ -> (false)
+        }
+    }
+    machine apply_ws(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64,
+        launcher: u64,
+        ek: @[u8; 18],
+        old_m: |metadata|::Metadata,
+        pf_ws: |metadata|::FieldOutcome
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition pf_ws {
+            |metadata|::FieldOutcome::Valid { value as ws_f } -> blocks? write_ws(eng, vol, user, launcher, ek, old_m, ws_f),
+            _ -> (false)
+        }
+    }
+    machine write_ws(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64,
+        launcher: u64,
+        ek: @[u8; 18],
+        old_m: |metadata|::Metadata,
+        ws_f: [u8; 32]
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let old_dk: [u8; 42] = |records|::name_key(0u8, user, @old_m.name);
+        let new_dk: [u8; 42] = |records|::name_key(0u8, user, @ws_f);
+        mutable idbuf: [u8; 8];
+        |io|::put_u64_be(@mutable idbuf[..], 0u64, launcher);
+        let new_m: |metadata|::Metadata = |metadata|::Metadata { name: ws_f, media_type: old_m.media_type };
+        let enc: [u8; 64] = |metadata|::encode(@new_m);
+        let rm: |heng|::RemoveOutcome = blocks? |heng|::engine_remove(eng, vol, @old_dk[..]);
+        let p1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @new_dk[..], @idbuf[..]);
+        let p2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @ek[..], @enc[..]);
+        match rm { |heng|::RemoveOutcome::Err { error } -> false, _ -> true }
+            && match p1 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p2 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+    }
+    machine update_matrix_cfg(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, user: u64, cfg_id: u64, missing: bool) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable cfg: |hst|::MatrixConfig = |hst|::matrix_config_default();
+        let pf: |metadata|::FieldOutcome = match missing {
+            true -> |metadata|::parse_field("Missing"),
+            false -> |metadata|::parse_field("./Workspace")
+        };
+        transition pf {
+            |metadata|::FieldOutcome::Valid { value as lf } -> blocks? write_cfg(eng, vol, user, cfg_id, cfg, lf),
+            _ -> (false)
+        }
+    }
+    machine write_cfg(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64,
+        cfg_id: u64,
+        base_cfg: |hst|::MatrixConfig,
+        lf: [u8; 32]
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable cfg: |hst|::MatrixConfig = base_cfg;
+        cfg.launcher = lf;
+        let enc: [u8; 104] = |hst|::matrix_config_encode(@cfg);
+        let pc: |hst|::PutContentOutcome = blocks? |hst|::store_put_bytes(eng, vol, 0u8, @enc[..]);
+        let hr: |records|::HeadOutcome = blocks? |hst|::store_read_head(eng, vol, 0u8, cfg_id);
+        transition pc {
+            |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? set_cfg_head(eng, vol, user, cfg_id, manifest, len, hr),
+            _ -> (false)
+        }
+    }
+    machine set_cfg_head(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64,
+        cfg_id: u64,
+        manifest: [u8; 32],
+        len: u64,
+        hr: |records|::HeadOutcome
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition hr {
+            |records|::HeadOutcome::Valid { head } -> blocks? commit_cfg_h(eng, vol, user, cfg_id, head.revision, manifest, len),
+            _ -> (false)
+        }
+    }
+    machine commit_cfg_h(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64,
+        cfg_id: u64,
+        old_rev: u64,
+        manifest: [u8; 32],
+        len: u64
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition old_rev < 0xffffffffffffffffu64 {
+            true -> blocks? do_put_ch(eng, vol, user, cfg_id, old_rev + 1u64, manifest, len),
+            _ -> (false)
+        }
+    }
+    machine do_put_ch(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        user: u64,
+        cfg_id: u64,
+        rev: u64,
+        manifest: [u8; 32],
+        len: u64
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let nh: |records|::Head = |records|::Head { revision: rev, manifest: manifest, len: len, parent: user };
+        let hb: [u8; 56] = |records|::encode_head(@nh);
+        let hk: [u8; 10] = |records|::head_key(0u8, cfg_id);
+        let evk: [u8; 18] = |records|::event_key(0u8, cfg_id, rev);
+        let p1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @hb[..]);
+        let p2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @evk[..], @hb[..]);
+        match p1 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p2 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+    }
+    machine add_fake_exe(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, user: u64) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let id_opt: |hst|::OptU64 = blocks? |hst|::store_alloc_id(eng, vol, 0u8);
+        let pc: |hst|::PutContentOutcome = blocks? |hst|::store_put_bytes(eng, vol, 0u8, "This is a document, not a program.");
+        transition id_opt {
+            |hst|::OptU64::Some { value as id } -> blocks? put_fake(eng, vol, user, id, pc),
+            _ -> (false)
+        }
+    }
+    machine put_fake(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, user: u64, id: u64, pc: |hst|::PutContentOutcome) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition pc {
+            |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? write_fake(eng, vol, user, id, manifest, len),
+            _ -> (false)
+        }
+    }
+    machine write_fake(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, user: u64, id: u64, manifest: [u8; 32], len: u64) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let h: |records|::Head = |records|::Head { revision: 1u64, manifest: manifest, len: len, parent: user };
+        let hb: [u8; 56] = |records|::encode_head(@h);
+        let hk: [u8; 10] = |records|::head_key(0u8, id);
+        let evk: [u8; 18] = |records|::event_key(0u8, id, 1u64);
+        let edk: [u8; 18] = |records|::edge_key(0u8, user, id);
+        let empty: [u8; 0] = [];
+        let p1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @hb[..]);
+        let p2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @evk[..], @hb[..]);
+        let p3: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @edk[..], @empty[..]);
+        let d: bool = blocks? |hst|::store_describe(eng, vol, 0u8, id, "Fake.exe", "text/plain");
+        match p1 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p2 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p3 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && d
+    }
+}
