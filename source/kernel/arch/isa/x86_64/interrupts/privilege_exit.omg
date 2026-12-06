@@ -1,0 +1,101 @@
+// Checked x86-64 privilege-transition exits (`iretq` and `sysretq`) matching
+// Cathedral's Ring-0/Ring-3 GDT (`task_state.omg`, `boot_policy.omg`).
+//
+// Each non-local exit proves canonical RIP/RSP, valid Ring-0 (`0x08`/`0x10`) or
+// Ring-3 (`0x2b`/`0x33`) selectors, safe RFLAGS (`0x202`), and (for `sysretq`)
+// dominating `IA32_STAR`/`IA32_LSTAR` MSR configuration through Omega's checked
+// assembly obligations.
+use {omega}/language/core/assembly.omg;
+use isa/x86_64/boot_policy.omg as bp;
+use isa/x86_64/context.omg as ctx;
+
+public const CANONICAL_LOW_MAX: u64 = 0x00007FFFFFFFFFFFu64;
+public const CANONICAL_HIGH_MIN: u64 = 0xFFFF800000000000u64;
+public const SAFE_TRAP_RFLAGS_FORBIDDEN_MASK: u64 = 0xFFFFFFFFFFDAF128u64;
+public const MSR_IA32_STAR: u32 = 3221225601u32;  // 0xC000_0081
+public const MSR_IA32_LSTAR: u32 = 3221225602u32; // 0xC000_0082
+
+// Non-local Ring-3 entry via hardware `iretq` using Cathedral's installed
+// 7-entry GDT selectors (`USER_CODE_SELECTOR = 0x2b`, `USER_DATA_SELECTOR = 0x33`)
+// and safe interrupt-enabled flags (`INITIAL_RFLAGS = 0x202`).
+public machine enter_user_iretq(entry: u64, stack: u64)
+requires entry <= CANONICAL_LOW_MAX && stack <= CANONICAL_LOW_MAX
+reaches |assembly|::MachineControl + |assembly|::InterruptControl
+ensures false
+{
+    let frame: [u64; 5] = [
+        entry,
+        |bp|::USER_CODE_SELECTOR as u64,
+        |ctx|::INITIAL_RFLAGS,
+        stack,
+        |bp|::USER_DATA_SELECTOR as u64
+    ];
+    asm { iretq @frame }
+}
+
+// Non-local Ring-0 entry via hardware `iretq` using Cathedral's kernel selectors
+// (`KERNEL_CODE_SELECTOR = 0x08`, `KERNEL_DATA_SELECTOR = 0x10`) and safe RFLAGS.
+public machine enter_kernel_iretq(entry: u64, stack: u64)
+requires (entry <= CANONICAL_LOW_MAX || entry >= CANONICAL_HIGH_MIN)
+    && (stack <= CANONICAL_LOW_MAX || stack >= CANONICAL_HIGH_MIN)
+reaches |assembly|::MachineControl + |assembly|::InterruptControl
+ensures false
+{
+    let code_sel: u64 = |bp|::KERNEL_CODE_SELECTOR as u64;
+    let rflags_val: u64 = |ctx|::INITIAL_RFLAGS;
+    let stack_sel: u64 = |bp|::KERNEL_DATA_SELECTOR as u64;
+    asm { iretq entry, code_sel, rflags_val, stack, stack_sel }
+}
+
+// Non-local Ring-3 entry via `sysretq` after programming verified `IA32_STAR`
+// and `IA32_LSTAR` MSR values in the dominating block.
+public machine enter_user_sysretq(star: u64, lstar: u64, user_rip: u64, user_flags: u64)
+requires (star & 0x0000000700000000u64) == 0u64
+    && (star & 0x0000FFF800000000u64) >= 0x0000000800000000u64
+    && (star & 0x0004000000000000u64) == 0u64
+    && (star & 0xFFFF000000000000u64) <= 0xFFEF000000000000u64
+    && lstar >= 1u64
+    && (lstar <= CANONICAL_LOW_MAX || lstar >= CANONICAL_HIGH_MIN)
+    && user_rip <= CANONICAL_LOW_MAX
+    && (user_flags & 2u64) == 2u64
+    && (user_flags & SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
+reaches |assembly|::MachineControl + |assembly|::InterruptControl
+ensures false
+{
+    let star_msr: u32 = MSR_IA32_STAR;
+    let lstar_msr: u32 = MSR_IA32_LSTAR;
+    asm { wrmsr star_msr, star }
+    asm { wrmsr lstar_msr, lstar }
+    asm { sysretq user_rip, user_flags }
+}
+
+// Validate a prepared Ring-3 `Context` return frame and enter user mode via
+// `iretq`. Refuses non-canonical addresses, non-Ring-3 selectors, or unsafe
+// RFLAGS by returning `false` without executing `iretq`.
+public machine try_enter_user_context_iretq(user: @|ctx|::Context) -> bool
+reaches |assembly|::MachineControl + |assembly|::InterruptControl
+{
+    let rip: u64 = user.frame.instruction;
+    let rsp: u64 = user.frame.stack;
+    let cs: u64 = user.frame.code;
+    let ss: u64 = user.frame.segment;
+    let flags: u64 = user.frame.flags;
+    transition rip <= CANONICAL_LOW_MAX
+        && rsp <= CANONICAL_LOW_MAX
+        && cs == (|bp|::USER_CODE_SELECTOR as u64)
+        && ss == (|bp|::USER_DATA_SELECTOR as u64)
+        && flags == |ctx|::INITIAL_RFLAGS {
+        true -> launch(rip, rsp),
+        _ -> false
+    }
+
+    machine launch(entry: u64, stack: u64) -> bool
+    requires entry <= CANONICAL_LOW_MAX && stack <= CANONICAL_LOW_MAX
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    {
+        let code_sel: u64 = |bp|::USER_CODE_SELECTOR as u64;
+        let stack_sel: u64 = |bp|::USER_DATA_SELECTOR as u64;
+        let rflags_val: u64 = |ctx|::INITIAL_RFLAGS;
+        asm { iretq entry, code_sel, rflags_val, stack, stack_sel }
+    }
+}

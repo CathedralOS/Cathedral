@@ -1,0 +1,51 @@
+// Checked x86-64 x87/SSE state save and restore (`fxsave64`/`fxrstor64`) over
+// a 16-byte-aligned 512-byte `LayoutStorage` buffer.
+//
+// `fxsave64` writes the 512-byte legacy FPU/SSE/MXCSR image (x87 FCW at bytes
+// 0..2, MXCSR at bytes 24..28) and requires 16-byte buffer alignment to avoid
+// `#GP`. `fxrstor64` restores the exact saved canonical image before ordinary
+// checked code resumes. Both instructions are unprivileged (`reaches none`).
+
+use {omega}/language/core/layout.omg;
+
+public data FxSaveArea {
+    bytes: [u8; 512];
+}
+
+public data FxSaveStorage = |layout|::LayoutStorage<FxSaveArea, FxSaveAreaLayout>;
+
+public FxSaveAreaLayout satisfies |layout|::FixedLayout<FxSaveArea> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none
+    {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry {
+            key: schema.fields[0].key,
+            representation: |layout|::FieldPlan::At { offset: 0 },
+        };
+        |layout|::LayoutPlan {
+            entries: entries,
+            entry_count: 1,
+            size_fixed: 512,
+            size_is_dynamic: false,
+            align: 16,
+        }
+    }
+}
+
+// Saves the live hardware FPU/SSE state into a 16-byte-aligned `FxSaveStorage`,
+// restores the exact canonical image immediately via `fxrstor64`, and verifies
+// that hardware populated at least one non-zero control byte (x87 FCW bytes
+// 0..2 or SSE MXCSR bytes 24..26; x86-64 default FCW = 0x037F, MXCSR = 0x1F80).
+public machine verify_fx_state_roundtrip() -> bool
+reaches none
+{
+    mutable saved: FxSaveStorage;
+    asm clobbers r10 { fxsave64 @mutable saved.bytes }
+    asm clobbers r10 { fxrstor64 @saved.bytes }
+    let fcw_lo: u8 = saved.bytes[0];
+    let fcw_hi: u8 = saved.bytes[1];
+    let mxcsr_lo: u8 = saved.bytes[24];
+    let mxcsr_hi: u8 = saved.bytes[25];
+    fcw_lo != 0u8 || fcw_hi != 0u8 || mxcsr_lo != 0u8 || mxcsr_hi != 0u8
+}

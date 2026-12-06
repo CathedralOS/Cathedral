@@ -34,7 +34,9 @@ public BootstrapTaskStatePreparation satisfies TaskStatePreparation {
 
 public data TaskStateStorage {
     before: u64;
-    gdt: [u64; 5];
+    // 0: null, 1: kernel_code (0x08), 2: kernel_data (0x10),
+    // 3..4: 16-byte TSS (0x18), 5: user_code (0x2b), 6: user_data (0x33).
+    gdt: [u64; 7];
     gdt_after: u64;
     task: |x86_descriptors|::TaskStateSegment;
     task_bytes: [u8; 104];
@@ -75,17 +77,19 @@ crashes? Abort
     storage.gdt[0] = 0;
     storage.gdt[1] = 0x00AF9B000000FFFF;
     storage.gdt[2] = 0x00CF93000000FFFF;
-    storage.gdt[3] = 103 | ((task_base & 0xFFFFFF) << 16)
-        | (0x89u64 << 40) | (((task_base >> 24) & 255) << 56);
+    storage.gdt[3] = 103 | ((task_base & 0xFFFFFF) <<% 16)
+        | (0x89u64 <<% 40) | (((task_base >> 24) & 255) <<% 56);
     storage.gdt[4] = task_base >> 32;
+    storage.gdt[5] = 0x00AFFB000000FFFF;
+    storage.gdt[6] = 0x00CFF3000000FFFF;
     let table_base: u64 = address_offset(address_of(@storage.gdt[0]));
-    let desired: [u8; 10] = gdtr_bytes(39, table_base);
+    let desired: [u8; 10] = gdtr_bytes(55, table_base);
     asm { cli }
     asm clobbers r10 { lgdt @desired }
 
     // The compiler operation checks the current GDTR and this descriptor
     // against these exact borrowed owners before it can issue LTR.
-    let activated: bool = |task_register|::TaskRegisterControl::activate::<5>(
+    let activated: bool = |task_register|::TaskRegisterControl::activate::<7>(
         @mutable storage.gdt, @storage.task_bytes, 24);
     activated && task_state_selected(storage)
 }
@@ -99,14 +103,16 @@ invokes |task_register|::TaskRegisterControl
 {
     let selected: u16 = |task_register|::TaskRegisterControl::selector();
     let task_base: u64 = address_offset(address_of(@storage.task_bytes[0]));
-    let busy_descriptor: u64 = 103 | ((task_base & 0xFFFFFF) << 16)
-        | (0x8Bu64 << 40) | (((task_base >> 24) & 255) << 56);
+    let busy_descriptor: u64 = 103 | ((task_base & 0xFFFFFF) <<% 16)
+        | (0x8Bu64 <<% 40) | (((task_base >> 24) & 255) <<% 56);
     selected == 24
         && storage.gdt[0] == 0
         && storage.gdt[1] == 0x00AF9B000000FFFF
         && storage.gdt[2] == 0x00CF93000000FFFF
         && storage.gdt[3] == busy_descriptor
         && storage.gdt[4] == (task_base >> 32)
+        && storage.gdt[5] == 0x00AFFB000000FFFF
+        && storage.gdt[6] == 0x00CFF3000000FFFF
         && storage.gdt_after == 0xBADC0FFEE0DDF00D
         && storage.before == 0x13579BDF2468ACE0
         && storage.after == 0xFEDCBA9876543210
