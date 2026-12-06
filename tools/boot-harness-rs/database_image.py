@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+import volume_cli
+
 # Compacted engine extents need not be powers of two: a later growth doubles
 # their usable pages and adds metadata. Keep transaction space separate from
 # the 8 MiB retained-record quota, including after offline installation.
@@ -122,12 +124,10 @@ def prepare(path, programs=(), label_migration=None, app_close=False, realm_prog
         if path.stat().st_size != IMAGE_BYTES:
             raise RuntimeError(f'Unexpected database image size; refusing to replace {path}')
     else:
-        executable = oracle()
-        lab = executable.parents[2]
         sidecar.unlink(missing_ok=True)  # A fresh image holds nothing yet, whatever was recorded.
         with tempfile.TemporaryDirectory(prefix='database-format-', dir=path.parent) as directory:
             volume = Path(directory) / 'volume.raw'
-            subprocess.run([str(executable), 'engines', 'volume', 'format-cow', str(volume), str(VOLUME_BYTES), '1'], cwd=lab, check=True)
+            volume_cli.format_cow(volume, VOLUME_BYTES, '1')
             data = volume.read_bytes()
             assert len(data) == VOLUME_BYTES
             # Exclusive creation cannot overwrite a concurrent creator or old media.

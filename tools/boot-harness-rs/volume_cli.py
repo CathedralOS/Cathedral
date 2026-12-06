@@ -1,0 +1,130 @@
+"""Pure-Omega host CoW volume CLI facade (`tools/volume-cli`).
+
+Builds the standalone native `cathedral_volume_cli` executable once from
+`tools/volume-cli/build.omg` (rebuilding automatically when the CLI or the
+underlying Omega storage-volume / storage-engine / blake3 sources change) and
+exposes `format_cow`, `inspect`, `open_volume`, and `verify_unchanged`.
+"""
+import hashlib
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOL_DIR = ROOT / 'tools/volume-cli'
+BUILD_DIR = ROOT / 'build/tools/volume-cli'
+SOURCE_DIRS = (
+    TOOL_DIR,
+    ROOT / 'source/platform/libraries/storage-volume',
+    ROOT / 'source/platform/libraries/storage-engine',
+    ROOT / 'source/platform/libraries/blake3',
+)
+
+
+def _host_target():
+    system = platform.system()
+    machine = platform.machine().lower()
+    mapping = {
+        ('Windows', 'amd64'): ('windows_x86_64', 'omega-program.exe'),
+        ('Windows', 'x86_64'): ('windows_x86_64', 'omega-program.exe'),
+        ('Windows', 'arm64'): ('windows_arm64', 'omega-program.exe'),
+        ('Linux', 'x86_64'): ('linux_x86_64', 'omega-program'),
+        ('Linux', 'aarch64'): ('linux_arm64', 'omega-program'),
+        ('Darwin', 'arm64'): ('macos_arm64', 'omega-program'),
+        ('Darwin', 'x86_64'): ('macos_x86_64', 'omega-program'),
+    }
+    target = mapping.get((system, machine))
+    if target is None:
+        raise RuntimeError(f'Unsupported host for tools/volume-cli: {system} {machine}')
+    return target
+
+
+def _source_digest():
+    digest = hashlib.sha256()
+    for base in SOURCE_DIRS:
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob('*.omg')):
+            digest.update(path.relative_to(ROOT).as_posix().encode('utf-8'))
+            digest.update(b'\0')
+            digest.update(path.read_bytes())
+            digest.update(b'\0')
+    return digest.hexdigest()
+
+
+def _find_compiler():
+    for var in ('OMEGA_BIN', 'OMEGA_USER_BIN'):
+        raw = os.environ.get(var)
+        if raw and Path(raw).is_file():
+            return str(Path(raw).resolve())
+    installed = shutil.which('omega')
+    if installed:
+        return installed
+    repo = Path(os.environ.get('OMEGA_REPO', ROOT.parent / 'Omega'))
+    exe = 'omega.exe' if platform.system() == 'Windows' else 'omega'
+    for candidate in (repo / 'target/release' / exe, repo / 'target/debug' / exe):
+        if candidate.is_file():
+            return str(candidate.resolve())
+    raise RuntimeError('No Omega compiler found to build tools/volume-cli; set OMEGA_BIN or OMEGA_REPO.')
+
+
+def ensure_binary():
+    target, exe_name = _host_target()
+    binary = BUILD_DIR / exe_name
+    stamp = BUILD_DIR / 'source.sha256'
+    expected = _source_digest()
+    if binary.is_file() and stamp.is_file() and stamp.read_text(encoding='utf-8').strip() == expected:
+        return binary
+    compiler = _find_compiler()
+    BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    if 'OMEGA_LIBRARY_ROOT' not in env:
+        repo = Path(os.environ.get('OMEGA_REPO', ROOT.parent / 'Omega'))
+        lib_root = repo / 'source/library'
+        if lib_root.is_dir():
+            env['OMEGA_LIBRARY_ROOT'] = str(lib_root.resolve())
+    result = subprocess.run(
+        [compiler, 'build', '--target', target, '--build-dir', str(BUILD_DIR), str(TOOL_DIR / 'build.omg')],
+        cwd=ROOT,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not binary.is_file():
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(f'Failed to build tools/volume-cli: {detail}')
+    stamp.write_text(expected + '\n', encoding='utf-8')
+    return binary
+
+
+def run(*args):
+    binary = ensure_binary()
+    result = subprocess.run(
+        [str(binary), *(str(arg) for arg in args)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f'volume-cli exited {result.returncode}'
+        raise RuntimeError(detail)
+    return result.stdout
+
+
+def format_cow(destination, volume_bytes, volume_id_hex='1'):
+    return run('format-cow', destination, volume_bytes, volume_id_hex)
+
+
+def inspect(image, offset, volume_bytes):
+    return run('inspect', image, offset, volume_bytes)
+
+
+def open_volume(image, offset, volume_bytes):
+    return run('open', image, offset, volume_bytes)
+
+
+def verify_unchanged(before, after, offset, volume_bytes):
+    return run('verify-unchanged', before, after, offset, volume_bytes)

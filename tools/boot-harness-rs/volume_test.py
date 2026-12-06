@@ -13,10 +13,10 @@ import sys
 import disk_image
 import protocol_test
 import run as harness
+import volume_cli
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-LAB = ROOT / 'tools/storage-lab'
 BLOCK = 4096
 SIZE = 4 * 1024 * 1024
 SCRATCH = BLOCK + SIZE + BLOCK
@@ -26,9 +26,12 @@ def command(*args, cwd=ROOT):
     return subprocess.run(args, cwd=cwd, check=True, text=True, capture_output=True)
 
 
-def seed(executable, output, size=SIZE, cow=False):
+def seed(executable, output, size=SIZE, cow=True):
     source = output / 'formatted.raw'
-    command(str(executable), 'engines', 'volume', 'format-cow' if cow else 'format', str(source), str(size), '1')
+    if cow:
+        volume_cli.format_cow(source, size, '1')
+    else:
+        command(str(executable), 'engines', 'volume', 'format', str(source), str(size), '1')
     volume = source.read_bytes()
     scratch = bytearray([0xc3] * BLOCK)
     scratch[:256] = volume[8192:8192 + 256]
@@ -48,12 +51,11 @@ def run(args):
     if args.release:
         build.append('--release')
     subprocess.run(build, cwd=ROOT, check=True)
-    subprocess.run(['cargo', 'build', '--locked', '--release', '--features', 'engines'], cwd=LAB, check=True)
-    executable = LAB / 'target/release' / ('storage-layout.exe' if os.name == 'nt' else 'storage-layout')
+    volume_cli.ensure_binary()
     output = harness.BUILD / 'volume' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)  # Every run owns a new image; never reset a session disk.
     shutil.copytree(harness.BUILD / 'volume-interactive/esp', output / 'esp')
-    path, expected = seed(executable, output)
+    path, expected = seed(None, output, cow=True)
     qemu = harness.find_qemu()
     boot = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
     boot += harness.firmware_args(qemu, output)
@@ -84,22 +86,22 @@ def run(args):
     expected[SCRATCH + 256:SCRATCH + 264] = (2).to_bytes(8, 'little')
     path.write_bytes(expected)
     observe('both-copies', 'refused')
-    # Reopen an intact post-guest volume in the real host database engine.
+    # Reopen an intact post-guest volume in the pure-Omega host CoW volume CLI.
     verified = output / 'host-reopen.raw'
     intact = bytearray(expected)
     intact[BLOCK] ^= 1
     intact[BLOCK * 2] ^= 1
     with verified.open('xb') as file:
         file.write(intact)
-    result = command(str(executable), 'engines', 'volume', 'open', str(verified), str(BLOCK), str(SIZE))
-    (output / 'host-open.txt').write_text(result.stdout, encoding='utf-8')
+    reopened = volume_cli.open_volume(verified, BLOCK, SIZE)
+    (output / 'host-open.txt').write_text(reopened, encoding='utf-8')
     sources = [profile, Path(__file__), HERE / 'disk_image.py', HERE / 'protocol_test.py', HERE / 'run.py',
-               * (ROOT / 'source-rs/platform/libraries/storage-volume').glob('*.rs'),
-               ROOT / 'source-rs/platform/libraries/storage-volume/Cargo.toml',
+               HERE / 'volume_cli.py',
+               * (ROOT / 'tools/volume-cli').glob('*.omg'),
                * (ROOT / 'source/distribution/lab/volume').rglob('*.omg'),
                * (ROOT / 'source/platform/drivers/ata-pio').rglob('*.omg'),
                * (ROOT / 'source/platform/libraries/storage-volume').rglob('*.omg'),
-               ROOT / 'source-rs/platform/libraries/block-device/lib.rs',
+               * (ROOT / 'source/platform/libraries/storage-engine').rglob('*.omg'),
                ROOT / 'source-rs/Cargo.toml', ROOT / 'source-rs/Cargo.lock', ROOT / 'source-rs/rust-toolchain.toml',
                ROOT / 'source-rs/.cargo/config.toml']
     context = {'revision': command('git', 'rev-parse', 'HEAD').stdout.strip(), 'release': args.release,

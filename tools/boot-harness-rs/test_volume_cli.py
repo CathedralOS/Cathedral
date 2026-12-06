@@ -1,0 +1,122 @@
+"""Verify the pure-Omega host CoW volume CLI and Python facade."""
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import volume_cli
+
+
+class VolumeCliTests(unittest.TestCase):
+    def test_pure_omega_self_tests_pass(self):
+        binary = volume_cli.ensure_binary()
+        result = subprocess.run(
+            [str(binary), '--self-test'],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS: volume-cli self-tests', result.stdout)
+
+    def test_format_inspect_open_and_single_copy_recovery(self):
+        volume_bytes = 4 * 1024 * 1024
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw = root / 'volume.raw'
+            out = volume_cli.format_cow(raw, volume_bytes, '0123456789abcdef0123456789abcdef')
+            self.assertIn(f'FORMATTED CoW volume; bytes={volume_bytes}', out)
+            self.assertEqual(raw.stat().st_size, volume_bytes)
+
+            # Refuses to overwrite an existing volume file.
+            with self.assertRaises(RuntimeError):
+                volume_cli.format_cow(raw, volume_bytes, '1')
+
+            inspected = volume_cli.inspect(raw, 0, volume_bytes)
+            self.assertIn(
+                f'VOLUME ready=true generation=1 capacity={volume_bytes - 8192} '
+                f'logical_length={volume_bytes - 8192} id=0123456789abcdef0123456789abcdef',
+                inspected,
+            )
+            opened = volume_cli.open_volume(raw, 0, volume_bytes)
+            self.assertEqual(opened, inspected)
+
+            # Place inside a guarded disk image (4 KiB head + volume + 4 KiB tail).
+            disk = root / 'disk.raw'
+            data = bytearray(b'\x5a' * 4096 + raw.read_bytes() + b'\xa5' * 4096)
+            disk.write_bytes(data)
+            self.assertEqual(volume_cli.open_volume(disk, 4096, volume_bytes), inspected)
+
+            # Single damaged header copy still opens cleanly; both damaged refuses.
+            one_hdr = bytearray(data)
+            one_hdr[4096 + 17] ^= 0x01
+            one_hdr_path = root / 'one-hdr.raw'
+            one_hdr_path.write_bytes(one_hdr)
+            self.assertEqual(volume_cli.open_volume(one_hdr_path, 4096, volume_bytes), inspected)
+
+            both_hdr = bytearray(one_hdr)
+            both_hdr[4096 + 4096 + 17] ^= 0x01
+            both_hdr_path = root / 'both-hdr.raw'
+            both_hdr_path.write_bytes(both_hdr)
+            with self.assertRaises(RuntimeError):
+                volume_cli.open_volume(both_hdr_path, 4096, volume_bytes)
+
+            # Single damaged CoW superblock still opens cleanly; both damaged refuses.
+            one_sb = bytearray(data)
+            one_sb[4096 + 8192 + 33] ^= 0x01
+            one_sb_path = root / 'one-sb.raw'
+            one_sb_path.write_bytes(one_sb)
+            self.assertEqual(volume_cli.open_volume(one_sb_path, 4096, volume_bytes), inspected)
+
+            both_sb = bytearray(one_sb)
+            both_sb[4096 + 8192 + 4096 + 33] ^= 0x01
+            both_sb_path = root / 'both-sb.raw'
+            both_sb_path.write_bytes(both_sb)
+            with self.assertRaises(RuntimeError):
+                volume_cli.open_volume(both_sb_path, 4096, volume_bytes)
+
+    def test_verify_unchanged_checks_guards_and_records(self):
+        volume_bytes = 4 * 1024 * 1024
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw = root / 'volume.raw'
+            volume_cli.format_cow(raw, volume_bytes, '1')
+            guarded = b'\x5a' * 4096 + raw.read_bytes() + b'\xa5' * 4096
+            before = root / 'before.raw'
+            after = root / 'after.raw'
+            before.write_bytes(guarded)
+            after.write_bytes(guarded)
+
+            out = volume_cli.verify_unchanged(before, after, 4096, volume_bytes)
+            self.assertIn('0 physical bytes differ', out)
+
+            # Flipping a trailing guard byte must be rejected.
+            bad_guard = bytearray(guarded)
+            bad_guard[-1] ^= 0x01
+            bad_guard_path = root / 'bad-guard.raw'
+            bad_guard_path.write_bytes(bad_guard)
+            with self.assertRaises(RuntimeError):
+                volume_cli.verify_unchanged(before, bad_guard_path, 4096, volume_bytes)
+
+            # Different volume ID must be rejected.
+            other_raw = root / 'other.raw'
+            volume_cli.format_cow(other_raw, volume_bytes, '2')
+            other_disk = root / 'other-disk.raw'
+            other_disk.write_bytes(b'\x5a' * 4096 + other_raw.read_bytes() + b'\xa5' * 4096)
+            with self.assertRaises(RuntimeError):
+                volume_cli.verify_unchanged(before, other_disk, 4096, volume_bytes)
+
+    def test_rejects_invalid_format_arguments(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with self.assertRaises(RuntimeError):
+                volume_cli.format_cow(root / 'zero-id.raw', 4 * 1024 * 1024, '0')
+            with self.assertRaises(RuntimeError):
+                volume_cli.format_cow(root / 'unaligned.raw', 4 * 1024 * 1024 + 1, '1')
+            with self.assertRaises(RuntimeError):
+                volume_cli.format_cow(root / 'too-small.raw', 4096, '1')
+
+
+if __name__ == '__main__':
+    unittest.main()
