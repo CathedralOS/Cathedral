@@ -1,0 +1,391 @@
+// Command-line argument tokenizer and integer/hex parsers for `volume-cli`.
+
+use {omega}/language/core/nat.omg as nat;
+use {omega}/language/core/process_authority.omg as process_auth;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+
+public const MAX_ARGS: u64 = 16;
+public const MAX_ARG_BUF: u64 = 4096;
+
+public data Argv {
+    buf: [u8; 4096];
+    buf_len: u64;
+    starts: [u64; 16];
+    lens: [u64; 16];
+    argc: u64;
+}
+
+public data ParseU64Result [copy] {
+    ok: bool;
+    value: u64;
+}
+
+public data ParseIdResult [copy] {
+    ok: bool;
+    id: [u8; 16];
+}
+
+public machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        _ -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            _ -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine is_space(b: u8) -> bool reaches none {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+public machine tokenize_cmdline(raw: @[u8], raw_len: u64, out: @mutable Argv)
+reaches none
+requires raw_len <= raw.length && raw_len <= 4096
+terminates? {
+    out.buf_len = 0;
+    out.argc = 0;
+    skip_ws(raw, raw_len, 0, 0, out);
+
+    machine skip_ws(raw: @[u8], raw_len: u64, pos: u64, tok_idx: u64, out: @mutable Argv)
+    requires raw_len <= raw.length && raw_len <= 4096 && pos <= raw_len
+    terminates? {
+        transition pos < raw_len {
+            true -> check_ws(raw, raw_len, pos, tok_idx, out),
+            _ -> {}
+        }
+    }
+
+    machine check_ws(raw: @[u8], raw_len: u64, pos: u64, tok_idx: u64, out: @mutable Argv)
+    requires raw_len <= raw.length && raw_len <= 4096 && pos < raw_len
+    terminates? {
+        transition is_space(raw[pos]) {
+            true -> skip_ws(raw, raw_len, pos + 1, tok_idx, out),
+            _ -> start_tok(raw, raw_len, pos, tok_idx, out)
+        }
+    }
+
+    machine start_tok(raw: @[u8], raw_len: u64, pos: u64, tok_idx: u64, out: @mutable Argv)
+    requires raw_len <= raw.length && raw_len <= 4096 && pos < raw_len
+    terminates? {
+        let start_off: u64 = out.buf_len;
+        let keep: bool = tok_idx > 0 && out.argc < MAX_ARGS;
+        scan_tok(raw, raw_len, pos, tok_idx, false, keep, start_off, out);
+    }
+
+    machine scan_tok(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        tok_idx: u64,
+        in_quote: bool,
+        keep: bool,
+        start_off: u64,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos <= raw_len
+    terminates? {
+        transition pos < raw_len {
+            true -> step_tok(raw, raw_len, pos, tok_idx, in_quote, keep, start_off, out),
+            _ -> finish_tok(raw, raw_len, pos, tok_idx, keep, start_off, out)
+        }
+    }
+
+    machine step_tok(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        tok_idx: u64,
+        in_quote: bool,
+        keep: bool,
+        start_off: u64,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos < raw_len
+    terminates? {
+        let ch: u8 = raw[pos];
+        transition {
+            ch == 34 -> scan_tok(raw, raw_len, pos + 1, tok_idx, !in_quote, keep, start_off, out),
+            !in_quote && is_space(ch) -> finish_tok(raw, raw_len, pos, tok_idx, keep, start_off, out),
+            _ -> push_char(raw, raw_len, pos, tok_idx, in_quote, keep, start_off, ch, out)
+        }
+    }
+
+    machine push_char(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        tok_idx: u64,
+        in_quote: bool,
+        keep: bool,
+        start_off: u64,
+        ch: u8,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos < raw_len
+    terminates? {
+        transition keep && out.buf_len < MAX_ARG_BUF {
+            true -> write_char(raw, raw_len, pos, tok_idx, in_quote, keep, start_off, ch, out),
+            _ -> scan_tok(raw, raw_len, pos + 1, tok_idx, in_quote, keep, start_off, out)
+        }
+    }
+
+    machine write_char(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        tok_idx: u64,
+        in_quote: bool,
+        keep: bool,
+        start_off: u64,
+        ch: u8,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos < raw_len && out.buf_len < MAX_ARG_BUF
+    terminates? {
+        let dst: u64 = out.buf_len;
+        out.buf[dst] = ch;
+        out.buf_len = dst + 1;
+        scan_tok(raw, raw_len, pos + 1, tok_idx, in_quote, keep, start_off, out);
+    }
+
+    machine finish_tok(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        tok_idx: u64,
+        keep: bool,
+        start_off: u64,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos <= raw_len
+    terminates? {
+        let next_tok: u64 = match tok_idx < 4096 { true -> tok_idx + 1, _ -> 4096 };
+        transition keep && out.argc < MAX_ARGS && out.buf_len >= start_off {
+            true -> record_tok(raw, raw_len, pos, next_tok, start_off, out),
+            _ -> skip_ws(raw, raw_len, pos, next_tok, out)
+        }
+    }
+
+    machine record_tok(
+        raw: @[u8],
+        raw_len: u64,
+        pos: u64,
+        next_tok: u64,
+        start_off: u64,
+        out: @mutable Argv
+    )
+    requires raw_len <= raw.length && raw_len <= 4096 && pos <= raw_len && out.argc < MAX_ARGS && out.buf_len >= start_off
+    terminates? {
+        let idx: u64 = out.argc;
+        out.starts[idx] = start_off;
+        out.lens[idx] = out.buf_len - start_off;
+        out.argc = idx + 1;
+        skip_ws(raw, raw_len, pos, next_tok, out);
+    }
+}
+
+public machine read_os_argv(out: @mutable Argv)
+reaches |process_auth|::ProcessArguments
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    tokenize_cmdline(@raw[..], n, out);
+}
+
+public machine parse_u64_dec(s: @[u8]) -> ParseU64Result
+reaches none
+terminates? {
+    transition s.length > 0 && s.length <= 20 {
+        true -> walk(s, 0, 0),
+        _ -> ParseU64Result { ok: false, value: 0 }
+    }
+    machine walk(s: @[u8], i: u64, acc: u64) -> ParseU64Result
+    requires i <= s.length
+    reaches none
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i, acc),
+            _ -> ParseU64Result { ok: true, value: acc }
+        }
+    }
+    machine step(s: @[u8], i: u64, acc: u64) -> ParseU64Result
+    requires i < s.length
+    reaches none
+    terminates? {
+        let b: u8 = s[i];
+        transition b >= 48 && b <= 57 {
+            true -> mul_add(s, i, acc, (b - 48) as u64),
+            _ -> ParseU64Result { ok: false, value: 0 }
+        }
+    }
+    machine mul_add(s: @[u8], i: u64, acc: u64, d: u64) -> ParseU64Result
+    requires i < s.length && d <= 9
+    reaches none
+    terminates? {
+        // Guard u64 overflow: acc * 10 + d <= 18446744073709551615
+        transition acc < 1844674407370955161u64 || (acc == 1844674407370955161u64 && d <= 5u64) {
+            true -> walk(s, i + 1, acc * 10u64 + d),
+            _ -> ParseU64Result { ok: false, value: 0 }
+        }
+    }
+}
+
+machine hex_nibble(b: u8) -> u8 reaches none {
+    transition {
+        b >= 48 && b <= 57 -> (b - 48),
+        b >= 97 && b <= 102 -> (b - 87),
+        b >= 65 && b <= 70 -> (b - 55),
+        _ -> (255)
+    }
+}
+
+// Parse 1..32 hex characters as a big-endian 128-bit volume ID (matching
+// `u128::from_str_radix(s, 16)?.to_be_bytes()`). Rejects empty, >32 chars,
+// non-hex characters, or an all-zero ID.
+public machine parse_volume_id_hex(s: @[u8]) -> ParseIdResult
+reaches none
+terminates? {
+    mutable id: [u8; 16];
+    let ok: bool = match s.length >= 1 && s.length <= 32 {
+        true -> walk(s, 0, 32 - s.length, @mutable id, false),
+        _ -> false
+    };
+    ParseIdResult { ok: ok, id: id }
+    machine walk(s: @[u8], i: u64, pad_nibbles: u64, id: @mutable [u8; 16], any_nonzero: bool) -> bool
+    requires s.length >= 1 && s.length <= 32 && i <= s.length && pad_nibbles == 32 - s.length
+    reaches none
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i, pad_nibbles, id, any_nonzero),
+            _ -> any_nonzero
+        }
+    }
+    machine step(s: @[u8], i: u64, pad_nibbles: u64, id: @mutable [u8; 16], any_nonzero: bool) -> bool
+    requires s.length >= 1 && s.length <= 32 && i < s.length && pad_nibbles == 32 - s.length
+    reaches none
+    terminates? {
+        let nib: u8 = hex_nibble(s[i]);
+        transition nib < 16 {
+            true -> place(s, i, pad_nibbles, id, any_nonzero || nib != 0, nib),
+            _ -> false
+        }
+    }
+    machine place(s: @[u8], i: u64, pad_nibbles: u64, id: @mutable [u8; 16], any_nonzero: bool, nib: u8) -> bool
+    requires s.length >= 1 && s.length <= 32 && i < s.length && pad_nibbles == 32 - s.length && nib < 16
+    reaches none
+    terminates? {
+        let nib_pos: u64 = pad_nibbles + i;
+        let byte_idx: u64 = nib_pos >> 1u64;
+        let is_high: bool = (nib_pos & 1u64) == 0u64;
+        transition byte_idx < 16 {
+            true -> store_nib(s, i, pad_nibbles, id, any_nonzero, byte_idx, is_high, nib),
+            _ -> false
+        }
+    }
+    machine store_nib(
+        s: @[u8],
+        i: u64,
+        pad_nibbles: u64,
+        id: @mutable [u8; 16],
+        any_nonzero: bool,
+        byte_idx: u64,
+        is_high: bool,
+        nib: u8
+    ) -> bool
+    requires s.length >= 1 && s.length <= 32 && i < s.length && pad_nibbles == 32 - s.length && byte_idx < 16 && nib < 16
+    reaches none
+    terminates? {
+        let shift_val: u8 = match is_high { true -> (nib << 4u8), _ -> nib };
+        id[byte_idx] = id[byte_idx] | shift_val;
+        walk(s, i + 1, pad_nibbles, id, any_nonzero)
+    }
+}
+
+public machine write_u64_dec(value: u64)
+reaches |process_auth|::StandardOutput
+terminates? {
+    mutable buf: [u8; 24];
+    match value == 0 {
+        true -> write_zero(),
+        _ -> format(value, @mutable buf, 24)
+    };
+    machine write_zero() reaches |process_auth|::StandardOutput terminates? {
+        |console|::Console::write("0");
+    }
+    machine format(v: u64, buf: @mutable [u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        transition v > 0 && pos > 0 {
+            true -> step(v, buf, pos),
+            _ -> emit(buf, pos)
+        }
+    }
+    machine step(v: u64, buf: @mutable [u8; 24], pos: u64)
+    requires pos > 0 && pos <= 24
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        let next_pos: u64 = pos - 1;
+        buf[next_pos] = ((v % 10) + 48) as u8;
+        format(v / 10, buf, next_pos);
+    }
+    machine emit(buf: @[u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write(@buf[pos..24]);
+    }
+}
+
+machine hex_digit(n: u8) -> u8
+requires n < 16
+reaches none {
+    transition n < 10 {
+        true -> (n + 48),
+        _ -> (n + 87)
+    }
+}
+
+public machine write_hex16(id: @[u8; 16])
+reaches |process_auth|::StandardOutput {
+    mutable out: [u8; 32];
+    fill(id, @mutable out, 0u64);
+    |console|::Console::write(@out[..]);
+
+    machine fill(id: @[u8; 16], out: @mutable [u8; 32], i: u64)
+    requires i <= 16u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+        transition i < 16u64 {
+            true -> step(id, out, i),
+            _ -> done()
+        }
+    }
+    machine step(id: @[u8; 16], out: @mutable [u8; 32], i: u64)
+    requires i < 16u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+        let b: u8 = id[i];
+        out[i * 2u64] = hex_digit((b >> 4u8) & 15u8);
+        out[i * 2u64 + 1u64] = hex_digit(b & 15u8);
+        fill(id, out, i + 1u64);
+    }
+    machine done() reaches none {}
+}

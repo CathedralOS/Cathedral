@@ -11,6 +11,7 @@ import database_image
 import desktop_test
 import disk_image
 import run as harness
+import volume_cli
 
 
 def exercise(output, click, key, scan, width, height, reboot):
@@ -69,7 +70,7 @@ def run(source):
                     'Cathedral desktop: ready; choose a user',
                     lambda stream,out,serial:desktop_test.desktop(stream,out,serial,True,user_check=exercise))
         shutil.copyfile(output/'serial.log',output/f'boot-{boot+1}-serial.log')
-    subprocess.run([str(oracle),'engines','volume','verify-unchanged',str(full),str(image),str(database_image.OFFSET),str(database_image.VOLUME_BYTES)],check=True)
+    volume_cli.verify_unchanged(full, image, database_image.OFFSET, database_image.VOLUME_BYTES)
     assert source.read_bytes()==before
     print(f'PASS: full-store desktop and cold reopen, exact records preserved; artifacts: {output}')
 

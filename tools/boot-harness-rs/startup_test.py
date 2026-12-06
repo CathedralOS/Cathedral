@@ -17,6 +17,7 @@ import pointer_test
 import probe_programs
 import program_build
 import run as harness
+import volume_cli
 
 
 def exercise(stream, output, serial, mode):
@@ -160,8 +161,7 @@ def run(source):
                     'Cathedral desktop: ready; choose a user',
                     lambda stream, folder, serial: exercise(stream, folder, serial, mode))
         if mode != 'transient':
-            subprocess.run([str(oracle), 'engines', 'volume', 'verify-unchanged', str(before), str(image),
-                            str(database_image.OFFSET), str(database_image.VOLUME_BYTES)], check=True)
+            volume_cli.verify_unchanged(before, image, database_image.OFFSET, database_image.VOLUME_BYTES)
     assert source.read_bytes() == source_before, 'source fixture changed'
     (output / 'result.json').write_text(json.dumps({'source': str(source), 'cases': 5, 'passed': True}), encoding='utf-8')
     print(f'PASS: root startup recovery, preserved data and successful manual retry; {output}')

@@ -1,0 +1,1005 @@
+// Streaming CoW B+tree verifier and lockstep record comparator directly over
+// positional 4-KiB file reads (`io.omg`) and `cathedral_storage_engine_format`.
+
+use {omega}/language/core/filesystem_authority.omg as authority;
+use {system}/filesystem.omg as fs;
+use {eng}/branch.omg as branch;
+use {eng}/leaf.omg as leaf;
+use {eng}/overflow.omg as overflow;
+use {eng}/page.omg as page;
+use {eng}/superblock.omg as superblock;
+use io.omg as io;
+
+const MAX_DEPTH: u64 = 4u64;
+const MAX_OV_STEPS: u64 = 16u64;
+
+public data Cursor {
+    depth: u64;
+    branch_pages: [u64; 4];
+    branch_slots: [u64; 4];
+    branch_counts: [u64; 4];
+    leaf_page: [u8; 4096];
+    leaf_count: u64;
+    leaf_used: u64;
+    leaf_off: u64;
+    leaf_idx: u64;
+    done: bool;
+}
+
+public data NextOutcome [copy] {
+    case Record(val_len: u64);
+    case Exhausted;
+    case Corrupt;
+}
+
+machine read_engine_page(
+    file: |fs|::File,
+    data_offset: u64,
+    page_count: u64,
+    page_idx: u64,
+    out: @mutable [u8; 4096]
+) -> bool
+requires page_count <= |superblock|::MAX_PAGES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    transition page_idx >= 2u64 && page_idx < page_count && data_offset <= 0x3fffffffffffffffu64 {
+        true -> blocks? |io|::read_page_at(file, data_offset + page_idx * 4096u64, out),
+        _ -> false
+    }
+}
+
+machine descend_leftmost(
+    file: |fs|::File,
+    data_offset: u64,
+    page_count: u64,
+    page_idx: u64,
+    cur: @mutable Cursor
+) -> bool
+requires page_count <= |superblock|::MAX_PAGES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    let ok: bool = blocks? read_engine_page(file, data_offset, page_count, page_idx, @mutable cur.leaf_page);
+    transition ok {
+        true -> blocks? inspect_node(file, data_offset, page_count, page_idx, cur),
+        _ -> false
+    }
+
+    machine inspect_node(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        page_idx: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let kind: u64 = |page|::get_u64_le(@cur.leaf_page, 0u64);
+        transition {
+            kind == |page|::KIND_LEAF -> open_leaf(page_count, cur),
+            kind == |page|::KIND_BRANCH -> blocks? push_branch(file, data_offset, page_count, page_idx, cur),
+            _ -> false
+        }
+    }
+
+    machine open_leaf(page_count: u64, cur: @mutable Cursor) -> bool
+    requires page_count <= |superblock|::MAX_PAGES
+    reaches none {
+        transition |leaf|::leaf_validate(@cur.leaf_page, page_count) {
+            |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } -> set_leaf(cur, entry_count, used_bytes),
+            _ -> false
+        }
+    }
+
+    machine set_leaf(cur: @mutable Cursor, count: u64, used: u64) -> bool reaches none {
+        cur.leaf_count = count;
+        cur.leaf_used = used;
+        cur.leaf_off = |leaf|::LEAF_HEADER_BYTES;
+        cur.leaf_idx = 0u64;
+        cur.done = false;
+        true
+    }
+
+    machine push_branch(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        page_idx: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let val: |branch|::BranchValidateOutcome = |branch|::branch_validate(@cur.leaf_page, page_count);
+        transition val {
+            |branch|::BranchValidateOutcome::Valid { key_count } -> blocks? descend_child0(file, data_offset, page_count, page_idx, key_count, cur),
+            _ -> false
+        }
+    }
+
+    machine descend_child0(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        page_idx: u64,
+        key_count: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let d: u64 = cur.depth;
+        transition d < MAX_DEPTH && key_count >= 1u64 && key_count <= |branch|::MAX_BRANCH_KEYS {
+            true -> blocks? record_and_go(file, data_offset, page_count, page_idx, key_count, d, cur),
+            _ -> false
+        }
+    }
+
+    machine record_and_go(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        page_idx: u64,
+        key_count: u64,
+        d: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && d < MAX_DEPTH && key_count >= 1u64 && key_count <= |branch|::MAX_BRANCH_KEYS
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let child0: u64 = |branch|::branch_child_at(@cur.leaf_page, 0u64);
+        cur.branch_pages[d] = page_idx;
+        cur.branch_slots[d] = 0u64;
+        cur.branch_counts[d] = key_count;
+        cur.depth = d + 1u64;
+        blocks? descend_leftmost(file, data_offset, page_count, child0, cur)
+    }
+}
+
+public machine cursor_open(
+    file: |fs|::File,
+    data_offset: u64,
+    page_count: u64,
+    root_page: u64,
+    cur: @mutable Cursor
+) -> bool
+requires page_count <= |superblock|::MAX_PAGES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    cur.depth = 0u64;
+    cur.leaf_count = 0u64;
+    cur.leaf_used = 0u64;
+    cur.leaf_off = |leaf|::LEAF_HEADER_BYTES;
+    cur.leaf_idx = 0u64;
+    cur.done = true;
+    transition root_page == 0u64 {
+        true -> true,
+        _ -> blocks? descend_leftmost(file, data_offset, page_count, root_page, cur)
+    }
+}
+
+machine advance_leaf(
+    file: |fs|::File,
+    data_offset: u64,
+    page_count: u64,
+    cur: @mutable Cursor
+) -> bool
+requires page_count <= |superblock|::MAX_PAGES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    transition cur.depth == 0u64 {
+        true -> finish_done(cur),
+        _ -> blocks? climb(file, data_offset, page_count, cur)
+    }
+
+    machine finish_done(cur: @mutable Cursor) -> bool reaches none {
+        cur.done = true;
+        true
+    }
+
+    machine climb(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && cur.depth > 0u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let top: u64 = cur.depth - 1u64;
+        transition top < MAX_DEPTH {
+            true -> blocks? check_top(file, data_offset, page_count, top, cur),
+            _ -> false
+        }
+    }
+
+    machine check_top(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        top: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && top < MAX_DEPTH
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let slot: u64 = cur.branch_slots[top];
+        let kcnt: u64 = cur.branch_counts[top];
+        transition slot < kcnt && kcnt <= |branch|::MAX_BRANCH_KEYS {
+            true -> blocks? step_sibling(file, data_offset, page_count, top, slot + 1u64, cur),
+            _ -> blocks? pop_level(file, data_offset, page_count, top, cur)
+        }
+    }
+
+    machine pop_level(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        top: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && top < MAX_DEPTH
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        cur.depth = top;
+        blocks? advance_leaf(file, data_offset, page_count, cur)
+    }
+
+    machine step_sibling(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        top: u64,
+        next_slot: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && top < MAX_DEPTH && next_slot <= |branch|::MAX_BRANCH_KEYS
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let bpage: u64 = cur.branch_pages[top];
+        let ok: bool = blocks? read_engine_page(file, data_offset, page_count, bpage, @mutable cur.leaf_page);
+        transition ok {
+            true -> blocks? verify_and_enter(file, data_offset, page_count, top, next_slot, cur),
+            _ -> false
+        }
+    }
+
+    machine verify_and_enter(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        top: u64,
+        next_slot: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && top < MAX_DEPTH && next_slot <= |branch|::MAX_BRANCH_KEYS
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition |branch|::branch_validate(@cur.leaf_page, page_count) {
+            |branch|::BranchValidateOutcome::Valid { key_count } -> blocks? enter_slot(file, data_offset, page_count, top, next_slot, key_count, cur),
+            _ -> false
+        }
+    }
+
+    machine enter_slot(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        top: u64,
+        next_slot: u64,
+        key_count: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && top < MAX_DEPTH && next_slot <= |branch|::MAX_BRANCH_KEYS
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition next_slot <= key_count {
+            true -> blocks? go_child(file, data_offset, page_count, top, next_slot, cur),
+            _ -> false
+        }
+    }
+
+    machine go_child(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        top: u64,
+        next_slot: u64,
+        cur: @mutable Cursor
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && top < MAX_DEPTH && next_slot <= |branch|::MAX_BRANCH_KEYS
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        cur.branch_slots[top] = next_slot;
+        let child: u64 = |branch|::branch_child_at(@cur.leaf_page, next_slot);
+        blocks? descend_leftmost(file, data_offset, page_count, child, cur)
+    }
+}
+
+machine read_overflow_chain(
+    file: |fs|::File,
+    data_offset: u64,
+    page_count: u64,
+    first_page: u64,
+    expected_len: u64,
+    out_val: @mutable [u8; 32768]
+) -> bool
+requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    mutable ov_buf: [u8; 4096];
+    blocks? walk(file, data_offset, page_count, first_page, 0u64, expected_len, 0u64, @mutable ov_buf, out_val)
+
+    machine walk(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        pidx: u64,
+        written: u64,
+        expected_len: u64,
+        steps: u64,
+        ov_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES && written <= expected_len
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition {
+            pidx == 0u64 -> (written == expected_len),
+            steps >= MAX_OV_STEPS -> false,
+            _ -> blocks? read_one(file, data_offset, page_count, pidx, written, expected_len, steps, ov_buf, out_val)
+        }
+    }
+
+    machine read_one(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        pidx: u64,
+        written: u64,
+        expected_len: u64,
+        steps: u64,
+        ov_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES && written <= expected_len && steps < MAX_OV_STEPS
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let ok: bool = blocks? read_engine_page(file, data_offset, page_count, pidx, ov_buf);
+        transition ok {
+            true -> blocks? validate_one(file, data_offset, page_count, written, expected_len, steps, ov_buf, out_val),
+            _ -> false
+        }
+    }
+
+    machine validate_one(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        written: u64,
+        expected_len: u64,
+        steps: u64,
+        ov_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES && written <= expected_len && steps < MAX_OV_STEPS
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition |overflow|::overflow_validate(ov_buf, page_count) {
+            |overflow|::OverflowValidateOutcome::Valid { meta } -> blocks? copy_one(file, data_offset, page_count, meta, written, expected_len, steps, ov_buf, out_val),
+            _ -> false
+        }
+    }
+
+    machine copy_one(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        meta: |overflow|::OverflowMeta,
+        written: u64,
+        expected_len: u64,
+        steps: u64,
+        ov_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES && written <= expected_len && steps < MAX_OV_STEPS
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let clen: u64 = meta.chunk_len;
+        transition clen >= 1u64 && clen <= 4040u64 && written <= 32768u64 && clen <= expected_len - written && clen <= 32768u64 - written {
+            true -> blocks? do_copy(file, data_offset, page_count, meta.next_page, clen, written, expected_len, steps, ov_buf, out_val),
+            _ -> false
+        }
+    }
+
+    machine do_copy(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        next_page: u64,
+        clen: u64,
+        written: u64,
+        expected_len: u64,
+        steps: u64,
+        ov_buf: @mutable [u8; 4096],
+        out_val: @mutable [u8; 32768]
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES && expected_len <= |page|::MAX_VALUE_BYTES && written <= expected_len
+        && written <= 32768u64 && clen >= 1u64 && clen <= 4040u64 && clen <= expected_len - written && clen <= 32768u64 - written && steps < MAX_OV_STEPS
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        copy_chunk(ov_buf, out_val, written, clen);
+        blocks? walk(file, data_offset, page_count, next_page, written + clen, expected_len, steps + 1u64, ov_buf, out_val)
+    }
+
+    machine copy_chunk(ov_buf: @[u8; 4096], out_val: @mutable [u8; 32768], written: u64, clen: u64)
+    requires written <= 32768u64 && clen <= 4040u64 && clen <= 32768u64 - written
+    reaches none
+    terminates? {
+        step_c(ov_buf, out_val, written, clen, 0u64);
+        machine step_c(ov_buf: @[u8; 4096], out_val: @mutable [u8; 32768], written: u64, clen: u64, i: u64)
+        requires written <= 32768u64 && clen <= 4040u64 && clen <= 32768u64 - written && i <= clen
+        reaches none
+        terminates? {
+            transition i < clen {
+                true -> put_b(ov_buf, out_val, written, clen, i),
+                _ -> {}
+            }
+        }
+        machine put_b(ov_buf: @[u8; 4096], out_val: @mutable [u8; 32768], written: u64, clen: u64, i: u64)
+        requires written <= 32768u64 && clen <= 4040u64 && clen <= 32768u64 - written && i < clen
+        reaches none
+        terminates? {
+            out_val[written + i] = ov_buf[|overflow|::OVERFLOW_HEADER_BYTES + i];
+            step_c(ov_buf, out_val, written, clen, i + 1u64);
+        }
+    }
+}
+
+public machine cursor_next(
+    file: |fs|::File,
+    data_offset: u64,
+    page_count: u64,
+    cur: @mutable Cursor,
+    out_key: @mutable |page|::KeyBuf,
+    out_val: @mutable [u8; 32768]
+) -> NextOutcome
+requires page_count <= |superblock|::MAX_PAGES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    transition cur.done {
+        true -> NextOutcome::Exhausted,
+        _ -> blocks? read_current(file, data_offset, page_count, cur, out_key, out_val)
+    }
+
+    machine read_current(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        cur: @mutable Cursor,
+        out_key: @mutable |page|::KeyBuf,
+        out_val: @mutable [u8; 32768]
+    ) -> NextOutcome
+    requires page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let off: u64 = cur.leaf_off;
+        let used: u64 = cur.leaf_used;
+        let idx: u64 = cur.leaf_idx;
+        let cnt: u64 = cur.leaf_count;
+        transition idx < cnt && used <= |page|::PAGE_USABLE && off >= |leaf|::LEAF_HEADER_BYTES && off <= used && used - off >= 4u64 {
+            true -> blocks? decode_entry(file, data_offset, page_count, cur, off, used, idx, cnt, out_key, out_val),
+            _ -> NextOutcome::Corrupt
+        }
+    }
+
+    machine decode_entry(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        cur: @mutable Cursor,
+        off: u64,
+        used: u64,
+        idx: u64,
+        cnt: u64,
+        out_key: @mutable |page|::KeyBuf,
+        out_val: @mutable [u8; 32768]
+    ) -> NextOutcome
+    requires page_count <= |superblock|::MAX_PAGES && idx < cnt && used <= |page|::PAGE_USABLE && off >= |leaf|::LEAF_HEADER_BYTES && off <= used && used - off >= 4u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let klen: u64 = cur.leaf_page[off] as u64;
+        let flags: u8 = cur.leaf_page[off + 1u64];
+        let ilen: u64 = |page|::get_u16_le(@cur.leaf_page, off + 2u64) as u64;
+        transition klen <= |page|::MAX_KEY_BYTES && ilen <= |page|::INLINE_VALUE_LIMIT
+            && off + 4u64 + klen + ilen <= used && off + 4u64 + klen + ilen <= |page|::PAGE_USABLE {
+            true -> blocks? extract_kv(file, data_offset, page_count, cur, off, idx, cnt, klen, flags, ilen, out_key, out_val),
+            _ -> NextOutcome::Corrupt
+        }
+    }
+
+    machine extract_kv(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        cur: @mutable Cursor,
+        off: u64,
+        idx: u64,
+        cnt: u64,
+        klen: u64,
+        flags: u8,
+        ilen: u64,
+        out_key: @mutable |page|::KeyBuf,
+        out_val: @mutable [u8; 32768]
+    ) -> NextOutcome
+    requires page_count <= |superblock|::MAX_PAGES && idx < cnt && off >= |leaf|::LEAF_HEADER_BYTES && off <= |page|::PAGE_USABLE
+        && klen <= |page|::MAX_KEY_BYTES && ilen <= |page|::INLINE_VALUE_LIMIT
+        && off + 4u64 + klen + ilen <= |page|::PAGE_USABLE
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        out_key.len = klen;
+        |page|::copy_page_to_slice(@mutable out_key.bytes[..], 0u64, @cur.leaf_page, off + 4u64, klen);
+        let val_off: u64 = off + 4u64 + klen;
+        let next_off: u64 = val_off + ilen;
+        transition {
+            flags == |leaf|::ENTRY_FLAG_INLINE -> blocks? finish_inline(file, data_offset, page_count, cur, idx, cnt, val_off, ilen, next_off, out_val),
+            flags == |leaf|::ENTRY_FLAG_OVERFLOW && ilen == |leaf|::OVERFLOW_DESC_BYTES && val_off <= |page|::PAGE_USABLE - 16u64 -> blocks? finish_overflow(file, data_offset, page_count, cur, idx, cnt, val_off, next_off, out_val),
+            _ -> NextOutcome::Corrupt
+        }
+    }
+
+    machine finish_inline(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        cur: @mutable Cursor,
+        idx: u64,
+        cnt: u64,
+        val_off: u64,
+        ilen: u64,
+        next_off: u64,
+        out_val: @mutable [u8; 32768]
+    ) -> NextOutcome
+    requires page_count <= |superblock|::MAX_PAGES && idx < cnt && ilen <= |page|::INLINE_VALUE_LIMIT && val_off <= |page|::PAGE_USABLE && val_off + ilen <= |page|::PAGE_USABLE
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        |page|::copy_page_to_slice(@mutable out_val[..], 0u64, @cur.leaf_page, val_off, ilen);
+        blocks? step_cursor(file, data_offset, page_count, cur, idx, cnt, next_off, ilen)
+    }
+
+    machine finish_overflow(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        cur: @mutable Cursor,
+        idx: u64,
+        cnt: u64,
+        val_off: u64,
+        next_off: u64,
+        out_val: @mutable [u8; 32768]
+    ) -> NextOutcome
+    requires page_count <= |superblock|::MAX_PAGES && idx < cnt && val_off <= |page|::PAGE_USABLE - 16u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let total_len: u64 = |page|::get_u64_le(@cur.leaf_page, val_off);
+        let first_ov: u64 = |page|::get_u64_le(@cur.leaf_page, val_off + 8u64);
+        transition total_len > |page|::INLINE_VALUE_LIMIT && total_len <= |page|::MAX_VALUE_BYTES {
+            true -> blocks? read_ov_and_step(file, data_offset, page_count, cur, idx, cnt, next_off, first_ov, total_len, out_val),
+            _ -> NextOutcome::Corrupt
+        }
+    }
+
+    machine read_ov_and_step(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        cur: @mutable Cursor,
+        idx: u64,
+        cnt: u64,
+        next_off: u64,
+        first_ov: u64,
+        total_len: u64,
+        out_val: @mutable [u8; 32768]
+    ) -> NextOutcome
+    requires page_count <= |superblock|::MAX_PAGES && idx < cnt && total_len <= |page|::MAX_VALUE_BYTES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let ok: bool = blocks? read_overflow_chain(file, data_offset, page_count, first_ov, total_len, out_val);
+        transition ok {
+            true -> blocks? step_cursor(file, data_offset, page_count, cur, idx, cnt, next_off, total_len),
+            _ -> NextOutcome::Corrupt
+        }
+    }
+
+    machine step_cursor(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        cur: @mutable Cursor,
+        idx: u64,
+        cnt: u64,
+        next_off: u64,
+        val_len: u64
+    ) -> NextOutcome
+    requires page_count <= |superblock|::MAX_PAGES && idx < cnt
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let next_idx: u64 = idx + 1u64;
+        transition next_idx < cnt {
+            true -> keep_leaf(cur, next_idx, next_off, val_len),
+            _ -> blocks? move_next_leaf(file, data_offset, page_count, cur, val_len)
+        }
+    }
+
+    machine keep_leaf(cur: @mutable Cursor, next_idx: u64, next_off: u64, val_len: u64) -> NextOutcome reaches none {
+        cur.leaf_idx = next_idx;
+        cur.leaf_off = next_off;
+        NextOutcome::Record { val_len: val_len }
+    }
+
+    machine move_next_leaf(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        cur: @mutable Cursor,
+        val_len: u64
+    ) -> NextOutcome
+    requires page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let ok: bool = blocks? advance_leaf(file, data_offset, page_count, cur);
+        transition ok {
+            true -> NextOutcome::Record { val_len: val_len },
+            _ -> NextOutcome::Corrupt
+        }
+    }
+}
+
+machine val_bytes_eq(a: @[u8; 32768], b: @[u8; 32768], len: u64) -> bool
+requires len <= 32768u64
+reaches none
+terminates? {
+    walk(a, b, 0u64, len)
+    machine walk(a: @[u8; 32768], b: @[u8; 32768], i: u64, len: u64) -> bool
+    requires len <= 32768u64 && i <= len
+    reaches none
+    terminates? {
+        transition i < len {
+            true -> step(a, b, i, len),
+            _ -> true
+        }
+    }
+    machine step(a: @[u8; 32768], b: @[u8; 32768], i: u64, len: u64) -> bool
+    requires len <= 32768u64 && i < len
+    reaches none
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1u64, len),
+            _ -> false
+        }
+    }
+}
+
+machine key_gt(cur: @|page|::KeyBuf, prev: @|page|::KeyBuf) -> bool reaches none {
+    transition cur.len <= |page|::MAX_KEY_BYTES && prev.len <= |page|::MAX_KEY_BYTES {
+        true -> cmp(cur, prev),
+        _ -> false
+    }
+    machine cmp(cur: @|page|::KeyBuf, prev: @|page|::KeyBuf) -> bool
+    requires cur.len <= |page|::MAX_KEY_BYTES && prev.len <= |page|::MAX_KEY_BYTES
+    reaches none {
+        transition |page|::compare_slices(@cur.bytes[0..cur.len], @prev.bytes[0..prev.len]) {
+            |page|::Ordering::Greater -> true,
+            _ -> false
+        }
+    }
+}
+
+machine key_eq(a: @|page|::KeyBuf, b: @|page|::KeyBuf) -> bool reaches none {
+    transition a.len <= |page|::MAX_KEY_BYTES && b.len <= |page|::MAX_KEY_BYTES {
+        true -> cmp(a, b),
+        _ -> false
+    }
+    machine cmp(a: @|page|::KeyBuf, b: @|page|::KeyBuf) -> bool
+    requires a.len <= |page|::MAX_KEY_BYTES && b.len <= |page|::MAX_KEY_BYTES
+    reaches none {
+        transition |page|::compare_slices(@a.bytes[0..a.len], @b.bytes[0..b.len]) {
+            |page|::Ordering::Equal -> true,
+            _ -> false
+        }
+    }
+}
+
+// Walk every reachable page of the CoW B+tree, checking every BLAKE3 checksum,
+// strictly ascending key order, and exact `record_count`.
+public machine verify_all_records(
+    file: |fs|::File,
+    data_offset: u64,
+    sb: @|superblock|::Superblock
+) -> bool
+requires sb.page_count <= |superblock|::MAX_PAGES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    mutable cur: Cursor;
+    mutable key: |page|::KeyBuf = |page|::key_empty();
+    mutable prev: |page|::KeyBuf = |page|::key_empty();
+    mutable val: [u8; 32768];
+    let opened: bool = blocks? cursor_open(file, data_offset, sb.page_count, sb.root_page, @mutable cur);
+    let ok: bool = match opened {
+        true -> blocks? loop_walk(file, data_offset, sb.page_count, sb.record_count, 0u64, false, @mutable cur, @mutable key, @mutable prev, @mutable val),
+        _ -> false
+    };
+    ok
+
+    machine loop_walk(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        expected: u64,
+        seen: u64,
+        has_prev: bool,
+        cur: @mutable Cursor,
+        key: @mutable |page|::KeyBuf,
+        prev: @mutable |page|::KeyBuf,
+        val: @mutable [u8; 32768]
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let step: NextOutcome = blocks? cursor_next(file, data_offset, page_count, cur, key, val);
+        transition step {
+            NextOutcome::Exhausted -> (seen == expected),
+            NextOutcome::Corrupt -> false,
+            NextOutcome::Record { val_len } -> blocks? check_order(file, data_offset, page_count, expected, seen, has_prev, cur, key, prev, val)
+        }
+    }
+
+    machine check_order(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        expected: u64,
+        seen: u64,
+        has_prev: bool,
+        cur: @mutable Cursor,
+        key: @mutable |page|::KeyBuf,
+        prev: @mutable |page|::KeyBuf,
+        val: @mutable [u8; 32768]
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let ord_ok: bool = !has_prev || key_gt(key, prev);
+        transition ord_ok && seen < expected {
+            true -> blocks? save_and_next(file, data_offset, page_count, expected, seen + 1u64, cur, key, prev, val),
+            _ -> false
+        }
+    }
+
+    machine save_and_next(
+        file: |fs|::File,
+        data_offset: u64,
+        page_count: u64,
+        expected: u64,
+        next_seen: u64,
+        cur: @mutable Cursor,
+        key: @mutable |page|::KeyBuf,
+        prev: @mutable |page|::KeyBuf,
+        val: @mutable [u8; 32768]
+    ) -> bool
+    requires page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        prev.len = key.len;
+        copy_key_bytes(key, prev, 0u64);
+        blocks? loop_walk(file, data_offset, page_count, expected, next_seen, true, cur, key, prev, val)
+    }
+
+    machine copy_key_bytes(src: @|page|::KeyBuf, dst: @mutable |page|::KeyBuf, i: u64)
+    requires i <= 64u64
+    reaches none
+    terminates? {
+        transition i < 64u64 {
+            true -> step_k(src, dst, i),
+            _ -> {}
+        }
+        machine step_k(src: @|page|::KeyBuf, dst: @mutable |page|::KeyBuf, i: u64)
+        requires i < 64u64
+        reaches none
+        terminates? {
+            dst.bytes[i] = src.bytes[i];
+            copy_key_bytes(src, dst, i + 1u64);
+        }
+    }
+}
+
+// Lockstep logical comparison of every sorted (key, value) record in two CoW B+trees.
+public machine compare_all_records(
+    file_a: |fs|::File,
+    file_b: |fs|::File,
+    data_offset: u64,
+    sb_a: @|superblock|::Superblock,
+    sb_b: @|superblock|::Superblock
+) -> bool
+requires sb_a.page_count <= |superblock|::MAX_PAGES && sb_b.page_count <= |superblock|::MAX_PAGES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    transition sb_a.record_count == sb_b.record_count {
+        true -> blocks? run_both(file_a, file_b, data_offset, sb_a, sb_b),
+        _ -> false
+    }
+
+    machine run_both(
+        file_a: |fs|::File,
+        file_b: |fs|::File,
+        data_offset: u64,
+        sb_a: @|superblock|::Superblock,
+        sb_b: @|superblock|::Superblock
+    ) -> bool
+    requires sb_a.page_count <= |superblock|::MAX_PAGES && sb_b.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable cur_a: Cursor;
+        mutable cur_b: Cursor;
+        mutable key_a: |page|::KeyBuf = |page|::key_empty();
+        mutable key_b: |page|::KeyBuf = |page|::key_empty();
+        mutable val_a: [u8; 32768];
+        mutable val_b: [u8; 32768];
+        let oa: bool = blocks? cursor_open(file_a, data_offset, sb_a.page_count, sb_a.root_page, @mutable cur_a);
+        let ob: bool = blocks? cursor_open(file_b, data_offset, sb_b.page_count, sb_b.root_page, @mutable cur_b);
+        let ok: bool = match oa && ob {
+            true -> blocks? loop_cmp(
+                file_a, file_b, data_offset, sb_a.page_count, sb_b.page_count, sb_a.record_count, 0u64,
+                @mutable cur_a, @mutable cur_b, @mutable key_a, @mutable key_b, @mutable val_a, @mutable val_b
+            ),
+            _ -> false
+        };
+        ok
+    }
+
+    machine loop_cmp(
+        file_a: |fs|::File,
+        file_b: |fs|::File,
+        data_offset: u64,
+        pages_a: u64,
+        pages_b: u64,
+        expected: u64,
+        seen: u64,
+        cur_a: @mutable Cursor,
+        cur_b: @mutable Cursor,
+        key_a: @mutable |page|::KeyBuf,
+        key_b: @mutable |page|::KeyBuf,
+        val_a: @mutable [u8; 32768],
+        val_b: @mutable [u8; 32768]
+    ) -> bool
+    requires pages_a <= |superblock|::MAX_PAGES && pages_b <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let ra: NextOutcome = blocks? cursor_next(file_a, data_offset, pages_a, cur_a, key_a, val_a);
+        let rb: NextOutcome = blocks? cursor_next(file_b, data_offset, pages_b, cur_b, key_b, val_b);
+        transition ra {
+            NextOutcome::Exhausted -> check_both_done(rb, seen, expected),
+            NextOutcome::Corrupt -> false,
+            NextOutcome::Record { val_len as la } -> blocks? match_b(
+                file_a, file_b, data_offset, pages_a, pages_b, expected, seen, la, rb,
+                cur_a, cur_b, key_a, key_b, val_a, val_b
+            )
+        }
+    }
+
+    machine check_both_done(rb: NextOutcome, seen: u64, expected: u64) -> bool reaches none {
+        transition rb {
+            NextOutcome::Exhausted -> (seen == expected),
+            _ -> false
+        }
+    }
+
+    machine match_b(
+        file_a: |fs|::File,
+        file_b: |fs|::File,
+        data_offset: u64,
+        pages_a: u64,
+        pages_b: u64,
+        expected: u64,
+        seen: u64,
+        la: u64,
+        rb: NextOutcome,
+        cur_a: @mutable Cursor,
+        cur_b: @mutable Cursor,
+        key_a: @mutable |page|::KeyBuf,
+        key_b: @mutable |page|::KeyBuf,
+        val_a: @mutable [u8; 32768],
+        val_b: @mutable [u8; 32768]
+    ) -> bool
+    requires pages_a <= |superblock|::MAX_PAGES && pages_b <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition rb {
+            NextOutcome::Record { val_len as lb } -> blocks? check_eq(
+                file_a, file_b, data_offset, pages_a, pages_b, expected, seen, la, lb,
+                cur_a, cur_b, key_a, key_b, val_a, val_b
+            ),
+            _ -> false
+        }
+    }
+
+    machine check_eq(
+        file_a: |fs|::File,
+        file_b: |fs|::File,
+        data_offset: u64,
+        pages_a: u64,
+        pages_b: u64,
+        expected: u64,
+        seen: u64,
+        la: u64,
+        lb: u64,
+        cur_a: @mutable Cursor,
+        cur_b: @mutable Cursor,
+        key_a: @mutable |page|::KeyBuf,
+        key_b: @mutable |page|::KeyBuf,
+        val_a: @mutable [u8; 32768],
+        val_b: @mutable [u8; 32768]
+    ) -> bool
+    requires pages_a <= |superblock|::MAX_PAGES && pages_b <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let same: bool = la == lb && la <= 32768u64 && seen < expected
+            && key_eq(key_a, key_b)
+            && check_vals(val_a, val_b, la);
+        transition same {
+            true -> blocks? loop_cmp(
+                file_a, file_b, data_offset, pages_a, pages_b, expected, seen + 1u64,
+                cur_a, cur_b, key_a, key_b, val_a, val_b
+            ),
+            _ -> false
+        }
+    }
+
+    machine check_vals(a: @[u8; 32768], b: @[u8; 32768], len: u64) -> bool
+    reaches none
+    terminates? {
+        transition len <= 32768u64 {
+            true -> val_bytes_eq(a, b, len),
+            _ -> false
+        }
+    }
+}
