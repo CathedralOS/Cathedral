@@ -118,9 +118,7 @@ def prepare(path, programs=(), label_migration=None, app_close=False, realm_prog
         if previous_bytes in (LEGACY_VOLUME_BYTES, 8 * 1024 * 1024, 16 * 1024 * 1024):
             # Preserve all records/identity and move the trailing guard. The host
             # locks, backs up and cold-verifies this explicit offline growth.
-            executable = oracle()
-            subprocess.run([str(executable), 'engines', 'volume', 'grow', str(path),
-                            str(OFFSET), str(previous_bytes), str(VOLUME_BYTES)], check=True)
+            volume_cli.grow(path, OFFSET, previous_bytes, VOLUME_BYTES)
         if path.stat().st_size != IMAGE_BYTES:
             raise RuntimeError(f'Unexpected database image size; refusing to replace {path}')
     else:

@@ -50,13 +50,14 @@ class DatabaseImageTests(unittest.TestCase):
                 import json
                 receipt = json.dumps([[0, hashlib.sha256(b'app').hexdigest()]])
                 path.with_name(path.name + '.programs').write_text(receipt)
-                def grow(command, **kwargs):
-                    self.assertEqual(command[3], 'grow')
-                    self.assertEqual(command[6:8], [str(old_bytes), str(database_image.VOLUME_BYTES)])
+                def grow(target_path, offset, old_size, new_size):
+                    self.assertEqual(target_path, path)
+                    self.assertEqual(offset, database_image.OFFSET)
+                    self.assertEqual((old_size, new_size), (old_bytes, database_image.VOLUME_BYTES))
                     path.write_bytes(bytes(database_image.IMAGE_BYTES))
-                with patch.object(database_image, 'oracle', return_value=Path(directory) / 'oracle.exe'), patch.object(database_image.subprocess, 'run', side_effect=grow) as run:
+                with patch.object(database_image.volume_cli, 'grow', side_effect=grow) as run_grow:
                     database_image.prepare(path, [(0, program)])
-                    self.assertEqual(run.call_count, 1)
+                    self.assertEqual(run_grow.call_count, 1)
                 self.assertEqual(path.with_name(path.name + '.programs').read_text(), receipt)
 
     def test_failed_growth_keeps_original_image_and_receipt(self):
@@ -66,8 +67,8 @@ class DatabaseImageTests(unittest.TestCase):
             path.write_bytes(original)
             sidecar = path.with_name(path.name + '.programs')
             sidecar.write_text('[]')
-            with patch.object(database_image, 'oracle', return_value=Path(directory) / 'oracle.exe'), patch.object(database_image.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'grow')):
-                with self.assertRaises(subprocess.CalledProcessError):
+            with patch.object(database_image.volume_cli, 'grow', side_effect=RuntimeError('grow failed')):
+                with self.assertRaises(RuntimeError):
                     database_image.prepare(path)
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(sidecar.read_text(), '[]')

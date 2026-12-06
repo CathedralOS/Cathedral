@@ -4,11 +4,20 @@
 //   volume-cli format-cow <NEW_IMAGE> <BYTES> <ID_HEX>
 //   volume-cli inspect <IMAGE> <OFFSET> <BYTES>
 //   volume-cli open <IMAGE> <OFFSET> <BYTES>
+//   volume-cli compact <IMAGE> <OFFSET> <BYTES>
+//   volume-cli grow <IMAGE> <OFFSET> <OLD_BYTES> <NEW_BYTES>
 //   volume-cli verify-unchanged <BEFORE> <AFTER> <OFFSET> <BYTES>
+//   volume-cli verify-guest <IMAGE> <OFFSET> <BYTES> <REVISION>
+//   volume-cli verify-objects <IMAGE> <OFFSET> <BYTES> <REVISION>
+//   volume-cli verify-retention <IMAGE> <OFFSET> <BYTES> <REVISION>
+//   volume-cli verify-colors <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
+//   volume-cli verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 
 use cli.omg as cli;
 use io.omg as io;
+use pack.omg as pack;
 use tree.omg as tree;
+use verify.omg as verify;
 use {omega}/language/core/byte_observation/byte_observation.omg as bytes;
 use {omega}/language/core/filesystem_authority.omg as authority;
 use {omega}/language/core/process_authority.omg as process_auth;
@@ -681,7 +690,8 @@ reaches |process_auth|::StandardOutput
         av.argc == 1 -> blocks? dispatch_one(av),
         av.argc == 4 -> blocks? dispatch_four(av),
         av.argc == 5 -> blocks? dispatch_five(av),
-        _ -> fail("usage: volume-cli --self-test | format-cow NEW_IMAGE BYTES ID_HEX | inspect IMAGE OFFSET BYTES | open IMAGE OFFSET BYTES | verify-unchanged BEFORE AFTER OFFSET BYTES")
+        av.argc == 6 -> blocks? dispatch_six(av),
+        _ -> fail("usage: volume-cli --self-test | format-cow NEW_IMAGE BYTES ID_HEX | inspect/open/compact IMAGE OFFSET BYTES | grow IMAGE OFFSET OLD_BYTES NEW_BYTES | verify-unchanged BEFORE AFTER OFFSET BYTES | verify-guest/verify-objects/verify-retention IMAGE OFFSET BYTES REVISION | verify-colors/verify-notes IMAGE OFFSET BYTES LAST0 LAST1")
     }
 
     machine dispatch_one(av: @|cli|::Argv) -> i32
@@ -744,7 +754,26 @@ reaches |process_auth|::StandardOutput
             |cli|::slice_eq(cmd, "format-cow") -> blocks? cmd_format_cow(a1, a2, a3),
             |cli|::slice_eq(cmd, "inspect") -> blocks? cmd_inspect_or_open(a1, a2, a3, false),
             |cli|::slice_eq(cmd, "open") -> blocks? cmd_inspect_or_open(a1, a2, a3, true),
+            |cli|::slice_eq(cmd, "compact") -> blocks? run_compact(a1, a2, a3),
             _ -> fail("unknown 4-argument command")
+        }
+    }
+
+    machine run_compact(path: @[u8], off_s: @[u8], bytes_s: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(off_s);
+        let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(bytes_s);
+        transition po.ok && pb.ok {
+            true -> blocks? |pack|::cmd_rewrite_extent(path, po.value, pb.value, pb.value),
+            _ -> fail("compact: invalid offset or byte count")
         }
     }
 
@@ -754,10 +783,10 @@ reaches |process_auth|::StandardOutput
     reaches |process_auth|::StandardOutput
           + |process_auth|::StandardError
           + |authority|::FilesystemContentRead
-      + |authority|::FilesystemContentWrite
-      + |authority|::FilesystemMetadataMutation
-      + |authority|::FilesystemMetadataQuery
-      + |authority|::FilesystemNamespaceMutation {
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
         let s0: u64 = av.starts[0]; let l0: u64 = av.lens[0];
         let s1: u64 = av.starts[1]; let l1: u64 = av.lens[1];
         let s2: u64 = av.starts[2]; let l2: u64 = av.lens[2];
@@ -782,13 +811,139 @@ reaches |process_auth|::StandardOutput
     reaches |process_auth|::StandardOutput
           + |process_auth|::StandardError
           + |authority|::FilesystemContentRead
-      + |authority|::FilesystemContentWrite
-      + |authority|::FilesystemMetadataMutation
-      + |authority|::FilesystemMetadataQuery
-      + |authority|::FilesystemNamespaceMutation {
-        transition |cli|::slice_eq(cmd, "verify-unchanged") {
-            true -> blocks? cmd_verify_unchanged(a1, a2, a3, a4),
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition {
+            |cli|::slice_eq(cmd, "verify-unchanged") -> blocks? cmd_verify_unchanged(a1, a2, a3, a4),
+            |cli|::slice_eq(cmd, "grow") -> blocks? run_grow(a1, a2, a3, a4),
+            |cli|::slice_eq(cmd, "verify-guest") -> blocks? run_ver_rev(a1, a2, a3, a4, 0u8),
+            |cli|::slice_eq(cmd, "verify-objects") -> blocks? run_ver_rev(a1, a2, a3, a4, 1u8),
+            |cli|::slice_eq(cmd, "verify-retention") -> blocks? run_ver_rev(a1, a2, a3, a4, 2u8),
             _ -> fail("unknown 5-argument command")
+        }
+    }
+
+    machine run_grow(path: @[u8], off_s: @[u8], old_s: @[u8], new_s: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(off_s);
+        let pold: |cli|::ParseU64Result = |cli|::parse_u64_dec(old_s);
+        let pnew: |cli|::ParseU64Result = |cli|::parse_u64_dec(new_s);
+        transition po.ok && pold.ok && pnew.ok {
+            true -> blocks? |pack|::cmd_rewrite_extent(path, po.value, pold.value, pnew.value),
+            _ -> fail("grow: invalid offset or byte count")
+        }
+    }
+
+    machine run_ver_rev(path: @[u8], off_s: @[u8], bytes_s: @[u8], rev_s: @[u8], mode: u8) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(off_s);
+        let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(bytes_s);
+        let pr: |cli|::ParseU64Result = |cli|::parse_u64_dec(rev_s);
+        transition po.ok && pb.ok && pr.ok {
+            true -> blocks? dispatch_ver_rev(path, po.value, pb.value, pr.value, mode),
+            _ -> fail("verify: invalid numeric argument")
+        }
+
+        machine dispatch_ver_rev(path: @[u8], off: u64, nbytes: u64, rev: u64, mode: u8) -> i32
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardOutput
+              + |process_auth|::StandardError
+              + |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            transition {
+                mode == 0u8 -> blocks? |verify|::cmd_verify_guest(path, off, nbytes, rev),
+                mode == 1u8 -> blocks? |verify|::cmd_verify_objects(path, off, nbytes, rev, false),
+                _ -> blocks? |verify|::cmd_verify_objects(path, off, nbytes, rev, true)
+            }
+        }
+    }
+
+    machine dispatch_six(av: @|cli|::Argv) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let s0: u64 = av.starts[0]; let l0: u64 = av.lens[0];
+        let s1: u64 = av.starts[1]; let l1: u64 = av.lens[1];
+        let s2: u64 = av.starts[2]; let l2: u64 = av.lens[2];
+        let s3: u64 = av.starts[3]; let l3: u64 = av.lens[3];
+        let s4: u64 = av.starts[4]; let l4: u64 = av.lens[4];
+        let s5: u64 = av.starts[5]; let l5: u64 = av.lens[5];
+        transition s0 <= |cli|::MAX_ARG_BUF && l0 <= |cli|::MAX_ARG_BUF - s0
+            && s1 <= |cli|::MAX_ARG_BUF && l1 <= |cli|::MAX_ARG_BUF - s1
+            && s2 <= |cli|::MAX_ARG_BUF && l2 <= |cli|::MAX_ARG_BUF - s2
+            && s3 <= |cli|::MAX_ARG_BUF && l3 <= |cli|::MAX_ARG_BUF - s3
+            && s4 <= |cli|::MAX_ARG_BUF && l4 <= |cli|::MAX_ARG_BUF - s4
+            && s5 <= |cli|::MAX_ARG_BUF && l5 <= |cli|::MAX_ARG_BUF - s5 {
+            true -> blocks? check_six(
+                @av.buf[s0..s0 + l0], @av.buf[s1..s1 + l1], @av.buf[s2..s2 + l2],
+                @av.buf[s3..s3 + l3], @av.buf[s4..s4 + l4], @av.buf[s5..s5 + l5]
+            ),
+            _ -> fail("invalid argument slice")
+        }
+    }
+
+    machine check_six(cmd: @[u8], a1: @[u8], a2: @[u8], a3: @[u8], a4: @[u8], a5: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(a2);
+        let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(a3);
+        let p0: |cli|::ParseU64Result = |cli|::parse_u64_dec(a4);
+        let p1: |cli|::ParseU64Result = |cli|::parse_u64_dec(a5);
+        transition po.ok && pb.ok && p0.ok && p1.ok {
+            true -> blocks? dispatch_ver_pair(cmd, a1, po.value, pb.value, p0.value, p1.value),
+            _ -> fail("verify-colors/notes: invalid numeric argument")
+        }
+
+        machine dispatch_ver_pair(cmd: @[u8], path: @[u8], off: u64, nbytes: u64, l0: u64, l1: u64) -> i32
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardOutput
+              + |process_auth|::StandardError
+              + |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            transition {
+                |cli|::slice_eq(cmd, "verify-colors") -> blocks? |verify|::cmd_verify_colors(path, off, nbytes, l0, l1),
+                |cli|::slice_eq(cmd, "verify-notes") -> blocks? |verify|::cmd_verify_notes(path, off, nbytes, l0, l1),
+                _ -> fail("unknown 6-argument command")
+            }
         }
     }
 }

@@ -1,0 +1,2037 @@
+// Streaming bottom-up CoW B+tree repacker for `compact` and `grow`.
+// Reads sorted records from a verified CoW volume via `tree::Cursor`, packs
+// contiguous leaf/overflow/branch pages into a temporary volume file with zero
+// heap allocation, cold-verifies every record before publishing, writes a
+// content-addressed `.before-compact-<blake3>.raw` backup, and restores from
+// that backup on any publication error.
+
+use {omega}/language/core/byte_observation/byte_observation.omg as bytes;
+use {omega}/language/core/filesystem_authority.omg as authority;
+use {omega}/language/core/process_authority.omg as process_auth;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+use {vol}/header.omg as vol_hdr;
+use {eng}/branch.omg as branch;
+use {eng}/leaf.omg as leaf;
+use {eng}/overflow.omg as overflow;
+use {eng}/page.omg as page;
+use {eng}/superblock.omg as superblock;
+use cli.omg as cli;
+use io.omg as io;
+use tree.omg as tree;
+
+const MAX_I64_AS_U64: u64 = 9223372036854775807u64;
+const LEVEL_ENTRY_BYTES: u64 = 80u64;
+const MAX_FANOUT: u64 = 49u64;
+
+data AllocState [copy] {
+    next_page: u64;
+    page_count: u64;
+    bitmap: [u8; 2048];
+}
+
+data LevelEntry [copy] {
+    page_idx: u64;
+    key: |page|::KeyBuf;
+}
+
+data LeafPacker {
+    buf: [u8; 4096];
+    count: u64;
+    off: u64;
+    first_key: |page|::KeyBuf;
+    leaf_count: u64;
+}
+
+public data RepackResult [copy] {
+    ok: bool;
+    sb: |superblock|::Superblock;
+}
+
+machine fail_pack(msg: @[u8]) -> i32
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine alloc_init(page_count: u64) -> AllocState
+requires page_count >= |superblock|::MIN_PAGES && page_count <= |superblock|::MAX_PAGES
+ensures result.page_count == page_count
+reaches none {
+    mutable bm: [u8; 2048];
+    |superblock|::bitmap_set(@mutable bm, 0u64);
+    |superblock|::bitmap_set(@mutable bm, 1u64);
+    AllocState { next_page: 2u64, page_count: page_count, bitmap: bm }
+}
+
+machine alloc_one(st: @mutable AllocState) -> u64
+requires st.page_count <= |superblock|::MAX_PAGES
+reaches none {
+    transition st.next_page < st.page_count {
+        true -> take_one(st),
+        _ -> 0u64
+    }
+
+    machine take_one(st: @mutable AllocState) -> u64
+    requires st.page_count <= |superblock|::MAX_PAGES && st.next_page < st.page_count
+    reaches none {
+        let p: u64 = st.next_page;
+        st.next_page = p + 1u64;
+        |superblock|::bitmap_set(@mutable st.bitmap, p);
+        p
+    }
+}
+
+machine write_level_entry(file: |fs|::File, idx: u64, entry: @LevelEntry) -> bool
+requires idx < 16384u64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentWrite {
+    mutable raw: [u8; 80];
+    put_u64_80(@mutable raw, 0u64, entry.page_idx);
+    let klen: u64 = match entry.key.len <= 64u64 { true -> entry.key.len, _ -> 64u64 };
+    put_u64_80(@mutable raw, 8u64, klen);
+    copy_key_in(@mutable raw, @entry.key.bytes, 0u64, klen);
+    blocks? |io|::write_all_at(file, @raw[..], idx * LEVEL_ENTRY_BYTES)
+
+    machine put_u64_80(buf: @mutable [u8; 80], off: u64, val: u64)
+    requires off <= 72u64
+    reaches none {
+        buf[off] = (val & 0xffu64) as u8;
+        buf[off + 1u64] = ((val >> 8u64) & 0xffu64) as u8;
+        buf[off + 2u64] = ((val >> 16u64) & 0xffu64) as u8;
+        buf[off + 3u64] = ((val >> 24u64) & 0xffu64) as u8;
+        buf[off + 4u64] = ((val >> 32u64) & 0xffu64) as u8;
+        buf[off + 5u64] = ((val >> 40u64) & 0xffu64) as u8;
+        buf[off + 6u64] = ((val >> 48u64) & 0xffu64) as u8;
+        buf[off + 7u64] = ((val >> 56u64) & 0xffu64) as u8;
+    }
+
+    machine copy_key_in(dst: @mutable [u8; 80], src: @[u8; 64], i: u64, klen: u64)
+    requires klen <= 64u64 && i <= klen
+    reaches none
+    terminates? {
+        transition i < klen {
+            true -> put_b(dst, src, i, klen),
+            _ -> {}
+        }
+    }
+
+    machine put_b(dst: @mutable [u8; 80], src: @[u8; 64], i: u64, klen: u64)
+    requires klen <= 64u64 && i < klen
+    reaches none
+    terminates? {
+        dst[16u64 + i] = src[i];
+        copy_key_in(dst, src, i + 1u64, klen);
+    }
+}
+
+machine read_level_entry(file: |fs|::File, idx: u64, out: @mutable LevelEntry) -> bool
+requires idx < 16384u64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    mutable raw: [u8; 80];
+    let ok: bool = blocks? |io|::read_exact_at(file, @mutable raw[..], LEVEL_ENTRY_BYTES, idx * LEVEL_ENTRY_BYTES);
+    let parsed: bool = match ok {
+        true -> decode_raw(@raw, out),
+        _ -> false
+    };
+    parsed
+
+    machine get_u64_80(buf: @[u8; 80], off: u64) -> u64
+    requires off <= 72u64
+    reaches none {
+        let b0: u64 = buf[off] as u64;
+        let b1: u64 = buf[off + 1u64] as u64;
+        let b2: u64 = buf[off + 2u64] as u64;
+        let b3: u64 = buf[off + 3u64] as u64;
+        let b4: u64 = buf[off + 4u64] as u64;
+        let b5: u64 = buf[off + 5u64] as u64;
+        let b6: u64 = buf[off + 6u64] as u64;
+        let b7: u64 = buf[off + 7u64] as u64;
+        b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
+            | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
+    }
+
+    machine decode_raw(raw: @[u8; 80], out: @mutable LevelEntry) -> bool
+    reaches none
+    terminates? {
+        let p: u64 = get_u64_80(raw, 0u64);
+        let klen: u64 = get_u64_80(raw, 8u64);
+        transition klen <= 64u64 {
+            true -> fill_entry(raw, p, klen, out),
+            _ -> false
+        }
+    }
+
+    machine fill_entry(raw: @[u8; 80], p: u64, klen: u64, out: @mutable LevelEntry) -> bool
+    requires klen <= 64u64
+    reaches none
+    terminates? {
+        out.page_idx = p;
+        out.key = |page|::key_empty();
+        out.key.len = klen;
+        copy_out(raw, @mutable out.key.bytes, 0u64, klen);
+        true
+    }
+
+    machine copy_out(raw: @[u8; 80], dst: @mutable [u8; 64], i: u64, klen: u64)
+    requires klen <= 64u64 && i <= klen
+    reaches none
+    terminates? {
+        transition i < klen {
+            true -> put_o(raw, dst, i, klen),
+            _ -> {}
+        }
+    }
+
+    machine put_o(raw: @[u8; 80], dst: @mutable [u8; 64], i: u64, klen: u64)
+    requires klen <= 64u64 && i < klen
+    reaches none
+    terminates? {
+        dst[i] = raw[16u64 + i];
+        copy_out(raw, dst, i + 1u64, klen);
+    }
+}
+
+machine write_engine_page(
+    dst: |fs|::File,
+    data_offset: u64,
+    page_idx: u64,
+    buf: @[u8; 4096]
+) -> bool
+requires page_idx < |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentWrite {
+    blocks? |io|::write_page_at(dst, data_offset + page_idx * 4096u64, buf)
+}
+
+machine flush_leaf(
+    dst: |fs|::File,
+    data_offset: u64,
+    alloc: @mutable AllocState,
+    lvl_file: |fs|::File,
+    lp: @mutable LeafPacker
+) -> bool
+requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentWrite {
+    transition lp.count == 0u64 {
+        true -> true,
+        _ -> blocks? do_flush(dst, data_offset, alloc, lvl_file, lp)
+    }
+
+    machine do_flush(
+        dst: |fs|::File,
+        data_offset: u64,
+        alloc: @mutable AllocState,
+        lvl_file: |fs|::File,
+        lp: @mutable LeafPacker
+    ) -> bool
+    requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        |page|::put_u64_le(@mutable lp.buf, 0u64, |page|::KIND_LEAF);
+        |page|::put_u64_le(@mutable lp.buf, 8u64, lp.count);
+        |page|::put_u64_le(@mutable lp.buf, 16u64, lp.off);
+        |page|::seal_data_page(@mutable lp.buf);
+        let p: u64 = alloc_one(alloc);
+        let ok: bool = match p >= 2u64 && p < |superblock|::MAX_PAGES && lp.leaf_count < 16384u64 {
+            true -> blocks? emit_leaf(dst, data_offset, p, lvl_file, lp),
+            _ -> false
+        };
+        ok
+    }
+
+    machine emit_leaf(
+        dst: |fs|::File,
+        data_offset: u64,
+        p: u64,
+        lvl_file: |fs|::File,
+        lp: @mutable LeafPacker
+    ) -> bool
+    requires p < |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64 && lp.leaf_count < 16384u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        let w1: bool = blocks? write_engine_page(dst, data_offset, p, @lp.buf);
+        let entry: LevelEntry = LevelEntry { page_idx: p, key: lp.first_key };
+        let w2: bool = match w1 {
+            true -> blocks? write_level_entry(lvl_file, lp.leaf_count, @entry),
+            _ -> false
+        };
+        |page|::zero_page(@mutable lp.buf);
+        lp.count = 0u64;
+        lp.off = |leaf|::LEAF_HEADER_BYTES;
+        lp.first_key = |page|::key_empty();
+        lp.leaf_count = lp.leaf_count + 1u64;
+        w2
+    }
+}
+
+machine write_overflow_value(
+    dst: |fs|::File,
+    data_offset: u64,
+    alloc: @mutable AllocState,
+    val: @[u8; 32768],
+    val_len: u64
+) -> u64
+requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+    && val_len > |page|::INLINE_VALUE_LIMIT && val_len <= |page|::MAX_VALUE_BYTES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentWrite {
+    let chunks: u64 = ((val_len - 1u64) / |overflow|::OVERFLOW_PAYLOAD_CAPACITY) + 1u64;
+    transition chunks >= 1u64 && chunks <= 9u64 {
+        true -> blocks? alloc_and_write(dst, data_offset, alloc, val, val_len, chunks),
+        _ -> 0u64
+    }
+
+    machine alloc_and_write(
+        dst: |fs|::File,
+        data_offset: u64,
+        alloc: @mutable AllocState,
+        val: @[u8; 32768],
+        val_len: u64,
+        chunks: u64
+    ) -> u64
+    requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+        && val_len <= |page|::MAX_VALUE_BYTES && chunks >= 1u64 && chunks <= 9u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        mutable pages: [u64; 9];
+        let a_ok: bool = alloc_chain(alloc, chunks, 0u64, @mutable pages);
+        let first_p: u64 = pages[0];
+        mutable ov_buf: [u8; 4096];
+        let w_ok: bool = match a_ok {
+            true -> blocks? write_chunks(dst, data_offset, val, val_len, chunks, 0u64, 0u64, @pages, @mutable ov_buf),
+            _ -> false
+        };
+        match w_ok {
+            true -> first_p,
+            _ -> 0u64
+        }
+    }
+
+    machine alloc_chain(alloc: @mutable AllocState, chunks: u64, i: u64, pages: @mutable [u64; 9]) -> bool
+    requires alloc.page_count <= |superblock|::MAX_PAGES && chunks <= 9u64 && i <= chunks
+    reaches none
+    terminates? {
+        transition i < chunks {
+            true -> take_c(alloc, chunks, i, pages),
+            _ -> true
+        }
+    }
+
+    machine take_c(alloc: @mutable AllocState, chunks: u64, i: u64, pages: @mutable [u64; 9]) -> bool
+    requires alloc.page_count <= |superblock|::MAX_PAGES && chunks <= 9u64 && i < chunks
+    reaches none
+    terminates? {
+        let p: u64 = alloc_one(alloc);
+        pages[i] = p;
+        transition p >= 2u64 && p < |superblock|::MAX_PAGES {
+            true -> alloc_chain(alloc, chunks, i + 1u64, pages),
+            _ -> false
+        }
+    }
+
+    machine write_chunks(
+        dst: |fs|::File,
+        data_offset: u64,
+        val: @[u8; 32768],
+        val_len: u64,
+        chunks: u64,
+        i: u64,
+        off: u64,
+        pages: @[u64; 9],
+        ov_buf: @mutable [u8; 4096]
+    ) -> bool
+    requires data_offset <= 0x3fffffffffffffffu64 && val_len <= |page|::MAX_VALUE_BYTES
+        && chunks <= 9u64 && i <= chunks && off <= val_len
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        transition i < chunks {
+            true -> blocks? write_one(dst, data_offset, val, val_len, chunks, i, off, pages, ov_buf),
+            _ -> (off == val_len)
+        }
+    }
+
+    machine write_one(
+        dst: |fs|::File,
+        data_offset: u64,
+        val: @[u8; 32768],
+        val_len: u64,
+        chunks: u64,
+        i: u64,
+        off: u64,
+        pages: @[u64; 9],
+        ov_buf: @mutable [u8; 4096]
+    ) -> bool
+    requires data_offset <= 0x3fffffffffffffffu64 && val_len <= |page|::MAX_VALUE_BYTES
+        && chunks <= 9u64 && i < chunks && off <= val_len
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        let rem: u64 = val_len - off;
+        let clen: u64 = match rem > |overflow|::OVERFLOW_PAYLOAD_CAPACITY {
+            true -> |overflow|::OVERFLOW_PAYLOAD_CAPACITY,
+            _ -> rem
+        };
+        let next_p: u64 = match i + 1u64 < chunks {
+            true -> pages[i + 1u64],
+            _ -> 0u64
+        };
+        let cur_p: u64 = pages[i];
+        transition clen >= 1u64 && clen <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY && clen <= val_len - off
+            && cur_p < |superblock|::MAX_PAGES {
+            true -> blocks? emit_one(dst, data_offset, val, val_len, chunks, i, off, clen, cur_p, next_p, pages, ov_buf),
+            _ -> false
+        }
+    }
+
+    machine emit_one(
+        dst: |fs|::File,
+        data_offset: u64,
+        val: @[u8; 32768],
+        val_len: u64,
+        chunks: u64,
+        i: u64,
+        off: u64,
+        clen: u64,
+        cur_p: u64,
+        next_p: u64,
+        pages: @[u64; 9],
+        ov_buf: @mutable [u8; 4096]
+    ) -> bool
+    requires data_offset <= 0x3fffffffffffffffu64 && val_len <= |page|::MAX_VALUE_BYTES
+        && chunks <= 9u64 && i < chunks && off <= val_len
+        && clen >= 1u64 && clen <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY && clen <= val_len - off
+        && cur_p < |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        |overflow|::overflow_encode(next_p, @val[0..val_len], off, clen, ov_buf);
+        let ok: bool = blocks? write_engine_page(dst, data_offset, cur_p, ov_buf);
+        transition ok {
+            true -> blocks? write_chunks(dst, data_offset, val, val_len, chunks, i + 1u64, off + clen, pages, ov_buf),
+            _ -> false
+        }
+    }
+}
+
+machine append_record_to_leaf(
+    dst: |fs|::File,
+    data_offset: u64,
+    alloc: @mutable AllocState,
+    lvl_file: |fs|::File,
+    lp: @mutable LeafPacker,
+    key: @|page|::KeyBuf,
+    val: @[u8; 32768],
+    val_len: u64
+) -> bool
+requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+    && key.len <= |page|::MAX_KEY_BYTES && val_len <= |page|::MAX_VALUE_BYTES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentWrite {
+    let is_ov: bool = val_len > |page|::INLINE_VALUE_LIMIT;
+    let ilen: u64 = match is_ov { true -> |leaf|::OVERFLOW_DESC_BYTES, _ -> val_len };
+    let entry_size: u64 = |leaf|::ENTRY_HEADER_BYTES + key.len + ilen;
+    let need_flush: bool = lp.count > 0u64 && (lp.count >= |leaf|::MAX_LEAF_ENTRIES || lp.off +% entry_size > |page|::PAGE_USABLE);
+    let f_ok: bool = match need_flush {
+        true -> blocks? flush_leaf(dst, data_offset, alloc, lvl_file, lp),
+        _ -> true
+    };
+    transition f_ok && lp.count < |leaf|::MAX_LEAF_ENTRIES
+        && lp.off >= |leaf|::LEAF_HEADER_BYTES && lp.off <= 4060u64 && lp.off <= |page|::PAGE_USABLE - entry_size {
+        true -> blocks? write_entry(dst, data_offset, alloc, lp, key, val, val_len, is_ov, ilen, entry_size),
+        _ -> false
+    }
+
+    machine write_entry(
+        dst: |fs|::File,
+        data_offset: u64,
+        alloc: @mutable AllocState,
+        lp: @mutable LeafPacker,
+        key: @|page|::KeyBuf,
+        val: @[u8; 32768],
+        val_len: u64,
+        is_ov: bool,
+        ilen: u64,
+        entry_size: u64
+    ) -> bool
+    requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+        && key.len <= |page|::MAX_KEY_BYTES && val_len <= |page|::MAX_VALUE_BYTES
+        && ilen <= |page|::INLINE_VALUE_LIMIT
+        && entry_size == |leaf|::ENTRY_HEADER_BYTES + key.len + ilen
+        && lp.count < |leaf|::MAX_LEAF_ENTRIES
+        && lp.off >= |leaf|::LEAF_HEADER_BYTES && lp.off <= 4060u64 && lp.off <= |page|::PAGE_USABLE - entry_size
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        let ov_first: u64 = match is_ov && val_len > |page|::INLINE_VALUE_LIMIT {
+            true -> blocks? write_overflow_value(dst, data_offset, alloc, val, val_len),
+            _ -> 0u64
+        };
+        let ov_ok: bool = !is_ov || ov_first >= 2u64;
+        transition ov_ok {
+            true -> put_leaf_bytes(lp, key, val, val_len, is_ov, ilen, entry_size, ov_first),
+            _ -> false
+        }
+    }
+
+    machine put_leaf_bytes(
+        lp: @mutable LeafPacker,
+        key: @|page|::KeyBuf,
+        val: @[u8; 32768],
+        val_len: u64,
+        is_ov: bool,
+        ilen: u64,
+        entry_size: u64,
+        ov_first: u64
+    ) -> bool
+    requires key.len <= |page|::MAX_KEY_BYTES && val_len <= |page|::MAX_VALUE_BYTES
+        && ilen <= |page|::INLINE_VALUE_LIMIT
+        && entry_size == |leaf|::ENTRY_HEADER_BYTES + key.len + ilen
+        && lp.count < |leaf|::MAX_LEAF_ENTRIES
+        && lp.off >= |leaf|::LEAF_HEADER_BYTES && lp.off <= 4060u64 && lp.off <= |page|::PAGE_USABLE - entry_size
+    reaches none
+    terminates? {
+        let next_first: |page|::KeyBuf = match lp.count == 0u64 { true -> key, _ -> lp.first_key };
+        lp.first_key = next_first;
+        let o: u64 = lp.off;
+        lp.buf[o] = key.len as u8;
+        lp.buf[o + 1u64] = match is_ov { true -> |leaf|::ENTRY_FLAG_OVERFLOW, _ -> |leaf|::ENTRY_FLAG_INLINE };
+        lp.buf[o + 2u64] = (ilen & 0xffu64) as u8;
+        lp.buf[o + 3u64] = ((ilen >> 8u64) & 0xffu64) as u8;
+        let koff: u64 = o + |leaf|::ENTRY_HEADER_BYTES;
+        let voff: u64 = koff + key.len;
+        let ok_k: bool = match koff <= 4064u64 && koff <= 4064u64 - key.len {
+            true -> copy_k(@mutable lp.buf, koff, @key.bytes, 0u64, key.len),
+            _ -> false
+        };
+        let _: bool = match is_ov {
+            true -> write_ov_desc(@mutable lp.buf, voff, val_len, ov_first),
+            _ -> write_inl_val(@mutable lp.buf, voff, val, ilen)
+        };
+        lp.off = o + entry_size;
+        lp.count = lp.count + 1u64;
+        ok_k
+    }
+
+    machine write_ov_desc(buf: @mutable [u8; 4096], voff: u64, val_len: u64, ov_first: u64) -> bool
+    reaches none {
+        transition voff <= |page|::PAGE_USABLE - 16u64 {
+            true -> put_desc(buf, voff, val_len, ov_first),
+            _ -> false
+        }
+        machine put_desc(buf: @mutable [u8; 4096], voff: u64, val_len: u64, ov_first: u64) -> bool
+        requires voff <= |page|::PAGE_USABLE - 16u64
+        reaches none {
+            |page|::put_u64_le(buf, voff, val_len);
+            |page|::put_u64_le(buf, voff + 8u64, ov_first);
+            true
+        }
+    }
+
+    machine write_inl_val(buf: @mutable [u8; 4096], voff: u64, val: @[u8; 32768], ilen: u64) -> bool
+    requires ilen <= 256u64
+    reaches none
+    terminates? {
+        transition voff <= 4064u64 && voff <= 4064u64 - ilen {
+            true -> copy_v(buf, voff, val, 0u64, ilen),
+            _ -> false
+        }
+    }
+
+    machine copy_k(dst: @mutable [u8; 4096], off: u64, src: @[u8; 64], i: u64, klen: u64) -> bool
+    requires klen <= 64u64 && off <= 4064u64 && off <= 4064u64 - klen && i <= klen
+    reaches none
+    terminates? {
+        transition i < klen {
+            true -> put_k(dst, off, src, i, klen),
+            _ -> true
+        }
+    }
+
+    machine put_k(dst: @mutable [u8; 4096], off: u64, src: @[u8; 64], i: u64, klen: u64) -> bool
+    requires klen <= 64u64 && off <= 4064u64 && off <= 4064u64 - klen && i < klen
+    reaches none
+    terminates? {
+        dst[off + i] = src[i];
+        copy_k(dst, off, src, i + 1u64, klen)
+    }
+
+    machine copy_v(dst: @mutable [u8; 4096], off: u64, src: @[u8; 32768], i: u64, ilen: u64) -> bool
+    requires ilen <= 256u64 && off <= 4064u64 && off <= 4064u64 - ilen && i <= ilen
+    reaches none
+    terminates? {
+        transition i < ilen {
+            true -> put_v(dst, off, src, i, ilen),
+            _ -> true
+        }
+    }
+
+    machine put_v(dst: @mutable [u8; 4096], off: u64, src: @[u8; 32768], i: u64, ilen: u64) -> bool
+    requires ilen <= 256u64 && off <= 4064u64 && off <= 4064u64 - ilen && i < ilen
+    reaches none
+    terminates? {
+        dst[off + i] = src[i];
+        copy_v(dst, off, src, i + 1u64, ilen)
+    }
+}
+
+machine build_branch_levels(
+    dst: |fs|::File,
+    data_offset: u64,
+    alloc: @mutable AllocState,
+    cur_lvl: |fs|::File,
+    next_lvl: |fs|::File,
+    count: u64,
+    depth: u64
+) -> u64
+requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64 && count <= 16384u64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+    transition {
+        count == 0u64 -> 0u64,
+        count == 1u64 -> blocks? read_root(cur_lvl),
+        depth >= 4u64 -> 0u64,
+        _ -> blocks? run_level(dst, data_offset, alloc, cur_lvl, next_lvl, count, depth)
+    }
+
+    machine read_root(cur_lvl: |fs|::File) -> u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable e: LevelEntry;
+        let ok: bool = blocks? read_level_entry(cur_lvl, 0u64, @mutable e);
+        match ok { true -> e.page_idx, _ -> 0u64 }
+    }
+
+    machine run_level(
+        dst: |fs|::File,
+        data_offset: u64,
+        alloc: @mutable AllocState,
+        cur_lvl: |fs|::File,
+        next_lvl: |fs|::File,
+        count: u64,
+        depth: u64
+    ) -> u64
+    requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+        && count >= 2u64 && count <= 16384u64 && depth < 4u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable br_buf: [u8; 4096];
+        let next_count: u64 = blocks? pack_groups(dst, data_offset, alloc, cur_lvl, next_lvl, count, 0u64, 0u64, @mutable br_buf);
+        transition next_count >= 1u64 && next_count <= 16384u64 {
+            true -> blocks? build_branch_levels(dst, data_offset, alloc, next_lvl, cur_lvl, next_count, depth + 1u64),
+            _ -> 0u64
+        }
+    }
+
+    machine pack_groups(
+        dst: |fs|::File,
+        data_offset: u64,
+        alloc: @mutable AllocState,
+        cur_lvl: |fs|::File,
+        next_lvl: |fs|::File,
+        count: u64,
+        pos: u64,
+        out_count: u64,
+        br_buf: @mutable [u8; 4096]
+    ) -> u64
+    requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+        && count <= 16384u64 && pos <= count && out_count <= 16384u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        transition pos < count {
+            true -> blocks? one_group(dst, data_offset, alloc, cur_lvl, next_lvl, count, pos, out_count, br_buf),
+            _ -> out_count
+        }
+    }
+
+    machine one_group(
+        dst: |fs|::File,
+        data_offset: u64,
+        alloc: @mutable AllocState,
+        cur_lvl: |fs|::File,
+        next_lvl: |fs|::File,
+        count: u64,
+        pos: u64,
+        out_count: u64,
+        br_buf: @mutable [u8; 4096]
+    ) -> u64
+    requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+        && count <= 16384u64 && pos < count && out_count <= 16384u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let rem: u64 = count - pos;
+        let take: u64 = match rem > MAX_FANOUT && rem - MAX_FANOUT == 1u64 {
+            true -> rem / 2u64,
+            _ -> (match rem > MAX_FANOUT { true -> MAX_FANOUT, _ -> rem })
+        };
+        transition pos < 16384u64 && take >= 2u64 && take <= MAX_FANOUT && take <= rem && take <= 16384u64 - pos && out_count < 16384u64 {
+            true -> blocks? emit_branch(dst, data_offset, alloc, cur_lvl, next_lvl, count, pos, take, out_count, br_buf),
+            _ -> 0u64
+        }
+    }
+
+    machine emit_branch(
+        dst: |fs|::File,
+        data_offset: u64,
+        alloc: @mutable AllocState,
+        cur_lvl: |fs|::File,
+        next_lvl: |fs|::File,
+        count: u64,
+        pos: u64,
+        take: u64,
+        out_count: u64,
+        br_buf: @mutable [u8; 4096]
+    ) -> u64
+    requires alloc.page_count <= |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64
+        && count <= 16384u64 && pos < count && pos < 16384u64 && take >= 2u64 && take <= MAX_FANOUT
+        && take <= count - pos && take <= 16384u64 - pos && out_count < 16384u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable first_e: LevelEntry;
+        let ok0: bool = blocks? read_level_entry(cur_lvl, pos, @mutable first_e);
+        |page|::zero_page(br_buf);
+        |page|::put_u64_le(br_buf, 0u64, |page|::KIND_BRANCH);
+        |page|::put_u64_le(br_buf, 8u64, take - 1u64);
+        |page|::put_u64_le(br_buf, 16u64, first_e.page_idx);
+        let fill_ok: bool = match ok0 {
+            true -> blocks? fill_slots(cur_lvl, pos, take, 1u64, br_buf),
+            _ -> false
+        };
+        |page|::seal_data_page(br_buf);
+        let p: u64 = match fill_ok { true -> alloc_one(alloc), _ -> 0u64 };
+        let w_ok: bool = match p >= 2u64 && p < |superblock|::MAX_PAGES {
+            true -> blocks? write_br_and_idx(dst, data_offset, p, next_lvl, out_count, @first_e.key, br_buf),
+            _ -> false
+        };
+        transition w_ok {
+            true -> blocks? pack_groups(dst, data_offset, alloc, cur_lvl, next_lvl, count, pos + take, out_count + 1u64, br_buf),
+            _ -> 0u64
+        }
+    }
+
+    machine write_br_and_idx(
+        dst: |fs|::File,
+        data_offset: u64,
+        p: u64,
+        next_lvl: |fs|::File,
+        out_count: u64,
+        first_key: @|page|::KeyBuf,
+        br_buf: @[u8; 4096]
+    ) -> bool
+    requires p < |superblock|::MAX_PAGES && data_offset <= 0x3fffffffffffffffu64 && out_count < 16384u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        let w1: bool = blocks? write_engine_page(dst, data_offset, p, br_buf);
+        let next_e: LevelEntry = LevelEntry { page_idx: p, key: first_key };
+        match w1 {
+            true -> blocks? write_level_entry(next_lvl, out_count, @next_e),
+            _ -> false
+        }
+    }
+
+    machine fill_slots(cur_lvl: |fs|::File, pos: u64, take: u64, i: u64, br_buf: @mutable [u8; 4096]) -> bool
+    requires pos < 16384u64 && take <= MAX_FANOUT && take <= 16384u64 - pos && i >= 1u64 && i <= take
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition i < take {
+            true -> blocks? put_slot(cur_lvl, pos, take, i, br_buf),
+            _ -> true
+        }
+    }
+
+    machine put_slot(cur_lvl: |fs|::File, pos: u64, take: u64, i: u64, br_buf: @mutable [u8; 4096]) -> bool
+    requires pos < 16384u64 && take <= MAX_FANOUT && take <= 16384u64 - pos && i >= 1u64 && i < take
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable e: LevelEntry;
+        let ok: bool = blocks? read_level_entry(cur_lvl, pos + i, @mutable e);
+        let slot: u64 = |branch|::BRANCH_HEADER_BYTES + (i - 1u64) * |branch|::BRANCH_SLOT_BYTES;
+        let klen: u64 = match e.key.len <= 64u64 { true -> e.key.len, _ -> 64u64 };
+        let wrote: bool = match ok && slot <= |page|::PAGE_USABLE - 80u64 {
+            true -> write_slot(br_buf, slot, e.page_idx, klen, @e.key.bytes),
+            _ -> false
+        };
+        transition wrote {
+            true -> blocks? fill_slots(cur_lvl, pos, take, i + 1u64, br_buf),
+            _ -> false
+        }
+    }
+
+    machine write_slot(br_buf: @mutable [u8; 4096], slot: u64, child_page: u64, klen: u64, key_bytes: @[u8; 64]) -> bool
+    requires slot <= |page|::PAGE_USABLE - 80u64 && klen <= 64u64
+    reaches none
+    terminates? {
+        |page|::put_u64_le(br_buf, slot, child_page);
+        |page|::put_u64_le(br_buf, slot + 8u64, klen);
+        copy_sep(br_buf, slot + 16u64, key_bytes, 0u64, klen);
+        true
+    }
+
+    machine copy_sep(dst: @mutable [u8; 4096], off: u64, src: @[u8; 64], i: u64, klen: u64)
+    requires klen <= 64u64 && off <= |page|::PAGE_USABLE - 64u64 && i <= klen
+    reaches none
+    terminates? {
+        transition i < klen {
+            true -> put_sep(dst, off, src, i, klen),
+            _ -> {}
+        }
+    }
+
+    machine put_sep(dst: @mutable [u8; 4096], off: u64, src: @[u8; 64], i: u64, klen: u64)
+    requires klen <= 64u64 && off <= |page|::PAGE_USABLE - 64u64 && i < klen
+    reaches none
+    terminates? {
+        dst[off + i] = src[i];
+        copy_sep(dst, off, src, i + 1u64, klen);
+    }
+}
+
+// Stream all records from `src_file` (at `src_data_offset`) into a freshly packed
+// CoW volume in `dst_file` (starting at byte 0, region size `target_hdr.region_bytes`).
+public machine repack_volume(
+    src_file: |fs|::File,
+    src_data_offset: u64,
+    src_sb: @|superblock|::Superblock,
+    dst_file: |fs|::File,
+    target_hdr: @|vol_hdr|::Header,
+    lvl_a: |fs|::File,
+    lvl_b: |fs|::File
+) -> RepackResult
+requires src_sb.page_count <= |superblock|::MAX_PAGES
+    && target_hdr.region_bytes >= |vol_hdr|::DATA_START
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation {
+    let cap: u64 = target_hdr.region_bytes - |vol_hdr|::DATA_START;
+    let target_pages: u64 = cap >> 12u64;
+    let empty_sb: |superblock|::Superblock = |superblock|::superblock_new(@target_hdr.id, |superblock|::MIN_PAGES);
+    transition target_pages >= |superblock|::MIN_PAGES && target_pages <= |superblock|::MAX_PAGES
+        && target_hdr.region_bytes <= MAX_I64_AS_U64 {
+        true -> blocks? run_repack(src_file, src_data_offset, src_sb, dst_file, target_pages, target_hdr, lvl_a, lvl_b, empty_sb),
+        _ -> RepackResult { ok: false, sb: empty_sb }
+    }
+
+    machine run_repack(
+        src_file: |fs|::File,
+        src_data_offset: u64,
+        src_sb: @|superblock|::Superblock,
+        dst_file: |fs|::File,
+        target_pages: u64,
+        target_hdr: @|vol_hdr|::Header,
+        lvl_a: |fs|::File,
+        lvl_b: |fs|::File,
+        empty_sb: |superblock|::Superblock
+    ) -> RepackResult
+    requires src_sb.page_count <= |superblock|::MAX_PAGES
+        && target_pages >= |superblock|::MIN_PAGES && target_pages <= |superblock|::MAX_PAGES
+        && target_hdr.region_bytes >= |vol_hdr|::DATA_START && target_hdr.region_bytes <= MAX_I64_AS_U64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation {
+        let len_res: |fs|::UnitResult = blocks? |fs|::Filesystem::set_len(dst_file, target_hdr.region_bytes as i64);
+        let len_ok: bool = match len_res { |fs|::UnitResult::Ok -> true, _ -> false };
+        let z_ok: bool = match len_ok {
+            true -> blocks? |io|::zero_range(dst_file, 0u64, target_hdr.region_bytes),
+            _ -> false
+        };
+        mutable alloc: AllocState = alloc_init(target_pages);
+        mutable lp: LeafPacker;
+        lp.off = |leaf|::LEAF_HEADER_BYTES;
+        lp.first_key = |page|::key_empty();
+        mutable cur: |tree|::Cursor;
+        mutable key: |page|::KeyBuf = |page|::key_empty();
+        mutable val: [u8; 32768];
+        let open_ok: bool = match z_ok {
+            true -> blocks? |tree|::cursor_open(src_file, src_data_offset, src_sb.page_count, src_sb.root_page, @mutable cur),
+            _ -> false
+        };
+        let stream_ok: bool = match open_ok {
+            true -> blocks? pump_records(
+                src_file, src_data_offset, src_sb.page_count, src_sb.record_count, 0u64,
+                dst_file, |vol_hdr|::DATA_START, @mutable alloc, lvl_a, @mutable lp,
+                @mutable cur, @mutable key, @mutable val
+            ),
+            _ -> false
+        };
+        let fl_ok: bool = match stream_ok {
+            true -> blocks? flush_leaf(dst_file, |vol_hdr|::DATA_START, @mutable alloc, lvl_a, @mutable lp),
+            _ -> false
+        };
+        let root_page: u64 = match fl_ok && lp.leaf_count <= 16384u64 {
+            true -> blocks? build_branch_levels(dst_file, |vol_hdr|::DATA_START, @mutable alloc, lvl_a, lvl_b, lp.leaf_count, 0u64),
+            _ -> 0u64
+        };
+        let tree_ok: bool = fl_ok && ((src_sb.record_count == 0u64 && root_page == 0u64) || (src_sb.record_count > 0u64 && root_page >= 2u64));
+        let gen: u64 = match target_hdr.generation >= 1u64 { true -> target_hdr.generation, _ -> 1u64 };
+        let new_sb: |superblock|::Superblock = |superblock|::Superblock {
+            volume_id: target_hdr.id,
+            generation: gen,
+            page_count: target_pages,
+            root_page: root_page,
+            record_count: src_sb.record_count,
+            bitmap: alloc.bitmap,
+        };
+        mutable sb_page: [u8; 4096];
+        |superblock|::superblock_encode(@new_sb, @mutable sb_page);
+        let ws0: bool = match tree_ok {
+            true -> blocks? |io|::write_page_at(dst_file, |vol_hdr|::DATA_START, @sb_page),
+            _ -> false
+        };
+        let ws1: bool = match ws0 {
+            true -> blocks? |io|::write_page_at(dst_file, |vol_hdr|::DATA_START + 4096u64, @sb_page),
+            _ -> false
+        };
+        mutable hdr_page: [u8; 4096];
+        |vol_hdr|::encode(target_hdr, @mutable hdr_page);
+        let wh0: bool = match ws1 {
+            true -> blocks? |io|::write_page_at(dst_file, 0u64, @hdr_page),
+            _ -> false
+        };
+        let wh1: bool = match wh0 {
+            true -> blocks? |io|::write_page_at(dst_file, 4096u64, @hdr_page),
+            _ -> false
+        };
+        let sync_ok: bool = match wh1 {
+            true -> blocks? do_sync(dst_file),
+            _ -> false
+        };
+        match sync_ok {
+            true -> RepackResult { ok: true, sb: new_sb },
+            _ -> RepackResult { ok: false, sb: empty_sb }
+        }
+    }
+
+    machine do_sync(file: |fs|::File) -> bool
+    blocks?
+    reaches |authority|::FilesystemContentWrite {
+        transition blocks? |fs|::Filesystem::sync_data(file) {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+
+    machine pump_records(
+        src_file: |fs|::File,
+        src_data_offset: u64,
+        src_pages: u64,
+        expected: u64,
+        seen: u64,
+        dst_file: |fs|::File,
+        dst_data_offset: u64,
+        alloc: @mutable AllocState,
+        lvl_a: |fs|::File,
+        lp: @mutable LeafPacker,
+        cur: @mutable |tree|::Cursor,
+        key: @mutable |page|::KeyBuf,
+        val: @mutable [u8; 32768]
+    ) -> bool
+    requires src_pages <= |superblock|::MAX_PAGES && alloc.page_count <= |superblock|::MAX_PAGES
+        && dst_data_offset <= 0x3fffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let nxt: |tree|::NextOutcome = blocks? |tree|::cursor_next(src_file, src_data_offset, src_pages, cur, key, val);
+        transition nxt {
+            |tree|::NextOutcome::Exhausted -> (seen == expected),
+            |tree|::NextOutcome::Corrupt -> false,
+            |tree|::NextOutcome::Record { val_len } -> blocks? push_rec(
+                src_file, src_data_offset, src_pages, expected, seen, val_len,
+                dst_file, dst_data_offset, alloc, lvl_a, lp, cur, key, val
+            )
+        }
+    }
+
+    machine push_rec(
+        src_file: |fs|::File,
+        src_data_offset: u64,
+        src_pages: u64,
+        expected: u64,
+        seen: u64,
+        val_len: u64,
+        dst_file: |fs|::File,
+        dst_data_offset: u64,
+        alloc: @mutable AllocState,
+        lvl_a: |fs|::File,
+        lp: @mutable LeafPacker,
+        cur: @mutable |tree|::Cursor,
+        key: @mutable |page|::KeyBuf,
+        val: @mutable [u8; 32768]
+    ) -> bool
+    requires src_pages <= |superblock|::MAX_PAGES && alloc.page_count <= |superblock|::MAX_PAGES
+        && dst_data_offset <= 0x3fffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        transition key.len <= |page|::MAX_KEY_BYTES && val_len <= |page|::MAX_VALUE_BYTES && seen < expected {
+            true -> blocks? do_push(
+                src_file, src_data_offset, src_pages, expected, seen, val_len,
+                dst_file, dst_data_offset, alloc, lvl_a, lp, cur, key, val
+            ),
+            _ -> false
+        }
+    }
+
+    machine do_push(
+        src_file: |fs|::File,
+        src_data_offset: u64,
+        src_pages: u64,
+        expected: u64,
+        seen: u64,
+        val_len: u64,
+        dst_file: |fs|::File,
+        dst_data_offset: u64,
+        alloc: @mutable AllocState,
+        lvl_a: |fs|::File,
+        lp: @mutable LeafPacker,
+        cur: @mutable |tree|::Cursor,
+        key: @mutable |page|::KeyBuf,
+        val: @mutable [u8; 32768]
+    ) -> bool
+    requires src_pages <= |superblock|::MAX_PAGES && alloc.page_count <= |superblock|::MAX_PAGES
+        && dst_data_offset <= 0x3fffffffffffffffu64
+        && key.len <= |page|::MAX_KEY_BYTES && val_len <= |page|::MAX_VALUE_BYTES && seen < expected
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        let ok: bool = blocks? append_record_to_leaf(dst_file, dst_data_offset, alloc, lvl_a, lp, key, val, val_len);
+        transition ok {
+            true -> blocks? pump_records(
+                src_file, src_data_offset, src_pages, expected, seen + 1u64,
+                dst_file, dst_data_offset, alloc, lvl_a, lp, cur, key, val
+            ),
+            _ -> false
+        }
+    }
+}
+
+// Create or verify the content-addressed `.before-compact-<blake3>.raw` backup.
+machine ensure_backup(
+    src_file: |fs|::File,
+    total_size: u64,
+    backup_path: @[u8]
+) -> bool
+requires |bytes|::no_nul(backup_path)
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let cr: |fs|::OpenResult = blocks? |fs|::Filesystem::create_new(backup_path as + |paths|::Path);
+    transition cr {
+        |fs|::OpenResult::Ok { file } -> blocks? write_new_backup(src_file, total_size, file, backup_path),
+        |fs|::OpenResult::Error { kind } -> blocks? check_existing(src_file, total_size, backup_path, kind)
+    }
+
+    machine write_new_backup(
+        src_file: |fs|::File,
+        total_size: u64,
+        bak_file: |fs|::File,
+        backup_path: @[u8]
+    ) -> bool
+    requires |bytes|::no_nul(backup_path)
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemNamespaceMutation {
+        let c_ok: bool = blocks? |io|::copy_range(src_file, bak_file, 0u64, 0u64, total_size);
+        let s_ok: bool = match c_ok {
+            true -> (match blocks? |fs|::Filesystem::sync(bak_file) { |fs|::UnitResult::Ok -> true, _ -> false }),
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(bak_file);
+        let _: bool = match s_ok {
+            true -> true,
+            _ -> blocks? rm_bak(backup_path)
+        };
+        s_ok
+
+        machine rm_bak(backup_path: @[u8]) -> bool
+        requires |bytes|::no_nul(backup_path)
+        blocks?
+        reaches |authority|::FilesystemNamespaceMutation {
+            _ = blocks? |fs|::Filesystem::remove(backup_path as + |paths|::Path);
+            false
+        }
+    }
+
+    machine check_existing(
+        src_file: |fs|::File,
+        total_size: u64,
+        backup_path: @[u8],
+        kind: |fs|::ErrorKind
+    ) -> bool
+    requires |bytes|::no_nul(backup_path)
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let is_exists: bool = match kind { |fs|::ErrorKind::AlreadyExists -> true, _ -> false };
+        transition is_exists {
+            true -> blocks? verify_existing_file(src_file, total_size, backup_path),
+            _ -> false
+        }
+    }
+
+    machine verify_existing_file(
+        src_file: |fs|::File,
+        total_size: u64,
+        backup_path: @[u8]
+    ) -> bool
+    requires |bytes|::no_nul(backup_path)
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::symlink_metadata(backup_path as + |paths|::Path);
+        let is_reg: bool = match mr {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
+            _ -> false
+        };
+        transition is_reg {
+            true -> blocks? open_and_cmp(src_file, total_size, backup_path),
+            _ -> false
+        }
+    }
+
+    machine open_and_cmp(
+        src_file: |fs|::File,
+        total_size: u64,
+        backup_path: @[u8]
+    ) -> bool
+    requires |bytes|::no_nul(backup_path)
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let ro: |fs|::OpenResult = blocks? |fs|::Filesystem::open(backup_path as + |paths|::Path);
+        transition ro {
+            |fs|::OpenResult::Ok { file } -> blocks? cmp_bak(src_file, total_size, file),
+            _ -> false
+        }
+    }
+
+    machine cmp_bak(src_file: |fs|::File, total_size: u64, bak_file: |fs|::File) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemMetadataQuery {
+        let sz: |io|::SizeResult = blocks? |io|::file_size(bak_file);
+        let same: bool = match sz.ok && sz.size == total_size {
+            true -> blocks? |io|::ranges_equal(src_file, bak_file, 0u64, total_size),
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(bak_file);
+        same
+    }
+}
+
+// Entry point for both `compact` (`target_bytes == old_bytes`) and `grow` (`target_bytes >= old_bytes`).
+public machine cmd_rewrite_extent(
+    path: @[u8],
+    offset: u64,
+    old_bytes: u64,
+    target_bytes: u64
+) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let geom_old: bool = match |vol_hdr|::geometry(old_bytes) { |vol_hdr|::GeometryOutcome::Ok -> true, _ -> false };
+    let geom_new: bool = match |vol_hdr|::geometry(target_bytes) { |vol_hdr|::GeometryOutcome::Ok -> true, _ -> false };
+    transition |bytes|::no_nul(path) && geom_old && geom_new && target_bytes >= old_bytes {
+        true -> blocks? open_locked(path, offset, old_bytes, target_bytes),
+        _ -> fail_pack("compact/grow: invalid extent geometry or target smaller than source")
+    }
+
+    machine open_locked(path: @[u8], offset: u64, old_bytes: u64, target_bytes: u64) -> i32
+    requires |bytes|::no_nul(path) && target_bytes >= old_bytes
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let opts: |fs|::OpenOptions = |fs|::OpenOptions {
+            read: true, write: true, append: false, truncate: false, create: false, create_new: false
+        };
+        let res: |fs|::OpenResult = blocks? |fs|::Filesystem::open_with(path as + |paths|::Path, opts);
+        transition res {
+            |fs|::OpenResult::Ok { file } -> blocks? lock_and_run(path, file, offset, old_bytes, target_bytes),
+            _ -> fail_pack("compact/grow: could not open image for read/write")
+        }
+    }
+
+    machine lock_and_run(
+        path: @[u8],
+        file: |fs|::File,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64
+    ) -> i32
+    requires |bytes|::no_nul(path) && target_bytes >= old_bytes
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let lr: |fs|::UnitResult = blocks? |fs|::Filesystem::lock(file);
+        let locked: bool = match lr { |fs|::UnitResult::Ok -> true, _ -> false };
+        let rc: i32 = match locked {
+            true -> blocks? run_under_lock(path, file, offset, old_bytes, target_bytes),
+            _ -> fail_pack("compact/grow: could not acquire exclusive image lock")
+        };
+        let _: bool = match locked {
+            true -> blocks? do_unlock(file),
+            _ -> true
+        };
+        _ = blocks? |fs|::Filesystem::close(file);
+        rc
+
+        machine do_unlock(file: |fs|::File) -> bool
+        blocks?
+        reaches |authority|::FilesystemContentWrite {
+            _ = blocks? |fs|::Filesystem::unlock(file);
+            true
+        }
+    }
+
+    machine load_hdr(file: |fs|::File, offset: u64, region_bytes: u64, out_hdr: @mutable |vol_hdr|::Header) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable h0: [u8; 4096];
+        mutable h1: [u8; 4096];
+        let ok: bool = match offset <= MAX_I64_AS_U64 - 8192u64 {
+            true -> blocks? read_pair(file, offset, region_bytes, @mutable h0, @mutable h1, out_hdr),
+            _ -> false
+        };
+        ok
+
+        machine read_pair(
+            file: |fs|::File,
+            offset: u64,
+            region_bytes: u64,
+            h0: @mutable [u8; 4096],
+            h1: @mutable [u8; 4096],
+            out_hdr: @mutable |vol_hdr|::Header
+        ) -> bool
+        requires offset <= MAX_I64_AS_U64 - 8192u64
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead {
+            let r0: bool = blocks? |io|::read_page_at(file, offset, h0);
+            let r1: bool = blocks? |io|::read_page_at(file, offset + 4096u64, h1);
+            transition r0 && r1 {
+                true -> sel(region_bytes, h0, h1, out_hdr),
+                _ -> false
+            }
+        }
+
+        machine dec_opt(page: @[u8; 4096]) -> |vol_hdr|::OptionalHeader reaches none {
+            transition |vol_hdr|::decode(page) {
+                |vol_hdr|::DecodeOutcome::Valid { header } -> |vol_hdr|::OptionalHeader::Present { header: header },
+                _ -> |vol_hdr|::OptionalHeader::Absent
+            }
+        }
+
+        machine sel(
+            region_bytes: u64,
+            h0: @[u8; 4096],
+            h1: @[u8; 4096],
+            out_hdr: @mutable |vol_hdr|::Header
+        ) -> bool reaches none {
+            let o0: |vol_hdr|::OptionalHeader = dec_opt(h0);
+            let o1: |vol_hdr|::OptionalHeader = dec_opt(h1);
+            transition |vol_hdr|::select(o0, o1) {
+                |vol_hdr|::SelectOutcome::Selected { header } -> keep_hdr(header, region_bytes, out_hdr),
+                _ -> false
+            }
+        }
+
+        machine keep_hdr(hdr: |vol_hdr|::Header, region_bytes: u64, out_hdr: @mutable |vol_hdr|::Header) -> bool reaches none {
+            $out_hdr = hdr;
+            hdr.ready && hdr.length > 0u64 && hdr.region_bytes == region_bytes
+        }
+    }
+
+    machine load_sb(
+        file: |fs|::File,
+        data_offset: u64,
+        hdr: @|vol_hdr|::Header,
+        out_sb: @mutable |superblock|::Superblock
+    ) -> bool
+    requires hdr.region_bytes >= |vol_hdr|::DATA_START
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let cap: u64 = hdr.region_bytes - |vol_hdr|::DATA_START;
+        let expected_pages: u64 = cap >> 12u64;
+        mutable s0: [u8; 4096];
+        mutable s1: [u8; 4096];
+        let ok: bool = match data_offset <= MAX_I64_AS_U64 - 8192u64
+            && expected_pages >= |superblock|::MIN_PAGES
+            && expected_pages <= |superblock|::MAX_PAGES {
+            true -> blocks? read_sbs(file, data_offset, @hdr.id, expected_pages, @mutable s0, @mutable s1, out_sb),
+            _ -> false
+        };
+        ok
+
+        machine read_sbs(
+            file: |fs|::File,
+            data_offset: u64,
+            vid: @[u8; 16],
+            expected_pages: u64,
+            s0: @mutable [u8; 4096],
+            s1: @mutable [u8; 4096],
+            out_sb: @mutable |superblock|::Superblock
+        ) -> bool
+        requires data_offset <= MAX_I64_AS_U64 - 8192u64
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead {
+            let r0: bool = blocks? |io|::read_page_at(file, data_offset, s0);
+            let r1: bool = blocks? |io|::read_page_at(file, data_offset + 4096u64, s1);
+            transition r0 && r1 {
+                true -> sel_sb(vid, expected_pages, s0, s1, out_sb),
+                _ -> false
+            }
+        }
+
+        machine sel_sb(
+            vid: @[u8; 16],
+            expected_pages: u64,
+            s0: @[u8; 4096],
+            s1: @[u8; 4096],
+            out_sb: @mutable |superblock|::Superblock
+        ) -> bool reaches none {
+            |superblock|::superblock_select_into(s0, s1, vid, expected_pages, out_sb) == 0u64
+        }
+    }
+
+    machine run_under_lock(
+        path: @[u8],
+        file: |fs|::File,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64
+    ) -> i32
+    requires |bytes|::no_nul(path) && target_bytes >= old_bytes
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let sz: |io|::SizeResult = blocks? |io|::file_size(file);
+        let delta: u64 = target_bytes - old_bytes;
+        let geom_ok: bool = sz.ok && target_bytes <= MAX_I64_AS_U64
+            && old_bytes <= sz.size && offset <= sz.size - old_bytes
+            && sz.size <= MAX_I64_AS_U64 - delta
+            && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+            && target_bytes >= |vol_hdr|::DATA_START
+            && old_bytes >= |vol_hdr|::DATA_START;
+        mutable hdr: |vol_hdr|::Header;
+        let hdr_ok: bool = match geom_ok {
+            true -> blocks? load_hdr(file, offset, old_bytes, @mutable hdr),
+            _ -> false
+        };
+        mutable src_sb: |superblock|::Superblock;
+        let sb_ok: bool = match hdr_ok && hdr.region_bytes >= |vol_hdr|::DATA_START && hdr.generation < 0xffffffffffffffffu64 {
+            true -> blocks? load_sb(file, offset + |vol_hdr|::DATA_START, @hdr, @mutable src_sb),
+            _ -> false
+        };
+        let rc: i32 = match sb_ok && src_sb.page_count <= |superblock|::MAX_PAGES
+            && target_bytes >= |vol_hdr|::DATA_START && target_bytes <= MAX_I64_AS_U64
+            && old_bytes <= sz.size && offset <= sz.size - old_bytes
+            && sz.size <= MAX_I64_AS_U64 - delta
+            && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+            && hdr.generation < 0xffffffffffffffffu64 {
+            true -> blocks? backup_and_repack(path, file, sz.size, offset, old_bytes, target_bytes, @hdr, @src_sb),
+            _ -> fail_pack("compact/grow: invalid or incomplete source CoW volume")
+        };
+        rc
+    }
+
+    machine backup_and_repack(
+        path: @[u8],
+        file: |fs|::File,
+        orig_size: u64,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64,
+        hdr: @|vol_hdr|::Header,
+        src_sb: @|superblock|::Superblock
+    ) -> i32
+    requires |bytes|::no_nul(path)
+        && target_bytes >= old_bytes
+        && target_bytes >= |vol_hdr|::DATA_START
+        && old_bytes <= orig_size && offset <= orig_size - old_bytes
+        && target_bytes <= MAX_I64_AS_U64 && orig_size <= MAX_I64_AS_U64 - (target_bytes - old_bytes)
+        && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+        && src_sb.page_count <= |superblock|::MAX_PAGES
+        && hdr.generation < 0xffffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable digest: [u8; 32];
+        let h_ok: bool = blocks? |io|::hash_file(file, orig_size, @mutable digest);
+        mutable bak_buf: [u8; 4096];
+        let bak_len: u64 = |io|::build_backup_path(path, @digest, @mutable bak_buf);
+        let bak_ok: bool = match h_ok && bak_len > 0u64 && bak_len <= 4096u64 {
+            true -> blocks? do_backup(file, orig_size, @bak_buf[0..bak_len]),
+            _ -> false
+        };
+        let rc: i32 = match bak_ok && bak_len > 0u64 && bak_len <= 4096u64 {
+            true -> blocks? stage_and_publish(path, @bak_buf[0..bak_len], file, orig_size, offset, old_bytes, target_bytes, hdr, src_sb),
+            _ -> fail_pack("compact/grow: backup failed or existing backup differs")
+        };
+        rc
+    }
+
+    machine do_backup(file: |fs|::File, orig_size: u64, bak_path: @[u8]) -> bool
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition |bytes|::no_nul(bak_path) {
+            true -> blocks? run_bak(file, orig_size, bak_path),
+            _ -> false
+        }
+
+        machine run_bak(file: |fs|::File, orig_size: u64, bak_path: @[u8]) -> bool
+        requires |bytes|::no_nul(bak_path)
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardOutput
+              + |authority|::FilesystemContentRead
+              + |authority|::FilesystemContentWrite
+              + |authority|::FilesystemMetadataMutation
+              + |authority|::FilesystemMetadataQuery
+              + |authority|::FilesystemNamespaceMutation {
+            let ok: bool = blocks? ensure_backup(file, orig_size, bak_path);
+            let _: bool = match ok {
+                true -> log_bak(bak_path),
+                _ -> false
+            };
+            ok
+
+            machine log_bak(bak_path: @[u8]) -> bool
+            reaches |process_auth|::StandardOutput {
+                |console|::Console::write("COMPACT: backup ");
+                |console|::Console::write_line(bak_path);
+                true
+            }
+        }
+    }
+
+    machine open_temp_rw(p: @[u8]) -> |fs|::OpenResult
+    requires |bytes|::no_nul(p)
+    blocks?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemNamespaceMutation {
+        let opts: |fs|::OpenOptions = |fs|::OpenOptions {
+            read: true, write: true, append: false, truncate: true, create: true, create_new: false
+        };
+        blocks? |fs|::Filesystem::open_with(p as + |paths|::Path, opts)
+    }
+
+    machine remove_if_valid(p: @[u8])
+    blocks?
+    reaches |authority|::FilesystemNamespaceMutation {
+        transition |bytes|::no_nul(p) {
+            true -> blocks? do_rm(p),
+            _ -> {}
+        }
+        machine do_rm(p: @[u8])
+        requires |bytes|::no_nul(p)
+        blocks?
+        reaches |authority|::FilesystemNamespaceMutation {
+            _ = blocks? |fs|::Filesystem::remove(p as + |paths|::Path);
+        }
+    }
+
+    machine stage_and_publish(
+        path: @[u8],
+        bak_path: @[u8],
+        file: |fs|::File,
+        orig_size: u64,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64,
+        hdr: @|vol_hdr|::Header,
+        src_sb: @|superblock|::Superblock
+    ) -> i32
+    requires |bytes|::no_nul(path)
+        && target_bytes >= old_bytes
+        && target_bytes >= |vol_hdr|::DATA_START
+        && old_bytes <= orig_size && offset <= orig_size - old_bytes
+        && target_bytes <= MAX_I64_AS_U64 && orig_size <= MAX_I64_AS_U64 - (target_bytes - old_bytes)
+        && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+        && src_sb.page_count <= |superblock|::MAX_PAGES
+        && hdr.generation < 0xffffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        mutable tmp_buf: [u8; 4096];
+        mutable la_buf: [u8; 4096];
+        mutable lb_buf: [u8; 4096];
+        let tl: u64 = |io|::build_suffixed_path(path, ".compact-tmp", @mutable tmp_buf);
+        let lal: u64 = |io|::build_suffixed_path(path, ".compact-lvla", @mutable la_buf);
+        let lbl: u64 = |io|::build_suffixed_path(path, ".compact-lvlb", @mutable lb_buf);
+        let ok_p: bool = tl > 0u64 && tl <= 4096u64 && lal > 0u64 && lal <= 4096u64 && lbl > 0u64 && lbl <= 4096u64;
+        let rc: i32 = match ok_p {
+            true -> blocks? with_temp_paths(
+                @tmp_buf[0..tl], @la_buf[0..lal], @lb_buf[0..lbl], bak_path,
+                file, orig_size, offset, old_bytes, target_bytes, hdr, src_sb
+            ),
+            _ -> fail_pack("compact/grow: image path too long for temporary staging files")
+        };
+        rc
+    }
+
+    machine with_temp_paths(
+        tmp_p: @[u8],
+        la_p: @[u8],
+        lb_p: @[u8],
+        bak_path: @[u8],
+        file: |fs|::File,
+        orig_size: u64,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64,
+        hdr: @|vol_hdr|::Header,
+        src_sb: @|superblock|::Superblock
+    ) -> i32
+    requires target_bytes >= old_bytes
+        && target_bytes >= |vol_hdr|::DATA_START
+        && old_bytes <= orig_size && offset <= orig_size - old_bytes
+        && target_bytes <= MAX_I64_AS_U64 && orig_size <= MAX_I64_AS_U64 - (target_bytes - old_bytes)
+        && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+        && src_sb.page_count <= |superblock|::MAX_PAGES
+        && hdr.generation < 0xffffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        transition |bytes|::no_nul(tmp_p) && |bytes|::no_nul(la_p) && |bytes|::no_nul(lb_p) && |bytes|::no_nul(bak_path) {
+            true -> blocks? open_t1(tmp_p, la_p, lb_p, bak_path, file, orig_size, offset, old_bytes, target_bytes, hdr, src_sb),
+            _ -> fail_pack("compact/grow: invalid temporary staging path")
+        }
+    }
+
+    machine open_t1(
+        tmp_p: @[u8],
+        la_p: @[u8],
+        lb_p: @[u8],
+        bak_path: @[u8],
+        file: |fs|::File,
+        orig_size: u64,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64,
+        hdr: @|vol_hdr|::Header,
+        src_sb: @|superblock|::Superblock
+    ) -> i32
+    requires |bytes|::no_nul(tmp_p) && |bytes|::no_nul(la_p) && |bytes|::no_nul(lb_p) && |bytes|::no_nul(bak_path)
+        && target_bytes >= old_bytes
+        && target_bytes >= |vol_hdr|::DATA_START
+        && old_bytes <= orig_size && offset <= orig_size - old_bytes
+        && target_bytes <= MAX_I64_AS_U64 && orig_size <= MAX_I64_AS_U64 - (target_bytes - old_bytes)
+        && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+        && src_sb.page_count <= |superblock|::MAX_PAGES
+        && hdr.generation < 0xffffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let r1: |fs|::OpenResult = blocks? open_temp_rw(tmp_p);
+        transition r1 {
+            |fs|::OpenResult::Ok { file as f_tmp } ->
+                blocks? open_t2(tmp_p, la_p, lb_p, bak_path, file, f_tmp, orig_size, offset, old_bytes, target_bytes, hdr, src_sb),
+            _ -> fail_pack("compact/grow: could not create temporary volume file")
+        }
+    }
+
+    machine open_t2(
+        tmp_p: @[u8],
+        la_p: @[u8],
+        lb_p: @[u8],
+        bak_path: @[u8],
+        file: |fs|::File,
+        f_tmp: |fs|::File,
+        orig_size: u64,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64,
+        hdr: @|vol_hdr|::Header,
+        src_sb: @|superblock|::Superblock
+    ) -> i32
+    requires |bytes|::no_nul(tmp_p) && |bytes|::no_nul(la_p) && |bytes|::no_nul(lb_p) && |bytes|::no_nul(bak_path)
+        && target_bytes >= old_bytes
+        && target_bytes >= |vol_hdr|::DATA_START
+        && old_bytes <= orig_size && offset <= orig_size - old_bytes
+        && target_bytes <= MAX_I64_AS_U64 && orig_size <= MAX_I64_AS_U64 - (target_bytes - old_bytes)
+        && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+        && src_sb.page_count <= |superblock|::MAX_PAGES
+        && hdr.generation < 0xffffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let r2: |fs|::OpenResult = blocks? open_temp_rw(la_p);
+        transition r2 {
+            |fs|::OpenResult::Ok { file as f_la } ->
+                blocks? open_t3(tmp_p, la_p, lb_p, bak_path, file, f_tmp, f_la, orig_size, offset, old_bytes, target_bytes, hdr, src_sb),
+            _ -> blocks? close_1_fail(f_tmp, tmp_p)
+        }
+    }
+
+    machine close_1_fail(f_tmp: |fs|::File, tmp_p: @[u8]) -> i32
+    blocks?
+    reaches |process_auth|::StandardError + |authority|::FilesystemNamespaceMutation {
+        _ = blocks? |fs|::Filesystem::close(f_tmp);
+        blocks? remove_if_valid(tmp_p);
+        fail_pack("compact/grow: could not create temporary level file")
+    }
+
+    machine open_t3(
+        tmp_p: @[u8],
+        la_p: @[u8],
+        lb_p: @[u8],
+        bak_path: @[u8],
+        file: |fs|::File,
+        f_tmp: |fs|::File,
+        f_la: |fs|::File,
+        orig_size: u64,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64,
+        hdr: @|vol_hdr|::Header,
+        src_sb: @|superblock|::Superblock
+    ) -> i32
+    requires |bytes|::no_nul(tmp_p) && |bytes|::no_nul(la_p) && |bytes|::no_nul(lb_p) && |bytes|::no_nul(bak_path)
+        && target_bytes >= old_bytes
+        && target_bytes >= |vol_hdr|::DATA_START
+        && old_bytes <= orig_size && offset <= orig_size - old_bytes
+        && target_bytes <= MAX_I64_AS_U64 && orig_size <= MAX_I64_AS_U64 - (target_bytes - old_bytes)
+        && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+        && src_sb.page_count <= |superblock|::MAX_PAGES
+        && hdr.generation < 0xffffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let r3: |fs|::OpenResult = blocks? open_temp_rw(lb_p);
+        transition r3 {
+            |fs|::OpenResult::Ok { file as f_lb } ->
+                blocks? execute_repack_publish(
+                    tmp_p, la_p, lb_p, bak_path, file, f_tmp, f_la, f_lb,
+                    orig_size, offset, old_bytes, target_bytes, hdr, src_sb
+                ),
+            _ -> blocks? close_2_fail(f_tmp, f_la, tmp_p, la_p)
+        }
+    }
+
+    machine close_2_fail(f_tmp: |fs|::File, f_la: |fs|::File, tmp_p: @[u8], la_p: @[u8]) -> i32
+    blocks?
+    reaches |process_auth|::StandardError + |authority|::FilesystemNamespaceMutation {
+        _ = blocks? |fs|::Filesystem::close(f_tmp);
+        _ = blocks? |fs|::Filesystem::close(f_la);
+        blocks? remove_if_valid(tmp_p);
+        blocks? remove_if_valid(la_p);
+        fail_pack("compact/grow: could not create second temporary level file")
+    }
+
+    machine execute_repack_publish(
+        tmp_p: @[u8],
+        la_p: @[u8],
+        lb_p: @[u8],
+        bak_path: @[u8],
+        file: |fs|::File,
+        f_tmp: |fs|::File,
+        f_la: |fs|::File,
+        f_lb: |fs|::File,
+        orig_size: u64,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64,
+        hdr: @|vol_hdr|::Header,
+        src_sb: @|superblock|::Superblock
+    ) -> i32
+    requires |bytes|::no_nul(bak_path)
+        && target_bytes >= old_bytes
+        && target_bytes >= |vol_hdr|::DATA_START
+        && old_bytes <= orig_size && offset <= orig_size - old_bytes
+        && target_bytes <= MAX_I64_AS_U64 && orig_size <= MAX_I64_AS_U64 - (target_bytes - old_bytes)
+        && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+        && src_sb.page_count <= |superblock|::MAX_PAGES
+        && hdr.generation < 0xffffffffffffffffu64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let new_cap: u64 = target_bytes - |vol_hdr|::DATA_START;
+        let target_hdr: |vol_hdr|::Header = |vol_hdr|::Header {
+            id: hdr.id,
+            generation: hdr.generation + 1u64,
+            region_bytes: target_bytes,
+            length: new_cap,
+            ready: true,
+        };
+        let rp: RepackResult = blocks? repack_volume(
+            file, offset + |vol_hdr|::DATA_START, src_sb, f_tmp, @target_hdr, f_la, f_lb
+        );
+        // Self-verify staged volume against source BEFORE modifying the target file.
+        let pre_ok: bool = match rp.ok && rp.sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? |tree|::compare_all_records_at(
+                file, offset + |vol_hdr|::DATA_START, src_sb,
+                f_tmp, |vol_hdr|::DATA_START, @rp.sb
+            ),
+            _ -> false
+        };
+        let pub_ok: bool = match pre_ok && rp.sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? publish_from_tmp(bak_path, file, f_tmp, orig_size, offset, old_bytes, target_bytes, hdr, src_sb),
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(f_tmp);
+        _ = blocks? |fs|::Filesystem::close(f_la);
+        _ = blocks? |fs|::Filesystem::close(f_lb);
+        blocks? remove_if_valid(tmp_p);
+        blocks? remove_if_valid(la_p);
+        blocks? remove_if_valid(lb_p);
+        transition pub_ok {
+            true -> emit_verified(src_sb.record_count, hdr.length, new_cap),
+            _ -> fail_pack("compact/grow: repack or post-publication verification failed")
+        }
+    }
+
+    machine emit_verified(rec_count: u64, old_len: u64, new_len: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("VERIFIED: ");
+        |cli|::write_u64_dec(rec_count);
+        |console|::Console::write(" prepared records; engine bytes ");
+        |cli|::write_u64_dec(old_len);
+        |console|::Console::write(" -> ");
+        |cli|::write_u64_dec(new_len);
+        |console|::Console::write_line("");
+        0
+    }
+
+    machine publish_from_tmp(
+        bak_path: @[u8],
+        file: |fs|::File,
+        f_tmp: |fs|::File,
+        orig_size: u64,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64,
+        hdr: @|vol_hdr|::Header,
+        src_sb: @|superblock|::Superblock
+    ) -> bool
+    requires |bytes|::no_nul(bak_path)
+        && target_bytes >= old_bytes
+        && target_bytes >= |vol_hdr|::DATA_START
+        && old_bytes <= orig_size && offset <= orig_size - old_bytes
+        && target_bytes <= MAX_I64_AS_U64 && orig_size <= MAX_I64_AS_U64 - (target_bytes - old_bytes)
+        && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+        && src_sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let bo: |fs|::OpenResult = blocks? |fs|::Filesystem::open(bak_path as + |paths|::Path);
+        transition bo {
+            |fs|::OpenResult::Ok { file as f_bak } ->
+                blocks? do_publish(f_bak, file, f_tmp, orig_size, offset, old_bytes, target_bytes, hdr, src_sb),
+            _ -> false
+        }
+    }
+
+    machine do_publish(
+        f_bak: |fs|::File,
+        file: |fs|::File,
+        f_tmp: |fs|::File,
+        orig_size: u64,
+        offset: u64,
+        old_bytes: u64,
+        target_bytes: u64,
+        hdr: @|vol_hdr|::Header,
+        src_sb: @|superblock|::Superblock
+    ) -> bool
+    requires target_bytes >= old_bytes
+        && target_bytes >= |vol_hdr|::DATA_START
+        && old_bytes <= orig_size && offset <= orig_size - old_bytes
+        && target_bytes <= MAX_I64_AS_U64 && orig_size <= MAX_I64_AS_U64 - (target_bytes - old_bytes)
+        && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+        && src_sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation {
+        let delta: u64 = target_bytes - old_bytes;
+        let target_len: u64 = orig_size + delta;
+        let tail_src: u64 = offset + old_bytes;
+        let tail_len: u64 = orig_size - tail_src;
+        let tail_dst: u64 = offset + target_bytes;
+        let grow_ok: bool = match delta > 0u64 {
+            true -> blocks? resize_and_move_tail(f_bak, file, target_len, tail_src, tail_dst, tail_len),
+            _ -> true
+        };
+        let w_ok: bool = match grow_ok {
+            true -> blocks? |io|::copy_range(f_tmp, file, 0u64, offset, target_bytes),
+            _ -> false
+        };
+        let s_ok: bool = match w_ok {
+            true -> (match blocks? |fs|::Filesystem::sync_data(file) { |fs|::UnitResult::Ok -> true, _ -> false }),
+            _ -> false
+        };
+        let ver_ok: bool = match s_ok {
+            true -> blocks? cold_verify(f_bak, file, offset, tail_src, tail_dst, tail_len, target_bytes, hdr, src_sb),
+            _ -> false
+        };
+        let _: bool = match ver_ok {
+            true -> true,
+            _ -> blocks? restore_backup(f_bak, file, orig_size)
+        };
+        _ = blocks? |fs|::Filesystem::close(f_bak);
+        ver_ok
+    }
+
+    machine resize_and_move_tail(
+        f_bak: |fs|::File,
+        file: |fs|::File,
+        target_len: u64,
+        tail_src: u64,
+        tail_dst: u64,
+        tail_len: u64
+    ) -> bool
+    requires target_len <= MAX_I64_AS_U64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation {
+        let sl: bool = match blocks? |fs|::Filesystem::set_len(file, target_len as i64) {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        };
+        match sl {
+            true -> blocks? |io|::copy_range(f_bak, file, tail_src, tail_dst, tail_len),
+            _ -> false
+        }
+    }
+
+    machine cold_verify(
+        f_bak: |fs|::File,
+        file: |fs|::File,
+        offset: u64,
+        tail_src: u64,
+        tail_dst: u64,
+        tail_len: u64,
+        target_bytes: u64,
+        old_hdr: @|vol_hdr|::Header,
+        src_sb: @|superblock|::Superblock
+    ) -> bool
+    requires target_bytes >= |vol_hdr|::DATA_START
+        && offset <= MAX_I64_AS_U64 - |vol_hdr|::DATA_START
+        && src_sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable after_hdr: |vol_hdr|::Header;
+        let h_ok: bool = blocks? load_hdr(file, offset, target_bytes, @mutable after_hdr);
+        let id_ok: bool = h_ok && after_hdr.region_bytes == target_bytes
+            && |superblock|::bytes16_equal(@after_hdr.id, @old_hdr.id);
+        mutable after_sb: |superblock|::Superblock;
+        let sb_ok: bool = match id_ok && after_hdr.region_bytes >= |vol_hdr|::DATA_START {
+            true -> blocks? load_sb(file, offset + |vol_hdr|::DATA_START, @after_hdr, @mutable after_sb),
+            _ -> false
+        };
+        let recs_ok: bool = match sb_ok && after_sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? |tree|::compare_all_records_at(
+                f_bak, offset + |vol_hdr|::DATA_START, src_sb,
+                file, offset + |vol_hdr|::DATA_START, @after_sb
+            ),
+            _ -> false
+        };
+        let head_ok: bool = match recs_ok {
+            true -> blocks? |io|::ranges_equal(f_bak, file, 0u64, offset),
+            _ -> false
+        };
+        let tail_ok: bool = match head_ok {
+            true -> blocks? ranges_eq_offset(f_bak, tail_src, file, tail_dst, tail_len),
+            _ -> false
+        };
+        tail_ok
+    }
+
+    machine ranges_eq_offset(
+        fa: |fs|::File,
+        oa: u64,
+        fb: |fs|::File,
+        ob: u64,
+        len: u64
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable ba: [u8; 4096];
+        mutable bb: [u8; 4096];
+        blocks? pump_eq(fa, oa, fb, ob, len, @mutable ba, @mutable bb)
+
+        machine pump_eq(
+            fa: |fs|::File,
+            oa: u64,
+            fb: |fs|::File,
+            ob: u64,
+            rem: u64,
+            ba: @mutable [u8; 4096],
+            bb: @mutable [u8; 4096]
+        ) -> bool
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead {
+            transition rem > 0u64 {
+                true -> blocks? step_eq(fa, oa, fb, ob, rem, ba, bb),
+                _ -> true
+            }
+        }
+
+        machine step_eq(
+            fa: |fs|::File,
+            oa: u64,
+            fb: |fs|::File,
+            ob: u64,
+            rem: u64,
+            ba: @mutable [u8; 4096],
+            bb: @mutable [u8; 4096]
+        ) -> bool
+        requires rem > 0u64
+        blocks?
+        terminates?
+        reaches |authority|::FilesystemContentRead {
+            let want: u64 = match rem > 4096u64 { true -> 4096u64, _ -> rem };
+            let r1: bool = blocks? |io|::read_exact_at(fa, @mutable ba[..], want, oa);
+            let r2: bool = blocks? |io|::read_exact_at(fb, @mutable bb[..], want, ob);
+            let eq: bool = r1 && r2 && |io|::count_chunk_diffs(ba, bb, want) == 0u64;
+            transition eq && oa <= MAX_I64_AS_U64 - want && ob <= MAX_I64_AS_U64 - want {
+                true -> blocks? pump_eq(fa, oa + want, fb, ob + want, rem - want, ba, bb),
+                _ -> false
+            }
+        }
+    }
+
+    machine restore_backup(f_bak: |fs|::File, file: |fs|::File, orig_size: u64) -> bool
+    requires orig_size <= MAX_I64_AS_U64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation {
+        _ = blocks? |fs|::Filesystem::set_len(file, orig_size as i64);
+        let ok: bool = blocks? |io|::copy_range(f_bak, file, 0u64, 0u64, orig_size);
+        _ = blocks? |fs|::Filesystem::sync_data(file);
+        ok
+    }
+}

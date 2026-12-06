@@ -1,0 +1,1311 @@
+// Independent read-only CoW verification oracles matching
+// `tools/storage-lab/engines/volume/{guest,colors,notes,objects}.rs`:
+//   verify-guest <IMAGE> <OFFSET> <BYTES> <REVISION>
+//   verify-colors <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
+//   verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
+//   verify-objects <IMAGE> <OFFSET> <BYTES> <REVISION>
+//   verify-retention <IMAGE> <OFFSET> <BYTES> <REVISION>
+
+use {omega}/language/core/byte_observation/byte_observation.omg as bytes;
+use {omega}/language/core/filesystem_authority.omg as authority;
+use {omega}/language/core/process_authority.omg as process_auth;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+use {vol}/header.omg as vol_hdr;
+use {eng}/page.omg as page;
+use {eng}/superblock.omg as superblock;
+use {layout}/layout.omg as layout;
+use {db_fmt}/records.omg as db_rec;
+use cli.omg as cli;
+use io.omg as io;
+use tree.omg as tree;
+
+const MAX_I64_AS_U64: u64 = 9223372036854775807u64;
+
+data DigestSet [copy] {
+    count: u64;
+    items: [[u8; 32]; 8];
+}
+
+data VerifyAcc [copy] {
+    ok: bool;
+    records: u64;
+    charge: u64;
+}
+
+machine fail_ver(msg: @[u8]) -> i32
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine put_u64_be(buf: @mutable [u8], off: u64, val: u64)
+requires buf.length >= 8u64 && off <= buf.length - 8u64 && off <= 0xfffffffffffffff7u64
+reaches none {
+    buf[off] = ((val >> 56u64) & 0xffu64) as u8;
+    buf[off + 1u64] = ((val >> 48u64) & 0xffu64) as u8;
+    buf[off + 2u64] = ((val >> 40u64) & 0xffu64) as u8;
+    buf[off + 3u64] = ((val >> 32u64) & 0xffu64) as u8;
+    buf[off + 4u64] = ((val >> 24u64) & 0xffu64) as u8;
+    buf[off + 5u64] = ((val >> 16u64) & 0xffu64) as u8;
+    buf[off + 6u64] = ((val >> 8u64) & 0xffu64) as u8;
+    buf[off + 7u64] = (val & 0xffu64) as u8;
+}
+
+machine put_u64_le(buf: @mutable [u8], off: u64, val: u64)
+requires buf.length >= 8u64 && off <= buf.length - 8u64 && off <= 0xfffffffffffffff7u64
+reaches none {
+    buf[off] = (val & 0xffu64) as u8;
+    buf[off + 1u64] = ((val >> 8u64) & 0xffu64) as u8;
+    buf[off + 2u64] = ((val >> 16u64) & 0xffu64) as u8;
+    buf[off + 3u64] = ((val >> 24u64) & 0xffu64) as u8;
+    buf[off + 4u64] = ((val >> 32u64) & 0xffu64) as u8;
+    buf[off + 5u64] = ((val >> 40u64) & 0xffu64) as u8;
+    buf[off + 6u64] = ((val >> 48u64) & 0xffu64) as u8;
+    buf[off + 7u64] = ((val >> 56u64) & 0xffu64) as u8;
+}
+
+machine digest_eq(a: @[u8; 32], b: @[u8; 32]) -> bool
+reaches none
+terminates? {
+    step(a, b, 0u64)
+    machine step(a: @[u8; 32], b: @[u8; 32], i: u64) -> bool
+    requires i <= 32u64
+    reaches none
+    terminates? {
+        transition i < 32u64 {
+            true -> chk(a, b, i),
+            _ -> true
+        }
+    }
+    machine chk(a: @[u8; 32], b: @[u8; 32], i: u64) -> bool
+    requires i < 32u64
+    reaches none
+    terminates? {
+        transition a[i] == b[i] {
+            true -> step(a, b, i + 1u64),
+            _ -> false
+        }
+    }
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> step(a, b, 0u64),
+        _ -> false
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i <= a.length
+    reaches none
+    terminates? {
+        transition i < a.length {
+            true -> chk(a, b, i),
+            _ -> true
+        }
+    }
+    machine chk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    reaches none
+    terminates? {
+        transition a[i] == b[i] {
+            true -> step(a, b, i + 1u64),
+            _ -> false
+        }
+    }
+}
+
+machine copy_digest_into(dst: @mutable [u8], off: u64, src: @[u8; 32])
+requires dst.length >= 32u64 && off <= dst.length - 32u64 && off <= 0x0000ffffffffffffu64
+reaches none
+terminates? {
+    step(dst, off, src, 0u64);
+    machine step(dst: @mutable [u8], off: u64, src: @[u8; 32], i: u64)
+    requires dst.length >= 32u64 && off <= dst.length - 32u64 && off <= 0x0000ffffffffffffu64 && i <= 32u64
+    reaches none
+    terminates? {
+        transition i < 32u64 {
+            true -> put(dst, off, src, i),
+            _ -> {}
+        }
+    }
+    machine put(dst: @mutable [u8], off: u64, src: @[u8; 32], i: u64)
+    requires dst.length >= 32u64 && off <= dst.length - 32u64 && off <= 0x0000ffffffffffffu64 && i < 32u64
+    reaches none
+    terminates? {
+        dst[off + i] = src[i];
+        step(dst, off, src, i + 1u64);
+    }
+}
+
+// Returns true if `d` was newly inserted, false if already present (or set full).
+machine digest_set_insert(set: @mutable DigestSet, d: @[u8; 32]) -> bool
+reaches none
+terminates? {
+    let found: bool = has_item(set, d, 0u64);
+    transition !found && set.count < 8u64 {
+        true -> add_item(set, d),
+        _ -> false
+    }
+
+    machine has_item(set: @DigestSet, d: @[u8; 32], i: u64) -> bool
+    reaches none
+    terminates? {
+        transition i < set.count && i < 8u64 {
+            true -> chk_item(set, d, i),
+            _ -> false
+        }
+    }
+
+    machine chk_item(set: @DigestSet, d: @[u8; 32], i: u64) -> bool
+    requires i < 8u64
+    reaches none
+    terminates? {
+        transition digest_eq(@set.items[i], d) {
+            true -> true,
+            _ -> has_item(set, d, i + 1u64)
+        }
+    }
+
+    machine add_item(set: @mutable DigestSet, d: @[u8; 32]) -> bool
+    requires set.count < 8u64
+    reaches none {
+        let idx: u64 = set.count;
+        set.items[idx] = d;
+        set.count = idx + 1u64;
+        true
+    }
+}
+
+machine expect_kv(
+    file: |fs|::File,
+    data_offset: u64,
+    sb: @|superblock|::Superblock,
+    key: @[u8],
+    expected_val: @[u8],
+    scratch: @mutable [u8; 32768]
+) -> bool
+requires sb.page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    let res: |tree|::LookupOutcome = blocks? |tree|::lookup_exact(file, data_offset, sb, key, scratch);
+    transition res {
+        |tree|::LookupOutcome::Found { val_len } -> check_val(val_len, expected_val, scratch),
+        _ -> false
+    }
+
+    machine check_val(val_len: u64, expected_val: @[u8], scratch: @[u8; 32768]) -> bool
+    reaches none
+    terminates? {
+        transition val_len == expected_val.length && val_len <= 32768u64 {
+            true -> slice_eq(@scratch[0..val_len], expected_val),
+            _ -> false
+        }
+    }
+}
+
+machine encode_head(rev: u64, manifest: @[u8; 32], len: u64, parent: u64, out: @mutable [u8; 56])
+reaches none
+terminates? {
+    put_u64_le(@mutable out[..], 0u64, rev);
+    copy_digest_into(@mutable out[..], 8u64, manifest);
+    put_u64_le(@mutable out[..], 40u64, len);
+    put_u64_le(@mutable out[..], 48u64, parent);
+}
+
+machine open_and_load_sb(
+    file: |fs|::File,
+    offset: u64,
+    region_bytes: u64,
+    out_sb: @mutable |superblock|::Superblock
+) -> bool
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead + |authority|::FilesystemMetadataQuery {
+    let geom_ok: bool = match |vol_hdr|::geometry(region_bytes) { |vol_hdr|::GeometryOutcome::Ok -> true, _ -> false };
+    let sz: |io|::SizeResult = blocks? |io|::file_size(file);
+    let ok: bool = match geom_ok && sz.ok && region_bytes <= sz.size && offset <= sz.size - region_bytes
+        && region_bytes >= |vol_hdr|::DATA_START && offset <= MAX_I64_AS_U64 - 16384u64 {
+        true -> blocks? read_hdr_and_sb(file, offset, region_bytes, out_sb),
+        _ -> false
+    };
+    ok
+
+    machine dec_opt(page: @[u8; 4096]) -> |vol_hdr|::OptionalHeader reaches none {
+        transition |vol_hdr|::decode(page) {
+            |vol_hdr|::DecodeOutcome::Valid { header } -> |vol_hdr|::OptionalHeader::Present { header: header },
+            _ -> |vol_hdr|::OptionalHeader::Absent
+        }
+    }
+
+    machine read_hdr_and_sb(
+        file: |fs|::File,
+        offset: u64,
+        region_bytes: u64,
+        out_sb: @mutable |superblock|::Superblock
+    ) -> bool
+    requires region_bytes >= |vol_hdr|::DATA_START && offset <= MAX_I64_AS_U64 - 16384u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable h0: [u8; 4096];
+        mutable h1: [u8; 4096];
+        let r0: bool = blocks? |io|::read_page_at(file, offset, @mutable h0);
+        let r1: bool = blocks? |io|::read_page_at(file, offset + 4096u64, @mutable h1);
+        let o0: |vol_hdr|::OptionalHeader = dec_opt(@h0);
+        let o1: |vol_hdr|::OptionalHeader = dec_opt(@h1);
+        transition r0 && r1 {
+            true -> blocks? sel_hdr(file, offset, region_bytes, o0, o1, out_sb),
+            _ -> false
+        }
+    }
+
+    machine sel_hdr(
+        file: |fs|::File,
+        offset: u64,
+        region_bytes: u64,
+        o0: |vol_hdr|::OptionalHeader,
+        o1: |vol_hdr|::OptionalHeader,
+        out_sb: @mutable |superblock|::Superblock
+    ) -> bool
+    requires region_bytes >= |vol_hdr|::DATA_START && offset <= MAX_I64_AS_U64 - 16384u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition |vol_hdr|::select(o0, o1) {
+            |vol_hdr|::SelectOutcome::Selected { header } ->
+                blocks? check_hdr_load_sb(file, offset, region_bytes, @header, out_sb),
+            _ -> false
+        }
+    }
+
+    machine check_hdr_load_sb(
+        file: |fs|::File,
+        offset: u64,
+        region_bytes: u64,
+        hdr: @|vol_hdr|::Header,
+        out_sb: @mutable |superblock|::Superblock
+    ) -> bool
+    requires region_bytes >= |vol_hdr|::DATA_START && offset <= MAX_I64_AS_U64 - 16384u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let cap: u64 = region_bytes - |vol_hdr|::DATA_START;
+        let expected_pages: u64 = cap >> 12u64;
+        transition hdr.ready && hdr.length > 0u64 && hdr.region_bytes == region_bytes
+            && expected_pages >= |superblock|::MIN_PAGES && expected_pages <= |superblock|::MAX_PAGES {
+            true -> blocks? read_sbs(file, offset + |vol_hdr|::DATA_START, @hdr.id, expected_pages, out_sb),
+            _ -> false
+        }
+    }
+
+    machine read_sbs(
+        file: |fs|::File,
+        data_offset: u64,
+        vid: @[u8; 16],
+        expected_pages: u64,
+        out_sb: @mutable |superblock|::Superblock
+    ) -> bool
+    requires data_offset <= MAX_I64_AS_U64 - 8192u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable s0: [u8; 4096];
+        mutable s1: [u8; 4096];
+        let r0: bool = blocks? |io|::read_page_at(file, data_offset, @mutable s0);
+        let r1: bool = blocks? |io|::read_page_at(file, data_offset + 4096u64, @mutable s1);
+        let sel_ok: bool = match r0 && r1 {
+            true -> (|superblock|::superblock_select_into(@s0, @s1, vid, expected_pages, out_sb) == 0u64),
+            _ -> false
+        };
+        let tree_ok: bool = match sel_ok && out_sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? |tree|::verify_all_records(file, data_offset, out_sb),
+            _ -> false
+        };
+        tree_ok
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. verify-guest <IMAGE> <OFFSET> <BYTES> <REVISION>
+// ---------------------------------------------------------------------------
+public machine cmd_verify_guest(path: @[u8], offset: u64, region_bytes: u64, revision: u64) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition |bytes|::no_nul(path) && offset <= MAX_I64_AS_U64 - 16384u64 {
+        true -> blocks? do_open(path, offset, region_bytes, revision),
+        _ -> fail_ver("verify-guest: invalid path or offset")
+    }
+
+    machine do_open(path: @[u8], offset: u64, region_bytes: u64, revision: u64) -> i32
+    requires |bytes|::no_nul(path) && offset <= MAX_I64_AS_U64 - 16384u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let res: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition res {
+            |fs|::OpenResult::Ok { file } -> blocks? check_file(file, offset, region_bytes, revision),
+            _ -> fail_ver("verify-guest: could not open image")
+        }
+    }
+
+    machine check_file(file: |fs|::File, offset: u64, region_bytes: u64, revision: u64) -> i32
+    requires offset <= MAX_I64_AS_U64 - 16384u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemMetadataQuery {
+        mutable sb: |superblock|::Superblock;
+        let loaded: bool = blocks? open_and_load_sb(file, offset, region_bytes, @mutable sb);
+        mutable scratch: [u8; 32768];
+        let ok: bool = match loaded && sb.record_count == 3u64 && sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? check_three(file, offset + |vol_hdr|::DATA_START, @sb, revision, 1u64, @mutable scratch),
+            _ -> false
+        };
+        _ = blocks? |fs|::Filesystem::close(file);
+        transition ok {
+            true -> emit_guest_ok(revision),
+            _ -> fail_ver("verify-guest: guest records do not match expected revision")
+        }
+    }
+
+    machine check_three(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        revision: u64,
+        k: u64,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition k <= 3u64 {
+            true -> blocks? check_one(file, data_offset, sb, revision, k, scratch),
+            _ -> true
+        }
+    }
+
+    machine check_one(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        revision: u64,
+        k: u64,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES && k <= 3u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable key: [u8; 8];
+        mutable val: [u8; 8];
+        put_u64_be(@mutable key[..], 0u64, k);
+        put_u64_le(@mutable val[..], 0u64, revision);
+        let ok: bool = blocks? expect_kv(file, data_offset, sb, @key[..], @val[..], scratch);
+        transition ok {
+            true -> blocks? check_three(file, data_offset, sb, revision, k + 1u64, scratch),
+            _ -> false
+        }
+    }
+
+    machine emit_guest_ok(revision: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("VERIFIED: guest record/head/event at revision ");
+        |cli|::write_u64_dec(revision);
+        |console|::Console::write_line("");
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared inline-object root verifier for verify-colors and verify-notes
+// ---------------------------------------------------------------------------
+machine check_inline_revision(
+    file: |fs|::File,
+    data_offset: u64,
+    sb: @|superblock|::Superblock,
+    root: u8,
+    rev: u64,
+    is_last: bool,
+    payload: @[u8],
+    seen_m: @mutable DigestSet,
+    acc: @mutable VerifyAcc,
+    scratch: @mutable [u8; 32768]
+) -> bool
+requires sb.page_count <= |superblock|::MAX_PAGES && payload.length <= 128u64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    mutable mbuf: [u8; 256];
+    let mlen: u64 = |layout|::encode_inline(|db_rec|::CHUNK_BYTES as u32, payload, @mutable mbuf[..]);
+    transition mlen <= 256u64 {
+        true -> blocks? check_encoded(file, data_offset, sb, root, rev, is_last, payload.length, @mbuf, mlen, seen_m, acc, scratch),
+        _ -> false
+    }
+
+    machine check_encoded(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        rev: u64,
+        is_last: bool,
+        plen: u64,
+        mbuf: @[u8; 256],
+        mlen: u64,
+        seen_m: @mutable DigestSet,
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES && mlen <= 256u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let mdigest: [u8; 32] = |layout|::digest(@|layout|::MANIFEST_DOMAIN[..], @mbuf[0..mlen]);
+        mutable head_bytes: [u8; 56];
+        encode_head(rev, @mdigest, plen, 0u64, @mutable head_bytes);
+
+        // Event record: [root, 'e', 1u64_be, rev_be] -> head_bytes
+        mutable ekey: [u8; 18];
+        ekey[0] = root;
+        ekey[1] = |db_rec|::KIND_EVENT;
+        put_u64_be(@mutable ekey[..], 2u64, 1u64);
+        put_u64_be(@mutable ekey[..], 10u64, rev);
+        let e_ok: bool = blocks? expect_kv(file, data_offset, sb, @ekey[..], @head_bytes[..], scratch);
+        acc.records = acc.records +% 1u64;
+        acc.charge = acc.charge +% 74u64;
+
+        // Manifest record (deduplicated per root): [root, 'm', mdigest] -> mbuf[0..mlen]
+        let is_new_m: bool = digest_set_insert(seen_m, @mdigest);
+        let m_ok: bool = match e_ok && is_new_m {
+            true -> blocks? check_manifest(file, data_offset, sb, root, @mdigest, mbuf, mlen, acc, scratch),
+            _ -> e_ok
+        };
+
+        // Head record on final revision: [root, 'h', 1u64_be] -> head_bytes
+        let h_ok: bool = match m_ok && is_last {
+            true -> blocks? check_head(file, data_offset, sb, root, @head_bytes, acc, scratch),
+            _ -> m_ok
+        };
+        h_ok
+    }
+
+    machine check_manifest(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        mdigest: @[u8; 32],
+        mbuf: @[u8; 256],
+        mlen: u64,
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES && mlen <= 256u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable mkey: [u8; 34];
+        mkey[0] = root;
+        mkey[1] = |db_rec|::KIND_MANIFEST;
+        copy_digest_into(@mutable mkey[..], 2u64, mdigest);
+        let ok: bool = blocks? expect_kv(file, data_offset, sb, @mkey[..], @mbuf[0..mlen], scratch);
+        acc.records = acc.records +% 1u64;
+        acc.charge = acc.charge +% (34u64 +% mlen);
+        ok
+    }
+
+    machine check_head(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        head_bytes: @[u8; 56],
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable hkey: [u8; 10];
+        hkey[0] = root;
+        hkey[1] = |db_rec|::KIND_HEAD;
+        put_u64_be(@mutable hkey[..], 2u64, 1u64);
+        let ok: bool = blocks? expect_kv(file, data_offset, sb, @hkey[..], @head_bytes[..], scratch);
+        acc.records = acc.records +% 1u64;
+        acc.charge = acc.charge +% 66u64;
+        ok
+    }
+}
+
+machine finish_root_trailer(
+    file: |fs|::File,
+    data_offset: u64,
+    sb: @|superblock|::Superblock,
+    root: u8,
+    acc: @mutable VerifyAcc,
+    scratch: @mutable [u8; 32768]
+) -> bool
+requires sb.page_count <= |superblock|::MAX_PAGES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    // Edge record: [root, 't', 0u64_be, 1u64_be] -> ""
+    mutable tkey: [u8; 18];
+    tkey[0] = root;
+    tkey[1] = |db_rec|::KIND_EDGE;
+    put_u64_be(@mutable tkey[..], 2u64, 0u64);
+    put_u64_be(@mutable tkey[..], 10u64, 1u64);
+    let empty: [u8; 0];
+    let t_ok: bool = blocks? expect_kv(file, data_offset, sb, @tkey[..], @empty[..], scratch);
+    acc.records = acc.records +% 1u64;
+    acc.charge = acc.charge +% 18u64;
+
+    // Next-id record: [root, 'n'] -> 2u64_le
+    mutable nkey: [u8; 2];
+    nkey[0] = root;
+    nkey[1] = |db_rec|::KIND_NEXT_ID;
+    mutable nval: [u8; 8];
+    put_u64_le(@mutable nval[..], 0u64, 2u64);
+    let n_ok: bool = match t_ok {
+        true -> blocks? expect_kv(file, data_offset, sb, @nkey[..], @nval[..], scratch),
+        _ -> false
+    };
+    acc.records = acc.records +% 1u64;
+    acc.charge = acc.charge +% 10u64;
+
+    // Quota record: [root, 'q'] -> (charge + 10)u64_le
+    let total_charge: u64 = acc.charge +% 10u64;
+    mutable qkey: [u8; 2];
+    qkey[0] = root;
+    qkey[1] = |db_rec|::KIND_QUOTA;
+    mutable qval: [u8; 8];
+    put_u64_le(@mutable qval[..], 0u64, total_charge);
+    let q_ok: bool = match n_ok {
+        true -> blocks? expect_kv(file, data_offset, sb, @qkey[..], @qval[..], scratch),
+        _ -> false
+    };
+    acc.records = acc.records +% 1u64;
+    q_ok
+}
+
+// ---------------------------------------------------------------------------
+// 2. verify-colors <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
+// ---------------------------------------------------------------------------
+public machine cmd_verify_colors(
+    path: @[u8],
+    offset: u64,
+    region_bytes: u64,
+    last0: u64,
+    last1: u64
+) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition |bytes|::no_nul(path) && offset <= MAX_I64_AS_U64 - 16384u64 && last0 >= 1u64 && last0 <= 1024u64 && last1 >= 1u64 && last1 <= 1024u64 {
+        true -> blocks? do_open(path, offset, region_bytes, last0, last1),
+        _ -> fail_ver("verify-colors: invalid arguments")
+    }
+
+    machine do_open(path: @[u8], offset: u64, region_bytes: u64, last0: u64, last1: u64) -> i32
+    requires |bytes|::no_nul(path) && offset <= MAX_I64_AS_U64 - 16384u64 && last0 <= 1024u64 && last1 <= 1024u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let res: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition res {
+            |fs|::OpenResult::Ok { file } -> blocks? check_file(file, offset, region_bytes, last0, last1),
+            _ -> fail_ver("verify-colors: could not open image")
+        }
+    }
+
+    machine check_file(file: |fs|::File, offset: u64, region_bytes: u64, last0: u64, last1: u64) -> i32
+    requires offset <= MAX_I64_AS_U64 - 16384u64 && last0 <= 1024u64 && last1 <= 1024u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemMetadataQuery {
+        mutable sb: |superblock|::Superblock;
+        let loaded: bool = blocks? open_and_load_sb(file, offset, region_bytes, @mutable sb);
+        mutable scratch: [u8; 32768];
+        let r0: VerifyAcc = match loaded && sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? check_root(file, offset + |vol_hdr|::DATA_START, @sb, 0u8, last0, @mutable scratch),
+            _ -> VerifyAcc { ok: false, records: 0u64, charge: 0u64 }
+        };
+        let r1: VerifyAcc = match r0.ok && sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? check_root(file, offset + |vol_hdr|::DATA_START, @sb, 1u8, last1, @mutable scratch),
+            _ -> VerifyAcc { ok: false, records: 0u64, charge: 0u64 }
+        };
+        let total_recs: u64 = r0.records +% r1.records;
+        let all_ok: bool = r0.ok && r1.ok && sb.record_count == total_recs;
+        _ = blocks? |fs|::Filesystem::close(file);
+        transition all_ok {
+            true -> emit_colors_ok(last0, last1, sb.record_count),
+            _ -> fail_ver("verify-colors: desktop records differ from independent color oracle")
+        }
+    }
+
+    machine check_root(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        last: u64,
+        scratch: @mutable [u8; 32768]
+    ) -> VerifyAcc
+    requires sb.page_count <= |superblock|::MAX_PAGES && last <= 1024u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable seen_m: DigestSet;
+        mutable acc: VerifyAcc = VerifyAcc { ok: true, records: 0u64, charge: 0u64 };
+        let rev_ok: bool = blocks? loop_rev(file, data_offset, sb, root, 1u64, last, @mutable seen_m, @mutable acc, scratch);
+        let tr_ok: bool = match rev_ok {
+            true -> blocks? finish_root_trailer(file, data_offset, sb, root, @mutable acc, scratch),
+            _ -> false
+        };
+        VerifyAcc { ok: tr_ok, records: acc.records, charge: acc.charge }
+    }
+
+    machine loop_rev(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        rev: u64,
+        last: u64,
+        seen_m: @mutable DigestSet,
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES && last <= 1024u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition rev <= last {
+            true -> blocks? step_rev(file, data_offset, sb, root, rev, last, seen_m, acc, scratch),
+            _ -> true
+        }
+    }
+
+    machine step_rev(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        rev: u64,
+        last: u64,
+        seen_m: @mutable DigestSet,
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES && last <= 1024u64 && rev <= last
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let even: u8 = match (rev & 1u64) == 0u64 { true -> 1u8, _ -> 0u8 };
+        let payload: [u8; 6] = [77u8, 67u8, 48u8, 49u8, root, even];
+        let ok: bool = blocks? check_inline_revision(
+            file, data_offset, sb, root, rev, rev == last, @payload[..], seen_m, acc, scratch
+        );
+        transition ok {
+            true -> blocks? loop_rev(file, data_offset, sb, root, rev + 1u64, last, seen_m, acc, scratch),
+            _ -> false
+        }
+    }
+
+    machine emit_colors_ok(last0: u64, last1: u64, total: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("VERIFIED: two private color objects at revisions [");
+        |cli|::write_u64_dec(last0);
+        |console|::Console::write(", ");
+        |cli|::write_u64_dec(last1);
+        |console|::Console::write("], exact heads/history/quota (");
+        |cli|::write_u64_dec(total);
+        |console|::Console::write_line(" records)");
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
+// ---------------------------------------------------------------------------
+public machine cmd_verify_notes(
+    path: @[u8],
+    offset: u64,
+    region_bytes: u64,
+    last0: u64,
+    last1: u64
+) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition |bytes|::no_nul(path) && offset <= MAX_I64_AS_U64 - 16384u64 && last0 == 4u64 && last1 == 2u64 {
+        true -> blocks? do_open(path, offset, region_bytes),
+        _ -> fail_ver("verify-notes: expected revisions 4 and 2")
+    }
+
+    machine do_open(path: @[u8], offset: u64, region_bytes: u64) -> i32
+    requires |bytes|::no_nul(path) && offset <= MAX_I64_AS_U64 - 16384u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let res: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition res {
+            |fs|::OpenResult::Ok { file } -> blocks? check_file(file, offset, region_bytes),
+            _ -> fail_ver("verify-notes: could not open image")
+        }
+    }
+
+    machine check_file(file: |fs|::File, offset: u64, region_bytes: u64) -> i32
+    requires offset <= MAX_I64_AS_U64 - 16384u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemMetadataQuery {
+        mutable sb: |superblock|::Superblock;
+        let loaded: bool = blocks? open_and_load_sb(file, offset, region_bytes, @mutable sb);
+        mutable scratch: [u8; 32768];
+        let r0: VerifyAcc = match loaded && sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? check_root0(file, offset + |vol_hdr|::DATA_START, @sb, @mutable scratch),
+            _ -> VerifyAcc { ok: false, records: 0u64, charge: 0u64 }
+        };
+        let r1: VerifyAcc = match r0.ok && sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? check_root1(file, offset + |vol_hdr|::DATA_START, @sb, @mutable scratch),
+            _ -> VerifyAcc { ok: false, records: 0u64, charge: 0u64 }
+        };
+        let total_recs: u64 = r0.records +% r1.records;
+        let all_ok: bool = r0.ok && r1.ok && sb.record_count == total_recs;
+        _ = blocks? |fs|::Filesystem::close(file);
+        transition all_ok {
+            true -> emit_notes_ok(sb.record_count),
+            _ -> fail_ver("verify-notes: notes records differ from independent object oracle")
+        }
+    }
+
+    machine check_root0(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        scratch: @mutable [u8; 32768]
+    ) -> VerifyAcc
+    requires sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable seen_m: DigestSet;
+        mutable acc: VerifyAcc = VerifyAcc { ok: true, records: 0u64, charge: 0u64 };
+        let ok1: bool = blocks? check_inline_revision(file, data_offset, sb, 0u8, 1u64, false, "NTS1hello", @mutable seen_m, @mutable acc, scratch);
+        let ok2: bool = match ok1 {
+            true -> blocks? check_inline_revision(file, data_offset, sb, 0u8, 2u64, false, "NTS1hello cathedral notes", @mutable seen_m, @mutable acc, scratch),
+            _ -> false
+        };
+        let ok3: bool = match ok2 {
+            true -> blocks? check_inline_revision(file, data_offset, sb, 0u8, 3u64, false, "NTS1hello cathedral notes abcdefghijklmnopqrstuvwxyz 0123456789a", @mutable seen_m, @mutable acc, scratch),
+            _ -> false
+        };
+        let ok4: bool = match ok3 {
+            true -> blocks? check_inline_revision(file, data_offset, sb, 0u8, 4u64, true, "NTS1hello cathedral notes abcdefghijklm", @mutable seen_m, @mutable acc, scratch),
+            _ -> false
+        };
+        let tr: bool = match ok4 {
+            true -> blocks? finish_root_trailer(file, data_offset, sb, 0u8, @mutable acc, scratch),
+            _ -> false
+        };
+        VerifyAcc { ok: tr, records: acc.records, charge: acc.charge }
+    }
+
+    machine check_root1(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        scratch: @mutable [u8; 32768]
+    ) -> VerifyAcc
+    requires sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable seen_m: DigestSet;
+        mutable acc: VerifyAcc = VerifyAcc { ok: true, records: 0u64, charge: 0u64 };
+        let ok1: bool = blocks? check_inline_revision(file, data_offset, sb, 1u8, 1u64, false, "NTS1private sibling note", @mutable seen_m, @mutable acc, scratch);
+        let ok2: bool = match ok1 {
+            true -> blocks? check_inline_revision(file, data_offset, sb, 1u8, 2u64, true, "NTS1private sibling note 2", @mutable seen_m, @mutable acc, scratch),
+            _ -> false
+        };
+        let tr: bool = match ok2 {
+            true -> blocks? finish_root_trailer(file, data_offset, sb, 1u8, @mutable acc, scratch),
+            _ -> false
+        };
+        VerifyAcc { ok: tr, records: acc.records, charge: acc.charge }
+    }
+
+    machine emit_notes_ok(total: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("VERIFIED: two private notes, exact text/history/quota (");
+        |cli|::write_u64_dec(total);
+        |console|::Console::write_line(" records)");
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. verify-objects / verify-retention <IMAGE> <OFFSET> <BYTES> <REVISION>
+// ---------------------------------------------------------------------------
+public machine cmd_verify_objects(
+    path: @[u8],
+    offset: u64,
+    region_bytes: u64,
+    revision: u64,
+    retention: bool
+) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let valid_rev: bool = match retention {
+        true -> (revision == 9u64 || revision == 25u64),
+        _ -> (revision == 1u64 || revision == 2u64)
+    };
+    transition |bytes|::no_nul(path) && offset <= MAX_I64_AS_U64 - 16384u64 && valid_rev {
+        true -> blocks? do_open(path, offset, region_bytes, revision, retention),
+        _ -> fail_ver("verify-objects: invalid fixture revision or path")
+    }
+
+    machine do_open(path: @[u8], offset: u64, region_bytes: u64, revision: u64, retention: bool) -> i32
+    requires |bytes|::no_nul(path) && offset <= MAX_I64_AS_U64 - 16384u64 && revision <= 25u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let res: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition res {
+            |fs|::OpenResult::Ok { file } -> blocks? check_file(file, offset, region_bytes, revision, retention),
+            _ -> fail_ver("verify-objects: could not open image")
+        }
+    }
+
+    machine check_file(file: |fs|::File, offset: u64, region_bytes: u64, revision: u64, retention: bool) -> i32
+    requires offset <= MAX_I64_AS_U64 - 16384u64 && revision <= 25u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemMetadataQuery {
+        mutable sb: |superblock|::Superblock;
+        let loaded: bool = blocks? open_and_load_sb(file, offset, region_bytes, @mutable sb);
+        mutable scratch: [u8; 32768];
+        let r0: VerifyAcc = match loaded && sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? check_obj_root(file, offset + |vol_hdr|::DATA_START, @sb, 0u8, revision, retention, @mutable scratch),
+            _ -> VerifyAcc { ok: false, records: 0u64, charge: 0u64 }
+        };
+        let r1: VerifyAcc = match r0.ok && sb.page_count <= |superblock|::MAX_PAGES {
+            true -> blocks? check_obj_root(file, offset + |vol_hdr|::DATA_START, @sb, 1u8, revision, retention, @mutable scratch),
+            _ -> VerifyAcc { ok: false, records: 0u64, charge: 0u64 }
+        };
+        let total_recs: u64 = r0.records +% r1.records;
+        let all_ok: bool = r0.ok && r1.ok && sb.record_count == total_recs;
+        _ = blocks? |fs|::Filesystem::close(file);
+        transition all_ok {
+            true -> emit_obj_ok(revision, retention, sb.record_count),
+            _ -> fail_ver("verify-objects: guest private records differ from independent oracle")
+        }
+    }
+
+    machine check_obj_root(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        revision: u64,
+        retention: bool,
+        scratch: @mutable [u8; 32768]
+    ) -> VerifyAcc
+    requires sb.page_count <= |superblock|::MAX_PAGES && revision <= 25u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable seen_c: DigestSet;
+        mutable seen_m: DigestSet;
+        mutable acc: VerifyAcc = VerifyAcc { ok: true, records: 0u64, charge: 0u64 };
+        let pinned: bool = retention && revision == 9u64;
+        let keep_v1: bool = !retention || pinned;
+        let ok1: bool = match keep_v1 {
+            true -> blocks? check_version(file, data_offset, sb, root, 1u64, revision, retention, pinned, @mutable seen_c, @mutable seen_m, @mutable acc, scratch),
+            _ -> true
+        };
+        let ok2: bool = match ok1 && revision > 1u64 {
+            true -> blocks? check_version(file, data_offset, sb, root, revision, revision, retention, false, @mutable seen_c, @mutable seen_m, @mutable acc, scratch),
+            _ -> ok1
+        };
+        let tr: bool = match ok2 {
+            true -> blocks? finish_root_trailer(file, data_offset, sb, root, @mutable acc, scratch),
+            _ -> false
+        };
+        VerifyAcc { ok: tr, records: acc.records, charge: acc.charge }
+    }
+
+    machine payload_byte(root: u8, n: u64, retention: bool, idx: u64) -> u8
+    requires n <= 25u64 && idx < 8192u64
+    reaches none {
+        let extra: u64 = match retention && n >= 10u64 { true -> n * 13u64, _ -> 0u64 };
+        let hi_page: u64 = idx >> 12u64;
+        let raw_sum: u64 = idx * 17u64 + hi_page * 71u64 + (root as u64) * 43u64 + extra;
+        let base: u8 = (raw_sum % 251u64) as u8;
+        let x1: u8 = match idx == 41u64 && retention && n > 1u64 && n < 10u64 {
+            true -> (base ^ (n as u8)),
+            _ -> base
+        };
+        match idx == 41u64 && !retention && n == 2u64 {
+            true -> (x1 ^ 128u8),
+            _ -> x1
+        }
+    }
+
+    machine fill_chunk(root: u8, n: u64, retention: bool, start: u64, clen: u64, out: @mutable [u8; 4032])
+    requires n <= 25u64 && clen <= 4032u64 && start <= 8192u64 && start <= 8192u64 - clen
+    reaches none
+    terminates? {
+        step_fc(root, n, retention, start, clen, 0u64, out);
+        machine step_fc(root: u8, n: u64, retention: bool, start: u64, clen: u64, i: u64, out: @mutable [u8; 4032])
+        requires n <= 25u64 && clen <= 4032u64 && start <= 8192u64 && start <= 8192u64 - clen && i <= clen
+        reaches none
+        terminates? {
+            transition i < clen {
+                true -> put_fc(root, n, retention, start, clen, i, out),
+                _ -> {}
+            }
+        }
+        machine put_fc(root: u8, n: u64, retention: bool, start: u64, clen: u64, i: u64, out: @mutable [u8; 4032])
+        requires n <= 25u64 && clen <= 4032u64 && start <= 8192u64 && start <= 8192u64 - clen && i < clen
+        reaches none
+        terminates? {
+            out[i] = payload_byte(root, n, retention, start + i);
+            step_fc(root, n, retention, start, clen, i + 1u64, out);
+        }
+    }
+
+    machine check_chunk_rec(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        n: u64,
+        retention: bool,
+        start: u64,
+        clen: u64,
+        seen_c: @mutable DigestSet,
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768],
+        out_digest: @mutable [u8; 32]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES && n <= 25u64 && clen <= 4032u64 && start <= 8192u64 && start <= 8192u64 - clen
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable cbuf: [u8; 4032];
+        fill_chunk(root, n, retention, start, clen, @mutable cbuf);
+        let cd: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @cbuf[0..clen]);
+        $out_digest = cd;
+        let is_new: bool = digest_set_insert(seen_c, @cd);
+        let ok: bool = match is_new {
+            true -> blocks? verify_new_chunk(file, data_offset, sb, root, @cd, @cbuf, clen, acc, scratch),
+            _ -> true
+        };
+        ok
+    }
+
+    machine verify_new_chunk(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        cd: @[u8; 32],
+        cbuf: @[u8; 4032],
+        clen: u64,
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES && clen <= 4032u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable ckey: [u8; 34];
+        ckey[0] = root;
+        ckey[1] = |db_rec|::KIND_CHUNK;
+        copy_digest_into(@mutable ckey[..], 2u64, cd);
+        let c_ok: bool = blocks? expect_kv(file, data_offset, sb, @ckey[..], @cbuf[0..clen], scratch);
+        acc.records = acc.records +% 1u64;
+        acc.charge = acc.charge +% (34u64 +% clen);
+
+        mutable kkey: [u8; 34];
+        kkey[0] = root;
+        kkey[1] = |db_rec|::KIND_CHUNK_INDEX;
+        copy_digest_into(@mutable kkey[..], 2u64, cd);
+        let empty: [u8; 0];
+        let k_ok: bool = match c_ok {
+            true -> blocks? expect_kv(file, data_offset, sb, @kkey[..], @empty[..], scratch),
+            _ -> false
+        };
+        acc.records = acc.records +% 1u64;
+        acc.charge = acc.charge +% 34u64;
+        k_ok
+    }
+
+    machine check_version(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        n: u64,
+        revision: u64,
+        retention: bool,
+        write_pin: bool,
+        seen_c: @mutable DigestSet,
+        seen_m: @mutable DigestSet,
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES && n <= 25u64 && revision <= 25u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable parts: [[u8; 32]; 3];
+        let c0: bool = blocks? check_chunk_rec(file, data_offset, sb, root, n, retention, 0u64, 4032u64, seen_c, acc, scratch, @mutable parts[0]);
+        let c1: bool = match c0 {
+            true -> blocks? check_chunk_rec(file, data_offset, sb, root, n, retention, 4032u64, 4032u64, seen_c, acc, scratch, @mutable parts[1]),
+            _ -> false
+        };
+        let c2: bool = match c1 {
+            true -> blocks? check_chunk_rec(file, data_offset, sb, root, n, retention, 8064u64, 128u64, seen_c, acc, scratch, @mutable parts[2]),
+            _ -> false
+        };
+        mutable mbuf: [u8; 256];
+        let mlen: u64 = |layout|::encode_chunks(8192u64, |db_rec|::CHUNK_BYTES as u32, @parts[..], @mutable mbuf[..]);
+        let ok: bool = match c2 && mlen <= 256u64 {
+            true -> blocks? check_manifest_and_meta(file, data_offset, sb, root, n, revision, write_pin, @mbuf, mlen, seen_m, acc, scratch),
+            _ -> false
+        };
+        ok
+    }
+
+    machine check_manifest_and_meta(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        n: u64,
+        revision: u64,
+        write_pin: bool,
+        mbuf: @[u8; 256],
+        mlen: u64,
+        seen_m: @mutable DigestSet,
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES && mlen <= 256u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        let mdigest: [u8; 32] = |layout|::digest(@|layout|::MANIFEST_DOMAIN[..], @mbuf[0..mlen]);
+        mutable head_bytes: [u8; 56];
+        encode_head(n, @mdigest, 8192u64, 0u64, @mutable head_bytes);
+
+        let is_new_m: bool = digest_set_insert(seen_m, @mdigest);
+        let m_ok: bool = match is_new_m {
+            true -> blocks? verify_m(file, data_offset, sb, root, @mdigest, mbuf, mlen, acc, scratch),
+            _ -> true
+        };
+
+        mutable ekey: [u8; 18];
+        ekey[0] = root;
+        ekey[1] = |db_rec|::KIND_EVENT;
+        put_u64_be(@mutable ekey[..], 2u64, 1u64);
+        put_u64_be(@mutable ekey[..], 10u64, n);
+        let e_ok: bool = match m_ok {
+            true -> blocks? expect_kv(file, data_offset, sb, @ekey[..], @head_bytes[..], scratch),
+            _ -> false
+        };
+        acc.records = acc.records +% 1u64;
+        acc.charge = acc.charge +% 74u64;
+
+        let h_ok: bool = match e_ok && n == revision {
+            true -> blocks? verify_h(file, data_offset, sb, root, @head_bytes, acc, scratch),
+            _ -> e_ok
+        };
+        let p_ok: bool = match h_ok && write_pin {
+            true -> blocks? verify_pin(file, data_offset, sb, root, @head_bytes, acc, scratch),
+            _ -> h_ok
+        };
+        p_ok
+    }
+
+    machine verify_m(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        mdigest: @[u8; 32],
+        mbuf: @[u8; 256],
+        mlen: u64,
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES && mlen <= 256u64
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable mkey: [u8; 34];
+        mkey[0] = root;
+        mkey[1] = |db_rec|::KIND_MANIFEST;
+        copy_digest_into(@mutable mkey[..], 2u64, mdigest);
+        let ok: bool = blocks? expect_kv(file, data_offset, sb, @mkey[..], @mbuf[0..mlen], scratch);
+        acc.records = acc.records +% 1u64;
+        acc.charge = acc.charge +% (34u64 +% mlen);
+        ok
+    }
+
+    machine verify_h(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        head_bytes: @[u8; 56],
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable hkey: [u8; 10];
+        hkey[0] = root;
+        hkey[1] = |db_rec|::KIND_HEAD;
+        put_u64_be(@mutable hkey[..], 2u64, 1u64);
+        let ok: bool = blocks? expect_kv(file, data_offset, sb, @hkey[..], @head_bytes[..], scratch);
+        acc.records = acc.records +% 1u64;
+        acc.charge = acc.charge +% 66u64;
+        ok
+    }
+
+    machine verify_pin(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        root: u8,
+        head_bytes: @[u8; 56],
+        acc: @mutable VerifyAcc,
+        scratch: @mutable [u8; 32768]
+    ) -> bool
+    requires sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        mutable pkey: [u8; 3];
+        pkey[0] = root;
+        pkey[1] = |db_rec|::KIND_PIN;
+        pkey[2] = 0u8;
+        mutable pval: [u8; 64];
+        put_u64_be(@mutable pval[..], 0u64, 1u64);
+        copy_head_into(@mutable pval, head_bytes, 0u64);
+        let ok: bool = blocks? expect_kv(file, data_offset, sb, @pkey[..], @pval[..], scratch);
+        acc.records = acc.records +% 1u64;
+        acc.charge = acc.charge +% 67u64;
+        ok
+
+        machine copy_head_into(dst: @mutable [u8; 64], src: @[u8; 56], i: u64)
+        requires i <= 56u64
+        reaches none
+        terminates? {
+            transition i < 56u64 {
+                true -> put_h(dst, src, i),
+                _ -> {}
+            }
+        }
+
+        machine put_h(dst: @mutable [u8; 64], src: @[u8; 56], i: u64)
+        requires i < 56u64
+        reaches none
+        terminates? {
+            dst[8u64 + i] = src[i];
+            copy_head_into(dst, src, i + 1u64);
+        }
+    }
+
+    machine emit_obj_ok(revision: u64, retention: bool, total: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("VERIFIED: both roots, content, revision ");
+        |cli|::write_u64_dec(revision);
+        |console|::Console::write(", retention=");
+        let ret_txt: @[u8] = match retention { true -> "true", _ -> "false" };
+        |console|::Console::write(ret_txt);
+        |console|::Console::write(", exact live records (");
+        |cli|::write_u64_dec(total);
+        |console|::Console::write_line(")");
+        0
+    }
+}

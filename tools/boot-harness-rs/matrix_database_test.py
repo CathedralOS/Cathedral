@@ -17,6 +17,7 @@ import run as harness
 import database_image
 import storage_timing
 import notes_test
+import volume_cli
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -98,9 +99,7 @@ def run(args):
     if args.release: build.append('--release')
     if args.notes: build.append('--trace-storage')
     subprocess.run(build, cwd=ROOT, check=True)
-    lab = ROOT / 'tools/storage-lab'
-    subprocess.run(['cargo', 'build', '--locked', '--release', '--features', 'engines'], cwd=lab, check=True)
-    executable = lab / 'target/release' / ('storage-layout.exe' if os.name == 'nt' else 'storage-layout')
+    volume_cli.ensure_binary()
     output = harness.BUILD / 'matrix-database' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
     shutil.copytree(harness.BUILD / f'{name}-interactive/esp', output / 'esp')
@@ -152,22 +151,23 @@ def run(args):
         with snapshot.open('xb') as file: file.write(actual)
         # Final revision of each root's single object after the workload above;
         # the recovery probe's extra cuts and reconciliations land on root 0.
-        oracle = ['verify-notes', '4', '2'] if args.notes else ['verify-colors', '4', '2'] if args.recovery else ['verify-colors', '2', '2']
-        result = subprocess.run([str(executable), 'engines', 'volume', oracle[0], str(snapshot),
-                                 '4096', str(database_image.VOLUME_BYTES), oracle[1], oracle[2]], cwd=lab, check=True, capture_output=True, text=True)
-        (output / f'host-{boot}.txt').write_text(result.stdout, encoding='utf-8')
-        print(result.stdout, end='')
-    sources = [profile, Path(__file__), HERE / 'notes_test.py', HERE / 'storage_timing.py', HERE / 'database_image.py', ROOT / 'source-rs/Cargo.lock',
+        if args.notes:
+            out = volume_cli.verify_notes(snapshot, 4096, database_image.VOLUME_BYTES, 4, 2)
+        elif args.recovery:
+            out = volume_cli.verify_colors(snapshot, 4096, database_image.VOLUME_BYTES, 4, 2)
+        else:
+            out = volume_cli.verify_colors(snapshot, 4096, database_image.VOLUME_BYTES, 2, 2)
+        (output / f'host-{boot}.txt').write_text(out, encoding='utf-8')
+        print(out, end='')
+    sources = [profile, Path(__file__), HERE / 'notes_test.py', HERE / 'storage_timing.py', HERE / 'database_image.py', HERE / 'volume_cli.py', ROOT / 'source-rs/Cargo.lock',
+               *(ROOT / 'tools/volume-cli').glob('*.omg'),
                *(ROOT / 'source/distribution/applications/notes').rglob('*.omg'),
                *(ROOT / 'source/distribution/desktop/lab').rglob('*.omg'),
                *(ROOT / 'source/distribution/matrix/process').rglob('*.omg'),
-               *(ROOT / 'source-rs/distribution/matrix/contracts').rglob('*.rs'),
                *(ROOT / 'source/platform/libraries/matrix/world').rglob('*.omg'),
                *(ROOT / 'source/platform/services/input').rglob('*.omg'),
-               *(ROOT / 'source-rs/platform/contracts/input').glob('*.rs'), ROOT / 'source-rs/platform/contracts/matrix.rs',
-               *(ROOT / 'source-rs/platform/libraries/database-objects').glob('*.rs'),
-               *(ROOT / 'source/platform/services/storage').rglob('*.omg'),
-               ROOT / 'tools/storage-lab/engines/volume/colors.rs', ROOT / 'tools/storage-lab/engines/volume/notes.rs']
+               *(ROOT / 'source/platform/libraries/database-objects').rglob('*.omg'),
+               *(ROOT / 'source/platform/services/storage').rglob('*.omg')]
     context = {'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                'release': args.release, 'recovery': args.recovery, 'notes': args.notes, 'notes_recovery': args.notes_recovery,
                'qemu': subprocess.check_output([qemu, '--version'], text=True).splitlines()[0],

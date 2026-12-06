@@ -20,6 +20,8 @@ SOURCE_DIRS = (
     ROOT / 'source/platform/libraries/storage-volume',
     ROOT / 'source/platform/libraries/storage-engine',
     ROOT / 'source/platform/libraries/blake3',
+    ROOT / 'source/platform/libraries/content-layout',
+    ROOT / 'source/platform/libraries/database-objects/format',
 )
 
 
@@ -128,3 +130,32 @@ def open_volume(image, offset, volume_bytes):
 
 def verify_unchanged(before, after, offset, volume_bytes):
     return run('verify-unchanged', before, after, offset, volume_bytes)
+
+
+def compact(image, offset, volume_bytes):
+    return run('compact', image, offset, volume_bytes)
+
+
+def grow(image, offset, old_bytes, new_bytes):
+    return run('grow', image, offset, old_bytes, new_bytes)
+
+
+def verify_guest(image, offset, volume_bytes, revision):
+    return run('verify-guest', image, offset, volume_bytes, revision)
+
+
+def verify_objects(image, offset, volume_bytes, revision):
+    return run('verify-objects', image, offset, volume_bytes, revision)
+
+
+def verify_retention(image, offset, volume_bytes, revision):
+    return run('verify-retention', image, offset, volume_bytes, revision)
+
+
+def verify_colors(image, offset, volume_bytes, last0, last1):
+    return run('verify-colors', image, offset, volume_bytes, last0, last1)
+
+
+def verify_notes(image, offset, volume_bytes, last0, last1):
+    return run('verify-notes', image, offset, volume_bytes, last0, last1)
+

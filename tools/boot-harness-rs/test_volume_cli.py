@@ -117,6 +117,68 @@ class VolumeCliTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 volume_cli.format_cow(root / 'too-small.raw', 4096, '1')
 
+    def test_compact_and_grow_preserve_guards_and_backup_safety(self):
+        size4 = 4 * 1024 * 1024
+        size8 = 8 * 1024 * 1024
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw = root / 'vol.raw'
+            volume_cli.format_cow(raw, size4, '1')
+            disk = root / 'disk.raw'
+            original = b'\x5a' * 4096 + raw.read_bytes() + b'\xa5' * 4096
+            disk.write_bytes(original)
+
+            out_c = volume_cli.compact(disk, 4096, size4)
+            self.assertIn('COMPACT: backup ', out_c)
+            self.assertIn('VERIFIED: 0 prepared records', out_c)
+            backups = list(root.glob('disk.raw.before-compact-*.raw'))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_bytes(), original)
+            self.assertEqual(list(root.glob('*.compact-*')), [])
+            self.assertIn('generation=2', volume_cli.open_volume(disk, 4096, size4))
+
+            # Tampered backup with matching name must refuse without altering disk.
+            disk.write_bytes(original)
+            tampered = bytearray(backups[0].read_bytes())
+            tampered[0] ^= 1
+            backups[0].write_bytes(tampered)
+            with self.assertRaises(RuntimeError):
+                volume_cli.compact(disk, 4096, size4)
+            self.assertEqual(disk.read_bytes(), original)
+            backups[0].unlink()
+
+            # Grow 4 MiB -> 8 MiB preserves guards and increments generation.
+            out_g = volume_cli.grow(disk, 4096, size4, size8)
+            self.assertIn(f'engine bytes {size4 - 8192} -> {size8 - 8192}', out_g)
+            grown = disk.read_bytes()
+            self.assertEqual(len(grown), 4096 + size8 + 4096)
+            self.assertEqual(grown[:4096], b'\x5a' * 4096)
+            self.assertEqual(grown[-4096:], b'\xa5' * 4096)
+            self.assertIn(f'capacity={size8 - 8192}', volume_cli.open_volume(disk, 4096, size8))
+
+            # Shrinking must be refused.
+            with self.assertRaises(RuntimeError):
+                volume_cli.grow(disk, 4096, size8, size4)
+
+    def test_verify_oracles_reject_empty_volume(self):
+        size = 4 * 1024 * 1024
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw = root / 'empty.raw'
+            volume_cli.format_cow(raw, size, '1')
+            disk = root / 'disk.raw'
+            disk.write_bytes(b'\x5a' * 4096 + raw.read_bytes() + b'\xa5' * 4096)
+            for fn in (
+                lambda: volume_cli.verify_guest(disk, 4096, size, 1),
+                lambda: volume_cli.verify_objects(disk, 4096, size, 1),
+                lambda: volume_cli.verify_retention(disk, 4096, size, 9),
+                lambda: volume_cli.verify_colors(disk, 4096, size, 2, 2),
+                lambda: volume_cli.verify_notes(disk, 4096, size, 4, 2),
+            ):
+                with self.assertRaises(RuntimeError):
+                    fn()
+
 
 if __name__ == '__main__':
     unittest.main()
+

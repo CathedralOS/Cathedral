@@ -1,10 +1,15 @@
-# Cathedral Volume CLI (`tools/volume-cli/`)
+# Pure-Omega Host Volume CLI (`cathedral_volume_cli`)
 
-Pure-Omega host CLI for inspecting, formatting, opening, and cold-verifying
-Cathedral Copy-on-Write (`CATH-KV-COW-V1`) storage volumes directly through
-`source/platform/libraries/storage-volume` and
-`source/platform/libraries/storage-engine/format` (with zero Rust or `redb`
-dependencies).
+Standalone hosted CLI for Cathedral Copy-on-Write (`CATH-KV-COW-V1`) storage
+volumes, built directly on:
+- `source/platform/libraries/storage-volume` (dual-copy BLAKE3 volume envelope)
+- `source/platform/libraries/storage-engine/format` (dual-superblock CoW B+tree pages)
+- `source/platform/libraries/content-layout` (BLAKE3 chunk/manifest codecs)
+- `source/platform/libraries/database-objects/format` (root-prefixed record keys)
+- Omega's bundled `system/filesystem` (portable positional `read_at`/`write_at`/`set_len`/`sync_data`/`lock`)
+
+Zero Rust crates, zero `redb`, and zero whole-volume RAM buffers: every
+operation streams 4 KiB pages directly from disk.
 
 ## Commands
 
@@ -13,21 +18,20 @@ volume-cli --self-test
 volume-cli format-cow <NEW_IMAGE> <BYTES> <ID_HEX>
 volume-cli inspect <IMAGE> <OFFSET> <BYTES>
 volume-cli open <IMAGE> <OFFSET> <BYTES>
+volume-cli compact <IMAGE> <OFFSET> <BYTES>
+volume-cli grow <IMAGE> <OFFSET> <OLD_BYTES> <NEW_BYTES>
 volume-cli verify-unchanged <BEFORE> <AFTER> <OFFSET> <BYTES>
+volume-cli verify-guest <IMAGE> <OFFSET> <BYTES> <REVISION>
+volume-cli verify-objects <IMAGE> <OFFSET> <BYTES> <REVISION>
+volume-cli verify-retention <IMAGE> <OFFSET> <BYTES> <REVISION>
+volume-cli verify-colors <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
+volume-cli verify-notes <IMAGE> <OFFSET> <BYTES> <LAST0> <LAST1>
 ```
 
-- `format-cow`: validates volume geometry, parses a nonzero 128-bit hex volume
-  ID, exclusively creates `<NEW_IMAGE>` (`create_new`), sizes it to `<BYTES>`,
-  writes dual BLAKE3-sealed CoW superblocks and dual BLAKE3-sealed volume
-  headers (`generation=1`, `ready=true`), syncs data, and prints
-  `FORMATTED CoW volume; bytes=<BYTES> id=<ID_HEX>`.
-- `inspect`: validates both 4 KiB volume headers at `<OFFSET>` and prints
-  `VOLUME ready=... generation=... capacity=... logical_length=... id=...`.
-- `open`: runs `inspect`, requires `ready=true` and nonzero logical length,
-  validates both CoW superblocks, and walks every reachable branch, leaf, and
-  overflow page verifying every BLAKE3 checksum, key ordering, and exact
-  `record_count`.
-- `verify-unchanged`: verifies equal file sizes, byte-for-byte identical leading
-  and trailing guard bytes outside `[OFFSET, OFFSET + BYTES)`, identical
-  validated volume identity/state, and lockstep byte-for-byte record equality
-  across both CoW B+trees.
+## Build & Test
+
+```bash
+omega run --target linux_x86_64 tools/volume-cli/build.omg -- --self-test < /dev/null
+omega build --target linux_x86_64 --build-dir build/tools/volume-cli tools/volume-cli/build.omg < /dev/null
+python3 -m unittest discover -s tools/boot-harness-rs -p "test_volume_cli.py" -v
+```
