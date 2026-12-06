@@ -3,8 +3,11 @@
 Boot selects a concrete implementation from the two hardware owners:
 
 - [isa/x86_64](isa/x86_64/README.md): translation encoding, CPU profiles,
-  interrupt arrival/exception policy, x2APIC MSR operations, task-stack
-  geometry (`stacks.omg`), saved-register/trap ABI (`context.omg`), boot
+  interrupt arrival/exception policy, 7-entry Ring-0/Ring-3 GDT + TSS activation
+  (`task_state.omg`, `selectors.omg`), checked x86-64 `iretq`/`sysretq`
+  privilege exits (`privilege_exit.omg`), 16-byte-aligned `fxsave64`/`fxrstor64`
+  round-trip (`fx_state.omg`), x2APIC MSR operations, task-stack geometry
+  (`stacks.omg`), saved-register/trap ABI (`context.omg`), boot
   layout/CPU/IDT/TSC policy (`boot_policy.omg`), and inactive user address-space
   policies (`user_memory.omg`).
 - [board/pc](board/pc/README.md): the PC PIC/PIT preparation and acknowledgement

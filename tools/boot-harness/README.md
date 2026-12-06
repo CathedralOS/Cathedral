@@ -1,7 +1,7 @@
 # Cathedral Omega boot harness
 
 This host-only tool compiles the Omega boot source and boots that invocation's
-image under QEMU/OVMF. Smoke acceptance requires all twenty-two ordered boot
+image under QEMU/OVMF. Smoke acceptance requires all twenty-three ordered boot
 markers, then exactly eight wake dots and the complete `Timer wakes 8` line. See the [boot frontier](../../source/kernel/boot/uefi/README.md)
 for the required compiler support and remaining kernel work. The Rust lab has its
 own harness and is not evidence that the Omega source works. The
@@ -107,7 +107,7 @@ serial log must contain the greeting followed by a complete numeric
 `Owned N MiB` line, then `Boot map ready`, `Kernel entered`, `GOP ready`, `Frames ready`, `Image ready`, `Policy ready`, `Memory split`, `Memory checked`,
 `Memory paired`, `Page ready`, `Tables ready`, `CPU checked`, `Root located`, `Root read`,
 `Tables retained`, `Mapping retired`, `Mapping checked`, `GDT checked`, `TSS checked`,
-and `Segments ready`, followed by exactly `........Timer wakes 8` on a complete
+`Segments ready`, and `FX ready`, followed by exactly `........Timer wakes 8` on a complete
 line. Missing or partial dots, a different count or a wake report before the
 startup markers fails. `Timer failed` also refuses the run.
 
@@ -121,14 +121,18 @@ debug-exception delivery; masking ordinary interrupts alone does not establish
 those assumptions.
 The TSS marker additionally requires activation of the kernel's retained
 interrupt-stack table, selector readback, the complete descriptor busy-bit
-update, and unchanged neighboring guards. Its GDT, encoded task state and four
+update, and unchanged neighboring guards. Its 7-entry GDT (including Ring-3
+code `0x2b` and data `0x33` descriptors), encoded task state and four
 stack buffers stay borrowed with the boot roots in the idle continuation.
 The selector marker then requires CS 8, DS/ES/SS 16, null FS/GS selectors,
-task selector 24, the complete expected GDT and unchanged guards. Code reload
-precedes data reload; a refusal aborts the boot while retaining all backing.
-The checked operation preserves active FS/GS bases, as verified separately by
-Omega's CPU witness. The table and boot roots remain alive after the marker.
-After `Segments ready`, the selected installer publishes all 33 entries: the
+task selector 24, the complete expected 7-entry GDT and unchanged guards. Code
+reload precedes data reload; a refusal aborts the boot while retaining all
+backing. The checked operation preserves active FS/GS bases, as verified
+separately by Omega's CPU witness. The table and boot roots remain alive after
+the marker. The FX marker then requires a live `fxsave64`/`fxrstor64`
+round-trip over 16-byte-aligned 512-byte `LayoutStorage` with non-zero x87 FCW /
+SSE MXCSR bytes.
+After `FX ready`, the selected installer publishes all 33 entries: the
 32-vector fatal exception floor and one returning timer handler. Work prepares
 the PIC/PIT, claims separately advancing wake timestamps and emits one dot per
 ordinary-code wake before the eight-wake report. Code, table, task state, all

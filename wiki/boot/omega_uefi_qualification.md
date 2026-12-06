@@ -7,16 +7,108 @@ framebuffer discovery (`LocateProtocol` / `QueryMode` / `SetMode` 1024x768 RGB/B
 full-UEFI-map `BootMemory` + reclaiming `FrameAllocator` initialization, live
 PE32+ W^X kernel-section parsing (`pe_image_parse_header` over the running
 image's 4 KiB header page) + huge-page W^X page-table splitting (`pt_inherited_copy`
-preserving PAT) & `boot_policy` layout checks, and a direct typed continuation
+preserving PAT) & `boot_policy` layout checks, a live 7-entry Ring-0/Ring-3 GDT
+(`0x2b`/`0x33` user descriptors, GDTR limit 55), checked x86-64 `iretq`/`sysretq`
+privilege-exit primitives, live hardware `fxsave64`/`fxrstor64` round-trip over
+16-byte-aligned `LayoutStorage` (`FX ready`), and a direct typed continuation
 into `|kernel_memory|::start`. Under real QEMU/OVMF, it exits UEFI firmware,
 validates the handed-off GOP framebuffer, populates the full physical memory map
 and exercises bitmap frame reclamation, parses its own relocated PE32+ sections
-and verifies strict W^X page-table policy, retains its memory roots and post-exit
-handles, installs all 33 exception and timer IDT entries, prints all 22 ordered
-boot milestones, and wakes ordinary kernel code eight times from hardware timer
-interrupts. This qualifies a single-CPU kernel boot milestone; persistent kernel
-address-space activation, scheduling, Ring-3 user transitions, a desktop, SMP,
-and real hardware are still unfinished.
+and verifies strict W^X page-table policy, activates its 7-entry Ring-3 GDT/TSS
+and kernel selectors, executes a live hardware `fxsave64`/`fxrstor64` round-trip,
+retains its memory roots and post-exit handles, installs all 33 exception and
+timer IDT entries, prints all 23 ordered boot milestones, and wakes ordinary
+kernel code eight times from hardware timer interrupts. This qualifies a
+single-CPU kernel boot milestone; persistent W^X kernel address-space activation,
+scheduling, live Ring-3 trap-return execution, a desktop, SMP, and real hardware
+are still unfinished.
+
+## Live 7-entry Ring-3 GDT, checked privilege exits, and hardware `fxsave64`/`fxrstor64` round-trip, 2026-12-06 UTC
+
+Omega `23cc6c4c6a` (post-`CathedralOS/Omega#9500`, `#9572`, and `#9660`) compiled
+the 167-file [UEFI boot kernel](../../source/kernel/boot/uefi/build.omg)
+end-to-end (2,302 lowered machines, 34 emitted native bodies, 34,798,511 Psi
+bytes) into a fresh **16,727,552-byte** x86-64 PE32+ EFI application
+(`BOOTX64.EFI`, SHA-256:
+`ca91bfe5db9d343ba2f4ead25a632f387be70229a5218d97cb3f3c52fefe8c78`).
+
+New live kernel subsystems exercised on real QEMU/OVMF:
+
+- [task_state.omg](../../source/kernel/arch/isa/x86_64/interrupts/task_state.omg),
+  [selectors.omg](../../source/kernel/arch/isa/x86_64/interrupts/selectors.omg),
+  and [registrar.omg](../../source/kernel/boot/uefi/interrupts/registrar.omg):
+  expanded `TaskStateStorage.gdt` from 5 to 7 entries (`[u64; 7]`, GDTR limit 55),
+  installing live Ring-3 code (`0x2b` = `0x00AFFB000000FFFF`) and Ring-3 data
+  (`0x33` = `0x00CFF3000000FFFF`) descriptors alongside kernel `0x08`/`0x10` and
+  64-bit TSS `0x18`, verified through `TaskRegisterControl::activate::<7>`,
+  `CodeSegmentControl::reload::<7>`, `DataSegmentControl::reload::<7>`, and
+  `X86StaticInterruptScope::run::<..., 7>`.
+- [fx_state.omg](../../source/kernel/arch/isa/x86_64/interrupts/fx_state.omg):
+  defines a 16-byte-aligned 512-byte `FxSaveStorage` (`LayoutStorage<FxSaveArea,
+  FxSaveAreaLayout>`, `align: 16`) and `verify_fx_state_roundtrip() -> bool
+  reaches none`, executing checked `fxsave64 @mutable saved.bytes` and
+  `fxrstor64 @saved.bytes` after `Segments ready`, verifying non-zero hardware
+  x87 FCW / SSE MXCSR bytes before emitting `FX ready`.
+- [privilege_exit.omg](../../source/kernel/arch/isa/x86_64/interrupts/privilege_exit.omg):
+  adds checked x86-64 `enter_user_iretq`, `enter_kernel_iretq`,
+  `enter_user_sysretq`, and `try_enter_user_context_iretq` primitives over the
+  installed `0x2b`/`0x33` Ring-3 GDT selectors and `IA32_STAR`/`IA32_LSTAR` MSR
+  proof obligations.
+
+| Input or result | Size / identity or SHA-256 |
+| --- | --- |
+| Omega commit | `23cc6c4c6a` (post-`#9572`, `#9660`) |
+| Compiler executable (`omega`, dev opt-level 1) | 198,106,312 bytes · `f217be2787c417a35f2837242d71de04b4dea0afcf908f8a691b8decc1d1e547` |
+| Canonical `terminal_fx.psi` (format 321, vocab 143) | 38,447,833 bytes · `8a53ce5d5f6ee54ec775e20fb98e2380c1e89b1620848c41f0c49ef845b789ce` |
+| Semantic fingerprint (`MachineId(1)`, `OperationId(37)`) | `837ef27d2d65882b19c4d2d1b3e1f469b04020b87f99fe82c52503e5a4b08e3b` |
+| Reviewed `environment.md` | `7e5a2a62e76988e15a26f3cfc7e08f41c6f5f35f7b32e79f9ee24f1695192bb3` |
+| Bootstrap condition (`OMGINST1`, 200 bytes) | `5278429ac1fca05f40bc843928968ba3d9383c459ec42b583017cd0ad616a7aa` |
+| Interrupt-delivery condition (`OMGINST1`, 201 bytes) | `a64624774bca04181e008b6447e4b6326394aae8c5378a88b919d69751719e1e` |
+| Fresh kernel `BOOTX64.EFI` | 16,727,552 bytes · `ca91bfe5db9d343ba2f4ead25a632f387be70229a5218d97cb3f3c52fefe8c78` |
+| OVMF combined firmware (`/usr/share/ovmf/OVMF.fd`) | 4,194,304 bytes · `7104ea759145e347d036a48045c38a7c24fb8885b314a9366f61e5b682429186` |
+| QEMU emulator | `QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.18)` (`q35`, `-smp 1`, TCG) |
+| Observed `serial.log` | 657 bytes · `dc37f2e8fd37b8e0ac2a72b2969dd162a52c77016f9a1d304502cf7097cda614` |
+| Fresh `--firmware-arrival` `BOOTX64.EFI` | 3,584 bytes · `6b640ef03bf0bfc278a3f3e86e9ceea230d4a52059f00d1c9c95ce9f5626eb35` |
+
+Under QEMU/OVMF (`120`s TCG budget; 60s expired mid-`Tables retained` on 2 vCPUs),
+the fresh image passed `tools/boot-harness/run.py::check_boot_output`, observing
+all 23 ordered boot milestones and eight advancing timer wakes on COM1:
+
+```text
+BdsDxe: loading Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+Hello from Omega
+Owned 36 MiB
+Boot map ready
+Kernel entered
+GOP ready
+Frames ready
+Image ready
+Policy ready
+Memory split
+Memory checked
+Memory paired
+Page ready
+Tables ready
+CPU checked
+Root located
+Root read
+Tables retained
+Mapping retired
+Mapping checked
+GDT checked
+TSS checked
+Segments ready
+FX ready
+........Timer wakes 8
+```
+
+On the same compiler (`23cc6c4c6a`):
+- `python3 tools/boot-harness/run.py --firmware-arrival --timeout 20` passed (`EFI_NOT_READY`).
+- `python3 tools/boot-harness/policy_test.py` passed all 8/8 hosted boot policy suites (`root-geometry`, `paging-profile`, `firmware-root`, `table-walk`, `table-clone`, `handoff-storage`, `inactive-tables`, `storage-layout`) in both Psi (`Psi exit 0`) and native `linux_x86_64`.
+- `python3 -m unittest discover -s tools/boot-harness -p "test_*.py"` passed 28/28 (including `test_fx_report_requires_complete_ordered_round_trip`).
+- `python3 tools/source-layout/check.py` passed (`630 Omega and 36 Rust package edges`).
+- `cargo test --locked` inside `source-rs/` passed (all host Rust policy and contract tests green).
 
 ## Live PE32+ W^X kernel-section parsing and page-table/boot-layout policy, 2026-12-05 UTC
 

@@ -23,6 +23,7 @@ use {paging}/profile.omg;
 use {arch}/isa/x86_64/interrupts/segments.omg;
 use {arch}/isa/x86_64/interrupts/task_state.omg;
 use {arch}/isa/x86_64/interrupts/selectors.omg;
+use {arch}/isa/x86_64/interrupts/fx_state.omg;
 use {boot_geometry}/geometry.omg;
 use {omega}/language/core/extent.omg;
 use {omega}/language/core/assembly.omg;
@@ -1120,10 +1121,46 @@ terminates?
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         |markers|::selectors_checked();
+        let fx_ok: bool = |fx_state|::verify_fx_state_roundtrip();
+        transition fx_ok {
+            true -> fx_wait(context, image, pair, inventory, attempt, storage, 1000000),
+            _ -> task_state_failed(context, image, pair, inventory, attempt, storage)
+        }
+    }
+
+    machine fx_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                    pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
+                    attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        mutable status: u8 = 0;
+        asm { in status, 1021 }
+        transition (status & 32) != 0 {
+            true -> fx_report(context, image, pair, inventory, attempt, storage),
+            _ -> fx_retry(context, image, pair, inventory, attempt, storage, remaining)
+        }
+    }
+
+    machine fx_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                     pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
+                     attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        transition remaining > 1 {
+            true -> fx_wait(context, image, pair, inventory, attempt, storage, remaining - 1),
+            _ -> retain_task_state(context, image, pair, inventory, attempt, storage)
+        }
+    }
+
+    machine fx_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
+                      pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
+                      attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage)
+    requires address::Bound == 18446744073709551616
+     crashes? Abort crashes? Trap terminates? {
+        |markers|::fx_ready();
         // Keep every boot root and the whole TaskStateStorage owner in this
         // activation while the installed scope runs without returning.
         |install|::install_bootstrap_interrupts(storage);
-        crash Abort;
     }
 
     machine retain_task_state(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
@@ -1138,13 +1175,13 @@ terminates?
     machine task_state_failed(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                               pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
                               attempt: |mapping|::MappingAttempt, storage: @mutable |task_state|::TaskStateStorage)
-    crashes Abort
+    crashes Abort ensures false
     { crash Abort; }
 
     machine segments_failed(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                             pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
                             attempt: |mapping|::MappingAttempt)
-    crashes Abort
+    crashes Abort ensures false
     { crash Abort; }
 
     machine retain_mapping(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,

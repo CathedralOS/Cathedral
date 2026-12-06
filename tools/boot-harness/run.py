@@ -164,8 +164,12 @@ def check_boot_milestones(output):
     task = re.search(rb'(?:^|\n)TSS checked\r?\n', after_segments)
     if task is None:
         raise ValueError('Expected task-register selection and complete busy descriptor readback after GDT checked.')
-    if re.search(rb'(?:^|\n)Segments ready\r?\n', after_segments[task.end():]) is None:
+    selectors = re.search(rb'(?:^|\n)Segments ready\r?\n', after_segments[task.end():])
+    if selectors is None:
         raise ValueError('Expected kernel code/data selector readback and retained task-state checks after TSS checked.')
+    after_selectors = after_segments[task.end() + selectors.end():]
+    if re.search(rb'(?:^|\n)FX ready\r?\n', after_selectors) is None:
+        raise ValueError('Expected live fxsave64/fxrstor64 round-trip after Segments ready.')
 
 
 def check_boot_output(output):
@@ -174,10 +178,10 @@ def check_boot_output(output):
     check_boot_milestones(output)
     if b'Timer failed' in output:
         raise ValueError('The kernel reported timer failure.')
-    ready = list(re.finditer(rb'(?:^|\n)Segments ready\r?\n', output))
+    ready = list(re.finditer(rb'(?:^|\n)FX ready\r?\n', output))
     after_ready = output[ready[-1].end():]
     if re.search(rb'(?:^|\n)\.{8}Timer wakes 8\r?\n', after_ready) is None:
-        raise ValueError('Expected exactly eight timer wake dots and a complete Timer wakes 8 line after Segments ready.')
+        raise ValueError('Expected exactly eight timer wake dots and a complete Timer wakes 8 line after FX ready.')
 
 
 def check_firmware_arrival(output):

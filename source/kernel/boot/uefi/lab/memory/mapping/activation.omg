@@ -107,42 +107,44 @@ crashes? Abort
         let root: u64 = |address_geometry|::offset_of(mapping.tables.base);
         transition supported && write_back &&
             (control3 & 0x000FFFFFFFFFF000) == mapping.firmware_root &&
-            mapping.tables.length == 16384 && root % 4096 == 0 &&
+            mapping.tables.length == 16384 && (root & 4095u64) == 0u64 &&
             root <= 0x000FFFFFFFFFC000 && mapping.source.length == |region_storage|::MAPPING_BYTE_COUNT &&
             mapping.destination.length == |region_storage|::MAPPING_BYTE_COUNT {
-            true -> install(mapping, control3),
+            true -> install(mapping, root, control3),
             _ -> wrong()
         }
-        machine install(mapping: @mutable BootMapping, previous: u64) -> bool
-        requires address::Bound == 18446744073709551616
+        machine install(mapping: @mutable BootMapping, root: u64, previous: u64) -> bool
+        requires address::Bound == 18446744073709551616 &&
+            (root & 4095u64) == 0u64 && root <= 4503599627366400u64 &&
+            (previous & 4095u64) == 0u64 && previous <= 4503599627366400u64
         crashes? Abort
         {
-            let root: u64 = |address_geometry|::offset_of(mapping.tables.base);
             // The selected profile has neither PGE nor PCID. MOV CR3 is the
             // local serializing publication and complete non-global TLB flush.
-            asm { write_cr3 root }
+            asm { mov cr3, root }
             mutable installed: u64 = 0;
-            asm { read_cr3 installed }
+            asm { mov installed, cr3 }
             transition installed == root {
                 true -> probe_mapped(mapping, previous),
                 _ -> wrong()
             }
         }
         machine probe_mapped(mapping: @mutable BootMapping, previous: u64) -> bool
+        requires (previous & 4095u64) == 0u64 && previous <= 4503599627366400u64
         crashes? Abort
         {
             // Only call `probe` right after installing the replacement CR3 above. The
             // mapped view ends when `probe` returns, even if a readback check fails.
             let verified: bool = probe((@mutable mapping.destination) as @mutable |extent|::Extent in |extent|::Extent::Granted);
-            asm { write_cr3 previous }
+            asm { mov cr3, previous }
             mutable restored: u64 = 0;
-            asm { read_cr3 restored }
+            asm { mov restored, cr3 }
             transition restored == previous {
                 true -> verified,
                 _ -> wrong()
             }
         }
-        machine wrong() -> bool crashes Abort { crash Abort; }
+        machine wrong() -> bool crashes Abort ensures false { crash Abort; }
 }
 
 public data MappedRegionMemory {}
