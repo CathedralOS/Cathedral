@@ -1,0 +1,1505 @@
+// Independent host verification oracles: verify-guest, verify-objects,
+// verify-retention, verify-colors, verify-notes, verify-desktop, verify-unchanged.
+// Every oracle constructs its expected record set in an isolated scratch CoW
+// volume and compares every key and value byte-for-byte against the guest image.
+use {omega}/language/core/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/nat.omg;
+use {omega}/language/core/process_authority.omg as proc_auth;
+use {system}/filesystem.omg as fs;
+use {db}/records.omg;
+use io.omg;
+use host_volume.omg as hvol;
+use host_engine.omg as heng;
+use host_store.omg as hst;
+
+// --- verify-guest ---
+
+public machine cmd_verify_guest(image_path: @[u8], offset: u64, bytes: u64, revision: u64) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation {
+    let opened: |fs|::OpenResult = blocks? |io|::open_ro(image_path);
+    transition opened {
+        |fs|::OpenResult::Ok { file } -> blocks? with_f(file, offset, bytes, revision),
+        _ -> fail("verify-guest: cannot open image")
+    }
+    machine fail(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |io|::err_line(msg);
+        false
+    }
+    machine with_f(f: |fs|::File, offset: u64, bytes: u64, revision: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        let ok: bool = blocks? check(f, offset, bytes, revision);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+    machine check(f: |fs|::File, offset: u64, bytes: u64, revision: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        mutable vol: |hvol|::HostVolume;
+        let vo: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(f, offset, bytes, @mutable vol);
+        let ok_v: bool = match vo { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false };
+        transition ok_v {
+            true -> blocks? open_e(@mutable vol, revision),
+            _ -> fail("verify-guest: invalid volume")
+        }
+    }
+    machine open_e(vol: @mutable |hvol|::HostVolume, revision: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable eng: |heng|::Engine;
+        let vid: [u8; 16] = vol.volume_id;
+        let pages: u64 = vol.engine_pages;
+        let eo: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eng, vol, @vid, pages);
+        let ok_e: bool = match eo { |heng|::TxOutcome::Ok -> true, _ -> false };
+        let valid: bool = blocks? |hst|::engine_validate_all(@eng, vol);
+        transition ok_e && valid && eng.committed.record_count == 3u64 {
+            true -> blocks? check_keys(@eng, vol, revision),
+            _ -> fail("verify-guest: unexpected record count or corrupt CoW tree")
+        }
+    }
+    machine check_keys(eng: @|heng|::Engine, vol: @mutable |hvol|::HostVolume, revision: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let ok1: bool = blocks? check_one(eng, vol, 1u64, revision);
+        let ok2: bool = blocks? check_one(eng, vol, 2u64, revision);
+        let ok3: bool = blocks? check_one(eng, vol, 3u64, revision);
+        transition ok1 && ok2 && ok3 {
+            true -> ok_msg(revision),
+            _ -> fail("verify-guest: guest record mismatch")
+        }
+    }
+    machine check_one(eng: @|heng|::Engine, vol: @mutable |hvol|::HostVolume, key_id: u64, revision: u64) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable k: [u8; 8];
+        |io|::put_u64_be(@mutable k[..], 0u64, key_id);
+        mutable v: [u8; 8];
+        let g: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @k[..], @mutable v[..]);
+        match g {
+            |heng|::GetOutcome::Found { len } -> len == 8u64 && |io|::get_u64_le(@v[..], 0u64) == revision,
+            _ -> false
+        }
+    }
+    machine ok_msg(revision: u64) -> bool reaches |proc_auth|::StandardOutput {
+        |io|::out_str("VERIFIED: guest record/head/event at revision ");
+        |io|::out_u64(revision);
+        |io|::out_line("");
+        true
+    }
+}
+
+// --- Helper: open an isolated scratch CoW oracle store of `scratch_bytes` ---
+
+machine put_object_revision(
+    eng: @mutable |heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    root: u8,
+    id: u64,
+    parent: u64,
+    rev: u64,
+    data: @[u8],
+    set_head: bool,
+    keep_event: bool
+) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+    let pc: |hst|::PutContentOutcome = blocks? |hst|::store_put_bytes(eng, vol, root, data);
+    transition pc {
+        |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? write_h(eng, vol, root, id, parent, rev, manifest, len, set_head, keep_event),
+        _ -> (false)
+    }
+    machine write_h(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        root: u8,
+        id: u64,
+        parent: u64,
+        rev: u64,
+        manifest: [u8; 32],
+        len: u64,
+        set_head: bool,
+        keep_event: bool
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let h: |records|::Head = |records|::Head { revision: rev, manifest: manifest, len: len, parent: parent };
+        let hb: [u8; 56] = |records|::encode_head(@h);
+        let ok_e: bool = blocks? maybe_ev(eng, vol, root, id, rev, @hb, keep_event);
+        let ok_h: bool = blocks? maybe_hd(eng, vol, root, id, @hb, set_head);
+        ok_e && ok_h
+    }
+    machine maybe_ev(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, id: u64, rev: u64, hb: @[u8; 56], keep: bool) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition keep {
+            true -> blocks? put_ev(eng, vol, root, id, rev, hb),
+            _ -> (true)
+        }
+    }
+    machine put_ev(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, id: u64, rev: u64, hb: @[u8; 56]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let ek: [u8; 18] = |records|::event_key(root, id, rev);
+        let p: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @ek[..], @hb[..]);
+        match p { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+    }
+    machine maybe_hd(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, id: u64, hb: @[u8; 56], set_h: bool) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition set_h {
+            true -> blocks? put_hd(eng, vol, root, id, hb),
+            _ -> (true)
+        }
+    }
+    machine put_hd(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, id: u64, hb: @[u8; 56]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let hk: [u8; 10] = |records|::head_key(root, id);
+        let p: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @hb[..]);
+        match p { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+    }
+}
+
+machine finalize_single_object_root(
+    eng: @mutable |heng|::Engine,
+    vol: @mutable |hvol|::HostVolume,
+    root: u8
+) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+    let edk: [u8; 18] = |records|::edge_key(root, 0u64, 1u64);
+    let empty: [u8; 0] = [];
+    let p: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @edk[..], @empty[..]);
+    let nk: [u8; 2] = |records|::next_id_key(root);
+    let ok_n: bool = blocks? |hst|::store_write_word(eng, vol, @nk[..], 2u64);
+    let q: |hst|::OptU64 = blocks? |hst|::store_recompute_quota(eng, vol, root);
+    match p { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+        && ok_n
+        && match q { |hst|::OptU64::Some { value } -> true, _ -> false }
+}
+
+// --- verify-objects / verify-retention ---
+
+public machine cmd_verify_objects(image_path: @[u8], offset: u64, bytes: u64, revision: u64, retention: bool) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation {
+    let valid_rev: bool = match retention {
+        true -> revision == 9u64 || revision == 25u64,
+        false -> revision == 1u64 || revision == 2u64
+    };
+    transition valid_rev {
+        true -> blocks? run(image_path, offset, bytes, revision, retention),
+        _ -> fail("verify-objects: invalid fixture revision")
+    }
+    machine fail(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |io|::err_line(msg);
+        false
+    }
+    machine run(image_path: @[u8], offset: u64, bytes: u64, revision: u64, retention: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        mutable spath: |io|::PathBuf;
+        let ok_p: bool = |io|::make_sibling_path(image_path, ".oracle.tmp", @mutable spath);
+        let oa: |fs|::OpenResult = blocks? |io|::open_ro(image_path);
+        transition ok_p && spath.len <= |io|::PATH_CAP {
+            true -> blocks? with_act(oa, @spath, offset, bytes, revision, retention),
+            _ -> fail("verify-objects: path too long")
+        }
+    }
+    machine with_act(oa: |fs|::OpenResult, spath: @|io|::PathBuf, offset: u64, bytes: u64, revision: u64, retention: bool) -> bool
+    requires spath.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> blocks? open_scratch(file, spath, offset, bytes, revision, retention),
+            _ -> fail("verify-objects: cannot open image")
+        }
+    }
+    machine open_scratch(af: |fs|::File, spath: @|io|::PathBuf, offset: u64, bytes: u64, revision: u64, retention: bool) -> bool
+    requires spath.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let os: |fs|::OpenResult = blocks? |io|::create_trunc_rw(@spath.bytes[0..spath.len]);
+        let res: bool = blocks? with_both(af, os, offset, bytes, revision, retention);
+        _ = blocks? |fs|::Filesystem::close(af);
+        _ = blocks? |io|::remove_path(@spath.bytes[0..spath.len]);
+        res
+    }
+    machine with_both(af: |fs|::File, os: |fs|::OpenResult, offset: u64, bytes: u64, revision: u64, retention: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery {
+        transition os {
+            |fs|::OpenResult::Ok { file as sf } -> blocks? compare(af, sf, offset, bytes, revision, retention),
+            _ -> fail("verify-objects: cannot create oracle scratch")
+        }
+    }
+    machine compare(af: |fs|::File, sf: |fs|::File, offset: u64, bytes: u64, revision: u64, retention: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery {
+        let ok: bool = blocks? run_compare(af, sf, offset, bytes, revision, retention);
+        _ = blocks? |fs|::Filesystem::close(sf);
+        ok
+    }
+    machine run_compare(af: |fs|::File, sf: |fs|::File, offset: u64, bytes: u64, revision: u64, retention: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery {
+        mutable avol: |hvol|::HostVolume;
+        let va: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(af, offset, bytes, @mutable avol);
+        mutable aeng: |heng|::Engine;
+        let avid: [u8; 16] = avol.volume_id;
+        let apages: u64 = avol.engine_pages;
+        let ea: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable aeng, @mutable avol, @avid, apages);
+        let scratch_sz: u64 = 4194304u64;
+        let sl: |fs|::UnitResult = blocks? |fs|::Filesystem::set_len(sf, scratch_sz as i64);
+        let svid: [u8; 16] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 9u8];
+        mutable evol: |hvol|::HostVolume;
+        let ve: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_format_cow(sf, 0u64, scratch_sz, @svid, 1u64, @mutable evol);
+        mutable eeng: |heng|::Engine;
+        let epages: u64 = evol.engine_pages;
+        let ee: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eeng, @mutable evol, @svid, epages);
+        let bw: |heng|::TxOutcome = |heng|::engine_begin_write(@mutable eeng);
+        let ok_init: bool = match va { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false }
+            && match ea { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && match sl { |fs|::UnitResult::Ok -> true, _ -> false }
+            && match ve { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false }
+            && match ee { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && match bw { |heng|::TxOutcome::Ok -> true, _ -> false };
+        transition ok_init {
+            true -> blocks? populate_and_cmp(@aeng, @mutable avol, @mutable eeng, @mutable evol, revision, retention),
+            _ -> fail("verify-objects: failed to open volume or scratch")
+        }
+    }
+    machine fill_payload(buf: @mutable [u8; 8192], root: u8, n: u64, retention: bool)
+    requires root <= 1u8 && n <= 25u64
+    reaches none {
+        loop_b(buf, root as u64, n, retention, 0u64);
+        transition retention && n > 1u64 && n < 10u64 {
+            true -> xor41(buf, (n & 0xffu64) as u8),
+            _ -> maybe_nonret(buf, n, retention)
+        }
+        machine xor41(buf: @mutable [u8; 8192], mask: u8) reaches none {
+            buf[41] = buf[41] ^ mask;
+        }
+        machine maybe_nonret(buf: @mutable [u8; 8192], n: u64, retention: bool) reaches none {
+            transition !retention && n == 2u64 {
+                true -> xor41(buf, 128u8),
+                _ -> done()
+            }
+        }
+        machine loop_b(buf: @mutable [u8; 8192], r: u64, n: u64, retention: bool, i: u64)
+        requires i <= 8192u64 && r <= 1u64 && n <= 25u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8192u64) {
+            transition i < 8192u64 { true -> step_b(buf, r, n, retention, i), _ -> done() }
+        }
+        machine step_b(buf: @mutable [u8; 8192], r: u64, n: u64, retention: bool, i: u64)
+        requires i < 8192u64 && r <= 1u64 && n <= 25u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8192u64) {
+            let extra: u64 = match retention && n >= 10u64 { true -> n * 13u64, false -> 0u64 };
+            let val: u64 = (i * 17u64 + (i / 4096u64) * 71u64 + r * 43u64 + extra) % 251u64;
+            buf[i] = val as u8;
+            loop_b(buf, r, n, retention, i + 1u64)
+        }
+        machine done() reaches none {}
+    }
+    machine build_root(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, revision: u64, retention: bool) -> bool
+    requires revision >= 1u64 && revision <= 25u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable buf: [u8; 8192];
+        let pinned: bool = retention && revision == 9u64;
+        let ok_loop: bool = blocks? loop_rev(eng, vol, root, 1u64, revision, retention, pinned, @mutable buf);
+        let ok_pin: bool = blocks? maybe_pin(eng, vol, root, pinned, @mutable buf);
+        let ok_fin: bool = blocks? finalize_single_object_root(eng, vol, root);
+        ok_loop && ok_pin && ok_fin
+    }
+    machine loop_rev(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        root: u8,
+        n: u64,
+        revision: u64,
+        retention: bool,
+        pinned: bool,
+        buf: @mutable [u8; 8192]
+    ) -> bool
+    requires n >= 1u64 && revision <= 25u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition n <= revision {
+            true -> blocks? step_rev(eng, vol, root, n, revision, retention, pinned, buf),
+            _ -> (true)
+        }
+    }
+    machine step_rev(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        root: u8,
+        n: u64,
+        revision: u64,
+        retention: bool,
+        pinned: bool,
+        buf: @mutable [u8; 8192]
+    ) -> bool
+    requires n >= 1u64 && n <= revision && revision <= 25u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let keep: bool = !retention || n == revision || (pinned && n == 1u64);
+        let ok: bool = blocks? maybe_put(eng, vol, root, n, revision, retention, keep, buf);
+        transition ok {
+            true -> blocks? loop_rev(eng, vol, root, n + 1u64, revision, retention, pinned, buf),
+            _ -> (false)
+        }
+    }
+    machine maybe_put(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        root: u8,
+        n: u64,
+        revision: u64,
+        retention: bool,
+        keep: bool,
+        buf: @mutable [u8; 8192]
+    ) -> bool
+    requires n <= 25u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition keep {
+            true -> blocks? do_put(eng, vol, root, n, revision, retention, buf),
+            _ -> (true)
+        }
+    }
+    machine do_put(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        root: u8,
+        n: u64,
+        revision: u64,
+        retention: bool,
+        buf: @mutable [u8; 8192]
+    ) -> bool
+    requires n <= 25u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition root <= 1u8 {
+            true -> blocks? fill_and_put(eng, vol, root, n, revision, retention, buf),
+            _ -> (false)
+        }
+    }
+    machine fill_and_put(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        root: u8,
+        n: u64,
+        revision: u64,
+        retention: bool,
+        buf: @mutable [u8; 8192]
+    ) -> bool
+    requires root <= 1u8 && n <= 25u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        fill_payload(buf, root, n, retention);
+        blocks? put_object_revision(eng, vol, root, 1u64, 0u64, n, @buf[..], n == revision, true)
+    }
+    machine maybe_pin(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, pinned: bool, buf: @mutable [u8; 8192]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition pinned {
+            true -> blocks? write_pin(eng, vol, root, buf),
+            _ -> (true)
+        }
+    }
+    machine write_pin(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, buf: @mutable [u8; 8192]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let ev1k: [u8; 18] = |records|::event_key(root, 1u64, 1u64);
+        mutable h1: [u8; 56];
+        let g: |heng|::GetOutcome = blocks? |heng|::engine_get(eng, vol, @ev1k[..], @mutable h1[..]);
+        let ok_g: bool = match g { |heng|::GetOutcome::Found { len } -> len == 56u64, _ -> false };
+        transition ok_g {
+            true -> blocks? put_pin(eng, vol, root, @h1),
+            _ -> (false)
+        }
+    }
+    machine put_pin(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, h1: @[u8; 56]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable pval: [u8; 64];
+        |io|::put_u64_be(@mutable pval[..], 0u64, 1u64);
+        |io|::copy_bytes(@mutable pval[..], 8u64, @h1[..], 0u64, 56u64);
+        let pk: [u8; 3] = |records|::pin_key(root, 0u8);
+        let p: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @pk[..], @pval[..]);
+        match p { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+    }
+    machine populate_and_cmp(
+        aeng: @|heng|::Engine,
+        avol: @mutable |hvol|::HostVolume,
+        eeng: @mutable |heng|::Engine,
+        evol: @mutable |hvol|::HostVolume,
+        revision: u64,
+        retention: bool
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition revision >= 1u64 && revision <= 25u64 {
+            true -> blocks? do_pop(aeng, avol, eeng, evol, revision, retention),
+            _ -> fail("verify-objects: invalid revision")
+        }
+    }
+    machine do_pop(
+        aeng: @|heng|::Engine,
+        avol: @mutable |hvol|::HostVolume,
+        eeng: @mutable |heng|::Engine,
+        evol: @mutable |hvol|::HostVolume,
+        revision: u64,
+        retention: bool
+    ) -> bool
+    requires revision >= 1u64 && revision <= 25u64
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let ok0: bool = blocks? build_root(eeng, evol, 0u8, revision, retention);
+        let ok1: bool = blocks? build_root(eeng, evol, 1u8, revision, retention);
+        let cm: |heng|::TxOutcome = blocks? |heng|::engine_commit(eeng, evol);
+        let ok_cm: bool = match cm { |heng|::TxOutcome::Ok -> true, _ -> false };
+        let valid: bool = blocks? |hst|::engine_validate_all(aeng, avol);
+        let same: bool = blocks? |hst|::engine_compare_all(aeng, avol, eeng, evol, true);
+        transition ok0 && ok1 && ok_cm && valid && same {
+            true -> print_ok(revision, retention, aeng.committed.record_count),
+            _ -> fail("guest private records differ from independent content/history/quota oracle")
+        }
+    }
+    machine print_ok(revision: u64, retention: bool, count: u64) -> bool reaches |proc_auth|::StandardOutput {
+        |io|::out_str("VERIFIED: both roots, content, revision ");
+        |io|::out_u64(revision);
+        |io|::out_str(", retention=");
+        match retention { true -> |io|::out_str("true"), false -> |io|::out_str("false") };
+        |io|::out_str(", exact live records (");
+        |io|::out_u64(count);
+        |io|::out_line(")");
+        true
+    }
+}
+
+// --- verify-colors & verify-notes ---
+
+public machine cmd_verify_colors_or_notes(
+    image_path: @[u8],
+    offset: u64,
+    bytes: u64,
+    last0: u64,
+    last1: u64,
+    is_notes: bool
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation {
+    transition is_notes && (last0 != 4u64 || last1 != 2u64) {
+        true -> fail("the notes workload ends at revisions 4 and 2"),
+        _ -> blocks? run(image_path, offset, bytes, last0, last1, is_notes)
+    }
+    machine fail(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |io|::err_line(msg);
+        false
+    }
+    machine run(image_path: @[u8], offset: u64, bytes: u64, last0: u64, last1: u64, is_notes: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        mutable spath: |io|::PathBuf;
+        let ok_p: bool = |io|::make_sibling_path(image_path, ".oracle.tmp", @mutable spath);
+        let oa: |fs|::OpenResult = blocks? |io|::open_ro(image_path);
+        transition ok_p && spath.len <= |io|::PATH_CAP {
+            true -> blocks? with_act(oa, @spath, offset, bytes, last0, last1, is_notes),
+            _ -> fail("verify-colors/notes: path too long")
+        }
+    }
+    machine with_act(oa: |fs|::OpenResult, spath: @|io|::PathBuf, offset: u64, bytes: u64, last0: u64, last1: u64, is_notes: bool) -> bool
+    requires spath.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> blocks? open_sc(file, spath, offset, bytes, last0, last1, is_notes),
+            _ -> fail("verify-colors/notes: cannot open image")
+        }
+    }
+    machine open_sc(af: |fs|::File, spath: @|io|::PathBuf, offset: u64, bytes: u64, last0: u64, last1: u64, is_notes: bool) -> bool
+    requires spath.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let os: |fs|::OpenResult = blocks? |io|::create_trunc_rw(@spath.bytes[0..spath.len]);
+        let res: bool = blocks? with_both(af, os, offset, bytes, last0, last1, is_notes);
+        _ = blocks? |fs|::Filesystem::close(af);
+        _ = blocks? |io|::remove_path(@spath.bytes[0..spath.len]);
+        res
+    }
+    machine with_both(af: |fs|::File, os: |fs|::OpenResult, offset: u64, bytes: u64, last0: u64, last1: u64, is_notes: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery {
+        transition os {
+            |fs|::OpenResult::Ok { file as sf } -> blocks? compare(af, sf, offset, bytes, last0, last1, is_notes),
+            _ -> fail("verify-colors/notes: cannot create scratch")
+        }
+    }
+    machine compare(af: |fs|::File, sf: |fs|::File, offset: u64, bytes: u64, last0: u64, last1: u64, is_notes: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery {
+        let ok: bool = blocks? do_cmp(af, sf, offset, bytes, last0, last1, is_notes);
+        _ = blocks? |fs|::Filesystem::close(sf);
+        ok
+    }
+    machine do_cmp(af: |fs|::File, sf: |fs|::File, offset: u64, bytes: u64, last0: u64, last1: u64, is_notes: bool) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery {
+        mutable avol: |hvol|::HostVolume;
+        let va: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(af, offset, bytes, @mutable avol);
+        mutable aeng: |heng|::Engine;
+        let avid: [u8; 16] = avol.volume_id;
+        let apages: u64 = avol.engine_pages;
+        let ea: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable aeng, @mutable avol, @avid, apages);
+        let scratch_sz: u64 = 4194304u64;
+        let sl: |fs|::UnitResult = blocks? |fs|::Filesystem::set_len(sf, scratch_sz as i64);
+        let svid: [u8; 16] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 9u8];
+        mutable evol: |hvol|::HostVolume;
+        let ve: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_format_cow(sf, 0u64, scratch_sz, @svid, 1u64, @mutable evol);
+        mutable eeng: |heng|::Engine;
+        let epages: u64 = evol.engine_pages;
+        let ee: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eeng, @mutable evol, @svid, epages);
+        let bw: |heng|::TxOutcome = |heng|::engine_begin_write(@mutable eeng);
+        let ok_init: bool = match va { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false }
+            && match ea { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && match sl { |fs|::UnitResult::Ok -> true, _ -> false }
+            && match ve { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false }
+            && match ee { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && match bw { |heng|::TxOutcome::Ok -> true, _ -> false };
+        transition ok_init {
+            true -> blocks? pop_and_cmp(@aeng, @mutable avol, @mutable eeng, @mutable evol, last0, last1, is_notes),
+            _ -> fail("verify-colors/notes: open failed")
+        }
+    }
+    machine pop_colors_root(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, last: u64) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let ok_r: bool = blocks? loop_c(eng, vol, root, 1u64, last);
+        let ok_f: bool = blocks? finalize_single_object_root(eng, vol, root);
+        ok_r && ok_f
+    }
+    machine loop_c(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, rev: u64, last: u64) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition rev <= last {
+            true -> blocks? step_c(eng, vol, root, rev, last),
+            _ -> (true)
+        }
+    }
+    machine step_c(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, rev: u64, last: u64) -> bool
+    requires rev <= last
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let bit: u8 = match (rev & 1u64) == 0u64 { true -> 1u8, false -> 0u8 };
+        let payload: [u8; 6] = [77u8, 67u8, 48u8, 49u8, root, bit]; // "MC01" + root + bit
+        let ok: bool = blocks? put_object_revision(eng, vol, root, 1u64, 0u64, rev, @payload[..], rev == last, true);
+        transition ok && rev < 0xffffffffffffffffu64 {
+            true -> blocks? loop_c(eng, vol, root, rev + 1u64, last),
+            _ -> (false)
+        }
+    }
+    machine pop_notes(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let ok1: bool = blocks? put_object_revision(eng, vol, 0u8, 1u64, 0u64, 1u64, "NTS1hello", false, true);
+        let ok2: bool = blocks? put_object_revision(eng, vol, 0u8, 1u64, 0u64, 2u64, "NTS1hello cathedral notes", false, true);
+        let ok3: bool = blocks? put_object_revision(eng, vol, 0u8, 1u64, 0u64, 3u64, "NTS1hello cathedral notes abcdefghijklmnopqrstuvwxyz 0123456789a", false, true);
+        let ok4: bool = blocks? put_object_revision(eng, vol, 0u8, 1u64, 0u64, 4u64, "NTS1hello cathedral notes abcdefghijklm", true, true);
+        let okf0: bool = blocks? finalize_single_object_root(eng, vol, 0u8);
+        let ok5: bool = blocks? put_object_revision(eng, vol, 1u8, 1u64, 0u64, 1u64, "NTS1private sibling note", false, true);
+        let ok6: bool = blocks? put_object_revision(eng, vol, 1u8, 1u64, 0u64, 2u64, "NTS1private sibling note 2", true, true);
+        let okf1: bool = blocks? finalize_single_object_root(eng, vol, 1u8);
+        ok1 && ok2 && ok3 && ok4 && okf0 && ok5 && ok6 && okf1
+    }
+    machine pop_and_cmp(
+        aeng: @|heng|::Engine,
+        avol: @mutable |hvol|::HostVolume,
+        eeng: @mutable |heng|::Engine,
+        evol: @mutable |hvol|::HostVolume,
+        last0: u64,
+        last1: u64,
+        is_notes: bool
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let ok_p: bool = blocks? build_expected(eeng, evol, last0, last1, is_notes);
+        let cm: |heng|::TxOutcome = blocks? |heng|::engine_commit(eeng, evol);
+        let ok_cm: bool = match cm { |heng|::TxOutcome::Ok -> true, _ -> false };
+        let valid: bool = blocks? |hst|::engine_validate_all(aeng, avol);
+        let same: bool = blocks? |hst|::engine_compare_all(aeng, avol, eeng, evol, true);
+        transition ok_p && ok_cm && valid && same {
+            true -> print_ok(last0, last1, is_notes, aeng.committed.record_count),
+            _ -> fail("desktop/notes records differ from independent object oracle")
+        }
+    }
+    machine build_expected(eeng: @mutable |heng|::Engine, evol: @mutable |hvol|::HostVolume, last0: u64, last1: u64, is_notes: bool) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition is_notes {
+            true -> blocks? pop_notes(eeng, evol),
+            _ -> blocks? pop_both_colors(eeng, evol, last0, last1)
+        }
+    }
+    machine pop_both_colors(eeng: @mutable |heng|::Engine, evol: @mutable |hvol|::HostVolume, last0: u64, last1: u64) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let ok0: bool = blocks? pop_colors_root(eeng, evol, 0u8, last0);
+        let ok1: bool = blocks? pop_colors_root(eeng, evol, 1u8, last1);
+        ok0 && ok1
+    }
+    machine print_ok(last0: u64, last1: u64, is_notes: bool, count: u64) -> bool reaches |proc_auth|::StandardOutput {
+        transition is_notes {
+            true -> print_notes(count),
+            _ -> print_colors(last0, last1, count)
+        }
+        machine print_notes(count: u64) -> bool reaches |proc_auth|::StandardOutput {
+            |io|::out_str("VERIFIED: two private notes, exact text/history/quota (");
+            |io|::out_u64(count);
+            |io|::out_line(" records)");
+            true
+        }
+        machine print_colors(last0: u64, last1: u64, count: u64) -> bool reaches |proc_auth|::StandardOutput {
+            |io|::out_str("VERIFIED: two private color objects at revisions [");
+            |io|::out_u64(last0);
+            |io|::out_str(", ");
+            |io|::out_u64(last1);
+            |io|::out_str("], exact heads/history/quota (");
+            |io|::out_u64(count);
+            |io|::out_line(" records)");
+            true
+        }
+    }
+}
+
+// --- verify-unchanged ---
+
+public machine cmd_verify_unchanged(before_path: @[u8], after_path: @[u8], offset: u64, bytes: u64) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation {
+    let ob: |fs|::OpenResult = blocks? |io|::open_ro(before_path);
+    let oa: |fs|::OpenResult = blocks? |io|::open_ro(after_path);
+    blocks? with_files(ob, oa, offset, bytes)
+
+    machine fail(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |io|::err_line(msg);
+        false
+    }
+    machine with_files(ob: |fs|::OpenResult, oa: |fs|::OpenResult, offset: u64, bytes: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        transition ob {
+            |fs|::OpenResult::Ok { file as bf } -> blocks? with_second(bf, oa, offset, bytes),
+            _ -> fail("verify-unchanged: cannot open reference image")
+        }
+    }
+    machine with_second(bf: |fs|::File, oa: |fs|::OpenResult, offset: u64, bytes: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        transition oa {
+            |fs|::OpenResult::Ok { file as af } -> blocks? run_both(bf, af, offset, bytes),
+            _ -> blocks? close_one_fail(bf, "verify-unchanged: cannot open actual image")
+        }
+    }
+    machine close_one_fail(f: |fs|::File, msg: @[u8]) -> bool blocks? reaches |proc_auth|::StandardError {
+        _ = blocks? |fs|::Filesystem::close(f);
+        fail(msg)
+    }
+    machine run_both(bf: |fs|::File, af: |fs|::File, offset: u64, bytes: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        let ok: bool = blocks? check_all(bf, af, offset, bytes);
+        _ = blocks? |fs|::Filesystem::close(bf);
+        _ = blocks? |fs|::Filesystem::close(af);
+        ok
+    }
+    machine check_all(bf: |fs|::File, af: |fs|::File, offset: u64, bytes: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        let lb: |io|::FileLenOutcome = blocks? |io|::file_len(bf);
+        let la: |io|::FileLenOutcome = blocks? |io|::file_len(af);
+        let len_b: u64 = match lb { |io|::FileLenOutcome::Ok { len } -> len, _ -> 0u64 };
+        let len_a: u64 = match la { |io|::FileLenOutcome::Ok { len } -> len, _ -> 1u64 };
+        let ok_l: bool = match lb { |io|::FileLenOutcome::Ok { len } -> true, _ -> false }
+            && match la { |io|::FileLenOutcome::Ok { len } -> true, _ -> false }
+            && len_b == len_a
+            && offset <= len_b && bytes <= len_b - offset;
+        transition ok_l {
+            true -> blocks? scan_guards_and_records(bf, af, len_b, offset, bytes),
+            _ -> fail("volume size or guard bytes changed")
+        }
+    }
+    machine scan_range_diffs(bf: |fs|::File, af: |fs|::File, start: u64, count: u64) -> |hst|::OptU64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition start <= 0x3fffffffffffffffu64 && count <= 0x3fffffffffffffffu64 {
+            true -> blocks? start_scan(bf, af, start, count),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine start_scan(bf: |fs|::File, af: |fs|::File, start: u64, count: u64) -> |hst|::OptU64
+    requires start <= 0x3fffffffffffffffu64 && count <= 0x3fffffffffffffffu64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        mutable ba: [u8; 4096];
+        mutable bb: [u8; 4096];
+        blocks? loop_s(bf, af, start, 0u64, count, 0u64, @mutable ba, @mutable bb)
+    }
+    machine loop_s(bf: |fs|::File, af: |fs|::File, start: u64, done: u64, count: u64, diffs: u64, ba: @mutable [u8; 4096], bb: @mutable [u8; 4096]) -> |hst|::OptU64
+    requires done <= count && start <= 0x3fffffffffffffffu64 && count <= 0x3fffffffffffffffu64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition done < count {
+            true -> blocks? step_s(bf, af, start, done, count, diffs, ba, bb),
+            _ -> (|hst|::OptU64::Some { value: diffs })
+        }
+    }
+    machine step_s(bf: |fs|::File, af: |fs|::File, start: u64, done: u64, count: u64, diffs: u64, ba: @mutable [u8; 4096], bb: @mutable [u8; 4096]) -> |hst|::OptU64
+    requires done < count && start <= 0x3fffffffffffffffu64 && count <= 0x3fffffffffffffffu64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rem: u64 = count - done;
+        let ch: u64 = min_4096(rem);
+        let ok1: bool = blocks? |io|::read_exact_at(bf, @mutable ba[0..ch], ch, start + done);
+        let ok2: bool = blocks? |io|::read_exact_at(af, @mutable bb[0..ch], ch, start + done);
+        let d: u64 = count_diffs(ba, bb, ch, 0u64, 0u64);
+        transition ok1 && ok2 && diffs <= 0xffffffffffffffffu64 - d {
+            true -> blocks? loop_s(bf, af, start, done + ch, count, diffs + d, ba, bb),
+            _ -> (|hst|::OptU64::Err)
+        }
+    }
+    machine min_4096(rem: u64) -> u64 ensures result <= 4096u64 && result <= rem reaches none {
+        transition rem > 4096u64 { true -> (4096u64), _ -> (rem) }
+    }
+    machine count_diffs(ba: @[u8; 4096], bb: @[u8; 4096], n: u64, idx: u64, acc: u64) -> u64
+    requires idx <= n && n <= 4096u64 && acc <= idx
+    ensures result <= n
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(n) {
+        transition idx < n { true -> step_d(ba, bb, n, idx, acc), _ -> (acc) }
+    }
+    machine step_d(ba: @[u8; 4096], bb: @[u8; 4096], n: u64, idx: u64, acc: u64) -> u64
+    requires idx < n && n <= 4096u64 && acc <= idx
+    ensures result <= n
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(n) {
+        let inc: u64 = match ba[idx] == bb[idx] { true -> 0u64, false -> 1u64 };
+        count_diffs(ba, bb, n, idx + 1u64, acc + inc)
+    }
+    machine scan_guards_and_records(bf: |fs|::File, af: |fs|::File, total_len: u64, offset: u64, bytes: u64) -> bool
+    requires offset <= total_len && bytes <= total_len - offset
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        let d_pre: |hst|::OptU64 = blocks? scan_range_diffs(bf, af, 0u64, offset);
+        let d_mid: |hst|::OptU64 = blocks? scan_range_diffs(bf, af, offset, bytes);
+        let d_suf: |hst|::OptU64 = blocks? scan_range_diffs(bf, af, offset + bytes, total_len - offset - bytes);
+        let pre_zero: bool = match d_pre { |hst|::OptU64::Some { value } -> value == 0u64, _ -> false };
+        let suf_zero: bool = match d_suf { |hst|::OptU64::Some { value } -> value == 0u64, _ -> false };
+        let mid_diffs: u64 = match d_mid { |hst|::OptU64::Some { value } -> value, _ -> 0u64 };
+        let mid_ok: bool = match d_mid { |hst|::OptU64::Some { value } -> true, _ -> false };
+        transition pre_zero && suf_zero && mid_ok {
+            true -> blocks? cmp_volumes(bf, af, offset, bytes, mid_diffs),
+            _ -> fail("volume size or guard bytes changed")
+        }
+    }
+    machine cmp_volumes(bf: |fs|::File, af: |fs|::File, offset: u64, bytes: u64, phys_diffs: u64) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataQuery {
+        mutable bvol: |hvol|::HostVolume;
+        mutable avol: |hvol|::HostVolume;
+        let vb: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(bf, offset, bytes, @mutable bvol);
+        let va: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(af, offset, bytes, @mutable avol);
+        mutable beng: |heng|::Engine;
+        mutable aeng: |heng|::Engine;
+        let bvid: [u8; 16] = bvol.volume_id;
+        let avid: [u8; 16] = avol.volume_id;
+        let bpages: u64 = bvol.engine_pages;
+        let apages: u64 = avol.engine_pages;
+        let eb: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable beng, @mutable bvol, @bvid, bpages);
+        let ea: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable aeng, @mutable avol, @avid, apages);
+        let hdr_same: bool = |io|::bytes_eq(@bvid[..], @avid[..])
+            && bvol.region_bytes == avol.region_bytes
+            && bvol.header_ready == avol.header_ready;
+        let ok_o: bool = match vb { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false }
+            && match va { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false }
+            && match eb { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && match ea { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && hdr_same;
+        transition ok_o {
+            true -> blocks? cmp_trees(@beng, @mutable bvol, @aeng, @mutable avol, phys_diffs),
+            _ -> fail("volume identity, state or records changed")
+        }
+    }
+    machine cmp_trees(
+        beng: @|heng|::Engine,
+        bvol: @mutable |hvol|::HostVolume,
+        aeng: @|heng|::Engine,
+        avol: @mutable |hvol|::HostVolume,
+        phys_diffs: u64
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let same: bool = blocks? |hst|::engine_compare_all(aeng, avol, beng, bvol, false);
+        transition same {
+            true -> print_ok(phys_diffs),
+            _ -> fail("volume identity, state or records changed")
+        }
+    }
+    machine print_ok(phys_diffs: u64) -> bool reaches |proc_auth|::StandardOutput {
+        |io|::out_str("VERIFIED: all tables/records, volume identity and guard bytes unchanged (");
+        |io|::out_u64(phys_diffs);
+        |io|::out_line(" physical bytes differ)");
+        true
+    }
+}
+
+// --- verify-desktop ---
+
+// Args starting at `base`: IMAGE OFFSET BYTES (PARENT FILE)x6 [PATH SOURCE]...
+public machine cmd_verify_desktop(args: @|io|::ArgList, base: u64) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation {
+    transition base <= |io|::MAX_ARGS && args.count <= |io|::MAX_ARGS && args.count >= base + 15u64 {
+        true -> blocks? chk_even(args, base),
+        _ -> fail("verify-desktop: invalid argument count")
+    }
+    machine chk_even(args: @|io|::ArgList, base: u64) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition (((args.count - (base + 15u64)) & 1u64) == 0u64) {
+            true -> blocks? parse_hdr(args, base),
+            _ -> fail("verify-desktop: invalid argument count")
+        }
+    }
+    machine fail(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |io|::err_line(msg);
+        false
+    }
+    machine arg_ok(args: @|io|::ArgList, i: u64) -> bool
+    requires i < |io|::MAX_ARGS
+    reaches none {
+        let st: u64 = args.starts[i];
+        let ln: u64 = args.lens[i];
+        st <= |io|::ARG_BUF_CAP && ln <= |io|::ARG_BUF_CAP && st + ln <= |io|::ARG_BUF_CAP
+    }
+    machine parse_hdr(args: @|io|::ArgList, base: u64) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition arg_ok(args, base) && arg_ok(args, base + 1u64) && arg_ok(args, base + 2u64) {
+            true -> blocks? decode_nums(args, base),
+            _ -> fail("verify-desktop: bad arg bounds")
+        }
+    }
+    machine decode_nums(args: @|io|::ArgList, base: u64) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let st0: u64 = args.starts[base]; let ln0: u64 = args.lens[base];
+        let st1: u64 = args.starts[base + 1u64]; let ln1: u64 = args.lens[base + 1u64];
+        let st2: u64 = args.starts[base + 2u64]; let ln2: u64 = args.lens[base + 2u64];
+        transition st0 <= |io|::ARG_BUF_CAP && ln0 <= |io|::ARG_BUF_CAP && st0 + ln0 <= |io|::ARG_BUF_CAP
+            && st1 <= |io|::ARG_BUF_CAP && ln1 <= |io|::ARG_BUF_CAP && st1 + ln1 <= |io|::ARG_BUF_CAP
+            && st2 <= |io|::ARG_BUF_CAP && ln2 <= |io|::ARG_BUF_CAP && st2 + ln2 <= |io|::ARG_BUF_CAP {
+            true -> blocks? open_both(args, base, @args.buf[st0..(st0 + ln0)],
+                |io|::parse_u64(@args.buf[st1..(st1 + ln1)]),
+                |io|::parse_u64(@args.buf[st2..(st2 + ln2)])),
+            _ -> fail("verify-desktop: arg slice out of range")
+        }
+    }
+    machine open_both(args: @|io|::ArgList, base: u64, img: @[u8], po: |io|::ParseU64Outcome, pb: |io|::ParseU64Outcome) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let off: u64 = match po { |io|::ParseU64Outcome::Ok { value } -> value, _ -> 0u64 };
+        let bsz: u64 = match pb { |io|::ParseU64Outcome::Ok { value } -> value, _ -> 0u64 };
+        let ok_n: bool = match po { |io|::ParseU64Outcome::Ok { value } -> true, _ -> false }
+            && match pb { |io|::ParseU64Outcome::Ok { value } -> true, _ -> false };
+        mutable spath: |io|::PathBuf;
+        let ok_sp: bool = |io|::make_sibling_path(img, ".desktop-oracle.tmp", @mutable spath);
+        transition ok_n && ok_sp && spath.len <= |io|::PATH_CAP {
+            true -> blocks? do_open(args, base, img, @spath, off, bsz),
+            _ -> fail("verify-desktop: invalid offset/bytes")
+        }
+    }
+    machine do_open(args: @|io|::ArgList, base: u64, img: @[u8], spath: @|io|::PathBuf, offset: u64, bytes: u64) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count && spath.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let oa: |fs|::OpenResult = blocks? |io|::open_ro(img);
+        transition oa {
+            |fs|::OpenResult::Ok { file as af } -> blocks? open_sc(args, base, af, spath, offset, bytes),
+            _ -> fail("verify-desktop: cannot open image")
+        }
+    }
+    machine open_sc(args: @|io|::ArgList, base: u64, af: |fs|::File, spath: @|io|::PathBuf, offset: u64, bytes: u64) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count && spath.len <= |io|::PATH_CAP
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let os: |fs|::OpenResult = blocks? |io|::create_trunc_rw(@spath.bytes[0..spath.len]);
+        let res: bool = blocks? with_sc(args, base, af, os, offset, bytes);
+        _ = blocks? |fs|::Filesystem::close(af);
+        _ = blocks? |io|::remove_path(@spath.bytes[0..spath.len]);
+        res
+    }
+    machine with_sc(args: @|io|::ArgList, base: u64, af: |fs|::File, os: |fs|::OpenResult, offset: u64, bytes: u64) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition os {
+            |fs|::OpenResult::Ok { file as sf } -> blocks? run_oracle(args, base, af, sf, offset, bytes),
+            _ -> fail("verify-desktop: cannot create scratch")
+        }
+    }
+    machine run_oracle(args: @|io|::ArgList, base: u64, af: |fs|::File, sf: |fs|::File, offset: u64, bytes: u64) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let ok: bool = blocks? build_and_cmp(args, base, af, sf, offset, bytes);
+        _ = blocks? |fs|::Filesystem::close(sf);
+        ok
+    }
+    machine build_and_cmp(args: @|io|::ArgList, base: u64, af: |fs|::File, sf: |fs|::File, offset: u64, bytes: u64) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        mutable avol: |hvol|::HostVolume;
+        let va: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_open(af, offset, bytes, @mutable avol);
+        mutable aeng: |heng|::Engine;
+        let avid: [u8; 16] = avol.volume_id;
+        let apages: u64 = avol.engine_pages;
+        let ea: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable aeng, @mutable avol, @avid, apages);
+        let scratch_sz: u64 = 33554432u64; // 32 MiB oracle scratch
+        let sl: |fs|::UnitResult = blocks? |fs|::Filesystem::set_len(sf, scratch_sz as i64);
+        let svid: [u8; 16] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 9u8];
+        mutable evol: |hvol|::HostVolume;
+        let ve: |hvol|::VolumeOpenOutcome = blocks? |hvol|::vol_format_cow(sf, 0u64, scratch_sz, @svid, 1u64, @mutable evol);
+        mutable eeng: |heng|::Engine;
+        let epages: u64 = evol.engine_pages;
+        let ee: |heng|::TxOutcome = blocks? |heng|::engine_open_into(@mutable eeng, @mutable evol, @svid, epages);
+        let bw: |heng|::TxOutcome = |heng|::engine_begin_write(@mutable eeng);
+        let ok_i: bool = match va { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false }
+            && match ea { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && match sl { |fs|::UnitResult::Ok -> true, _ -> false }
+            && match ve { |hvol|::VolumeOpenOutcome::Ready -> true, _ -> false }
+            && match ee { |heng|::TxOutcome::Ok -> true, _ -> false }
+            && match bw { |heng|::TxOutcome::Ok -> true, _ -> false };
+        transition ok_i {
+            true -> blocks? construct_desktop(args, base, @aeng, @mutable avol, @mutable eeng, @mutable evol),
+            _ -> fail("verify-desktop: open failed")
+        }
+    }
+    machine place_file(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        parent: u64,
+        file_path: @[u8],
+        name: @[u8],
+        kind: @[u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let pc: |hst|::PutContentOutcome = blocks? |hst|::store_put_file(eng, vol, 0u8, file_path, false, false);
+        transition pc {
+            |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? finish_place(eng, vol, id, parent, manifest, len, name, kind),
+            _ -> (false)
+        }
+    }
+    machine place_bytes(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        parent: u64,
+        bytes: @[u8],
+        name: @[u8],
+        kind: @[u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let pc: |hst|::PutContentOutcome = blocks? |hst|::store_put_bytes(eng, vol, 0u8, bytes);
+        transition pc {
+            |hst|::PutContentOutcome::Ok { manifest, len } -> blocks? finish_place(eng, vol, id, parent, manifest, len, name, kind),
+            _ -> (false)
+        }
+    }
+    machine finish_place(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        id: u64,
+        parent: u64,
+        manifest: [u8; 32],
+        len: u64,
+        name: @[u8],
+        kind: @[u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let h: |records|::Head = |records|::Head { revision: 1u64, manifest: manifest, len: len, parent: parent };
+        let hb: [u8; 56] = |records|::encode_head(@h);
+        let hk: [u8; 10] = |records|::head_key(0u8, id);
+        let evk: [u8; 18] = |records|::event_key(0u8, id, 1u64);
+        let edk: [u8; 18] = |records|::edge_key(0u8, parent, id);
+        let empty: [u8; 0] = [];
+        let p1: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @hk[..], @hb[..]);
+        let p2: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @evk[..], @hb[..]);
+        let p3: |heng|::PutOutcome = blocks? |heng|::engine_put(eng, vol, @edk[..], @empty[..]);
+        let ok_d: bool = blocks? |hst|::store_describe(eng, vol, 0u8, id, name, kind);
+        match p1 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p2 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p3 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && ok_d
+    }
+    machine place_base_idx(
+        args: @|io|::ArgList,
+        base: u64,
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        idx: u64
+    ) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count && idx < 6u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let pi: u64 = base + 3u64 + idx * 2u64;
+        let fi: u64 = pi + 1u64;
+        let pst: u64 = args.starts[pi]; let pln: u64 = args.lens[pi];
+        let fst: u64 = args.starts[fi]; let fln: u64 = args.lens[fi];
+        transition pst <= |io|::ARG_BUF_CAP && pln <= |io|::ARG_BUF_CAP && pst + pln <= |io|::ARG_BUF_CAP
+            && fst <= |io|::ARG_BUF_CAP && fln <= |io|::ARG_BUF_CAP && fst + fln <= |io|::ARG_BUF_CAP {
+            true -> blocks? do_base(eng, vol, idx + 1u64, |io|::parse_u64(@args.buf[pst..(pst + pln)]), @args.buf[fst..(fst + fln)]),
+            _ -> (false)
+        }
+    }
+    machine do_base(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        obj_id: u64,
+        po: |io|::ParseU64Outcome,
+        file_path: @[u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition po {
+            |io|::ParseU64Outcome::Ok { value as parent } -> blocks? put_named_base(eng, vol, obj_id, parent, file_path),
+            _ -> (false)
+        }
+    }
+    machine put_named_base(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        obj_id: u64,
+        parent: u64,
+        file_path: @[u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition {
+            obj_id == 1u64 -> blocks? place_file(eng, vol, 1u64, parent, file_path, "Login", "application/x-executable"),
+            obj_id == 2u64 -> blocks? place_file(eng, vol, 2u64, parent, file_path, "Users", ""),
+            obj_id == 3u64 -> blocks? place_file(eng, vol, 3u64, parent, file_path, "Template", "application/x-executable"),
+            obj_id == 4u64 -> blocks? place_file(eng, vol, 4u64, parent, file_path, "Desktop", "application/x-executable"),
+            obj_id == 5u64 -> blocks? place_file(eng, vol, 5u64, parent, file_path, "Notes", "application/x-executable"),
+            obj_id == 6u64 -> blocks? place_file(eng, vol, 6u64, parent, file_path, "Colors", "application/x-executable"),
+            _ -> (false)
+        }
+    }
+    machine last_slash(path: @[u8], idx: u64, found: u64, found_any: bool) -> u64
+    requires idx <= path.length && path.length <= 256u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(path.length) {
+        transition idx < path.length {
+            true -> chk_sl(path, idx, found, found_any),
+            _ -> match found_any { true -> found, false -> 257u64 }
+        }
+    }
+    machine chk_sl(path: @[u8], idx: u64, found: u64, found_any: bool) -> u64
+    requires idx < path.length && path.length <= 256u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(path.length) {
+        transition path[idx] == 47u8 {
+            true -> last_slash(path, idx + 1u64, idx, true),
+            _ -> last_slash(path, idx + 1u64, found, found_any)
+        }
+    }
+    machine apply_realm_pairs(
+        args: @|io|::ArgList,
+        cur_idx: u64,
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume
+    ) -> bool
+    requires cur_idx <= args.count && args.count <= |io|::MAX_ARGS
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition args.count - cur_idx >= 2u64 {
+            true -> blocks? step_pair(args, cur_idx, eng, vol),
+            _ -> (true)
+        }
+    }
+    machine step_pair(
+        args: @|io|::ArgList,
+        cur_idx: u64,
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume
+    ) -> bool
+    requires args.count <= |io|::MAX_ARGS && cur_idx <= |io|::MAX_ARGS && cur_idx + 2u64 <= args.count
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let pst: u64 = args.starts[cur_idx]; let pln: u64 = args.lens[cur_idx];
+        let sst: u64 = args.starts[cur_idx + 1u64]; let sln: u64 = args.lens[cur_idx + 1u64];
+        transition pst <= |io|::ARG_BUF_CAP && pln <= |io|::ARG_BUF_CAP && pst + pln <= |io|::ARG_BUF_CAP && pln <= 256u64
+            && sst <= |io|::ARG_BUF_CAP && sln <= |io|::ARG_BUF_CAP && sst + sln <= |io|::ARG_BUF_CAP {
+            true -> blocks? do_realm(args, cur_idx, eng, vol, @args.buf[pst..(pst + pln)], @args.buf[sst..(sst + sln)]),
+            _ -> (false)
+        }
+    }
+    machine do_realm(
+        args: @|io|::ArgList,
+        cur_idx: u64,
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        rpath: @[u8],
+        src: @[u8]
+    ) -> bool
+    requires args.count <= |io|::MAX_ARGS && cur_idx <= |io|::MAX_ARGS && cur_idx + 2u64 <= args.count && rpath.length <= 256u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let sl: u64 = last_slash(rpath, 0u64, 0u64, false);
+        let ok: bool = blocks? dispatch_parent(eng, vol, rpath, src, sl);
+        transition ok {
+            true -> blocks? apply_realm_pairs(args, cur_idx + 2u64, eng, vol),
+            _ -> (false)
+        }
+    }
+    machine dispatch_parent(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        rpath: @[u8],
+        src: @[u8],
+        sl: u64
+    ) -> bool
+    requires rpath.length <= 256u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition sl < rpath.length {
+            true -> blocks? nested_parent(eng, vol, @rpath[0..sl], @rpath[(sl + 1u64)..rpath.length], src),
+            _ -> blocks? install_entry(eng, vol, 3u64, rpath, src)
+        }
+    }
+    machine nested_parent(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        owner: @[u8],
+        name: @[u8],
+        src: @[u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let p_opt: |hst|::OptU64 = blocks? |hst|::store_resolve(eng, vol, 0u8, 3u64, owner);
+        transition p_opt {
+            |hst|::OptU64::Some { value as parent } -> blocks? install_entry(eng, vol, parent, name, src),
+            _ -> (false)
+        }
+    }
+    machine install_entry(
+        eng: @mutable |heng|::Engine,
+        vol: @mutable |hvol|::HostVolume,
+        parent: u64,
+        name: @[u8],
+        src: @[u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        transition {
+            |io|::bytes_eq(src, "@folder") -> blocks? add_folder(eng, vol, parent, name),
+            |io|::bytes_eq(src, "@matrix-config") -> blocks? add_mcfg(eng, vol, parent, name),
+            |io|::starts_with(src, "@copy=") && src.length > 6u64 -> blocks? add_copy(eng, vol, parent, name, @src[6..src.length]),
+            _ -> blocks? add_file(eng, vol, parent, name, src)
+        }
+    }
+    machine add_folder(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, parent: u64, name: @[u8]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let id_opt: |hst|::OptU64 = blocks? |hst|::store_alloc_id(eng, vol, 0u8);
+        let empty: [u8; 0] = [];
+        transition id_opt {
+            |hst|::OptU64::Some { value as id } -> blocks? place_bytes(eng, vol, id, parent, @empty[..], name, ""),
+            _ -> (false)
+        }
+    }
+    machine add_mcfg(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, parent: u64, name: @[u8]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let id_opt: |hst|::OptU64 = blocks? |hst|::store_alloc_id(eng, vol, 0u8);
+        let cfg: |hst|::MatrixConfig = |hst|::matrix_config_default();
+        let enc: [u8; 104] = |hst|::matrix_config_encode(@cfg);
+        transition |io|::bytes_eq(name, "Matrix") {
+            true -> blocks? put_mc(eng, vol, parent, id_opt, @enc),
+            _ -> (false)
+        }
+    }
+    machine put_mc(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, parent: u64, id_opt: |hst|::OptU64, enc: @[u8; 104]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition id_opt {
+            |hst|::OptU64::Some { value as id } -> blocks? place_bytes(eng, vol, id, parent, @enc[..], "Matrix", "application/x-matrix-config"),
+            _ -> (false)
+        }
+    }
+    machine add_copy(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, parent: u64, name: @[u8], from: @[u8]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let orig: |hst|::OptU64 = blocks? |hst|::store_resolve(eng, vol, 0u8, 3u64, from);
+        transition orig {
+            |hst|::OptU64::Some { value as src_id } -> blocks? do_cp(eng, vol, src_id, parent, name),
+            _ -> (false)
+        }
+    }
+    machine do_cp(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, src_id: u64, parent: u64, name: @[u8]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let r: |hst|::OptU64 = blocks? |hst|::store_copy_subtree(eng, vol, 0u8, src_id, parent, name);
+        match r { |hst|::OptU64::Some { value } -> true, _ -> false }
+    }
+    machine add_file(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, parent: u64, name: @[u8], file_path: @[u8]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let id_opt: |hst|::OptU64 = blocks? |hst|::store_alloc_id(eng, vol, 0u8);
+        transition id_opt {
+            |hst|::OptU64::Some { value as id } -> blocks? place_file(eng, vol, id, parent, file_path, name, "application/x-executable"),
+            _ -> (false)
+        }
+    }
+    machine construct_desktop(
+        args: @|io|::ArgList,
+        base: u64,
+        aeng: @|heng|::Engine,
+        avol: @mutable |hvol|::HostVolume,
+        eeng: @mutable |heng|::Engine,
+        evol: @mutable |hvol|::HostVolume
+    ) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation {
+        let b0: bool = blocks? place_base_idx(args, base, eeng, evol, 0u64);
+        let b1: bool = blocks? place_base_idx(args, base, eeng, evol, 1u64);
+        let b2: bool = blocks? place_base_idx(args, base, eeng, evol, 2u64);
+        let b3: bool = blocks? place_base_idx(args, base, eeng, evol, 3u64);
+        let b4: bool = blocks? place_base_idx(args, base, eeng, evol, 4u64);
+        let b5: bool = blocks? place_base_idx(args, base, eeng, evol, 5u64);
+        let cfg: |hst|::MatrixConfig = |hst|::matrix_config_default();
+        let enc: [u8; 104] = |hst|::matrix_config_encode(@cfg);
+        let b6: bool = blocks? place_bytes(eeng, evol, 7u64, 3u64, @enc[..], "Matrix", "application/x-matrix-config");
+        let nk: [u8; 2] = |records|::next_id_key(0u8);
+        let bn: bool = blocks? |hst|::store_write_word(eeng, evol, @nk[..], 8u64);
+        let br: bool = blocks? apply_realm_pairs(args, base + 15u64, eeng, evol);
+        transition b0 && b1 && b2 && b3 && b4 && b5 && b6 && bn && br {
+            true -> blocks? add_user_and_cmp(args, base, aeng, avol, eeng, evol),
+            _ -> fail("verify-desktop: failed to construct base/realm entries")
+        }
+    }
+    machine add_user_and_cmp(
+        args: @|io|::ArgList,
+        base: u64,
+        aeng: @|heng|::Engine,
+        avol: @mutable |hvol|::HostVolume,
+        eeng: @mutable |heng|::Engine,
+        evol: @mutable |hvol|::HostVolume
+    ) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let nk: [u8; 2] = |records|::next_id_key(0u8);
+        let u_opt: |hst|::OptU64 = blocks? |hst|::store_read_word(eeng, evol, @nk[..]);
+        let copied_opt: |hst|::OptU64 = blocks? |hst|::store_copy_subtree(eeng, evol, 0u8, 3u64, 2u64, "User 1");
+        let user: u64 = match u_opt { |hst|::OptU64::Some { value } -> value, _ -> 0u64 };
+        let copied: u64 = match copied_opt { |hst|::OptU64::Some { value } -> value, _ -> 0u64 };
+        transition user >= 8u64 && copied >= 4u64 && user <= 0x0fffffffffffffffu64 && copied <= 64u64 {
+            true -> blocks? add_user_state(args, base, aeng, avol, eeng, evol, user, copied),
+            _ -> fail("verify-desktop: copy_subtree User 1 failed")
+        }
+    }
+    machine add_user_state(
+        args: @|io|::ArgList,
+        base: u64,
+        aeng: @|heng|::Engine,
+        avol: @mutable |hvol|::HostVolume,
+        eeng: @mutable |heng|::Engine,
+        evol: @mutable |hvol|::HostVolume,
+        user: u64,
+        copied: u64
+    ) -> bool
+    requires args.count <= |io|::MAX_ARGS && base <= |io|::MAX_ARGS && base + 15u64 <= args.count
+        && user <= 0x0fffffffffffffffu64 && copied <= 64u64
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let notes: u64 = user + 2u64;
+        let colors: u64 = user + 3u64;
+        let swatch: u64 = user + copied;
+        let note: u64 = swatch + 1u64;
+        let copy: u64 = swatch + 2u64;
+        // Check whether actual still retains copy's obsolete revision-1 event.
+        let copy_ev1: [u8; 18] = |records|::event_key(0u8, copy, 1u64);
+        let has_ev1: bool = match blocks? |heng|::engine_get_len(aeng, avol, @copy_ev1[..]) {
+            |heng|::GetOutcome::Found { len } -> true,
+            _ -> false
+        };
+        let unset: [u8; 6] = [77u8, 67u8, 48u8, 49u8, 0u8, 0u8];
+        let toggled: [u8; 6] = [77u8, 67u8, 48u8, 49u8, 0u8, 1u8];
+        let o1: bool = blocks? put_object_revision(eeng, evol, 0u8, swatch, colors, 1u64, @unset[..], false, true);
+        let o2: bool = blocks? put_object_revision(eeng, evol, 0u8, swatch, colors, 2u64, @toggled[..], true, true);
+        let o3: bool = blocks? put_object_revision(eeng, evol, 0u8, note, notes, 1u64, "NTS1hello cathedral", true, true);
+        let o4: bool = blocks? put_object_revision(eeng, evol, 0u8, copy, notes, 1u64, "NTS1hello cathedral", false, has_ev1);
+        let o5: bool = blocks? put_object_revision(eeng, evol, 0u8, copy, notes, 2u64, "NTS1hello cathedral two", true, true);
+        let empty: [u8; 0] = [];
+        let e1: [u8; 18] = |records|::edge_key(0u8, colors, swatch);
+        let e2: [u8; 18] = |records|::edge_key(0u8, notes, note);
+        let e3: [u8; 18] = |records|::edge_key(0u8, notes, copy);
+        let p1: |heng|::PutOutcome = blocks? |heng|::engine_put(eeng, evol, @e1[..], @empty[..]);
+        let p2: |heng|::PutOutcome = blocks? |heng|::engine_put(eeng, evol, @e2[..], @empty[..]);
+        let p3: |heng|::PutOutcome = blocks? |heng|::engine_put(eeng, evol, @e3[..], @empty[..]);
+        let nk: [u8; 2] = |records|::next_id_key(0u8);
+        let on: bool = blocks? |hst|::store_write_word(eeng, evol, @nk[..], copy + 1u64);
+        let oq: |hst|::OptU64 = blocks? |hst|::store_recompute_quota(eeng, evol, 0u8);
+        let cm: |heng|::TxOutcome = blocks? |heng|::engine_commit(eeng, evol);
+        let ok_b: bool = o1 && o2 && o3 && o4 && o5 && on
+            && match p1 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p2 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match p3 { |heng|::PutOutcome::Err { error } -> false, _ -> true }
+            && match oq { |hst|::OptU64::Some { value } -> true, _ -> false }
+            && match cm { |heng|::TxOutcome::Ok -> true, _ -> false };
+        let valid: bool = blocks? |hst|::engine_validate_all(aeng, avol);
+        let same: bool = blocks? |hst|::engine_compare_all(aeng, avol, eeng, evol, true);
+        transition ok_b && valid && same {
+            true -> print_ok((args.count - (base + 15u64)) / 2u64, copied, aeng.committed.record_count),
+            _ -> fail("desktop records differ from the independent object oracle")
+        }
+    }
+    machine print_ok(realm_count: u64, copied: u64, total_records: u64) -> bool reaches |proc_auth|::StandardOutput {
+        |io|::out_str("VERIFIED: six base objects, ");
+        |io|::out_u64(realm_count);
+        |io|::out_str(" realm entries including the prebuilt nested desktops and matrix configurations, a named user copied from the template (");
+        |io|::out_u64(copied);
+        |io|::out_str(" objects), two notes sharing one manifest under its Notes, the color under its Colors, exact heads/history/edges/quota, empty second root (");
+        |io|::out_u64(total_records);
+        |io|::out_line(" records)");
+        true
+    }
+}

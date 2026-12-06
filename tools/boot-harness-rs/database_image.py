@@ -3,6 +3,7 @@ the profile's programs are installed into it as objects, and reinstalled as
 new revisions whenever their bytes change. What was installed is recorded in
 a sidecar beside the image, so an unchanged set never reopens the image."""
 import hashlib
+import importlib.util
 import json
 import os
 import shutil
@@ -81,11 +82,13 @@ def require_available(path):
 
 
 def oracle():
-    """Build the host storage lab once and return its executable."""
+    """Build and cache the pure-Omega host storage lab and return its executable."""
     root = Path(__file__).resolve().parents[2]
-    lab = root / 'tools/storage-lab'
-    subprocess.run(['cargo', 'build', '--locked', '--release', '--features', 'engines'], cwd=lab, check=True)
-    return lab / 'target/release' / ('storage-layout.exe' if os.name == 'nt' else 'storage-layout')
+    builder = root / 'tools/storage-lab/build.py'
+    spec = importlib.util.spec_from_file_location('cathedral_storage_lab_build', builder)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.ensure_binary()
 
 
 def realm_fingerprint(source):
@@ -144,18 +147,24 @@ def prepare(path, programs=(), label_migration=None, app_close=False, realm_prog
         return
     if executable is None:
         executable = oracle()
-    lab = executable.parents[2]
-    # Stage the entire upgrade outside the fixed guest extent. In-place redb
-    # compaction/transactions can need more scratch pages than that extent holds.
-    # The host locks and backs up the source, verifies the result fits its original
+    lab = Path(__file__).resolve().parents[2] / 'tools/storage-lab'
+    # Stage the entire upgrade outside the fixed guest extent.
+    # The host backs up the source, verifies the result fits its original
     # capacity and cold-compares every resulting record before returning success.
     known = previous.get('realm_manifests', {}) if isinstance(previous, dict) else {}
     additions = [str(item) for name, file in realm_programs for item in (name, file, known.get(name, '-'))]
     command = [str(executable), 'engines', 'volume', 'install', str(path), str(OFFSET), str(VOLUME_BYTES),
                str(Path(label_migration).resolve()) if label_migration else '-', str(app_close).lower(), str(len(programs))]
     command += [str(item) for parent, file in programs for item in (parent, file)]
+    command += additions
     print('Preparing installed programs; saved users remain unchanged until verification passes.', flush=True)
-    result = subprocess.run(command + additions, cwd=lab, check=False, capture_output=True, text=True)
+    if sum(len(arg) + 3 for arg in command) > 3000:
+        with tempfile.TemporaryDirectory(prefix='storage-lab-args-', dir=path.parent) as arg_dir:
+            arg_file = Path(arg_dir) / 'args.txt'
+            arg_file.write_text('\n'.join(command[4:]) + '\n', encoding='utf-8')
+            result = subprocess.run([*command[:4], f'@{arg_file}'], cwd=lab, check=False, capture_output=True, text=True)
+    else:
+        result = subprocess.run(command, cwd=lab, check=False, capture_output=True, text=True)
     print(result.stdout, end='', flush=True)
     if result.returncode:
         print(result.stderr, end='', file=sys.stderr)

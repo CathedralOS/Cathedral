@@ -1,0 +1,638 @@
+// Host file-backed volume envelope and 16-page 2-way set-associative write-back
+// cache over Omega's portable `system::filesystem`. Validates the dual-copy
+// BLAKE3 envelope at `base_offset` via Cathedral's `storage-volume/header.omg`
+// and serves 4096-byte CoW engine pages at `base_offset + 8192`.
+use {omega}/language/core/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/nat.omg;
+use {system}/filesystem.omg as fs;
+use {vol}/header.omg as vol_hdr;
+use {eng}/page.omg as eng_page;
+use {eng}/superblock.omg as eng_sb;
+use io.omg;
+
+public const CACHE_SLOTS: u64 = 16u64;
+
+public data HostVolume {
+    file: |fs|::File;
+    base_offset: u64;
+    region_bytes: u64;
+    volume_id: [u8; 16];
+    header_gen: u64;
+    header_length: u64;
+    header_ready: bool;
+    engine_pages: u64;
+    fault: u64;
+    last_verified: bool;
+    dirty_mask: u64;
+    branch_mask: u64;
+    tags: [u64; 16];
+    pages: [[u8; 4096]; 16];
+}
+
+public data HeaderReadOutcome [copy] {
+    case Ok(header: |vol_hdr|::Header);
+    case Err;
+}
+
+public data VolumeOpenOutcome [copy] {
+    case Ready;
+    case Err;
+}
+
+public machine read_headers(file: |fs|::File, base_offset: u64, region_bytes: u64) -> HeaderReadOutcome
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead {
+    let geom: |vol_hdr|::GeometryOutcome = |vol_hdr|::geometry(region_bytes);
+    transition geom {
+        |vol_hdr|::GeometryOutcome::Ok -> blocks? check_off(file, base_offset, region_bytes),
+        _ -> (HeaderReadOutcome::Err)
+    }
+    machine check_off(file: |fs|::File, base_offset: u64, region_bytes: u64) -> HeaderReadOutcome
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition base_offset <= 0x3fffffffffffffffu64 && region_bytes <= 0x3fffffffffffffffu64 {
+            true -> blocks? load_both(file, base_offset, region_bytes),
+            _ -> (HeaderReadOutcome::Err)
+        }
+    }
+    machine load_both(file: |fs|::File, base_offset: u64, region_bytes: u64) -> HeaderReadOutcome
+    requires base_offset <= 0x3fffffffffffffffu64 && region_bytes <= 0x3fffffffffffffffu64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        mutable h0: [u8; 4096];
+        mutable h1: [u8; 4096];
+        let ok0: bool = blocks? |io|::read_exact_at(file, @mutable h0[..], 4096u64, base_offset);
+        let ok1: bool = blocks? |io|::read_exact_at(file, @mutable h1[..], 4096u64, base_offset + 4096u64);
+        transition ok0 && ok1 {
+            true -> select_hdr(@h0, @h1, region_bytes),
+            _ -> (HeaderReadOutcome::Err)
+        }
+    }
+    machine select_hdr(h0: @[u8; 4096], h1: @[u8; 4096], region_bytes: u64) -> HeaderReadOutcome reaches none {
+        let d0: |vol_hdr|::DecodeOutcome = |vol_hdr|::decode(h0);
+        let d1: |vol_hdr|::DecodeOutcome = |vol_hdr|::decode(h1);
+        transition d0 {
+            |vol_hdr|::DecodeOutcome::Err { error } -> (HeaderReadOutcome::Err),
+            |vol_hdr|::DecodeOutcome::BlankOrDamaged -> second_only(d1, region_bytes),
+            |vol_hdr|::DecodeOutcome::Valid { header } -> with_first(header, d1, region_bytes)
+        }
+    }
+    machine second_only(d1: |vol_hdr|::DecodeOutcome, region_bytes: u64) -> HeaderReadOutcome reaches none {
+        transition d1 {
+            |vol_hdr|::DecodeOutcome::Valid { header } -> check_sel(
+                |vol_hdr|::select(|vol_hdr|::OptionalHeader::Absent, |vol_hdr|::OptionalHeader::Present { header: header }),
+                region_bytes
+            ),
+            _ -> (HeaderReadOutcome::Err)
+        }
+    }
+    machine with_first(a: |vol_hdr|::Header, d1: |vol_hdr|::DecodeOutcome, region_bytes: u64) -> HeaderReadOutcome reaches none {
+        transition d1 {
+            |vol_hdr|::DecodeOutcome::Err { error } -> (HeaderReadOutcome::Err),
+            |vol_hdr|::DecodeOutcome::BlankOrDamaged -> check_sel(
+                |vol_hdr|::select(|vol_hdr|::OptionalHeader::Present { header: a }, |vol_hdr|::OptionalHeader::Absent),
+                region_bytes
+            ),
+            |vol_hdr|::DecodeOutcome::Valid { header } -> check_sel(
+                |vol_hdr|::select(|vol_hdr|::OptionalHeader::Present { header: a }, |vol_hdr|::OptionalHeader::Present { header: header }),
+                region_bytes
+            )
+        }
+    }
+    machine check_sel(sel: |vol_hdr|::SelectOutcome, region_bytes: u64) -> HeaderReadOutcome reaches none {
+        transition sel {
+            |vol_hdr|::SelectOutcome::Selected { header } -> check_region(header, region_bytes),
+            _ -> (HeaderReadOutcome::Err)
+        }
+    }
+    machine check_region(header: |vol_hdr|::Header, region_bytes: u64) -> HeaderReadOutcome reaches none {
+        transition header.region_bytes == region_bytes {
+            true -> (HeaderReadOutcome::Ok { header: header }),
+            _ -> (HeaderReadOutcome::Err)
+        }
+    }
+}
+
+public machine publish_headers(file: |fs|::File, base_offset: u64, header: @|vol_hdr|::Header) -> bool
+requires header.region_bytes >= |vol_hdr|::DATA_START
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentWrite {
+    transition base_offset <= 0x3fffffffffffffffu64 {
+        true -> blocks? write_both(file, base_offset, header),
+        _ -> (false)
+    }
+    machine write_both(file: |fs|::File, base_offset: u64, header: @|vol_hdr|::Header) -> bool
+    requires base_offset <= 0x3fffffffffffffffu64 && header.region_bytes >= |vol_hdr|::DATA_START
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        mutable blk: [u8; 4096];
+        |vol_hdr|::encode(header, @mutable blk);
+        let ok0: bool = blocks? |io|::write_exact_at(file, @blk[..], base_offset);
+        let ok1: bool = blocks? |io|::write_exact_at(file, @blk[..], base_offset + 4096u64);
+        ok0 && ok1
+    }
+}
+
+public machine vol_init_cache(vol: @mutable HostVolume) reaches none {
+    vol.fault = 0u64;
+    vol.last_verified = false;
+    vol.dirty_mask = 0u64;
+    vol.branch_mask = 0u64;
+    clear_tags(@mutable vol.tags, 0u64);
+    machine clear_tags(tags: @mutable [u64; 16], idx: u64)
+    requires idx <= 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        transition idx < 16u64 { true -> step(tags, idx), _ -> done() }
+    }
+    machine step(tags: @mutable [u64; 16], idx: u64)
+    requires idx < 16u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(16u64) {
+        tags[idx] = 0u64;
+        clear_tags(tags, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+public machine vol_open(
+    file: |fs|::File,
+    base_offset: u64,
+    region_bytes: u64,
+    vol: @mutable HostVolume
+) -> VolumeOpenOutcome
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemMetadataQuery {
+    let fl: |io|::FileLenOutcome = blocks? |io|::file_len(file);
+    transition fl {
+        |io|::FileLenOutcome::Ok { len } -> blocks? check_size(file, base_offset, region_bytes, len, vol),
+        _ -> (VolumeOpenOutcome::Err)
+    }
+    machine check_size(file: |fs|::File, base_offset: u64, region_bytes: u64, total_len: u64, vol: @mutable HostVolume) -> VolumeOpenOutcome
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition base_offset <= total_len && region_bytes <= total_len - base_offset {
+            true -> blocks? load_hdr(file, base_offset, region_bytes, vol),
+            _ -> (VolumeOpenOutcome::Err)
+        }
+    }
+    machine load_hdr(file: |fs|::File, base_offset: u64, region_bytes: u64, vol: @mutable HostVolume) -> VolumeOpenOutcome
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let hr: HeaderReadOutcome = blocks? read_headers(file, base_offset, region_bytes);
+        transition hr {
+            HeaderReadOutcome::Ok { header } -> check_ready(file, base_offset, region_bytes, header, vol),
+            _ -> (VolumeOpenOutcome::Err)
+        }
+    }
+    machine check_ready(file: |fs|::File, base_offset: u64, region_bytes: u64, header: |vol_hdr|::Header, vol: @mutable HostVolume) -> VolumeOpenOutcome reaches none {
+        transition !header.ready || header.length == 0u64 || header.region_bytes < |vol_hdr|::DATA_START {
+            true -> (VolumeOpenOutcome::Err),
+            _ -> init_pages(file, base_offset, region_bytes, header, vol)
+        }
+    }
+    machine init_pages(file: |fs|::File, base_offset: u64, region_bytes: u64, header: |vol_hdr|::Header, vol: @mutable HostVolume) -> VolumeOpenOutcome
+    requires header.region_bytes >= |vol_hdr|::DATA_START
+    reaches none {
+        let cap: u64 = header.region_bytes - |vol_hdr|::DATA_START;
+        let pages: u64 = cap / |eng_page|::PAGE_BYTES;
+        transition pages >= |eng_sb|::MIN_PAGES && pages <= |eng_sb|::MAX_PAGES {
+            true -> finish(file, base_offset, region_bytes, header, pages, vol),
+            _ -> (VolumeOpenOutcome::Err)
+        }
+    }
+    machine finish(file: |fs|::File, base_offset: u64, region_bytes: u64, header: |vol_hdr|::Header, pages: u64, vol: @mutable HostVolume) -> VolumeOpenOutcome reaches none {
+        vol.file = file;
+        vol.base_offset = base_offset;
+        vol.region_bytes = region_bytes;
+        vol.volume_id = header.id;
+        vol.header_gen = header.generation;
+        vol.header_length = header.length;
+        vol.header_ready = header.ready;
+        vol.engine_pages = pages;
+        vol_init_cache(vol);
+        VolumeOpenOutcome::Ready
+    }
+}
+
+// Format a freshly created or sized region as a ready empty CoW volume with
+// `generation` (usually 1 for fresh volumes, or `old_gen + 1` for rebuilds).
+public machine vol_format_cow(
+    file: |fs|::File,
+    base_offset: u64,
+    region_bytes: u64,
+    id: @[u8; 16],
+    generation: u64,
+    vol: @mutable HostVolume
+) -> VolumeOpenOutcome
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation {
+    let geom: |vol_hdr|::GeometryOutcome = |vol_hdr|::geometry(region_bytes);
+    transition geom {
+        |vol_hdr|::GeometryOutcome::Ok -> blocks? check_params(file, base_offset, region_bytes, id, generation, vol),
+        _ -> (VolumeOpenOutcome::Err)
+    }
+    machine check_params(file: |fs|::File, base_offset: u64, region_bytes: u64, id: @[u8; 16], generation: u64, vol: @mutable HostVolume) -> VolumeOpenOutcome
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation {
+        transition !|eng_sb|::bytes16_is_zero(id) && generation >= 1u64
+            && region_bytes >= |vol_hdr|::DATA_START
+            && base_offset <= 0x3fffffffffffffffu64
+            && region_bytes <= 0x3fffffffffffffffu64 {
+            true -> blocks? init_region(file, base_offset, region_bytes, id, generation, vol),
+            _ -> (VolumeOpenOutcome::Err)
+        }
+    }
+    machine init_region(file: |fs|::File, base_offset: u64, region_bytes: u64, id: @[u8; 16], generation: u64, vol: @mutable HostVolume) -> VolumeOpenOutcome
+    requires region_bytes >= |vol_hdr|::DATA_START && base_offset <= 0x3fffffffffffffffu64 && region_bytes <= 0x3fffffffffffffffu64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation {
+        let cap: u64 = region_bytes - |vol_hdr|::DATA_START;
+        let pages: u64 = cap / |eng_page|::PAGE_BYTES;
+        transition pages >= |eng_sb|::MIN_PAGES && pages <= |eng_sb|::MAX_PAGES {
+            true -> blocks? write_all(file, base_offset, region_bytes, cap, id, generation, pages, vol),
+            _ -> (VolumeOpenOutcome::Err)
+        }
+    }
+    machine write_all(file: |fs|::File, base_offset: u64, region_bytes: u64, cap: u64, id: @[u8; 16], generation: u64, pages: u64, vol: @mutable HostVolume) -> VolumeOpenOutcome
+    requires region_bytes >= |vol_hdr|::DATA_START && base_offset <= 0x3fffffffffffffffu64 && region_bytes <= 0x3fffffffffffffffu64
+        && pages >= |eng_sb|::MIN_PAGES && pages <= |eng_sb|::MAX_PAGES
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation {
+        let sb: |eng_sb|::Superblock = |eng_sb|::superblock_new(id, pages);
+        mutable sbuf: [u8; 4096];
+        |eng_sb|::superblock_encode(@sb, @mutable sbuf);
+        let data_off: u64 = base_offset + |vol_hdr|::DATA_START;
+        let ok0: bool = blocks? |io|::write_exact_at(file, @sbuf[..], data_off);
+        let ok1: bool = blocks? |io|::write_exact_at(file, @sbuf[..], data_off + 4096u64);
+        let hdr: |vol_hdr|::Header = |vol_hdr|::Header {
+            id: $id,
+            generation: generation,
+            region_bytes: region_bytes,
+            length: cap,
+            ready: true,
+        };
+        let okh: bool = blocks? publish_headers(file, base_offset, @hdr);
+        transition ok0 && ok1 && okh {
+            true -> set_state(file, base_offset, region_bytes, hdr, pages, vol),
+            _ -> (VolumeOpenOutcome::Err)
+        }
+    }
+    machine set_state(file: |fs|::File, base_offset: u64, region_bytes: u64, hdr: |vol_hdr|::Header, pages: u64, vol: @mutable HostVolume) -> VolumeOpenOutcome reaches none {
+        vol.file = file;
+        vol.base_offset = base_offset;
+        vol.region_bytes = region_bytes;
+        vol.volume_id = hdr.id;
+        vol.header_gen = hdr.generation;
+        vol.header_length = hdr.length;
+        vol.header_ready = true;
+        vol.engine_pages = pages;
+        vol_init_cache(vol);
+        VolumeOpenOutcome::Ready
+    }
+}
+
+machine mask_set(mask: u64, bit: u64, on: bool) -> u64 reaches none {
+    transition on {
+        true -> (mask | bit),
+        _ -> (mask & (0xffffffffffffffffu64 ^ bit))
+    }
+}
+
+machine put_slot_page(
+    vol: @mutable HostVolume,
+    page_index: u64,
+    slot: u64,
+    src: @[u8; 4096],
+    dirty: bool
+) -> u64
+requires page_index <= 16383u64 && slot < 16u64
+reaches none {
+    let bit: u64 = 1u64 << slot;
+    vol.tags[slot] = page_index + 1u64;
+    |eng_page|::copy_page_bytes(@mutable vol.pages[slot], 0u64, src, 0u64, 4096u64);
+    vol.dirty_mask = mask_set(vol.dirty_mask, bit, dirty);
+    vol.branch_mask = mask_set(vol.branch_mask, bit, src[0] == 2u8);
+    0u64
+}
+
+machine clear_slot(vol: @mutable HostVolume, slot: u64) -> u64
+requires slot < 16u64
+reaches none {
+    let bit: u64 = 1u64 << slot;
+    vol.tags[slot] = 0u64;
+    vol.dirty_mask = mask_set(vol.dirty_mask, bit, false);
+    vol.branch_mask = mask_set(vol.branch_mask, bit, false);
+    0u64
+}
+
+machine page_file_offset(vol: @HostVolume, page_index: u64) -> u64
+requires page_index <= 16383u64 && vol.base_offset <= 0x3fffffffffffffffu64
+reaches none {
+    vol.base_offset + |vol_hdr|::DATA_START + page_index * 4096u64
+}
+
+machine flush_dirty_slot(vol: @mutable HostVolume, slot: u64) -> u64
+requires slot < 16u64
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentWrite {
+    let bit: u64 = 1u64 << slot;
+    let tag: u64 = vol.tags[slot];
+    transition {
+        vol.fault != 0u64 -> (vol.fault),
+        (vol.dirty_mask & bit) == 0u64 -> (0u64),
+        tag >= 3u64 && tag - 1u64 < vol.engine_pages && tag - 1u64 <= 16383u64 && vol.base_offset <= 0x3fffffffffffffffu64 -> blocks? seal_and_write(vol, slot, tag - 1u64, bit),
+        _ -> bad_tag(vol, bit)
+    }
+    machine bad_tag(vol: @mutable HostVolume, bit: u64) -> u64 reaches none {
+        vol.dirty_mask = mask_set(vol.dirty_mask, bit, false);
+        vol.fault = 1u64;
+        1u64
+    }
+    machine seal_and_write(vol: @mutable HostVolume, slot: u64, page_index: u64, bit: u64) -> u64
+    requires slot < 16u64 && page_index >= 2u64 && page_index <= 16383u64 && vol.base_offset <= 0x3fffffffffffffffu64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        |eng_page|::seal_data_page(@mutable vol.pages[slot]);
+        let off: u64 = page_file_offset(vol, page_index);
+        let ok: bool = blocks? |io|::write_exact_at(vol.file, @vol.pages[slot][..], off);
+        transition ok {
+            true -> finish_clean(vol, bit),
+            _ -> record_fault(vol)
+        }
+    }
+    machine finish_clean(vol: @mutable HostVolume, bit: u64) -> u64 reaches none {
+        vol.dirty_mask = mask_set(vol.dirty_mask, bit, false);
+        0u64
+    }
+    machine record_fault(vol: @mutable HostVolume) -> u64 reaches none {
+        vol.fault = 2u64;
+        2u64
+    }
+}
+
+machine pick_way(vol: @HostVolume, s0: u64, page_index: u64, for_write: bool) -> u64
+requires s0 < 15u64 && page_index >= 2u64 && page_index <= 16383u64
+ensures result <= 16u64
+reaches none {
+    let s1: u64 = s0 + 1u64;
+    let m0: u64 = 1u64 << s0;
+    let m1: u64 = 1u64 << s1;
+    let want: u64 = page_index + 1u64;
+    let d0: bool = (vol.dirty_mask & m0) != 0u64;
+    let d1: bool = (vol.dirty_mask & m1) != 0u64;
+    let b0: bool = (vol.branch_mask & m0) != 0u64;
+    let b1: bool = (vol.branch_mask & m1) != 0u64;
+    transition {
+        for_write && vol.tags[s0] == want -> (s0),
+        for_write && vol.tags[s1] == want -> (s1),
+        !for_write && d0 && d1 -> (16u64),
+        vol.tags[s0] == 0u64 -> (s0),
+        vol.tags[s1] == 0u64 -> (s1),
+        d0 && !d1 -> (s1),
+        d1 && !d0 -> (s0),
+        b0 && !b1 -> (s1),
+        b1 && !b0 -> (s0),
+        ((page_index >> 3u64) & 1u64) == 0u64 -> (s0),
+        _ -> (s1)
+    }
+}
+
+public machine vol_read_page(
+    vol: @mutable HostVolume,
+    page_index: u64,
+    out: @mutable [u8; 4096]
+) -> u64
+requires page_index <= 16383u64
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead {
+    vol.last_verified = false;
+    transition vol.fault != 0u64 || page_index >= vol.engine_pages || vol.base_offset > 0x3fffffffffffffffu64 {
+        true -> fail_read(vol, out),
+        _ -> blocks? lookup_set(vol, page_index, (page_index & 7u64) << 1u64, out)
+    }
+    machine fail_read(vol: @mutable HostVolume, out: @mutable [u8; 4096]) -> u64 reaches none {
+        |eng_page|::zero_page(out);
+        transition vol.fault != 0u64 { true -> (vol.fault), _ -> (1u64) }
+    }
+    machine lookup_set(vol: @mutable HostVolume, page_index: u64, s0: u64, out: @mutable [u8; 4096]) -> u64
+    requires page_index <= 16383u64 && s0 < 15u64 && vol.base_offset <= 0x3fffffffffffffffu64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let s1: u64 = s0 + 1u64;
+        let want: u64 = page_index + 1u64;
+        transition {
+            page_index >= 2u64 && vol.tags[s0] == want -> copy_hit(vol, s0, out),
+            page_index >= 2u64 && vol.tags[s1] == want -> copy_hit(vol, s1, out),
+            _ -> blocks? load_miss(vol, page_index, s0, out)
+        }
+    }
+    machine copy_hit(vol: @mutable HostVolume, slot: u64, out: @mutable [u8; 4096]) -> u64
+    requires slot < 16u64
+    reaches none {
+        |eng_page|::copy_page_bytes(out, 0u64, @vol.pages[slot], 0u64, 4096u64);
+        vol.last_verified = true;
+        0u64
+    }
+    machine load_miss(vol: @mutable HostVolume, page_index: u64, s0: u64, out: @mutable [u8; 4096]) -> u64
+    requires page_index <= 16383u64 && s0 < 15u64 && vol.base_offset <= 0x3fffffffffffffffu64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let off: u64 = page_file_offset(vol, page_index);
+        let ok: bool = blocks? |io|::read_exact_at(vol.file, @mutable out[..], 4096u64, off);
+        transition ok {
+            true -> maybe_cache(vol, page_index, s0, out),
+            _ -> record_read_fault(vol, out)
+        }
+    }
+    machine record_read_fault(vol: @mutable HostVolume, out: @mutable [u8; 4096]) -> u64 reaches none {
+        vol.fault = 3u64;
+        |eng_page|::zero_page(out);
+        3u64
+    }
+    machine maybe_cache(vol: @mutable HostVolume, page_index: u64, s0: u64, src: @[u8; 4096]) -> u64
+    requires page_index <= 16383u64 && s0 < 15u64
+    reaches none {
+        let kind: u64 = |eng_page|::get_u64_le(src, 0u64);
+        let is_tree: bool = kind == |eng_page|::KIND_LEAF || kind == |eng_page|::KIND_BRANCH;
+        transition page_index >= 2u64 && is_tree && |eng_page|::verify_data_page(src) {
+            true -> on_verified(vol, page_index, s0, src),
+            _ -> (0u64)
+        }
+    }
+    machine on_verified(vol: @mutable HostVolume, page_index: u64, s0: u64, src: @[u8; 4096]) -> u64
+    requires page_index >= 2u64 && page_index <= 16383u64 && s0 < 15u64
+    reaches none {
+        vol.last_verified = true;
+        let slot: u64 = pick_way(vol, s0, page_index, false);
+        transition slot < 16u64 {
+            true -> put_slot_page(vol, page_index, slot, src, false),
+            _ -> (0u64)
+        }
+    }
+}
+
+public machine vol_write_tree_page(
+    vol: @mutable HostVolume,
+    page_index: u64,
+    src: @[u8; 4096]
+) -> u64
+requires page_index >= 2u64 && page_index <= 16383u64
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentWrite {
+    let s0: u64 = (page_index & 7u64) << 1u64;
+    let slot: u64 = pick_way(vol, s0, page_index, true);
+    transition {
+        vol.fault != 0u64 -> (vol.fault),
+        page_index >= vol.engine_pages || slot >= 16u64 -> (1u64),
+        _ -> blocks? write_in_slot(vol, page_index, slot, src)
+    }
+    machine write_in_slot(vol: @mutable HostVolume, page_index: u64, slot: u64, src: @[u8; 4096]) -> u64
+    requires page_index >= 2u64 && page_index <= 16383u64 && slot < 16u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        let bit: u64 = 1u64 << slot;
+        transition (vol.dirty_mask & bit) != 0u64 && vol.tags[slot] != page_index + 1u64 {
+            true -> blocks? spill_and_store(vol, page_index, slot, src),
+            _ -> put_slot_page(vol, page_index, slot, src, true)
+        }
+    }
+    machine spill_and_store(vol: @mutable HostVolume, page_index: u64, slot: u64, src: @[u8; 4096]) -> u64
+    requires page_index >= 2u64 && page_index <= 16383u64 && slot < 16u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        let st: u64 = blocks? flush_dirty_slot(vol, slot);
+        transition st == 0u64 {
+            true -> put_slot_page(vol, page_index, slot, src, true),
+            _ -> (st)
+        }
+    }
+}
+
+public machine vol_write_page(
+    vol: @mutable HostVolume,
+    page_index: u64,
+    src: @[u8; 4096]
+) -> u64
+requires page_index <= 16383u64
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentWrite {
+    transition {
+        vol.fault != 0u64 -> (vol.fault),
+        page_index >= vol.engine_pages || vol.base_offset > 0x3fffffffffffffffu64 -> (1u64),
+        _ -> blocks? write_through(vol, page_index, (page_index & 7u64) << 1u64, src)
+    }
+    machine write_through(vol: @mutable HostVolume, page_index: u64, s0: u64, src: @[u8; 4096]) -> u64
+    requires page_index <= 16383u64 && s0 < 15u64 && vol.base_offset <= 0x3fffffffffffffffu64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        let off: u64 = page_file_offset(vol, page_index);
+        let ok: bool = blocks? |io|::write_exact_at(vol.file, @src[..], off);
+        let s1: u64 = s0 + 1u64;
+        let want: u64 = page_index + 1u64;
+        transition {
+            !ok -> record_write_fault(vol),
+            vol.tags[s0] == want -> clear_slot(vol, s0),
+            vol.tags[s1] == want -> clear_slot(vol, s1),
+            _ -> (0u64)
+        }
+    }
+    machine record_write_fault(vol: @mutable HostVolume) -> u64 reaches none {
+        vol.fault = 4u64;
+        4u64
+    }
+}
+
+public machine vol_flush_dirty(vol: @mutable HostVolume) -> u64
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentWrite {
+    transition {
+        vol.fault != 0u64 -> (vol.fault),
+        vol.dirty_mask == 0u64 -> (0u64),
+        _ -> blocks? loop_slots(vol, 0u64)
+    }
+    machine loop_slots(vol: @mutable HostVolume, slot: u64) -> u64
+    requires slot <= 16u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        transition slot < 16u64 {
+            true -> blocks? step_slot(vol, slot),
+            _ -> (0u64)
+        }
+    }
+    machine step_slot(vol: @mutable HostVolume, slot: u64) -> u64
+    requires slot < 16u64
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        let st: u64 = blocks? flush_dirty_slot(vol, slot);
+        transition st == 0u64 {
+            true -> blocks? loop_slots(vol, slot + 1u64),
+            _ -> (st)
+        }
+    }
+}
+
+public machine vol_discard_unallocated_dirty(vol: @mutable HostVolume, bitmap: @[u8; 2048]) reaches none {
+    transition vol.dirty_mask == 0u64 {
+        true -> done(),
+        _ -> loop_chk(vol, bitmap, 0u64)
+    }
+    machine loop_chk(vol: @mutable HostVolume, bitmap: @[u8; 2048], slot: u64)
+    requires slot <= 16u64
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(16u64) {
+        transition slot < 16u64 { true -> step_chk(vol, bitmap, slot), _ -> done() }
+    }
+    machine step_chk(vol: @mutable HostVolume, bitmap: @[u8; 2048], slot: u64)
+    requires slot < 16u64
+    reaches none
+    terminates by slot -> |nat|::Nat::IncreasingTo(16u64) {
+        let bit: u64 = 1u64 << slot;
+        let tag: u64 = vol.tags[slot];
+        maybe_drop(vol, bitmap, slot, bit, tag);
+        loop_chk(vol, bitmap, slot + 1u64)
+    }
+    machine maybe_drop(vol: @mutable HostVolume, bitmap: @[u8; 2048], slot: u64, bit: u64, tag: u64)
+    requires slot < 16u64
+    reaches none {
+        transition {
+            (vol.dirty_mask & bit) == 0u64 -> done(),
+            tag >= 3u64 && tag - 1u64 < |eng_sb|::MAX_PAGES -> check_bit(vol, bitmap, slot, tag - 1u64),
+            _ -> drop_slot(vol, slot)
+        }
+    }
+    machine check_bit(vol: @mutable HostVolume, bitmap: @[u8; 2048], slot: u64, page_index: u64)
+    requires slot < 16u64 && page_index < |eng_sb|::MAX_PAGES
+    reaches none {
+        transition |eng_sb|::bitmap_is_allocated(bitmap, page_index) {
+            true -> done(),
+            _ -> drop_slot(vol, slot)
+        }
+    }
+    machine drop_slot(vol: @mutable HostVolume, slot: u64)
+    requires slot < 16u64
+    reaches none {
+        _ = clear_slot(vol, slot);
+    }
+    machine done() reaches none {}
+}
+
+public machine vol_flush(vol: @mutable HostVolume) -> u64
+blocks?
+reaches none {
+    transition vol.fault != 0u64 {
+        true -> (vol.fault),
+        _ -> blocks? do_sync(vol)
+    }
+    machine do_sync(vol: @mutable HostVolume) -> u64 blocks? reaches none {
+        let r: |fs|::UnitResult = blocks? |fs|::Filesystem::sync_data(vol.file);
+        transition r {
+            |fs|::UnitResult::Ok -> (0u64),
+            _ -> record_sync_fault(vol)
+        }
+    }
+    machine record_sync_fault(vol: @mutable HostVolume) -> u64 reaches none {
+        vol.fault = 5u64;
+        5u64
+    }
+}
