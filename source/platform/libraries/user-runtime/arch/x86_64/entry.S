@@ -123,6 +123,10 @@ cathedral_kernel_gate:
     .quad cathedral_spin_forever
     .quad cathedral_memory_unmap_object
     .quad cathedral_memory_receive_bad_copyout
+    .quad cathedral_endpoint_try_receive
+    .quad cathedral_object_try_receive
+    .quad cathedral_notify_try_receive
+    .quad cathedral_simd_spin_probe
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -2018,5 +2022,43 @@ cathedral_memory_receive_bad_copyout:
     mov eax, 57                      // IPC_RECEIVE_MEMORY
     int 0x80
     ret
+
+cathedral_endpoint_try_receive:
+    stage_packet
+    mov eax, 86                      // IPC_TRY_RECEIVE_CAP
+    mov rdi, r8
+    mov rsi, rsp
+    xor edx, edx
+    int 0x80
+    finish_packet 1
+
+cathedral_object_try_receive:
+    stage_packet
+    mov eax, 58                      // IPC_TRY_RECEIVE_MEMORY
+    mov rdi, r8
+    mov rsi, rsp
+    xor edx, edx
+    int 0x80
+    finish_packet 1
+
+cathedral_notify_try_receive:
+    stage_packet
+    mov eax, 87                      // NOTIFY_TRY_RECEIVE
+    mov rdi, r8
+    mov rsi, rsp
+    xor edx, edx
+    int 0x80
+    finish_packet 1
+
+// Bounded unprivileged spin probe returning low byte of pattern (mirrors ARM64 v31 probe).
+cathedral_simd_spin_probe:
+    mov rcx, 100000
+.Lsimd_x64_spin:
+    pause
+    dec rcx
+    jnz .Lsimd_x64_spin
+    movzx eax, dil
+    ret
+
 
 
