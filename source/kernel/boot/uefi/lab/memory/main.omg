@@ -54,6 +54,7 @@ data KernelState {
     initial_storage_base: u64;
     firmware_root: u64;
     wx_root: u64;
+    smoke_user_cr3: u64;
     boot_information: |handoff|::BootInformation;
     framebuffer: |fb|::Framebuffer;
     frames: |allocator|::FrameAllocator;
@@ -1017,22 +1018,24 @@ terminates?
         |markers|::mapping_checked();
         let wx: |mapping|::RetainedWxMapping = |mapping|::activate_wx(attempt, @inventory, context.firmware_root, @context.kernel_image);
         let root_val: u64 = |mapping|::wx_root(@wx);
+        let user_root_val: u64 = |mapping|::smoke_user_root(@wx);
         // Independently re-read CR3 after persistent W^X activation to confirm
         // the CPU is executing directly under the new W^X PML4 root.
         mutable observed: u64 = 0;
         asm { read_cr3 observed }
-        transition |mapping|::wx_active(@wx) && root_val != 0 && (observed & 0x000FFFFFFFFFF000) == root_val {
-            true -> wx_accept(context, image, pair, inventory, wx, root_val),
+        transition |mapping|::wx_active(@wx) && root_val != 0 && user_root_val != 0 && (observed & 0x000FFFFFFFFFF000) == root_val {
+            true -> wx_accept(context, image, pair, inventory, wx, root_val, user_root_val),
             _ -> retain_wx(context, image, pair, inventory, wx)
         }
     }
 
     machine wx_accept(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
                       pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                      wx: |mapping|::RetainedWxMapping, root_val: u64)
+                      wx: |mapping|::RetainedWxMapping, root_val: u64, user_root_val: u64)
     requires address::Bound == 18446744073709551616
      crashes? Abort crashes? Trap terminates? {
         context.wx_root = root_val;
+        context.smoke_user_cr3 = user_root_val;
         transition { _ -> wx_wait(context, image, pair, inventory, wx, 1000000) }
     }
 
@@ -1213,7 +1216,7 @@ terminates?
         // Keep every boot root, the live W^X page-table pool, and the whole
         // TaskStateStorage owner in this activation while the installed scope
         // runs without returning.
-        |install|::install_bootstrap_interrupts(storage);
+        |install|::install_bootstrap_interrupts(storage, context.wx_root, context.smoke_user_cr3);
     }
 
     machine retain_task_state(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,

@@ -1,0 +1,413 @@
+// Multi-vector Ring-3/Ring-0 trap, syscall, IRQ, and user-entry handlers
+// sharing IST=4 under X86StaticInterruptScope.
+//
+// Each handler splits into two phases so borrows on `acknowledgement` end
+// cleanly before `complete_installed_interrupt` consumes the linear token:
+//   1. Inspect `view_static_interrupt_context` and
+//      `view_static_interrupt_arrival_frame`, record trap/resume state into
+//      atomic mailbox fields, and return a Copy `TrapDispatch` / `SwitchTarget`.
+//   2. Issue PIC EOI if needed, consume `acknowledgement` through
+//      `NoopInterruptAcknowledgement::complete` (clearing `root::DEBT`),
+//      switch `CR3`, and execute checked full-context `iretq`.
+
+use context.omg;
+use {omega}/language/core/assembly.omg;
+use {omega}/language/core/interrupt.omg;
+use {std}/calling.omg;
+use {arch}/isa/x86_64/interrupts/entry.omg;
+use {arch}/isa/x86_64/interrupts/privilege_exit.omg as priv_exit;
+use {arch}/board/pc/timer/pic.omg;
+
+const CR3_ALIGN_MASK: u64 = 0xFFFu64;
+const CR3_MAX_PHYS: u64 = 0x000FFFFFFFFFF000u64;
+
+public data SwitchTarget [copy] {
+    cr3: u64;
+    rip: u64;
+    rflags: u64;
+    rsp: u64;
+    gprs: [u64; 15];
+}
+
+data TrapDispatch [copy] {
+    case ResumeKernel(target: SwitchTarget);
+    case ReturnNormal;
+    case FatalRing0;
+}
+
+public boundary trait TrapVector00: |calling|::Calling<|entry|::CathedralX86InterruptPolicy> {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
+    reaches <= |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap;
+}
+public boundary trait TrapVector06: |calling|::Calling<|entry|::CathedralX86InterruptPolicy> {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
+    reaches <= |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap;
+}
+public boundary trait TrapVector13: |calling|::Calling<|entry|::CathedralX86InterruptPolicy> {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
+    reaches <= |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap;
+}
+public boundary trait TrapVector14: |calling|::Calling<|entry|::CathedralX86InterruptPolicy> {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
+    reaches <= |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap;
+}
+public boundary trait KeyboardIrqRoot: |calling|::Calling<|entry|::CathedralX86InterruptPolicy> {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
+    reaches <= |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap;
+}
+public boundary trait SerialIrqRoot: |calling|::Calling<|entry|::CathedralX86InterruptPolicy> {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
+    reaches <= |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap;
+}
+public boundary trait UserEnterRoot: |calling|::Calling<|entry|::CathedralX86InterruptPolicy> {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
+    reaches <= |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap;
+}
+public boundary trait UserSyscallRoot: |calling|::Calling<|entry|::CathedralX86InterruptPolicy> {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
+    reaches <= |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap;
+}
+public boundary trait UserYieldRoot: |calling|::Calling<|entry|::CathedralX86InterruptPolicy> {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
+    reaches <= |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap;
+}
+
+machine store_frame_and_gprs(
+    dst_frame: @[AtomicU64; 5],
+    dst_gprs: @[AtomicU64; 15],
+    arrival: @[u64; 21]
+) reaches none {
+    dst_gprs[0].store(arrival[0], NoOrdering);
+    dst_gprs[1].store(arrival[1], NoOrdering);
+    dst_gprs[2].store(arrival[2], NoOrdering);
+    dst_gprs[3].store(arrival[3], NoOrdering);
+    dst_gprs[4].store(arrival[4], NoOrdering);
+    dst_gprs[5].store(arrival[5], NoOrdering);
+    dst_gprs[6].store(arrival[6], NoOrdering);
+    dst_gprs[7].store(arrival[7], NoOrdering);
+    dst_gprs[8].store(arrival[8], NoOrdering);
+    dst_gprs[9].store(arrival[9], NoOrdering);
+    dst_gprs[10].store(arrival[10], NoOrdering);
+    dst_gprs[11].store(arrival[11], NoOrdering);
+    dst_gprs[12].store(arrival[12], NoOrdering);
+    dst_gprs[13].store(arrival[13], NoOrdering);
+    dst_gprs[14].store(arrival[14], NoOrdering);
+    dst_frame[0].store(arrival[16], NoOrdering);
+    dst_frame[1].store(arrival[17], NoOrdering);
+    dst_frame[2].store(arrival[18], NoOrdering);
+    dst_frame[3].store(arrival[19], NoOrdering);
+    dst_frame[4].store(arrival[20], NoOrdering);
+}
+
+machine load_switch_target(
+    cr3_cell: @AtomicU64,
+    src_frame: @[AtomicU64; 5],
+    src_gprs: @[AtomicU64; 15]
+) -> SwitchTarget reaches none {
+    SwitchTarget {
+        cr3: cr3_cell.load(NoOrdering),
+        rip: src_frame[0].load(NoOrdering),
+        rflags: src_frame[2].load(NoOrdering),
+        rsp: src_frame[3].load(NoOrdering),
+        gprs: [
+            src_gprs[0].load(NoOrdering),
+            src_gprs[1].load(NoOrdering),
+            src_gprs[2].load(NoOrdering),
+            src_gprs[3].load(NoOrdering),
+            src_gprs[4].load(NoOrdering),
+            src_gprs[5].load(NoOrdering),
+            src_gprs[6].load(NoOrdering),
+            src_gprs[7].load(NoOrdering),
+            src_gprs[8].load(NoOrdering),
+            src_gprs[9].load(NoOrdering),
+            src_gprs[10].load(NoOrdering),
+            src_gprs[11].load(NoOrdering),
+            src_gprs[12].load(NoOrdering),
+            src_gprs[13].load(NoOrdering),
+            src_gprs[14].load(NoOrdering)
+        ],
+    }
+}
+
+machine prepare_user_enter(
+    acknowledgement: @|interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending
+) -> SwitchTarget reaches none {
+    let ctx: @|context|::BootstrapInterruptContext =
+        view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
+    let arrival: @[u64; 21] = view_static_interrupt_arrival_frame(acknowledgement);
+    store_frame_and_gprs(@ctx.kernel_resume_frame, @ctx.kernel_resume_gprs, arrival);
+    load_switch_target(@ctx.user_enter_cr3, @ctx.user_enter_frame, @ctx.user_enter_gprs)
+}
+
+machine execute_switch_to_user(target: SwitchTarget)
+reaches |assembly|::MachineControl + |assembly|::InterruptControl
+crashes Trap ensures false {
+    let cr3: u64 = target.cr3;
+    let rip: u64 = target.rip;
+    let rflags: u64 = target.rflags;
+    let rsp: u64 = target.rsp;
+    transition (cr3 & CR3_ALIGN_MASK) == 0u64
+        && cr3 <= CR3_MAX_PHYS
+        && rip <= |priv_exit|::CANONICAL_LOW_MAX
+        && rsp <= |priv_exit|::CANONICAL_LOW_MAX
+        && (rflags & 2u64) == 2u64
+        && (rflags & |priv_exit|::SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64 {
+        true -> go(cr3, rip, rflags, rsp, @target.gprs),
+        _ -> invalid()
+    }
+    machine go(cr3: u64, rip: u64, rflags: u64, rsp: u64, gprs: @[u64; 15])
+    requires (cr3 & CR3_ALIGN_MASK) == 0u64
+        && cr3 <= CR3_MAX_PHYS
+        && rip <= |priv_exit|::CANONICAL_LOW_MAX
+        && rsp <= |priv_exit|::CANONICAL_LOW_MAX
+        && (rflags & 2u64) == 2u64
+        && (rflags & |priv_exit|::SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    ensures false {
+        asm { write_cr3 cr3 }
+        |priv_exit|::enter_user_full_context_iretq(rip, rflags, rsp, gprs);
+    }
+    machine invalid() reaches |assembly|::MachineControl + |assembly|::InterruptControl crashes Trap ensures false {
+        asm { cli }
+        crash Trap;
+    }
+}
+
+public machine execute_resume_kernel(target: SwitchTarget)
+reaches |assembly|::MachineControl + |assembly|::InterruptControl
+crashes Trap ensures false {
+    let cr3: u64 = target.cr3;
+    let rip: u64 = target.rip;
+    let rflags: u64 = target.rflags;
+    let rsp: u64 = target.rsp;
+    transition (cr3 & CR3_ALIGN_MASK) == 0u64
+        && cr3 <= CR3_MAX_PHYS
+        && (rip <= |priv_exit|::CANONICAL_LOW_MAX || rip >= |priv_exit|::CANONICAL_HIGH_MIN)
+        && (rsp <= |priv_exit|::CANONICAL_LOW_MAX || rsp >= |priv_exit|::CANONICAL_HIGH_MIN)
+        && (rflags & 2u64) == 2u64
+        && (rflags & |priv_exit|::SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64 {
+        true -> go(cr3, rip, rflags, rsp, @target.gprs),
+        _ -> invalid()
+    }
+    machine go(cr3: u64, rip: u64, rflags: u64, rsp: u64, gprs: @[u64; 15])
+    requires (cr3 & CR3_ALIGN_MASK) == 0u64
+        && cr3 <= CR3_MAX_PHYS
+        && (rip <= |priv_exit|::CANONICAL_LOW_MAX || rip >= |priv_exit|::CANONICAL_HIGH_MIN)
+        && (rsp <= |priv_exit|::CANONICAL_LOW_MAX || rsp >= |priv_exit|::CANONICAL_HIGH_MIN)
+        && (rflags & 2u64) == 2u64
+        && (rflags & |priv_exit|::SAFE_TRAP_RFLAGS_FORBIDDEN_MASK) == 0u64
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    ensures false {
+        asm { write_cr3 cr3 }
+        |priv_exit|::resume_kernel_full_context_iretq(rip, rflags, rsp, gprs);
+    }
+    machine invalid() reaches |assembly|::MachineControl + |assembly|::InterruptControl crashes Trap ensures false {
+        asm { cli }
+        crash Trap;
+    }
+}
+
+public machine capture_user_trap(
+    ctx: @|context|::BootstrapInterruptContext,
+    arrival: @[u64; 21],
+    vector: u64,
+    cr2: u64
+) -> SwitchTarget reaches none {
+    ctx.trap_vector.store(vector, NoOrdering);
+    ctx.trap_error_code.store(arrival[15], NoOrdering);
+    ctx.trap_cr2.store(cr2, NoOrdering);
+    store_frame_and_gprs(@ctx.trap_frame, @ctx.trap_gprs, arrival);
+    load_switch_target(@ctx.kernel_cr3, @ctx.kernel_resume_frame, @ctx.kernel_resume_gprs)
+}
+
+machine prepare_exception_trap(
+    acknowledgement: @|interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending,
+    vector: u64,
+    read_cr2: bool
+) -> TrapDispatch
+reaches |assembly|::MachineControl {
+    let ctx: @|context|::BootstrapInterruptContext =
+        view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
+    let arrival: @[u64; 21] = view_static_interrupt_arrival_frame(acknowledgement);
+    transition (arrival[17] & 3u64) == 3u64 {
+        true -> from_user(ctx, arrival, vector, read_cr2),
+        _ -> TrapDispatch::FatalRing0
+    }
+    machine from_user(
+        ctx: @|context|::BootstrapInterruptContext,
+        arrival: @[u64; 21],
+        vector: u64,
+        read_cr2: bool
+    ) -> TrapDispatch
+    reaches |assembly|::MachineControl {
+        transition read_cr2 {
+            true -> with_cr2(ctx, arrival, vector),
+            _ -> TrapDispatch::ResumeKernel { target: capture_user_trap(ctx, arrival, vector, 0u64) }
+        }
+    }
+    machine with_cr2(
+        ctx: @|context|::BootstrapInterruptContext,
+        arrival: @[u64; 21],
+        vector: u64
+    ) -> TrapDispatch
+    reaches |assembly|::MachineControl {
+        mutable cr2: u64 = 0u64;
+        asm { read_cr2 cr2 }
+        TrapDispatch::ResumeKernel { target: capture_user_trap(ctx, arrival, vector, cr2) }
+    }
+}
+
+machine handle_exception(
+    acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending,
+    vector: u64,
+    read_cr2: bool
+)
+reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+crashes? Trap {
+    let action: TrapDispatch = prepare_exception_trap(@acknowledgement, vector, read_cr2);
+    complete_installed_interrupt::<|pic|::NoopInterruptAcknowledgement::complete>(acknowledgement);
+    transition action {
+        TrapDispatch::ResumeKernel { target } -> execute_resume_kernel(target),
+        _ -> fatal_ring0()
+    }
+    machine fatal_ring0() reaches |assembly|::MachineControl + |assembly|::InterruptControl crashes Trap ensures false {
+        asm { cli }
+        crash Trap;
+    }
+}
+
+machine prepare_irq_trap(
+    acknowledgement: @|interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending,
+    vector: u64
+) -> TrapDispatch reaches none {
+    let ctx: @|context|::BootstrapInterruptContext =
+        view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
+    let arrival: @[u64; 21] = view_static_interrupt_arrival_frame(acknowledgement);
+    record_irq(ctx, vector);
+    transition (arrival[17] & 3u64) == 3u64 {
+        true -> TrapDispatch::ResumeKernel { target: capture_user_trap(ctx, arrival, vector, 0u64) },
+        _ -> TrapDispatch::ReturnNormal
+    }
+    machine record_irq(ctx: @|context|::BootstrapInterruptContext, vector: u64) reaches none {
+        transition vector == 33u64 {
+            true -> inc(@ctx.irq_keyboard_count),
+            _ -> inc(@ctx.irq_serial_count)
+        }
+    }
+    machine inc(counter: @AtomicU64) reaches none {
+        let prev: u64 = counter.load(NoOrdering);
+        transition prev < 18446744073709551615u64 {
+            true -> store_next(counter, prev),
+            _ -> done()
+        }
+    }
+    machine store_next(counter: @AtomicU64, prev: u64)
+    requires prev < 18446744073709551615u64
+    reaches none {
+        counter.store(prev + 1u64, NoOrdering);
+    }
+    machine done() reaches none {}
+}
+
+machine handle_pic_irq(
+    acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending,
+    vector: u64
+)
+reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+crashes? Trap {
+    let action: TrapDispatch = prepare_irq_trap(@acknowledgement, vector);
+    |pic|::send_master_eoi();
+    complete_installed_interrupt::<|pic|::NoopInterruptAcknowledgement::complete>(acknowledgement);
+    transition action {
+        TrapDispatch::ResumeKernel { target } -> execute_resume_kernel(target),
+        _ -> done()
+    }
+    machine done() reaches none {}
+}
+
+public TrapHandler00 satisfies TrapVector00 {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap {
+        handle_exception(acknowledgement, 0u64, false);
+    }
+}
+
+public TrapHandler06 satisfies TrapVector06 {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap {
+        handle_exception(acknowledgement, 6u64, false);
+    }
+}
+
+public TrapHandler13 satisfies TrapVector13 {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap {
+        handle_exception(acknowledgement, 13u64, false);
+    }
+}
+
+public TrapHandler14 satisfies TrapVector14 {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap {
+        handle_exception(acknowledgement, 14u64, true);
+    }
+}
+
+public KeyboardIrqHandler satisfies KeyboardIrqRoot {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap {
+        handle_pic_irq(acknowledgement, 33u64);
+    }
+}
+
+public SerialIrqHandler satisfies SerialIrqRoot {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap {
+        handle_pic_irq(acknowledgement, 36u64);
+    }
+}
+
+// Vector 48 (0x30): Ring-0 Work executes `asm { int 48 }` to save its own
+// continuation frame and enter Ring-3 user mode on `user_enter_cr3`.
+public UserEnterHandler satisfies UserEnterRoot {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap {
+        let target: SwitchTarget = prepare_user_enter(@acknowledgement);
+        complete_installed_interrupt::<|pic|::NoopInterruptAcknowledgement::complete>(acknowledgement);
+        execute_switch_to_user(target);
+    }
+}
+
+// Vector 128 (0x80, DPL=3): Ring-3 syscall trap.
+public UserSyscallHandler satisfies UserSyscallRoot {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap {
+        handle_exception(acknowledgement, 128u64, false);
+    }
+}
+
+// Vector 129 (0x81, DPL=3): Ring-3 yield trap.
+public UserYieldHandler satisfies UserYieldRoot {
+    machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    crashes? Trap {
+        handle_exception(acknowledgement, 129u64, false);
+    }
+}

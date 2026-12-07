@@ -1,5 +1,6 @@
 use context.omg;
 use serial.omg;
+use traps.omg;
 use {omega}/language/core/interrupt.omg;
 use {omega}/language/core/never.omg;
 use {omega}/language/core/static_interrupt.omg;
@@ -9,34 +10,59 @@ use {arch}/board/pc/timer/pic.omg;
 use {arch}/board/pc/timer/timer.omg;
 use {kernel_timing}/wake.omg;
 
+const USER_SMOKE_RIP: u64 = 0x0000008000000000u64;
+const USER_SMOKE_RSP: u64 = 0x0000008000300FF8u64;
+const USER_SMOKE_FAULT_ADDR: u64 = 0x0000008000400000u64;
+const USER_INITIAL_RFLAGS: u64 = 0x202u64;
+const USER_CS: u64 = 0x2Bu64;
+const USER_SS: u64 = 0x33u64;
+
+data TimerAction [copy] {
+    case ResumeKernel(target: |traps|::SwitchTarget);
+    case ReturnNormal;
+}
+
 public BootstrapTimerHandler satisfies |entry|::CathedralTimerRoot {
     machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
-    reaches |assembly|::MachineControl + |assembly|::PortIo
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
     crashes? Trap {
-        publish_tick(@acknowledgement);
-        complete_installed_interrupt::<|pic|::PicTimerAcknowledgement::complete>(acknowledgement);
+        let action: TimerAction = publish_tick(@acknowledgement);
+        |pic|::send_master_eoi();
+        complete_installed_interrupt::<|pic|::NoopInterruptAcknowledgement::complete>(acknowledgement);
+        transition action {
+            TimerAction::ResumeKernel { target } -> |traps|::execute_resume_kernel(target),
+            TimerAction::ReturnNormal -> done()
+        }
+        machine done() reaches none {}
     }
 }
 
 // This CPU's masked timer is the sole tick writer. A fatal nested entry never
 // returns. Stop before overflow: no wrapped value can become a wake timestamp.
-machine publish_tick(acknowledgement: @|interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
-reaches |assembly|::MachineControl
+// If the timer interrupted Ring-3 user execution, capture the user trap frame
+// and return control to Ring-0 Work instead of resuming Ring-3 directly.
+machine publish_tick(acknowledgement: @|interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending) -> TimerAction
+reaches |assembly|::MachineControl + |assembly|::InterruptControl
 crashes? Trap {
     let context: @|context|::BootstrapInterruptContext =
         view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
+    let arrival: @[u64; 21] = view_static_interrupt_arrival_frame(acknowledgement);
     let previous: u64 = context.ticks.load(NoOrdering);
     transition previous < 18446744073709551615u64 {
-        true -> advance(context, previous),
+        true -> advance(context, arrival, previous),
         _ -> exhausted()
     }
-    machine advance(context: @|context|::BootstrapInterruptContext, previous: u64)
+    machine advance(context: @|context|::BootstrapInterruptContext, arrival: @[u64; 21], previous: u64) -> TimerAction
     requires previous < 18446744073709551615u64 {
         let current: u64 = previous + 1;
         context.ticks.store(current, NoOrdering);
         |wake|::record_and_publish(@context.wake, current);
+        transition (arrival[17] & 3u64) == 3u64 {
+            true -> TimerAction::ResumeKernel { target: |traps|::capture_user_trap(context, arrival, 32u64, 0u64) },
+            _ -> TimerAction::ReturnNormal
+        }
     }
-    machine exhausted() crashes Trap ensures false {
+    machine exhausted() -> TimerAction reaches |assembly|::MachineControl + |assembly|::InterruptControl crashes Trap ensures false {
         asm { cli }
         crash Trap;
     }
@@ -48,6 +74,251 @@ public TimerEventLoop satisfies |static_interrupt|::StaticInterruptWork<|context
     terminates? { timer_work(context) }
 }
 
+machine enter_ring3_once(
+    context: @|context|::BootstrapInterruptContext,
+    user_cr3: u64,
+    rip: u64,
+    rflags: u64,
+    rsp: u64,
+    gprs: @[u64; 15]
+)
+reaches |assembly|::MachineControl + |assembly|::InterruptControl {
+    context.user_enter_cr3.store(user_cr3, NoOrdering);
+    context.user_enter_frame[0].store(rip, NoOrdering);
+    context.user_enter_frame[1].store(USER_CS, NoOrdering);
+    context.user_enter_frame[2].store(rflags, NoOrdering);
+    context.user_enter_frame[3].store(rsp, NoOrdering);
+    context.user_enter_frame[4].store(USER_SS, NoOrdering);
+    context.user_enter_gprs[0].store(gprs[0], NoOrdering);
+    context.user_enter_gprs[1].store(gprs[1], NoOrdering);
+    context.user_enter_gprs[2].store(gprs[2], NoOrdering);
+    context.user_enter_gprs[3].store(gprs[3], NoOrdering);
+    context.user_enter_gprs[4].store(gprs[4], NoOrdering);
+    context.user_enter_gprs[5].store(gprs[5], NoOrdering);
+    context.user_enter_gprs[6].store(gprs[6], NoOrdering);
+    context.user_enter_gprs[7].store(gprs[7], NoOrdering);
+    context.user_enter_gprs[8].store(gprs[8], NoOrdering);
+    context.user_enter_gprs[9].store(gprs[9], NoOrdering);
+    context.user_enter_gprs[10].store(gprs[10], NoOrdering);
+    context.user_enter_gprs[11].store(gprs[11], NoOrdering);
+    context.user_enter_gprs[12].store(gprs[12], NoOrdering);
+    context.user_enter_gprs[13].store(gprs[13], NoOrdering);
+    context.user_enter_gprs[14].store(gprs[14], NoOrdering);
+    // Keep Ring-0 interrupts masked across `int 48` so the saved Ring-0
+    // continuation resumes masked right here after a Ring-3 trap returns.
+    asm { cli }
+    asm { int 48 }
+}
+
+machine load_trap_gprs(context: @|context|::BootstrapInterruptContext) -> [u64; 15] reaches none {
+    [
+        context.trap_gprs[0].load(NoOrdering),
+        context.trap_gprs[1].load(NoOrdering),
+        context.trap_gprs[2].load(NoOrdering),
+        context.trap_gprs[3].load(NoOrdering),
+        context.trap_gprs[4].load(NoOrdering),
+        context.trap_gprs[5].load(NoOrdering),
+        context.trap_gprs[6].load(NoOrdering),
+        context.trap_gprs[7].load(NoOrdering),
+        context.trap_gprs[8].load(NoOrdering),
+        context.trap_gprs[9].load(NoOrdering),
+        context.trap_gprs[10].load(NoOrdering),
+        context.trap_gprs[11].load(NoOrdering),
+        context.trap_gprs[12].load(NoOrdering),
+        context.trap_gprs[13].load(NoOrdering),
+        context.trap_gprs[14].load(NoOrdering)
+    ]
+}
+
+data UserTrapResult [copy] {
+    vec: u64;
+    rip: u64;
+    rflags: u64;
+    rsp: u64;
+    gprs: [u64; 15];
+}
+
+machine run_user_once(
+    context: @|context|::BootstrapInterruptContext,
+    user_cr3: u64,
+    rip: u64,
+    rflags: u64,
+    rsp: u64,
+    gprs: [u64; 15]
+) -> UserTrapResult
+reaches |assembly|::MachineControl + |assembly|::InterruptControl {
+    enter_ring3_once(context, user_cr3, rip, rflags, rsp, @gprs);
+    UserTrapResult {
+        vec: context.trap_vector.load(NoOrdering),
+        rip: context.trap_frame[0].load(NoOrdering),
+        rflags: context.trap_frame[2].load(NoOrdering),
+        rsp: context.trap_frame[3].load(NoOrdering),
+        gprs: load_trap_gprs(context),
+    }
+}
+
+machine is_hardware_irq(vec: u64) -> bool reaches none {
+    vec == 32u64 || vec == 33u64 || vec == 36u64
+}
+
+machine run_user_until_trap(
+    context: @|context|::BootstrapInterruptContext,
+    user_cr3: u64,
+    rip: u64,
+    rflags: u64,
+    rsp: u64,
+    gprs: [u64; 15]
+) -> UserTrapResult
+reaches |assembly|::MachineControl + |assembly|::InterruptControl {
+    let r0: UserTrapResult = run_user_once(context, user_cr3, rip, rflags, rsp, gprs);
+    transition is_hardware_irq(r0.vec) {
+        true -> retry1(context, user_cr3, r0),
+        _ -> r0
+    }
+    machine retry1(context: @|context|::BootstrapInterruptContext, user_cr3: u64, prev: UserTrapResult) -> UserTrapResult {
+        let r1: UserTrapResult = run_user_once(context, user_cr3, prev.rip, prev.rflags, prev.rsp, prev.gprs);
+        transition is_hardware_irq(r1.vec) {
+            true -> retry2(context, user_cr3, r1),
+            _ -> r1
+        }
+    }
+    machine retry2(context: @|context|::BootstrapInterruptContext, user_cr3: u64, prev: UserTrapResult) -> UserTrapResult {
+        let r2: UserTrapResult = run_user_once(context, user_cr3, prev.rip, prev.rflags, prev.rsp, prev.gprs);
+        transition is_hardware_irq(r2.vec) {
+            true -> retry3(context, user_cr3, r2),
+            _ -> r2
+        }
+    }
+    machine retry3(context: @|context|::BootstrapInterruptContext, user_cr3: u64, prev: UserTrapResult) -> UserTrapResult {
+        let r3: UserTrapResult = run_user_once(context, user_cr3, prev.rip, prev.rflags, prev.rsp, prev.gprs);
+        transition is_hardware_irq(r3.vec) {
+            true -> run_user_once(context, user_cr3, r3.rip, r3.rflags, r3.rsp, r3.gprs),
+            _ -> r3
+        }
+    }
+}
+
+// Execute the live Ring-3 smoke user task mapped at USER_SMOKE_RIP / USER_SMOKE_RSP:
+//   Step 0: user executes `mov rax, 1; mov rdi, 0x1234; int 0x80` -> kernel replies `rax = 0x5678`.
+//   Step 1: user moves `rax` into `rbx`, executes `mov rax, 2; int 0x80` -> kernel checks `rbx == 0x5678` and prints `Ring-3 syscall ok`.
+//   Step 2: user dereferences unmapped `0x0000_0080_0040_0000` -> kernel catches `#PF` (vector 14, CR2 match, user error bit) and prints `Ring-3 fault ok`.
+machine run_ring3_smoke(context: @|context|::BootstrapInterruptContext) -> bool
+reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
+    let user_cr3: u64 = context.smoke_user_cr3.load(NoOrdering);
+    transition user_cr3 != 0u64 {
+        true -> phase0(context, user_cr3),
+        _ -> false
+    }
+
+    machine phase0(context: @|context|::BootstrapInterruptContext, user_cr3: u64) -> bool {
+        let zero_gprs: [u64; 15] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let t0: UserTrapResult = run_user_until_trap(context, user_cr3, USER_SMOKE_RIP, USER_INITIAL_RFLAGS, USER_SMOKE_RSP, zero_gprs);
+        transition t0.vec == 128u64 && t0.gprs[0] == 1u64 && t0.gprs[5] == 0x1234u64 {
+            true -> phase1(context, user_cr3, t0),
+            _ -> false
+        }
+    }
+
+    machine phase1(context: @|context|::BootstrapInterruptContext, user_cr3: u64, t0: UserTrapResult) -> bool {
+        mutable reply: [u64; 15] = t0.gprs;
+        reply[0] = 0x5678u64;
+        let t1: UserTrapResult = run_user_until_trap(context, user_cr3, t0.rip, t0.rflags, t0.rsp, reply);
+        transition t1.vec == 128u64 && t1.gprs[0] == 2u64 && t1.gprs[1] == 0x5678u64 {
+            true -> phase2(context, user_cr3, t1),
+            _ -> false
+        }
+    }
+
+    machine phase2(context: @|context|::BootstrapInterruptContext, user_cr3: u64, t1: UserTrapResult) -> bool {
+        |serial|::ring3_syscall_ok();
+        let t2: UserTrapResult = run_user_until_trap(context, user_cr3, t1.rip, t1.rflags, t1.rsp, t1.gprs);
+        let cr2: u64 = context.trap_cr2.load(NoOrdering);
+        let err: u64 = context.trap_error_code.load(NoOrdering);
+        // Page fault (vector 14), CR2 == 0x8000400000, U/S bit (4) set, Present bit (1) clear.
+        transition t2.vec == 14u64 && cr2 == USER_SMOKE_FAULT_ADDR && (err & 5u64) == 4u64 {
+            true -> report_fault(),
+            _ -> false
+        }
+    }
+
+    machine report_fault() -> bool {
+        |serial|::ring3_fault_ok();
+        true
+    }
+}
+
+machine wait_for_timer_wakes(
+    context: @|context|::BootstrapInterruptContext,
+    previous: u64,
+    observed: u64
+) -> bool
+requires observed <= 8
+reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+terminates? {
+    asm { cli }
+    transition |wake|::claim_pending(@context.wake) {
+        |wake|::TimerRootWakeClaim::Idle -> sleep(context, previous, observed),
+        |wake|::TimerRootWakeClaim::Claimed { observed_time } -> received(context, previous, observed, observed_time)
+    }
+
+    machine sleep(context: @|context|::BootstrapInterruptContext, previous: u64, observed: u64) -> bool
+    requires observed <= 8
+    terminates? {
+        asm { sti; hlt }
+        wait_for_timer_wakes(context, previous, observed)
+    }
+
+    machine received(
+        context: @|context|::BootstrapInterruptContext,
+        previous: u64,
+        observed: u64,
+        current: u64
+    ) -> bool
+    requires observed <= 8
+    terminates? {
+        transition current >= previous
+            && context.before == 0x13579BDF2468ACE0u64
+            && context.after == 0xFEDCBA9876543210u64 {
+            true -> compare(context, previous, observed, current),
+            _ -> false
+        }
+    }
+
+    machine compare(
+        context: @|context|::BootstrapInterruptContext,
+        previous: u64,
+        observed: u64,
+        current: u64
+    ) -> bool
+    requires observed <= 8
+    terminates? {
+        transition current > previous {
+            true -> advanced(context, current, observed),
+            _ -> wait_for_timer_wakes(context, previous, observed)
+        }
+    }
+
+    machine advanced(context: @|context|::BootstrapInterruptContext, current: u64, observed: u64) -> bool
+    requires observed <= 8
+    terminates? {
+        transition observed < 8 {
+            true -> count(context, current, observed),
+            _ -> true
+        }
+    }
+
+    machine count(context: @|context|::BootstrapInterruptContext, current: u64, observed: u64) -> bool
+    requires observed < 8
+    terminates? {
+        |serial|::serial_byte(46);
+        let next: u64 = observed + 1;
+        transition next == 8 {
+            true -> true,
+            _ -> wait_for_timer_wakes(context, current, next)
+        }
+    }
+}
+
 // Scope invokes Work only after publishing the complete table and retaining
 // its code, context and stacks. PIC/PIT preparation leaves IRQs masked until
 // the separate unmask. CLI plus clear/claim and STI;HLT close the lost-wake gap.
@@ -57,65 +328,22 @@ terminates? {
     mutable provider: |timer|::LegacyPicPitTimerProvider;
     |timer|::prepare_masked(@mutable provider);
     |pic|::unmask_timer(@mutable provider.pic);
-    transition { _ -> wait(context, 0u64, 0u64) }
+    transition wait_for_timer_wakes(context, 0u64, 0u64) {
+        true -> after_timer_wakes(context),
+        _ -> |serial|::timer_failed()
+    }
 
-    machine wait(context: @|context|::BootstrapInterruptContext, previous: u64, observed: u64) -> |never|::Never
-    requires observed <= 8
-    terminates? {
-        asm { cli }
-        transition |wake|::claim_pending(@context.wake) {
-            |wake|::TimerRootWakeClaim::Idle -> sleep(context, previous, observed),
-            |wake|::TimerRootWakeClaim::Claimed { observed_time } -> received(context, previous, observed, observed_time)
-        }
-    }
-    machine sleep(context: @|context|::BootstrapInterruptContext, previous: u64, observed: u64) -> |never|::Never
-    requires observed <= 8
-    terminates? {
-        asm { sti; hlt }
-        transition { _ -> wait(context, previous, observed) }
-    }
-    machine received(context: @|context|::BootstrapInterruptContext, previous: u64,
-                     observed: u64, current: u64) -> |never|::Never
-    requires observed <= 8
-    terminates? {
-        transition current >= previous
-            && context.before == 0x13579BDF2468ACE0u64
-            && context.after == 0xFEDCBA9876543210u64 {
-            true -> compare(context, previous, observed, current),
-            _ -> |serial|::timer_failed()
-        }
-    }
-    machine compare(context: @|context|::BootstrapInterruptContext, previous: u64,
-                    observed: u64, current: u64) -> |never|::Never
-    requires observed <= 8
-    terminates? {
-        transition current > previous {
-            true -> advanced(context, current, observed),
-            _ -> wait(context, previous, observed)
-        }
-    }
-    machine advanced(context: @|context|::BootstrapInterruptContext, current: u64, observed: u64) -> |never|::Never
-    requires observed <= 8
-    terminates? {
-        transition observed < 8 {
-            true -> count(context, current, observed),
-            _ -> wait(context, current, observed)
-        }
-    }
-    machine count(context: @|context|::BootstrapInterruptContext, current: u64, observed: u64) -> |never|::Never
-    requires observed < 8
-    terminates? {
-        |serial|::serial_byte(46);
-        let next: u64 = observed + 1;
-        transition next == 8 {
-            true -> report(context, current, next),
-            _ -> wait(context, current, next)
-        }
-    }
-    machine report(context: @|context|::BootstrapInterruptContext, current: u64, observed: u64) -> |never|::Never
-    requires observed <= 8
+    machine after_timer_wakes(context: @|context|::BootstrapInterruptContext) -> |never|::Never
     terminates? {
         |serial|::timer_wakes_observed();
-        transition { _ -> wait(context, current, observed) }
+        transition run_ring3_smoke(context) {
+            true -> parked(),
+            _ -> |serial|::ring3_failed()
+        }
+    }
+
+    machine parked() -> |never|::Never terminates? {
+        asm { cli; hlt }
+        transition { _ -> parked() }
     }
 }

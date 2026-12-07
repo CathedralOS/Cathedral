@@ -46,6 +46,7 @@ data PersistentWxTables {
     pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
     tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
     wx_root: u64;
+    smoke_user_cr3: u64;
     pages_used: u64;
 }
 
@@ -61,6 +62,7 @@ data WxActivationOutcome {
 data WxBuildResult [copy] {
     ok: bool;
     pages_used: u64;
+    smoke_user_cr3: u64;
 }
 
 machine parent_flags(word: u64) -> u64 reaches none {
@@ -930,6 +932,94 @@ reaches none {
     }
 }
 
+machine zero_pool_slot(view: @mutable |wx_access|::WxTablePoolView, slot: u64, idx: u64)
+requires slot < |wx_storage|::WX_POOL_PAGES && idx <= 512u64
+reaches none
+terminates by idx -> |nat|::Nat::IncreasingTo(512u64) {
+    transition idx < 512u64 {
+        true -> step(view, slot, idx),
+        _ -> done()
+    }
+    machine step(view: @mutable |wx_access|::WxTablePoolView, slot: u64, idx: u64)
+    requires slot < |wx_storage|::WX_POOL_PAGES && idx < 512u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(512u64) {
+        write_pool_word(view, slot, idx, 0u64);
+        zero_pool_slot(view, slot, idx + 1u64);
+    }
+    machine done() reaches none {}
+}
+
+// Build a 7-page Ring-3 smoke address space in unused slots of WxTablePoolView:
+//   - PML4[0] shares wx_root[0] (supervisor-only kernel W^X mappings)
+//   - PML4[1] -> PDPT[0] -> PD[0] -> PT_code[0] = code page (RX, U=1, W=0, NX=0) at 0x80_0000_0000
+//   - PML4[1] -> PDPT[0] -> PD[1] -> PT_stack[256] = stack page (RW+NX, U=1) at 0x80_0030_0000
+//   - 0x80_0040_0000 (PD[2]) stays unmapped so the user task triggers a Ring-3 #PF
+// Returns the physical address of the user PML4, or 0 if fewer than 7 slots remain.
+machine build_user_smoke_space(
+    view: @mutable |wx_access|::WxTablePoolView,
+    pool_base: u64,
+    next_slot: @mutable u64
+) -> u64
+requires pool_base <= MAX_POOL_BASE
+reaches none {
+    let cur: u64 = $next_slot;
+    transition cur <= |wx_storage|::WX_POOL_PAGES - 7u64 {
+        true -> populate_user(view, pool_base, next_slot, cur),
+        _ -> 0u64
+    }
+    machine populate_user(
+        view: @mutable |wx_access|::WxTablePoolView,
+        pool_base: u64,
+        next_slot: @mutable u64,
+        base_slot: u64
+    ) -> u64
+    requires pool_base <= MAX_POOL_BASE && base_slot <= |wx_storage|::WX_POOL_PAGES - 7u64
+    reaches none {
+        let s_pml4: u64 = base_slot;
+        let s_pdpt: u64 = base_slot + 1u64;
+        let s_pd: u64 = base_slot + 2u64;
+        let s_pt_code: u64 = base_slot + 3u64;
+        let s_pt_stack: u64 = base_slot + 4u64;
+        let s_code: u64 = base_slot + 5u64;
+        let s_stack: u64 = base_slot + 6u64;
+        $next_slot = base_slot + 7u64;
+        zero_pool_slot(view, s_pml4, 0u64);
+        zero_pool_slot(view, s_pdpt, 0u64);
+        zero_pool_slot(view, s_pd, 0u64);
+        zero_pool_slot(view, s_pt_code, 0u64);
+        zero_pool_slot(view, s_pt_stack, 0u64);
+        zero_pool_slot(view, s_code, 0u64);
+        zero_pool_slot(view, s_stack, 0u64);
+
+        let kernel_pml4_0: u64 = read_pool_word(view, 0u64, 0u64);
+        let user_branch: u64 = 0x7u64; // PRESENT | WRITABLE | USER
+        let user_rx: u64 = 0x5u64;     // PRESENT | USER (read+exec, W=0, NX=0)
+        let user_rwnx: u64 = 0x8000000000000007u64; // PRESENT | WRITABLE | USER | NX
+
+        write_pool_word(view, s_pml4, 0u64, kernel_pml4_0);
+        write_pool_word(view, s_pml4, 1u64, slot_phys(pool_base, s_pdpt) | user_branch);
+        write_pool_word(view, s_pdpt, 0u64, slot_phys(pool_base, s_pd) | user_branch);
+        write_pool_word(view, s_pd, 0u64, slot_phys(pool_base, s_pt_code) | user_branch);
+        write_pool_word(view, s_pd, 1u64, slot_phys(pool_base, s_pt_stack) | user_branch);
+        write_pool_word(view, s_pt_code, 0u64, slot_phys(pool_base, s_code) | user_rx);
+        write_pool_word(view, s_pt_stack, 256u64, slot_phys(pool_base, s_stack) | user_rwnx);
+
+        // Verified 43-byte Ring-3 smoke program (padded with NOPs to 48 bytes):
+        //   mov rax, 1; mov rdi, 0x1234; int 0x80
+        //   mov rbx, rax; mov rax, 2; int 0x80
+        //   movabs rax, 0x0000008000400000; mov rax, [rax]; jmp $
+        write_pool_word(view, s_code, 0u64, 0x4800000001c0c748u64);
+        write_pool_word(view, s_code, 1u64, 0x80cd00001234c7c7u64);
+        write_pool_word(view, s_code, 2u64, 0x0002c0c748c38948u64);
+        write_pool_word(view, s_code, 3u64, 0x0000b84880cd0000u64);
+        write_pool_word(view, s_code, 4u64, 0x8b48000000800040u64);
+        write_pool_word(view, s_code, 5u64, 0x9090909090feeb00u64);
+
+        slot_phys(pool_base, s_pml4)
+    }
+}
+
 machine build_and_verify_pool(
     pool: @mutable |extent|::Extent in |extent|::Extent::Granted,
     pool_base: u64,
@@ -942,7 +1032,7 @@ ensures pool in |extent|::Extent::Vacant
 reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> {
     transition |access|::view_extent_mut::<|wx_access|::WxTablePoolView, |custody|::HardwareTableMemory>(pool) {
         |layout|::AccessOutcome::Ready { view } -> populate(view, pool_base, inventory, firmware_root, kernel_image),
-        |layout|::AccessOutcome::Rejected { returned, reason } -> (WxBuildResult { ok: false, pages_used: 0u64 })
+        |layout|::AccessOutcome::Rejected { returned, reason } -> (WxBuildResult { ok: false, pages_used: 0u64, smoke_user_cr3: 0u64 })
     }
     machine populate(
         view: @mutable |wx_access|::WxTablePoolView,
@@ -959,7 +1049,11 @@ reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layou
             true -> verify_wx_pool(view, pool_base, kernel_image),
             _ -> (false)
         };
-        WxBuildResult { ok: built && verified, pages_used: next_slot }
+        let smoke_user_cr3: u64 = match built && verified {
+            true -> build_user_smoke_space(view, pool_base, @mutable next_slot),
+            _ -> (0u64)
+        };
+        WxBuildResult { ok: built && verified && smoke_user_cr3 != 0u64, pages_used: next_slot, smoke_user_cr3: smoke_user_cr3 }
     }
 }
 
@@ -1046,7 +1140,7 @@ crashes? Abort {
             kernel_image
         );
         transition built.ok {
-            true -> activate(pool, parts.rest, pool_base, built.pages_used, firmware_root),
+            true -> activate(pool, parts.rest, pool_base, built.smoke_user_cr3, built.pages_used, firmware_root),
             _ -> reject(pool, parts.rest)
         }
     }
@@ -1054,6 +1148,7 @@ crashes? Abort {
         pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         pool_base: u64,
+        smoke_user_cr3: u64,
         pages_used: u64,
         firmware_root: u64
     ) -> WxActivationOutcome
@@ -1062,7 +1157,7 @@ crashes? Abort {
     crashes? Abort {
         let switched: bool = switch_cr3_persistent(pool_base, firmware_root);
         transition switched {
-            true -> finish_active(pool, rest, pool_base, pages_used),
+            true -> finish_active(pool, rest, pool_base, smoke_user_cr3, pages_used),
             _ -> reject(pool, rest)
         }
     }
@@ -1070,6 +1165,7 @@ crashes? Abort {
         pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         pool_base: u64,
+        smoke_user_cr3: u64,
         pages_used: u64
     ) -> WxActivationOutcome {
         WxActivationOutcome::Activated {
@@ -1077,6 +1173,7 @@ crashes? Abort {
                 pool: pool,
                 tail: rest,
                 wx_root: pool_base,
+                smoke_user_cr3: smoke_user_cr3,
                 pages_used: pages_used,
             },
         }
