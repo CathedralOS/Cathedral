@@ -1,0 +1,477 @@
+// Reconnect to a faulted provider without reusing its transport or authority.
+// Matches source-rs/distribution/lab/display/client.rs.
+use {display_contracts}/display.omg as wire;
+use {runtime}/connection/call.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/server/main.omg as server;
+use boot_scene.omg;
+use common.omg;
+
+data ClientState {
+    clock: u64;
+    port: u64;
+    owner: |server|::Server;
+    display: |conn|::Peer;
+    has_prev: bool;
+    prev_send: u64;
+    prev_recv: u64;
+}
+
+public machine run(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    let port: u64 = |kernel|::Kernel::task_port(gate, 0u64);
+    transition |common|::is_ok(clock) && |common|::is_ok(port) {
+        true -> blocks? setup(gate, clock, port),
+        _ -> (1u64)
+    }
+
+    machine setup(gate: @|kernel|::Gate, clock: u64, port: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable state: ClientState;
+        state.clock = clock;
+        state.port = port;
+        let opened: bool = |common|::open_control_server(gate, clock, @mutable state.owner);
+        transition opened {
+            true -> blocks? run_rounds(gate, @mutable state, 0u64),
+            _ -> (2u64)
+        }
+    }
+
+    machine run_rounds(gate: @|kernel|::Gate, state: @mutable ClientState, round: u64) -> u64
+    requires round <= 2u64
+    reaches none blocks? terminates? {
+        transition round < 2u64 {
+            true -> blocks? wait_command(gate, state, round),
+            _ -> blocks? handle_stop(gate, state)
+        }
+    }
+
+    machine wait_command(gate: @|kernel|::Gate, state: @mutable ClientState, round: u64) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let ev: |server|::Event = blocks? |common|::next_request(gate, state.clock, @mutable state.owner);
+        transition ev {
+            |server|::Event::Request { frame } -> blocks? check_stolen(gate, state, round, frame),
+            _ -> (3u64)
+        }
+    }
+
+    machine check_stolen(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        frame: |conn|::Frame
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition frame.bytes == 8u64 {
+            true -> blocks? probe_stolen(gate, state, round, frame.payload[0u64]),
+            _ -> (4u64)
+        }
+    }
+
+    machine probe_stolen(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        stolen: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let st: u64 = blocks? |kernel|::Kernel::task_cancel(gate, stolen);
+        transition st == |kernel|::BAD_HANDLE {
+            true -> blocks? maybe_retire_prev(gate, state, round),
+            _ -> (5u64)
+        }
+    }
+
+    machine maybe_retire_prev(gate: @|kernel|::Gate, state: @mutable ClientState, round: u64) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition state.has_prev {
+            true -> blocks? retire_and_probe_prev(gate, state, round),
+            _ -> blocks? connect_display(gate, state, round)
+        }
+    }
+
+    machine retire_and_probe_prev(gate: @|kernel|::Gate, state: @mutable ClientState, round: u64) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |conn|::close(gate, @mutable state.display);
+        let fresh: |conn|::Peer;
+        state.display = fresh;
+        state.has_prev = false;
+        // Intentional raw-handle probes, never application traffic. The new
+        // provider incarnation must not revive either retired local name.
+        mutable stale_buf: [u64; 8];
+        stale_buf[0u64] = |common|::MSG_STALE;
+        let send_st: u64 = |kernel|::Kernel::send(gate, state.prev_send, @stale_buf, 5u64);
+        mutable recv_buf: [u64; 8];
+        let recv_st: u64 = blocks? |kernel|::Kernel::receive(gate, state.prev_recv, @mutable recv_buf);
+        transition send_st == |kernel|::BAD_HANDLE && recv_st == |kernel|::BAD_HANDLE {
+            true -> blocks? connect_display(gate, state, round),
+            _ -> (6u64)
+        }
+    }
+
+    machine connect_display(gate: @|kernel|::Gate, state: @mutable ClientState, round: u64) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let first: u64 = |kernel|::Kernel::task_connect(gate, state.port);
+        transition first < |kernel|::ERROR_BASE {
+            true -> blocks? open_pair(gate, state, round, first),
+            _ -> (7u64)
+        }
+    }
+
+    machine open_pair(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        first: u64
+    ) -> u64
+    requires round < 2u64 && first < |kernel|::ERROR_BASE
+    reaches none blocks? terminates? {
+        let send_h: u64 = |kernel|::Kernel::bootstrap(gate, first);
+        let recv_h: u64 = |kernel|::Kernel::bootstrap(gate, first + 1u64);
+        transition |common|::is_ok(send_h) && |common|::is_ok(recv_h) {
+            true -> blocks? handshake_display(gate, state, round, send_h, recv_h),
+            _ -> (8u64)
+        }
+    }
+
+    machine handshake_display(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let ok: bool = blocks? |common|::connect_pair(gate, state.clock, @mutable state.display, send_h, recv_h, 200u64);
+        transition ok {
+            true -> blocks? log_provider_ready(gate, state, round, send_h, recv_h),
+            _ -> (9u64)
+        }
+    }
+
+    machine log_provider_ready(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let msg: [u8; 52] = "Cathedral display: shared provider connection ready\n";
+        let wrote: bool = |common|::write_marker(gate, @msg[..]);
+        transition wrote {
+            true -> blocks? query_info(gate, state, round, send_h, recv_h),
+            _ -> (10u64)
+        }
+    }
+
+    machine query_info(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let req: [u64; 6] = [|wire|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |common|::DisplayReply = blocks? |common|::display_call(gate, @mutable state.display, state.clock, @req);
+        transition reply {
+            |common|::DisplayReply::Ok { words } -> blocks? check_info(gate, state, round, send_h, recv_h, words),
+            |common|::DisplayReply::Failed { code } -> (11u64)
+        }
+    }
+
+    machine check_info(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        info: [u64; 6]
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition info[0u64] == 0u64 && info[1u64] >= 640u64 && info[2u64] >= 480u64 {
+            true -> blocks? send_malformed(gate, state, round, send_h, recv_h, info),
+            _ -> (12u64)
+        }
+    }
+
+    machine send_malformed(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        info: [u64; 6]
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        mutable bad: [u64; 8];
+        bad[0u64] = |common|::MSG_MALFORMED_0;
+        bad[1u64] = |common|::MSG_MALFORMED_1;
+        let reply: |call|::CallReply = blocks? |call|::exchange_bytes(gate, @mutable state.display, state.clock, @bad, 9u64);
+        transition reply {
+            |call|::CallReply::Received { frame, notification } -> blocks? check_malformed(gate, state, round, send_h, recv_h, info, frame, notification),
+            _ -> (13u64)
+        }
+    }
+
+    machine check_malformed(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        info: [u64; 6],
+        frame: |conn|::Frame,
+        notification: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition notification == 0u64 && frame.bytes == |wire|::REQUEST_BYTES
+            && frame.payload[0u64] == |kernel|::INVALID_ARGUMENT {
+            true -> blocks? send_overflow_rect(gate, state, round, send_h, recv_h, info),
+            _ -> (14u64)
+        }
+    }
+
+    machine send_overflow_rect(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        info: [u64; 6]
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let req: [u64; 6] = [|wire|::RECT, 0xffffffffffffffffu64, 0u64, 2u64, 1u64, 0u64];
+        let reply: |common|::DisplayReply = blocks? |common|::display_call(gate, @mutable state.display, state.clock, @req);
+        transition reply {
+            |common|::DisplayReply::Ok { words } -> blocks? check_overflow_rect(gate, state, round, send_h, recv_h, info, words[0u64]),
+            |common|::DisplayReply::Failed { code } -> (15u64)
+        }
+    }
+
+    machine check_overflow_rect(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        info: [u64; 6],
+        status: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition status == |kernel|::INVALID_ARGUMENT {
+            true -> blocks? draw_scene(gate, state, round, send_h, recv_h, info),
+            _ -> (16u64)
+        }
+    }
+
+    machine draw_scene(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        info: [u64; 6]
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let drawn: bool = blocks? |boot_scene|::draw(gate, @mutable state.display, state.clock, info[1u64], info[2u64]);
+        transition drawn {
+            true -> blocks? probe_ninth(gate, state, round, send_h, recv_h, info),
+            _ -> (17u64)
+        }
+    }
+
+    machine probe_ninth(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        info: [u64; 6]
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let req: [u64; 6] = [|wire|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |common|::DisplayReply = blocks? |common|::display_call(gate, @mutable state.display, state.clock, @req);
+        transition round == 0u64 {
+            true -> blocks? expect_closed(gate, state, round, send_h, recv_h, reply),
+            _ -> blocks? expect_same_info(gate, state, round, send_h, recv_h, info, reply)
+        }
+    }
+
+    machine expect_closed(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        reply: |common|::DisplayReply
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition reply {
+            |common|::DisplayReply::Failed { code } -> blocks? check_closed_code(gate, state, round, send_h, recv_h, code),
+            _ -> (18u64)
+        }
+    }
+
+    machine check_closed_code(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        code: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition code == |kernel|::PEER_CLOSED {
+            true -> blocks? reply_round(gate, state, round, send_h, recv_h),
+            _ -> (19u64)
+        }
+    }
+
+    machine expect_same_info(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        expected: [u64; 6],
+        reply: |common|::DisplayReply
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition reply {
+            |common|::DisplayReply::Ok { words } -> blocks? check_info_eq(gate, state, round, send_h, recv_h, expected, words),
+            _ -> (20u64)
+        }
+    }
+
+    machine check_info_eq(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64,
+        a: [u64; 6],
+        b: [u64; 6]
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64]
+            && a[3u64] == b[3u64] && a[4u64] == b[4u64] && a[5u64] == b[5u64] {
+            true -> blocks? reply_round(gate, state, round, send_h, recv_h),
+            _ -> (21u64)
+        }
+    }
+
+    machine reply_round(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        mutable out: [u64; 8];
+        out[0u64] = round;
+        let st: u64 = blocks? |server|::reply_bytes(gate, @mutable state.owner, @out, 1u64);
+        transition st == 0u64 {
+            true -> blocks? save_and_next(gate, state, round, send_h, recv_h),
+            _ -> (22u64)
+        }
+    }
+
+    machine save_and_next(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        round: u64,
+        send_h: u64,
+        recv_h: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        state.has_prev = true;
+        state.prev_send = send_h;
+        state.prev_recv = recv_h;
+        blocks? run_rounds(gate, state, round + 1u64)
+    }
+
+    machine handle_stop(gate: @|kernel|::Gate, state: @mutable ClientState) -> u64
+    reaches none blocks? terminates? {
+        let ev: |server|::Event = blocks? |common|::next_request(gate, state.clock, @mutable state.owner);
+        transition ev {
+            |server|::Event::Request { frame } -> blocks? check_stop_cmd(gate, state, frame),
+            _ -> (23u64)
+        }
+    }
+
+    machine check_stop_cmd(
+        gate: @|kernel|::Gate,
+        state: @mutable ClientState,
+        frame: |conn|::Frame
+    ) -> u64 reaches none blocks? terminates? {
+        transition frame.bytes == 4u64 && (frame.payload[0u64] & |common|::MASK_4) == |common|::MSG_STOP {
+            true -> blocks? probe_cancelled_provider(gate, state),
+            _ -> (24u64)
+        }
+    }
+
+    // Keep the second connection alive until its supervisor cancels the provider.
+    // Dropping it earlier would turn the cancellation proof into a clean exit.
+    machine probe_cancelled_provider(gate: @|kernel|::Gate, state: @mutable ClientState) -> u64
+    reaches none blocks? terminates? {
+        let req: [u64; 6] = [|wire|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |common|::DisplayReply = blocks? |common|::display_call(gate, @mutable state.display, state.clock, @req);
+        transition reply {
+            |common|::DisplayReply::Failed { code } -> blocks? check_cancelled_code(gate, state, code),
+            _ -> (25u64)
+        }
+    }
+
+    machine check_cancelled_code(gate: @|kernel|::Gate, state: @mutable ClientState, code: u64) -> u64
+    reaches none blocks? terminates? {
+        transition code == |kernel|::PEER_CLOSED {
+            true -> blocks? reply_stopped(gate, state),
+            _ -> (26u64)
+        }
+    }
+
+    machine reply_stopped(gate: @|kernel|::Gate, state: @mutable ClientState) -> u64
+    reaches none blocks? terminates? {
+        let ignored_close: u64 = blocks? |conn|::close(gate, @mutable state.display);
+        mutable out: [u64; 8];
+        out[0u64] = |common|::MSG_STOPPED;
+        let st: u64 = blocks? |server|::reply_bytes(gate, @mutable state.owner, @out, 7u64);
+        transition st == 0u64 {
+            true -> blocks? finish_yield(gate),
+            _ -> (27u64)
+        }
+    }
+
+    machine finish_yield(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+        // Deliberately let the owner observe the reply before our reader is dropped.
+        let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        0u64
+    }
+}

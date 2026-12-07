@@ -1,0 +1,404 @@
+// Device denial, failed display admission, and independent observer progress.
+// Matches source-rs/distribution/lab/display/probes.rs.
+use {kernel_contracts}/framebuffer.omg as fb_abi;
+use {runtime}/connection/call.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/server/main.omg as server;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+use common.omg;
+
+public machine owner(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    let launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    transition |common|::is_ok(clock) && |common|::is_ok(launch) {
+        true -> blocks? run_modes(gate, clock, launch, 0u64),
+        _ -> (1u64)
+    }
+
+    machine run_modes(gate: @|kernel|::Gate, clock: u64, launch: u64, mode: u64) -> u64
+    requires mode <= 4u64
+    reaches none blocks? terminates? {
+        transition mode < 4u64 {
+            true -> blocks? spawn_mode(gate, clock, launch, mode),
+            _ -> blocks? finish_owner(gate, clock)
+        }
+    }
+
+    machine spawn_mode(gate: @|kernel|::Gate, clock: u64, launch: u64, mode: u64) -> u64
+    requires mode < 4u64
+    reaches none blocks? terminates? {
+        let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, mode);
+        transition |common|::is_ok(child) {
+            true -> blocks? wait_mode(gate, clock, launch, mode, child),
+            _ -> (2u64)
+        }
+    }
+
+    machine wait_mode(gate: @|kernel|::Gate, clock: u64, launch: u64, mode: u64, child: u64) -> u64
+    requires mode < 4u64
+    reaches none blocks? terminates? {
+        let ex: |task|::Exit = blocks? |task|::wait(gate, child);
+        transition mode_ok(mode, ex) {
+            true -> blocks? run_modes(gate, clock, launch, mode + 1u64),
+            _ -> (3u64)
+        }
+    }
+
+    machine mode_ok(mode: u64, ex: |task|::Exit) -> bool reaches none {
+        transition ex {
+            |task|::Exit::Returned { status } -> (mode == 0u64 && status == 0u64),
+            |task|::Exit::Fault { vector, error, address, instruction } ->
+                ((mode == 1u64 && vector == 14u64 && error == 0x15u64 && address == |fb_abi|::USER_ADDRESS)
+                    || ((mode == 2u64 || mode == 3u64) && vector == 14u64 && error == 4u64)),
+            _ -> (false)
+        }
+    }
+
+    machine finish_owner(gate: @|kernel|::Gate, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        transition blocks? done(gate, clock) {
+            true -> (0u64),
+            _ -> (4u64)
+        }
+    }
+}
+
+public machine failed_admission(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    let launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    transition |common|::is_ok(clock) && |common|::is_ok(launch) {
+        true -> blocks? probe_two(gate, clock, launch),
+        _ -> (1u64)
+    }
+
+    machine probe_two(gate: @|kernel|::Gate, clock: u64, launch: u64) -> u64
+    reaches none blocks? terminates? {
+        let s0: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, 0u64);
+        let s1: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, 0u64);
+        transition s0 == |kernel|::NO_MEMORY && s1 == |kernel|::NO_MEMORY {
+            true -> blocks? finish_failed(gate, clock),
+            _ -> (2u64)
+        }
+    }
+
+    machine finish_failed(gate: @|kernel|::Gate, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        transition blocks? done(gate, clock) {
+            true -> (0u64),
+            _ -> (3u64)
+        }
+    }
+}
+
+public machine peer(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition |common|::is_ok(clock) {
+        true -> blocks? serve_done(gate, clock),
+        _ -> (1u64)
+    }
+
+    machine serve_done(gate: @|kernel|::Gate, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable srv: |server|::Server;
+        let ok: bool = |common|::open_control_server(gate, clock, @mutable srv);
+        transition ok {
+            true -> blocks? wait_done(gate, clock, @mutable srv),
+            _ -> (2u64)
+        }
+    }
+
+    machine wait_done(gate: @|kernel|::Gate, clock: u64, srv: @mutable |server|::Server) -> u64
+    reaches none blocks? terminates? {
+        let ev: |server|::Event = blocks? |common|::next_request(gate, clock, srv);
+        transition ev {
+            |server|::Event::Request { frame } -> blocks? check_and_reply(gate, srv, frame),
+            _ -> (3u64)
+        }
+    }
+
+    machine check_and_reply(
+        gate: @|kernel|::Gate,
+        srv: @mutable |server|::Server,
+        frame: |conn|::Frame
+    ) -> u64 reaches none blocks? terminates? {
+        transition frame.bytes == 4u64 && (frame.payload[0u64] & |common|::MASK_4) == |common|::MSG_DONE {
+            true -> blocks? reply_done(gate, srv),
+            _ -> (4u64)
+        }
+    }
+
+    machine reply_done(gate: @|kernel|::Gate, srv: @mutable |server|::Server) -> u64
+    reaches none blocks? terminates? {
+        mutable out: [u64; 8];
+        out[0u64] = |common|::MSG_DONE;
+        let st: u64 = blocks? |server|::reply_bytes(gate, srv, @out, 4u64);
+        transition st == 0u64 {
+            true -> (0u64),
+            _ -> (5u64)
+        }
+    }
+}
+
+machine done(gate: @|kernel|::Gate, clock: u64) -> bool
+reaches none blocks? terminates? {
+    let send_h: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let recv_h: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition |common|::is_ok(send_h) && |common|::is_ok(recv_h) {
+        true -> blocks? exchange_done(gate, clock, send_h, recv_h),
+        _ -> (false)
+    }
+
+    machine exchange_done(gate: @|kernel|::Gate, clock: u64, send_h: u64, recv_h: u64) -> bool
+    reaches none blocks? terminates? {
+        mutable p: |conn|::Peer;
+        let ok: bool = blocks? |common|::connect_pair(gate, clock, @mutable p, send_h, recv_h, 300u64);
+        transition ok {
+            true -> blocks? send_done(gate, clock, @mutable p),
+            _ -> (false)
+        }
+    }
+
+    machine send_done(gate: @|kernel|::Gate, clock: u64, p: @mutable |conn|::Peer) -> bool
+    reaches none blocks? terminates? {
+        mutable req: [u64; 8];
+        req[0u64] = |common|::MSG_DONE;
+        let reply: |call|::CallReply = blocks? |call|::exchange_bytes(gate, p, clock, @req, 4u64);
+        let ignored: u64 = blocks? |conn|::close(gate, p);
+        transition reply {
+            |call|::CallReply::Received { frame, notification } ->
+                (notification == 0u64 && frame.bytes == 4u64
+                    && (frame.payload[0u64] & |common|::MASK_4) == |common|::MSG_DONE),
+            _ -> (false)
+        }
+    }
+}
+
+public machine observer(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition |common|::is_ok(clock) {
+        true -> blocks? open_obs(gate, clock),
+        _ -> (1u64)
+    }
+
+    machine open_obs(gate: @|kernel|::Gate, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable srv: |server|::Server;
+        let ok: bool = |common|::open_control_server(gate, clock, @mutable srv);
+        transition ok {
+            true -> blocks? obs_rounds(gate, clock, @mutable srv, 0u64),
+            _ -> (2u64)
+        }
+    }
+
+    machine obs_rounds(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64
+    ) -> u64
+    requires round <= 2u64
+    reaches none blocks? terminates? {
+        transition round < 2u64 {
+            true -> blocks? wait_start(gate, clock, srv, round),
+            _ -> (0u64)
+        }
+    }
+
+    machine wait_start(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let ev: |server|::Event = blocks? |common|::next_request(gate, clock, srv);
+        transition ev {
+            |server|::Event::Request { frame } -> blocks? start_sample(gate, clock, srv, round, frame),
+            _ -> (3u64)
+        }
+    }
+
+    machine start_sample(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64,
+        frame: |conn|::Frame
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition frame.bytes == 8u64 {
+            true -> blocks? read_start(gate, clock, srv, round, frame.payload[0u64]),
+            _ -> (4u64)
+        }
+    }
+
+    machine read_start(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? reply_start(gate, clock, srv, round, value, deadline),
+            |time|::Tick::Failed { code } -> (5u64)
+        }
+    }
+
+    machine reply_start(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64,
+        start: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition !|time|::reached(start, deadline) {
+            true -> blocks? send_start(gate, clock, srv, round, start, deadline),
+            _ -> (6u64)
+        }
+    }
+
+    machine send_start(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64,
+        start: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        mutable out: [u64; 8];
+        out[0u64] = start;
+        let st: u64 = blocks? |server|::reply_bytes(gate, srv, @out, 8u64);
+        transition st == 0u64 {
+            true -> blocks? sample_until(gate, clock, srv, round, deadline, 0u64),
+            _ -> (7u64)
+        }
+    }
+
+    machine sample_until(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64,
+        deadline: u64,
+        samples: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_sample(gate, clock, srv, round, value, deadline, samples),
+            |time|::Tick::Failed { code } -> (8u64)
+        }
+    }
+
+    machine check_sample(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64,
+        now: u64,
+        deadline: u64,
+        samples: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition !|time|::reached(now, deadline) {
+            true -> blocks? sample_until(gate, clock, srv, round, deadline, inc_sat(samples)),
+            _ -> blocks? finish_round(gate, clock, srv, round, samples)
+        }
+    }
+
+    machine inc_sat(v: u64) -> u64 reaches none {
+        transition v < 0xffffffffffffffffu64 {
+            true -> (v + 1u64),
+            _ -> (v)
+        }
+    }
+
+    machine finish_round(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64,
+        samples: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition samples > 1u64 {
+            true -> blocks? wait_finish(gate, clock, srv, round, samples),
+            _ -> (9u64)
+        }
+    }
+
+    machine wait_finish(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64,
+        samples: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let ev: |server|::Event = blocks? |common|::next_request(gate, clock, srv);
+        transition ev {
+            |server|::Event::Request { frame } -> blocks? reply_samples(gate, clock, srv, round, samples, frame),
+            _ -> (10u64)
+        }
+    }
+
+    machine reply_samples(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64,
+        samples: u64,
+        frame: |conn|::Frame
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition frame.bytes == 6u64 && (frame.payload[0u64] & |common|::MASK_6) == |common|::MSG_FINISH {
+            true -> blocks? send_samples(gate, clock, srv, round, samples),
+            _ -> (11u64)
+        }
+    }
+
+    machine send_samples(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        srv: @mutable |server|::Server,
+        round: u64,
+        samples: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        mutable out: [u64; 8];
+        out[0u64] = samples;
+        let st: u64 = blocks? |server|::reply_bytes(gate, srv, @out, 8u64);
+        transition st == 0u64 {
+            true -> blocks? obs_rounds(gate, clock, srv, round + 1u64),
+            _ -> (12u64)
+        }
+    }
+}
+
+public machine unmapped(gate: @|kernel|::Gate) -> u64 reaches none {
+    let ignored: u64 = |kernel|::Kernel::display_probe(gate, 4u64, 0u64);
+    255u64
+}
