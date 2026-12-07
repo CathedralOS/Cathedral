@@ -1,0 +1,217 @@
+// Deadline completion, authority and retained-message integration probes.
+// Matches source-rs/distribution/lab/ipc/deadlines.rs.
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use lifetime.omg;
+
+const SENTINEL_WORD: u64 = 0xa5a5a5a5a5a5a5a5u64;
+const MSG_LATE: u64 = 0x000000006574616cu64; // "late" (4)
+const MSG_STOP: u64 = 0x00000000706f7473u64; // "stop" (4)
+const MASK_4: u64 = 0x00000000ffffffffu64;
+
+public machine receiver(gate: @|kernel|::Gate, revoke: u64) -> u64
+reaches none blocks? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    let input: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let output: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition clock < |kernel|::ERROR_BASE && input < |kernel|::ERROR_BASE
+        && output < |kernel|::ERROR_BASE {
+        true -> blocks? probe_addresses(gate, clock, input, output, revoke),
+        _ -> (1u64)
+    }
+
+    machine probe_addresses(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        input: u64,
+        output: u64,
+        revoke: u64
+    ) -> u64 reaches none blocks? {
+        let p0: u64 = blocks? |kernel|::Kernel::ipc_probe(gate, 2u64, input, 0u64);
+        let p1: u64 = blocks? |kernel|::Kernel::ipc_probe(gate, 2u64, input, 1u64);
+        let p2: u64 = blocks? |kernel|::Kernel::ipc_probe(gate, 2u64, input, 2u64);
+        let p3: u64 = blocks? |kernel|::Kernel::ipc_probe(gate, 2u64, input, 3u64);
+        transition p0 == |kernel|::BAD_ADDRESS && p1 == |kernel|::BAD_ADDRESS
+            && p2 == |kernel|::BAD_ADDRESS && p3 == |kernel|::BAD_ADDRESS {
+            true -> blocks? probe_timeouts(gate, clock, input, output, revoke),
+            _ -> (2u64)
+        }
+    }
+
+    machine probe_timeouts(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        input: u64,
+        output: u64,
+        revoke: u64
+    ) -> u64 reaches none blocks? {
+        mutable bytes: [u64; 8] = [
+            SENTINEL_WORD, SENTINEL_WORD, SENTINEL_WORD, SENTINEL_WORD,
+            SENTINEL_WORD, SENTINEL_WORD, SENTINEL_WORD, SENTINEL_WORD
+        ];
+        let r_denied: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, output, @mutable bytes, 0u64);
+        let r_bad: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, 0u64, @mutable bytes, 0u64);
+        let r_to0: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, input, @mutable bytes, 0u64);
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition r_denied == |kernel|::DENIED && r_bad == |kernel|::BAD_HANDLE
+            && r_to0 == |kernel|::TIMED_OUT {
+            true -> blocks? block_timeout(gate, input, output, revoke, @mutable bytes, tick),
+            _ -> (3u64)
+        }
+    }
+
+    machine block_timeout(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64,
+        revoke: u64,
+        bytes: @mutable [u64; 8],
+        tick: |time|::Tick
+    ) -> u64 reaches none blocks? {
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? do_block_timeout(gate, input, output, revoke, bytes, |time|::after(value, 3u64)),
+            |time|::Tick::Failed { code } -> (4u64)
+        }
+    }
+
+    machine do_block_timeout(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64,
+        revoke: u64,
+        bytes: @mutable [u64; 8],
+        deadline: u64
+    ) -> u64 reaches none blocks? {
+        // Both tasks are blocked here; a timer must retire only this pending receive.
+        let r_to1: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, input, bytes, deadline);
+        mutable late: [u64; 8];
+        late[0u64] = MSG_LATE;
+        let s_late: u64 = |kernel|::Kernel::send(gate, output, @late, 4u64);
+        blocks? |lifetime|::settle_receiver(gate, 0u64);
+        // No delayed completion wrote to the old destination.
+        let untouched: bool = all_sentinel(bytes);
+        // Queued reply must survive bad copyout.
+        let p_bad: u64 = blocks? |kernel|::Kernel::ipc_probe(gate, 2u64, input, 0u64);
+        // Ready beats expiry.
+        let r_len: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, input, bytes, 0u64);
+        transition r_to1 == |kernel|::TIMED_OUT && s_late == 4u64 && untouched
+            && p_bad == |kernel|::BAD_ADDRESS
+            && r_len == 4u64 && (bytes[0u64] & MASK_4) == MSG_LATE {
+            true -> blocks? finish_stop(gate, input, output, revoke, bytes),
+            _ -> (5u64)
+        }
+    }
+
+    machine all_sentinel(b: @[u64; 8]) -> bool reaches none {
+        b[0u64] == SENTINEL_WORD && b[1u64] == SENTINEL_WORD
+            && b[2u64] == SENTINEL_WORD && b[3u64] == SENTINEL_WORD
+            && b[4u64] == SENTINEL_WORD && b[5u64] == SENTINEL_WORD
+            && b[6u64] == SENTINEL_WORD && b[7u64] == SENTINEL_WORD
+    }
+
+    machine finish_stop(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64,
+        revoke: u64,
+        bytes: @mutable [u64; 8]
+    ) -> u64 reaches none blocks? {
+        mutable stop: [u64; 8];
+        stop[0u64] = MSG_STOP;
+        let s_stop: u64 = |kernel|::Kernel::send(gate, output, @stop, 4u64);
+        blocks? |lifetime|::settle_receiver(gate, 0u64);
+        let expected: u64 = expected_term(revoke);
+        let r_term: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, input, bytes, 0u64);
+        transition s_stop == 4u64 && r_term == expected {
+            true -> (0u64),
+            _ -> (6u64)
+        }
+    }
+
+    machine expected_term(revoke: u64) -> u64 reaches none {
+        transition revoke != 0u64 {
+            true -> (|kernel|::REVOKED),
+            _ -> (|kernel|::PEER_CLOSED)
+        }
+    }
+}
+
+public machine sender(gate: @|kernel|::Gate, revoke: u64) -> u64
+reaches none blocks? {
+    let output: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let revoker: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    let control: u64 = |kernel|::Kernel::bootstrap(gate, 2u64);
+    transition output < |kernel|::ERROR_BASE && revoker < |kernel|::ERROR_BASE
+        && control < |kernel|::ERROR_BASE {
+        true -> blocks? run_sender(gate, output, revoker, control, revoke),
+        _ -> (1u64)
+    }
+
+    machine run_sender(
+        gate: @|kernel|::Gate,
+        output: u64,
+        revoker: u64,
+        control: u64,
+        revoke: u64
+    ) -> u64 reaches none blocks? {
+        mutable buf: [u64; 8];
+        let r0: u64 = blocks? |kernel|::Kernel::receive(gate, control, @mutable buf);
+        mutable late: [u64; 8];
+        late[0u64] = MSG_LATE;
+        let s_late: u64 = |kernel|::Kernel::send(gate, output, @late, 4u64);
+        let r1: u64 = blocks? |kernel|::Kernel::receive(gate, control, @mutable buf);
+        transition r0 == 4u64 && s_late == 4u64 && r1 == 4u64 {
+            true -> blocks? maybe_revoke(gate, revoker, control, revoke),
+            _ -> (2u64)
+        }
+    }
+
+    machine maybe_revoke(
+        gate: @|kernel|::Gate,
+        revoker: u64,
+        control: u64,
+        revoke: u64
+    ) -> u64 reaches none blocks? {
+        transition revoke != 0u64 {
+            true -> blocks? do_revoke(gate, revoker, control),
+            _ -> (0u64)
+        }
+    }
+
+    machine do_revoke(gate: @|kernel|::Gate, revoker: u64, control: u64) -> u64
+    reaches none blocks? {
+        let rev_st: u64 = |kernel|::Kernel::ipc_revoke(gate, revoker);
+        mutable buf: [u64; 8];
+        let closed: u64 = blocks? |kernel|::Kernel::receive(gate, control, @mutable buf);
+        transition rev_st == 0u64 && closed == |kernel|::PEER_CLOSED {
+            true -> (0u64),
+            _ -> (3u64)
+        }
+    }
+}
+
+public machine denied(gate: @|kernel|::Gate) -> u64
+reaches none blocks? {
+    let input: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    transition input < |kernel|::ERROR_BASE {
+        true -> blocks? run_denied(gate, input),
+        _ -> (1u64)
+    }
+
+    machine run_denied(gate: @|kernel|::Gate, input: u64) -> u64
+    reaches none blocks? {
+        mutable handles: [u64; 48];
+        handles[0u64] = input;
+        handles[1u64] = input;
+        let w_st: u64 = blocks? |kernel|::Kernel::ipc_wait_many(gate, @handles, 2u64, 0u64);
+        mutable buf: [u64; 8];
+        let u_st: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, input, @mutable buf, 0u64);
+        let k_st: u64 = blocks? |kernel|::Kernel::keyboard_read_until(gate, 0u64);
+        let c_st: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable buf);
+        transition w_st == |kernel|::DENIED && u_st == |kernel|::DENIED
+            && k_st == |kernel|::DENIED && c_st == |kernel|::PEER_CLOSED {
+            true -> (0u64),
+            _ -> (2u64)
+        }
+    }
+}

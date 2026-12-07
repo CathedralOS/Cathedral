@@ -189,7 +189,7 @@ vanishes in the Omega port; small leaves stay plain files.
 | `../source/distribution/lab/display/` | Pure-Omega display smoke lab (test-pattern layout, client, direct service, and framebuffer probes) |
 | `distribution/lab/supervision/` | Userspace restart policy, persistent client and crashing echo service |
 | `distribution/lab/channels/` | [Ordinary parent/worker channels](distribution/lab/channels/README.md), endpoint transfer and reclamation |
-| `distribution/lab/ipc/` | Client, echo service and hostile IPC fixture roles in a standalone ELF |
+| `../source/distribution/lab/ipc/` | Pure-Omega client, echo service and hostile IPC fixture roles in a standalone ELF |
 | `distribution/lab/hello/` | Independently compiled `no_std` program exercising initialized data, BSS, yields and writes |
 | `kernel/arch/lib.rs`, `kernel/arch/isa/isa.rs` | Explicit interface and compile-time CPU selection; [machine boundary and ownership](kernel/arch/README.md) |
 | `kernel/arch/board/board.rs` | Actual board device selection; PC ATA/PS2/PIC/PIT and virt PL011/GICv2 adapters |

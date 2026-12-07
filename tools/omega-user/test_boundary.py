@@ -29,7 +29,7 @@ class BoundaryTests(unittest.TestCase):
         numbers = dict(re.findall(r'pub const (\w+): u64 = (\d+);', contract))
         assembly = (ABI / 'entry.S').read_text(encoding='utf-8')
         calls = re.findall(r'(?:mov eax, (\d+)|xor eax, eax)\s*// (\w+)[^\n]*\n', assembly)
-        self.assertEqual(len(calls), 115)  # source sites, including the shared-access macro
+        self.assertEqual(len(calls), 121)  # source sites, including the shared-access macro
         for number, name in calls:
             self.assertEqual(int(number or '0'), int(numbers[name]), name)
 
@@ -39,8 +39,8 @@ class BoundaryTests(unittest.TestCase):
         assembly = (ABI / 'entry.S').read_text(encoding='utf-8')
         table = re.findall(r'^    \.quad cathedral_(\w+)$', assembly, re.MULTILINE)
         self.assertEqual(['yield' if field == 'yield_now' else field for field in fields], table)
-        self.assertEqual(len(table), 92)
-        self.assertEqual(table[-2:], ['device_op', 'device_event_probe'])
+        self.assertEqual(len(table), 95)
+        self.assertEqual(table[-3:], ['ipc_revoke', 'ipc_receive_until', 'ipc_probe'])
 
 
 if __name__ == '__main__':

@@ -108,6 +108,9 @@ cathedral_kernel_gate:
     .quad cathedral_display_probe
     .quad cathedral_device_op
     .quad cathedral_device_event_probe
+    .quad cathedral_ipc_revoke
+    .quad cathedral_ipc_receive_until
+    .quad cathedral_ipc_probe
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1562,5 +1565,140 @@ cathedral_device_event_probe:
     int 0x80
     ret
 .Ldev_ev_invalid:
+    mov rax, -22
+    ret
+
+cathedral_ipc_revoke:
+    mov eax, 6                       // IPC_REVOKE
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    ret
+
+cathedral_ipc_receive_until:
+    mov r8, rdi                      // handle
+    mov r9, rdx                      // deadline
+    mov rdi, rsi                     // caller buffer [u64; 8]
+    stage_buffer
+    mov eax, 19                      // IPC_RECEIVE_UNTIL
+    mov rdi, r8
+    mov rsi, rsp
+    mov rdx, r9
+    int 0x80
+    finish_buffer 1
+
+// Fixed hostile raw IPC ABI probes without accepting arbitrary caller pointers:
+//   op 0 (IPC_SEND): mode 0 = (-1, 8), mode 1 = (0, 65)
+//   op 1 (IPC_RECEIVE): modes 0..=6 = (0,8), (-1,8), (0x800000000000,8),
+//     (0x8000208000,8), (rodata,8), (0x8000207ffc,8), (0,65)
+//   op 2 (IPC_RECEIVE_UNTIL, deadline 0): modes 0..=3 = 0, -1, rodata, 0x8000207fe0
+//   op 3 (IPC_RECEIVE short 2-byte stack buffer -> TOO_SMALL)
+cathedral_ipc_probe:
+    cmp rdi, 3
+    ja .Lipc_probe_invalid
+    mov r8, rsi                      // handle
+    mov r9, rdx                      // mode
+    test rdi, rdi
+    jz .Lipc_probe_send
+    cmp rdi, 1
+    je .Lipc_probe_recv
+    cmp rdi, 2
+    je .Lipc_probe_until
+    // op == 3: short 2-byte receive
+    push rbp
+    mov rbp, rsp
+    sub rsp, 128
+    and rsp, -64
+    mov rdi, r8
+    mov rsi, rsp
+    mov edx, 2
+    mov eax, 5                       // IPC_RECEIVE
+    int 0x80
+    mov rsp, rbp
+    pop rbp
+    ret
+.Lipc_probe_send:
+    cmp r9, 1
+    ja .Lipc_probe_invalid
+    mov rdi, r8
+    test r9, r9
+    jz .Lipc_probe_send_bad_addr
+    xor esi, esi
+    mov edx, 65
+    jmp .Lipc_probe_send_call
+.Lipc_probe_send_bad_addr:
+    mov rsi, -1
+    mov edx, 8
+.Lipc_probe_send_call:
+    mov eax, 4                       // IPC_SEND
+    int 0x80
+    ret
+.Lipc_probe_recv:
+    cmp r9, 6
+    ja .Lipc_probe_invalid
+    mov rdi, r8
+    mov edx, 8
+    test r9, r9
+    jz .Lipc_probe_recv_null
+    cmp r9, 1
+    je .Lipc_probe_recv_max
+    cmp r9, 2
+    je .Lipc_probe_recv_noncanon
+    cmp r9, 3
+    je .Lipc_probe_recv_guard
+    cmp r9, 4
+    je .Lipc_probe_recv_rodata
+    cmp r9, 5
+    je .Lipc_probe_recv_straddle
+    xor esi, esi
+    mov edx, 65
+    jmp .Lipc_probe_recv_call
+.Lipc_probe_recv_null:
+    xor esi, esi
+    jmp .Lipc_probe_recv_call
+.Lipc_probe_recv_max:
+    mov rsi, -1
+    jmp .Lipc_probe_recv_call
+.Lipc_probe_recv_noncanon:
+    movabs rsi, 0x0000800000000000
+    jmp .Lipc_probe_recv_call
+.Lipc_probe_recv_guard:
+    movabs rsi, 0x0000008000208000
+    jmp .Lipc_probe_recv_call
+.Lipc_probe_recv_rodata:
+    lea rsi, [rip + cathedral_kernel_gate]
+    jmp .Lipc_probe_recv_call
+.Lipc_probe_recv_straddle:
+    movabs rsi, 0x0000008000207ffc
+.Lipc_probe_recv_call:
+    mov eax, 5                       // IPC_RECEIVE
+    int 0x80
+    ret
+.Lipc_probe_until:
+    cmp r9, 3
+    ja .Lipc_probe_invalid
+    mov rdi, r8
+    xor edx, edx
+    test r9, r9
+    jz .Lipc_probe_until_null
+    cmp r9, 1
+    je .Lipc_probe_until_max
+    cmp r9, 2
+    je .Lipc_probe_until_rodata
+    movabs rsi, 0x0000008000207fe0
+    jmp .Lipc_probe_until_call
+.Lipc_probe_until_null:
+    xor esi, esi
+    jmp .Lipc_probe_until_call
+.Lipc_probe_until_max:
+    mov rsi, -1
+    jmp .Lipc_probe_until_call
+.Lipc_probe_until_rodata:
+    lea rsi, [rip + cathedral_kernel_gate]
+.Lipc_probe_until_call:
+    mov eax, 19                      // IPC_RECEIVE_UNTIL
+    int 0x80
+    ret
+.Lipc_probe_invalid:
     mov rax, -22
     ret
