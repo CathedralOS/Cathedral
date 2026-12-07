@@ -185,9 +185,8 @@ vanishes in the Omega port; small leaves stay plain files.
 | `platform/services/display/` | Separately compiled userspace provider for linear framebuffer drawing |
 | `platform/services/input/` | Userspace PS/2 configuration, keyboard/mouse decoding and IPC event delivery |
 | `distribution/matrix/contracts/` | Shared stock matrix wire contracts used by remaining Rust crates; the stock matrix and matrix world library live in [source/distribution/matrix/](../source/distribution/matrix/README.md) and [source/platform/libraries/matrix/world/](../source/platform/libraries/matrix/world/README.md) |
-| `distribution/libraries/boot-scene/` | Retained test-pattern drawing client shared by the display lab |
 | `kernel/core/ipc/link.rs` | Boot-approved peer graph without lifecycle rights |
-| `distribution/lab/display/` | Test-pattern layout, display client and restart policy |
+| `../source/distribution/lab/display/` | Pure-Omega display smoke lab (test-pattern layout, client, direct service, and framebuffer probes) |
 | `distribution/lab/supervision/` | Userspace restart policy, persistent client and crashing echo service |
 | `distribution/lab/channels/` | [Ordinary parent/worker channels](distribution/lab/channels/README.md), endpoint transfer and reclamation |
 | `distribution/lab/ipc/` | Client, echo service and hostile IPC fixture roles in a standalone ELF |

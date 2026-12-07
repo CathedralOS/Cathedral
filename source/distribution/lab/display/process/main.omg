@@ -1,0 +1,42 @@
+// Distribution-owned test pattern, recovery policy, and framebuffer probe dispatch.
+// Matches source-rs/distribution/lab/display/main.rs.
+use {runtime}/entry.omg;
+use {runtime}/kernel.omg;
+use client.omg;
+use probes.omg;
+use service.omg;
+use supervisor.omg;
+
+public DisplayLabProvider satisfies |entry|::Program {
+    machine run(gate: @|kernel|::Gate, role: u64, generation: u64) -> u64
+    reaches none blocks? terminates? {
+        transition role == 9u64 || role == 0xffffffffffffffffu64 {
+            true -> blocks? |service|::run(gate, role, generation),
+            _ -> blocks? run_unprivileged(gate, role)
+        }
+    }
+}
+
+machine run_unprivileged(gate: @|kernel|::Gate, role: u64) -> u64
+reaches none blocks? terminates? {
+    mutable info: [u64; 6];
+    let denied: u64 = |kernel|::Kernel::display_info(gate, @mutable info);
+    transition denied == |kernel|::DENIED {
+        true -> blocks? dispatch(gate, role),
+        _ -> (200u64)
+    }
+
+    machine dispatch(gate: @|kernel|::Gate, role: u64) -> u64
+    reaches none blocks? terminates? {
+        transition role {
+            0u64 -> blocks? |supervisor|::run(gate),
+            1u64 -> blocks? |client|::run(gate),
+            2u64 -> blocks? |probes|::observer(gate),
+            3u64 -> |probes|::unmapped(gate),
+            4u64 -> blocks? |probes|::owner(gate),
+            5u64 -> blocks? |probes|::failed_admission(gate),
+            6u64 -> blocks? |probes|::peer(gate),
+            _ -> (254u64)
+        }
+    }
+}

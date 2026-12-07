@@ -1,0 +1,414 @@
+// Two provider incarnations, with retained shared coordination and observer work.
+// Matches source-rs/distribution/lab/display/supervisor.rs.
+use {runtime}/connection/call.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+use common.omg;
+
+data SupState {
+    clock: u64;
+    launch: u64;
+    client: |conn|::Peer;
+    observer: |conn|::Peer;
+    has_stale: bool;
+    stale_ticket: u64;
+}
+
+public machine run(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    let launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    let c_send: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let c_recv: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    let o_send: u64 = |kernel|::Kernel::bootstrap(gate, 2u64);
+    let o_recv: u64 = |kernel|::Kernel::bootstrap(gate, 3u64);
+    transition |common|::is_ok(clock) && |common|::is_ok(launch)
+        && |common|::is_ok(c_send) && |common|::is_ok(c_recv)
+        && |common|::is_ok(o_send) && |common|::is_ok(o_recv) {
+        true -> blocks? connect_peers(gate, clock, launch, c_send, c_recv, o_send, o_recv),
+        _ -> (1u64)
+    }
+
+    machine connect_peers(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        launch: u64,
+        c_send: u64,
+        c_recv: u64,
+        o_send: u64,
+        o_recv: u64
+    ) -> u64 reaches none blocks? terminates? {
+        mutable state: SupState;
+        state.clock = clock;
+        state.launch = launch;
+        let ok_c: bool = blocks? |common|::connect_pair(gate, clock, @mutable state.client, c_send, c_recv, 300u64);
+        let ok_o: bool = blocks? |common|::connect_pair(gate, clock, @mutable state.observer, o_send, o_recv, 300u64);
+        transition ok_c && ok_o {
+            true -> blocks? ready(gate, @mutable state),
+            _ -> (2u64)
+        }
+    }
+
+    machine ready(gate: @|kernel|::Gate, state: @mutable SupState) -> u64
+    reaches none blocks? terminates? {
+        let msg: [u8; 45] = "Cathedral display: shared coordination ready\n";
+        let wrote: bool = |common|::write_marker(gate, @msg[..]);
+        transition wrote {
+            true -> blocks? run_rounds(gate, state, 0u64),
+            _ -> (3u64)
+        }
+    }
+
+    machine run_rounds(gate: @|kernel|::Gate, state: @mutable SupState, round: u64) -> u64
+    requires round <= 2u64
+    reaches none blocks? terminates? {
+        transition round < 2u64 {
+            true -> blocks? run_one_round(gate, state, round),
+            _ -> blocks? stop_client(gate, state)
+        }
+    }
+
+    machine run_one_round(gate: @|kernel|::Gate, state: @mutable SupState, round: u64) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, state.launch, round);
+        transition |common|::is_ok(child) {
+            true -> blocks? check_stale(gate, state, round, child),
+            _ -> (4u64)
+        }
+    }
+
+    machine check_stale(gate: @|kernel|::Gate, state: @mutable SupState, round: u64, child: u64) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition state.has_stale {
+            true -> blocks? probe_stale(gate, state, round, child),
+            _ -> blocks? begin_observer(gate, state, round, child)
+        }
+    }
+
+    machine probe_stale(gate: @|kernel|::Gate, state: @mutable SupState, round: u64, child: u64) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let st: u64 = blocks? |kernel|::Kernel::task_cancel(gate, state.stale_ticket);
+        transition st == |kernel|::BAD_HANDLE {
+            true -> blocks? begin_observer(gate, state, round, child),
+            _ -> (5u64)
+        }
+    }
+
+    machine begin_observer(gate: @|kernel|::Gate, state: @mutable SupState, round: u64, child: u64) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, state.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? notify_observer(gate, state, round, child, |time|::after(value, 200u64)),
+            |time|::Tick::Failed { code } -> (6u64)
+        }
+    }
+
+    machine notify_observer(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        mutable req: [u64; 8];
+        req[0u64] = deadline;
+        let reply: |call|::CallReply = blocks? |call|::exchange_bytes(gate, @mutable state.observer, state.clock, @req, 8u64);
+        transition reply {
+            |call|::CallReply::Received { frame, notification } -> blocks? check_observer_start(gate, state, round, child, deadline, frame, notification),
+            _ -> (7u64)
+        }
+    }
+
+    machine check_observer_start(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        deadline: u64,
+        frame: |conn|::Frame,
+        notification: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition notification == 0u64 && frame.bytes == 8u64 && !|time|::reached(frame.payload[0u64], deadline) {
+            true -> blocks? drive_client(gate, state, round, child, deadline),
+            _ -> (8u64)
+        }
+    }
+
+    machine drive_client(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        mutable req: [u64; 8];
+        req[0u64] = child;
+        let reply: |call|::CallReply = blocks? |call|::exchange_bytes(gate, @mutable state.client, state.clock, @req, 8u64);
+        transition reply {
+            |call|::CallReply::Received { frame, notification } -> blocks? check_client_reply(gate, state, round, child, deadline, frame, notification),
+            _ -> (9u64)
+        }
+    }
+
+    machine check_client_reply(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        deadline: u64,
+        frame: |conn|::Frame,
+        notification: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition notification == 0u64 && frame.bytes == 1u64 && (frame.payload[0u64] & 0xffu64) == round {
+            true -> blocks? collect_child(gate, state, round, child, deadline),
+            _ -> (10u64)
+        }
+    }
+
+    machine collect_child(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition round == 0u64 {
+            true -> blocks? wait_fault(gate, state, round, child, deadline),
+            _ -> blocks? cancel_and_wait(gate, state, round, child, deadline)
+        }
+    }
+
+    machine wait_fault(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        mutable outcome: [u64; 5];
+        let st: u64 = blocks? |kernel|::Kernel::task_wait_until(gate, child, @mutable outcome, deadline);
+        transition st == 0u64 && outcome[0u64] == 1u64 && outcome[1u64] == 6u64 {
+            true -> blocks? check_deadline(gate, state, round, child, deadline),
+            _ -> (11u64)
+        }
+    }
+
+    machine cancel_and_wait(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let cancel_st: u64 = blocks? |kernel|::Kernel::task_cancel(gate, child);
+        transition cancel_st == 0u64 {
+            true -> blocks? wait_cancelled(gate, state, round, child, deadline),
+            _ -> (12u64)
+        }
+    }
+
+    machine wait_cancelled(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let ex: |task|::Exit = blocks? |task|::wait(gate, child);
+        transition ex {
+            |task|::Exit::Cancelled -> blocks? check_deadline(gate, state, round, child, deadline),
+            _ -> (13u64)
+        }
+    }
+
+    machine check_deadline(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, state.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? verify_before_deadline(gate, state, round, child, value, deadline),
+            |time|::Tick::Failed { code } -> (14u64)
+        }
+    }
+
+    machine verify_before_deadline(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        now: u64,
+        deadline: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition !|time|::reached(now, deadline) {
+            true -> blocks? finish_observer(gate, state, round, child),
+            _ -> (15u64)
+        }
+    }
+
+    machine finish_observer(gate: @|kernel|::Gate, state: @mutable SupState, round: u64, child: u64) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        mutable req: [u64; 8];
+        req[0u64] = |common|::MSG_FINISH;
+        let reply: |call|::CallReply = blocks? |call|::exchange_bytes(gate, @mutable state.observer, state.clock, @req, 6u64);
+        transition reply {
+            |call|::CallReply::Received { frame, notification } -> blocks? check_observer_finish(gate, state, round, child, frame, notification),
+            _ -> (16u64)
+        }
+    }
+
+    machine check_observer_finish(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        round: u64,
+        child: u64,
+        frame: |conn|::Frame,
+        notification: u64
+    ) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        transition notification == 0u64 && frame.bytes == 8u64 && frame.payload[0u64] > 1u64 {
+            true -> blocks? next_round(gate, state, round, child),
+            _ -> (17u64)
+        }
+    }
+
+    machine next_round(gate: @|kernel|::Gate, state: @mutable SupState, round: u64, child: u64) -> u64
+    requires round < 2u64
+    reaches none blocks? terminates? {
+        state.has_stale = true;
+        state.stale_ticket = child;
+        blocks? run_rounds(gate, state, round + 1u64)
+    }
+
+    machine stop_client(gate: @|kernel|::Gate, state: @mutable SupState) -> u64
+    reaches none blocks? terminates? {
+        mutable req: [u64; 8];
+        req[0u64] = |common|::MSG_STOP;
+        let reply: |call|::CallReply = blocks? |call|::exchange_bytes(gate, @mutable state.client, state.clock, @req, 4u64);
+        transition reply {
+            |call|::CallReply::Received { frame, notification } -> blocks? check_stopped(gate, state, frame, notification),
+            _ -> (18u64)
+        }
+    }
+
+    machine check_stopped(
+        gate: @|kernel|::Gate,
+        state: @mutable SupState,
+        frame: |conn|::Frame,
+        notification: u64
+    ) -> u64 reaches none blocks? terminates? {
+        transition notification == 0u64 && frame.bytes == 7u64
+            && (frame.payload[0u64] & |common|::MASK_7) == |common|::MSG_STOPPED {
+            true -> blocks? retire_and_reclaim(gate, state),
+            _ -> (19u64)
+        }
+    }
+
+    machine retire_and_reclaim(gate: @|kernel|::Gate, state: @mutable SupState) -> u64
+    reaches none blocks? terminates? {
+        let ig0: u64 = blocks? |conn|::close(gate, @mutable state.client);
+        let ig1: u64 = blocks? |conn|::close(gate, @mutable state.observer);
+        let reclaimed: bool = blocks? await_reclamation(gate, state.clock);
+        transition reclaimed {
+            true -> finish_log(gate),
+            _ -> (20u64)
+        }
+    }
+
+    machine finish_log(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 49] = "Cathedral display: shared coordination reclaimed\n";
+        transition |common|::write_marker(gate, @msg[..]) {
+            true -> (0u64),
+            _ -> (21u64)
+        }
+    }
+}
+
+machine await_reclamation(gate: @|kernel|::Gate, clock: u64) -> bool
+reaches none blocks? terminates? {
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? poll_zero(gate, clock, |time|::after(value, 100u64)),
+        |time|::Tick::Failed { code } -> (false)
+    }
+
+    machine poll_zero(gate: @|kernel|::Gate, clock: u64, deadline: u64) -> bool
+    reaches none blocks? terminates? {
+        mutable res: [u64; 8];
+        mutable notif: [u64; 8];
+        let r_st: u64 = |kernel|::Kernel::resource_budget(gate, @mutable res);
+        let n_st: u64 = |kernel|::Kernel::notification_budget(gate, @mutable notif);
+        transition r_st == 0u64 && n_st == 0u64 {
+            true -> blocks? check_used(gate, clock, deadline, @res, @notif),
+            _ -> (false)
+        }
+    }
+
+    machine check_used(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        deadline: u64,
+        res: @[u64; 8],
+        notif: @[u64; 8]
+    ) -> bool reaches none blocks? terminates? {
+        transition res[3u64] == 0u64 && res[4u64] == 0u64 && res[5u64] == 0u64
+            && notif[1u64] == 0u64 && notif[3u64] == 0u64 {
+            true -> (true),
+            _ -> blocks? check_timeout(gate, clock, deadline)
+        }
+    }
+
+    machine check_timeout(gate: @|kernel|::Gate, clock: u64, deadline: u64) -> bool
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? maybe_yield(gate, clock, value, deadline),
+            |time|::Tick::Failed { code } -> (false)
+        }
+    }
+
+    machine maybe_yield(gate: @|kernel|::Gate, clock: u64, now: u64, deadline: u64) -> bool
+    reaches none blocks? terminates? {
+        transition !|time|::reached(now, deadline) {
+            true -> blocks? do_yield(gate, clock, deadline),
+            _ -> (false)
+        }
+    }
+
+    machine do_yield(gate: @|kernel|::Gate, clock: u64, deadline: u64) -> bool
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? poll_zero(gate, clock, deadline)
+    }
+}

@@ -102,6 +102,10 @@ cathedral_kernel_gate:
     .quad cathedral_ipc_wait_many
     .quad cathedral_physical_budget_probe
     .quad cathedral_task_reserve_probe
+    .quad cathedral_task_spawn
+    .quad cathedral_task_port
+    .quad cathedral_task_wait_until
+    .quad cathedral_display_probe
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1339,5 +1343,152 @@ cathedral_task_reserve_probe:
     int 0x80
     ret
 .Lres_probe_invalid:
+    mov rax, -22
+    ret
+
+cathedral_task_spawn:
+    mov eax, 8                       // TASK_SPAWN
+    xor edx, edx
+    int 0x80
+    ret
+
+cathedral_task_port:
+    mov eax, 10                      // TASK_PORT
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    ret
+
+// The kernel writes the 40-byte exit record; copy all 5 words back to caller.
+cathedral_task_wait_until:
+    push rbp
+    mov rbp, rsp
+    push r12
+    sub rsp, 128
+    and rsp, -64
+    mov r8, rdi                      // child
+    mov r12, rsi                     // caller outcome [u64; 5]
+    mov r9, rdx                      // deadline
+    mov qword ptr [rsp], 0
+    mov qword ptr [rsp + 8], 0
+    mov qword ptr [rsp + 16], 0
+    mov qword ptr [rsp + 24], 0
+    mov qword ptr [rsp + 32], 0
+    mov eax, 14                      // TASK_WAIT_UNTIL
+    mov rdi, r8
+    mov rsi, rsp
+    mov rdx, r9
+    int 0x80
+    mov rsi, rsp
+    mov rdi, r12
+    mov ecx, 5
+    rep movsq
+    mov r12, qword ptr [rbp - 8]
+    mov rsp, rbp
+    pop rbp
+    ret
+
+// Fixed hostile display/framebuffer probes for display-lab without accepting
+// arbitrary caller pointers:
+//   0: DISPLAY_INFO/WRITE bad-address and short-buffer checks (returns 0 on pass)
+//   1: deliberate NX probe jumping to framebuffer::USER_ADDRESS (0x8010000000)
+//   2: deliberate lower guard-page read at USER_ADDRESS - 4096, then ud2
+//   3: deliberate upper guard-page read at USER_ADDRESS + arg, then ud2
+//   4: deliberate unmapped framebuffer read at USER_ADDRESS, then ud2
+//   5: deliberate invalid-opcode fault (ud2)
+cathedral_display_probe:
+    cmp rdi, 5
+    ja .Ldisp_probe_invalid
+    test rdi, rdi
+    jz .Ldisp_probe_syscalls
+    cmp rdi, 1
+    je .Ldisp_probe_nx
+    cmp rdi, 2
+    je .Ldisp_probe_low_guard
+    cmp rdi, 3
+    je .Ldisp_probe_high_guard
+    cmp rdi, 4
+    je .Ldisp_probe_unmapped
+    ud2
+.Ldisp_probe_syscalls:
+    xor edi, edi
+    mov esi, 48
+    xor edx, edx
+    mov eax, 16                      // DISPLAY_INFO
+    int 0x80
+    cmp rax, -14
+    jne .Ldisp_probe_fail1
+    mov rdi, -1
+    mov esi, 48
+    xor edx, edx
+    mov eax, 16                      // DISPLAY_INFO
+    int 0x80
+    cmp rax, -14
+    jne .Ldisp_probe_fail2
+    lea rdi, [rip + cathedral_kernel_gate]
+    mov esi, 48
+    xor edx, edx
+    mov eax, 16                      // DISPLAY_INFO
+    int 0x80
+    cmp rax, -14
+    jne .Ldisp_probe_fail3
+    movabs rdi, 0x0000008010000000
+    mov esi, 48
+    xor edx, edx
+    mov eax, 16                      // DISPLAY_INFO
+    int 0x80
+    cmp rax, -14
+    jne .Ldisp_probe_fail4
+    xor edi, edi
+    mov esi, 47
+    xor edx, edx
+    mov eax, 16                      // DISPLAY_INFO
+    int 0x80
+    cmp rax, -22
+    jne .Ldisp_probe_fail5
+    movabs rdi, 0x0000008010000000
+    mov esi, 4
+    xor edx, edx
+    xor eax, eax                     // WRITE
+    int 0x80
+    cmp rax, -14
+    jne .Ldisp_probe_fail6
+    xor eax, eax
+    ret
+.Ldisp_probe_fail1:
+    mov eax, 1
+    ret
+.Ldisp_probe_fail2:
+    mov eax, 2
+    ret
+.Ldisp_probe_fail3:
+    mov eax, 3
+    ret
+.Ldisp_probe_fail4:
+    mov eax, 4
+    ret
+.Ldisp_probe_fail5:
+    mov eax, 5
+    ret
+.Ldisp_probe_fail6:
+    mov eax, 6
+    ret
+.Ldisp_probe_nx:
+    movabs rax, 0x0000008010000000
+    jmp rax
+.Ldisp_probe_low_guard:
+    movabs rax, 0x000000800ffff000
+    mov rax, qword ptr [rax]
+    ud2
+.Ldisp_probe_high_guard:
+    movabs rax, 0x0000008010000000
+    add rax, rsi
+    mov rax, qword ptr [rax]
+    ud2
+.Ldisp_probe_unmapped:
+    movabs rax, 0x0000008010000000
+    mov rax, qword ptr [rax]
+    ud2
+.Ldisp_probe_invalid:
     mov rax, -22
     ret
