@@ -15,7 +15,7 @@ decisions live in the linked queue rather than being copied here.
 | Private pages, sealing and accepted readers | [Page contract](../../../source-rs/kernel/contracts/memory.rs), [runtime wrappers](../../../source-rs/platform/libraries/user-runtime/memory/memory.rs) | Multi-reader delegation, revocable live borrows, or GPU fences |
 | Bounded retained scenes and connection-scoped drawing | [Two-client compositor experiment](../../../source/distribution/lab/compositor/README.md) | Cross-process Matrix delegation, protected output, general resource lifetimes, or tear-free display |
 | Separate host/child processes with root-resolved clips and no ancestor pixel buffers | [Persistent session experiment](../../../source/distribution/lab/compositor/SESSION.md) | Arbitrary Matrix graphs/effects, cache residency, general delegation, or GPU output |
-| Flattened leaves versus ancestor copies | [Rendering investigation](../../../source-rs/distribution/lab/rendering/README.md) | Nested Matrix IPC, arbitrary effects, alpha blending, or GPU speed |
+| Flattened leaves versus ancestor copies | [Rendering investigation](../../../source/distribution/lab/rendering/README.md) | Nested Matrix IPC, arbitrary effects, alpha blending, or GPU speed |
 | Checked row spans and native stores | Same investigation's host tests and QEMU bounds probe | Sub-page native isolation or proof-carrying admission |
 | Handle and peer lifetime failures | [Memory fixture](../../../source-rs/distribution/lab/memory/main.rs) | Persistent principal accounting, cache eviction, or async resource loads |
 

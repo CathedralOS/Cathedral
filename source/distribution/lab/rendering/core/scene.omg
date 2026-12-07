@@ -1,0 +1,634 @@
+// Resolve parent-relative placement and clipping into leaf references, without pixel buffers.
+// Mirrors source-rs/distribution/lab/rendering/scene.rs.
+use {omega}/language/core/nat.omg;
+use error.omg;
+
+public const MAX_NODES: u64 = 12u64;
+public const LEAVES: u64 = 4u64;
+
+public data Rect [copy] {
+    x: u64;
+    y: u64;
+    width: u64;
+    height: u64;
+}
+
+public data Node [copy] {
+    has_parent: bool;
+    parent: u64;
+    rect: Rect;
+    has_source: bool;
+    source: u64;
+}
+
+public data Draw [copy] {
+    target: Rect;
+    source_x: u64;
+    source_y: u64;
+    source_width: u64;
+    source_height: u64;
+}
+
+public data DrawSlot [copy] {
+    present: bool;
+    draw: Draw;
+}
+
+public data Plan [copy] {
+    draws: [DrawSlot; 4];
+    width: u64;
+    height: u64;
+    visited: u64;
+}
+
+public data PlanResult [copy] {
+    case Ok(plan: Plan);
+    case Err(error: |error|::Error);
+}
+
+public data FixtureResult [copy] {
+    case Ok(nodes: [Node; 12], count: u64);
+    case Err(error: |error|::Error);
+}
+
+data EndResult [copy] {
+    case Ok(right: u64, bottom: u64);
+    case Err(error: |error|::Error);
+}
+
+data RectResult [copy] {
+    case Ok(rect: Rect);
+    case Err(error: |error|::Error);
+}
+
+data Origin [copy] {
+    x: u64;
+    y: u64;
+}
+
+public machine rect_empty() -> Rect reaches none {
+    Rect { x: 0u64, y: 0u64, width: 0u64, height: 0u64 }
+}
+
+public machine rect_eq(a: Rect, b: Rect) -> bool reaches none {
+    a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height
+}
+
+public machine rect_bytes(r: Rect) -> |error|::U64Result reaches none {
+    transition |error|::checked_mul(r.width, r.height) {
+        |error|::OptU64::Some { value as pixels } -> scale_four(pixels),
+        _ -> (|error|::U64Result::Err { error: |error|::Error::Geometry })
+    }
+    machine scale_four(pixels: u64) -> |error|::U64Result reaches none {
+        transition |error|::checked_mul(pixels, 4u64) {
+            |error|::OptU64::Some { value } -> (|error|::U64Result::Ok { value: value }),
+            _ -> (|error|::U64Result::Err { error: |error|::Error::Geometry })
+        }
+    }
+}
+
+machine rect_end(r: Rect) -> EndResult reaches none {
+    let rx: |error|::OptU64 = |error|::checked_add(r.x, r.width);
+    let ry: |error|::OptU64 = |error|::checked_add(r.y, r.height);
+    transition rx {
+        |error|::OptU64::Some { value as right } -> finish(right, ry),
+        _ -> (EndResult::Err { error: |error|::Error::Geometry })
+    }
+    machine finish(right: u64, ry: |error|::OptU64) -> EndResult reaches none {
+        transition ry {
+            |error|::OptU64::Some { value as bottom } -> (EndResult::Ok { right: right, bottom: bottom }),
+            _ -> (EndResult::Err { error: |error|::Error::Geometry })
+        }
+    }
+}
+
+machine max_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a >= b { true -> a, _ -> b }
+}
+
+machine min_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a <= b { true -> a, _ -> b }
+}
+
+machine sat_sub(a: u64, b: u64) -> u64 reaches none {
+    transition a >= b { true -> (a - b), _ -> 0u64 }
+}
+
+machine rect_intersect(a: Rect, b: Rect) -> RectResult reaches none {
+    transition rect_end(a) {
+        EndResult::Ok { right, bottom } -> with_second(a, b, right, bottom),
+        EndResult::Err { error } -> (RectResult::Err { error: error })
+    }
+    machine with_second(a: Rect, b: Rect, right: u64, bottom: u64) -> RectResult reaches none {
+        transition rect_end(b) {
+            EndResult::Ok { right as oright, bottom as obottom } -> compute(a, b, right, bottom, oright, obottom),
+            EndResult::Err { error } -> (RectResult::Err { error: error })
+        }
+    }
+    machine compute(a: Rect, b: Rect, right: u64, bottom: u64, oright: u64, obottom: u64) -> RectResult reaches none {
+        let x: u64 = max_u64(a.x, b.x);
+        let y: u64 = max_u64(a.y, b.y);
+        let w: u64 = sat_sub(min_u64(right, oright), x);
+        let h: u64 = sat_sub(min_u64(bottom, obottom), y);
+        RectResult::Ok { rect: Rect { x: x, y: y, width: w, height: h } }
+    }
+}
+
+public machine node_empty() -> Node reaches none {
+    Node {
+        has_parent: false,
+        parent: 0u64,
+        rect: rect_empty(),
+        has_source: false,
+        source: 0u64,
+    }
+}
+
+machine plan_empty(width: u64, height: u64, visited: u64) -> Plan reaches none {
+    let empty_draw: Draw = Draw {
+        target: rect_empty(),
+        source_x: 0u64,
+        source_y: 0u64,
+        source_width: 0u64,
+        source_height: 0u64,
+    };
+    let slot: DrawSlot = DrawSlot { present: false, draw: empty_draw };
+    Plan {
+        draws: [slot, slot, slot, slot],
+        width: width,
+        height: height,
+        visited: visited,
+    }
+}
+
+public machine resolve(nodes: @[Node], width: u64, height: u64) -> PlanResult reaches none {
+    transition nodes.length == 0u64 || nodes.length > MAX_NODES || width == 0u64 || height == 0u64 {
+        true -> (PlanResult::Err { error: |error|::Error::Geometry }),
+        _ -> check_size(nodes, width, height)
+    }
+
+    machine check_size(nodes: @[Node], width: u64, height: u64) -> PlanResult
+    requires nodes.length >= 1u64 && nodes.length <= MAX_NODES && width > 0u64 && height > 0u64
+    reaches none {
+        let frame_rect: Rect = Rect { x: 0u64, y: 0u64, width: width, height: height };
+        transition rect_bytes(frame_rect) {
+            |error|::U64Result::Ok { value as _ } -> start_walk(nodes, width, height),
+            |error|::U64Result::Err { error } -> (PlanResult::Err { error: error })
+        }
+    }
+
+    machine start_walk(nodes: @[Node], width: u64, height: u64) -> PlanResult
+    requires nodes.length >= 1u64 && nodes.length <= MAX_NODES && width > 0u64 && height > 0u64
+    reaches none {
+        mutable origins: [Origin; 12];
+        mutable clips: [Rect; 12];
+        mutable plan: Plan = plan_empty(width, height, nodes.length);
+        walk(nodes, width, height, 0u64, @mutable origins, @mutable clips, @mutable plan)
+    }
+
+    machine walk(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index <= nodes.length
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        transition index < nodes.length {
+            true -> step(nodes, width, height, index, origins, clips, plan),
+            _ -> (PlanResult::Ok { plan: $plan })
+        }
+    }
+
+    machine step(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        let node: Node = nodes[index];
+        transition index == 0u64 {
+            true -> step_root(nodes, width, height, node, origins, clips, plan),
+            _ -> step_child(nodes, width, height, index, node, origins, clips, plan)
+        }
+    }
+
+    machine step_root(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        node: Node,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length >= 1u64 && nodes.length <= MAX_NODES
+    terminates by nodes.length -> |nat|::Nat::Descending
+    reaches none {
+        transition node.has_parent || node.has_source {
+            true -> (PlanResult::Err { error: |error|::Error::Geometry }),
+            _ -> place(
+                nodes,
+                width,
+                height,
+                0u64,
+                node,
+                Origin { x: 0u64, y: 0u64 },
+                Rect { x: 0u64, y: 0u64, width: width, height: height },
+                origins,
+                clips,
+                plan
+            )
+        }
+    }
+
+    machine step_child(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        node: Node,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index > 0u64 && index < nodes.length
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        transition node.has_parent && node.parent < index {
+            true -> check_parent(nodes, width, height, index, node, node.parent, origins, clips, plan),
+            _ -> (PlanResult::Err { error: |error|::Error::Geometry })
+        }
+    }
+
+    machine check_parent(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        node: Node,
+        parent: u64,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length && parent < index
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        transition nodes[parent].has_source {
+            true -> (PlanResult::Err { error: |error|::Error::Geometry }),
+            _ -> place(
+                nodes,
+                width,
+                height,
+                index,
+                node,
+                origins[parent],
+                clips[parent],
+                origins,
+                clips,
+                plan
+            )
+        }
+    }
+
+    machine place(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        node: Node,
+        origin: Origin,
+        clip: Rect,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        let wx: |error|::OptU64 = |error|::checked_add(origin.x, node.rect.x);
+        let wy: |error|::OptU64 = |error|::checked_add(origin.y, node.rect.y);
+        transition wx {
+            |error|::OptU64::Some { value as x } -> with_wy(nodes, width, height, index, node, x, wy, clip, origins, clips, plan),
+            _ -> (PlanResult::Err { error: |error|::Error::Geometry })
+        }
+    }
+
+    machine with_wy(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        node: Node,
+        wx: u64,
+        wy: |error|::OptU64,
+        clip: Rect,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        transition wy {
+            |error|::OptU64::Some { value as y } -> check_world(
+                nodes,
+                width,
+                height,
+                index,
+                node,
+                Rect { x: wx, y: y, width: node.rect.width, height: node.rect.height },
+                clip,
+                origins,
+                clips,
+                plan
+            ),
+            _ -> (PlanResult::Err { error: |error|::Error::Geometry })
+        }
+    }
+
+    machine check_world(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        node: Node,
+        world: Rect,
+        clip: Rect,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        transition rect_end(world) {
+            EndResult::Ok { right as _, bottom as _ } -> clip_world(nodes, width, height, index, node, world, clip, origins, clips, plan),
+            EndResult::Err { error } -> (PlanResult::Err { error: error })
+        }
+    }
+
+    machine clip_world(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        node: Node,
+        world: Rect,
+        clip: Rect,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        origins[index] = Origin { x: world.x, y: world.y };
+        transition rect_intersect(world, clip) {
+            RectResult::Ok { rect as clipped } -> store_and_source(nodes, width, height, index, node, world, clipped, origins, clips, plan),
+            RectResult::Err { error } -> (PlanResult::Err { error: error })
+        }
+    }
+
+    machine store_and_source(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        node: Node,
+        world: Rect,
+        target: Rect,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        clips[index] = target;
+        transition node.has_source {
+            true -> record_source(nodes, width, height, index, node.source, world, target, origins, clips, plan),
+            _ -> walk(nodes, width, height, index + 1u64, origins, clips, plan)
+        }
+    }
+
+    machine record_source(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        source: u64,
+        world: Rect,
+        target: Rect,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        transition source < LEAVES {
+            true -> check_duplicate(nodes, width, height, index, source, world, target, origins, clips, plan),
+            _ -> (PlanResult::Err { error: |error|::Error::Geometry })
+        }
+    }
+
+    machine check_duplicate(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        source: u64,
+        world: Rect,
+        target: Rect,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length && source < LEAVES
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        transition plan.draws[source].present {
+            true -> (PlanResult::Err { error: |error|::Error::Geometry }),
+            _ -> check_overlap_and_commit(nodes, width, height, index, source, world, target, origins, clips, plan)
+        }
+    }
+
+    machine check_overlap_and_commit(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        source: u64,
+        world: Rect,
+        target: Rect,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length && source < LEAVES
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        transition check_overlaps(@plan.draws, target, 0u64) {
+            |error|::UnitResult::Ok -> commit_draw(nodes, width, height, index, source, world, target, origins, clips, plan),
+            |error|::UnitResult::Err { error } -> (PlanResult::Err { error: error })
+        }
+    }
+
+    machine check_overlaps(draws: @[DrawSlot; 4], target: Rect, other: u64) -> |error|::UnitResult
+    requires other <= LEAVES
+    terminates by LEAVES - other -> |nat|::Nat::Descending
+    reaches none {
+        transition other < LEAVES {
+            true -> check_one_overlap(draws, target, other),
+            _ -> (|error|::UnitResult::Ok)
+        }
+    }
+
+    machine check_one_overlap(draws: @[DrawSlot; 4], target: Rect, other: u64) -> |error|::UnitResult
+    requires other < LEAVES
+    terminates by LEAVES - other -> |nat|::Nat::Descending
+    reaches none {
+        let slot: DrawSlot = draws[other];
+        transition slot.present {
+            true -> test_intersect(draws, target, other, slot.draw.target),
+            _ -> check_overlaps(draws, target, other + 1u64)
+        }
+    }
+
+    machine test_intersect(draws: @[DrawSlot; 4], target: Rect, other: u64, other_rect: Rect) -> |error|::UnitResult
+    requires other < LEAVES
+    terminates by LEAVES - other -> |nat|::Nat::Descending
+    reaches none {
+        transition rect_intersect(target, other_rect) {
+            RectResult::Ok { rect as ov } -> check_ov(draws, target, other, ov),
+            RectResult::Err { error } -> (|error|::UnitResult::Err { error: error })
+        }
+    }
+
+    machine check_ov(draws: @[DrawSlot; 4], target: Rect, other: u64, ov: Rect) -> |error|::UnitResult
+    requires other < LEAVES
+    terminates by LEAVES - other -> |nat|::Nat::Descending
+    reaches none {
+        transition ov.width != 0u64 && ov.height != 0u64 {
+            true -> (|error|::UnitResult::Err { error: |error|::Error::Overlap }),
+            _ -> check_overlaps(draws, target, other + 1u64)
+        }
+    }
+
+    machine commit_draw(
+        nodes: @[Node],
+        width: u64,
+        height: u64,
+        index: u64,
+        source: u64,
+        world: Rect,
+        target: Rect,
+        origins: @mutable [Origin; 12],
+        clips: @mutable [Rect; 12],
+        plan: @mutable Plan
+    ) -> PlanResult
+    requires nodes.length <= MAX_NODES && index < nodes.length && source < LEAVES
+    terminates by nodes.length - index -> |nat|::Nat::Descending
+    reaches none {
+        // target is world intersected with clip, so target.x >= world.x and target.y >= world.y.
+        let sx: u64 = sat_sub(target.x, world.x);
+        let sy: u64 = sat_sub(target.y, world.y);
+        plan.draws[source] = DrawSlot {
+            present: true,
+            draw: Draw {
+                target: target,
+                source_x: sx,
+                source_y: sy,
+                source_width: world.width,
+                source_height: world.height,
+            },
+        };
+        walk(nodes, width, height, index + 1u64, origins, clips, plan)
+    }
+}
+
+// Four quadrants under a chain of full-frame containers. Depth counts the
+// ancestor buffers a naive implementation would allocate, including root.
+public machine fixture(width: u64, height: u64, depth: u64) -> FixtureResult reaches none {
+    transition depth < 1u64 || depth > MAX_NODES - LEAVES || width < 2u64 || height < 2u64 {
+        true -> (FixtureResult::Err { error: |error|::Error::Geometry }),
+        _ -> build_fixture(width, height, depth)
+    }
+
+    machine build_fixture(width: u64, height: u64, depth: u64) -> FixtureResult
+    requires depth >= 1u64 && depth <= 8u64 && width >= 2u64 && height >= 2u64
+    reaches none {
+        mutable nodes: [Node; 12];
+        fill_ancestors(@mutable nodes, width, height, depth, 0u64);
+        fill_leaves(@mutable nodes, width, height, depth, 0u64);
+        FixtureResult::Ok { nodes: nodes, count: depth + LEAVES }
+    }
+
+    machine fill_ancestors(nodes: @mutable [Node; 12], width: u64, height: u64, depth: u64, index: u64)
+    requires depth >= 1u64 && depth <= 8u64 && index <= depth
+    terminates by depth - index -> |nat|::Nat::Descending
+    reaches none {
+        transition index < depth {
+            true -> write_ancestor(nodes, width, height, depth, index),
+            _ -> {}
+        }
+    }
+
+    machine write_ancestor(nodes: @mutable [Node; 12], width: u64, height: u64, depth: u64, index: u64)
+    requires depth >= 1u64 && depth <= 8u64 && index < depth
+    terminates by depth - index -> |nat|::Nat::Descending
+    reaches none {
+        let has_p: bool = index > 0u64;
+        let p: u64 = match has_p { true -> index - 1u64, _ -> 0u64 };
+        nodes[index] = Node {
+            has_parent: has_p,
+            parent: p,
+            rect: Rect { x: 0u64, y: 0u64, width: width, height: height },
+            has_source: false,
+            source: 0u64,
+        };
+        fill_ancestors(nodes, width, height, depth, index + 1u64);
+    }
+
+    machine fill_leaves(nodes: @mutable [Node; 12], width: u64, height: u64, depth: u64, source: u64)
+    requires depth >= 1u64 && depth <= 8u64 && source <= LEAVES
+    terminates by LEAVES - source -> |nat|::Nat::Descending
+    reaches none {
+        transition source < LEAVES {
+            true -> write_leaf(nodes, width, height, depth, source),
+            _ -> {}
+        }
+    }
+
+    machine write_leaf(nodes: @mutable [Node; 12], width: u64, height: u64, depth: u64, source: u64)
+    requires depth >= 1u64 && depth <= 8u64 && source < LEAVES
+    terminates by LEAVES - source -> |nat|::Nat::Descending
+    reaches none {
+        let half_w: u64 = width / 2u64;
+        let half_h: u64 = height / 2u64;
+        let x: u64 = match (source & 1u64) == 0u64 { true -> 0u64, _ -> half_w };
+        let w: u64 = match (source & 1u64) == 0u64 { true -> half_w, _ -> width - half_w };
+        let y: u64 = match source < 2u64 { true -> 0u64, _ -> half_h };
+        let h: u64 = match source < 2u64 { true -> half_h, _ -> height - half_h };
+        nodes[depth + source] = Node {
+            has_parent: true,
+            parent: depth - 1u64,
+            rect: Rect { x: x, y: y, width: w, height: h },
+            has_source: true,
+            source: source,
+        };
+        fill_leaves(nodes, width, height, depth, source + 1u64);
+    }
+}

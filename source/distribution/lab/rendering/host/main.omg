@@ -1,0 +1,248 @@
+// Native scalar rendering comparison and unit-test CLI.
+// Mirrors source-rs/distribution/lab/rendering/bench/main.rs plus --test/--verify.
+use {omega}/language/core/nat.omg;
+use {omega}/language/core/process_authority.omg as proc_auth;
+use {omega}/language/core/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/stderr.omg as stderr;
+use {system}/time_host.omg as time_host;
+use {system}/virtual_memory.omg as vm;
+use measure.omg;
+use tests.omg;
+
+machine write_u64(value: u64)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    mutable buf: [u8; 24];
+    transition value == 0u64 {
+        true -> write_zero(),
+        _ -> format(value, @mutable buf, 24u64)
+    }
+    machine write_zero() reaches |proc_auth|::StandardOutput {
+        |console|::Console::write("0");
+    }
+    machine format(v: u64, buf: @mutable [u8; 24], pos: u64)
+    requires pos <= 24u64
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition v > 0u64 && pos > 0u64 {
+            true -> step(v, buf, pos),
+            _ -> emit(buf, pos)
+        }
+    }
+    machine step(v: u64, buf: @mutable [u8; 24], pos: u64)
+    requires pos > 0u64 && pos <= 24u64
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let next_pos: u64 = pos - 1u64;
+        buf[next_pos] = ((v % 10u64) + 48u64) as u8;
+        format(v / 10u64, buf, next_pos);
+    }
+    machine emit(buf: @[u8; 24], pos: u64)
+    requires pos <= 24u64
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write(@buf[pos..24]);
+    }
+}
+
+machine write_row(width: u64, height: u64, depth: u64, strategy: |measure|::Strategy, cost: |measure|::Cost, median_us: u64)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    write_u64(width);
+    |console|::Console::write(",");
+    write_u64(height);
+    |console|::Console::write(",");
+    write_u64(depth);
+    |console|::Console::write(",");
+    |console|::Console::write(|measure|::strategy_name(strategy));
+    |console|::Console::write(",");
+    write_u64(cost.reserved);
+    |console|::Console::write(",");
+    write_u64(cost.padding);
+    |console|::Console::write(",");
+    write_u64(cost.zeroed);
+    |console|::Console::write(",");
+    write_u64(cost.rendered);
+    |console|::Console::write(",");
+    write_u64(cost.copied);
+    |console|::Console::write(",");
+    write_u64(cost.allocations);
+    |console|::Console::write(",");
+    write_u64(cost.nodes);
+    |console|::Console::write(",");
+    write_u64(median_us);
+    |console|::Console::write_line("");
+}
+
+machine run_case(width: u64, height: u64, depth: u64, strategy: |measure|::Strategy) -> bool
+requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
+reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput
+terminates?
+crashes? Trap crashes? Abort {
+    let m: |measure|::MeasureOutcome = |measure|::measure(width, height, depth, strategy);
+    transition m.ok {
+        true -> emit(width, height, depth, strategy, m.cost, m.median_us),
+        _ -> false
+    }
+    machine emit(width: u64, height: u64, depth: u64, strategy: |measure|::Strategy, cost: |measure|::Cost, median_us: u64) -> bool
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        write_row(width, height, depth, strategy, cost, median_us);
+        true
+    }
+}
+
+machine run_depth(width: u64, height: u64, depth: u64) -> bool
+requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
+reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput
+terminates?
+crashes? Trap crashes? Abort {
+    run_case(width, height, depth, |measure|::Strategy::Rows)
+        && run_case(width, height, depth, |measure|::Strategy::CopyTree)
+        && run_case(width, height, depth, |measure|::Strategy::FlatPacked)
+        && run_case(width, height, depth, |measure|::Strategy::FlatPages)
+}
+
+machine run_size(width: u64, height: u64) -> bool
+requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64
+reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput
+terminates?
+crashes? Trap crashes? Abort {
+    run_depth(width, height, 1u64)
+        && run_depth(width, height, 4u64)
+        && run_depth(width, height, 8u64)
+}
+
+machine run_benchmark() -> bool
+reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput
+terminates?
+crashes? Trap crashes? Abort {
+    |console|::Console::write_line(
+        "width,height,depth,strategy,reserved_bytes,padding_bytes,zeroed_bytes,rendered_bytes,copied_bytes,allocations,metadata_nodes,median_us"
+    );
+    run_size(64u64, 16u64)
+        && run_size(1920u64, 1080u64)
+        && run_size(1919u64, 1079u64)
+}
+
+machine contains_token(hay: @[u8], needle: @[u8]) -> bool
+requires hay.length <= 4096u64 && needle.length <= 64u64
+reaches none {
+    transition needle.length == 0u64 || needle.length > hay.length {
+        true -> false,
+        _ -> scan(hay, needle, 0u64, (hay.length - needle.length) + 1u64)
+    }
+
+    machine scan(hay: @[u8], needle: @[u8], pos: u64, count: u64) -> bool
+    requires hay.length <= 4096u64 && needle.length > 0u64 && needle.length <= 64u64 && needle.length <= hay.length && count > 0u64 && count - 1u64 <= hay.length - needle.length && pos <= count
+    terminates by count - pos -> |nat|::Nat::Descending
+    reaches none {
+        transition pos < count {
+            true -> check_at(hay, needle, pos, count),
+            _ -> false
+        }
+    }
+
+    machine check_at(hay: @[u8], needle: @[u8], pos: u64, count: u64) -> bool
+    requires hay.length <= 4096u64 && needle.length > 0u64 && needle.length <= 64u64 && needle.length <= hay.length && count > 0u64 && count - 1u64 <= hay.length - needle.length && pos < count
+    terminates by count - pos -> |nat|::Nat::Descending
+    reaches none {
+        transition pos <= hay.length - needle.length {
+            true -> try_eq(hay, needle, pos, count),
+            _ -> false
+        }
+        machine try_eq(hay: @[u8], needle: @[u8], pos: u64, count: u64) -> bool
+        requires hay.length <= 4096u64 && needle.length > 0u64 && needle.length <= 64u64 && needle.length <= hay.length && count > 0u64 && count - 1u64 <= hay.length - needle.length && pos < count && pos <= hay.length - needle.length
+        terminates by count - pos -> |nat|::Nat::Descending
+        reaches none {
+            transition eq_at(hay, needle, pos, 0u64) {
+                true -> true,
+                _ -> scan(hay, needle, pos + 1u64, count)
+            }
+        }
+    }
+
+    machine eq_at(hay: @[u8], needle: @[u8], pos: u64, i: u64) -> bool
+    requires hay.length <= 4096u64 && needle.length <= 64u64 && needle.length <= hay.length && pos <= hay.length - needle.length && i <= needle.length
+    terminates by needle.length - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < needle.length {
+            true -> step(hay, needle, pos, i),
+            _ -> true
+        }
+        machine step(hay: @[u8], needle: @[u8], pos: u64, i: u64) -> bool
+        requires hay.length <= 4096u64 && needle.length <= 64u64 && needle.length <= hay.length && pos <= hay.length - needle.length && i < needle.length
+        terminates by needle.length - i -> |nat|::Nat::Descending
+        reaches none {
+            transition hay[pos + i] == needle[i] {
+                true -> eq_at(hay, needle, pos, i + 1u64),
+                _ -> false
+            }
+        }
+    }
+}
+
+public machine entry_start()
+reaches
+    |vm|::OsPageMemory,
+    |time_host|::TimeHost,
+    |proc_auth|::ProcessArguments,
+    |proc_auth|::StandardOutput,
+    |proc_auth|::StandardError,
+    |proc_exit|::ProcessExit
+terminates?
+crashes? Trap crashes? Abort {
+    mutable raw: [u8; 4096];
+    let len: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    let cmd: @[u8] = @raw[0..len];
+    let want_help: bool = contains_token(cmd, "--help") || contains_token(cmd, " -h");
+    let want_test: bool = contains_token(cmd, "--test") || contains_token(cmd, "--verify");
+    transition {
+        want_help -> print_help(),
+        want_test -> run_tests(),
+        _ -> run_bench()
+    }
+
+    machine print_help()
+    reaches |proc_auth|::StandardOutput, |proc_exit|::ProcessExit {
+        |console|::Console::write_line("Usage: cathedral_rendering_bench [--test | --verify | --help]");
+        |console|::Console::write_line("  (default)  Run all 36 scalar rendering benchmark rows and emit CSV.");
+        |console|::Console::write_line("  --test     Run all rendering core and benchmark accounting unit tests.");
+        |proc_exit|::ProcessExit::exit_process(0i32);
+    }
+
+    machine run_tests()
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput, |proc_auth|::StandardError, |proc_exit|::ProcessExit
+    crashes? Trap crashes? Abort {
+        transition |tests|::run_all() {
+            true -> pass_tests(),
+            _ -> fail_tests()
+        }
+        machine pass_tests() reaches |proc_auth|::StandardOutput, |proc_exit|::ProcessExit {
+            |console|::Console::write_line("PASS: all 7 rendering unit and accounting tests passed");
+            |proc_exit|::ProcessExit::exit_process(0i32);
+        }
+        machine fail_tests() reaches |proc_auth|::StandardError, |proc_exit|::ProcessExit {
+            |stderr|::ErrorConsole::write_line("FAIL: rendering unit tests failed");
+            |proc_exit|::ProcessExit::exit_process(1i32);
+        }
+    }
+
+    machine run_bench()
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput, |proc_auth|::StandardError, |proc_exit|::ProcessExit
+    terminates?
+    crashes? Trap crashes? Abort {
+        transition run_benchmark() {
+            true -> ok_bench(),
+            _ -> fail_bench()
+        }
+        machine ok_bench() reaches |proc_exit|::ProcessExit {
+            |proc_exit|::ProcessExit::exit_process(0i32);
+        }
+        machine fail_bench() reaches |proc_auth|::StandardError, |proc_exit|::ProcessExit {
+            |stderr|::ErrorConsole::write_line("FAIL: rendering benchmark failed verification");
+            |proc_exit|::ProcessExit::exit_process(1i32);
+        }
+    }
+}

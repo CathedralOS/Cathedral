@@ -1,0 +1,544 @@
+// Actual page-backed scalar rendering and a deliberate hardware boundary probe.
+// Mirrors source-rs/distribution/lab/rendering/guest/guest.rs.
+use {omega}/language/core/nat.omg;
+use {kernel_contracts}/memory.omg as mem_contracts;
+use {rendering}/error.omg as err;
+use {rendering}/pixels.omg as pixels;
+use {rendering}/scene.omg as scene;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use bounds.omg;
+
+machine write_marker(gate: @|kernel|::Gate, text: @[u8]) -> bool
+requires text.length <= 256u64
+reaches none {
+    mutable buf: [u8; 256];
+    copy(text, @mutable buf, 0u64);
+    |kernel|::Kernel::write_bytes(gate, @buf, text.length) == text.length
+
+    machine copy(src: @[u8], dst: @mutable [u8; 256], i: u64)
+    requires src.length <= 256u64 && i <= src.length
+    terminates by src.length - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < src.length {
+            true -> step(src, dst, i),
+            _ -> {}
+        }
+        machine step(src: @[u8], dst: @mutable [u8; 256], i: u64)
+        requires src.length <= 256u64 && i < src.length
+        terminates by src.length - i -> |nat|::Nat::Descending
+        reaches none {
+            dst[i] = src[i];
+            copy(src, dst, i + 1u64);
+        }
+    }
+}
+
+machine signal_ready(gate: @|kernel|::Gate, index: u64) -> bool reaches none {
+    let port: u64 = |kernel|::Kernel::task_port(gate, index);
+    transition port < |kernel|::ERROR_BASE {
+        true -> connect(gate, port),
+        _ -> false
+    }
+
+    machine connect(gate: @|kernel|::Gate, port: u64) -> bool reaches none {
+        let first: u64 = |kernel|::Kernel::task_connect(gate, port);
+        transition first < |kernel|::ERROR_BASE {
+            true -> send_go(gate, first),
+            _ -> false
+        }
+    }
+
+    machine send_go(gate: @|kernel|::Gate, first: u64) -> bool reaches none {
+        let sender: u64 = |kernel|::Kernel::bootstrap(gate, first);
+        transition sender < |kernel|::ERROR_BASE {
+            true -> do_send(gate, sender),
+            _ -> false
+        }
+    }
+
+    machine do_send(gate: @|kernel|::Gate, sender: u64) -> bool reaches none {
+        mutable zeros: [u64; 8];
+        |kernel|::Kernel::send(gate, sender, @zeros, 8u64) == 8u64
+    }
+}
+
+public machine supervise(gate: @|kernel|::Gate) -> u64
+reaches none blocks? {
+    let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    let l1: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
+    transition l0 < |kernel|::ERROR_BASE && l1 < |kernel|::ERROR_BASE {
+        true -> blocks? spawn_peers(gate, l0, l1),
+        _ -> (1u64)
+    }
+
+    machine spawn_peers(gate: @|kernel|::Gate, l0: u64, l1: u64) -> u64
+    reaches none blocks? {
+        let producer: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l0, 0u64);
+        let consumer: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l1, 0u64);
+        transition producer < |kernel|::ERROR_BASE && consumer < |kernel|::ERROR_BASE {
+            true -> blocks? start_and_wait(gate, producer, consumer),
+            _ -> (2u64)
+        }
+    }
+
+    machine start_and_wait(gate: @|kernel|::Gate, producer: u64, consumer: u64) -> u64
+    reaches none blocks? {
+        // Both peers must be admitted before a link can be connected or a page offered.
+        let s0: bool = signal_ready(gate, 0u64);
+        let s1: bool = signal_ready(gate, 1u64);
+        let p_exit: |task|::Exit = blocks? |task|::wait(gate, producer);
+        let c_exit: |task|::Exit = blocks? |task|::wait(gate, consumer);
+        let p_ok: bool = match p_exit { |task|::Exit::Returned { status } -> status == 0u64, _ -> false };
+        let c_ok: bool = match c_exit { |task|::Exit::Returned { status } -> status == 0u64, _ -> false };
+        transition s0 && s1 && p_ok && c_ok {
+            true -> blocks? run_guard_probe(gate),
+            _ -> (3u64)
+        }
+    }
+
+    machine run_guard_probe(gate: @|kernel|::Gate) -> u64
+    reaches none blocks? {
+        let l2: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
+        transition l2 < |kernel|::ERROR_BASE {
+            true -> blocks? spawn_guard(gate, l2),
+            _ -> (4u64)
+        }
+    }
+
+    machine spawn_guard(gate: @|kernel|::Gate, l2: u64) -> u64
+    reaches none blocks? {
+        let guard: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l2, 0u64);
+        transition guard < |kernel|::ERROR_BASE {
+            true -> blocks? check_guard_fault(gate, guard),
+            _ -> (5u64)
+        }
+    }
+
+    machine check_guard_fault(gate: @|kernel|::Gate, guard: u64) -> u64
+    reaches none blocks? {
+        let exit: |task|::Exit = blocks? |task|::wait(gate, guard);
+        // All earlier allocations were released: the fixture reuses region slot zero.
+        let expected_addr: u64 = |mem_contracts|::slot_address(0u64) + 4096u64;
+        let fault_ok: bool = match exit {
+            |task|::Exit::Fault { vector, error, address, instruction as _ } ->
+                vector == 14u64 && (error & 31u64) == 6u64 && address == expected_addr,
+            _ -> false
+        };
+        transition fault_ok {
+            true -> emit_pass(gate),
+            _ -> (6u64)
+        }
+    }
+
+    machine emit_pass(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 115] = "Cathedral: rendering rows and shared leaves agree; same-page native escape observed; page boundary fault contained\n";
+        transition write_marker(gate, @msg[..]) {
+            true -> (0u64),
+            _ -> (7u64)
+        }
+    }
+}
+
+machine ready(gate: @|kernel|::Gate) -> bool
+reaches none blocks? {
+    let h: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    transition h < |kernel|::ERROR_BASE {
+        true -> blocks? wait_go(gate, h),
+        _ -> false
+    }
+    machine wait_go(gate: @|kernel|::Gate, h: u64) -> bool reaches none blocks? {
+        mutable buf: [u64; 8];
+        blocks? |kernel|::Kernel::receive(gate, h, @mutable buf) == 8u64
+    }
+}
+
+public machine produce(gate: @|kernel|::Gate) -> u64
+reaches none blocks? {
+    let is_ready: bool = blocks? ready(gate);
+    let link: u64 = |kernel|::Kernel::link_handle(gate, 0u64);
+    transition is_ready && link < |kernel|::ERROR_BASE {
+        true -> blocks? connect_link(gate, link),
+        _ -> (1u64)
+    }
+
+    machine connect_link(gate: @|kernel|::Gate, link: u64) -> u64
+    reaches none blocks? {
+        let first: u64 = |kernel|::Kernel::link_connect(gate, link);
+        transition first < |kernel|::ERROR_BASE {
+            true -> blocks? open_eps(gate, link, first),
+            _ -> (2u64)
+        }
+    }
+
+    machine open_eps(gate: @|kernel|::Gate, link: u64, first: u64) -> u64
+    requires first < |kernel|::ERROR_BASE
+    reaches none blocks? {
+        let send_ep: u64 = |kernel|::Kernel::bootstrap(gate, first);
+        let recv_ep: u64 = |kernel|::Kernel::bootstrap(gate, first + 1u64);
+        transition send_ep < |kernel|::ERROR_BASE && recv_ep < |kernel|::ERROR_BASE {
+            true -> blocks? build_leaves(gate, link, send_ep, recv_ep),
+            _ -> (3u64)
+        }
+    }
+
+    machine build_leaves(gate: @|kernel|::Gate, link: u64, send_ep: u64, recv_ep: u64) -> u64
+    reaches none blocks? {
+        transition |scene|::fixture(64u64, 16u64, 4u64) {
+            |scene|::FixtureResult::Ok { nodes, count as _ } ->
+                blocks? alloc_and_seal(gate, link, send_ep, recv_ep, @nodes),
+            _ -> (4u64)
+        }
+    }
+
+    machine alloc_and_seal(
+        gate: @|kernel|::Gate,
+        link: u64,
+        send_ep: u64,
+        recv_ep: u64,
+        nodes: @[|scene|::Node; 12]
+    ) -> u64
+    reaches none blocks? {
+        mutable handles: [u64; 4];
+        let ok: bool = blocks? seal_loop(gate, link, nodes, @mutable handles, 0u64);
+        transition ok {
+            true -> blocks? offer_and_release(gate, send_ep, recv_ep, @handles),
+            _ -> (5u64)
+        }
+    }
+
+    machine seal_loop(
+        gate: @|kernel|::Gate,
+        link: u64,
+        nodes: @[|scene|::Node; 12],
+        handles: @mutable [u64; 4],
+        i: u64
+    ) -> bool
+    requires i <= 4u64
+    terminates by 4u64 - i -> |nat|::Nat::Descending
+    reaches none blocks? {
+        transition i < 4u64 {
+            true -> blocks? seal_one(gate, link, nodes, handles, i),
+            _ -> true
+        }
+    }
+
+    machine seal_one(
+        gate: @|kernel|::Gate,
+        link: u64,
+        nodes: @[|scene|::Node; 12],
+        handles: @mutable [u64; 4],
+        i: u64
+    ) -> bool
+    requires i < 4u64
+    terminates by 4u64 - i -> |nat|::Nat::Descending
+    reaches none blocks? {
+        let h: u64 = blocks? |kernel|::Kernel::memory_allocate_raw(gate, 1u64);
+        transition h < |kernel|::ERROR_BASE {
+            true -> blocks? fill_and_seal(gate, link, nodes, handles, i, h),
+            _ -> false
+        }
+    }
+
+    machine fill_and_seal(
+        gate: @|kernel|::Gate,
+        link: u64,
+        nodes: @[|scene|::Node; 12],
+        handles: @mutable [u64; 4],
+        i: u64,
+        h: u64
+    ) -> bool
+    requires i < 4u64
+    terminates by 4u64 - i -> |nat|::Nat::Descending
+    reaches none blocks? {
+        let rect: |scene|::Rect = nodes[4u64 + i].rect;
+        transition rect.width <= 64u64 {
+            true -> blocks? do_fill_and_seal(gate, link, nodes, handles, i, h, rect),
+            _ -> false
+        }
+    }
+
+    machine do_fill_and_seal(
+        gate: @|kernel|::Gate,
+        link: u64,
+        nodes: @[|scene|::Node; 12],
+        handles: @mutable [u64; 4],
+        i: u64,
+        h: u64,
+        rect: |scene|::Rect
+    ) -> bool
+    requires i < 4u64 && rect.width <= 64u64
+    terminates by 4u64 - i -> |nat|::Nat::Descending
+    reaches none blocks? {
+        mutable page_buf: [u8; 4096];
+        let rendered: bool = match |pixels|::leaf(@mutable page_buf[0..1024], rect, rect.width * 4u64) {
+            |err|::U64Result::Ok { value } -> value == 1024u64,
+            _ -> false
+        };
+        let wrote: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, @page_buf, 1024u64);
+        let sealed: u64 = blocks? |kernel|::Kernel::legacy_shared_seal(gate, h, link);
+        handles[i] = h;
+        transition rendered && wrote == 0u64 && sealed < |kernel|::ERROR_BASE {
+            true -> blocks? seal_loop(gate, link, nodes, handles, i + 1u64),
+            _ -> false
+        }
+    }
+
+    machine offer_and_release(
+        gate: @|kernel|::Gate,
+        send_ep: u64,
+        recv_ep: u64,
+        handles: @[u64; 4]
+    ) -> u64
+    reaches none blocks? {
+        mutable offer: [u64; 8];
+        offer[0u64] = handles[0u64];
+        offer[1u64] = handles[1u64];
+        offer[2u64] = handles[2u64];
+        offer[3u64] = handles[3u64];
+        let sent: u64 = |kernel|::Kernel::send(gate, send_ep, @offer, 32u64);
+        mutable completion: [u64; 8];
+        let got: u64 = blocks? |kernel|::Kernel::receive(gate, recv_ep, @mutable completion);
+        let r0: u64 = blocks? |kernel|::Kernel::memory_release(gate, handles[0u64]);
+        let r1: u64 = blocks? |kernel|::Kernel::memory_release(gate, handles[1u64]);
+        let r2: u64 = blocks? |kernel|::Kernel::memory_release(gate, handles[2u64]);
+        let r3: u64 = blocks? |kernel|::Kernel::memory_release(gate, handles[3u64]);
+        let ok: bool = sent == 32u64 && got == 8u64 && completion[0u64] == 4096u64
+            && r0 < |kernel|::ERROR_BASE && r1 < |kernel|::ERROR_BASE
+            && r2 < |kernel|::ERROR_BASE && r3 < |kernel|::ERROR_BASE;
+        transition ok {
+            true -> (0u64),
+            _ -> (6u64)
+        }
+    }
+}
+
+machine read_leaf_1024(gate: @|kernel|::Gate, handle: u64, out: @mutable [u8; 1024]) -> bool
+reaches none {
+    mutable tmp: [u8; 2048];
+    let r: u64 = |kernel|::Kernel::legacy_shared_read_bytes(gate, handle, 0u64, @mutable tmp, 1024u64);
+    transition r == 0u64 {
+        true -> copy_out(@tmp, out, 0u64),
+        _ -> false
+    }
+    machine copy_out(src: @[u8; 2048], dst: @mutable [u8; 1024], i: u64) -> bool
+    requires i <= 1024u64
+    terminates by 1024u64 - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < 1024u64 {
+            true -> step(src, dst, i),
+            _ -> true
+        }
+        machine step(src: @[u8; 2048], dst: @mutable [u8; 1024], i: u64) -> bool
+        requires i < 1024u64
+        terminates by 1024u64 - i -> |nat|::Nat::Descending
+        reaches none {
+            dst[i] = src[i];
+            copy_out(src, dst, i + 1u64)
+        }
+    }
+}
+
+machine read_page_4096_out(gate: @|kernel|::Gate, handle: u64, out: @mutable [u8; 4096]) -> bool
+reaches none {
+    mutable half: [u8; 2048];
+    let r0: u64 = |kernel|::Kernel::legacy_shared_read_bytes(gate, handle, 0u64, @mutable half, 2048u64);
+    transition r0 == 0u64 {
+        true -> copy_first(gate, handle, @half, out),
+        _ -> false
+    }
+
+    machine copy_first(gate: @|kernel|::Gate, handle: u64, half: @[u8; 2048], out: @mutable [u8; 4096]) -> bool
+    reaches none {
+        copy_2048(half, out, 0u64, 0u64);
+        mutable half2: [u8; 2048];
+        let r1: u64 = |kernel|::Kernel::legacy_shared_read_bytes(gate, handle, 2048u64, @mutable half2, 2048u64);
+        transition r1 == 0u64 {
+            true -> copy_second(@half2, out),
+            _ -> false
+        }
+    }
+
+    machine copy_second(half2: @[u8; 2048], out: @mutable [u8; 4096]) -> bool reaches none {
+        copy_2048(half2, out, 2048u64, 0u64);
+        true
+    }
+
+    machine copy_2048(src: @[u8; 2048], dst: @mutable [u8; 4096], base: u64, i: u64)
+    requires base <= 2048u64 && i <= 2048u64
+    terminates by 2048u64 - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < 2048u64 {
+            true -> step(src, dst, base, i),
+            _ -> {}
+        }
+        machine step(src: @[u8; 2048], dst: @mutable [u8; 4096], base: u64, i: u64)
+        requires base <= 2048u64 && i < 2048u64
+        terminates by 2048u64 - i -> |nat|::Nat::Descending
+        reaches none {
+            dst[base + i] = src[i];
+            copy_2048(src, dst, base, i + 1u64);
+        }
+    }
+}
+
+public machine compose(gate: @|kernel|::Gate) -> u64
+reaches none blocks? {
+    let is_ready: bool = blocks? ready(gate);
+    let rows_ok: bool = blocks? |bounds|::rows(gate);
+    let link: u64 = |kernel|::Kernel::link_handle(gate, 0u64);
+    transition is_ready && rows_ok && link < |kernel|::ERROR_BASE {
+        true -> blocks? connect_link(gate, link),
+        _ -> (1u64)
+    }
+
+    machine connect_link(gate: @|kernel|::Gate, link: u64) -> u64
+    reaches none blocks? {
+        let first: u64 = |kernel|::Kernel::link_connect(gate, link);
+        transition first < |kernel|::ERROR_BASE {
+            true -> blocks? open_eps(gate, link, first),
+            _ -> (2u64)
+        }
+    }
+
+    machine open_eps(gate: @|kernel|::Gate, link: u64, first: u64) -> u64
+    requires first < |kernel|::ERROR_BASE
+    reaches none blocks? {
+        // Service side of the link receives on first and sends on first + 1.
+        let recv_ep: u64 = |kernel|::Kernel::bootstrap(gate, first);
+        let send_ep: u64 = |kernel|::Kernel::bootstrap(gate, first + 1u64);
+        transition recv_ep < |kernel|::ERROR_BASE && send_ep < |kernel|::ERROR_BASE {
+            true -> blocks? accept_and_compose(gate, link, recv_ep, send_ep),
+            _ -> (3u64)
+        }
+    }
+
+    machine accept_and_compose(gate: @|kernel|::Gate, link: u64, recv_ep: u64, send_ep: u64) -> u64
+    reaches none blocks? {
+        mutable offer: [u64; 8];
+        let got: u64 = blocks? |kernel|::Kernel::receive(gate, recv_ep, @mutable offer);
+        transition got == 32u64 {
+            true -> blocks? accept_leaves(gate, link, send_ep, @offer),
+            _ -> (4u64)
+        }
+    }
+
+    machine accept_leaves(gate: @|kernel|::Gate, link: u64, send_ep: u64, offer: @[u64; 8]) -> u64
+    reaches none blocks? {
+        let l0: u64 = blocks? |kernel|::Kernel::legacy_shared_accept(gate, offer[0u64], link);
+        let l1: u64 = blocks? |kernel|::Kernel::legacy_shared_accept(gate, offer[1u64], link);
+        let l2: u64 = blocks? |kernel|::Kernel::legacy_shared_accept(gate, offer[2u64], link);
+        let l3: u64 = blocks? |kernel|::Kernel::legacy_shared_accept(gate, offer[3u64], link);
+        transition l0 < |kernel|::ERROR_BASE && l1 < |kernel|::ERROR_BASE && l2 < |kernel|::ERROR_BASE && l3 < |kernel|::ERROR_BASE {
+            true -> blocks? compose_frame(gate, send_ep, l0, l1, l2, l3),
+            _ -> (5u64)
+        }
+    }
+
+    machine compose_frame(gate: @|kernel|::Gate, send_ep: u64, l0: u64, l1: u64, l2: u64, l3: u64) -> u64
+    reaches none blocks? {
+        mutable b0: [u8; 1024];
+        mutable b1: [u8; 1024];
+        mutable b2: [u8; 1024];
+        mutable b3: [u8; 1024];
+        let rd_ok: bool = read_leaf_1024(gate, l0, @mutable b0)
+            && read_leaf_1024(gate, l1, @mutable b1)
+            && read_leaf_1024(gate, l2, @mutable b2)
+            && read_leaf_1024(gate, l3, @mutable b3);
+        let plan_r: |scene|::PlanResult = resolve_fixture();
+        transition rd_ok {
+            true -> blocks? with_plan(gate, send_ep, l0, l1, l2, l3, @b0, @b1, @b2, @b3, plan_r),
+            _ -> (6u64)
+        }
+    }
+
+    machine resolve_fixture() -> |scene|::PlanResult reaches none {
+        transition |scene|::fixture(64u64, 16u64, 4u64) {
+            |scene|::FixtureResult::Ok { nodes, count } -> do_resolve(@nodes, count),
+            |scene|::FixtureResult::Err { error } -> (|scene|::PlanResult::Err { error: error })
+        }
+        machine do_resolve(nodes: @[|scene|::Node; 12], count: u64) -> |scene|::PlanResult reaches none {
+            transition count <= 12u64 {
+                true -> |scene|::resolve(@nodes[0..count], 64u64, 16u64),
+                _ -> (|scene|::PlanResult::Err { error: |err|::Error::Geometry })
+            }
+        }
+    }
+
+    machine with_plan(
+        gate: @|kernel|::Gate,
+        send_ep: u64,
+        l0: u64, l1: u64, l2: u64, l3: u64,
+        b0: @[u8; 1024], b1: @[u8; 1024], b2: @[u8; 1024], b3: @[u8; 1024],
+        plan_r: |scene|::PlanResult
+    ) -> u64
+    reaches none blocks? {
+        transition plan_r {
+            |scene|::PlanResult::Ok { plan } ->
+                blocks? write_and_finish(gate, send_ep, l0, l1, l2, l3, b0, b1, b2, b3, @plan),
+            _ -> (7u64)
+        }
+    }
+
+    machine write_and_finish(
+        gate: @|kernel|::Gate,
+        send_ep: u64,
+        l0: u64, l1: u64, l2: u64, l3: u64,
+        b0: @[u8; 1024], b1: @[u8; 1024], b2: @[u8; 1024], b3: @[u8; 1024],
+        plan: @|scene|::Plan
+    ) -> u64
+    reaches none blocks? {
+        let output: u64 = blocks? |kernel|::Kernel::memory_allocate_raw(gate, 1u64);
+        transition output < |kernel|::ERROR_BASE {
+            true -> blocks? finish_compose(gate, send_ep, l0, l1, l2, l3, b0, b1, b2, b3, plan, output),
+            _ -> (8u64)
+        }
+    }
+
+    machine finish_compose(
+        gate: @|kernel|::Gate,
+        send_ep: u64,
+        l0: u64, l1: u64, l2: u64, l3: u64,
+        b0: @[u8; 1024], b1: @[u8; 1024], b2: @[u8; 1024], b3: @[u8; 1024],
+        plan: @|scene|::Plan,
+        output: u64
+    ) -> u64
+    reaches none blocks? {
+        mutable out_buf: [u8; 4096];
+        let composed: bool = match |pixels|::compose(
+            plan,
+            @b0[..], 128u64,
+            @b1[..], 128u64,
+            @b2[..], 128u64,
+            @b3[..], 128u64,
+            @mutable out_buf[..]
+        ) {
+            |err|::U64Result::Ok { value } -> value == 4096u64,
+            _ -> false
+        };
+        let wrote: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, output, 0u64, @out_buf, 4096u64);
+        mutable check_buf: [u8; 4096];
+        let read_ok: bool = read_page_4096_out(gate, output, @mutable check_buf);
+        let verified: bool = read_ok && |pixels|::verify(@check_buf[..], 64u64, 16u64);
+
+        // Release private output and all accepted readers before signalling completion.
+        let ro: u64 = blocks? |kernel|::Kernel::memory_release(gate, output);
+        let rl0: u64 = blocks? |kernel|::Kernel::memory_release(gate, l0);
+        let rl1: u64 = blocks? |kernel|::Kernel::memory_release(gate, l1);
+        let rl2: u64 = blocks? |kernel|::Kernel::memory_release(gate, l2);
+        let rl3: u64 = blocks? |kernel|::Kernel::memory_release(gate, l3);
+
+        mutable done: [u64; 8];
+        done[0u64] = 4096u64;
+        let sent: u64 = |kernel|::Kernel::send(gate, send_ep, @done, 8u64);
+        let ok: bool = composed && wrote == 0u64 && verified
+            && ro < |kernel|::ERROR_BASE
+            && rl0 < |kernel|::ERROR_BASE && rl1 < |kernel|::ERROR_BASE
+            && rl2 < |kernel|::ERROR_BASE && rl3 < |kernel|::ERROR_BASE
+            && sent == 8u64;
+        transition ok {
+            true -> (0u64),
+            _ -> (9u64)
+        }
+    }
+}

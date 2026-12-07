@@ -8,30 +8,35 @@ The [rendering and composition proposal](../../../../wiki/proposals/0000_renderi
 defines the candidate platform architecture informed by this fixture. This page records
 measured costs, commands, and implementation limits.
 
-Start at [lib.rs](lib.rs) for the shared parts: [scene resolution](scene.rs),
-[row delegation](rows.rs), and [pixel operations](pixels.rs). Execution splits into
-[bench entrance](bench/main.rs) for host benchmarks and [main.rs](main.rs) for guest
-roles. [guest entrance](guest/guest.rs) runs the real page handoff; its
-[bounds probe](guest/bounds.rs) compares checked spans against raw native stores. The
-[boot fixture](../../../kernel/boot/uefi/lab/rendering.rs) supplies grants, checks
-kernel counters, and verifies cleanup. None of these are public platform APIs.
+Start at [core/](core/build.omg) for the shared pure-Omega core:
+[error and checked arithmetic](core/error.omg),
+[scene resolution](core/scene.omg), [linear row delegation](core/rows.omg), and
+[pixel operations](core/pixels.omg). Execution splits into
+[host entrance](host/main.omg) (with [measure](host/measure.omg) and
+[unit tests](host/tests.omg)) for host benchmarks and [process entrance](process/main.omg)
+(wrapped for native user ELF linking in [native/](native/main.omg)) for guest roles.
+[guest entrance](process/guest.omg) runs the real page handoff; its
+[bounds probe](process/bounds.omg) compares checked spans against raw same-page stores
+and unmapped page faults. The
+[boot fixture](../../../../source-rs/kernel/boot/uefi/lab/rendering.rs) supplies grants,
+checks kernel counters, and verifies cleanup. None of these are public platform APIs.
 
 ## Repeat the investigation
 
 From the repository root:
 
 ```text
-python tools/rendering-lab/run.py
-python tools/boot-harness-rs/run.py --smoke --timeout 60
-python tools/boot-harness-rs/run.py --smoke --release --timeout 60
+python3 tools/rendering-lab/run.py --test
+python3 tools/rendering-lab/run.py
+python3 tools/boot-harness-rs/run.py --smoke --timeout 240
+python3 tools/boot-harness-rs/run.py --smoke --release --timeout 240
 ```
 
-From `source-rs/`, `cargo test --locked` runs the pure rendering tests alongside policy
-tests. `cargo test --locked -p cathedral-rendering-lab --features host` also checks
-benchmark accounting. The compile-fail example checks that splitting a row consumes the
-parent's Rust borrow. Runtime tests check neighboring spans, odd sizes, nested
-translation and clipping, overlap rejection, invalid-source rejection before output
-writes, and withholding an aborted back buffer.
+`python3 tools/rendering-lab/run.py --test` runs all rendering core and benchmark
+accounting tests: neighboring row spans with linear split/narrow consumption, odd
+sizes across all depths, nested translation and clipping, overlap and invalid-parent
+rejection, invalid-source rejection before output writes, withholding an aborted back
+buffer, and host strategy byte accounting.
 
 ## Workload and results
 
@@ -42,18 +47,18 @@ storage in flattened paths.
 
 | Strategy | Pixel storage | Intermediate copies |
 | --- | --- | --- |
-| `rows` | One final back buffer, disjoint checked row borrows | None |
+| `rows` | One final back buffer, disjoint linear checked row leases | None |
 | `copy-tree` | Packed leaves and an image at every ancestor | Leaves to parent, then each parent to its parent |
 | `flat-packed` | Packed leaves and one final back buffer | Each visible leaf directly to the final target |
 | `flat-pages` | Same flattened path, each allocation rounded to 4 KiB | Same one-pass leaf composition |
 
 `copy-tree` is a naive baseline keeping every ancestor image, not an optimized
-compositor. `rows` runs cooperating safe Rust in one process. The host `flat-pages`
-models allocation sizes only; its vectors are neither page-aligned nor hardware-isolated.
+compositor. `rows` runs cooperating code in one process. The host `flat-pages`
+models allocation sizes only; host buffers are not MMU-isolated across peers.
 Guest tests below run separate address spaces and mappings at the small fixture size.
 
-Measured 2026-10-10 UTC, Windows x86-64, Intel family 6/model 151/stepping 2, Rust
-1.95.0-nightly (c7f5f3e0d), median of five release runs. For **1920x1080, depth 8**:
+Historical Rust baseline (measured 2026-10-10 UTC, Windows x86-64, Intel family 6/model 151/stepping 2, Rust
+1.95.0-nightly c7f5f3e0d, median of five release runs) for **1920x1080, depth 8**:
 
 | Strategy | Pixel storage bytes | Copied bytes/frame | Host median microseconds |
 | --- | ---: | ---: | ---: |
@@ -65,7 +70,7 @@ Measured 2026-10-10 UTC, Windows x86-64, Intel family 6/model 151/stepping 2, Ru
 Every path also renders 8,294,400 bytes, and allocation lengths match zero-initialization
 counts. Timing covers metadata resolution, allocation/zeroing, rendering, and copying,
 excluding validation and deallocation. Counts reflect logical pixel work, not cache/DRAM
-traffic, allocator overhead, or RSS. These single-machine host timings are illustrative,
+traffic, allocator overhead, or RSS. Single-machine host timings are illustrative,
 not speed guarantees or GPU/guest benchmarks. The runner writes all 36 rows and
 environment details under `build/rendering-lab/`.
 
@@ -96,8 +101,8 @@ cycle, plus two frame IPCs and two startup IPCs. Address/size queries, task admi
 page-table allocations, CR3 switches, TLB effects, and scheduling are outside these
 counters. This measures fresh buffers; persistent pools would change the tradeoff.
 
-The row probe rejects a checked write past a 128-byte span, then writes byte 128 through
-a raw pointer in the same page—that store succeeds and overwrites the neighbor sentinel.
+The row probe rejects a checked write past a 128-byte span, then writes byte 128 directly
+into the same writable page—that store succeeds and overwrites the neighbor sentinel.
 A separate child writes past its one-page mapping and faults while its supervisor
 survives. All frames and heap return to baseline. Memory smoke tests separately cover
 stale handles, budget failures, RO/NX faults, owner/reader death, pinned readers, and
@@ -106,10 +111,10 @@ cancellation/replacement. This probe adds no revocation or frame-cancellation pr
 ## What this leaves open
 
 Flattening removes intermediate copies without sharing a writable final buffer. Direct
-rows cut the last composition copy, but arbitrary native code can bypass the Rust
-wrapper. Sub-page isolation requires an admitted proof, enforced sandbox, or similar
-mechanism; mapping a writable page gives no hardware-enforced byte bounds. The owner
-settled the
+rows cut the last composition copy, but arbitrary native code can bypass a software
+wrapper within a writable page. Sub-page isolation requires an admitted proof, enforced
+sandbox, or similar mechanism; mapping a writable page gives no hardware-enforced byte
+bounds. The owner settled the
 [final-target writer boundary](../../../../wiki/spec/human_surface/rendering.md#final-target-writers):
 apps submit commands or owned images, and row partitioning stays inside the renderer.
 This experiment is not a pending exception.

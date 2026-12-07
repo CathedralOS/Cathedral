@@ -1,0 +1,64 @@
+// Error and result types for experimental rendering strategies.
+// Mirrors source-rs/distribution/lab/rendering/lib.rs.
+
+use {omega}/language/core/numeric_policy/numeric_policy.omg;
+
+public data Error [copy] {
+    case Bounds;
+    case Geometry;
+    case Overlap;
+    case Incomplete;
+}
+
+public data UnitResult [copy] {
+    case Ok;
+    case Err(error: Error);
+}
+
+public data U64Result [copy] {
+    case Ok(value: u64);
+    case Err(error: Error);
+}
+
+public data OptU64 [copy] {
+    case Some(value: u64);
+    case None;
+}
+
+public const U64_MAX: u64 = 18446744073709551615u64;
+
+public machine error_eq(a: Error, b: Error) -> bool reaches none {
+    transition a {
+        Error::Bounds -> (match b { Error::Bounds -> true, _ -> false }),
+        Error::Geometry -> (match b { Error::Geometry -> true, _ -> false }),
+        Error::Overlap -> (match b { Error::Overlap -> true, _ -> false }),
+        Error::Incomplete -> (match b { Error::Incomplete -> true, _ -> false })
+    }
+}
+
+public machine checked_add(a: u64, b: u64) -> OptU64 reaches none {
+    transition a <= U64_MAX - b {
+        true -> (OptU64::Some { value: a + b }),
+        _ -> (OptU64::None)
+    }
+}
+
+public machine checked_mul(a: u64, b: u64) -> OptU64 reaches none {
+    transition {
+        a == 0u64 -> (OptU64::Some { value: 0u64 }),
+        b == 0u64 -> (OptU64::Some { value: 0u64 }),
+        _ -> check_nonzero(a, b)
+    }
+    machine check_nonzero(a: u64, b: u64) -> OptU64
+    requires b > 0u64
+    reaches none {
+        // Division bound guarantees `a * b <= U64_MAX`; compute under Wrapping
+        // because the interval solver does not multiply two symbolic bounds.
+        let prod: u64 in |numeric_policy|::Wrapping =
+            (a as + |numeric_policy|::Wrapping) * (b as + |numeric_policy|::Wrapping);
+        transition a <= U64_MAX / b {
+            true -> (OptU64::Some { value: prod as - |numeric_policy|::Wrapping }),
+            _ -> (OptU64::None)
+        }
+    }
+}
