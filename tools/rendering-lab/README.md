@@ -1,12 +1,15 @@
 # Rendering lab runner
 
-Run `python tools/rendering-lab/run.py` from the repository root. It builds and runs
-the native release benchmark, verifies all outputs, and saves `measurements.csv`
-and `context.json` under `build/rendering-lab/`. Use `--output PATH` for another
-destination. Requires Python and the repository's Rust toolchain; no QEMU is
-needed for this host comparison.
+Run `python3 tools/rendering-lab/run.py` from the repository root. It builds and
+runs the pure-Omega native host benchmark, verifies all 36 outputs, and saves
+`measurements.csv` and `context.json` under `build/rendering-lab/`. Use
+`--output PATH` for another destination, or `--test` (`--verify`) to run the
+rendering core and benchmark-accounting unit tests. Requires Python and an Omega
+compiler (`OMEGA_BIN` or `build/omega-user/compiler/omega`); no QEMU is needed
+for this host comparison.
 
-Follow the [investigation](../../source-rs/distribution/lab/rendering/README.md)
+Follow the [investigation](../../source/distribution/lab/rendering/README.md)
 for strategy definitions, measured results, limitations and QEMU commands that
 exercise actual mappings. Start at [run.py](run.py) for orchestration or
-[bench entrance](../../source-rs/distribution/lab/rendering/bench/main.rs) for the workload.
+[host entrance](../../source/distribution/lab/rendering/host/main.omg) for the
+workload.
