@@ -117,6 +117,10 @@ cathedral_kernel_gate:
     .quad cathedral_memory_raw_check
     .quad cathedral_memory_fault_probe
     .quad cathedral_memory_copyout_probe
+    .quad cathedral_cpu_read
+    .quad cathedral_task_spawn_with
+    .quad cathedral_supervision_probe
+    .quad cathedral_spin_forever
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1838,3 +1842,162 @@ cathedral_memory_copyout_probe:
     mov eax, 5                       // IPC_RECEIVE
     int 0x80
     ret
+
+cathedral_cpu_read:
+    mov r8, rdi
+    mov rdi, rsi
+    stage_buffer
+    mov eax, 42                      // CPU_READ
+    mov rdi, r8
+    mov rsi, rsp
+    mov edx, 8
+    int 0x80
+    finish_buffer 1
+
+// Stage the borrowed 56-byte TASK_SPAWN_WITH record in one 64-byte-aligned slot.
+cathedral_task_spawn_with:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 128
+    and rsp, -64
+    mov r8, rdi
+    mov rdi, rsp
+    mov ecx, 7
+    rep movsq
+    mov eax, 38                      // TASK_SPAWN_WITH
+    mov rdi, r8
+    mov rsi, rsp
+    xor edx, edx
+    int 0x80
+    mov rsp, rbp
+    pop rbp
+    ret
+
+// Fixed hostile supervision ABI probes without accepting arbitrary caller pointers:
+//   mode 0 (TASK_WAIT on handle): (0,40), (-1,40), (rodata,40) -> BAD_ADDRESS;
+//     (0,39) -> INVALID_ARGUMENT. Returns 0 on pass, 1..=4 on failure.
+//   mode 1 (CLOCK_READ and CPU_READ on handle): (0,0,8) -> BAD_HANDLE;
+//     (h,0,8), (h,-1,8), (h,rodata,8) -> BAD_ADDRESS; (h,0,7) -> INVALID_ARGUMENT.
+//     Returns 0 on pass, 1..=10 on failure.
+cathedral_supervision_probe:
+    cmp rdi, 1
+    ja .Lsup_probe_invalid
+    mov r8, rsi                      // child or clock handle
+    test rdi, rdi
+    jnz .Lsup_probe_clock
+    mov rdi, r8
+    xor esi, esi
+    mov edx, 40
+    mov eax, 9                       // TASK_WAIT
+    int 0x80
+    cmp rax, -14
+    jne .Lsup_probe_fail1
+    mov rdi, r8
+    mov rsi, -1
+    mov edx, 40
+    mov eax, 9                       // TASK_WAIT
+    int 0x80
+    cmp rax, -14
+    jne .Lsup_probe_fail2
+    mov rdi, r8
+    lea rsi, [rip + cathedral_kernel_gate]
+    mov edx, 40
+    mov eax, 9                       // TASK_WAIT
+    int 0x80
+    cmp rax, -14
+    jne .Lsup_probe_fail3
+    mov rdi, r8
+    xor esi, esi
+    mov edx, 39
+    mov eax, 9                       // TASK_WAIT
+    int 0x80
+    cmp rax, -22
+    jne .Lsup_probe_fail4
+    xor eax, eax
+    ret
+.Lsup_probe_clock:
+    mov eax, 12                      // CLOCK_READ
+    xor r9d, r9d
+    call .Lsup_probe_clock_op
+    test rax, rax
+    jnz .Lsup_probe_done
+    mov eax, 42                      // CPU_READ
+    mov r9d, 5
+    call .Lsup_probe_clock_op
+    ret
+.Lsup_probe_clock_op:
+    mov r10, rax                     // syscall number
+    xor edi, edi
+    xor esi, esi
+    mov edx, 8
+    mov rax, r10
+    int 0x80
+    cmp rax, -9
+    jne .Lsup_probe_c1
+    mov rdi, r8
+    xor esi, esi
+    mov edx, 8
+    mov rax, r10
+    int 0x80
+    cmp rax, -14
+    jne .Lsup_probe_c2
+    mov rdi, r8
+    mov rsi, -1
+    mov edx, 8
+    mov rax, r10
+    int 0x80
+    cmp rax, -14
+    jne .Lsup_probe_c3
+    mov rdi, r8
+    lea rsi, [rip + cathedral_kernel_gate]
+    mov edx, 8
+    mov rax, r10
+    int 0x80
+    cmp rax, -14
+    jne .Lsup_probe_c4
+    mov rdi, r8
+    xor esi, esi
+    mov edx, 7
+    mov rax, r10
+    int 0x80
+    cmp rax, -22
+    jne .Lsup_probe_c5
+    xor eax, eax
+    ret
+.Lsup_probe_c1:
+    lea rax, [r9 + 1]
+    ret
+.Lsup_probe_c2:
+    lea rax, [r9 + 2]
+    ret
+.Lsup_probe_c3:
+    lea rax, [r9 + 3]
+    ret
+.Lsup_probe_c4:
+    lea rax, [r9 + 4]
+    ret
+.Lsup_probe_c5:
+    lea rax, [r9 + 5]
+    ret
+.Lsup_probe_fail1:
+    mov eax, 1
+    ret
+.Lsup_probe_fail2:
+    mov eax, 2
+    ret
+.Lsup_probe_fail3:
+    mov eax, 3
+    ret
+.Lsup_probe_fail4:
+    mov eax, 4
+    ret
+.Lsup_probe_invalid:
+    mov rax, -22
+.Lsup_probe_done:
+    ret
+
+// Deliberate syscall-free non-yielding userspace spin for preemption/watchdog labs.
+cathedral_spin_forever:
+    pause
+    jmp cathedral_spin_forever
+

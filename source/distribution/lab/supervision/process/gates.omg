@@ -1,0 +1,41 @@
+// One-shot fixture gates carry no data. Publish a signal before handing off its
+// wait right, so a sender's immediate exit cannot strand an accepted waiter.
+// Endpoint escrow installs authority only; no application payload is copied.
+use {runtime}/kernel.omg;
+use {runtime}/notification/main.omg as notification;
+
+public machine post(gate: @|kernel|::Gate, endpoint: u64) -> bool reaches none {
+    let created: |notification|::Creation = |notification|::create(gate);
+    transition created {
+        |notification|::Creation::Ready { bell } -> send_and_drop(gate, endpoint, bell),
+        |notification|::Creation::Failed { code } -> (false)
+    }
+    machine send_and_drop(gate: @|kernel|::Gate, endpoint: u64, bell: |notification|::Bell) -> bool
+    reaches none {
+        let signaled: u64 = |kernel|::Kernel::notify_signal(gate, bell.signal);
+        mutable packet: [u64; 10];
+        packet[0] = 0u64;
+        packet[1] = bell.wait;
+        let sent: u64 = |kernel|::Kernel::notify_send(gate, endpoint, @packet);
+        let d0: u64 = |kernel|::Kernel::notify_drop(gate, bell.wait);
+        let d1: u64 = |kernel|::Kernel::notify_drop(gate, bell.signal);
+        let d2: u64 = |kernel|::Kernel::notify_drop(gate, bell.control);
+        signaled == 0u64 && sent == 0u64 && d0 == 0u64 && d1 == 0u64 && d2 == 0u64
+    }
+}
+
+public machine wait(gate: @|kernel|::Gate, endpoint: u64) -> bool reaches none blocks? {
+    mutable packet: [u64; 10];
+    let status: u64 = blocks? |kernel|::Kernel::notify_receive(gate, endpoint, @mutable packet);
+    transition status == 0u64 && packet[0] == 0u64 && packet[1] != 0u64 {
+        true -> blocks? consume(gate, packet[1]),
+        _ -> (false)
+    }
+    machine consume(gate: @|kernel|::Gate, right: u64) -> bool reaches none blocks? {
+        // No clock authority is needed. The queued grant retains both the signal
+        // and its original funding until the receiver consumes and releases it.
+        let woke: u64 = blocks? |kernel|::Kernel::notify_wait(gate, right, 0u64, 0u64);
+        let dropped: u64 = |kernel|::Kernel::notify_drop(gate, right);
+        woke == |kernel|::NOTIFY_SIGNALED && dropped == 0u64
+    }
+}

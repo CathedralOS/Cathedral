@@ -133,7 +133,7 @@ and dormant admission. [Task-state tests](tests.rs) cover cancellation, stale ID
 sleeping, and clock wrap.
 
 The [QEMU composition](../../boot/uefi/lab/supervision/cpu/cpu.rs) runs the
-[userspace fixture](../../../distribution/lab/supervision/cpu.rs) twice: one busy child,
+[userspace fixture](../../../../source/distribution/lab/supervision/process/cpu.omg) twice: one busy child,
 then three via a nested launch loan, against an outside spinner reading the clock for 128
 ticks. The outside task keeps about half the preemptions while the inner account splits
 its turns, checking progress, loan return, cancellation, and full cleanup. Because
@@ -160,7 +160,7 @@ rate, and tree changes. Operation-count checks run three active accounts inside 
 reserved slots and verify 10,000 future sleepers need one heap-root check per idle
 dispatch (host checks only, not a claim that the kernel runs 50,000 tasks).
 
-Smoke also runs a [periodic userspace probe](../../../distribution/lab/supervision/timing.rs)
+Smoke also runs a [periodic userspace probe](../../../../source/distribution/lab/supervision/process/timing.omg)
 beside a busy peer, a yielding peer, an insufficient CPU cap, and 1-page/max-size memory
 churn, buffering 16 samples before logging and verifying progress, throttling, and
 cleanup. Smoke builds also buffer kernel-phase timings until session exit; see the
