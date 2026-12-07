@@ -3,9 +3,9 @@ use {omega}/language/core/never.omg;
 
 // Keep COM1, as in the existing post-handoff lab. Poll each byte so the new
 // timer marker does not rely on the FIFO accepting an entire unchecked burst.
-public machine serial_byte(value: u8) reaches |assembly|::PortIo + |assembly|::MachineControl terminates? {
+public machine serial_byte(value: u8) reaches |assembly|::PortIo {
     transition { _ -> poll(value, 1000000u64) }
-    machine poll(value: u8, remaining: u64) requires remaining > 0 terminates? {
+    machine poll(value: u8, remaining: u64) requires remaining > 0 terminates by remaining {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -13,30 +13,58 @@ public machine serial_byte(value: u8) reaches |assembly|::PortIo + |assembly|::M
             _ -> retry(value, remaining)
         }
     }
-    machine retry(value: u8, remaining: u64) requires remaining > 0 terminates? {
+    machine retry(value: u8, remaining: u64) requires remaining > 0 terminates by remaining {
         transition remaining > 1 {
             true -> poll(value, remaining - 1),
-            _ -> stopped()
+            _ -> done()
         }
     }
     machine ready(value: u8) { asm { out 1016, value } }
-    machine stopped() terminates? ensures false {
-        asm { cli; hlt }
-        transition { _ -> stopped() }
-    }
+    machine done() {}
 }
 
-public machine timer_wakes_observed() reaches |assembly|::PortIo + |assembly|::MachineControl terminates? {
+public machine timer_wakes_observed() reaches |assembly|::PortIo {
     serial_byte(84); serial_byte(105); serial_byte(109); serial_byte(101);
     serial_byte(114); serial_byte(32); serial_byte(119); serial_byte(97);
     serial_byte(107); serial_byte(101); serial_byte(115); serial_byte(32);
     serial_byte(56); serial_byte(13); serial_byte(10);
 }
-public machine timer_failed() -> |never|::Never reaches |assembly|::PortIo + |assembly|::MachineControl terminates? {
+public machine timer_failed() -> |never|::Never reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl terminates? {
     serial_byte(84); serial_byte(105); serial_byte(109); serial_byte(101);
     serial_byte(114); serial_byte(32); serial_byte(102); serial_byte(97);
     serial_byte(105); serial_byte(108); serial_byte(101); serial_byte(100);
     serial_byte(13); serial_byte(10);
+    transition { _ -> stopped() }
+    machine stopped() -> |never|::Never terminates? {
+        asm { cli; hlt }
+        transition { _ -> stopped() }
+    }
+}
+
+public machine ring3_syscall_ok() reaches |assembly|::PortIo {
+    // "Ring-3 syscall ok\r\n"
+    serial_byte(82); serial_byte(105); serial_byte(110); serial_byte(103);
+    serial_byte(45); serial_byte(51); serial_byte(32); serial_byte(115);
+    serial_byte(121); serial_byte(115); serial_byte(99); serial_byte(97);
+    serial_byte(108); serial_byte(108); serial_byte(32); serial_byte(111);
+    serial_byte(107); serial_byte(13); serial_byte(10);
+}
+
+public machine ring3_fault_ok() reaches |assembly|::PortIo {
+    // "Ring-3 fault ok\r\n"
+    serial_byte(82); serial_byte(105); serial_byte(110); serial_byte(103);
+    serial_byte(45); serial_byte(51); serial_byte(32); serial_byte(102);
+    serial_byte(97); serial_byte(117); serial_byte(108); serial_byte(116);
+    serial_byte(32); serial_byte(111); serial_byte(107); serial_byte(13);
+    serial_byte(10);
+}
+
+public machine ring3_failed() -> |never|::Never reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl terminates? {
+    // "Ring-3 failed\r\n"
+    serial_byte(82); serial_byte(105); serial_byte(110); serial_byte(103);
+    serial_byte(45); serial_byte(51); serial_byte(32); serial_byte(102);
+    serial_byte(97); serial_byte(105); serial_byte(108); serial_byte(101);
+    serial_byte(100); serial_byte(13); serial_byte(10);
     transition { _ -> stopped() }
     machine stopped() -> |never|::Never terminates? {
         asm { cli; hlt }

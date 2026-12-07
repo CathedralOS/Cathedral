@@ -61,3 +61,34 @@ public PicTimerAcknowledgement satisfies |interrupt|::InterruptAcknowledgementCo
         }
     }
 }
+
+// Explicit master PIC end-of-interrupt write for hardware IRQ handlers (vectors 32..39)
+// inside a multi-vector static interrupt scope whose shared completion discharges the
+// linear acknowledgement without issuing a PIC EOI for non-PIC traps or syscalls.
+public machine send_master_eoi()
+reaches |assembly|::PortIo
+ensures |assembly_model|::port_written(0x20, 0x20)
+{
+    asm ensures |assembly_model|::port_written(0x20, 0x20)
+    clobbers r10, r11, r15, rax, rdx {
+        out |pic_8259|::PIC_MASTER_COMMAND_PORT, |pic_8259|::OCW2_END_OF_INTERRUPT
+    }
+}
+
+// Shared acknowledgement completion for multi-vector scopes combining PIC IRQs,
+// software interrupts, syscalls, and user-mode CPU exceptions. Hardware IRQ
+// handlers issue `send_master_eoi` explicitly before completing; this shared
+// completion writes the standard PC diagnostic/I/O-delay port 0x80 so linear
+// acknowledgement discharge performs a checked hardware write without disturbing
+// PIC in-service state for non-PIC vectors.
+public NoopInterruptAcknowledgement satisfies |interrupt|::InterruptAcknowledgementCompletion {
+    machine complete(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending)
+    reaches |assembly|::PortIo
+    ensures |assembly_model|::port_written(0x80, 0x00)
+    {
+        asm ensures |assembly_model|::port_written(0x80, 0x00)
+        clobbers r10, r11, r15, rax, rdx {
+            out 0x80, 0x00
+        }
+    }
+}

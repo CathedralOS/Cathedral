@@ -2,6 +2,7 @@ use context.omg;
 use table.omg;
 use entries/fatal.omg;
 use timer.omg;
+use traps.omg;
 use registrar.omg;
 use arrivals.omg;
 use {arch}/isa/x86_64/interrupts/task_state.omg;
@@ -9,9 +10,13 @@ use {omega}/language/core/assembly.omg;
 use {omega}/language/core/static_interrupt.omg;
 
 // This call remains in Kernel's activation, which owns image, memory, mapping
-// roots and TaskStateStorage. Success never returns; refusal traps without
-// dropping any CPU-named storage. The original boot roots remain live.
-public machine install_bootstrap_interrupts(storage: @mutable |task_state|::TaskStateStorage)
+// roots, user smoke storage, and TaskStateStorage. Success never returns;
+// refusal traps without dropping any CPU-named storage.
+public machine install_bootstrap_interrupts(
+    storage: @mutable |task_state|::TaskStateStorage,
+    kernel_cr3: u64,
+    smoke_user_cr3: u64
+)
 reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 invokes |registrar|::BootstrapInterruptRegistrar
 invokes |static_interrupt|::StaticInterruptTableValidation<|table|::BootstrapIdt, |table|::table_policy>
@@ -28,6 +33,14 @@ crashes? Trap terminates? ensures false {
     context.ticks.store(0, NoOrdering);
     context.wake.observed_time.store(0, NoOrdering);
     context.wake.wake_pending.store(0, NoOrdering);
+    context.kernel_cr3.store(kernel_cr3, NoOrdering);
+    context.smoke_user_cr3.store(smoke_user_cr3, NoOrdering);
+    context.user_enter_cr3.store(0, NoOrdering);
+    context.trap_vector.store(0, NoOrdering);
+    context.trap_error_code.store(0, NoOrdering);
+    context.trap_cr2.store(0, NoOrdering);
+    context.irq_keyboard_count.store(0, NoOrdering);
+    context.irq_serial_count.store(0, NoOrdering);
     context.fatal[0].vector.store(0, NoOrdering);
     context.fatal[0].published.store(0, NoOrdering);
     context.fatal[1].vector.store(0, NoOrdering);
@@ -106,7 +119,18 @@ crashes? Trap terminates? ensures false {
     storage.irq_stack[513] = 0x96A5B4C3D2E1F087u64;
     let profile: |arrivals|::ProfileArrivalFrames = |arrivals|::fatal_frames();
     let refused: bool = |registrar|::BootstrapInterruptRegistrar::install::<
-        |fatal|::FatalHandler00::enter, |fatal|::FatalHandler01::enter, |fatal|::FatalHandler02::enter, |fatal|::FatalHandler03::enter, |fatal|::FatalHandler04::enter, |fatal|::FatalHandler05::enter, |fatal|::FatalHandler06::enter, |fatal|::FatalHandler07::enter, |fatal|::FatalHandler08::enter, |fatal|::FatalHandler09::enter, |fatal|::FatalHandler10::enter, |fatal|::FatalHandler11::enter, |fatal|::FatalHandler12::enter, |fatal|::FatalHandler13::enter, |fatal|::FatalHandler14::enter, |fatal|::FatalHandler15::enter, |fatal|::FatalHandler16::enter, |fatal|::FatalHandler17::enter, |fatal|::FatalHandler18::enter, |fatal|::FatalHandler19::enter, |fatal|::FatalHandler20::enter, |fatal|::FatalHandler21::enter, |fatal|::FatalHandler22::enter, |fatal|::FatalHandler23::enter, |fatal|::FatalHandler24::enter, |fatal|::FatalHandler25::enter, |fatal|::FatalHandler26::enter, |fatal|::FatalHandler27::enter, |fatal|::FatalHandler28::enter, |fatal|::FatalHandler29::enter, |fatal|::FatalHandler30::enter, |fatal|::FatalHandler31::enter, |timer|::BootstrapTimerHandler::enter
+        |traps|::TrapHandler00::enter,
+        |fatal|::FatalHandler01::enter, |fatal|::FatalHandler02::enter, |fatal|::FatalHandler03::enter, |fatal|::FatalHandler04::enter, |fatal|::FatalHandler05::enter,
+        |traps|::TrapHandler06::enter,
+        |fatal|::FatalHandler07::enter, |fatal|::FatalHandler08::enter, |fatal|::FatalHandler09::enter, |fatal|::FatalHandler10::enter, |fatal|::FatalHandler11::enter, |fatal|::FatalHandler12::enter,
+        |traps|::TrapHandler13::enter, |traps|::TrapHandler14::enter,
+        |fatal|::FatalHandler15::enter, |fatal|::FatalHandler16::enter, |fatal|::FatalHandler17::enter, |fatal|::FatalHandler18::enter, |fatal|::FatalHandler19::enter, |fatal|::FatalHandler20::enter, |fatal|::FatalHandler21::enter, |fatal|::FatalHandler22::enter, |fatal|::FatalHandler23::enter, |fatal|::FatalHandler24::enter, |fatal|::FatalHandler25::enter, |fatal|::FatalHandler26::enter, |fatal|::FatalHandler27::enter, |fatal|::FatalHandler28::enter, |fatal|::FatalHandler29::enter, |fatal|::FatalHandler30::enter, |fatal|::FatalHandler31::enter,
+        |timer|::BootstrapTimerHandler::enter,
+        |traps|::KeyboardIrqHandler::enter,
+        |traps|::SerialIrqHandler::enter,
+        |traps|::UserEnterHandler::enter,
+        |traps|::UserSyscallHandler::enter,
+        |traps|::UserYieldHandler::enter
     >(@mutable retained.table, storage, @context, @profile);
     crash Trap;
 }
