@@ -1,0 +1,648 @@
+// Userspace serial driver fixture: authority checks, combined IPC/IRQ/deadline
+// waits, masked delivery, loopback, deliberate fault with dirty hardware, and
+// clean release. Matches source-rs/distribution/lab/devices/driver.rs.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use uart.omg;
+
+const WAIT_IPC: u64 = 0u64;
+const WAIT_DEVICE: u64 = 1u64;
+
+const MSG_WAITING: u64 = 0x00676e6974696177u64;  // "waiting" (7)
+const MSG_LOOPBACK: u64 = 0x6b636162706f6f6cu64; // "loopback" (8)
+const MSG_STOP: u64 = 0x00000000706f7473u64;     // "stop" (4)
+const MASK_4: u64 = 0x00000000ffffffffu64;
+
+public machine run(gate: @|kernel|::Gate, previous: u64) -> u64
+reaches none blocks? terminates? {
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    let device: u64 = blocks? |kernel|::Kernel::device_op(gate, |uart|::OP_HANDLE, 0u64, 0u64, 0u64);
+    let requests: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let replies: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition |uart|::is_ok(clock) && |uart|::is_ok(device) && device != previous
+        && |uart|::is_ok(requests) && |uart|::is_ok(replies) {
+        true -> blocks? check_initial_probes(gate, clock, previous, device, requests, replies),
+        _ -> (1u64)
+    }
+
+    machine check_initial_probes(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        previous: u64,
+        device: u64,
+        requests: u64,
+        replies: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let p_prev: u64 = blocks? |uart|::read8(gate, previous, 0u64);
+        let p_oob: u64 = blocks? |uart|::read8(gate, device, 8u64);
+        let p_max: u64 = blocks? |uart|::write8(gate, device, 0xffffffffffffffffu64, 1u64);
+        let p_val: u64 = blocks? |uart|::write8(gate, device, 7u64, 256u64);
+        let scratch: u64 = blocks? |uart|::read8(gate, device, 7u64);
+        let ier: u64 = blocks? |uart|::read8(gate, device, 1u64);
+        let try_w: u64 = blocks? |uart|::try_wait_irq(gate, device);
+        transition p_prev == |kernel|::BAD_HANDLE
+            && p_oob == |kernel|::INVALID_ARGUMENT
+            && p_max == |kernel|::INVALID_ARGUMENT
+            && p_val == |kernel|::INVALID_ARGUMENT
+            && scratch == 0u64 && ier == 0u64
+            && try_w == |kernel|::WOULD_BLOCK {
+            true -> blocks? publish_name(gate, clock, previous, device, requests, replies),
+            _ -> (2u64)
+        }
+    }
+
+    machine publish_name(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        previous: u64,
+        device: u64,
+        requests: u64,
+        replies: u64
+    ) -> u64 reaches none blocks? terminates? {
+        mutable msg: [u64; 8];
+        msg[0u64] = device;
+        let sent: u64 = |kernel|::Kernel::send(gate, replies, @msg, 8u64);
+        transition sent == 8u64 {
+            true -> blocks? probe_invalid_waits(gate, clock, previous, device, requests, replies),
+            _ -> (3u64)
+        }
+    }
+
+    machine probe_invalid_waits(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        previous: u64,
+        device: u64,
+        requests: u64,
+        replies: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? run_invalid_waits(gate, clock, previous, device, requests, replies, |time|::after(value, 10u64)),
+            |time|::Tick::Failed { code } -> (4u64)
+        }
+    }
+
+    machine run_invalid_waits(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        previous: u64,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        deadline: u64
+    ) -> u64 reaches none blocks? terminates? {
+        mutable recs: [u64; 8];
+        recs[0u64] = WAIT_IPC;
+        recs[1u64] = requests;
+        recs[2u64] = WAIT_DEVICE;
+        recs[3u64] = previous;
+        let w_bad_h: u64 = blocks? |kernel|::Kernel::wait(gate, @recs, 2u64, deadline);
+        let w_bad_a: u64 = blocks? |kernel|::Kernel::device_event_probe(gate, 0u64, deadline);
+        let w_bad_c: u64 = blocks? |kernel|::Kernel::device_event_probe(gate, 1u64, deadline);
+        transition w_bad_h == |kernel|::BAD_HANDLE
+            && w_bad_a == |kernel|::BAD_ADDRESS
+            && w_bad_c == |kernel|::INVALID_ARGUMENT {
+            true -> blocks? recv_mode(gate, clock, device, requests, replies),
+            _ -> (5u64)
+        }
+    }
+
+    machine recv_mode(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        device: u64,
+        requests: u64,
+        replies: u64
+    ) -> u64 reaches none blocks? terminates? {
+        mutable cmd: [u64; 8];
+        let len: u64 = blocks? |kernel|::Kernel::receive(gate, requests, @mutable cmd);
+        let mode: u64 = cmd[0u64] & 0xffu64;
+        transition |uart|::is_ok(len) {
+            true -> blocks? probe_timeout_both(gate, clock, device, requests, replies, mode),
+            _ -> (6u64)
+        }
+    }
+
+    machine probe_timeout_both(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? do_timeout_both(gate, clock, device, requests, replies, mode, |time|::after(value, 2u64)),
+            |time|::Tick::Failed { code } -> (7u64)
+        }
+    }
+
+    machine do_timeout_both(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64,
+        deadline: u64
+    ) -> u64 reaches none blocks? terminates? {
+        mutable recs: [u64; 8];
+        recs[0u64] = WAIT_IPC;
+        recs[1u64] = requests;
+        recs[2u64] = WAIT_DEVICE;
+        recs[3u64] = device;
+        let st: u64 = blocks? |kernel|::Kernel::wait(gate, @recs, 2u64, deadline);
+        transition st == |kernel|::TIMED_OUT {
+            true -> blocks? probe_timeout_empty(gate, clock, device, requests, replies, mode),
+            _ -> (8u64)
+        }
+    }
+
+    machine probe_timeout_empty(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? do_timeout_empty(gate, clock, device, requests, replies, mode, |time|::after(value, 2u64)),
+            |time|::Tick::Failed { code } -> (9u64)
+        }
+    }
+
+    machine do_timeout_empty(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64,
+        deadline: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let empty: [u64; 8];
+        let st: u64 = blocks? |kernel|::Kernel::wait(gate, @empty, 0u64, deadline);
+        transition st == |kernel|::TIMED_OUT {
+            true -> blocks? dispatch_mode(gate, clock, device, requests, replies, mode),
+            _ -> (10u64)
+        }
+    }
+
+    machine dispatch_mode(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64
+    ) -> u64 reaches none blocks? terminates? {
+        transition mode == 2u64 {
+            true -> blocks? mode_blocked_wait(gate, clock, device, requests, replies),
+            _ -> blocks? run_uart_exercise(gate, clock, device, requests, replies, mode)
+        }
+    }
+
+    machine mode_blocked_wait(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        device: u64,
+        requests: u64,
+        replies: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let arm_st: u64 = blocks? |uart|::arm(gate, device);
+        mutable msg: [u64; 8];
+        msg[0u64] = MSG_WAITING;
+        let sent: u64 = |kernel|::Kernel::send(gate, replies, @msg, 7u64);
+        transition arm_st == 0u64 && sent == 7u64 {
+            true -> blocks? park_until_cancel(gate, clock, device, requests),
+            _ -> (11u64)
+        }
+    }
+
+    machine park_until_cancel(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        device: u64,
+        requests: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? do_park(gate, device, requests, |time|::after(value, 1000u64)),
+            |time|::Tick::Failed { code } -> (12u64)
+        }
+    }
+
+    machine do_park(gate: @|kernel|::Gate, device: u64, requests: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable recs: [u64; 8];
+        recs[0u64] = WAIT_IPC;
+        recs[1u64] = requests;
+        recs[2u64] = WAIT_DEVICE;
+        recs[3u64] = device;
+        // No enabled source or message: supervisor cancels a combined blocked wait.
+        let ignored: u64 = blocks? |kernel|::Kernel::wait(gate, @recs, 2u64, deadline);
+        99u64
+    }
+
+    machine run_uart_exercise(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64
+    ) -> u64 reaches none blocks? terminates? {
+        mutable u: |uart|::Uart;
+        let started: bool = blocks? |uart|::start(gate, @mutable u, device, true);
+        let dup_arm: u64 = blocks? |uart|::arm(gate, device);
+        transition started && dup_arm == |kernel|::BUSY {
+            true -> blocks? after_start(gate, clock, @mutable u, device, requests, replies, mode),
+            _ -> (13u64)
+        }
+    }
+
+    machine after_start(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        u: @mutable |uart|::Uart,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64
+    ) -> u64 reaches none blocks? terminates? {
+        let masked_ok: bool = blocks? masked_delivery(gate, clock, u, device, requests);
+        transition masked_ok {
+            true -> blocks? loopback_bytes(gate, clock, u, device, requests, replies, mode, 0u64),
+            _ -> (14u64)
+        }
+    }
+
+    machine loopback_bytes(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        u: @mutable |uart|::Uart,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64,
+        idx: u64
+    ) -> u64
+    requires idx <= 16u64
+    reaches none blocks? terminates? {
+        transition idx < 16u64 {
+            true -> blocks? send_one(gate, clock, u, device, requests, replies, mode, idx, ((idx as u8) ^ 0xa5u8)),
+            _ -> blocks? finish_loopback(gate, clock, u, device, requests, replies, mode)
+        }
+    }
+
+    machine send_one(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        u: @mutable |uart|::Uart,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64,
+        idx: u64,
+        byte: u8
+    ) -> u64
+    requires idx < 16u64
+    reaches none blocks? terminates? {
+        let sent: bool = blocks? send_blocking(gate, u, byte);
+        transition sent {
+            true -> blocks? recv_one(gate, clock, u, device, requests, replies, mode, idx, byte),
+            _ -> (15u64)
+        }
+    }
+
+    machine recv_one(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        u: @mutable |uart|::Uart,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64,
+        idx: u64,
+        expected: u8
+    ) -> u64
+    requires idx < 16u64
+    reaches none blocks? terminates? {
+        mutable buf: [u8; 16];
+        let outcome: |uart|::RecvOutcome = blocks? |uart|::receive(gate, u, @mutable buf);
+        transition outcome {
+            |uart|::RecvOutcome::Ok { count } -> blocks? check_recv(gate, clock, u, device, requests, replies, mode, idx, expected, count, buf[0u64]),
+            |uart|::RecvOutcome::Failed -> (16u64)
+        }
+    }
+
+    machine check_recv(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        u: @mutable |uart|::Uart,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64,
+        idx: u64,
+        expected: u8,
+        count: u64,
+        actual: u8
+    ) -> u64
+    requires idx < 16u64
+    reaches none blocks? terminates? {
+        transition {
+            count == 0u64 -> blocks? recv_one(gate, clock, u, device, requests, replies, mode, idx, expected),
+            count == 1u64 && actual == expected -> blocks? loopback_bytes(gate, clock, u, device, requests, replies, mode, idx + 1u64),
+            _ -> (17u64)
+        }
+    }
+
+    machine finish_loopback(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        u: @mutable |uart|::Uart,
+        device: u64,
+        requests: u64,
+        replies: u64,
+        mode: u64
+    ) -> u64 reaches none blocks? terminates? {
+        mutable msg: [u64; 8];
+        msg[0u64] = MSG_LOOPBACK;
+        let sent: u64 = |kernel|::Kernel::send(gate, replies, @msg, 8u64);
+        transition sent == 8u64 {
+            true -> blocks? post_loopback(gate, clock, u, device, requests, mode),
+            _ -> (18u64)
+        }
+    }
+
+    machine post_loopback(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        u: @mutable |uart|::Uart,
+        device: u64,
+        requests: u64,
+        mode: u64
+    ) -> u64 reaches none blocks? terminates? {
+        transition mode == 1u64 {
+            true -> blocks? dirty_fault(gate, u, device),
+            _ -> blocks? wait_stop(gate, clock, device, requests)
+        }
+    }
+
+    machine dirty_fault(gate: @|kernel|::Gate, u: @|uart|::Uart, device: u64) -> u64
+    reaches none blocks? terminates? {
+        let w7: u64 = blocks? |uart|::write8(gate, device, 7u64, 0xeeu64);
+        // Leave a notification and unread byte behind before faulting.
+        let sent: bool = blocks? send_blocking(gate, u, 0x77u8);
+        let w_irq: u64 = blocks? |uart|::wait_irq(gate, device);
+        // A second byte remains unread with the route masked.
+        let w0: u64 = blocks? |uart|::write8(gate, device, 0u64, 0x88u64);
+        transition w7 == 0u64 && sent && w_irq == 0u64 && w0 == 0u64 {
+            true -> trigger_ud2(gate),
+            _ -> (19u64)
+        }
+    }
+
+    machine trigger_ud2(gate: @|kernel|::Gate) -> u64 reaches none {
+        let ignored: u64 = |kernel|::Kernel::display_probe(gate, 5u64, 0u64);
+        255u64
+    }
+
+    // An idle IRQ-driven service remains responsive to its control connection.
+    machine wait_stop(gate: @|kernel|::Gate, clock: u64, device: u64, requests: u64) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_stop_wait(gate, clock, device, requests, |time|::after(value, 100u64)),
+            |time|::Tick::Failed { code } -> (20u64)
+        }
+    }
+
+    machine check_stop_wait(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        device: u64,
+        requests: u64,
+        deadline: u64
+    ) -> u64 reaches none blocks? terminates? {
+        mutable recs: [u64; 8];
+        recs[0u64] = WAIT_IPC;
+        recs[1u64] = requests;
+        recs[2u64] = WAIT_DEVICE;
+        recs[3u64] = device;
+        let ready: u64 = blocks? |kernel|::Kernel::wait(gate, @recs, 2u64, deadline);
+        transition ready == 0u64 {
+            true -> blocks? recv_stop(gate, clock, device, requests),
+            _ -> (21u64)
+        }
+    }
+
+    machine recv_stop(gate: @|kernel|::Gate, clock: u64, device: u64, requests: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable cmd: [u64; 8];
+        let len: u64 = blocks? |kernel|::Kernel::receive(gate, requests, @mutable cmd);
+        transition len == 4u64 && (cmd[0u64] & MASK_4) == MSG_STOP {
+            true -> blocks? release_and_verify(gate, clock, device),
+            _ -> (22u64)
+        }
+    }
+
+    machine release_and_verify(gate: @|kernel|::Gate, clock: u64, device: u64) -> u64
+    reaches none blocks? terminates? {
+        let rel: u64 = blocks? |uart|::release(gate, device);
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition rel == 0u64 {
+            true -> blocks? verify_released(gate, device, tick),
+            _ -> (23u64)
+        }
+    }
+
+    machine verify_released(gate: @|kernel|::Gate, device: u64, tick: |time|::Tick) -> u64
+    reaches none blocks? terminates? {
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_post_release(gate, device, |time|::after(value, 1u64)),
+            |time|::Tick::Failed { code } -> (24u64)
+        }
+    }
+
+    machine check_post_release(gate: @|kernel|::Gate, device: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable recs: [u64; 8];
+        recs[0u64] = WAIT_DEVICE;
+        recs[1u64] = device;
+        let w_st: u64 = blocks? |kernel|::Kernel::wait(gate, @recs, 1u64, deadline);
+        let r_st: u64 = blocks? |uart|::read8(gate, device, 0u64);
+        let a_st: u64 = blocks? |uart|::arm(gate, device);
+        let h_st: u64 = blocks? |kernel|::Kernel::device_op(gate, |uart|::OP_HANDLE, 0u64, 0u64, 0u64);
+        transition w_st == |kernel|::BAD_HANDLE
+            && r_st == |kernel|::BAD_HANDLE
+            && a_st == |kernel|::BAD_HANDLE
+            && h_st == |kernel|::BAD_HANDLE {
+            true -> (0u64),
+            _ -> (25u64)
+        }
+    }
+}
+
+machine send_blocking(gate: @|kernel|::Gate, u: @|uart|::Uart, byte: u8) -> bool
+reaches none blocks? terminates? {
+    let outcome: |uart|::SendOutcome = blocks? |uart|::try_send(gate, u, byte);
+    transition outcome {
+        |uart|::SendOutcome::Sent -> (true),
+        |uart|::SendOutcome::Full -> blocks? retry_send(gate, u, byte),
+        |uart|::SendOutcome::Failed -> (false)
+    }
+
+    machine retry_send(gate: @|kernel|::Gate, u: @|uart|::Uart, byte: u8) -> bool
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? send_blocking(gate, u, byte)
+    }
+}
+
+machine masked_delivery(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    u: @|uart|::Uart,
+    device: u64,
+    requests: u64
+) -> bool reaches none blocks? terminates? {
+    let first: |uart|::SendOutcome = blocks? |uart|::try_send(gate, u, 0x33u8);
+    transition first {
+        |uart|::SendOutcome::Sent -> blocks? wait_irq_ready(gate, clock, u, device, requests),
+        _ -> (false)
+    }
+
+    machine wait_irq_ready(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        u: @|uart|::Uart,
+        device: u64,
+        requests: u64
+    ) -> bool reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_ready_waits(gate, clock, u, device, requests, |time|::after(value, 100u64)),
+            |time|::Tick::Failed { code } -> (false)
+        }
+    }
+
+    machine check_ready_waits(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        u: @|uart|::Uart,
+        device: u64,
+        requests: u64,
+        deadline: u64
+    ) -> bool reaches none blocks? terminates? {
+        mutable recs: [u64; 8];
+        recs[0u64] = WAIT_IPC;
+        recs[1u64] = requests;
+        recs[2u64] = WAIT_DEVICE;
+        recs[3u64] = device;
+        let w0: u64 = blocks? |kernel|::Kernel::wait(gate, @recs, 2u64, deadline);
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition w0 == 1u64 {
+            true -> blocks? check_now_waits(gate, u, device, @recs, tick),
+            _ -> (false)
+        }
+    }
+
+    machine check_now_waits(
+        gate: @|kernel|::Gate,
+        u: @|uart|::Uart,
+        device: u64,
+        recs: @[u64; 8],
+        tick: |time|::Tick
+    ) -> bool reaches none blocks? terminates? {
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_nonconsuming(gate, u, device, recs, value),
+            |time|::Tick::Failed { code } -> (false)
+        }
+    }
+
+    machine check_nonconsuming(
+        gate: @|kernel|::Gate,
+        u: @|uart|::Uart,
+        device: u64,
+        recs: @[u64; 8],
+        now: u64
+    ) -> bool reaches none blocks? terminates? {
+        let w1: u64 = blocks? |kernel|::Kernel::wait(gate, recs, 2u64, now);
+        // A ready IRQ cannot hide an invalid later endpoint, or be consumed by that error.
+        mutable bad: [u64; 8];
+        bad[0u64] = WAIT_DEVICE;
+        bad[1u64] = device;
+        bad[2u64] = WAIT_IPC;
+        bad[3u64] = 0u64;
+        let w_bad: u64 = blocks? |kernel|::Kernel::wait(gate, @bad, 2u64, now);
+        let consumed: u64 = blocks? |uart|::try_wait_irq(gate, device);
+        let b0: u64 = blocks? |uart|::read8(gate, device, 0u64);
+        transition w1 == 1u64 && w_bad == |kernel|::BAD_HANDLE
+            && consumed == 0u64 && b0 == 0x33u64 {
+            true -> blocks? send_masked_second(gate, u, device),
+            _ -> (false)
+        }
+    }
+
+    // The first notification masked IRQ3. A fresh source must not wake us until rearm.
+    machine send_masked_second(gate: @|kernel|::Gate, u: @|uart|::Uart, device: u64) -> bool
+    reaches none blocks? terminates? {
+        let sent: bool = blocks? send_blocking(gate, u, 0x44u8);
+        transition sent {
+            true -> blocks? wait_data_ready(gate, device),
+            _ -> (false)
+        }
+    }
+
+    machine wait_data_ready(gate: @|kernel|::Gate, device: u64) -> bool
+    reaches none blocks? terminates? {
+        let lsr: u64 = blocks? |uart|::read8(gate, device, 5u64);
+        transition {
+            !|uart|::is_ok(lsr) -> (false),
+            (lsr & 1u64) == 0u64 -> blocks? yield_for_data(gate, device),
+            _ -> blocks? check_stays_masked(gate, device, 0u64)
+        }
+    }
+
+    machine yield_for_data(gate: @|kernel|::Gate, device: u64) -> bool
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? wait_data_ready(gate, device)
+    }
+
+    machine check_stays_masked(gate: @|kernel|::Gate, device: u64, step: u64) -> bool
+    requires step <= 8u64
+    reaches none blocks?
+    terminates by step -> |nat|::Nat::IncreasingTo(8u64) {
+        transition step < 8u64 {
+            true -> blocks? mask_step(gate, device, step),
+            _ -> blocks? drain_and_rearm(gate, device)
+        }
+    }
+
+    machine mask_step(gate: @|kernel|::Gate, device: u64, step: u64) -> bool
+    requires step < 8u64
+    reaches none blocks?
+    terminates by step -> |nat|::Nat::IncreasingTo(8u64) {
+        let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        let st: u64 = blocks? |uart|::try_wait_irq(gate, device);
+        transition st == |kernel|::WOULD_BLOCK {
+            true -> blocks? check_stays_masked(gate, device, step + 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine drain_and_rearm(gate: @|kernel|::Gate, device: u64) -> bool
+    reaches none blocks? {
+        let b1: u64 = blocks? |uart|::read8(gate, device, 0u64);
+        let rearmed: u64 = blocks? |uart|::arm(gate, device);
+        b1 == 0x44u64 && rearmed == 0u64
+    }
+}

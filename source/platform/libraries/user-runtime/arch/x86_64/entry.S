@@ -106,6 +106,8 @@ cathedral_kernel_gate:
     .quad cathedral_task_port
     .quad cathedral_task_wait_until
     .quad cathedral_display_probe
+    .quad cathedral_device_op
+    .quad cathedral_device_event_probe
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1490,5 +1492,75 @@ cathedral_display_probe:
     mov rax, qword ptr [rax]
     ud2
 .Ldisp_probe_invalid:
+    mov rax, -22
+    ret
+
+// Dispatch the six non-DMA device register/IRQ syscalls by op index (0..=5),
+// forwarding handle/index, arg1, and arg2 directly so invalid offsets, byte
+// values, and stale handles exercise kernel validation unchanged.
+cathedral_device_op:
+    cmp rdi, 5
+    ja .Ldev_op_invalid
+    mov r8, rdi
+    mov rdi, rsi
+    mov rsi, rdx
+    mov rdx, rcx
+    test r8, r8
+    jz .Ldev_handle
+    cmp r8, 1
+    je .Ldev_read8
+    cmp r8, 2
+    je .Ldev_write8
+    cmp r8, 3
+    je .Ldev_irq_wait
+    cmp r8, 4
+    je .Ldev_irq_arm
+    mov eax, 67                      // DEVICE_RELEASE
+    int 0x80
+    ret
+.Ldev_handle:
+    mov eax, 62                      // DEVICE_HANDLE
+    int 0x80
+    ret
+.Ldev_read8:
+    mov eax, 63                      // DEVICE_READ8
+    int 0x80
+    ret
+.Ldev_write8:
+    mov eax, 64                      // DEVICE_WRITE8
+    int 0x80
+    ret
+.Ldev_irq_wait:
+    mov eax, 65                      // DEVICE_IRQ_WAIT
+    int 0x80
+    ret
+.Ldev_irq_arm:
+    mov eax, 66                      // DEVICE_IRQ_ARM
+    int 0x80
+    ret
+.Ldev_op_invalid:
+    mov rax, -22
+    ret
+
+// Probe kernel EVENT_WAIT validation against a null record pointer:
+//   mode 0: EVENT_WAIT(0, 1, deadline) -> BAD_ADDRESS
+//   mode 1: EVENT_WAIT(0, MAX_WAIT_HANDLES + 1, deadline) -> INVALID_ARGUMENT
+cathedral_device_event_probe:
+    cmp rdi, 1
+    ja .Ldev_ev_invalid
+    mov rdx, rsi
+    test rdi, rdi
+    jz .Ldev_ev_bad_addr
+    xor edi, edi
+    mov esi, 49
+    jmp .Ldev_ev_call
+.Ldev_ev_bad_addr:
+    xor edi, edi
+    mov esi, 1
+.Ldev_ev_call:
+    mov eax, 68                      // EVENT_WAIT
+    int 0x80
+    ret
+.Ldev_ev_invalid:
     mov rax, -22
     ret
