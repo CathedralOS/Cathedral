@@ -127,6 +127,11 @@ cathedral_kernel_gate:
     .quad cathedral_object_try_receive
     .quad cathedral_notify_try_receive
     .quad cathedral_simd_spin_probe
+    .quad cathedral_notify_signal_all
+    .quad cathedral_notify_signal_wait
+    .quad cathedral_memory_map_shared
+    .quad cathedral_channels_probe
+    .quad cathedral_legacy_spawn_tree
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -2059,6 +2064,442 @@ cathedral_simd_spin_probe:
     jnz .Lsimd_x64_spin
     movzx eax, dil
     ret
+
+cathedral_notify_signal_all:
+    mov esi, 1
+    xor edx, edx
+    mov eax, 75                      // NOTIFY_SIGNAL
+    int 0x80
+    ret
+
+cathedral_notify_signal_wait:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 128
+    and rsp, -64
+    mov rsi, rdi
+    mov rdi, rsp
+    mov ecx, 4
+    rep movsq
+    mov rdi, rsp
+    xor esi, esi
+    xor edx, edx
+    mov eax, 77                      // NOTIFY_SIGNAL_WAIT
+    int 0x80
+    mov rsp, rbp
+    pop rbp
+    ret
+
+cathedral_memory_map_shared:
+    xor esi, esi
+    xor edx, edx
+    mov eax, 83                      // MEMORY_MAP_SHARED
+    int 0x80
+    test rax, rax
+    js .Lmap_sh_done
+    xor eax, eax
+.Lmap_sh_done:
+    ret
+
+// Legacy 176-byte spawn-tree ABI test: poison adjacent 512-byte region with 0xff
+// so any arena-sized copy would reject this valid recursive launch.
+cathedral_legacy_spawn_tree:
+    push rbp
+    mov rbp, rsp
+    sub rsp, 1024
+    and rsp, -512
+    mov r8, rdi                      // launch handle
+    mov r9, rsi                      // [ep0, ep1, ep2, loan0, loan1]
+    mov rdi, rsp
+    mov rax, -1
+    mov ecx, 64
+    rep stosq
+    mov rdi, rsp
+    xor eax, eax
+    mov ecx, 22
+    rep stosq
+    mov qword ptr [rsp], 2           // argument = 2
+    mov qword ptr [rsp + 8], 3       // 3 endpoints
+    mov rax, qword ptr [r9]
+    mov qword ptr [rsp + 16], rax
+    mov rax, qword ptr [r9 + 8]
+    mov qword ptr [rsp + 24], rax
+    mov rax, qword ptr [r9 + 16]
+    mov qword ptr [rsp + 32], rax
+    mov qword ptr [rsp + 56], 2      // 2 loans
+    mov rax, qword ptr [r9 + 24]
+    mov qword ptr [rsp + 64], rax
+    mov rax, qword ptr [r9 + 32]
+    mov qword ptr [rsp + 72], rax
+    mov rdi, r8
+    mov rsi, rsp
+    xor edx, edx
+    mov eax, 40                      // TASK_SPAWN_TREE
+    int 0x80
+    mov rsp, rbp
+    pop rbp
+    ret
+
+// Fixed hostile-pointer / bad-argument kernel boundary probes for channels lab.
+// No caller-supplied addresses enter this function; only op (0..=11) and kernel handles.
+cathedral_channels_probe:
+    mov r8, rsi                      // arg0 (handle)
+    mov r9, rdx                      // arg1
+    cmp rdi, 0
+    je .Lcp_creation
+    cmp rdi, 1
+    je .Lcp_send
+    cmp rdi, 2
+    je .Lcp_receive
+    cmp rdi, 3
+    je .Lcp_resources
+    cmp rdi, 4
+    je .Lcp_startup
+    cmp rdi, 5
+    je .Lcp_tree
+    cmp rdi, 6
+    je .Lcp_notify_create
+    cmp rdi, 7
+    je .Lcp_notify_send
+    cmp rdi, 8
+    je .Lcp_notify_receive
+    cmp rdi, 9
+    je .Lcp_shared_send
+    cmp rdi, 10
+    je .Lcp_shared_receive
+    cmp rdi, 11
+    je .Lcp_try_recv_cap
+    mov rax, -22
+    ret
+
+// Helper: check syscall r10 with addr in rdi (r11==0) or handle r8 + addr in rsi (r11==1)
+// across [0, -1, 0x8000207ff8] expecting BAD_ADDRESS (-14). Returns 0 on pass, 1 on fail.
+.Lcp_check3:
+    xor ecx, ecx
+    call .Lcp_one_addr
+    test rax, rax
+    jnz .Lcp_check3_ret
+    mov rcx, -1
+    call .Lcp_one_addr
+    test rax, rax
+    jnz .Lcp_check3_ret
+    movabs rcx, 0x8000207ff8
+    call .Lcp_one_addr
+.Lcp_check3_ret:
+    ret
+.Lcp_one_addr:
+    test r11, r11
+    jnz .Lcp_one_h
+    mov rdi, rcx
+    xor esi, esi
+    jmp .Lcp_one_go
+.Lcp_one_h:
+    mov rdi, r8
+    mov rsi, rcx
+.Lcp_one_go:
+    xor edx, edx
+    mov rax, r10
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_one_bad
+    xor eax, eax
+    ret
+.Lcp_one_bad:
+    mov eax, 1
+    ret
+
+.Lcp_creation:
+    xor r11d, r11d
+    mov eax, 34                      // IPC_CREATE
+    mov r10, rax
+    call .Lcp_check3
+    test rax, rax
+    jnz .Lcp_f1
+    mov eax, 41                      // IPC_BUDGET
+    mov r10, rax
+    call .Lcp_check3
+    test rax, rax
+    jnz .Lcp_f2
+    xor edi, edi
+    mov esi, 1
+    xor edx, edx
+    mov eax, 34                      // IPC_CREATE
+    int 0x80
+    cmp rax, -22
+    jne .Lcp_f3
+    xor edi, edi
+    mov esi, 1
+    xor edx, edx
+    mov eax, 41                      // IPC_BUDGET
+    int 0x80
+    cmp rax, -22
+    jne .Lcp_f4
+    xor edi, edi
+    xor esi, esi
+    mov edx, 1
+    mov eax, 41                      // IPC_BUDGET
+    int 0x80
+    cmp rax, -22
+    jne .Lcp_f5
+    xor eax, eax
+    ret
+
+.Lcp_send:
+    mov r11d, 1
+    mov eax, 36                      // IPC_SEND_CAP
+    mov r10, rax
+    call .Lcp_check3
+    ret
+
+.Lcp_receive:
+    mov r11d, 1
+    mov eax, 37                      // IPC_RECEIVE_CAP
+    mov r10, rax
+    call .Lcp_check3
+    test rax, rax
+    jnz .Lcp_f1
+    mov rdi, r8
+    lea rsi, [rip + cathedral_kernel_gate]
+    xor edx, edx
+    mov eax, 37                      // IPC_RECEIVE_CAP
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f2
+    mov rdi, r8
+    xor esi, esi
+    mov edx, 1
+    mov eax, 37                      // IPC_RECEIVE_CAP
+    int 0x80
+    cmp rax, -22
+    jne .Lcp_f3
+    xor eax, eax
+    ret
+
+.Lcp_resources:
+    xor edi, edi
+    xor esi, esi
+    xor edx, edx
+    mov eax, 43                      // RESOURCE_BUDGET
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f1
+    mov rdi, -1
+    xor esi, esi
+    xor edx, edx
+    mov eax, 43                      // RESOURCE_BUDGET
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f1
+    xor edi, edi
+    xor esi, esi
+    xor edx, edx
+    mov eax, 54                      // PHYSICAL_BUDGET
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f2
+    mov rdi, -1
+    xor esi, esi
+    xor edx, edx
+    mov eax, 54                      // PHYSICAL_BUDGET
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f2
+    mov rdi, r8
+    xor esi, esi
+    xor edx, edx
+    mov eax, 44                      // RESOURCE_ASSIGN
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f3
+    mov rdi, r8
+    mov rsi, -1
+    xor edx, edx
+    mov eax, 44                      // RESOURCE_ASSIGN
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f3
+    mov rdi, r8
+    xor esi, esi
+    xor edx, edx
+    mov eax, 71                      // RESOURCE_GROW
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f4
+    mov rdi, r8
+    mov rsi, -1
+    xor edx, edx
+    mov eax, 71                      // RESOURCE_GROW
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f4
+    xor edi, edi
+    xor esi, esi
+    xor edx, edx
+    mov eax, 44                      // RESOURCE_ASSIGN
+    int 0x80
+    cmp rax, -9
+    jne .Lcp_f5
+    xor edi, edi
+    xor esi, esi
+    xor edx, edx
+    mov eax, 71                      // RESOURCE_GROW
+    int 0x80
+    cmp rax, -9
+    jne .Lcp_f6
+    mov rdi, r8
+    xor esi, esi
+    mov edx, 1
+    mov eax, 71                      // RESOURCE_GROW
+    int 0x80
+    cmp rax, -22
+    jne .Lcp_f7
+    mov rdi, r8
+    xor esi, esi
+    mov edx, 1
+    mov eax, 44                      // RESOURCE_ASSIGN
+    int 0x80
+    cmp rax, -22
+    jne .Lcp_f8
+    xor eax, eax
+    ret
+
+.Lcp_startup:
+    mov r11d, 1
+    mov eax, 38                      // TASK_SPAWN_WITH
+    mov r10, rax
+    call .Lcp_check3
+    test rax, rax
+    jnz .Lcp_f1
+    xor r11d, r11d
+    mov eax, 39                      // TASK_ENVIRONMENT
+    mov r10, rax
+    call .Lcp_check3
+    test rax, rax
+    jnz .Lcp_f2
+    lea rdi, [rip + cathedral_kernel_gate]
+    xor esi, esi
+    xor edx, edx
+    mov eax, 39                      // TASK_ENVIRONMENT
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f3
+    xor edi, edi
+    mov esi, 1
+    xor edx, edx
+    mov eax, 39                      // TASK_ENVIRONMENT
+    int 0x80
+    cmp rax, -22
+    jne .Lcp_f4
+    mov rdi, r8
+    xor esi, esi
+    mov edx, 1
+    mov eax, 38                      // TASK_SPAWN_WITH
+    int 0x80
+    cmp rax, -22
+    jne .Lcp_f5
+    xor eax, eax
+    ret
+
+.Lcp_tree:
+    mov r11d, 1
+    mov eax, 40                      // TASK_SPAWN_TREE
+    mov r10, rax
+    call .Lcp_check3
+    test rax, rax
+    jnz .Lcp_f1
+    mov rdi, r8
+    xor esi, esi
+    mov edx, 1
+    mov eax, 40                      // TASK_SPAWN_TREE
+    int 0x80
+    cmp rax, -22
+    jne .Lcp_f2
+    xor eax, eax
+    ret
+
+.Lcp_notify_create:
+    mov edi, 1
+    xor esi, esi
+    xor edx, edx
+    mov eax, 73                      // NOTIFY_CREATE
+    int 0x80
+    ret
+
+.Lcp_notify_send:
+    mov rdi, r8
+    mov esi, 1
+    xor edx, edx
+    mov eax, 79                      // NOTIFY_SEND
+    int 0x80
+    ret
+
+.Lcp_notify_receive:
+    mov rdi, r8
+    mov esi, 1
+    xor edx, edx
+    mov eax, 80                      // NOTIFY_RECEIVE
+    int 0x80
+    ret
+
+.Lcp_shared_send:
+    mov rdi, r8
+    mov esi, 1
+    xor edx, edx
+    mov eax, 84                      // IPC_SEND_SHARED
+    int 0x80
+    ret
+
+.Lcp_shared_receive:
+    mov rdi, r8
+    mov esi, 1
+    xor edx, edx
+    mov eax, 85                      // IPC_RECEIVE_SHARED
+    int 0x80
+    ret
+
+.Lcp_try_recv_cap:
+    mov rdi, r8
+    xor esi, esi
+    xor edx, edx
+    mov eax, 86                      // IPC_TRY_RECEIVE_CAP
+    int 0x80
+    cmp rax, -14
+    jne .Lcp_f1
+    mov rdi, r8
+    xor esi, esi
+    mov edx, 1
+    mov eax, 86                      // IPC_TRY_RECEIVE_CAP
+    int 0x80
+    cmp rax, -22
+    jne .Lcp_f2
+    xor eax, eax
+    ret
+
+.Lcp_f1:
+    mov eax, 1
+    ret
+.Lcp_f2:
+    mov eax, 2
+    ret
+.Lcp_f3:
+    mov eax, 3
+    ret
+.Lcp_f4:
+    mov eax, 4
+    ret
+.Lcp_f5:
+    mov eax, 5
+    ret
+.Lcp_f6:
+    mov eax, 6
+    ret
+.Lcp_f7:
+    mov eax, 7
+    ret
+.Lcp_f8:
+    mov eax, 8
+    ret
+
 
 
 

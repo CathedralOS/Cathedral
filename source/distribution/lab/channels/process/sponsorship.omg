@@ -1,0 +1,265 @@
+// Persistent sponsor charges across creator restarts, sibling reservations, and recovery.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+use helpers.omg;
+
+machine check_charged(gate: @|kernel|::Gate, recv: u64, expected: u64) -> u64 reaches none blocks? {
+    let p: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, recv);
+    transition |helpers|::ok(p.status) && p.handle == 0u64 &&
+        p.words[0] == 8u64 && p.words[1] == expected &&
+        p.words[2] == |helpers|::MAX_DYNAMIC_HANDLES && p.words[3] == 0u64 {
+        true -> 0u64,
+        _ -> 3002u64
+    }
+}
+
+machine release_held(gate: @|kernel|::Gate, handle: u64) -> u64 reaches none blocks? {
+    mutable buf: [u64; 8];
+    let n: u64 = blocks? |kernel|::Kernel::receive(gate, handle, @mutable buf);
+    let pc: u64 = blocks? |kernel|::Kernel::receive(gate, handle, @mutable buf);
+    _ = |kernel|::Kernel::close(gate, handle);
+    transition n == 8u64 && buf[0] == 0x7365766976727573u64 && pc == |kernel|::PEER_CLOSED {
+        true -> 0u64,
+        _ -> 3004u64
+    }
+}
+
+public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+    mutable baseline: [u64; 8];
+    _ = |kernel|::Kernel::ipc_budget(gate, @mutable baseline);
+    transition baseline[1] == 0u64 && baseline[3] == 0u64 {
+        true -> blocks? rounds(gate, @baseline, 0u64),
+        _ -> |helpers|::write_fail(gate, 3010u64)
+    }
+
+    machine rounds(gate: @|kernel|::Gate, baseline: @[u64; 8], round: u64) -> u64
+        requires round <= 2u64
+        terminates by 2u64 - round -> |nat|::Nat::Descending
+        reaches none blocks?
+    {
+        transition round < 2u64 {
+            true -> blocks? one_round(gate, baseline, round),
+            _ -> announce(gate)
+        }
+    }
+
+    machine one_round(gate: @|kernel|::Gate, baseline: @[u64; 8], round: u64) -> u64
+        requires round < 2u64
+        terminates by 2u64 - round -> |nat|::Nat::Descending
+        reaches none blocks?
+    {
+        mutable held: [u64; 8];
+        let rc: u64 = blocks? fill_held(gate, @mutable held, 0u64);
+        transition rc == 0u64 {
+            true -> blocks? test_exhausted(gate, baseline, @held, round),
+            _ -> |helpers|::write_fail(gate, rc)
+        }
+    }
+
+    machine fill_held(gate: @|kernel|::Gate, held: @mutable [u64; 8], used: u64) -> u64
+        requires used <= 8u64
+        terminates by 8u64 - used -> |nat|::Nat::Descending
+        reaches none blocks?
+    {
+        transition used < 8u64 {
+            true -> blocks? spawn_one(gate, held, used),
+            _ -> 0u64
+        }
+        machine spawn_one(gate: @|kernel|::Gate, held: @mutable [u64; 8], used: u64) -> u64
+            requires used < 8u64
+            terminates by 8u64 - used -> |nat|::Nat::Descending
+            reaches none blocks?
+        {
+            let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+            let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l0, 7u64);
+            let pair: |helpers|::Pair = |helpers|::port_connect(gate, 0u64);
+            let ck: u64 = blocks? check_charged(gate, pair.recv, used);
+            _ = |helpers|::send_word(gate, pair.send, 0x657461657263u64, 6u64);
+            let p: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, pair.recv);
+            held[used] = p.handle;
+            let out: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, child);
+            transition ck == 0u64 && |helpers|::ok(p.status) && p.handle != 0u64 &&
+                out.status == 0u64 && out.kind == |helpers|::EXIT_RETURNED && out.value == 71u64 {
+                true -> blocks? fill_held(gate, held, used + 1u64),
+                _ -> 3012u64
+            }
+        }
+    }
+
+    machine test_exhausted(gate: @|kernel|::Gate, baseline: @[u64; 8], held: @[u64; 8], round: u64) -> u64
+        requires round < 2u64
+        terminates by 2u64 - round -> |nat|::Nat::Descending
+        reaches none blocks?
+    {
+        let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+        let exh: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l0, 7u64);
+        let pair: |helpers|::Pair = |helpers|::port_connect(gate, 0u64);
+        let ck: u64 = blocks? check_charged(gate, pair.recv, 8u64);
+        _ = |helpers|::send_word(gate, pair.send, 0x657461657263u64, 6u64);
+        let ep: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, pair.recv);
+        mutable own: [u64; 8];
+        _ = |kernel|::Kernel::ipc_budget(gate, @mutable own);
+        let l4: u64 = |kernel|::Kernel::launch_at(gate, 4u64);
+        let sib: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l4, 8u64);
+        let sib_pair: |helpers|::Pair = |helpers|::port_connect(gate, 4u64);
+        let sp: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, sib_pair.recv);
+        mutable own2: [u64; 8];
+        _ = |kernel|::Kernel::ipc_budget(gate, @mutable own2);
+        let rel0: u64 = blocks? release_held(gate, held[0]);
+        _ = |helpers|::send_word(gate, pair.send, 0x7972746572u64, 5u64);
+        let rp: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, pair.recv);
+        let out_e: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, exh);
+        _ = blocks? |kernel|::Kernel::task_cancel(gate, sib);
+        let out_s: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, sib);
+        let rel_rest: u64 = blocks? release_rest(gate, held, 1u64);
+        mutable after: [u64; 8];
+        _ = |kernel|::Kernel::ipc_budget(gate, @mutable after);
+        transition ck == 0u64 && |helpers|::ok(ep.status) && ep.words[0] == 0x6574737561687865u64 &&
+            own[1] == 0u64 && own[3] == 8u64 &&
+            |helpers|::ok(sp.status) && sp.words[0] == 0x6465767265736572u64 &&
+            |helpers|::budgets_equal4(@own, @own2) && rel0 == 0u64 &&
+            |helpers|::ok(rp.status) && rp.words[0] == 0x657265766f636572u64 &&
+            out_e.status == 0u64 && out_e.kind == |helpers|::EXIT_RETURNED && out_e.value == 72u64 &&
+            out_s.status == 0u64 && out_s.kind == |helpers|::EXIT_CANCELLED &&
+            rel_rest == 0u64 && |helpers|::budgets_equal4(@after, baseline) {
+            true -> blocks? rounds(gate, baseline, round + 1u64),
+            _ -> |helpers|::write_fail(gate, 3020u64)
+        }
+    }
+
+    machine release_rest(gate: @|kernel|::Gate, held: @[u64; 8], i: u64) -> u64
+        requires i <= 8u64
+        terminates by 8u64 - i -> |nat|::Nat::Descending
+        reaches none blocks?
+    {
+        transition i < 8u64 {
+            true -> blocks? step(gate, held, i),
+            _ -> 0u64
+        }
+        machine step(gate: @|kernel|::Gate, held: @[u64; 8], i: u64) -> u64
+            requires i < 8u64
+            terminates by 8u64 - i -> |nat|::Nat::Descending
+            reaches none blocks?
+        {
+            let r: u64 = blocks? release_held(gate, held[i]);
+            transition r == 0u64 {
+                true -> blocks? release_rest(gate, held, i + 1u64),
+                _ -> r
+            }
+        }
+    }
+
+    machine announce(gate: @|kernel|::Gate) -> u64 reaches none {
+        mutable c0: [u64; 8];
+        c0[0] = 0x6172646568746143u64; c0[1] = 0x70203a435049206cu64;
+        c0[2] = 0x6e65747369737265u64; c0[3] = 0x6f736e6f70732074u64;
+        c0[4] = 0x6567726168632072u64; c0[5] = 0x6174736572202c73u64;
+        c0[6] = 0x7561687865207472u64; c0[7] = 0x73202c6e6f697473u64;
+        mutable c1: [u64; 8];
+        c1[0] = 0x7220676e696c6269u64; c1[1] = 0x6974617672657365u64;
+        c1[2] = 0x20646e6120736e6fu64; c1[3] = 0x6c632d6c616e6966u64;
+        c1[4] = 0x6f6365722065736fu64; c1[5] = 0x7361702079726576u64;
+        c1[6] = 0x000000000a646573u64;
+        |helpers|::write_two(gate, @c0, 64u64, @c1, 52u64);
+        0u64
+    }
+}
+
+public machine worker(gate: @|kernel|::Gate, mode: u64) -> u64 reaches none blocks? {
+    let input: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let output: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    mutable b: [u64; 8];
+    _ = |kernel|::Kernel::ipc_budget(gate, @mutable b);
+    transition b[3] == 0u64 {
+        true -> blocks? dispatch(gate, mode, input, output, @b),
+        _ -> 3030u64
+    }
+
+    machine dispatch(gate: @|kernel|::Gate, mode: u64, input: u64, output: u64, b: @[u64; 8]) -> u64 reaches none blocks? {
+        transition mode == 8u64 {
+            true -> blocks? sibling_worker(gate, input, output, b),
+            _ -> blocks? sponsor_worker(gate, input, output, b)
+        }
+    }
+
+    machine sibling_worker(gate: @|kernel|::Gate, input: u64, output: u64, b: @[u64; 8]) -> u64 reaches none blocks? {
+        transition b[1] == 0u64 && b[0] <= 8u64 {
+            true -> blocks? fill_sib(gate, input, output, b[0]),
+            _ -> 3031u64
+        }
+        machine fill_sib(gate: @|kernel|::Gate, input: u64, output: u64, lim: u64) -> u64
+            requires lim <= 8u64
+            reaches none blocks?
+        {
+            let ok_c: bool = open_n(gate, 0u64, lim);
+            mutable dummy: [u64; 8];
+            let over: u64 = |kernel|::Kernel::channel(gate, @mutable dummy);
+            mutable b2: [u64; 8];
+            _ = |kernel|::Kernel::ipc_budget(gate, @mutable b2);
+            transition ok_c && over == |kernel|::NO_MEMORY && b2[1] == lim {
+                true -> blocks? park_sib(gate, input, output),
+                _ -> 3033u64
+            }
+        }
+        machine open_n(gate: @|kernel|::Gate, i: u64, n: u64) -> bool
+            requires i <= n && n <= 8u64
+            terminates by n - i -> |nat|::Nat::Descending
+            reaches none
+        {
+            transition i < n {
+                true -> step(gate, i, n),
+                _ -> true
+            }
+            machine step(gate: @|kernel|::Gate, i: u64, n: u64) -> bool
+                requires i < n && n <= 8u64
+                terminates by n - i -> |nat|::Nat::Descending
+                reaches none
+            {
+                let p: |helpers|::Pair = |helpers|::channel(gate);
+                transition p.send != 0u64 { true -> open_n(gate, i + 1u64, n), _ -> false }
+            }
+        }
+        machine park_sib(gate: @|kernel|::Gate, input: u64, output: u64) -> u64 reaches none blocks? {
+            _ = |helpers|::send_word(gate, output, 0x6465767265736572u64, 8u64);
+            mutable rbuf: [u64; 8];
+            _ = blocks? |kernel|::Kernel::receive(gate, input, @mutable rbuf);
+            254u64
+        }
+    }
+
+    machine sponsor_worker(gate: @|kernel|::Gate, input: u64, output: u64, b: @[u64; 8]) -> u64 reaches none blocks? {
+        _ = |kernel|::Kernel::send(gate, output, b, 32u64);
+        mutable rbuf: [u64; 8];
+        _ = blocks? |kernel|::Kernel::receive(gate, input, @mutable rbuf);
+        mutable ch: [u64; 8];
+        let rc: u64 = |kernel|::Kernel::channel(gate, @mutable ch);
+        transition rc == 0u64 {
+            true -> send_retained(gate, output, ch[0], ch[1]),
+            _ -> blocks? handle_exhausted(gate, input, output, b, rc)
+        }
+        machine send_retained(gate: @|kernel|::Gate, output: u64, s: u64, r: u64) -> u64 reaches none {
+            _ = |helpers|::send_cap(gate, output, 0x64656e6961746572u64, 8u64, r);
+            _ = |helpers|::send_word(gate, s, 0x7365766976727573u64, 8u64);
+            71u64
+        }
+        machine handle_exhausted(gate: @|kernel|::Gate, input: u64, output: u64, b: @[u64; 8], rc: u64) -> u64 reaches none blocks? {
+            mutable ex: [u64; 8];
+            ex[0] = 0x6574737561687865u64; ex[1] = 0x64u64;
+            _ = |kernel|::Kernel::send(gate, output, @ex, 9u64);
+            mutable rbuf: [u64; 8];
+            _ = blocks? |kernel|::Kernel::receive(gate, input, @mutable rbuf);
+            mutable b3: [u64; 8];
+            _ = |kernel|::Kernel::ipc_budget(gate, @mutable b3);
+            let p: |helpers|::Pair = |helpers|::channel(gate);
+            _ = |kernel|::Kernel::close(gate, p.send);
+            _ = |kernel|::Kernel::close(gate, p.recv);
+            mutable rm: [u64; 8];
+            rm[0] = 0x657265766f636572u64; rm[1] = 0x64u64;
+            _ = |kernel|::Kernel::send(gate, output, @rm, 9u64);
+            transition rc == |kernel|::NO_MEMORY && b[1] == b[0] && b[0] > 0u64 && b3[1] == b[0] - 1u64 && p.send != 0u64 {
+                true -> 72u64,
+                _ -> 3036u64
+            }
+        }
+    }
+}

@@ -29,7 +29,7 @@ class BoundaryTests(unittest.TestCase):
         numbers = dict(re.findall(r'pub const (\w+): u64 = (\d+);', contract))
         assembly = (ABI / 'entry.S').read_text(encoding='utf-8')
         calls = re.findall(r'(?:mov eax, (\d+)|xor eax, eax)\s*// (\w+)[^\n]*\n', assembly)
-        self.assertEqual(len(calls), 141)  # source sites, including the shared-access macro
+        self.assertEqual(len(calls), 180)  # source sites, including the shared-access macro
         for number, name in calls:
             self.assertEqual(int(number or '0'), int(numbers[name]), name)
         arm64_assembly = (ABI.parent / 'aarch64/entry.S').read_text(encoding='utf-8')
@@ -46,8 +46,8 @@ class BoundaryTests(unittest.TestCase):
             assembly = (ABI.parent / arch / 'entry.S').read_text(encoding='utf-8')
             table = re.findall(r'^    \.quad cathedral_(\w+)$', assembly, re.MULTILINE)
             self.assertEqual(expected, table, arch)
-            self.assertEqual(len(table), 111, arch)
-            self.assertEqual(table[-16:], [
+            self.assertEqual(len(table), 116, arch)
+            self.assertEqual(table[-21:], [
                 'memory_allocate_raw',
                 'memory_address',
                 'memory_raw_fill',
@@ -64,6 +64,11 @@ class BoundaryTests(unittest.TestCase):
                 'object_try_receive',
                 'notify_try_receive',
                 'simd_spin_probe',
+                'notify_signal_all',
+                'notify_signal_wait',
+                'memory_map_shared',
+                'channels_probe',
+                'legacy_spawn_tree',
             ], arch)
 
 
