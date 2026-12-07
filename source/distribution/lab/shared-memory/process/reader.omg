@@ -1,0 +1,124 @@
+// Role 2 (reader): receive forwarded immutable object, observe forwarder death
+// (PEER_CLOSED), map/verify/unmap 4 times, optionally trigger a sealed-write
+// protection fault in mode 2, then release and close.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+use main.omg;
+
+public machine run(gate: @|kernel|::Gate, mode: u64) -> u64
+reaches none blocks? terminates? {
+    transition mode == 1u64 {
+        true -> 0u64,
+        _ -> blocks? receive_channel(gate, mode)
+    }
+
+    machine receive_channel(gate: @|kernel|::Gate, mode: u64) -> u64
+    reaches none blocks? terminates? {
+        let intro0: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        transition intro0 < |kernel|::ERROR_BASE {
+            true -> blocks? receive_object(gate, mode, intro0),
+            _ -> 21u64
+        }
+    }
+
+    machine receive_object(gate: @|kernel|::Gate, mode: u64, intro0: u64) -> u64
+    reaches none blocks? terminates? {
+        let input: u64 = blocks? |main|::introduced(gate, intro0);
+        transition input != 0u64 {
+            true -> blocks? await_object(gate, mode, input),
+            _ -> 22u64
+        }
+    }
+
+    machine await_object(gate: @|kernel|::Gate, mode: u64, input: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable packet: [u64; 10];
+        let got: u64 = blocks? |kernel|::Kernel::object_receive(gate, input, @mutable packet);
+        let object: u64 = packet[1];
+        // B leaves its send right open until exit. A and B are dead before this map.
+        mutable scratch: [u64; 8];
+        let eof: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable scratch);
+        transition got < |kernel|::ERROR_BASE && object != 0u64 && eof == |kernel|::PEER_CLOSED {
+            true -> blocks? verify_rounds(gate, mode, input, object, 0u64),
+            _ -> 23u64
+        }
+    }
+
+    machine verify_rounds(gate: @|kernel|::Gate, mode: u64, input: u64, object: u64, round: u64) -> u64
+    requires round <= 4u64
+    terminates by 4u64 - round -> |nat|::Nat::Descending
+    reaches none blocks? {
+        transition round < 4u64 {
+            true -> blocks? verify_one_round(gate, mode, input, object, round),
+            _ -> blocks? finish_or_fault(gate, mode, input, object)
+        }
+    }
+
+    machine verify_one_round(gate: @|kernel|::Gate, mode: u64, input: u64, object: u64, round: u64) -> u64
+    requires round < 4u64
+    terminates by 4u64 - round -> |nat|::Nat::Descending
+    reaches none blocks? {
+        mutable page: [u8; 4096];
+        // object_read_bytes maps the sealed object and copies all 4096 bytes.
+        let read_status: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, object, 0u64, @mutable page, 4096u64);
+        let pattern_ok: bool = check_pattern(@page, 0u64);
+        let unmapped: u64 = blocks? |kernel|::Kernel::memory_unmap_object(gate, object);
+        transition read_status == 0u64 && pattern_ok && unmapped == 0u64 {
+            true -> blocks? verify_rounds(gate, mode, input, object, round + 1u64),
+            _ -> 24u64
+        }
+    }
+
+    machine check_pattern(page: @[u8; 4096], index: u64) -> bool
+    requires index <= 4096u64
+    terminates by 4096u64 - index -> |nat|::Nat::Descending
+    reaches none {
+        transition index < 4096u64 {
+            true -> check_byte(page, index),
+            _ -> true
+        }
+        machine check_byte(page: @[u8; 4096], index: u64) -> bool
+        requires index < 4096u64
+        terminates by 4096u64 - index -> |nat|::Nat::Descending
+        reaches none {
+            transition page[index] == ((index % 251u64) as u8) {
+                true -> check_pattern(page, index + 1u64),
+                _ -> false
+            }
+        }
+    }
+
+    machine finish_or_fault(gate: @|kernel|::Gate, mode: u64, input: u64, object: u64) -> u64
+    reaches none blocks? {
+        transition mode == 2u64 {
+            true -> blocks? trigger_sealed_write_fault(gate, object),
+            _ -> blocks? cleanup(gate, input, object)
+        }
+    }
+
+    machine trigger_sealed_write_fault(gate: @|kernel|::Gate, object: u64) -> u64
+    reaches none blocks? {
+        let mapped: u64 = blocks? |kernel|::Kernel::memory_map_object(gate, object);
+        let addr: u64 = |kernel|::Kernel::memory_address(gate, object);
+        transition mapped == 0u64 && addr > 0u64 && addr < |kernel|::ERROR_BASE {
+            true -> fault_write(gate, addr),
+            _ -> 25u64
+        }
+        machine fault_write(gate: @|kernel|::Gate, addr: u64) -> u64
+        reaches none {
+            // Deliberate user write-protection fault; kernel lab requires fault termination.
+            let ignored: u64 = |kernel|::Kernel::memory_fault_probe(gate, addr, 1u64);
+            26u64
+        }
+    }
+
+    machine cleanup(gate: @|kernel|::Gate, input: u64, object: u64) -> u64
+    reaches none blocks? {
+        let released: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+        let closed: u64 = |kernel|::Kernel::close(gate, input);
+        transition released == 0u64 && closed == 0u64 {
+            true -> 0u64,
+            _ -> 27u64
+        }
+    }
+}
