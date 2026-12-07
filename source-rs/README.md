@@ -187,7 +187,7 @@ vanishes in the Omega port; small leaves stay plain files.
 | `distribution/matrix/contracts/` | Shared stock matrix wire contracts used by remaining Rust crates; the stock matrix and matrix world library live in [source/distribution/matrix/](../source/distribution/matrix/README.md) and [source/platform/libraries/matrix/world/](../source/platform/libraries/matrix/world/README.md) |
 | `kernel/core/ipc/link.rs` | Boot-approved peer graph without lifecycle rights |
 | `../source/distribution/lab/display/` | Pure-Omega display smoke lab (test-pattern layout, client, direct service, and framebuffer probes) |
-| `distribution/lab/supervision/` | Userspace restart policy, persistent client and crashing echo service |
+| `../source/distribution/lab/supervision/` | Pure-Omega userspace restart policy, persistent client, watchdog, sibling, link, and CPU-budget fixture roles |
 | `distribution/lab/channels/` | [Ordinary parent/worker channels](distribution/lab/channels/README.md), endpoint transfer and reclamation |
 | `../source/distribution/lab/ipc/` | Pure-Omega client, echo service and hostile IPC fixture roles in a standalone ELF |
 | `distribution/lab/hello/` | Independently compiled `no_std` program exercising initialized data, BSS, yields and writes |

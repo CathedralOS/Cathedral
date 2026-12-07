@@ -87,7 +87,7 @@ to boot), while an idle IRQ never bypasses queued cleanup.
 
 ## Periodic observations
 
-See [guest workload](../../../distribution/lab/supervision/timing.rs) and
+See [guest workload](../../../../source/distribution/lab/supervision/process/timing.omg) and
 [kernel assertions](../../boot/uefi/lab/supervision/cpu/timing.rs), run via the release
 smoke command in the scheduler guide.
 
