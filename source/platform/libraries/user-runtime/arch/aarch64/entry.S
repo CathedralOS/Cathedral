@@ -128,6 +128,11 @@ cathedral_kernel_gate:
     .quad cathedral_object_try_receive
     .quad cathedral_notify_try_receive
     .quad cathedral_simd_spin_probe
+    .quad cathedral_notify_signal_all
+    .quad cathedral_notify_signal_wait
+    .quad cathedral_memory_map_shared
+    .quad cathedral_channels_probe
+    .quad cathedral_legacy_spawn_tree
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 
@@ -990,6 +995,39 @@ cathedral_simd_spin_probe:
     umov w0, v31.b[15]
     ret
 
+cathedral_notify_signal_all:
+    mov x1, #1
+    mov x2, xzr
+    mov x8, #75                      // NOTIFY_SIGNAL
+    svc #0
+    ret
+
+cathedral_notify_signal_wait:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    sub x13, sp, #128
+    and x13, x13, #-64
+    mov sp, x13
+    copy_words sp, x0, 4
+    mov x0, sp
+    mov x1, xzr
+    mov x2, xzr
+    mov x8, #77                      // NOTIFY_SIGNAL_WAIT
+    svc #0
+    mov sp, x29
+    ldp x29, x30, [sp], #16
+    ret
+
+cathedral_memory_map_shared:
+    mov x1, xzr
+    mov x2, xzr
+    mov x8, #83                      // MEMORY_MAP_SHARED
+    svc #0
+    tbnz x0, #63, .Lmap_sh_done
+    mov x0, xzr
+.Lmap_sh_done:
+    ret
+
 // Remaining x86-specific or desktop-only slots not exercised by ARM64 labs yet.
 cathedral_spawn_tree:
 cathedral_image_at:
@@ -1037,5 +1075,7 @@ cathedral_cpu_read:
 cathedral_task_spawn_with:
 cathedral_supervision_probe:
 cathedral_spin_forever:
+cathedral_channels_probe:
+cathedral_legacy_spawn_tree:
     mov x0, #-22
     ret

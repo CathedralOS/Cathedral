@@ -1,0 +1,328 @@
+// Recursive launch loans, subtree cancellation, and fresh-budget restart.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+use helpers.omg;
+
+machine probes_check(gate: @|kernel|::Gate, launch: u64) -> u64 reaches none blocks? {
+    let pr: u64 = blocks? |kernel|::Kernel::channels_probe(gate, 5u64, launch, 0u64);
+    mutable rec: [u64; 22];
+    rec[7] = |helpers|::MAX_SPAWN_LOANS + 1u64;
+    let r1: u64 = blocks? |kernel|::Kernel::spawn_tree(gate, launch, @rec);
+    rec[7] = 0u64;
+    rec[8] = launch;
+    let r2: u64 = blocks? |kernel|::Kernel::spawn_tree(gate, launch, @rec);
+    transition pr == 0u64 && r1 == |kernel|::INVALID_ARGUMENT && r2 == |kernel|::INVALID_ARGUMENT {
+        true -> 0u64,
+        _ -> 5001u64
+    }
+}
+
+machine check_bad_tree(gate: @|kernel|::Gate, launch: u64, send_ep: u64, input: u64, output: u64, audit: u64, g0: u64, g1: u64, expected: u64) -> u64 reaches none blocks? {
+    mutable rec: [u64; 22];
+    rec[0] = 2u64; rec[1] = 3u64;
+    rec[2] = input; rec[3] = output; rec[4] = audit;
+    rec[7] = 2u64; rec[8] = g0; rec[9] = g1;
+    let rc: u64 = blocks? |kernel|::Kernel::spawn_tree(gate, launch, @rec);
+    _ = |helpers|::send_word(gate, send_ep, 0x64656e6961746572u64, 8u64);
+    mutable buf: [u64; 8];
+    let n: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable buf);
+    let l2: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
+    transition rc == expected && n == 8u64 && l2 == g0 {
+        true -> 0u64,
+        _ -> 5005u64
+    }
+}
+
+public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+    blocks? rounds(gate, 0u64)
+
+    machine rounds(gate: @|kernel|::Gate, round: u64) -> u64
+        requires round <= 16u64
+        terminates by 16u64 - round -> |nat|::Nat::Descending
+        reaches none blocks?
+    {
+        transition round < 16u64 {
+            true -> blocks? one_round(gate, round),
+            _ -> announce(gate)
+        }
+    }
+
+    machine one_round(gate: @|kernel|::Gate, round: u64) -> u64
+        requires round < 16u64
+        terminates by 16u64 - round -> |nat|::Nat::Descending
+        reaches none blocks?
+    {
+        let launch: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
+        let loan0: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
+        let loan1: u64 = |kernel|::Kernel::launch_at(gate, 3u64);
+        let withheld: u64 = |kernel|::Kernel::launch_at(gate, 4u64);
+        let sibling: u64 = blocks? |kernel|::Kernel::task_spawn(gate, withheld, 1u64);
+        let sib_pair: |helpers|::Pair = |helpers|::port_connect(gate, 4u64);
+        let sp: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, sib_pair.recv);
+        let ch_cmd: |helpers|::Pair = |helpers|::channel(gate);
+        let ch_evt: |helpers|::Pair = |helpers|::channel(gate);
+        let ch_aud: |helpers|::Pair = |helpers|::channel(gate);
+        let pc: u64 = blocks? probes_check(gate, launch);
+        let b1: u64 = blocks? check_bad_tree(gate, launch, ch_cmd.send, ch_cmd.recv, ch_evt.send, ch_aud.send, loan0, loan0, |kernel|::INVALID_ARGUMENT);
+        let b2: u64 = blocks? check_bad_tree(gate, launch, ch_cmd.send, ch_cmd.recv, ch_evt.send, ch_aud.send, loan0, 0u64, |kernel|::BAD_HANDLE);
+        let b3: u64 = blocks? check_bad_tree(gate, launch, ch_cmd.send, ch_cmd.recv, ch_evt.send, ch_aud.send, loan0, launch, |kernel|::DENIED);
+        let b4: u64 = blocks? check_bad_tree(gate, launch, ch_cmd.send, ch_cmd.recv, ch_evt.send, ch_aud.send, loan0, withheld, |kernel|::BUSY);
+        transition |helpers|::ok(sp.status) && sp.words[0] == 0x64656b726170u64 &&
+            pc == 0u64 && b1 == 0u64 && b2 == 0u64 && b3 == 0u64 && b4 == 0u64 {
+            true -> blocks? launch_tree(gate, round, launch, loan0, loan1, withheld, sibling, ch_cmd, ch_evt, ch_aud),
+            _ -> |helpers|::write_fail(gate, 5010u64)
+        }
+    }
+
+    machine launch_tree(gate: @|kernel|::Gate, round: u64, launch: u64, loan0: u64, loan1: u64, withheld: u64, sibling: u64, ch_cmd: |helpers|::Pair, ch_evt: |helpers|::Pair, ch_aud: |helpers|::Pair) -> u64
+        requires round < 16u64
+        terminates by 16u64 - round -> |nat|::Nat::Descending
+        reaches none blocks?
+    {
+        let child: u64 = blocks? do_spawn(gate, round, launch, loan0, loan1, ch_cmd.recv, ch_evt.send, ch_aud.send);
+        let l2: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
+        let l3: u64 = |kernel|::Kernel::launch_at(gate, 3u64);
+        let o0: u64 = blocks? |kernel|::Kernel::task_spawn(gate, loan0, 0u64);
+        let o1: u64 = blocks? |kernel|::Kernel::task_spawn(gate, loan1, 0u64);
+        let rdy: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, ch_evt.recv);
+        let lf: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, ch_aud.recv);
+        transition |helpers|::ok(child) && l2 == withheld && !|helpers|::ok(l3) &&
+            o0 == |kernel|::BAD_HANDLE && o1 == |kernel|::BAD_HANDLE &&
+            |helpers|::ok(rdy.status) && rdy.words[0] == 0x7964616572u64 &&
+            |helpers|::ok(lf.status) && lf.words[0] == 0x6661656cu64 {
+            true -> blocks? drive_phase(gate, round, child, loan0, loan1, withheld, sibling, ch_cmd, ch_evt, ch_aud),
+            _ -> |helpers|::write_fail(gate, 5015u64)
+        }
+    }
+
+    machine do_spawn(gate: @|kernel|::Gate, round: u64, launch: u64, loan0: u64, loan1: u64, ep0: u64, ep1: u64, ep2: u64) -> u64 reaches none blocks? {
+        transition round == 0u64 {
+            true -> blocks? spawn_legacy(gate, launch, ep0, ep1, ep2, loan0, loan1),
+            _ -> blocks? spawn_modern(gate, launch, ep0, ep1, ep2, loan0, loan1)
+        }
+        machine spawn_legacy(gate: @|kernel|::Gate, launch: u64, ep0: u64, ep1: u64, ep2: u64, loan0: u64, loan1: u64) -> u64 reaches none blocks? {
+            mutable h5: [u64; 5];
+            h5[0] = ep0; h5[1] = ep1; h5[2] = ep2; h5[3] = loan0; h5[4] = loan1;
+            blocks? |kernel|::Kernel::legacy_spawn_tree(gate, launch, @h5)
+        }
+        machine spawn_modern(gate: @|kernel|::Gate, launch: u64, ep0: u64, ep1: u64, ep2: u64, loan0: u64, loan1: u64) -> u64 reaches none blocks? {
+            mutable rec: [u64; 22];
+            rec[0] = 2u64; rec[1] = 3u64;
+            rec[2] = ep0; rec[3] = ep1; rec[4] = ep2;
+            rec[7] = 2u64; rec[8] = loan0; rec[9] = loan1;
+            blocks? |kernel|::Kernel::spawn_tree(gate, launch, @rec)
+        }
+    }
+
+    machine run_phase(gate: @|kernel|::Gate, phase: u64, child: u64, send: u64, recv: u64) -> bool reaches none blocks? {
+        transition {
+            phase == 1u64 -> send_return(gate, send),
+            phase == 2u64 -> blocks? do_stop(gate, child, send, recv),
+            phase == 3u64 -> blocks? do_restart(gate, child, send, recv),
+            _ -> blocks? do_cancel(gate, child)
+        }
+    }
+
+    machine check_out(phase: u64, out: |helpers|::Outcome) -> bool reaches none {
+        transition phase == 1u64 {
+            true -> (out.status == 0u64 && out.kind == |helpers|::EXIT_RETURNED && out.value == 70u64),
+            _ -> (out.status == 0u64 && out.kind == |helpers|::EXIT_CANCELLED)
+        }
+    }
+
+    machine drive_phase(gate: @|kernel|::Gate, round: u64, child: u64, loan0: u64, loan1: u64, withheld: u64, sibling: u64, ch_cmd: |helpers|::Pair, ch_evt: |helpers|::Pair, ch_aud: |helpers|::Pair) -> u64
+        requires round < 16u64
+        terminates by 16u64 - round -> |nat|::Nat::Descending
+        reaches none blocks?
+    {
+        let phase: u64 = round % 4u64;
+        let phase_ok: bool = blocks? run_phase(gate, phase, child, ch_cmd.send, ch_evt.recv);
+        let out: |helpers|::Outcome = blocks? |helpers|::wait_child_until(gate, child, 300u64);
+        let out_ok: bool = check_out(phase, out);
+        mutable dbuf: [u64; 8];
+        let pc_a: u64 = blocks? |kernel|::Kernel::receive(gate, ch_aud.recv, @mutable dbuf);
+        let pc_c: u64 = |helpers|::send_word(gate, ch_cmd.send, 0x64616564u64, 4u64);
+        let pc_e: u64 = blocks? |kernel|::Kernel::receive(gate, ch_evt.recv, @mutable dbuf);
+        let nl2: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
+        let nl3: u64 = |kernel|::Kernel::launch_at(gate, 3u64);
+        let nl4: u64 = |kernel|::Kernel::launch_at(gate, 4u64);
+        let so: |helpers|::Outcome = blocks? |helpers|::wait_child_until(gate, sibling, 0u64);
+        _ = blocks? |kernel|::Kernel::task_cancel(gate, sibling);
+        let sdone: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, sibling);
+        _ = |kernel|::Kernel::close(gate, ch_cmd.send);
+        _ = |kernel|::Kernel::close(gate, ch_evt.recv);
+        _ = |kernel|::Kernel::close(gate, ch_aud.recv);
+        transition phase_ok && out_ok && pc_a == |kernel|::PEER_CLOSED && pc_c == |kernel|::PEER_CLOSED &&
+            pc_e == |kernel|::PEER_CLOSED && nl2 != loan0 && nl3 != loan1 && nl4 == withheld &&
+            so.status == |kernel|::TIMED_OUT && sdone.status == 0u64 && sdone.kind == |helpers|::EXIT_CANCELLED {
+            true -> blocks? rounds(gate, round + 1u64),
+            _ -> |helpers|::write_fail(gate, 5025u64)
+        }
+    }
+
+    machine send_return(gate: @|kernel|::Gate, send: u64) -> bool reaches none {
+        |helpers|::send_word(gate, send, 0x6e7275746572u64, 6u64) == 6u64
+    }
+
+    machine do_cancel(gate: @|kernel|::Gate, child: u64) -> bool reaches none blocks? {
+        blocks? |kernel|::Kernel::task_cancel(gate, child) == 0u64
+    }
+
+    machine do_stop(gate: @|kernel|::Gate, child: u64, send: u64, recv: u64) -> bool reaches none blocks? {
+        _ = |helpers|::send_word(gate, send, 0x706f7473u64, 4u64);
+        let st: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, recv);
+        let c: u64 = blocks? |kernel|::Kernel::task_cancel(gate, child);
+        |helpers|::ok(st.status) && st.words[0] == 0x646570706f7473u64 && c == 0u64
+    }
+
+    machine do_restart(gate: @|kernel|::Gate, child: u64, send: u64, recv: u64) -> bool reaches none blocks? {
+        let nxt: |helpers|::Pair = |helpers|::channel(gate);
+        _ = |helpers|::send_cap(gate, send, 0x74726174736572u64, 7u64, nxt.send);
+        let rdy2: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, recv);
+        let lf2: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, nxt.recv);
+        _ = blocks? |kernel|::Kernel::task_cancel(gate, child);
+        mutable dbuf: [u64; 8];
+        let pc: u64 = blocks? |kernel|::Kernel::receive(gate, nxt.recv, @mutable dbuf);
+        _ = |kernel|::Kernel::close(gate, nxt.recv);
+        |helpers|::ok(rdy2.status) && rdy2.words[0] == 0x7964616572u64 &&
+            |helpers|::ok(lf2.status) && lf2.words[0] == 0x6661656cu64 && pc == |kernel|::PEER_CLOSED
+    }
+
+    machine announce(gate: @|kernel|::Gate) -> u64 reaches none {
+        mutable c0: [u64; 8];
+        c0[0] = 0x6172646568746143u64; c0[1] = 0x72203a435049206cu64;
+        c0[2] = 0x6576697372756365u64; c0[3] = 0x2068636e75616c20u64;
+        c0[4] = 0x73202c736e616f6cu64; c0[5] = 0x6320656572746275u64;
+        c0[6] = 0x74616c6c65636e61u64; c0[7] = 0x20646e61206e6f69u64;
+        mutable c1: [u64; 8];
+        c1[0] = 0x75622d6873657266u64; c1[1] = 0x7365722074656764u64;
+        c1[2] = 0x7361702074726174u64; c1[3] = 0x000000000a646573u64;
+        |helpers|::write_two(gate, @c0, 64u64, @c1, 28u64);
+        0u64
+    }
+}
+
+data Running [copy] {
+    active: bool;
+    child: u64;
+    send: u64;
+    recv: u64;
+    old_launch: u64;
+}
+
+machine start_node(gate: @|kernel|::Gate, count: u64, audit: u64) -> Running reaches none blocks? {
+    let launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    let ch_cmd: |helpers|::Pair = |helpers|::channel(gate);
+    let ch_evt: |helpers|::Pair = |helpers|::channel(gate);
+    mutable rec: [u64; 22];
+    rec[1] = 3u64;
+    rec[2] = ch_cmd.recv; rec[3] = ch_evt.send; rec[4] = audit;
+    init_tree_rec(gate, @mutable rec, count);
+    let child: u64 = blocks? |kernel|::Kernel::spawn_tree(gate, launch, @rec);
+    let rdy: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, ch_evt.recv);
+    transition |helpers|::ok(child) && |helpers|::ok(rdy.status) && rdy.words[0] == 0x7964616572u64 {
+        true -> Running { active: true, child: child, send: ch_cmd.send, recv: ch_evt.recv, old_launch: launch },
+        _ -> Running { active: false, child: 0u64, send: 0u64, recv: 0u64, old_launch: 0u64 }
+    }
+
+    machine init_tree_rec(gate: @|kernel|::Gate, rec: @mutable [u64; 22], count: u64) reaches none {
+        transition count == 2u64 {
+            true -> set_two(gate, rec),
+            _ -> set_zero(rec)
+        }
+        machine set_two(gate: @|kernel|::Gate, rec: @mutable [u64; 22]) reaches none {
+            rec[0] = 1u64;
+            rec[7] = 1u64;
+            rec[8] = |kernel|::Kernel::launch_at(gate, 1u64);
+        }
+        machine set_zero(rec: @mutable [u64; 22]) reaches none {
+            rec[0] = 0u64;
+            rec[7] = 0u64;
+        }
+    }
+}
+
+machine stop_node(gate: @|kernel|::Gate, r: Running) -> u64 reaches none blocks? {
+    _ = blocks? |kernel|::Kernel::task_cancel(gate, r.child);
+    let out: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, r.child);
+    let pc: u64 = |helpers|::send_word(gate, r.send, 0x64616564u64, 4u64);
+    _ = |kernel|::Kernel::close(gate, r.send);
+    _ = |kernel|::Kernel::close(gate, r.recv);
+    let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    transition out.status == 0u64 && out.kind == |helpers|::EXIT_CANCELLED && pc == |kernel|::PEER_CLOSED && l0 == r.old_launch {
+        true -> 0u64,
+        _ -> 5050u64
+    }
+}
+
+public machine worker(gate: @|kernel|::Gate, count: u64, env: @[u64; 8]) -> u64 reaches none blocks? terminates? {
+    let lc: u64 = |kernel|::Kernel::launch_at(gate, count);
+    let pc: u64 = |kernel|::Kernel::task_port(gate, count);
+    transition count <= 2u64 && env[0] == 3u64 && !|helpers|::ok(lc) && !|helpers|::ok(pc) {
+        true -> blocks? boot_node(gate, count, env[1], env[2], env[3]),
+        _ -> 5040u64
+    }
+
+    machine boot_node(gate: @|kernel|::Gate, count: u64, input: u64, output: u64, audit: u64) -> u64 reaches none blocks? terminates? {
+        transition count == 0u64 {
+            true -> blocks? leaf_loop(gate, input, output, audit),
+            _ -> blocks? parent_boot(gate, count, input, output, audit)
+        }
+    }
+
+    machine leaf_loop(gate: @|kernel|::Gate, input: u64, output: u64, audit: u64) -> u64 reaches none blocks? terminates? {
+        _ = |helpers|::send_word(gate, audit, 0x6661656cu64, 4u64);
+        _ = |helpers|::send_word(gate, output, 0x7964616572u64, 5u64);
+        let empty: Running = Running { active: false, child: 0u64, send: 0u64, recv: 0u64, old_launch: 0u64 };
+        blocks? serve(gate, 0u64, input, output, empty)
+    }
+
+    machine parent_boot(gate: @|kernel|::Gate, count: u64, input: u64, output: u64, audit: u64) -> u64 reaches none blocks? terminates? {
+        let running: Running = blocks? start_node(gate, count, audit);
+        transition running.active {
+            true -> blocks? ready_and_serve(gate, count, input, output, running),
+            _ -> 5043u64
+        }
+        machine ready_and_serve(gate: @|kernel|::Gate, count: u64, input: u64, output: u64, running: Running) -> u64 reaches none blocks? terminates? {
+            _ = |helpers|::send_word(gate, output, 0x7964616572u64, 5u64);
+            blocks? serve(gate, count, input, output, running)
+        }
+    }
+
+    machine serve(gate: @|kernel|::Gate, count: u64, input: u64, output: u64, running: Running) -> u64 reaches none blocks? terminates? {
+        let cmd: |helpers|::PacketOut = blocks? |helpers|::recv_cap_direct(gate, input);
+        transition {
+            !|helpers|::ok(cmd.status) -> 5044u64,
+            cmd.len == 6u64 && cmd.words[0] == 0x6e7275746572u64 -> 70u64,
+            cmd.len == 4u64 && cmd.words[0] == 0x706f7473u64 -> blocks? handle_stop(gate, count, input, output, running),
+            cmd.len == 7u64 && cmd.words[0] == 0x74726174736572u64 -> blocks? handle_restart(gate, count, input, output, running, cmd.handle),
+            _ -> 5046u64
+        }
+    }
+
+    machine handle_stop(gate: @|kernel|::Gate, count: u64, input: u64, output: u64, running: Running) -> u64 reaches none blocks? terminates? {
+        let rc: u64 = blocks? stop_node(gate, running);
+        transition rc == 0u64 {
+            true -> blocks? send_stopped(gate, count, input, output),
+            _ -> rc
+        }
+        machine send_stopped(gate: @|kernel|::Gate, count: u64, input: u64, output: u64) -> u64 reaches none blocks? terminates? {
+            _ = |helpers|::send_word(gate, output, 0x646570706f7473u64, 7u64);
+            let empty: Running = Running { active: false, child: 0u64, send: 0u64, recv: 0u64, old_launch: 0u64 };
+            blocks? serve(gate, count, input, output, empty)
+        }
+    }
+
+    machine handle_restart(gate: @|kernel|::Gate, count: u64, input: u64, output: u64, running: Running, audit: u64) -> u64 reaches none blocks? terminates? {
+        let rc: u64 = blocks? stop_node(gate, running);
+        let next_r: Running = blocks? start_node(gate, count, audit);
+        transition rc == 0u64 && next_r.active {
+            true -> blocks? send_ready(gate, count, input, output, next_r),
+            _ -> 5045u64
+        }
+        machine send_ready(gate: @|kernel|::Gate, count: u64, input: u64, output: u64, next_r: Running) -> u64 reaches none blocks? terminates? {
+            _ = |helpers|::send_word(gate, output, 0x7964616572u64, 5u64);
+            blocks? serve(gate, count, input, output, next_r)
+        }
+    }
+}

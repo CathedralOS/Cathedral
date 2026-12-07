@@ -9,7 +9,7 @@ outcomes below remain requirements; their order does not override this direction
 Continue Rust work where it enables an Omega migration, fixes a regression, or
 supplies a missing mechanism needed by that migration.
 
-Current work: all shipping F5 desktop components — the desktop shell, display/input/storage services, stock and independent matrices, installed apps (`background`, `chooser`, `colors`, `notes`, `split`, `input-demo`, `capture-demo`, `startup-recovery`), and every fault-injection/observation probe routed via `tools/boot-harness-rs/probe_programs.py` — run as standalone pure-Omega ELFs. Both `source-rs/distribution/matrix/` (`cathedral-stock-matrix`) and `source-rs/platform/libraries/matrix/` (`cathedral-matrix`) are retired, leaving only the kernel and kernel hostile-fault/ARM64/benchmark labs in `source-rs/`. Earlier migration entries below are historical milestones.
+Current work: 100% of Cathedral userspace — every shipping F5 desktop component, platform service, stock and independent matrix, installed app, fault/observation probe, and every x86-64 and ARM64 kernel lab (`display`, `boot-scene`, `devices`, `ipc`, `memory`, `supervision`, `rendering`, `shared-memory`, `portability`, `channels`) — now builds and runs as standalone pure-Omega ELFs. All Rust userspace crates and `source-rs/platform/libraries/user-runtime` (`cathedral-user-runtime`) are retired, leaving only 6 crates in `source-rs/` (`kernel/{contracts,arch,core,boot/uefi}`, `platform/{contracts,drivers/uart_16550}`). Earlier migration entries below are historical milestones.
 
 Latest-main reconciliation: `origin/work/omega-segment-selectors` at `ed9f8924` has two commit
 IDs outside main's ancestry, but their content is already squash-merged as

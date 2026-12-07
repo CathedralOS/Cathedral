@@ -1,0 +1,295 @@
+// Shared syscall wrappers, budget checks, and text output for the channels lab.
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+
+public const EXIT_RETURNED: u64 = 0u64;
+public const EXIT_FAULT: u64 = 1u64;
+public const EXIT_CANCELLED: u64 = 2u64;
+
+public const NOTIFY_CLOSED: u64 = 2u64;
+public const NOTIFY_REVOKED: u64 = 3u64;
+public const NOTIFY_CANCELLED: u64 = 4u64;
+
+public const NOTIFY_CLOSE: u64 = 0u64;
+public const NOTIFY_WITHDRAW_WAITS: u64 = 1u64;
+public const NOTIFY_CANCEL_WAITS: u64 = 2u64;
+
+public const WAIT_IPC: u64 = 0u64;
+public const WAIT_NOTIFICATION: u64 = 2u64;
+
+public const MAX_DYNAMIC_HANDLES: u64 = 48u64;
+public const MAX_INITIAL_ENDPOINTS: u64 = 5u64;
+public const MAX_SPAWN_LOANS: u64 = 14u64;
+
+public data Pair [copy] {
+    send: u64;
+    recv: u64;
+}
+
+public data PacketOut [copy] {
+    status: u64;
+    len: u64;
+    handle: u64;
+    words: [u64; 8];
+}
+
+public data Outcome [copy] {
+    status: u64;
+    kind: u64;
+    value: u64;
+    error: u64;
+    address: u64;
+    ip: u64;
+}
+
+public data Bell [copy] {
+    status: u64;
+    wait: u64;
+    signal: u64;
+    control: u64;
+}
+
+public machine ok(v: u64) -> bool reaches none {
+    v < |kernel|::ERROR_BASE
+}
+
+public machine select_u64(cond: bool, a: u64, b: u64) -> u64
+    ensures result == a || result == b
+    reaches none
+{
+    transition cond {
+        true -> a,
+        _ -> b
+    }
+}
+
+public machine write_two(gate: @|kernel|::Gate, a: @[u64; 8], a_len: u64, b: @[u64; 8], b_len: u64)
+    requires a_len <= 64u64 && b_len <= 64u64
+    reaches none
+{
+    mutable buf: [u8; 256];
+    unpack8(a, @mutable buf, 0u64);
+    unpack8(b, @mutable buf, a_len);
+    _ = |kernel|::Kernel::write_bytes(gate, @buf, a_len + b_len);
+
+    machine unpack8(words: @[u64; 8], dst: @mutable [u8; 256], base: u64)
+        requires base <= 64u64
+        reaches none
+    {
+        unpack_word(words[0], dst, base);
+        unpack_word(words[1], dst, base + 8u64);
+        unpack_word(words[2], dst, base + 16u64);
+        unpack_word(words[3], dst, base + 24u64);
+        unpack_word(words[4], dst, base + 32u64);
+        unpack_word(words[5], dst, base + 40u64);
+        unpack_word(words[6], dst, base + 48u64);
+        unpack_word(words[7], dst, base + 56u64);
+    }
+
+    machine unpack_word(w: u64, dst: @mutable [u8; 256], off: u64)
+        requires off <= 120u64
+        reaches none
+    {
+        dst[off] = (w & 255u64) as u8;
+        dst[off + 1u64] = ((w >> 8u64) & 255u64) as u8;
+        dst[off + 2u64] = ((w >> 16u64) & 255u64) as u8;
+        dst[off + 3u64] = ((w >> 24u64) & 255u64) as u8;
+        dst[off + 4u64] = ((w >> 32u64) & 255u64) as u8;
+        dst[off + 5u64] = ((w >> 40u64) & 255u64) as u8;
+        dst[off + 6u64] = ((w >> 48u64) & 255u64) as u8;
+        dst[off + 7u64] = ((w >> 56u64) & 255u64) as u8;
+    }
+}
+
+public machine write_fail(gate: @|kernel|::Gate, code: u64) -> u64 reaches none {
+    mutable buf: [u8; 256];
+    buf[0] = 70u8;
+    buf[1] = 65u8;
+    buf[2] = 73u8;
+    buf[3] = 76u8;
+    buf[4] = 32u8;
+    let d3: u64 = (code / 1000u64) % 10u64;
+    let d2: u64 = (code / 100u64) % 10u64;
+    let d1: u64 = (code / 10u64) % 10u64;
+    let d0: u64 = code % 10u64;
+    buf[5] = 48u8 + (d3 as u8);
+    buf[6] = 48u8 + (d2 as u8);
+    buf[7] = 48u8 + (d1 as u8);
+    buf[8] = 48u8 + (d0 as u8);
+    buf[9] = 10u8;
+    _ = |kernel|::Kernel::write_bytes(gate, @buf, 10u64);
+    code
+}
+
+public machine now(gate: @|kernel|::Gate) -> u64 reaches none {
+    let clk: u64 = |kernel|::Kernel::clock(gate);
+    transition ok(clk) {
+        true -> read_clk(gate, clk),
+        _ -> 0u64
+    }
+    machine read_clk(gate: @|kernel|::Gate, clk: u64) -> u64 reaches none {
+        mutable buf: [u64; 8];
+        let rc: u64 = |kernel|::Kernel::clock_read(gate, clk, @mutable buf);
+        transition rc == 0u64 {
+            true -> buf[0],
+            _ -> 0u64
+        }
+    }
+}
+
+public machine after(gate: @|kernel|::Gate, ticks: u64) -> u64
+    requires ticks <= 9223372036854775807u64
+    reaches none
+{
+    |time|::after(now(gate), ticks)
+}
+
+public machine channel(gate: @|kernel|::Gate) -> Pair reaches none {
+    mutable buf: [u64; 8];
+    let rc: u64 = |kernel|::Kernel::channel(gate, @mutable buf);
+    transition rc == 0u64 {
+        true -> Pair { send: buf[0], recv: buf[1] },
+        _ -> Pair { send: 0u64, recv: 0u64 }
+    }
+}
+
+public machine port_connect(gate: @|kernel|::Gate, index: u64) -> Pair reaches none {
+    let port: u64 = |kernel|::Kernel::task_port(gate, index);
+    transition ok(port) {
+        true -> connect(gate, port),
+        _ -> Pair { send: 0u64, recv: 0u64 }
+    }
+    machine connect(gate: @|kernel|::Gate, port: u64) -> Pair reaches none {
+        let pair_idx: u64 = |kernel|::Kernel::task_connect(gate, port);
+        transition ok(pair_idx) && pair_idx < 0x7fffffffffffffffu64 {
+            true -> load_pair(gate, pair_idx),
+            _ -> Pair { send: 0u64, recv: 0u64 }
+        }
+    }
+    machine load_pair(gate: @|kernel|::Gate, pair_idx: u64) -> Pair
+        requires pair_idx < 0x7fffffffffffffffu64
+        reaches none
+    {
+        let s: u64 = |kernel|::Kernel::bootstrap(gate, pair_idx);
+        let r: u64 = |kernel|::Kernel::bootstrap(gate, pair_idx + 1u64);
+        Pair { send: s, recv: r }
+    }
+}
+
+public machine wait_one(gate: @|kernel|::Gate, handle: u64, ticks: u64) -> u64
+    requires ticks <= 9223372036854775807u64
+    reaches none blocks?
+{
+    mutable handles: [u64; 48];
+    handles[0] = handle;
+    blocks? |kernel|::Kernel::ipc_wait_many(gate, @handles, 1u64, after(gate, ticks))
+}
+
+public machine recv_cap(gate: @|kernel|::Gate, handle: u64) -> PacketOut reaches none blocks? {
+    let w: u64 = blocks? wait_one(gate, handle, 300u64);
+    transition w == 0u64 {
+        true -> blocks? recv_cap_direct(gate, handle),
+        _ -> fail_pkt(w)
+    }
+    machine fail_pkt(code: u64) -> PacketOut reaches none {
+        mutable words: [u64; 8];
+        PacketOut { status: code, len: 0u64, handle: 0u64, words: words }
+    }
+}
+
+public machine recv_cap_direct(gate: @|kernel|::Gate, handle: u64) -> PacketOut reaches none blocks? {
+    mutable pkt: [u64; 10];
+    let rc: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, handle, @mutable pkt);
+    mutable words: [u64; 8];
+    words[0] = pkt[2]; words[1] = pkt[3]; words[2] = pkt[4]; words[3] = pkt[5];
+    words[4] = pkt[6]; words[5] = pkt[7]; words[6] = pkt[8]; words[7] = pkt[9];
+    PacketOut { status: rc, len: pkt[0], handle: pkt[1], words: words }
+}
+
+public machine send_word(gate: @|kernel|::Gate, handle: u64, word: u64, len: u64) -> u64
+    requires len <= 64u64
+    reaches none
+{
+    mutable buf: [u64; 8];
+    buf[0] = word;
+    |kernel|::Kernel::send(gate, handle, @buf, len)
+}
+
+public machine send_cap(gate: @|kernel|::Gate, dest: u64, word: u64, len: u64, cap: u64) -> u64
+    requires len <= 64u64
+    reaches none
+{
+    mutable pkt: [u64; 10];
+    pkt[0] = len;
+    pkt[1] = cap;
+    pkt[2] = word;
+    |kernel|::Kernel::endpoint_send(gate, dest, @pkt)
+}
+
+public machine notify_new(gate: @|kernel|::Gate) -> Bell reaches none {
+    mutable rec: [u64; 8];
+    let rc: u64 = |kernel|::Kernel::notify_create(gate, @mutable rec);
+    Bell { status: rc, wait: rec[0], signal: rec[1], control: rec[2] }
+}
+
+public machine notify_release_all(gate: @|kernel|::Gate, b: Bell) -> u64 reaches none {
+    let r0: u64 = |kernel|::Kernel::notify_drop(gate, b.wait);
+    let r1: u64 = |kernel|::Kernel::notify_drop(gate, b.signal);
+    let r2: u64 = |kernel|::Kernel::notify_drop(gate, b.control);
+    transition r0 == 0u64 && r1 == 0u64 && r2 == 0u64 {
+        true -> 0u64,
+        _ -> 1u64
+    }
+}
+
+public machine notify_delegate(gate: @|kernel|::Gate, dest: u64, right: u64) -> u64 reaches none {
+    mutable pkt: [u64; 10];
+    pkt[0] = 5u64;
+    pkt[1] = right;
+    pkt[2] = 0x7468676972u64;
+    |kernel|::Kernel::notify_send(gate, dest, @pkt)
+}
+
+public machine notify_accept(gate: @|kernel|::Gate, src: u64) -> u64 reaches none blocks? {
+    mutable pkt: [u64; 10];
+    let rc: u64 = blocks? |kernel|::Kernel::notify_receive(gate, src, @mutable pkt);
+    transition ok(rc) {
+        true -> pkt[1],
+        _ -> rc
+    }
+}
+
+public machine wait_child(gate: @|kernel|::Gate, child: u64) -> Outcome reaches none blocks? {
+    mutable rec: [u64; 8];
+    let rc: u64 = blocks? |kernel|::Kernel::task_wait(gate, child, @mutable rec);
+    Outcome { status: rc, kind: rec[0], value: rec[1], error: rec[2], address: rec[3], ip: rec[4] }
+}
+
+public machine wait_child_until(gate: @|kernel|::Gate, child: u64, ticks: u64) -> Outcome
+    requires ticks <= 9223372036854775807u64
+    reaches none blocks?
+{
+    mutable rec: [u64; 5];
+    let rc: u64 = blocks? |kernel|::Kernel::task_wait_until(gate, child, @mutable rec, after(gate, ticks));
+    Outcome { status: rc, kind: rec[0], value: rec[1], error: rec[2], address: rec[3], ip: rec[4] }
+}
+
+public machine assign_limits(gate: @|kernel|::Gate, launch: u64, priv_pages: u64, read_pages: u64, channels: u64) -> u64 reaches none {
+    mutable lim: [u64; 3];
+    lim[0] = priv_pages;
+    lim[1] = read_pages;
+    lim[2] = channels;
+    |kernel|::Kernel::resource_assign(gate, launch, @lim)
+}
+
+public machine budgets_equal6(a: @[u64; 8], b: @[u64; 8]) -> bool reaches none {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] && a[4] == b[4] && a[5] == b[5]
+}
+
+public machine budgets_equal4(a: @[u64; 8], b: @[u64; 8]) -> bool reaches none {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+}
+
+public machine budgets_equal2(a: @[u64; 8], b: @[u64; 8]) -> bool reaches none {
+    a[0] == b[0] && a[1] == b[1]
+}

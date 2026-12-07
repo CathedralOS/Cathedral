@@ -1,0 +1,756 @@
+// Shared-memory Server/Peer transport: mixed 48-slot waits, call/begin/poll,
+// abandoned & timed-out setup, pipelining/deferred hold, sealed object/endpoint/notification grants,
+// and stale-incarnation rejection.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as peer_mod;
+use {runtime}/connection/call.omg as call_mod;
+use {runtime}/server/main.omg as srv_mod;
+use {runtime}/server/deferred.omg as def_mod;
+use {runtime}/waiting.omg;
+use helpers.omg;
+
+machine mixed(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+    let b: |helpers|::Bell = |helpers|::notify_new(gate);
+    _ = |kernel|::Kernel::notify_signal(gate, b.signal);
+    mutable full: [u64; 96];
+    fill_notif(@mutable full, b.wait, 0u64);
+    let r1: u64 = blocks? |kernel|::Kernel::wait_many(gate, @full, 48u64, |helpers|::now(gate));
+    full[95] = b.signal;
+    let r2: u64 = blocks? |kernel|::Kernel::wait_many(gate, @full, 48u64, |helpers|::now(gate));
+    let ch: |helpers|::Pair = |helpers|::channel(gate);
+    _ = |helpers|::send_word(gate, ch.send, 0x6c6c7566u64, 4u64);
+    mutable handles: [u64; 48];
+    fill_handles(@mutable handles, ch.recv, 0u64);
+    let r3: u64 = blocks? |kernel|::Kernel::ipc_wait_many(gate, @handles, 48u64, |helpers|::now(gate));
+    _ = |kernel|::Kernel::close(gate, ch.send);
+    _ = |kernel|::Kernel::close(gate, ch.recv);
+    mutable pw: [u64; 8];
+    pw[0] = |helpers|::WAIT_NOTIFICATION; pw[1] = b.wait;
+    pw[2] = |helpers|::WAIT_NOTIFICATION; pw[3] = b.signal;
+    let r4: u64 = blocks? |kernel|::Kernel::wait(gate, @pw, 2u64, |helpers|::now(gate));
+    let r5: u64 = blocks? |kernel|::Kernel::wait(gate, @pw, 1u64, |helpers|::now(gate));
+    let r6: u64 = blocks? |kernel|::Kernel::wait(gate, @pw, 1u64, |helpers|::now(gate));
+    let r7: u64 = blocks? |kernel|::Kernel::notify_wait(gate, b.wait, 0u64, 0u64);
+    let r8: u64 = blocks? |kernel|::Kernel::wait(gate, @pw, 1u64, |helpers|::now(gate));
+    _ = |helpers|::notify_release_all(gate, b);
+    transition b.status == 0u64 && r1 == 0u64 && r2 == |kernel|::DENIED && r3 == 0u64 &&
+        r4 == |kernel|::DENIED && r5 == 0u64 && r6 == 0u64 &&
+        r7 == |kernel|::NOTIFY_SIGNALED && r8 == |kernel|::TIMED_OUT {
+        true -> 0u64,
+        _ -> 8005u64
+    }
+
+    machine fill_notif(full: @mutable [u64; 96], wait: u64, i: u64)
+        requires i <= 48u64
+        terminates by 48u64 - i -> |nat|::Nat::Descending
+        reaches none
+    {
+        transition i < 48u64 {
+            true -> step(full, wait, i),
+            _ -> {}
+        }
+        machine step(full: @mutable [u64; 96], wait: u64, i: u64)
+            requires i < 48u64
+            terminates by 48u64 - i -> |nat|::Nat::Descending
+            reaches none
+        {
+            let idx: u64 = i * 2u64;
+            full[idx] = |helpers|::WAIT_NOTIFICATION;
+            full[idx + 1u64] = wait;
+            fill_notif(full, wait, i + 1u64);
+        }
+    }
+
+    machine fill_handles(handles: @mutable [u64; 48], h: u64, i: u64)
+        requires i <= 48u64
+        terminates by 48u64 - i -> |nat|::Nat::Descending
+        reaches none
+    {
+        transition i < 48u64 {
+            true -> step(handles, h, i),
+            _ -> {}
+        }
+        machine step(handles: @mutable [u64; 48], h: u64, i: u64)
+            requires i < 48u64
+            terminates by 48u64 - i -> |nat|::Nat::Descending
+            reaches none
+        {
+            handles[i] = h;
+            fill_handles(handles, h, i + 1u64);
+        }
+    }
+}
+
+machine run_basic_mode(gate: @|kernel|::Gate, launch: u64, mode: u64) -> u64 reaches none blocks? terminates? {
+    let c2s: |helpers|::Pair = |helpers|::channel(gate);
+    let s2c: |helpers|::Pair = |helpers|::channel(gate);
+    mutable rec: [u64; 7];
+    rec[0] = mode; rec[1] = 2u64;
+    rec[2] = c2s.recv; rec[3] = s2c.send;
+    let child: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
+    let ctrl: |helpers|::Pair = |helpers|::port_connect(gate, 0u64);
+    let body_ok: bool = blocks? drive_body(gate, mode, c2s.send, s2c.recv, ctrl);
+    let out: |helpers|::Outcome = blocks? |helpers|::wait_child_until(gate, child, 300u64);
+    transition |helpers|::ok(child) && body_ok && out.status == 0u64 && out.kind == |helpers|::EXIT_RETURNED && out.value == 0u64 {
+        true -> 0u64,
+        _ -> 8026u64
+    }
+
+    machine drive_body(gate: @|kernel|::Gate, mode: u64, send: u64, recv: u64, ctrl: |helpers|::Pair) -> bool reaches none blocks? terminates? {
+        transition mode == 52u64 || mode == 53u64 {
+            true -> blocks? drive_setup_fail(gate, mode, send, recv, ctrl),
+            _ -> blocks? drive_connected(gate, mode, send, recv, ctrl)
+        }
+    }
+
+    machine drive_setup_fail(gate: @|kernel|::Gate, mode: u64, send: u64, recv: u64, ctrl: |helpers|::Pair) -> bool reaches none blocks? {
+        mutable hello: [u64; 8];
+        hello[0] = 0x6172646568746163u64;
+        hello[1] = 0x6465726168732e6cu64;
+        hello[2] = 0x34762eu64;
+        _ = |kernel|::Kernel::send(gate, send, @hello, 19u64);
+        mutable ack: [u64; 8];
+        let an: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, recv, @mutable ack, |helpers|::after(gate, 300u64));
+        _ = |helpers|::send_word(gate, ctrl.send, 0x6576696c61u64, 5u64);
+        let ev: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, ctrl.recv);
+        maybe_close_pair(gate, mode == 52u64, send, recv);
+        mutable gone: [u64; 8];
+        let gn: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, ctrl.recv, @mutable gone, |helpers|::after(gate, 600u64));
+        maybe_close_pair(gate, mode == 53u64, send, recv);
+        |helpers|::ok(an) && an > 0u64 && |helpers|::ok(ev.status) && ev.words[0] == 0x6576696c61u64 &&
+            gn == 4u64 && gone[0] == 0x656e6f67u64
+
+        machine maybe_close_pair(gate: @|kernel|::Gate, do_close: bool, s: u64, r: u64) reaches none {
+            transition do_close {
+                true -> close_both(gate, s, r),
+                _ -> {}
+            }
+            machine close_both(gate: @|kernel|::Gate, s: u64, r: u64) reaches none {
+                _ = |kernel|::Kernel::close(gate, s);
+                _ = |kernel|::Kernel::close(gate, r);
+            }
+        }
+    }
+
+    machine drive_connected(gate: @|kernel|::Gate, mode: u64, send: u64, recv: u64, ctrl: |helpers|::Pair) -> bool reaches none blocks? terminates? {
+        let clk: u64 = |kernel|::Kernel::clock(gate);
+        mutable peer: |peer_mod|::Peer;
+        let conn: u64 = blocks? |peer_mod|::connect(gate, @mutable peer, send, recv, |helpers|::after(gate, 300u64));
+        transition conn == 0u64 {
+            true -> blocks? run_connected(gate, mode, @mutable peer, clk, ctrl),
+            _ -> false
+        }
+    }
+
+    machine run_connected(gate: @|kernel|::Gate, mode: u64, peer: @mutable |peer_mod|::Peer, clk: u64, ctrl: |helpers|::Pair) -> bool reaches none blocks? terminates? {
+        transition mode == 50u64 {
+            true -> blocks? echo_64(gate, peer, clk, ctrl, 0u64),
+            _ -> blocks? expect_closed(gate, peer, clk)
+        }
+    }
+
+    machine echo_64(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, clk: u64, ctrl: |helpers|::Pair, i: u64) -> bool
+        requires i <= 64u64
+        reaches none blocks? terminates?
+    {
+        transition i < 64u64 {
+            true -> blocks? echo_one(gate, peer, clk, ctrl, i),
+            _ -> blocks? retire_and_check(gate, peer, ctrl)
+        }
+    }
+
+    machine echo_one(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, clk: u64, ctrl: |helpers|::Pair, i: u64) -> bool
+        requires i < 64u64
+        reaches none blocks? terminates?
+    {
+        mutable req: [u64; 8];
+        req[0] = i * 0x0101010101010101u64;
+        req[1] = i + 100u64;
+        let ok_i: bool = blocks? do_one_call(gate, peer, clk, @req, i % 3u64 == 0u64);
+        transition ok_i {
+            true -> blocks? echo_64(gate, peer, clk, ctrl, i + 1u64),
+            _ -> false
+        }
+    }
+
+    machine do_one_call(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, clk: u64, req: @[u64; 8], use_poll: bool) -> bool reaches none blocks? terminates? {
+        transition use_poll {
+            true -> blocks? call_begin_poll(gate, peer, req),
+            _ -> blocks? call_exchange(gate, peer, clk, req)
+        }
+    }
+
+    machine call_begin_poll(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, req: @[u64; 8]) -> bool reaches none blocks? terminates? {
+        let b1: u64 = blocks? |peer_mod|::begin(gate, peer, req);
+        let b2: u64 = blocks? |peer_mod|::begin(gate, peer, req);
+        transition b1 == 0u64 && b2 == |kernel|::BUSY {
+            true -> blocks? wait_poll(gate, peer, req),
+            _ -> false
+        }
+        machine wait_poll(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, req: @[u64; 8]) -> bool reaches none blocks? terminates? {
+            let rep: |peer_mod|::Reply = blocks? |peer_mod|::poll(gate, peer, |helpers|::now(gate));
+            transition rep {
+                |peer_mod|::Reply::Complete { frame, notification } -> (frame.payload[0] == req[0] && frame.payload[1] == req[1] && notification == 0u64),
+                |peer_mod|::Reply::Pending -> blocks? park_poll(gate, peer, req),
+                _ -> false
+            }
+        }
+        machine park_poll(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, req: @[u64; 8]) -> bool reaches none blocks? terminates? {
+            _ = blocks? |peer_mod|::wait(gate, peer, |helpers|::after(gate, 300u64));
+            blocks? wait_poll(gate, peer, req)
+        }
+    }
+
+    machine call_exchange(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, clk: u64, req: @[u64; 8]) -> bool reaches none blocks? terminates? {
+        let res: |call_mod|::CallReply = blocks? |call_mod|::exchange(gate, peer, clk, req);
+        transition res {
+            |call_mod|::CallReply::Received { frame, notification } -> (frame.payload[0] == req[0] && frame.payload[1] == req[1] && notification == 0u64),
+            _ -> false
+        }
+    }
+
+    machine retire_and_check(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, ctrl: |helpers|::Pair) -> bool reaches none blocks? terminates? {
+        _ = blocks? |peer_mod|::close(gate, peer);
+        let gv: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, ctrl.recv);
+        |helpers|::ok(gv.status) && gv.words[0] == 0x656e6f67u64
+    }
+
+    machine is_peer_closed(r: |call_mod|::CallReply) -> bool reaches none {
+        transition r {
+            |call_mod|::CallReply::Failed { code } -> (code == |kernel|::PEER_CLOSED),
+            _ -> false
+        }
+    }
+
+    machine expect_closed(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, clk: u64) -> bool reaches none blocks? terminates? {
+        mutable req: [u64; 8];
+        req[0] = 0x74736575716572u64;
+        let r1: |call_mod|::CallReply = blocks? |call_mod|::exchange(gate, peer, clk, @req);
+        let r2: |call_mod|::CallReply = blocks? |call_mod|::exchange(gate, peer, clk, @req);
+        _ = blocks? |peer_mod|::close(gate, peer);
+        is_peer_closed(r1) && is_peer_closed(r2)
+    }
+}
+
+machine run_attachments(gate: @|kernel|::Gate, launch: u64) -> u64 reaches none blocks? terminates? {
+    let c2s: |helpers|::Pair = |helpers|::channel(gate);
+    let s2c: |helpers|::Pair = |helpers|::channel(gate);
+    mutable rec: [u64; 7];
+    rec[0] = 60u64; rec[1] = 2u64;
+    rec[2] = c2s.recv; rec[3] = s2c.send;
+    let child: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
+    mutable peer: |peer_mod|::Peer;
+    let conn: u64 = blocks? |peer_mod|::connect(gate, @mutable peer, c2s.send, s2c.recv, |helpers|::after(gate, 300u64));
+    mutable data_w: [u64; 2048];
+    data_w[0] = 0xcafebabe12345678u64;
+    let obj: u64 = blocks? |kernel|::Kernel::object_create(gate, @data_w, 64u64);
+    let clk: u64 = |kernel|::Kernel::clock(gate);
+    mutable req: [u64; 8];
+    req[0] = 42u64;
+    let res: |call_mod|::CallReply = blocks? |call_mod|::exchange_object(gate, @mutable peer, clk, @req, obj);
+    _ = blocks? |kernel|::Kernel::memory_release(gate, obj);
+    let ok_obj: bool = blocks? unwrap_obj(gate, res);
+    _ = blocks? |peer_mod|::close(gate, @mutable peer);
+    let out: |helpers|::Outcome = blocks? |helpers|::wait_child_until(gate, child, 300u64);
+    transition conn == 0u64 && |helpers|::ok(obj) && ok_obj && out.status == 0u64 && out.kind == |helpers|::EXIT_RETURNED && out.value == 0u64 {
+        true -> 0u64,
+        _ -> 8035u64
+    }
+    machine unwrap_obj(gate: @|kernel|::Gate, res: |call_mod|::CallReply) -> bool reaches none blocks? {
+        transition res {
+            |call_mod|::CallReply::Object { frame, object } -> blocks? check_obj(gate, frame.payload[0], object),
+            _ -> false
+        }
+    }
+    machine check_obj(gate: @|kernel|::Gate, w0: u64, object: u64) -> bool reaches none blocks? {
+        mutable got: [u64; 8];
+        let rr: u64 = blocks? |kernel|::Kernel::object_read(gate, object, 0u64, @mutable got, 1u64);
+        _ = blocks? |kernel|::Kernel::memory_release(gate, object);
+        w0 == 0xcafebabe12345678u64 && object != 0u64 && rr == 0u64 && got[0] == 0xdeadbeef87654321u64
+    }
+}
+
+machine run_pipeline(gate: @|kernel|::Gate, launch: u64) -> u64 reaches none blocks? terminates? {
+    let c2s: |helpers|::Pair = |helpers|::channel(gate);
+    let s2c: |helpers|::Pair = |helpers|::channel(gate);
+    mutable rec: [u64; 7];
+    rec[0] = 61u64; rec[1] = 2u64;
+    rec[2] = c2s.recv; rec[3] = s2c.send;
+    let child: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
+    mutable peer: |peer_mod|::Peer;
+    let conn: u64 = blocks? |peer_mod|::connect_pipeline(gate, @mutable peer, c2s.send, s2c.recv, |helpers|::after(gate, 300u64));
+    let pipe_ok: bool = blocks? maybe_drive_pipe(gate, conn, @mutable peer);
+    _ = blocks? |peer_mod|::close(gate, @mutable peer);
+    let out: |helpers|::Outcome = blocks? |helpers|::wait_child_until(gate, child, 300u64);
+    transition pipe_ok && out.status == 0u64 && out.kind == |helpers|::EXIT_RETURNED && out.value == 0u64 {
+        true -> 0u64,
+        _ -> 8049u64
+    }
+
+    machine maybe_drive_pipe(gate: @|kernel|::Gate, conn: u64, peer: @mutable |peer_mod|::Peer) -> bool reaches none blocks? terminates? {
+        transition conn == 0u64 {
+            true -> blocks? drive_pipe(gate, peer),
+            _ -> false
+        }
+    }
+
+    machine drive_pipe(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer) -> bool reaches none blocks? terminates? {
+        mutable r1: [u64; 8]; r1[0] = 101u64;
+        mutable r2: [u64; 8]; r2[0] = 202u64;
+        mutable r3: [u64; 8]; r3[0] = 303u64;
+        let s1: |peer_mod|::Submission = blocks? |peer_mod|::submit(gate, peer, @r1, 0u64);
+        transition s1 {
+            |peer_mod|::Submission::Submitted { request } -> blocks? submit_second(gate, peer, request, @r2, @r3, 0u64),
+            _ -> false
+        }
+    }
+
+    machine submit_second(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, id1: u64, r2: @[u64; 8], r3: @[u64; 8], tries: u64) -> bool
+        requires tries <= 200u64
+        reaches none blocks? terminates?
+    {
+        transition tries < 200u64 {
+            true -> blocks? try_s2(gate, peer, id1, r2, r3, tries),
+            _ -> false
+        }
+        machine try_s2(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, id1: u64, r2: @[u64; 8], r3: @[u64; 8], tries: u64) -> bool
+            requires tries < 200u64
+            reaches none blocks? terminates?
+        {
+            let s2: |peer_mod|::Submission = blocks? |peer_mod|::submit(gate, peer, r2, 0u64);
+            transition s2 {
+                |peer_mod|::Submission::Submitted { request } -> blocks? check_bp_and_recv(gate, peer, id1, request, r3),
+                |peer_mod|::Submission::Backpressure -> blocks? yield_retry(gate, peer, id1, r2, r3, tries),
+                _ -> false
+            }
+        }
+        machine yield_retry(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, id1: u64, r2: @[u64; 8], r3: @[u64; 8], tries: u64) -> bool
+            requires tries < 200u64
+            reaches none blocks? terminates?
+        {
+            _ = blocks? |kernel|::Kernel::yield_now(gate);
+            blocks? submit_second(gate, peer, id1, r2, r3, tries + 1u64)
+        }
+    }
+
+    machine is_backpressure(s: |peer_mod|::Submission) -> bool reaches none {
+        transition s {
+            |peer_mod|::Submission::Backpressure -> true,
+            _ -> false
+        }
+    }
+
+    machine check_bp_and_recv(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, id1: u64, id2: u64, r3: @[u64; 8]) -> bool reaches none blocks? terminates? {
+        let s3: |peer_mod|::Submission = blocks? |peer_mod|::submit(gate, peer, r3, 0u64);
+        let bp_ok: bool = is_backpressure(s3);
+        let f1: bool = blocks? recv_expect(gate, peer, id2, 2020u64);
+        let f2: bool = blocks? recv_expect(gate, peer, id1, 1010u64);
+        bp_ok && f1 && f2
+    }
+
+    machine recv_expect(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, exp_id: u64, exp_val: u64) -> bool reaches none blocks? terminates? {
+        let rep: |peer_mod|::Reply = blocks? |peer_mod|::poll(gate, peer, |helpers|::now(gate));
+        transition rep {
+            |peer_mod|::Reply::Complete { frame, notification } -> (frame.id == exp_id && frame.payload[0] == exp_val && notification == 0u64),
+            |peer_mod|::Reply::Pending -> blocks? wait_again(gate, peer, exp_id, exp_val),
+            _ -> false
+        }
+        machine wait_again(gate: @|kernel|::Gate, peer: @mutable |peer_mod|::Peer, exp_id: u64, exp_val: u64) -> bool reaches none blocks? terminates? {
+            _ = blocks? |peer_mod|::wait(gate, peer, |helpers|::after(gate, 300u64));
+            blocks? recv_expect(gate, peer, exp_id, exp_val)
+        }
+    }
+}
+
+machine run_grants(gate: @|kernel|::Gate, launch: u64) -> u64 reaches none blocks? terminates? {
+    let probe_ch: |helpers|::Pair = |helpers|::channel(gate);
+    let pr: u64 = blocks? |kernel|::Kernel::channels_probe(gate, 11u64, probe_ch.recv, 0u64);
+    _ = |kernel|::Kernel::close(gate, probe_ch.send);
+    _ = |kernel|::Kernel::close(gate, probe_ch.recv);
+    let c2s: |helpers|::Pair = |helpers|::channel(gate);
+    let s2c: |helpers|::Pair = |helpers|::channel(gate);
+    mutable rec: [u64; 7];
+    rec[0] = 62u64; rec[1] = 2u64;
+    rec[2] = c2s.recv; rec[3] = s2c.send;
+    let child: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
+    mutable peer: |peer_mod|::Peer;
+    let conn: u64 = blocks? |peer_mod|::connect(gate, @mutable peer, c2s.send, s2c.recv, |helpers|::after(gate, 300u64));
+    let clk: u64 = |kernel|::Kernel::clock(gate);
+    mutable req1: [u64; 8]; req1[0] = 1u64;
+    let r1: |call_mod|::CallReply = blocks? |call_mod|::exchange(gate, @mutable peer, clk, @req1);
+    let ok1: bool = blocks? unwrap_ep(gate, r1);
+    mutable req2: [u64; 8]; req2[0] = 2u64;
+    let r2: |call_mod|::CallReply = blocks? |call_mod|::exchange(gate, @mutable peer, clk, @req2);
+    let ok2: bool = blocks? unwrap_nt(gate, r2);
+    _ = blocks? |peer_mod|::close(gate, @mutable peer);
+    let out: |helpers|::Outcome = blocks? |helpers|::wait_child_until(gate, child, 300u64);
+    transition pr == 0u64 && conn == 0u64 && ok1 && ok2 && out.status == 0u64 && out.kind == |helpers|::EXIT_RETURNED && out.value == 0u64 {
+        true -> 0u64,
+        _ -> 8058u64
+    }
+
+    machine unwrap_ep(gate: @|kernel|::Gate, r: |call_mod|::CallReply) -> bool reaches none blocks? {
+        transition r {
+            |call_mod|::CallReply::Endpoint { frame, endpoint } -> blocks? check_ep(gate, frame.payload[0], endpoint),
+            _ -> false
+        }
+    }
+
+    machine unwrap_nt(gate: @|kernel|::Gate, r: |call_mod|::CallReply) -> bool reaches none blocks? {
+        transition r {
+            |call_mod|::CallReply::Received { frame, notification } -> blocks? check_nt(gate, frame.payload[0], notification),
+            _ -> false
+        }
+    }
+
+    machine check_ep(gate: @|kernel|::Gate, w0: u64, ep: u64) -> bool reaches none blocks? {
+        mutable msg: [u64; 8];
+        let n: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, ep, @mutable msg, |helpers|::after(gate, 300u64));
+        _ = |kernel|::Kernel::close(gate, ep);
+        w0 == 111u64 && ep != 0u64 && n == 8u64 && msg[0] == 0x6465746e617267u64
+    }
+
+    machine check_nt(gate: @|kernel|::Gate, w0: u64, nt: u64) -> bool reaches none blocks? {
+        let nw: u64 = blocks? |kernel|::Kernel::notify_wait(gate, nt, |helpers|::after(gate, 300u64), 1u64);
+        _ = |kernel|::Kernel::notify_drop(gate, nt);
+        w0 == 222u64 && nt != 0u64 && nw == |kernel|::NOTIFY_SIGNALED
+    }
+}
+
+public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    let rm: u64 = blocks? mixed(gate);
+    transition rm != 0u64 { true -> |helpers|::write_fail(gate, rm), _ -> blocks? run_modes(gate) }
+
+    machine run_modes(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+        mutable baseline: [u64; 8];
+        mutable phys: [u64; 8];
+        _ = |kernel|::Kernel::resource_budget(gate, @mutable baseline);
+        _ = |kernel|::Kernel::physical_budget(gate, @mutable phys);
+        let launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+        let a1: u64 = |helpers|::assign_limits(gate, launch, 4u64, 4u64, 8u64);
+        let m50: u64 = blocks? run_basic_mode(gate, launch, 50u64);
+        let m52: u64 = blocks? run_basic_mode(gate, launch, 52u64);
+        let m53: u64 = blocks? run_basic_mode(gate, launch, 53u64);
+        let m54: u64 = blocks? run_basic_mode(gate, launch, 54u64);
+        let ma: u64 = blocks? run_attachments(gate, launch);
+        let mp: u64 = blocks? run_pipeline(gate, launch);
+        let mg: u64 = blocks? run_grants(gate, launch);
+        let a2: u64 = |helpers|::assign_limits(gate, launch, 0u64, 0u64, 8u64);
+        mutable b2: [u64; 8];
+        mutable p2: [u64; 8];
+        _ = |kernel|::Kernel::resource_budget(gate, @mutable b2);
+        _ = |kernel|::Kernel::physical_budget(gate, @mutable p2);
+        transition {
+            a1 != 0u64 -> |helpers|::write_fail(gate, 8100u64),
+            m50 != 0u64 -> |helpers|::write_fail(gate, 8150u64),
+            m52 != 0u64 -> |helpers|::write_fail(gate, 8152u64),
+            m53 != 0u64 -> |helpers|::write_fail(gate, 8153u64),
+            m54 != 0u64 -> |helpers|::write_fail(gate, 8154u64),
+            ma != 0u64 -> |helpers|::write_fail(gate, 8160u64),
+            mp != 0u64 -> |helpers|::write_fail(gate, 8161u64),
+            mg != 0u64 -> |helpers|::write_fail(gate, 8162u64),
+            a2 != 0u64 -> |helpers|::write_fail(gate, 8163u64),
+            !|helpers|::budgets_equal6(@b2, @baseline) -> |helpers|::write_fail(gate, 8164u64),
+            !|helpers|::budgets_equal2(@p2, @phys) -> |helpers|::write_fail(gate, 8165u64),
+            _ -> announce(gate)
+        }
+    }
+
+    machine announce(gate: @|kernel|::Gate) -> u64 reaches none {
+        mutable c0: [u64; 8];
+        c0[0] = 0x6172646568746143u64; c0[1] = 0x646572616873206cu64;
+        c0[2] = 0x6563697672657320u64; c0[3] = 0x736575716572203au64;
+        c0[4] = 0x6c6572726f632074u64; c0[5] = 0x6d202c6e6f697461u64;
+        c0[6] = 0x6961772064657869u64; c0[7] = 0x656d6974202c7374u64;
+        mutable c1: [u64; 8];
+        c1[0] = 0x697465722074756fu64; c1[1] = 0x202c746e656d6572u64;
+        c1[2] = 0x656e6f646e616261u64; c1[3] = 0x2070757465732064u64;
+        c1[4] = 0x6c61747320646e61u64; c1[5] = 0x65696c7065722065u64;
+        c1[6] = 0x6465737361702073u64; c1[7] = 0x000000000000000au64;
+        |helpers|::write_two(gate, @c0, 64u64, @c1, 57u64);
+        0u64
+    }
+}
+
+machine srv_wait_event(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, ctrl_in: u64, ctrl_out: u64) -> |srv_mod|::Event reaches none blocks? terminates? {
+    let ev: |srv_mod|::Event = blocks? |srv_mod|::poll(gate, srv, |helpers|::now(gate));
+    transition ev {
+        |srv_mod|::Event::Pending -> blocks? wait_and_loop(gate, srv, ctrl_in, ctrl_out),
+        |srv_mod|::Event::Request { frame } -> |srv_mod|::Event::Request { frame: frame },
+        |srv_mod|::Event::Failed { code } -> |srv_mod|::Event::Failed { code: code }
+    }
+    machine wait_and_loop(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, ctrl_in: u64, ctrl_out: u64) -> |srv_mod|::Event reaches none blocks? terminates? {
+        mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, |helpers|::after(gate, 300u64));
+        |srv_mod|::watch(srv, @mutable set);
+        maybe_add_ctrl(@mutable set, ctrl_in);
+        _ = blocks? |waiting|::wait(gate, @set);
+        blocks? maybe_pump_ctrl(gate, ctrl_in, ctrl_out);
+        blocks? srv_wait_event(gate, srv, ctrl_in, ctrl_out)
+    }
+    machine maybe_add_ctrl(set: @mutable |waiting|::Set, ctrl_in: u64) reaches none {
+        transition ctrl_in != 0u64 {
+            true -> |waiting|::add(set, |waiting|::IPC, ctrl_in),
+            _ -> {}
+        }
+    }
+    machine maybe_pump_ctrl(gate: @|kernel|::Gate, ctrl_in: u64, ctrl_out: u64) reaches none blocks? {
+        transition ctrl_in != 0u64 {
+            true -> blocks? pump_ctrl(gate, ctrl_in, ctrl_out),
+            _ -> {}
+        }
+    }
+    machine pump_ctrl(gate: @|kernel|::Gate, ctrl_in: u64, ctrl_out: u64) reaches none blocks? {
+        mutable cbuf: [u64; 8];
+        let cn: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, ctrl_in, @mutable cbuf, |helpers|::now(gate));
+        transition |helpers|::ok(cn) && cn <= 64u64 {
+            true -> send_back(gate, ctrl_out, @cbuf, cn),
+            _ -> {}
+        }
+        machine send_back(gate: @|kernel|::Gate, ctrl_out: u64, cbuf: @[u64; 8], cn: u64)
+            requires cn <= 64u64
+            reaches none
+        {
+            _ = |kernel|::Kernel::send(gate, ctrl_out, cbuf, cn);
+        }
+    }
+}
+
+machine srv_wait_disconnect(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server) reaches none blocks? terminates? {
+    _ = blocks? srv_wait_event(gate, srv, 0u64, 0u64);
+    blocks? |srv_mod|::close(gate, srv);
+}
+
+machine srv_reply_retry(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, t: |srv_mod|::Ticket, rp: @[u64; 8]) -> u64 reaches none blocks? terminates? {
+    let rc: u64 = blocks? |srv_mod|::reply_to(gate, srv, t, rp);
+    transition rc == |kernel|::WOULD_BLOCK {
+        true -> blocks? wait_ack(gate, srv, t, rp),
+        _ -> rc
+    }
+    machine wait_ack(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, t: |srv_mod|::Ticket, rp: @[u64; 8]) -> u64 reaches none blocks? terminates? {
+        mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, |helpers|::after(gate, 300u64));
+        |srv_mod|::watch(srv, @mutable set);
+        _ = blocks? |waiting|::wait(gate, @set);
+        blocks? srv_reply_retry(gate, srv, t, rp)
+    }
+}
+
+public machine worker(gate: @|kernel|::Gate, mode: u64, env: @[u64; 8]) -> u64 reaches none blocks? terminates? {
+    transition env[0] == 2u64 {
+        true -> blocks? run_worker(gate, mode, env[1], env[2]),
+        _ -> 8070u64
+    }
+
+    machine begin_srv(srv: @mutable |srv_mod|::Server, mode: u64, send_ep: u64, recv_ep: u64, dl: u64) -> u64 reaches none {
+        transition mode == 61u64 {
+            true -> |srv_mod|::begin_pipeline(srv, send_ep, recv_ep, dl, false),
+            _ -> |srv_mod|::begin(srv, send_ep, recv_ep, dl, mode == 60u64)
+        }
+    }
+
+    machine run_worker(gate: @|kernel|::Gate, mode: u64, recv_ep: u64, send_ep: u64) -> u64 reaches none blocks? terminates? {
+        let ctrl_in: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        let ctrl_out: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+        mutable srv: |srv_mod|::Server;
+        let dl_ticks: u64 = |helpers|::select_u64(mode == 53u64, 40u64, 300u64);
+        let beg: u64 = begin_srv(@mutable srv, mode, send_ep, recv_ep, |helpers|::after(gate, dl_ticks));
+        transition beg == 0u64 {
+            true -> blocks? dispatch(gate, mode, @mutable srv, ctrl_in, ctrl_out),
+            _ -> 8071u64
+        }
+    }
+
+    machine dispatch(gate: @|kernel|::Gate, mode: u64, srv: @mutable |srv_mod|::Server, ctrl_in: u64, ctrl_out: u64) -> u64 reaches none blocks? terminates? {
+        transition {
+            mode == 52u64 || mode == 53u64 -> blocks? w_setup_fail(gate, srv, ctrl_in, ctrl_out),
+            mode == 50u64 -> blocks? w_echo(gate, srv, ctrl_in, ctrl_out),
+            mode == 54u64 -> blocks? w_close_on_req(gate, srv),
+            mode == 60u64 -> blocks? w_attachments(gate, srv),
+            mode == 61u64 -> blocks? w_pipeline(gate, srv),
+            mode == 62u64 -> blocks? w_grants(gate, srv),
+            _ -> 8099u64
+        }
+    }
+
+    machine w_setup_fail(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, ctrl_in: u64, ctrl_out: u64) -> u64 reaches none blocks? terminates? {
+        let ev: |srv_mod|::Event = blocks? srv_wait_event(gate, srv, ctrl_in, ctrl_out);
+        blocks? |srv_mod|::close(gate, srv);
+        transition ev {
+            |srv_mod|::Event::Failed { code } -> send_gone(gate, ctrl_out),
+            _ -> 8072u64
+        }
+        machine send_gone(gate: @|kernel|::Gate, ctrl_out: u64) -> u64 reaches none {
+            _ = |helpers|::send_word(gate, ctrl_out, 0x656e6f67u64, 4u64);
+            0u64
+        }
+    }
+
+    machine w_echo(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, ctrl_in: u64, ctrl_out: u64) -> u64 reaches none blocks? terminates? {
+        let ev: |srv_mod|::Event = blocks? srv_wait_event(gate, srv, ctrl_in, ctrl_out);
+        transition ev {
+            |srv_mod|::Event::Request { frame } -> blocks? reply_next(gate, srv, ctrl_in, ctrl_out, frame.payload),
+            |srv_mod|::Event::Failed { code } -> blocks? finish_echo(gate, srv, ctrl_out),
+            _ -> 8074u64
+        }
+        machine reply_next(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, ctrl_in: u64, ctrl_out: u64, p: [u64; 8]) -> u64 reaches none blocks? terminates? {
+            let rc: u64 = blocks? |srv_mod|::reply(gate, srv, @p);
+            transition rc == 0u64 { true -> blocks? w_echo(gate, srv, ctrl_in, ctrl_out), _ -> 8073u64 }
+        }
+        machine finish_echo(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, ctrl_out: u64) -> u64 reaches none blocks? terminates? {
+            blocks? |srv_mod|::close(gate, srv);
+            _ = |helpers|::send_word(gate, ctrl_out, 0x656e6f67u64, 4u64);
+            0u64
+        }
+    }
+
+    machine w_close_on_req(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server) -> u64 reaches none blocks? terminates? {
+        let ev: |srv_mod|::Event = blocks? srv_wait_event(gate, srv, 0u64, 0u64);
+        blocks? |srv_mod|::close(gate, srv);
+        transition ev { |srv_mod|::Event::Request { frame } -> 0u64, _ -> 8075u64 }
+    }
+
+    machine w_attachments(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server) -> u64 reaches none blocks? terminates? {
+        let ev: |srv_mod|::Event = blocks? srv_wait_event(gate, srv, 0u64, 0u64);
+        transition ev {
+            |srv_mod|::Event::Request { frame } -> blocks? handle(gate, srv),
+            _ -> 8078u64
+        }
+        machine handle(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server) -> u64 reaches none blocks? terminates? {
+            let t: |srv_mod|::Ticket = |srv_mod|::ticket(srv);
+            let in_obj: u64 = |def_mod|::object(srv, t);
+            mutable got: [u64; 8];
+            _ = blocks? |kernel|::Kernel::object_read(gate, in_obj, 0u64, @mutable got, 1u64);
+            mutable reply_data: [u64; 2048];
+            reply_data[0] = 0xdeadbeef87654321u64;
+            let out_obj: u64 = blocks? |kernel|::Kernel::object_create(gate, @reply_data, 64u64);
+            mutable rp: [u64; 8]; rp[0] = got[0];
+            let rc: u64 = blocks? |srv_mod|::reply_object_to(gate, srv, t, @rp, out_obj);
+            _ = blocks? |kernel|::Kernel::memory_release(gate, out_obj);
+            blocks? srv_wait_disconnect(gate, srv);
+            transition in_obj != 0u64 && rc == 0u64 { true -> 0u64, _ -> 8077u64 }
+        }
+    }
+
+    machine scale10(v: u64) -> u64 reaches none {
+        transition v < 1000000u64 { true -> (v * 10u64), _ -> 0u64 }
+    }
+
+    machine w_pipeline(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server) -> u64 reaches none blocks? terminates? {
+        let ev1: |srv_mod|::Event = blocks? srv_wait_event(gate, srv, 0u64, 0u64);
+        transition ev1 {
+            |srv_mod|::Event::Request { frame } -> blocks? hold_first(gate, srv, frame.payload[0]),
+            _ -> 8081u64
+        }
+        machine hold_first(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, v1: u64) -> u64 reaches none blocks? terminates? {
+            let t1: |srv_mod|::Ticket = |srv_mod|::ticket(srv);
+            let hrc: u64 = |def_mod|::hold(srv, t1);
+            let ev2: |srv_mod|::Event = blocks? srv_wait_event(gate, srv, 0u64, 0u64);
+            transition hrc == 0u64 {
+                true -> blocks? finish_both(gate, srv, t1, v1, ev2),
+                _ -> 8080u64
+            }
+        }
+        machine finish_both(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, t1: |srv_mod|::Ticket, v1: u64, ev2: |srv_mod|::Event) -> u64 reaches none blocks? terminates? {
+            transition ev2 {
+                |srv_mod|::Event::Request { frame } -> blocks? reply_both(gate, srv, t1, v1, frame.payload[0]),
+                _ -> 8082u64
+            }
+        }
+        machine reply_both(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, t1: |srv_mod|::Ticket, v1: u64, v2: u64) -> u64 reaches none blocks? terminates? {
+            let t2: |srv_mod|::Ticket = |srv_mod|::ticket(srv);
+            mutable rp2: [u64; 8]; rp2[0] = scale10(v2);
+            let r2: u64 = blocks? srv_reply_retry(gate, srv, t2, @rp2);
+            let s2: u64 = blocks? |srv_mod|::reply_to(gate, srv, t2, @rp2);
+            mutable rp1: [u64; 8]; rp1[0] = scale10(v1);
+            let r1: u64 = blocks? srv_reply_retry(gate, srv, t1, @rp1);
+            let s1: u64 = blocks? |srv_mod|::reply_to(gate, srv, t1, @rp1);
+            blocks? srv_wait_disconnect(gate, srv);
+            transition r2 == 0u64 && s2 == |kernel|::IO_ERROR && r1 == 0u64 && s1 == |kernel|::IO_ERROR {
+                true -> 0u64,
+                _ -> 8085u64
+            }
+        }
+    }
+
+    machine w_grants(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server) -> u64 reaches none blocks? terminates? {
+        let ev1: |srv_mod|::Event = blocks? srv_wait_event(gate, srv, 0u64, 0u64);
+        let ok1: bool = blocks? handle_ep(gate, srv, ev1);
+        let ev2: |srv_mod|::Event = blocks? srv_wait_event(gate, srv, 0u64, 0u64);
+        let ok2: bool = blocks? handle_nt(gate, srv, ev2);
+        blocks? srv_wait_disconnect(gate, srv);
+        transition ok1 && ok2 { true -> 0u64, _ -> 8092u64 }
+
+        machine handle_ep(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, ev: |srv_mod|::Event) -> bool reaches none blocks? terminates? {
+            transition ev {
+                |srv_mod|::Event::Request { frame } -> blocks? send_ep(gate, srv),
+                _ -> false
+            }
+        }
+        machine handle_nt(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server, ev: |srv_mod|::Event) -> bool reaches none blocks? terminates? {
+            transition ev {
+                |srv_mod|::Event::Request { frame } -> blocks? send_nt(gate, srv),
+                _ -> false
+            }
+        }
+        machine send_ep(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server) -> bool reaches none blocks? terminates? {
+            let t: |srv_mod|::Ticket = |srv_mod|::ticket(srv);
+            let ch: |helpers|::Pair = |helpers|::channel(gate);
+            mutable rp: [u64; 8]; rp[0] = 111u64;
+            let rc: u64 = blocks? |srv_mod|::reply_endpoint_to(gate, srv, t, @rp, ch.recv);
+            _ = |helpers|::send_word(gate, ch.send, 0x6465746e617267u64, 8u64);
+            _ = |kernel|::Kernel::close(gate, ch.send);
+            rc == 0u64
+        }
+        machine send_nt(gate: @|kernel|::Gate, srv: @mutable |srv_mod|::Server) -> bool reaches none blocks? terminates? {
+            let t: |srv_mod|::Ticket = |srv_mod|::ticket(srv);
+            let b: |helpers|::Bell = |helpers|::notify_new(gate);
+            _ = |kernel|::Kernel::notify_signal(gate, b.signal);
+            mutable rp: [u64; 8]; rp[0] = 222u64;
+            let rc: u64 = blocks? |srv_mod|::reply_notification_to(gate, srv, t, @rp, b.wait);
+            _ = |helpers|::notify_release_all(gate, b);
+            rc == 0u64
+        }
+    }
+}
+
+public machine replies_worker(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    mutable srv: |srv_mod|::Server;
+    let c2s1: |helpers|::Pair = |helpers|::channel(gate);
+    let s2c1: |helpers|::Pair = |helpers|::channel(gate);
+    let b1: u64 = |srv_mod|::begin(@mutable srv, s2c1.send, c2s1.recv, |helpers|::after(gate, 300u64), false);
+    let inc1: u64 = srv.incarnation;
+    let stale: |srv_mod|::Ticket = |srv_mod|::Ticket { incarnation: inc1, receiver: c2s1.recv, request: 1u64 };
+    blocks? |srv_mod|::close(gate, @mutable srv);
+    _ = |kernel|::Kernel::close(gate, c2s1.send);
+    _ = |kernel|::Kernel::close(gate, s2c1.recv);
+
+    let c2s2: |helpers|::Pair = |helpers|::channel(gate);
+    let s2c2: |helpers|::Pair = |helpers|::channel(gate);
+    let b2: u64 = |srv_mod|::begin(@mutable srv, s2c2.send, c2s2.recv, |helpers|::after(gate, 300u64), false);
+    let inc2: u64 = srv.incarnation;
+    mutable dummy: [u64; 8];
+    let rej: u64 = blocks? |srv_mod|::reply_to(gate, @mutable srv, stale, @dummy);
+    blocks? |srv_mod|::close(gate, @mutable srv);
+    _ = |kernel|::Kernel::close(gate, c2s2.send);
+    _ = |kernel|::Kernel::close(gate, s2c2.recv);
+    transition b1 == 0u64 && b2 == 0u64 && inc2 != inc1 && rej == |kernel|::IO_ERROR {
+        true -> announce(gate),
+        _ -> 9004u64
+    }
+
+    machine announce(gate: @|kernel|::Gate) -> u64 reaches none {
+        mutable c0: [u64; 8];
+        c0[0] = 0x6172646568746143u64; c0[1] = 0x72203a435049206cu64;
+        c0[2] = 0x2064656e69617465u64; c0[3] = 0x207365696c706572u64;
+        c0[4] = 0x6576726573657270u64; c0[5] = 0x202c726564726f20u64;
+        c0[6] = 0x616220646e756f62u64; c0[7] = 0x7573736572706b63u64;
+        mutable c1: [u64; 8];
+        c1[0] = 0x7220646e61206572u64; c1[1] = 0x7473207463656a65u64;
+        c1[2] = 0x61636e6920656c61u64; c1[3] = 0x736e6f6974616e72u64;
+        c1[4] = 0x000000000000000au64;
+        |helpers|::write_two(gate, @c0, 64u64, @c1, 33u64);
+        0u64
+    }
+}
