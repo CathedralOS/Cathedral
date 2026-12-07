@@ -1,0 +1,96 @@
+// Owner exit/fault/revocation must wake a parked receiver with the correct
+// terminal status. Matches source-rs/distribution/lab/ipc/lifetime.rs.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+
+const MSG_REVOKED: u64 = 0x0064656b6f766572u64; // "revoked" (7)
+
+public machine receiver(gate: @|kernel|::Gate, role: u64) -> u64
+reaches none blocks? {
+    let input: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    transition input < |kernel|::ERROR_BASE {
+        true -> blocks? await_close(gate, input, expected_code(role)),
+        _ -> (1u64)
+    }
+
+    machine expected_code(role: u64) -> u64 reaches none {
+        transition role == 2u64 {
+            true -> (|kernel|::PEER_CLOSED),
+            _ -> (|kernel|::REVOKED)
+        }
+    }
+
+    machine await_close(gate: @|kernel|::Gate, input: u64, expected: u64) -> u64
+    reaches none blocks? {
+        mutable buf: [u64; 8];
+        let st: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable buf);
+        transition st == expected {
+            true -> (0u64),
+            _ -> (2u64)
+        }
+    }
+}
+
+public machine owner(gate: @|kernel|::Gate, role: u64) -> u64
+reaches none blocks? {
+    transition role {
+        3u64 -> blocks? exit_owner(gate),
+        4u64 -> blocks? fault_owner(gate),
+        6u64 -> blocks? revoke_owner(gate),
+        _ -> (254u64)
+    }
+
+    machine exit_owner(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+        blocks? settle_receiver(gate, 0u64);
+        0u64
+    }
+
+    machine fault_owner(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+        blocks? settle_receiver(gate, 0u64);
+        let ignored: u64 = |kernel|::Kernel::display_probe(gate, 5u64, 0u64);
+        255u64
+    }
+
+    machine revoke_owner(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+        let output: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        let revoke: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+        transition output < |kernel|::ERROR_BASE && revoke < |kernel|::ERROR_BASE {
+            true -> blocks? do_revoke(gate, output, revoke),
+            _ -> (3u64)
+        }
+    }
+
+    machine do_revoke(gate: @|kernel|::Gate, output: u64, revoke: u64) -> u64
+    reaches none blocks? {
+        blocks? settle_receiver(gate, 0u64);
+        let r_st: u64 = |kernel|::Kernel::ipc_revoke(gate, revoke);
+        mutable msg: [u64; 8];
+        msg[0u64] = MSG_REVOKED;
+        let s_st: u64 = |kernel|::Kernel::send(gate, output, @msg, 7u64);
+        transition r_st == 0u64 && s_st == |kernel|::REVOKED {
+            true -> (0u64),
+            _ -> (4u64)
+        }
+    }
+}
+
+// Let the peer reach its receive, then require boot's measured blocked count.
+public machine settle_receiver(gate: @|kernel|::Gate, step: u64)
+requires step <= 32u64
+reaches none blocks?
+terminates by step -> |nat|::Nat::IncreasingTo(32u64) {
+    transition step < 32u64 {
+        true -> blocks? yield_step(gate, step),
+        _ -> done()
+    }
+
+    machine yield_step(gate: @|kernel|::Gate, step: u64)
+    requires step < 32u64
+    reaches none blocks?
+    terminates by step -> |nat|::Nat::IncreasingTo(32u64) {
+        let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? settle_receiver(gate, step + 1u64)
+    }
+
+    machine done() reaches none {}
+}
