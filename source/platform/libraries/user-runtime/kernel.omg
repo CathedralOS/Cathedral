@@ -29,6 +29,7 @@ public const DEFAULT_STACK_PAGES: u64 = 8u64;
 public const MAX_STACK_PAGES: u64 = 256u64;
 public const BAD_HANDLE: u64 = 0xfffffffffffffff7u64;
 public const BAD_EXECUTABLE: u64 = 0xfffffffffffffff8u64;
+public const BAD_ADDRESS: u64 = 0xfffffffffffffff2u64;
 // Temporary native boundary, not a matrix service bundle. The table comes from
 // this executable's read-only image; the kernel still authenticates every handle.
 public data GateLow = |layout|::LayoutStorage<GateLowFields, GateLowX64Layout>;
@@ -168,6 +169,8 @@ public data GateHighFields {
     task_port: address;
     task_wait_until: address;
     display_probe: address;
+    device_op: address;
+    device_event_probe: address;
 }
 
 public GateHighX64Layout satisfies |layout|::FixedLayout<GateHighFields> {
@@ -233,7 +236,9 @@ public GateHighX64Layout satisfies |layout|::FixedLayout<GateHighFields> {
         fields[56] = |layout|::FieldEntry { key: schema.fields[56].key, representation: |layout|::FieldPlan::At { offset: 448 } };
         fields[57] = |layout|::FieldEntry { key: schema.fields[57].key, representation: |layout|::FieldPlan::At { offset: 456 } };
         fields[58] = |layout|::FieldEntry { key: schema.fields[58].key, representation: |layout|::FieldPlan::At { offset: 464 } };
-        |layout|::LayoutPlan { entries: fields, entry_count: 59, size_fixed: 472, size_is_dynamic: false, align: 8 }
+        fields[59] = |layout|::FieldEntry { key: schema.fields[59].key, representation: |layout|::FieldPlan::At { offset: 472 } };
+        fields[60] = |layout|::FieldEntry { key: schema.fields[60].key, representation: |layout|::FieldPlan::At { offset: 480 } };
+        |layout|::LayoutPlan { entries: fields, entry_count: 61, size_fixed: 488, size_is_dynamic: false, align: 8 }
     }
 }
 
@@ -264,7 +269,7 @@ public GateX64Layout satisfies |layout|::FixedLayout<GateFields> {
         mutable fields: [|layout|::FieldEntry; 64];
         fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
         fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 248 } };
-        |layout|::LayoutPlan { entries: fields, entry_count: 2, size_fixed: 720, size_is_dynamic: false, align: 8 }
+        |layout|::LayoutPlan { entries: fields, entry_count: 2, size_fixed: 736, size_is_dynamic: false, align: 8 }
     }
 }
 
@@ -362,6 +367,8 @@ boundary trait KernelHigh: |calling|::Calling<|gate_calling|::GateCalling> {
     machine task_port(gate: @GateHigh in GateHighFields::KernelIssued, index: u64) -> u64 reaches none;
     machine task_wait_until(gate: @GateHigh in GateHighFields::KernelIssued, child: u64, outcome: @mutable [u64; 5], deadline: u64) -> u64 reaches none blocks?;
     machine display_probe(gate: @GateHigh in GateHighFields::KernelIssued, mode: u64, arg: u64) -> u64 requires mode <= 5u64 reaches none;
+    machine device_op(gate: @GateHigh in GateHighFields::KernelIssued, op: u64, handle: u64, arg1: u64, arg2: u64) -> u64 requires op <= 5u64 reaches none blocks?;
+    machine device_event_probe(gate: @GateHigh in GateHighFields::KernelIssued, mode: u64, deadline: u64) -> u64 requires mode <= 1u64 reaches none blocks?;
 }
 
 public boundary trait Kernel {
@@ -455,6 +462,8 @@ public boundary trait Kernel {
     machine task_port(gate: @Gate, index: u64) -> u64 reaches none;
     machine task_wait_until(gate: @Gate, child: u64, outcome: @mutable [u64; 5], deadline: u64) -> u64 reaches none blocks?;
     machine display_probe(gate: @Gate, mode: u64, arg: u64) -> u64 requires mode <= 5u64 reaches none;
+    machine device_op(gate: @Gate, op: u64, handle: u64, arg1: u64, arg2: u64) -> u64 requires op <= 5u64 reaches none blocks?;
+    machine device_event_probe(gate: @Gate, mode: u64, deadline: u64) -> u64 requires mode <= 1u64 reaches none blocks?;
 }
 
 
@@ -728,5 +737,11 @@ public NativeKernel satisfies Kernel {
     }
     machine display_probe(gate: @Gate, mode: u64, arg: u64) -> u64 requires mode <= 5u64 reaches none {
         KernelHigh::display_probe(@gate.high, mode, arg)
+    }
+    machine device_op(gate: @Gate, op: u64, handle: u64, arg1: u64, arg2: u64) -> u64 requires op <= 5u64 reaches none blocks? {
+        blocks? KernelHigh::device_op(@gate.high, op, handle, arg1, arg2)
+    }
+    machine device_event_probe(gate: @Gate, mode: u64, deadline: u64) -> u64 requires mode <= 1u64 reaches none blocks? {
+        blocks? KernelHigh::device_event_probe(@gate.high, mode, deadline)
     }
 }

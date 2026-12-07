@@ -9,8 +9,8 @@ owns COM2/IRQ3. The kernel does not interpret transmitted bytes.
 The userspace side starts at [Device](../../../../platform/libraries/user-runtime/device.rs).
 The [UART protocol](../../../../platform/drivers/uart_16550/interrupt.rs)
 configures baud, framing, FIFO and receive interrupts through a supplied register
-transport. The [guest driver](../../../../distribution/lab/devices/driver.rs)
-connects that transport to the runtime. Its [supervisor](../../../../distribution/lab/devices/supervisor.rs)
+transport. The [guest driver](../../../../../source/distribution/lab/devices/process/driver.omg)
+connects that transport to the runtime. Its [supervisor](../../../../../source/distribution/lab/devices/process/supervisor.omg)
 chooses when to stop and replace it using ordinary process and IPC capabilities.
 
 ## Grant and lifetime

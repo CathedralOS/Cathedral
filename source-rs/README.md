@@ -179,7 +179,7 @@ vanishes in the Omega port; small leaves stay plain files.
 | `kernel/core/user_tasks/user_tasks.rs` | Experimental user-task lifetime, checked diagnostic syscalls and outcomes |
 | `kernel/core/user_tasks/admission/elf/elf.rs` | Bounded, host-testable ELF64 preflight before physical admission |
 | `kernel/core/user_tasks/devices/devices.rs` | [Register/IRQ grants and driver replacement](kernel/core/user_tasks/devices/README.md), paired with the syscall/board entrances |
-| `distribution/lab/devices/main.rs` | Userspace serial loopback, authority rejection, masked interrupts, fault/restart and blocked cancellation |
+| `../source/distribution/lab/devices/` | Pure-Omega userspace serial loopback, authority rejection, masked interrupts, fault/restart and blocked cancellation |
 | `platform/drivers/uart_16550/` | Userspace interrupt protocol plus polling serial diagnostics, corresponding to `source/platform/drivers/uart_16550/` |
 | `platform/libraries/user-runtime/` | Entry stub, syscall and protocol clients, linker script and optional funded heap |
 | `platform/services/display/` | Separately compiled userspace provider for linear framebuffer drawing |

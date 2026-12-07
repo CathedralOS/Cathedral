@@ -1,0 +1,218 @@
+// Interrupt-driven non-DMA 16550 UART protocol over checked device register/IRQ
+// syscalls. Matches source-rs/platform/drivers/uart_16550/interrupt.rs.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+
+public const OP_HANDLE: u64 = 0u64;
+public const OP_READ8: u64 = 1u64;
+public const OP_WRITE8: u64 = 2u64;
+public const OP_IRQ_WAIT: u64 = 3u64;
+public const OP_IRQ_ARM: u64 = 4u64;
+public const OP_RELEASE: u64 = 5u64;
+
+public data Uart [copy] {
+    device: u64;
+    receiving: bool;
+}
+
+public data SendOutcome [copy] {
+    case Sent;
+    case Full;
+    case Failed;
+}
+
+public data RecvOutcome [copy] {
+    case Ok(count: u64);
+    case Failed;
+}
+
+public machine is_ok(value: u64) -> bool reaches none {
+    value < |kernel|::ERROR_BASE
+}
+
+public machine read8(gate: @|kernel|::Gate, device: u64, offset: u64) -> u64
+reaches none blocks? {
+    blocks? |kernel|::Kernel::device_op(gate, OP_READ8, device, offset, 0u64)
+}
+
+public machine write8(gate: @|kernel|::Gate, device: u64, offset: u64, value: u64) -> u64
+reaches none blocks? {
+    blocks? |kernel|::Kernel::device_op(gate, OP_WRITE8, device, offset, value)
+}
+
+public machine arm(gate: @|kernel|::Gate, device: u64) -> u64
+reaches none blocks? {
+    blocks? |kernel|::Kernel::device_op(gate, OP_IRQ_ARM, device, 0u64, 0u64)
+}
+
+public machine wait_irq(gate: @|kernel|::Gate, device: u64) -> u64
+reaches none blocks? {
+    blocks? |kernel|::Kernel::device_op(gate, OP_IRQ_WAIT, device, 1u64, 0u64)
+}
+
+public machine try_wait_irq(gate: @|kernel|::Gate, device: u64) -> u64
+reaches none blocks? {
+    blocks? |kernel|::Kernel::device_op(gate, OP_IRQ_WAIT, device, 0u64, 0u64)
+}
+
+public machine release(gate: @|kernel|::Gate, device: u64) -> u64
+reaches none blocks? {
+    blocks? |kernel|::Kernel::device_op(gate, OP_RELEASE, device, 0u64, 0u64)
+}
+
+// Configure 9600 baud, 8N1 and one-byte receive interrupts. Loopback is a lab option.
+public machine start(gate: @|kernel|::Gate, uart: @mutable Uart, device: u64, loopback: bool) -> bool
+reaches none blocks? {
+    let mcr: u64 = pick_mcr(loopback);
+    let s0: u64 = blocks? write8(gate, device, 3u64, 3u64);
+    let s1: u64 = blocks? write8(gate, device, 1u64, 0u64);
+    let s2: u64 = blocks? write8(gate, device, 3u64, 0x80u64);
+    let s3: u64 = blocks? write8(gate, device, 0u64, 12u64);
+    let s4: u64 = blocks? write8(gate, device, 1u64, 0u64);
+    let s5: u64 = blocks? write8(gate, device, 3u64, 3u64);
+    let s6: u64 = blocks? write8(gate, device, 2u64, 7u64);
+    let s7: u64 = blocks? write8(gate, device, 4u64, mcr);
+    let s8: u64 = blocks? write8(gate, device, 1u64, 1u64);
+    let s9: u64 = blocks? arm(gate, device);
+    transition s0 == 0u64 && s1 == 0u64 && s2 == 0u64 && s3 == 0u64 && s4 == 0u64
+        && s5 == 0u64 && s6 == 0u64 && s7 == 0u64 && s8 == 0u64 && s9 == 0u64 {
+        true -> finish_start(uart, device),
+        _ -> (false)
+    }
+
+    machine pick_mcr(loopback: bool) -> u64 reaches none {
+        transition loopback { true -> (0x18u64), _ -> (0x0bu64) }
+    }
+
+    machine finish_start(uart: @mutable Uart, device: u64) -> bool reaches none {
+        uart.device = device;
+        uart.receiving = false;
+        true
+    }
+}
+
+// One bounded transmit attempt; caller chooses retry or backpressure policy.
+public machine try_send(gate: @|kernel|::Gate, uart: @Uart, byte: u8) -> SendOutcome
+reaches none blocks? {
+    let lsr: u64 = blocks? read8(gate, uart.device, 5u64);
+    transition is_ok(lsr) {
+        true -> blocks? check_ready(gate, uart.device, lsr, byte),
+        _ -> (SendOutcome::Failed)
+    }
+
+    machine check_ready(gate: @|kernel|::Gate, device: u64, lsr: u64, byte: u8) -> SendOutcome
+    reaches none blocks? {
+        transition (lsr & 0x20u64) == 0u64 {
+            true -> (SendOutcome::Full),
+            _ -> blocks? write_byte(gate, device, byte)
+        }
+    }
+
+    machine write_byte(gate: @|kernel|::Gate, device: u64, byte: u8) -> SendOutcome
+    reaches none blocks? {
+        let st: u64 = blocks? write8(gate, device, 0u64, byte as u64);
+        transition st == 0u64 {
+            true -> (SendOutcome::Sent),
+            _ -> (SendOutcome::Failed)
+        }
+    }
+}
+
+// Drain the FIFO to clear the source before rearming. Notifications may be spurious.
+public machine receive(gate: @|kernel|::Gate, uart: @mutable Uart, bytes: @mutable [u8; 16]) -> RecvOutcome
+reaches none blocks? {
+    transition !uart.receiving {
+        true -> blocks? await_irq(gate, uart, bytes),
+        _ -> blocks? drain(gate, uart, bytes, 0u64)
+    }
+
+    machine await_irq(gate: @|kernel|::Gate, uart: @mutable Uart, bytes: @mutable [u8; 16]) -> RecvOutcome
+    reaches none blocks? {
+        let st: u64 = blocks? wait_irq(gate, uart.device);
+        transition st == 0u64 {
+            true -> blocks? mark_receiving(gate, uart, bytes),
+            _ -> (RecvOutcome::Failed)
+        }
+    }
+
+    machine mark_receiving(gate: @|kernel|::Gate, uart: @mutable Uart, bytes: @mutable [u8; 16]) -> RecvOutcome
+    reaches none blocks? {
+        uart.receiving = true;
+        blocks? drain(gate, uart, bytes, 0u64)
+    }
+
+    machine drain(gate: @|kernel|::Gate, uart: @mutable Uart, bytes: @mutable [u8; 16], count: u64) -> RecvOutcome
+    requires count <= 16u64
+    reaches none blocks?
+    terminates by count -> |nat|::Nat::IncreasingTo(16u64) {
+        transition count < 16u64 {
+            true -> blocks? check_fifo(gate, uart, bytes, count),
+            _ -> blocks? maybe_rearm(gate, uart, count)
+        }
+    }
+
+    machine check_fifo(gate: @|kernel|::Gate, uart: @mutable Uart, bytes: @mutable [u8; 16], count: u64) -> RecvOutcome
+    requires count < 16u64
+    reaches none blocks?
+    terminates by count -> |nat|::Nat::IncreasingTo(16u64) {
+        let lsr: u64 = blocks? read8(gate, uart.device, 5u64);
+        transition {
+            !is_ok(lsr) -> (RecvOutcome::Failed),
+            (lsr & 1u64) != 0u64 -> blocks? read_one(gate, uart, bytes, count),
+            _ -> blocks? maybe_rearm(gate, uart, count)
+        }
+    }
+
+    machine read_one(gate: @|kernel|::Gate, uart: @mutable Uart, bytes: @mutable [u8; 16], count: u64) -> RecvOutcome
+    requires count < 16u64
+    reaches none blocks?
+    terminates by count -> |nat|::Nat::IncreasingTo(16u64) {
+        let b: u64 = blocks? read8(gate, uart.device, 0u64);
+        transition is_ok(b) {
+            true -> blocks? store_and_next(gate, uart, bytes, count, (b & 0xffu64) as u8),
+            _ -> (RecvOutcome::Failed)
+        }
+    }
+
+    machine store_and_next(
+        gate: @|kernel|::Gate,
+        uart: @mutable Uart,
+        bytes: @mutable [u8; 16],
+        count: u64,
+        val: u8
+    ) -> RecvOutcome
+    requires count < 16u64
+    reaches none blocks?
+    terminates by count -> |nat|::Nat::IncreasingTo(16u64) {
+        bytes[count] = val;
+        blocks? drain(gate, uart, bytes, count + 1u64)
+    }
+
+    machine maybe_rearm(gate: @|kernel|::Gate, uart: @mutable Uart, count: u64) -> RecvOutcome
+    requires count <= 16u64
+    reaches none blocks? {
+        let lsr: u64 = blocks? read8(gate, uart.device, 5u64);
+        transition {
+            !is_ok(lsr) -> (RecvOutcome::Failed),
+            (lsr & 1u64) == 0u64 -> blocks? do_rearm(gate, uart, count),
+            _ -> (RecvOutcome::Ok { count: count })
+        }
+    }
+
+    machine do_rearm(gate: @|kernel|::Gate, uart: @mutable Uart, count: u64) -> RecvOutcome
+    requires count <= 16u64
+    reaches none blocks? {
+        let st: u64 = blocks? arm(gate, uart.device);
+        transition st == 0u64 {
+            true -> finish_rearm(uart, count),
+            _ -> (RecvOutcome::Failed)
+        }
+    }
+
+    machine finish_rearm(uart: @mutable Uart, count: u64) -> RecvOutcome
+    requires count <= 16u64
+    reaches none {
+        uart.receiving = false;
+        RecvOutcome::Ok { count: count }
+    }
+}
