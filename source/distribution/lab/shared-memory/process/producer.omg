@@ -1,0 +1,143 @@
+// Role 0 (producer): allocate 1 private page, fill with (i % 251), freeze and
+// unmap, verify unmapped address refusal, forward via IPC_SEND_MEMORY, test
+// mode-1 escrow queue-full refusal, release, and verify BAD_HANDLE on pages.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+
+// "buffer channel" (14 bytes), "immutable" (9 bytes), "queued" (6 bytes), "full" (4 bytes).
+const BUFFER_CHANNEL_0: u64 = 0x6320726566667562u64;
+const BUFFER_CHANNEL_1: u64 = 0x00006c656e6e6168u64;
+const IMMUTABLE_0: u64 = 0x6c626174756d6d69u64;
+const IMMUTABLE_1: u64 = 0x0000000000000065u64;
+const QUEUED_0: u64 = 0x0000646575657571u64;
+const FULL_0: u64 = 0x000000006c6c7566u64;
+
+public machine run(gate: @|kernel|::Gate, mode: u64) -> u64
+reaches none blocks? terminates? {
+    let intro: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    transition intro < |kernel|::ERROR_BASE {
+        true -> blocks? open_channel(gate, mode, intro),
+        _ -> 1u64
+    }
+
+    machine open_channel(gate: @|kernel|::Gate, mode: u64, intro: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable pair: [u64; 8];
+        let status: u64 = |kernel|::Kernel::channel(gate, @mutable pair);
+        transition status == 0u64 {
+            true -> blocks? introduce(gate, mode, intro, pair[0], pair[1]),
+            _ -> 2u64
+        }
+    }
+
+    machine introduce(gate: @|kernel|::Gate, mode: u64, intro: u64, send: u64, receive: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable packet: [u64; 10];
+        packet[0] = 14u64;
+        packet[1] = receive;
+        packet[2] = BUFFER_CHANNEL_0;
+        packet[3] = BUFFER_CHANNEL_1;
+        let sent: u64 = |kernel|::Kernel::endpoint_send(gate, intro, @packet);
+        transition sent == 14u64 {
+            true -> blocks? allocate_page(gate, mode, intro, send),
+            _ -> 3u64
+        }
+    }
+
+    machine allocate_page(gate: @|kernel|::Gate, mode: u64, intro: u64, send: u64) -> u64
+    reaches none blocks? terminates? {
+        let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        transition handle > 0u64 && handle < |kernel|::ERROR_BASE {
+            true -> blocks? fill_and_freeze(gate, mode, intro, send, handle),
+            _ -> 4u64
+        }
+    }
+
+    machine fill_and_freeze(gate: @|kernel|::Gate, mode: u64, intro: u64, send: u64, handle: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable page: [u8; 4096];
+        fill_pattern(@mutable page, 0u64);
+        let written: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, handle, 0u64, @page, 4096u64);
+        transition written == 0u64 {
+            true -> blocks? freeze_and_send(gate, mode, intro, send, handle),
+            _ -> 5u64
+        }
+    }
+
+    machine fill_pattern(page: @mutable [u8; 4096], index: u64)
+    requires index <= 4096u64
+    terminates by 4096u64 - index -> |nat|::Nat::Descending
+    reaches none {
+        transition index < 4096u64 {
+            true -> step(page, index),
+            _ -> {}
+        }
+        machine step(page: @mutable [u8; 4096], index: u64)
+        requires index < 4096u64
+        terminates by 4096u64 - index -> |nat|::Nat::Descending
+        reaches none {
+            page[index] = (index % 251u64) as u8;
+            fill_pattern(page, index + 1u64);
+        }
+    }
+
+    machine freeze_and_send(gate: @|kernel|::Gate, mode: u64, intro: u64, send: u64, handle: u64) -> u64
+    reaches none blocks? terminates? {
+        // object_freeze calls MEMORY_FREEZE then MEMORY_UNMAP_OBJECT.
+        let frozen: u64 = blocks? |kernel|::Kernel::object_freeze(gate, handle);
+        let unmapped_addr: u64 = |kernel|::Kernel::memory_address(gate, handle);
+        transition frozen == 0u64 && unmapped_addr == |kernel|::BAD_ADDRESS {
+            true -> blocks? send_object(gate, mode, intro, send, handle),
+            _ -> 6u64
+        }
+    }
+
+    machine send_object(gate: @|kernel|::Gate, mode: u64, intro: u64, send: u64, handle: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable packet: [u64; 10];
+        packet[0] = 9u64;
+        packet[1] = handle;
+        packet[2] = IMMUTABLE_0;
+        packet[3] = IMMUTABLE_1;
+        let sent: u64 = |kernel|::Kernel::object_send(gate, send, @packet);
+        transition sent == 9u64 {
+            true -> blocks? maybe_mode1(gate, mode, intro, send, handle),
+            _ -> 7u64
+        }
+    }
+
+    machine maybe_mode1(gate: @|kernel|::Gate, mode: u64, intro: u64, send: u64, handle: u64) -> u64
+    reaches none blocks? terminates? {
+        transition mode == 1u64 {
+            true -> blocks? mode1_queue_full(gate, intro, send, handle),
+            _ -> blocks? release_and_check(gate, handle)
+        }
+    }
+
+    machine mode1_queue_full(gate: @|kernel|::Gate, intro: u64, send: u64, handle: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable queued: [u64; 8];
+        queued[0] = QUEUED_0;
+        let sent_queued: u64 = |kernel|::Kernel::send(gate, intro, @queued, 6u64);
+        mutable full: [u64; 10];
+        full[0] = 4u64;
+        full[1] = handle;
+        full[2] = FULL_0;
+        let second: u64 = |kernel|::Kernel::object_send(gate, send, @full);
+        transition sent_queued == 6u64 && (second == |kernel|::WOULD_BLOCK || second == |kernel|::PEER_CLOSED) {
+            true -> blocks? release_and_check(gate, handle),
+            _ -> 8u64
+        }
+    }
+
+    machine release_and_check(gate: @|kernel|::Gate, handle: u64) -> u64
+    reaches none blocks? {
+        let released: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        let stale_pages: u64 = |kernel|::Kernel::memory_pages(gate, handle);
+        // Keep the send right until process exit; B waits for that death notification.
+        transition released == 0u64 && stale_pages == |kernel|::BAD_HANDLE {
+            true -> 0u64,
+            _ -> 9u64
+        }
+    }
+}

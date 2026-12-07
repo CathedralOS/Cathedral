@@ -121,6 +121,8 @@ cathedral_kernel_gate:
     .quad cathedral_task_spawn_with
     .quad cathedral_supervision_probe
     .quad cathedral_spin_forever
+    .quad cathedral_memory_unmap_object
+    .quad cathedral_memory_receive_bad_copyout
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -2000,4 +2002,21 @@ cathedral_supervision_probe:
 cathedral_spin_forever:
     pause
     jmp cathedral_spin_forever
+
+cathedral_memory_unmap_object:
+    xor esi, esi
+    xor edx, edx
+    mov eax, 61                      // MEMORY_UNMAP_OBJECT
+    int 0x80
+    ret
+
+// Deliberately invalid null copyout destination for IPC_RECEIVE_MEMORY; only
+// the kernel touches it through its checked-copy boundary and returns BAD_ADDRESS.
+cathedral_memory_receive_bad_copyout:
+    xor esi, esi
+    xor edx, edx
+    mov eax, 57                      // IPC_RECEIVE_MEMORY
+    int 0x80
+    ret
+
 
