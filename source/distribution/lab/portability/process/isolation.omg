@@ -1,0 +1,86 @@
+// Deliberate EL0/Ring-3 violations must retire only their own process; surviving
+// peers retain a maximum-size private allocation and SIMD register state across
+// real timer preemptions.
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+
+public machine survive(gate: @|kernel|::Gate, pattern: u64) -> u64
+reaches none blocks? terminates? {
+    // A maximum-size allocation (512 pages = 2 MiB) spans multiple boot-stack suspension boundaries.
+    let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 512u64);
+    transition handle > 0u64 && handle < |kernel|::ERROR_BASE {
+        true -> blocks? check_zero(gate, handle, pattern),
+        _ -> 31u64
+    }
+
+    machine check_zero(gate: @|kernel|::Gate, handle: u64, pattern: u64) -> u64
+    reaches none blocks? terminates? {
+        let zero_ok: u64 = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64);
+        let filled: u64 = |kernel|::Kernel::memory_raw_fill(gate, handle, pattern, 0u64);
+        let clock: u64 = |kernel|::Kernel::clock(gate);
+        transition zero_ok == 0u64 && filled == 0u64 && clock < |kernel|::ERROR_BASE {
+            true -> blocks? start_deadline(gate, handle, pattern, clock),
+            _ -> 32u64
+        }
+    }
+
+    machine start_deadline(gate: @|kernel|::Gate, handle: u64, pattern: u64, clock: u64) -> u64
+    reaches none blocks? terminates? {
+        let now_tick: |time|::Tick = |time|::read(gate, clock);
+        transition now_tick {
+            |time|::Tick::Read { value } -> blocks? spin_until(gate, handle, pattern, clock, |time|::after(value, 5u64)),
+            _ -> 33u64
+        }
+    }
+
+    machine spin_until(gate: @|kernel|::Gate, handle: u64, pattern: u64, clock: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let now_tick: |time|::Tick = |time|::read(gate, clock);
+        transition now_tick {
+            |time|::Tick::Read { value } -> blocks? check_time(gate, handle, pattern, clock, deadline, value),
+            _ -> 34u64
+        }
+    }
+
+    machine check_time(gate: @|kernel|::Gate, handle: u64, pattern: u64, clock: u64, deadline: u64, now: u64) -> u64
+    reaches none blocks? terminates? {
+        transition |time|::reached(now, deadline) {
+            true -> blocks? finish(gate, handle, pattern),
+            _ -> blocks? probe_simd(gate, handle, pattern, clock, deadline)
+        }
+    }
+
+    machine probe_simd(gate: @|kernel|::Gate, handle: u64, pattern: u64, clock: u64, deadline: u64) -> u64
+    reaches none blocks? terminates? {
+        let observed: u64 = |kernel|::Kernel::simd_spin_probe(gate, pattern);
+        transition observed == (pattern & 0xffu64) {
+            true -> blocks? spin_until(gate, handle, pattern, clock, deadline),
+            _ -> 35u64
+        }
+    }
+
+    machine finish(gate: @|kernel|::Gate, handle: u64, pattern: u64) -> u64
+    reaches none blocks? {
+        let still_ok: u64 = |kernel|::Kernel::memory_raw_check(gate, handle, pattern, 0u64);
+        let released: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        transition still_ok == 0u64 && released == 0u64 {
+            true -> 0u64,
+            _ -> 36u64
+        }
+    }
+}
+
+public machine fault(gate: @|kernel|::Gate, role: u64, address: u64) -> u64
+reaches none {
+    transition role {
+        2u64 -> probe(gate, address, 0u64),
+        4u64 -> probe(gate, address, 1u64),
+        5u64 -> probe(gate, address, 2u64),
+        _ -> 253u64
+    }
+    machine probe(gate: @|kernel|::Gate, address: u64, mode: u64) -> u64
+    reaches none {
+        let ignored: u64 = |kernel|::Kernel::memory_fault_probe(gate, address, mode);
+        253u64
+    }
+}

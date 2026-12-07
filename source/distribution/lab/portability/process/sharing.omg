@@ -1,0 +1,169 @@
+// Immutable mappings stay live after producer death; sealing removes its own write permission.
+// Matches source-rs/distribution/lab/portability/sharing.rs.
+use {runtime}/kernel.omg;
+
+// "accepted" (8 bytes), "ready" (5 bytes).
+const ACCEPTED_0: u64 = 0x6465747065636361u64;
+const READY_0: u64 = 0x0000007964616572u64;
+
+public machine produce(gate: @|kernel|::Gate, violate: bool) -> u64
+reaches none blocks? terminates? {
+    let boot0: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    transition boot0 < |kernel|::ERROR_BASE {
+        true -> blocks? await_ready(gate, violate, boot0),
+        _ -> 41u64
+    }
+
+    machine await_ready(gate: @|kernel|::Gate, violate: bool, boot0: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable ready: [u64; 8];
+        let got: u64 = blocks? |kernel|::Kernel::receive(gate, boot0, @mutable ready);
+        let link: u64 = |kernel|::Kernel::link_handle(gate, 0u64);
+        let first: u64 = |kernel|::Kernel::link_connect(gate, link);
+        transition got < |kernel|::ERROR_BASE && link < |kernel|::ERROR_BASE && first < |kernel|::ERROR_BASE {
+            true -> blocks? open_ends(gate, violate, link, first),
+            _ -> 42u64
+        }
+    }
+
+    machine open_ends(gate: @|kernel|::Gate, violate: bool, link: u64, first: u64) -> u64
+    requires first < |kernel|::ERROR_BASE
+    reaches none blocks? terminates? {
+        let output: u64 = |kernel|::Kernel::bootstrap(gate, first);
+        let input: u64 = |kernel|::Kernel::bootstrap(gate, first + 1u64);
+        let region: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 2u64);
+        transition output < |kernel|::ERROR_BASE && input < |kernel|::ERROR_BASE && region > 0u64 && region < |kernel|::ERROR_BASE {
+            true -> blocks? seal_and_send(gate, violate, link, output, input, region),
+            _ -> 43u64
+        }
+    }
+
+    machine seal_and_send(gate: @|kernel|::Gate, violate: bool, link: u64, output: u64, input: u64, region: u64) -> u64
+    reaches none blocks? {
+        let addr: u64 = |kernel|::Kernel::memory_address(gate, region);
+        let filled: u64 = |kernel|::Kernel::memory_raw_fill(gate, region, 0x6bu64, 0u64);
+        let sealed: u64 = blocks? |kernel|::Kernel::legacy_shared_seal(gate, region, link);
+        mutable tok: [u64; 8];
+        tok[0] = region;
+        let sent: u64 = |kernel|::Kernel::send(gate, output, @tok, 8u64);
+        mutable ack: [u64; 8];
+        let got_ack: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable ack);
+        transition addr > 0u64 && addr < |kernel|::ERROR_BASE && filled == 0u64 && sealed == 0u64 && sent == 8u64 && got_ack < |kernel|::ERROR_BASE {
+            true -> finish(gate, violate, addr),
+            _ -> 44u64
+        }
+    }
+
+    machine finish(gate: @|kernel|::Gate, violate: bool, addr: u64) -> u64
+    reaches none {
+        transition violate {
+            true -> trigger_fault(gate, addr),
+            _ -> 0u64
+        }
+        machine trigger_fault(gate: @|kernel|::Gate, addr: u64) -> u64
+        reaches none {
+            let ignored: u64 = |kernel|::Kernel::memory_fault_probe(gate, addr, 1u64);
+            253u64
+        }
+    }
+}
+
+public machine consume(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let boot0: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    transition boot0 < |kernel|::ERROR_BASE {
+        true -> blocks? await_ready(gate, boot0),
+        _ -> 51u64
+    }
+
+    machine await_ready(gate: @|kernel|::Gate, boot0: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable ready: [u64; 8];
+        let got: u64 = blocks? |kernel|::Kernel::receive(gate, boot0, @mutable ready);
+        let link: u64 = |kernel|::Kernel::link_handle(gate, 0u64);
+        let first: u64 = |kernel|::Kernel::link_connect(gate, link);
+        transition got < |kernel|::ERROR_BASE && link < |kernel|::ERROR_BASE && first < |kernel|::ERROR_BASE {
+            true -> blocks? receive_token(gate, link, first),
+            _ -> 52u64
+        }
+    }
+
+    machine receive_token(gate: @|kernel|::Gate, link: u64, first: u64) -> u64
+    requires first < |kernel|::ERROR_BASE
+    reaches none blocks? terminates? {
+        // Service side of Link::connect gets (input, output).
+        let input: u64 = |kernel|::Kernel::bootstrap(gate, first);
+        let output: u64 = |kernel|::Kernel::bootstrap(gate, first + 1u64);
+        mutable tok: [u64; 8];
+        let got: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable tok);
+        transition input < |kernel|::ERROR_BASE && output < |kernel|::ERROR_BASE && got == 8u64 {
+            true -> blocks? accept_and_verify(gate, link, input, output, tok[0]),
+            _ -> 53u64
+        }
+    }
+
+    machine accept_and_verify(gate: @|kernel|::Gate, link: u64, input: u64, output: u64, token: u64) -> u64
+    reaches none blocks? {
+        let shared: u64 = blocks? |kernel|::Kernel::legacy_shared_accept(gate, token, link);
+        mutable ack: [u64; 8];
+        ack[0] = ACCEPTED_0;
+        let sent: u64 = |kernel|::Kernel::send(gate, output, @ack, 8u64);
+        mutable eof_buf: [u64; 8];
+        let eof: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable eof_buf);
+        let pages: u64 = |kernel|::Kernel::memory_pages(gate, shared);
+        let pattern_ok: u64 = |kernel|::Kernel::memory_raw_check(gate, shared, 0x6bu64, 0u64);
+        let released: u64 = blocks? |kernel|::Kernel::memory_release(gate, shared);
+        transition shared < |kernel|::ERROR_BASE && sent == 8u64 && eof == |kernel|::PEER_CLOSED &&
+            pages == 2u64 && pattern_ok == 0u64 && released == 0u64 {
+            true -> 0u64,
+            _ -> 54u64
+        }
+    }
+}
+
+public machine supervise(gate: @|kernel|::Gate, violate: bool) -> u64
+reaches none blocks? terminates? {
+    let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    let l1: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
+    transition l0 < |kernel|::ERROR_BASE && l1 < |kernel|::ERROR_BASE {
+        true -> blocks? spawn_children(gate, violate, l0, l1),
+        _ -> 61u64
+    }
+
+    machine spawn_children(gate: @|kernel|::Gate, violate: bool, l0: u64, l1: u64) -> u64
+    reaches none blocks? terminates? {
+        let producer: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l0, 0u64);
+        let consumer: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l1, 0u64);
+        transition producer < |kernel|::ERROR_BASE && consumer < |kernel|::ERROR_BASE {
+            true -> blocks? notify_ready(gate, violate, producer, consumer),
+            _ -> 62u64
+        }
+    }
+
+    machine notify_ready(gate: @|kernel|::Gate, violate: bool, producer: u64, consumer: u64) -> u64
+    reaches none blocks? {
+        let p0: u64 = |kernel|::Kernel::task_port(gate, 0u64);
+        let p1: u64 = |kernel|::Kernel::task_port(gate, 1u64);
+        let i0: u64 = |kernel|::Kernel::task_connect(gate, p0);
+        let i1: u64 = |kernel|::Kernel::task_connect(gate, p1);
+        let e0: u64 = |kernel|::Kernel::bootstrap(gate, i0);
+        let e1: u64 = |kernel|::Kernel::bootstrap(gate, i1);
+        mutable msg: [u64; 8];
+        msg[0] = READY_0;
+        let s0: u64 = |kernel|::Kernel::send(gate, e0, @msg, 5u64);
+        let s1: u64 = |kernel|::Kernel::send(gate, e1, @msg, 5u64);
+        mutable out_p: [u64; 8];
+        let wp: u64 = blocks? |kernel|::Kernel::task_wait(gate, producer, @mutable out_p);
+        mutable out_c: [u64; 8];
+        let wc: u64 = blocks? |kernel|::Kernel::task_wait(gate, consumer, @mutable out_c);
+        let prod_ok: bool = match violate {
+            true -> out_p[0] == 1u64,
+            false -> out_p[0] == 0u64 && out_p[1] == 0u64
+        };
+        let cons_ok: bool = out_c[0] == 0u64 && out_c[1] == 0u64;
+        transition s0 == 5u64 && s1 == 5u64 && wp == 0u64 && wc == 0u64 && prod_ok && cons_ok {
+            true -> 0u64,
+            _ -> 63u64
+        }
+    }
+}

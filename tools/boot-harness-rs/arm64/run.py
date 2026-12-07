@@ -32,13 +32,17 @@ def main():
     env = os.environ.copy()
     features = f'fault-{args.fault}' if args.fault else 'smoke-test'
     if not args.kernel_only:
-        subprocess.run(['cargo', 'build', '--locked', '-p', 'cathedral-shared-memory-lab',
-                        '--target', 'aarch64-unknown-none', *profile], cwd=source, check=True)
-        env['CATHEDRAL_SHARED_MEMORY_ELF'] = str(source / 'target/aarch64-unknown-none' / mode / 'cathedral-shared-memory-lab')
-        subprocess.run(['cargo', 'build', '--locked', '-p', 'cathedral-portability-lab',
-                        '--target', 'aarch64-unknown-none', *profile], cwd=source, check=True)
-        env['CATHEDRAL_ARM64_ELF'] = str(source / 'target/aarch64-unknown-none' /
-                                       mode / 'cathedral-portability-lab')
+        omega_user = ROOT / 'tools/omega-user/build.py'
+        shared_elf = subprocess.check_output(
+            [sys.executable, str(omega_user), '--target', 'linux_arm64',
+             str(ROOT / 'source/distribution/lab/shared-memory/native')],
+            cwd=ROOT, text=True).strip()
+        portability_elf = subprocess.check_output(
+            [sys.executable, str(omega_user), '--target', 'linux_arm64',
+             str(ROOT / 'source/distribution/lab/portability/native')],
+            cwd=ROOT, text=True).strip()
+        env['CATHEDRAL_SHARED_MEMORY_ELF'] = shared_elf
+        env['CATHEDRAL_ARM64_ELF'] = portability_elf
         elf_limits.check(env['CATHEDRAL_SHARED_MEMORY_ELF'])
         elf_limits.check(env['CATHEDRAL_ARM64_ELF'])
         features += ',bundled-user'
@@ -49,14 +53,26 @@ def main():
                  boot / 'BOOTAA64.EFI')
     if args.build_only:
         return
-    candidates = [Path(args.qemu).resolve().parent / 'share', Path('/usr/share/qemu')]
-    firmware = args.firmware or next((p for p in candidates if (p / 'edk2-aarch64-code.fd').is_file()), candidates[0])
-    if not all((firmware / name).is_file() for name in ('edk2-aarch64-code.fd', 'edk2-arm-vars.fd')):
-        raise SystemExit('Supply --firmware with the directory containing edk2-aarch64-code.fd and edk2-arm-vars.fd')
-    shutil.copy2(firmware / 'edk2-arm-vars.fd', out / 'vars.fd')
+    firmware_pairs = []
+    if args.firmware:
+        firmware_pairs.extend([
+            (args.firmware / 'edk2-aarch64-code.fd', args.firmware / 'edk2-arm-vars.fd'),
+            (args.firmware / 'AAVMF_CODE.fd', args.firmware / 'AAVMF_VARS.fd'),
+        ])
+    else:
+        for base in (Path(args.qemu).resolve().parent / 'share', Path('/usr/share/qemu'), Path('/usr/share/AAVMF')):
+            firmware_pairs.extend([
+                (base / 'edk2-aarch64-code.fd', base / 'edk2-arm-vars.fd'),
+                (base / 'AAVMF_CODE.fd', base / 'AAVMF_VARS.fd'),
+            ])
+    pair = next(((c, v) for c, v in firmware_pairs if c.is_file() and v.is_file()), None)
+    if pair is None:
+        raise SystemExit('Supply --firmware with the directory containing edk2-aarch64-code.fd/edk2-arm-vars.fd or AAVMF_CODE.fd/AAVMF_VARS.fd')
+    code_fd, vars_fd = pair
+    shutil.copy2(vars_fd, out / 'vars.fd')
     command = [args.qemu, '-machine', 'virt,gic-version=2', '-cpu', 'cortex-a57',
                '-m', '128M', '-smp', '1',
-               '-drive', f'if=pflash,format=raw,readonly=on,file={firmware}/edk2-aarch64-code.fd',
+               '-drive', f'if=pflash,format=raw,readonly=on,file={code_fd}',
                '-drive', f'if=pflash,format=raw,file={out}/vars.fd',
                '-drive', f'if=none,id=esp,format=raw,file=fat:rw:{out}/esp',
                '-device', 'virtio-blk-pci,drive=esp', '-display', 'none',

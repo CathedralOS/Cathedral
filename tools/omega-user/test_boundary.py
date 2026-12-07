@@ -29,31 +29,42 @@ class BoundaryTests(unittest.TestCase):
         numbers = dict(re.findall(r'pub const (\w+): u64 = (\d+);', contract))
         assembly = (ABI / 'entry.S').read_text(encoding='utf-8')
         calls = re.findall(r'(?:mov eax, (\d+)|xor eax, eax)\s*// (\w+)[^\n]*\n', assembly)
-        self.assertEqual(len(calls), 138)  # source sites, including the shared-access macro
+        self.assertEqual(len(calls), 141)  # source sites, including the shared-access macro
         for number, name in calls:
             self.assertEqual(int(number or '0'), int(numbers[name]), name)
+        arm64_assembly = (ABI.parent / 'aarch64/entry.S').read_text(encoding='utf-8')
+        arm64_calls = re.findall(r'mov x8, #(\d+)\s*// (\w+)[^\n]*\n', arm64_assembly)
+        self.assertGreaterEqual(len(arm64_calls), 50)
+        for number, name in arm64_calls:
+            self.assertEqual(int(number), int(numbers[name]), name)
 
     def test_table_order_matches_the_omega_layout(self):
         declaration = (ABI.parents[1] / 'kernel.omg').read_text(encoding='utf-8')
         fields = re.findall(r'^    (\w+): address;', declaration, re.MULTILINE)
-        assembly = (ABI / 'entry.S').read_text(encoding='utf-8')
-        table = re.findall(r'^    \.quad cathedral_(\w+)$', assembly, re.MULTILINE)
-        self.assertEqual(['yield' if field == 'yield_now' else field for field in fields], table)
-        self.assertEqual(len(table), 107)
-        self.assertEqual(table[-12:], [
-            'memory_allocate_raw',
-            'memory_address',
-            'memory_raw_fill',
-            'memory_raw_check',
-            'memory_fault_probe',
-            'memory_copyout_probe',
-            'cpu_read',
-            'task_spawn_with',
-            'supervision_probe',
-            'spin_forever',
-            'memory_unmap_object',
-            'memory_receive_bad_copyout',
-        ])
+        expected = ['yield' if field == 'yield_now' else field for field in fields]
+        for arch in ('x86_64', 'aarch64'):
+            assembly = (ABI.parent / arch / 'entry.S').read_text(encoding='utf-8')
+            table = re.findall(r'^    \.quad cathedral_(\w+)$', assembly, re.MULTILINE)
+            self.assertEqual(expected, table, arch)
+            self.assertEqual(len(table), 111, arch)
+            self.assertEqual(table[-16:], [
+                'memory_allocate_raw',
+                'memory_address',
+                'memory_raw_fill',
+                'memory_raw_check',
+                'memory_fault_probe',
+                'memory_copyout_probe',
+                'cpu_read',
+                'task_spawn_with',
+                'supervision_probe',
+                'spin_forever',
+                'memory_unmap_object',
+                'memory_receive_bad_copyout',
+                'endpoint_try_receive',
+                'object_try_receive',
+                'notify_try_receive',
+                'simd_spin_probe',
+            ], arch)
 
 
 if __name__ == '__main__':

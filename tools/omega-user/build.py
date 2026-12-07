@@ -24,10 +24,24 @@ from locking import exclusive
 import manifest
 
 ABI = ROOT / 'source/platform/libraries/user-runtime/arch/x86_64'
+TARGETS = {
+    'linux_x86_64': {
+        'abi': ROOT / 'source/platform/libraries/user-runtime/arch/x86_64',
+        'clang_target': 'x86_64-unknown-none',
+        'ld_emulation': 'elf_x86_64',
+        'machine': 62,
+    },
+    'linux_arm64': {
+        'abi': ROOT / 'source/platform/libraries/user-runtime/arch/aarch64',
+        'clang_target': 'aarch64-unknown-none',
+        'ld_emulation': 'aarch64linux',
+        'machine': 183,
+    },
+}
 
 
-def validate(data):
-    elf = Elf(data, 2)
+def validate(data, machine=62):
+    elf = Elf(data, 2, machine)
     if elf.needed() or elf.dynamic is not None:
         raise ValueError('standalone process must not require a dynamic loader')
     entry, = elf.unpack('<Q', 24)
@@ -53,15 +67,21 @@ def declare_stack(image, size):
     return bytes(data)
 
 
-def prepare(source, compiler=None):
-    component, _ = component_build.prepare(source, compiler)
-    output = ROOT / 'build/omega-user' / source.resolve().relative_to(ROOT / 'source')
+def prepare(source, compiler=None, target='linux_x86_64'):
+    if target not in TARGETS:
+        raise ValueError(f'unsupported target: {target}')
+    spec_t = TARGETS[target]
+    abi = spec_t['abi']
+    component, _ = component_build.prepare(source, compiler, target)
+    rel = source.resolve().relative_to(ROOT / 'source')
+    output = (ROOT / 'build/omega-user' / rel if target == 'linux_x86_64'
+              else ROOT / 'build/omega-user' / target / rel)
     with exclusive(component / '.prepare.lock'), exclusive(output / '.prepare.lock'):
         output.mkdir(parents=True, exist_ok=True)
         clang, linker = shutil.which('clang'), shutil.which('ld.lld')
         if not clang or not linker:
             raise ValueError('LLVM clang and ld.lld are required to assemble the native entry adapter')
-        inputs = [Path(__file__), ABI / 'entry.S', ABI / 'user.ld', component / 'component.S',
+        inputs = [Path(__file__), abi / 'entry.S', abi / 'user.ld', component / 'component.S',
                   component / 'app.bin', component / 'receipt.json', Path(manifest.__file__)]
         declaration = source / 'process.json'
         declared_bytes = declaration.read_bytes() if declaration.is_file() else None
@@ -82,8 +102,8 @@ def prepare(source, compiler=None):
         hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
         if declared_bytes is not None:
             hashes[str(declaration)] = hashlib.sha256(declared_bytes).hexdigest()
-        for source_file, object_name in ((ABI / 'entry.S', 'entry.o'), (component / 'component.S', 'program.o')):
-            subprocess.run([clang, '--target=x86_64-unknown-none', '-c', str(source_file),
+        for source_file, object_name in ((abi / 'entry.S', 'entry.o'), (component / 'component.S', 'program.o')):
+            subprocess.run([clang, f'--target={spec_t["clang_target"]}', '-c', str(source_file),
                             '-o', str(output / object_name)], check=True)
         objects = [output / 'entry.o', output / 'program.o']
         if record is not None:
@@ -91,18 +111,19 @@ def prepare(source, compiler=None):
             imports_source = output / 'imports.S'
             imports_source.write_bytes(('.section .cathedral.imports,"a",@progbits\n.balign 8\n'
                                        f'.incbin "{(output / "imports.bin").as_posix()}"\n').encode())
-            subprocess.run([clang, '--target=x86_64-unknown-none', '-c', str(imports_source),
+            subprocess.run([clang, f'--target={spec_t["clang_target"]}', '-c', str(imports_source),
                             '-o', str(output / 'imports.o')], check=True)
             objects.append(output / 'imports.o')
         image = output / 'program.pending.elf'
-        subprocess.run([linker, '-m', 'elf_x86_64', '-T', str(ABI / 'user.ld'),
+        subprocess.run([linker, '-m', spec_t['ld_emulation'], '-z', 'max-page-size=4096',
+                        '-T', str(abi / 'user.ld'),
                         '--no-undefined', '-o', str(image), *map(str, objects)], check=True)
         if stack_pages is not None:
             # The linker script names the PT_GNU_STACK header itself, so the
             # size goes into that header after linking rather than through -z.
             image.write_bytes(declare_stack(image.read_bytes(), stack_pages * 4096))
         image_bytes = image.read_bytes()
-        elf = validate(image_bytes)
+        elf = validate(image_bytes, spec_t['machine'])
         if record is not None and not any(flags == 4 and files >= len(record)
                 and image_bytes[offset:offset + len(record)] == record
                 for offset, _, files, _, flags in elf.loads):
@@ -113,6 +134,7 @@ def prepare(source, compiler=None):
         final = output / 'program.elf'
         image.replace(final)
         (output / 'receipt.json').write_text(json.dumps({
+            'target': target,
             'inputs': hashes,
             'component': json.loads((component / 'receipt.json').read_text(encoding='utf-8')),
             'elf_sha256': hashlib.sha256(final.read_bytes()).hexdigest(),
@@ -126,8 +148,9 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path, help='Omega native consumer selecting runtime::entry::Program')
     parser.add_argument('--compiler', type=Path)
+    parser.add_argument('--target', default='linux_x86_64', choices=tuple(TARGETS))
     args = parser.parse_args()
     try:
-        print(prepare(args.source, args.compiler))
+        print(prepare(args.source, args.compiler, args.target))
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Omega process preparation failed: {error}\n')

@@ -9,10 +9,10 @@ import struct
 
 
 class Elf:
-    def __init__(self, data, kind):
+    def __init__(self, data, kind, machine=62):
         self.data = data
         self.require(len(data) >= 64 and data[:8] == b'\x7fELF\x02\x01\x01\0', 'ELF64 little-endian System V header')
-        self.require(self.unpack('<HH', 16) == (kind, 62), 'x86-64 ELF container type')
+        self.require(self.unpack('<HH', 16) == (kind, machine), 'ELF container type and machine')
         self.require(self.unpack('<H', 52)[0] == 64, 'ELF header size')
         phoff, shoff = self.unpack('<QQ', 32)
         phsize, count, shsize, shcount, strings = self.unpack('<HHHHH', 54)
@@ -83,8 +83,8 @@ class Elf:
         return [self.string(table, value) for tag, value in values if tag == 1]
 
 
-def component(data):
-    elf = Elf(data, 3)
+def component(data, machine=62):
+    elf = Elf(data, 3, machine)
     elf.require(not elf.needed(), 'UI component must have no external dependencies')
     text = [(name, row) for name, row in elf.sections if name == b'.text']
     elf.require(len(text) == 1, 'one text section')
