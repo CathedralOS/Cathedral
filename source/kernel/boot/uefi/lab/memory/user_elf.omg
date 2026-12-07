@@ -1,0 +1,780 @@
+// Real ELF64 user address-space builder over the 2 MiB carved `UserTaskPool`.
+//
+// Reads entry 0 from the UEFI-loaded `CATHBND1` bundle in `EfiLoaderData`,
+// validates the ELF64 image with `source/kernel/core/user_tasks/elf.omg`,
+// constructs a 4-level x86-64 user paging hierarchy sharing `kernel_pml4[0]`
+// (supervisor-only W^X kernel), maps all `PT_LOAD` segments at their exact
+// W^X user permissions (`R`, `R+X`, or `R+W+NX`), copies file bytes + zeros
+// BSS, and maps the declared `PT_GNU_STACK` pages below `USER_STACK_TOP`.
+
+use {boot_geometry}/address_geometry.omg;
+use {boot_storage}/user_pool_storage.omg as upool;
+use {core_user_tasks}/elf.omg as elf;
+use {omega}/language/core/access/access.omg;
+use {omega}/language/core/extent.omg;
+use {omega}/language/core/layout.omg;
+use {omega}/language/core/nat.omg;
+
+const FLAG_PRESENT: u64 = 0x001u64;
+const FLAG_WRITABLE: u64 = 0x002u64;
+const FLAG_USER: u64 = 0x004u64;
+const FLAG_NO_EXECUTE: u64 = 0x8000000000000000u64;
+const USER_PARENT_FLAGS: u64 = FLAG_PRESENT | FLAG_WRITABLE | FLAG_USER;
+const USER_STACK_FLAGS: u64 = FLAG_PRESENT | FLAG_WRITABLE | FLAG_USER | FLAG_NO_EXECUTE;
+const ADDR_MASK: u64 = 0x000ffffffffff000u64;
+const SIZE_4K: u64 = 4096u64;
+const USER_STACK_SPAN_BASE: u64 = 0x0000008000200000u64;
+const MAX_POOL_BASE: u64 = 0x000fffffffe00000u64;
+
+public data PreparedUserElf [copy] {
+    ready: bool;
+    user_cr3: u64;
+    entry_rip: u64;
+    stack_rsp: u64;
+    user_pool_base: u64;
+}
+
+data BundleEntryZero [copy] {
+    ok: bool;
+    elf_phys: u64;
+    elf_len: u64;
+}
+
+machine empty_prepared(pool_base: u64) -> PreparedUserElf reaches none {
+    PreparedUserElf {
+        ready: false,
+        user_cr3: 0u64,
+        entry_rip: 0u64,
+        stack_rsp: 0u64,
+        user_pool_base: pool_base,
+    }
+}
+
+machine slot_phys(pool_base: u64, slot: u64) -> u64
+requires pool_base <= MAX_POOL_BASE && slot < |upool|::USER_POOL_PAGES
+reaches none {
+    pool_base + slot * SIZE_4K
+}
+
+machine write_pool_word(view: @mutable |upool|::UserTaskPoolView, slot: u64, idx: u64, val: u64)
+requires slot < |upool|::USER_POOL_PAGES && idx < 512u64
+reaches none {
+    view.words[slot * 512u64 + idx] = val;
+}
+
+machine zero_pool_slot(view: @mutable |upool|::UserTaskPoolView, slot: u64, idx: u64)
+requires slot < |upool|::USER_POOL_PAGES && idx <= 512u64
+reaches none
+terminates by idx -> |nat|::Nat::IncreasingTo(512u64) {
+    transition idx < 512u64 {
+        true -> step(view, slot, idx),
+        _ -> done()
+    }
+    machine step(view: @mutable |upool|::UserTaskPoolView, slot: u64, idx: u64)
+    requires slot < |upool|::USER_POOL_PAGES && idx < 512u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(512u64) {
+        write_pool_word(view, slot, idx, 0u64);
+        zero_pool_slot(view, slot, idx + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+// Read one 4 KiB page of 64-bit words from an identity-mapped physical page.
+machine read_phys_page_words(phys: u64, out: @mutable [u64; 512]) -> bool
+requires address::Bound == 18446744073709551616
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+crashes? Trap crashes? Abort {
+    transition phys != 0u64 && (phys & 4095u64) == 0u64 && phys <= 0x000ffffffffff000u64 {
+        true -> open_and_copy(phys, out),
+        _ -> (false)
+    }
+
+    machine open_and_copy(phys: u64, out: @mutable [u64; 512]) -> bool
+    requires address::Bound == 18446744073709551616 && phys <= 0x000ffffffffff000u64
+    crashes? Trap crashes? Abort {
+        let ext: |extent|::Extent in |extent|::Extent::Granted =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: |address_geometry|::address_at(phys),
+                length: SIZE_4K,
+            }) as + |extent|::Extent::Granted;
+        let ok: bool = view_and_copy(@ext, out);
+        let raw: |extent|::Extent = ext as - |extent|::Extent::Granted;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+        ok
+    }
+
+    machine view_and_copy(
+        ext: @|extent|::Extent in |extent|::Extent::Granted,
+        out: @mutable [u64; 512]
+    ) -> bool {
+        transition |access|::view_extent::<|upool|::RawPageWordsView, |upool|::UserRamMemory>(ext) {
+            |layout|::AccessOutcome::Ready { view } -> copy_words(view, out, 0u64),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> (false)
+        }
+    }
+
+    machine copy_words(view: @|upool|::RawPageWordsView, out: @mutable [u64; 512], i: u64) -> bool
+    requires i <= 512u64
+    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
+        transition i < 512u64 {
+            true -> step(view, out, i),
+            _ -> (true)
+        }
+        machine step(view: @|upool|::RawPageWordsView, out: @mutable [u64; 512], i: u64) -> bool
+        requires i < 512u64
+        terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
+            out[i] = view.words[i];
+            copy_words(view, out, i + 1u64)
+        }
+    }
+}
+
+machine unpack_words_to_bytes(words: @[u64; 512], out: @mutable [u8; 4096], i: u64)
+requires i <= 512u64
+reaches none
+terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
+    transition i < 512u64 {
+        true -> step(words, out, i),
+        _ -> done()
+    }
+    machine step(words: @[u64; 512], out: @mutable [u8; 4096], i: u64)
+    requires i < 512u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
+        let w: u64 = words[i];
+        let b: u64 = i * 8u64;
+        out[b] = (w & 255u64) as u8;
+        out[b + 1u64] = ((w >> 8u64) & 255u64) as u8;
+        out[b + 2u64] = ((w >> 16u64) & 255u64) as u8;
+        out[b + 3u64] = ((w >> 24u64) & 255u64) as u8;
+        out[b + 4u64] = ((w >> 32u64) & 255u64) as u8;
+        out[b + 5u64] = ((w >> 40u64) & 255u64) as u8;
+        out[b + 6u64] = ((w >> 48u64) & 255u64) as u8;
+        out[b + 7u64] = ((w >> 56u64) & 255u64) as u8;
+        unpack_words_to_bytes(words, out, i + 1u64)
+    }
+    machine done() reaches none {}
+}
+
+// Mask the top bytes of a 64-bit little-endian word beyond `keep_bytes`.
+machine mask_tail_word(word: u64, keep_bytes: u64) -> u64
+reaches none {
+    transition keep_bytes {
+        0u64 -> (0u64),
+        1u64 -> (word & 0x00000000000000ffu64),
+        2u64 -> (word & 0x000000000000ffffu64),
+        3u64 -> (word & 0x0000000000ffffffu64),
+        4u64 -> (word & 0x00000000ffffffffu64),
+        5u64 -> (word & 0x000000ffffffffffu64),
+        6u64 -> (word & 0x0000ffffffffffffu64),
+        7u64 -> (word & 0x00ffffffffffffffu64),
+        _ -> (word)
+    }
+}
+
+// Copy `copy_bytes` (<= 4096) from a page-aligned physical source page into
+// `dst_slot`, zeroing all remaining bytes up to 4096.
+machine copy_elf_page_into_slot(
+    view: @mutable |upool|::UserTaskPoolView,
+    dst_slot: u64,
+    src_phys: u64,
+    copy_bytes: u64
+) -> bool
+requires address::Bound == 18446744073709551616 && dst_slot < |upool|::USER_POOL_PAGES && copy_bytes <= SIZE_4K
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+crashes? Trap crashes? Abort {
+    transition copy_bytes == 0u64 {
+        true -> zero_only(view, dst_slot),
+        _ -> copy_from_phys(view, dst_slot, src_phys, copy_bytes)
+    }
+
+    machine zero_only(view: @mutable |upool|::UserTaskPoolView, dst_slot: u64) -> bool
+    requires dst_slot < |upool|::USER_POOL_PAGES {
+        zero_pool_slot(view, dst_slot, 0u64);
+        true
+    }
+
+    machine copy_from_phys(
+        view: @mutable |upool|::UserTaskPoolView,
+        dst_slot: u64,
+        src_phys: u64,
+        copy_bytes: u64
+    ) -> bool
+    requires address::Bound == 18446744073709551616 && dst_slot < |upool|::USER_POOL_PAGES && copy_bytes <= SIZE_4K
+    crashes? Trap crashes? Abort {
+        mutable src_words: [u64; 512];
+        transition read_phys_page_words(src_phys, @mutable src_words) {
+            true -> write_words(view, dst_slot, @src_words, copy_bytes, 0u64),
+            _ -> (false)
+        }
+    }
+
+    machine write_words(
+        view: @mutable |upool|::UserTaskPoolView,
+        dst_slot: u64,
+        src_words: @[u64; 512],
+        copy_bytes: u64,
+        idx: u64
+    ) -> bool
+    requires dst_slot < |upool|::USER_POOL_PAGES && copy_bytes <= SIZE_4K && idx <= 512u64
+    terminates by idx -> |nat|::Nat::IncreasingTo(512u64) {
+        transition idx < 512u64 {
+            true -> step(view, dst_slot, src_words, copy_bytes, idx),
+            _ -> (true)
+        }
+        machine step(
+            view: @mutable |upool|::UserTaskPoolView,
+            dst_slot: u64,
+            src_words: @[u64; 512],
+            copy_bytes: u64,
+            idx: u64
+        ) -> bool
+        requires dst_slot < |upool|::USER_POOL_PAGES && copy_bytes <= SIZE_4K && idx < 512u64
+        terminates by idx -> |nat|::Nat::IncreasingTo(512u64) {
+            let byte_off: u64 = idx * 8u64;
+            let val: u64 = match byte_off + 8u64 <= copy_bytes {
+                true -> src_words[idx],
+                _ -> match byte_off < copy_bytes {
+                    true -> mask_tail_word(src_words[idx], copy_bytes - byte_off),
+                    _ -> (0u64)
+                }
+            };
+            write_pool_word(view, dst_slot, idx, val);
+            write_words(view, dst_slot, src_words, copy_bytes, idx + 1u64)
+        }
+    }
+}
+
+machine resolve_entry_zero(bundle: @[u64; 4]) -> BundleEntryZero
+requires address::Bound == 18446744073709551616
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+crashes? Trap crashes? Abort {
+    let base: u64 = bundle[0];
+    let payload_size: u64 = bundle[1];
+    let entry_count: u64 = bundle[2];
+    transition base != 0u64
+        && (base & 4095u64) == 0u64
+        && payload_size >= 16u64
+        && payload_size <= 16777216u64
+        && entry_count >= 1u64
+        && base <= 0x000ffffffffff000u64 - 16777216u64 {
+        true -> read_dir(base, payload_size),
+        _ -> (BundleEntryZero { ok: false, elf_phys: 0u64, elf_len: 0u64 })
+    }
+
+    machine read_dir(base: u64, payload_size: u64) -> BundleEntryZero
+    requires address::Bound == 18446744073709551616
+        && payload_size <= 16777216u64
+        && base <= 0x000ffffffffff000u64 - 16777216u64
+    crashes? Trap crashes? Abort {
+        mutable dir_words: [u64; 512];
+        transition read_phys_page_words(base, @mutable dir_words) {
+            true -> check_entry(base, payload_size, dir_words[0], dir_words[1]),
+            _ -> (BundleEntryZero { ok: false, elf_phys: 0u64, elf_len: 0u64 })
+        }
+    }
+
+    machine check_entry(base: u64, payload_size: u64, off: u64, len: u64) -> BundleEntryZero
+    requires payload_size <= 16777216u64 && base <= 0x000ffffffffff000u64 - 16777216u64 {
+        transition off >= SIZE_4K
+            && (off & 4095u64) == 0u64
+            && len >= 64u64
+            && len <= |elf|::MAX_FILE
+            && off <= payload_size
+            && len <= payload_size - off {
+            true -> (BundleEntryZero { ok: true, elf_phys: base + off, elf_len: len }),
+            _ -> (BundleEntryZero { ok: false, elf_phys: 0u64, elf_len: 0u64 })
+        }
+    }
+}
+
+machine seg_leaf_flags(writable: bool, executable: bool) -> u64 reaches none {
+    let w: u64 = match writable { true -> (FLAG_WRITABLE), _ -> (0u64) };
+    let nx: u64 = match executable { true -> (0u64), _ -> (FLAG_NO_EXECUTE) };
+    FLAG_PRESENT | FLAG_USER | w | nx
+}
+
+machine map_segment_pages(
+    view: @mutable |upool|::UserTaskPoolView,
+    pool_base: u64,
+    next_slot: @mutable u64,
+    elf_phys: u64,
+    seg: |elf|::UserSegment,
+    page_idx: u64,
+    total_pages: u64
+) -> bool
+requires address::Bound == 18446744073709551616
+    && pool_base <= MAX_POOL_BASE
+    && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+    && seg.address >= |elf|::USER_CODE
+    && seg.address <= |elf|::USER_IMAGE_END
+    && seg.file_offset <= |elf|::MAX_FILE
+    && seg.file_size <= |elf|::USER_IMAGE_SPAN
+    && total_pages <= |elf|::MAX_IMAGE_PAGES
+    && page_idx <= total_pages
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+crashes? Trap crashes? Abort
+terminates by page_idx -> |nat|::Nat::IncreasingTo(total_pages) {
+    transition page_idx < total_pages {
+        true -> step(view, pool_base, next_slot, elf_phys, seg, page_idx, total_pages),
+        _ -> (true)
+    }
+
+    machine step(
+        view: @mutable |upool|::UserTaskPoolView,
+        pool_base: u64,
+        next_slot: @mutable u64,
+        elf_phys: u64,
+        seg: |elf|::UserSegment,
+        page_idx: u64,
+        total_pages: u64
+    ) -> bool
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+        && seg.address >= |elf|::USER_CODE
+        && seg.address <= |elf|::USER_IMAGE_END
+        && seg.file_offset <= |elf|::MAX_FILE
+        && seg.file_size <= |elf|::USER_IMAGE_SPAN
+        && total_pages <= |elf|::MAX_IMAGE_PAGES
+        && page_idx < total_pages
+    crashes? Trap crashes? Abort
+    terminates by page_idx -> |nat|::Nat::IncreasingTo(total_pages) {
+        let slot: u64 = $next_slot;
+        let pt_idx: u64 = (seg.address - |elf|::USER_CODE) / SIZE_4K + page_idx;
+        let page_off: u64 = page_idx * SIZE_4K;
+        transition slot < |upool|::USER_POOL_PAGES && pt_idx < 512u64
+            && seg.file_offset <= |elf|::MAX_FILE - page_off {
+            true -> populate(view, pool_base, next_slot, elf_phys, seg, page_idx, total_pages, slot, pt_idx, page_off),
+            _ -> (false)
+        }
+    }
+
+    machine populate(
+        view: @mutable |upool|::UserTaskPoolView,
+        pool_base: u64,
+        next_slot: @mutable u64,
+        elf_phys: u64,
+        seg: |elf|::UserSegment,
+        page_idx: u64,
+        total_pages: u64,
+        slot: u64,
+        pt_idx: u64,
+        page_off: u64
+    ) -> bool
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+        && seg.address >= |elf|::USER_CODE
+        && seg.address <= |elf|::USER_IMAGE_END
+        && seg.file_offset <= |elf|::MAX_FILE
+        && page_off <= |elf|::MAX_FILE
+        && seg.file_offset <= |elf|::MAX_FILE - page_off
+        && seg.file_size <= |elf|::USER_IMAGE_SPAN
+        && total_pages <= |elf|::MAX_IMAGE_PAGES
+        && page_idx < total_pages
+        && slot < |upool|::USER_POOL_PAGES
+        && pt_idx < 512u64
+    crashes? Trap crashes? Abort
+    terminates by page_idx -> |nat|::Nat::IncreasingTo(total_pages) {
+        $next_slot = slot + 1u64;
+        let copy_len: u64 = match page_off < seg.file_size {
+            true -> min_4k(seg.file_size - page_off),
+            _ -> (0u64)
+        };
+        let src_phys: u64 = elf_phys + seg.file_offset + page_off;
+        transition copy_elf_page_into_slot(view, slot, src_phys, copy_len) {
+            true -> link(view, pool_base, next_slot, elf_phys, seg, page_idx, total_pages, slot, pt_idx),
+            _ -> (false)
+        }
+    }
+
+    machine min_4k(n: u64) -> u64
+    ensures result <= SIZE_4K
+    reaches none {
+        transition n <= SIZE_4K { true -> (n), _ -> (SIZE_4K) }
+    }
+
+    machine link(
+        view: @mutable |upool|::UserTaskPoolView,
+        pool_base: u64,
+        next_slot: @mutable u64,
+        elf_phys: u64,
+        seg: |elf|::UserSegment,
+        page_idx: u64,
+        total_pages: u64,
+        slot: u64,
+        pt_idx: u64
+    ) -> bool
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+        && seg.address >= |elf|::USER_CODE
+        && seg.address <= |elf|::USER_IMAGE_END
+        && seg.file_offset <= |elf|::MAX_FILE
+        && seg.file_size <= |elf|::USER_IMAGE_SPAN
+        && total_pages <= |elf|::MAX_IMAGE_PAGES
+        && page_idx < total_pages
+        && slot < |upool|::USER_POOL_PAGES
+        && pt_idx < 512u64
+    crashes? Trap crashes? Abort
+    terminates by page_idx -> |nat|::Nat::IncreasingTo(total_pages) {
+        // Slot 3 is PT_image covering 0x80_0000_0000..0x80_0020_0000.
+        write_pool_word(view, 3u64, pt_idx, (slot_phys(pool_base, slot) & ADDR_MASK) | seg_leaf_flags(seg.writable, seg.executable));
+        map_segment_pages(view, pool_base, next_slot, elf_phys, seg, page_idx + 1u64, total_pages)
+    }
+}
+
+machine map_all_segments(
+    view: @mutable |upool|::UserTaskPoolView,
+    pool_base: u64,
+    next_slot: @mutable u64,
+    elf_phys: u64,
+    parsed: @|elf|::ElfImage,
+    seg_idx: u64
+) -> bool
+requires address::Bound == 18446744073709551616
+    && pool_base <= MAX_POOL_BASE
+    && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+    && parsed.count <= |elf|::MAX_SEGMENTS
+    && seg_idx <= parsed.count
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+crashes? Trap crashes? Abort
+terminates by seg_idx -> |nat|::Nat::IncreasingTo(parsed.count) {
+    transition seg_idx < parsed.count {
+        true -> step(view, pool_base, next_slot, elf_phys, parsed, seg_idx),
+        _ -> (true)
+    }
+
+    machine step(
+        view: @mutable |upool|::UserTaskPoolView,
+        pool_base: u64,
+        next_slot: @mutable u64,
+        elf_phys: u64,
+        parsed: @|elf|::ElfImage,
+        seg_idx: u64
+    ) -> bool
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+        && parsed.count <= |elf|::MAX_SEGMENTS
+        && seg_idx < parsed.count
+    crashes? Trap crashes? Abort
+    terminates by seg_idx -> |nat|::Nat::IncreasingTo(parsed.count) {
+        let seg: |elf|::UserSegment = parsed.segments[seg_idx];
+        transition seg.memory_size > 0u64
+            && seg.memory_size <= |elf|::USER_IMAGE_SPAN
+            && seg.file_size <= seg.memory_size
+            && seg.address >= |elf|::USER_CODE
+            && seg.address <= |elf|::USER_IMAGE_END
+            && seg.file_offset <= |elf|::MAX_FILE {
+            true -> map_one(view, pool_base, next_slot, elf_phys, parsed, seg_idx, seg),
+            _ -> (false)
+        }
+    }
+
+    machine map_one(
+        view: @mutable |upool|::UserTaskPoolView,
+        pool_base: u64,
+        next_slot: @mutable u64,
+        elf_phys: u64,
+        parsed: @|elf|::ElfImage,
+        seg_idx: u64,
+        seg: |elf|::UserSegment
+    ) -> bool
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+        && parsed.count <= |elf|::MAX_SEGMENTS
+        && seg_idx < parsed.count
+        && seg.memory_size <= |elf|::USER_IMAGE_SPAN
+        && seg.file_size <= |elf|::USER_IMAGE_SPAN
+        && seg.address >= |elf|::USER_CODE
+        && seg.address <= |elf|::USER_IMAGE_END
+        && seg.file_offset <= |elf|::MAX_FILE
+    crashes? Trap crashes? Abort
+    terminates by seg_idx -> |nat|::Nat::IncreasingTo(parsed.count) {
+        let pages: u64 = (seg.memory_size + 4095u64) / SIZE_4K;
+        transition pages <= |elf|::MAX_IMAGE_PAGES {
+            true -> run_pages(view, pool_base, next_slot, elf_phys, parsed, seg_idx, seg, pages),
+            _ -> (false)
+        }
+    }
+
+    machine run_pages(
+        view: @mutable |upool|::UserTaskPoolView,
+        pool_base: u64,
+        next_slot: @mutable u64,
+        elf_phys: u64,
+        parsed: @|elf|::ElfImage,
+        seg_idx: u64,
+        seg: |elf|::UserSegment,
+        pages: u64
+    ) -> bool
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+        && parsed.count <= |elf|::MAX_SEGMENTS
+        && seg_idx < parsed.count
+        && seg.memory_size <= |elf|::USER_IMAGE_SPAN
+        && seg.file_size <= |elf|::USER_IMAGE_SPAN
+        && seg.address >= |elf|::USER_CODE
+        && seg.address <= |elf|::USER_IMAGE_END
+        && seg.file_offset <= |elf|::MAX_FILE
+        && pages <= |elf|::MAX_IMAGE_PAGES
+    crashes? Trap crashes? Abort
+    terminates by seg_idx -> |nat|::Nat::IncreasingTo(parsed.count) {
+        transition map_segment_pages(view, pool_base, next_slot, elf_phys, seg, 0u64, pages) {
+            true -> map_all_segments(view, pool_base, next_slot, elf_phys, parsed, seg_idx + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+machine map_stack_pages(
+    view: @mutable |upool|::UserTaskPoolView,
+    pool_base: u64,
+    next_slot: @mutable u64,
+    stack_base: u64,
+    idx: u64,
+    stack_pages: u64
+) -> bool
+requires pool_base <= MAX_POOL_BASE
+    && stack_pages >= 1u64
+    && stack_pages <= |elf|::MAX_STACK_PAGES
+    && stack_base >= USER_STACK_SPAN_BASE
+    && stack_base <= |elf|::USER_STACK_TOP
+    && idx <= stack_pages
+reaches none
+terminates by idx -> |nat|::Nat::IncreasingTo(stack_pages) {
+    transition idx < stack_pages {
+        true -> step(view, pool_base, next_slot, stack_base, idx, stack_pages),
+        _ -> (true)
+    }
+
+    machine step(
+        view: @mutable |upool|::UserTaskPoolView,
+        pool_base: u64,
+        next_slot: @mutable u64,
+        stack_base: u64,
+        idx: u64,
+        stack_pages: u64
+    ) -> bool
+    requires pool_base <= MAX_POOL_BASE
+        && stack_pages >= 1u64
+        && stack_pages <= |elf|::MAX_STACK_PAGES
+        && stack_base >= USER_STACK_SPAN_BASE
+        && stack_base <= |elf|::USER_STACK_TOP
+        && idx < stack_pages
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(stack_pages) {
+        let slot: u64 = $next_slot;
+        let pt_idx: u64 = (stack_base - USER_STACK_SPAN_BASE) / SIZE_4K + idx;
+        transition slot < |upool|::USER_POOL_PAGES && pt_idx < 512u64 {
+            true -> alloc_and_link(view, pool_base, next_slot, stack_base, idx, stack_pages, slot, pt_idx),
+            _ -> (false)
+        }
+    }
+
+    machine alloc_and_link(
+        view: @mutable |upool|::UserTaskPoolView,
+        pool_base: u64,
+        next_slot: @mutable u64,
+        stack_base: u64,
+        idx: u64,
+        stack_pages: u64,
+        slot: u64,
+        pt_idx: u64
+    ) -> bool
+    requires pool_base <= MAX_POOL_BASE
+        && stack_pages >= 1u64
+        && stack_pages <= |elf|::MAX_STACK_PAGES
+        && stack_base >= USER_STACK_SPAN_BASE
+        && stack_base <= |elf|::USER_STACK_TOP
+        && idx < stack_pages
+        && slot < |upool|::USER_POOL_PAGES
+        && pt_idx < 512u64
+    reaches none
+    terminates by idx -> |nat|::Nat::IncreasingTo(stack_pages) {
+        $next_slot = slot + 1u64;
+        zero_pool_slot(view, slot, 0u64);
+        // Slot 4 is PT_stack covering 0x80_0020_0000..0x80_0040_0000.
+        write_pool_word(view, 4u64, pt_idx, (slot_phys(pool_base, slot) & ADDR_MASK) | USER_STACK_FLAGS);
+        map_stack_pages(view, pool_base, next_slot, stack_base, idx + 1u64, stack_pages)
+    }
+}
+
+// Parse bundle entry 0 (if present) and build its complete 4-level x86-64
+// user address space inside `user_pool`. If no bundle was loaded, leaves
+// `ready = false` so the kernel falls back to the Milestone A Ring-3 smoke test.
+public machine prepare_bundle_elf(
+    user_pool: @mutable |extent|::Extent in |extent|::Extent::Granted,
+    kernel_pml4_phys: u64,
+    bundle: @[u64; 4]
+) -> PreparedUserElf
+requires address::Bound == 18446744073709551616
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+crashes? Trap crashes? Abort {
+    let pool_base: u64 = |address_geometry|::offset_of(user_pool.base);
+    transition user_pool.length >= |upool|::USER_POOL_BYTES
+        && (pool_base & 4095u64) == 0u64
+        && pool_base <= MAX_POOL_BASE {
+        true -> check_bundle(user_pool, pool_base, kernel_pml4_phys, bundle),
+        _ -> empty_prepared(pool_base)
+    }
+
+    machine check_bundle(
+        user_pool: @mutable |extent|::Extent in |extent|::Extent::Granted,
+        pool_base: u64,
+        kernel_pml4_phys: u64,
+        bundle: @[u64; 4]
+    ) -> PreparedUserElf
+    requires address::Bound == 18446744073709551616 && pool_base <= MAX_POOL_BASE
+    crashes? Trap crashes? Abort {
+        let entry0: BundleEntryZero = resolve_entry_zero(bundle);
+        transition entry0.ok && entry0.elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE {
+            true -> parse_elf_header(user_pool, pool_base, kernel_pml4_phys, entry0.elf_phys, entry0.elf_len),
+            _ -> empty_prepared(pool_base)
+        }
+    }
+
+    machine parse_elf_header(
+        user_pool: @mutable |extent|::Extent in |extent|::Extent::Granted,
+        pool_base: u64,
+        kernel_pml4_phys: u64,
+        elf_phys: u64,
+        elf_len: u64
+    ) -> PreparedUserElf
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+    crashes? Trap crashes? Abort {
+        mutable first_words: [u64; 512];
+        mutable kpml4_words: [u64; 512];
+        let ok_elf: bool = read_phys_page_words(elf_phys, @mutable first_words);
+        let ok_kern: bool = read_phys_page_words(kernel_pml4_phys, @mutable kpml4_words);
+        transition ok_elf && ok_kern && kpml4_words[0] != 0u64 {
+            true -> decode_and_build(user_pool, pool_base, kpml4_words[0], elf_phys, elf_len, @first_words),
+            _ -> empty_prepared(pool_base)
+        }
+    }
+
+    machine decode_and_build(
+        user_pool: @mutable |extent|::Extent in |extent|::Extent::Granted,
+        pool_base: u64,
+        kernel_pml4_e0: u64,
+        elf_phys: u64,
+        elf_len: u64,
+        first_words: @[u64; 512]
+    ) -> PreparedUserElf
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+    crashes? Trap crashes? Abort {
+        mutable first_bytes: [u8; 4096];
+        unpack_words_to_bytes(first_words, @mutable first_bytes, 0u64);
+        let pref_len: u64 = match elf_len <= SIZE_4K { true -> (elf_len), _ -> (SIZE_4K) };
+        transition |elf|::elf_parse_with(@first_bytes[0..pref_len], elf_len, |elf|::ELF_MACHINE_X86_64) {
+            |elf|::ElfOutcome::Ok { image } -> open_pool_and_map(user_pool, pool_base, kernel_pml4_e0, elf_phys, @image),
+            |elf|::ElfOutcome::Err { err } -> empty_prepared(pool_base)
+        }
+    }
+
+    machine open_pool_and_map(
+        user_pool: @mutable |extent|::Extent in |extent|::Extent::Granted,
+        pool_base: u64,
+        kernel_pml4_e0: u64,
+        elf_phys: u64,
+        parsed: @|elf|::ElfImage
+    ) -> PreparedUserElf
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+    crashes? Trap crashes? Abort {
+        transition parsed.count <= |elf|::MAX_SEGMENTS
+            && parsed.stack_pages >= 1u64
+            && parsed.stack_pages <= |elf|::MAX_STACK_PAGES {
+            true -> view_pool(user_pool, pool_base, kernel_pml4_e0, elf_phys, parsed),
+            _ -> empty_prepared(pool_base)
+        }
+    }
+
+    machine view_pool(
+        user_pool: @mutable |extent|::Extent in |extent|::Extent::Granted,
+        pool_base: u64,
+        kernel_pml4_e0: u64,
+        elf_phys: u64,
+        parsed: @|elf|::ElfImage
+    ) -> PreparedUserElf
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+        && parsed.count <= |elf|::MAX_SEGMENTS
+        && parsed.stack_pages >= 1u64
+        && parsed.stack_pages <= |elf|::MAX_STACK_PAGES
+    crashes? Trap crashes? Abort {
+        transition |access|::view_extent_mut::<|upool|::UserTaskPoolView, |upool|::UserRamMemory>(user_pool) {
+            |layout|::AccessOutcome::Ready { view } -> populate_space(view, pool_base, kernel_pml4_e0, elf_phys, parsed),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> empty_prepared(pool_base)
+        }
+    }
+
+    machine populate_space(
+        view: @mutable |upool|::UserTaskPoolView,
+        pool_base: u64,
+        kernel_pml4_e0: u64,
+        elf_phys: u64,
+        parsed: @|elf|::ElfImage
+    ) -> PreparedUserElf
+    requires address::Bound == 18446744073709551616
+        && pool_base <= MAX_POOL_BASE
+        && elf_phys <= 0x000ffffffffff000u64 - |elf|::MAX_FILE
+        && parsed.count <= |elf|::MAX_SEGMENTS
+        && parsed.stack_pages >= 1u64
+        && parsed.stack_pages <= |elf|::MAX_STACK_PAGES
+    crashes? Trap crashes? Abort {
+        // Slots 0..4: PML4, PDPT, PD, PT_image, PT_stack
+        zero_pool_slot(view, 0u64, 0u64);
+        zero_pool_slot(view, 1u64, 0u64);
+        zero_pool_slot(view, 2u64, 0u64);
+        zero_pool_slot(view, 3u64, 0u64);
+        zero_pool_slot(view, 4u64, 0u64);
+        write_pool_word(view, 0u64, 0u64, kernel_pml4_e0);
+        write_pool_word(view, 0u64, 1u64, (slot_phys(pool_base, 1u64) & ADDR_MASK) | USER_PARENT_FLAGS);
+        write_pool_word(view, 1u64, 0u64, (slot_phys(pool_base, 2u64) & ADDR_MASK) | USER_PARENT_FLAGS);
+        write_pool_word(view, 2u64, 0u64, (slot_phys(pool_base, 3u64) & ADDR_MASK) | USER_PARENT_FLAGS);
+        write_pool_word(view, 2u64, 1u64, (slot_phys(pool_base, 4u64) & ADDR_MASK) | USER_PARENT_FLAGS);
+        mutable next_slot: u64 = 5u64;
+        let segs_ok: bool = map_all_segments(view, pool_base, @mutable next_slot, elf_phys, parsed, 0u64);
+        let stack_base: u64 = |elf|::USER_STACK_TOP - parsed.stack_pages * SIZE_4K;
+        let stack_ok: bool = match segs_ok {
+            true -> map_stack_pages(view, pool_base, @mutable next_slot, stack_base, 0u64, parsed.stack_pages),
+            _ -> (false)
+        };
+        transition segs_ok && stack_ok {
+            true -> (PreparedUserElf {
+                ready: true,
+                user_cr3: pool_base,
+                entry_rip: parsed.entry,
+                stack_rsp: |elf|::USER_STACK_TOP,
+                user_pool_base: pool_base,
+            }),
+            _ -> empty_prepared(pool_base)
+        }
+    }
+}

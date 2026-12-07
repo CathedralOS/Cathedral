@@ -7,15 +7,21 @@ use registrar.omg;
 use arrivals.omg;
 use {arch}/isa/x86_64/interrupts/task_state.omg;
 use {omega}/language/core/assembly.omg;
+use {omega}/language/core/extent.omg;
 use {omega}/language/core/static_interrupt.omg;
 
 // This call remains in Kernel's activation, which owns image, memory, mapping
-// roots, user smoke storage, and TaskStateStorage. Success never returns;
-// refusal traps without dropping any CPU-named storage.
+// roots, user smoke storage, user ELF pool, and TaskStateStorage. Success
+// never returns; refusal traps after releasing linear context ownership.
 public machine install_bootstrap_interrupts(
     storage: @mutable |task_state|::TaskStateStorage,
     kernel_cr3: u64,
-    smoke_user_cr3: u64
+    smoke_user_cr3: u64,
+    bundle_user_cr3: u64,
+    bundle_entry_rip: u64,
+    bundle_stack_rsp: u64,
+    user_pool_base: u64,
+    user_pool: |extent|::Extent in |extent|::Extent::Granted
 )
 reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 invokes |registrar|::BootstrapInterruptRegistrar
@@ -27,84 +33,28 @@ crashes? Trap terminates? ensures false {
     retained.before = 0x1122334455667788u64;
     retained.after = 0x8877665544332211u64;
     |table|::initialize_table(@mutable retained.table);
-    mutable context: |context|::BootstrapInterruptContext;
-    context.before = 0x13579BDF2468ACE0u64;
-    context.after = 0xFEDCBA9876543210u64;
-    context.ticks.store(0, NoOrdering);
-    context.wake.observed_time.store(0, NoOrdering);
-    context.wake.wake_pending.store(0, NoOrdering);
-    context.kernel_cr3.store(kernel_cr3, NoOrdering);
-    context.smoke_user_cr3.store(smoke_user_cr3, NoOrdering);
-    context.user_enter_cr3.store(0, NoOrdering);
-    context.trap_vector.store(0, NoOrdering);
-    context.trap_error_code.store(0, NoOrdering);
-    context.trap_cr2.store(0, NoOrdering);
-    context.irq_keyboard_count.store(0, NoOrdering);
-    context.irq_serial_count.store(0, NoOrdering);
-    context.fatal[0].vector.store(0, NoOrdering);
-    context.fatal[0].published.store(0, NoOrdering);
-    context.fatal[1].vector.store(0, NoOrdering);
-    context.fatal[1].published.store(0, NoOrdering);
-    context.fatal[2].vector.store(0, NoOrdering);
-    context.fatal[2].published.store(0, NoOrdering);
-    context.fatal[3].vector.store(0, NoOrdering);
-    context.fatal[3].published.store(0, NoOrdering);
-    context.fatal[4].vector.store(0, NoOrdering);
-    context.fatal[4].published.store(0, NoOrdering);
-    context.fatal[5].vector.store(0, NoOrdering);
-    context.fatal[5].published.store(0, NoOrdering);
-    context.fatal[6].vector.store(0, NoOrdering);
-    context.fatal[6].published.store(0, NoOrdering);
-    context.fatal[7].vector.store(0, NoOrdering);
-    context.fatal[7].published.store(0, NoOrdering);
-    context.fatal[8].vector.store(0, NoOrdering);
-    context.fatal[8].published.store(0, NoOrdering);
-    context.fatal[9].vector.store(0, NoOrdering);
-    context.fatal[9].published.store(0, NoOrdering);
-    context.fatal[10].vector.store(0, NoOrdering);
-    context.fatal[10].published.store(0, NoOrdering);
-    context.fatal[11].vector.store(0, NoOrdering);
-    context.fatal[11].published.store(0, NoOrdering);
-    context.fatal[12].vector.store(0, NoOrdering);
-    context.fatal[12].published.store(0, NoOrdering);
-    context.fatal[13].vector.store(0, NoOrdering);
-    context.fatal[13].published.store(0, NoOrdering);
-    context.fatal[14].vector.store(0, NoOrdering);
-    context.fatal[14].published.store(0, NoOrdering);
-    context.fatal[15].vector.store(0, NoOrdering);
-    context.fatal[15].published.store(0, NoOrdering);
-    context.fatal[16].vector.store(0, NoOrdering);
-    context.fatal[16].published.store(0, NoOrdering);
-    context.fatal[17].vector.store(0, NoOrdering);
-    context.fatal[17].published.store(0, NoOrdering);
-    context.fatal[18].vector.store(0, NoOrdering);
-    context.fatal[18].published.store(0, NoOrdering);
-    context.fatal[19].vector.store(0, NoOrdering);
-    context.fatal[19].published.store(0, NoOrdering);
-    context.fatal[20].vector.store(0, NoOrdering);
-    context.fatal[20].published.store(0, NoOrdering);
-    context.fatal[21].vector.store(0, NoOrdering);
-    context.fatal[21].published.store(0, NoOrdering);
-    context.fatal[22].vector.store(0, NoOrdering);
-    context.fatal[22].published.store(0, NoOrdering);
-    context.fatal[23].vector.store(0, NoOrdering);
-    context.fatal[23].published.store(0, NoOrdering);
-    context.fatal[24].vector.store(0, NoOrdering);
-    context.fatal[24].published.store(0, NoOrdering);
-    context.fatal[25].vector.store(0, NoOrdering);
-    context.fatal[25].published.store(0, NoOrdering);
-    context.fatal[26].vector.store(0, NoOrdering);
-    context.fatal[26].published.store(0, NoOrdering);
-    context.fatal[27].vector.store(0, NoOrdering);
-    context.fatal[27].published.store(0, NoOrdering);
-    context.fatal[28].vector.store(0, NoOrdering);
-    context.fatal[28].published.store(0, NoOrdering);
-    context.fatal[29].vector.store(0, NoOrdering);
-    context.fatal[29].published.store(0, NoOrdering);
-    context.fatal[30].vector.store(0, NoOrdering);
-    context.fatal[30].published.store(0, NoOrdering);
-    context.fatal[31].vector.store(0, NoOrdering);
-    context.fatal[31].published.store(0, NoOrdering);
+    mutable state: |context|::BootstrapInterruptState;
+    state.ticks.store(0, NoOrdering);
+    state.wake.observed_time.store(0, NoOrdering);
+    state.wake.wake_pending.store(0, NoOrdering);
+    state.kernel_cr3.store(kernel_cr3, NoOrdering);
+    state.user_enter_cr3.store(0, NoOrdering);
+    state.trap_vector.store(0, NoOrdering);
+    state.trap_error_code.store(0, NoOrdering);
+    state.trap_cr2.store(0, NoOrdering);
+    state.irq_keyboard_count.store(0, NoOrdering);
+    state.irq_serial_count.store(0, NoOrdering);
+    mutable context: |context|::BootstrapInterruptContext = |context|::BootstrapInterruptContext {
+        before: 0x13579BDF2468ACE0u64,
+        state: state,
+        smoke_user_cr3: smoke_user_cr3,
+        bundle_user_cr3: bundle_user_cr3,
+        bundle_entry_rip: bundle_entry_rip,
+        bundle_stack_rsp: bundle_stack_rsp,
+        user_pool_base: user_pool_base,
+        user_pool: user_pool,
+        after: 0xFEDCBA9876543210u64,
+    };
     storage.double_fault_stack[0] = 0xA1B2C3D4E5F60718u64;
     storage.double_fault_stack[512] = 0x81706F5E4D3C2B1Au64;
     storage.double_fault_stack[513] = 0x96A5B4C3D2E1F087u64;
@@ -132,5 +82,17 @@ crashes? Trap terminates? ensures false {
         |traps|::UserSyscallHandler::enter,
         |traps|::UserYieldHandler::enter
     >(@mutable retained.table, storage, @context, @profile);
+    let _r: bool = refused;
+    let {
+        before, state as _s, smoke_user_cr3 as _sc,
+        bundle_user_cr3 as _bc, bundle_entry_rip as _br, bundle_stack_rsp as _bs,
+        user_pool_base as _upb, user_pool as owned_pool, after
+    } = context;
+    let _b: u64 = before;
+    let _a: u64 = after;
+    let raw_pool: |extent|::Extent = owned_pool as - |extent|::Extent::Granted;
+    let { base, length } = raw_pool;
+    let _pb: address = base;
+    let _pl: u64 = length;
     crash Trap;
 }

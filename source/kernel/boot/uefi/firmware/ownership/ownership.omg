@@ -27,6 +27,7 @@ use {bootstrap_interrupts}/context.omg as interrupt_context;
 use {bootstrap_interrupts}/registrar.omg;
 use {bootstrap_interrupts}/table.omg as interrupt_table;
 use firmware/firmware.omg;
+use firmware/esp_bundle.omg as esp_bundle;
 use firmware/gop.omg as gop;
 use firmware/services.omg as services;
 use handoff/handoff.omg as boot_handoff;
@@ -40,6 +41,7 @@ use memory/access/word_access.omg;
 use memory/profile.omg as boot_profile;
 use {boot_storage}/page_storage.omg;
 use {boot_storage}/region_storage.omg;
+use {boot_storage}/user_pool_storage.omg as upool;
 use {boot_storage}/word_storage.omg;
 
 // Conservative upper bound on page count so multiplying by 4096 cannot overflow.
@@ -563,6 +565,11 @@ requires address::Bound == 18446744073709551616 && system_table.boot_services !=
 reaches |boot|::UefiBootServices + |program_image|::ProgramImage
 invokes |services|::UefiHandleProtocol
 invokes |services|::EfiLoadedImageExtents
+invokes |esp_bundle|::UefiHandleFileSystemProtocol
+invokes |esp_bundle|::UefiBootServicesPages
+invokes |esp_bundle|::EfiFileSystemExtents
+invokes |esp_bundle|::UefiSimpleFileSystem
+invokes |esp_bundle|::UefiFileProtocol
 invokes |gop|::EfiBootServicesLocateExtents
 invokes |gop|::EfiGraphicsOutputExtents
 invokes |gop|::UefiLocateProtocol
@@ -592,6 +599,7 @@ terminates?
         context.image_size = loaded.image_size;
         context.image_retained_start = |address_geometry|::offset_of(|program_image|::ProgramImage::retained_suffix_start());
         context.framebuffer = |gop|::discover_framebuffer(@session, system_table, bs);
+        context.bundle = |esp_bundle|::discover_esp_bundle(@session, bs, loaded.device_handle);
         transition loaded.ok {
             true -> attempt_active_exit(context, session, bs),
             _ -> early_return_loaded_image(session, loaded.status),
@@ -810,7 +818,7 @@ machine continue_after_exit(
     geometry: |geometry|::SeparatedBootGeometry
 ) -> |session|::EfiReturn in |session|::EfiReturn::PreExitReturn
 requires address::Bound == 18446744073709551616 && system_table.runtime_services != 0u64
-reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl + |core_extent|::ExtentRootProvider + |core_extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
+reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl + |core_extent|::ExtentRootProvider + |core_extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|boot_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::ResourceProfileSupply<|upool|::UserRamMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
 invokes |handoff|::EfiPostExitRamProvider
 invokes |handoff|::EfiPostExitRuntimeExtents
 invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
@@ -820,6 +828,7 @@ invokes |layout|::ResourceProfileSupply<|boot_profile|::BootMemory>
 invokes |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory>
 invokes |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
 invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
+invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
 invokes |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
 invokes |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>
 invokes |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
@@ -905,7 +914,7 @@ crashes? Trap crashes? Abort terminates? ensures false
         let published: bool = |boot_handoff|::publish(@mutable storage, @context.map_buf.bytes,
             context.final_map_size, context.final_descriptor_size,
             |address_geometry|::offset_of(context.image_base), context.image_size, context.image_retained_start,
-            @context.framebuffer);
+            @context.framebuffer, @context.bundle);
         let roots: KernelRoots = KernelRoots {
             image: image,
             initial_storage: storage,

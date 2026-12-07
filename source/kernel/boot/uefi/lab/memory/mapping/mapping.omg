@@ -17,6 +17,7 @@ use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/activation.omg;
 use lab/memory/mapping/region.omg;
 use lab/memory/mapping/wx_activation.omg;
+use {boot_storage}/user_pool_storage.omg as user_pool_storage;
 use {core_memory}/image.omg as img;
 
 data InactivePageTables = |inactive_tables|::InactivePageTables;
@@ -365,4 +366,125 @@ crashes? Abort {
         }
     }
 }
+
+data RetainedActiveWx {
+    padding: MappingPadding;
+    mapping: |activation|::BootMapping;
+    verified: bool;
+    pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant;
+    wx_root: u64;
+    smoke_user_cr3: u64;
+    pages_used: u64;
+}
+
+data CarveUserPoolOutcome {
+    case Ready(
+        wx: RetainedActiveWx,
+        user_pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    );
+    case Unchanged(wx: RetainedWxMapping);
+}
+
+machine carve_user_pool(wx: RetainedWxMapping) -> CarveUserPoolOutcome
+requires address::Bound == 18446744073709551616
+{
+    transition wx {
+        RetainedWxMapping::Active { attempt, pool, wx_root, smoke_user_cr3, pages_used } ->
+            from_active(attempt, pool, wx_root, smoke_user_cr3, pages_used),
+        RetainedWxMapping::Unchanged { attempt } ->
+            (CarveUserPoolOutcome::Unchanged { wx: RetainedWxMapping::Unchanged { attempt: attempt } }),
+        RetainedWxMapping::SplitRejected { attempt, pool } ->
+            (CarveUserPoolOutcome::Unchanged { wx: RetainedWxMapping::SplitRejected { attempt: attempt, pool: pool } })
+    }
+
+    machine from_active(
+        attempt: MappingAttempt,
+        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        wx_root: u64,
+        smoke_user_cr3: u64,
+        pages_used: u64
+    ) -> CarveUserPoolOutcome
+    requires address::Bound == 18446744073709551616 {
+        transition attempt {
+            MappingAttempt::Retired { padding, mapping, verified } ->
+                check_tail(padding, mapping, verified, pool, wx_root, smoke_user_cr3, pages_used),
+            MappingAttempt::Unchanged { tables, destination } ->
+                rebuild_unchanged(MappingAttempt::Unchanged { tables: tables, destination: destination }, pool, wx_root, smoke_user_cr3, pages_used),
+            MappingAttempt::SourceHeld { tables, destination, source } ->
+                rebuild_unchanged(MappingAttempt::SourceHeld { tables: tables, destination: destination, source: source }, pool, wx_root, smoke_user_cr3, pages_used),
+            MappingAttempt::Prepared { padding, mapping } ->
+                rebuild_unchanged(MappingAttempt::Prepared { padding: padding, mapping: mapping }, pool, wx_root, smoke_user_cr3, pages_used)
+        }
+    }
+
+    machine rebuild_unchanged(
+        attempt: MappingAttempt,
+        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        wx_root: u64,
+        smoke_user_cr3: u64,
+        pages_used: u64
+    ) -> CarveUserPoolOutcome {
+        CarveUserPoolOutcome::Unchanged {
+            wx: RetainedWxMapping::Active {
+                attempt: attempt,
+                pool: pool,
+                wx_root: wx_root,
+                smoke_user_cr3: smoke_user_cr3,
+                pages_used: pages_used,
+            },
+        }
+    }
+
+    machine check_tail(
+        padding: MappingPadding,
+        mapping: |activation|::BootMapping,
+        verified: bool,
+        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        wx_root: u64,
+        smoke_user_cr3: u64,
+        pages_used: u64
+    ) -> CarveUserPoolOutcome
+    requires address::Bound == 18446744073709551616 {
+        let base: u64 = |address_geometry|::offset_of(padding.tail.base);
+        transition padding.tail.length >= |user_pool_storage|::USER_POOL_BYTES
+            && (base & 4095u64) == 0u64
+            && base <= 0x000FFFFFFFC00000u64 {
+            true -> do_split(padding, mapping, verified, pool, wx_root, smoke_user_cr3, pages_used),
+            _ -> rebuild_unchanged(MappingAttempt::Retired { padding: padding, mapping: mapping, verified: verified }, pool, wx_root, smoke_user_cr3, pages_used)
+        }
+    }
+
+    machine do_split(
+        padding: MappingPadding,
+        mapping: |activation|::BootMapping,
+        verified: bool,
+        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        wx_root: u64,
+        smoke_user_cr3: u64,
+        pages_used: u64
+    ) -> CarveUserPoolOutcome
+    requires address::Bound == 18446744073709551616 && padding.tail.length >= |user_pool_storage|::USER_POOL_BYTES {
+        let parts: |extent|::VacantExtentParts =
+            |extent|::split_vacant_extent(padding.tail, |user_pool_storage|::USER_POOL_BYTES);
+        CarveUserPoolOutcome::Ready {
+            wx: RetainedActiveWx {
+                padding: MappingPadding {
+                    leading: padding.leading,
+                    target: padding.target,
+                    baseline: padding.baseline,
+                    tables: padding.tables,
+                    tail: parts.rest,
+                },
+                mapping: mapping,
+                verified: verified,
+                pool: pool,
+                wx_root: wx_root,
+                smoke_user_cr3: smoke_user_cr3,
+                pages_used: pages_used,
+            },
+            user_pool: parts.taken,
+        }
+    }
+}
+
 
