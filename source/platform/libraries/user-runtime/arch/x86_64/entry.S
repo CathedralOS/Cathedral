@@ -111,6 +111,12 @@ cathedral_kernel_gate:
     .quad cathedral_ipc_revoke
     .quad cathedral_ipc_receive_until
     .quad cathedral_ipc_probe
+    .quad cathedral_memory_allocate_raw
+    .quad cathedral_memory_address
+    .quad cathedral_memory_raw_fill
+    .quad cathedral_memory_raw_check
+    .quad cathedral_memory_fault_probe
+    .quad cathedral_memory_copyout_probe
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -1701,4 +1707,134 @@ cathedral_ipc_probe:
     ret
 .Lipc_probe_invalid:
     mov rax, -22
+    ret
+
+cathedral_memory_allocate_raw:
+    mov eax, 27                      // MEMORY_ALLOCATE
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    ret
+
+cathedral_memory_address:
+    mov eax, 28                      // MEMORY_ADDRESS
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    ret
+
+// Fill an owned writable mapping with byte_val (all pages, or 64 bytes if head_only != 0)
+// without exposing raw mapped addresses to Omega.
+cathedral_memory_raw_fill:
+    mov r8, rdi                      // handle
+    mov r9, rsi                      // byte_val
+    mov r10, rdx                     // head_only
+    xor esi, esi
+    xor edx, edx
+    mov eax, 28                      // MEMORY_ADDRESS
+    int 0x80
+    test rax, rax
+    js .Lraw_fill_done
+    mov r11, rax                     // base address
+    test r10, r10
+    jnz .Lraw_fill_head
+    mov rdi, r8
+    xor esi, esi
+    xor edx, edx
+    mov eax, 32                      // MEMORY_PAGES
+    int 0x80
+    test rax, rax
+    js .Lraw_fill_done
+    cmp rax, 512
+    ja .Lraw_fill_invalid
+    shl rax, 12                      // pages * 4096
+    mov rcx, rax
+    jmp .Lraw_fill_write
+.Lraw_fill_head:
+    mov ecx, 64
+.Lraw_fill_write:
+    mov rdi, r11
+    mov rax, r9
+    rep stosb
+    xor eax, eax
+    ret
+.Lraw_fill_invalid:
+    mov rax, -22
+.Lraw_fill_done:
+    ret
+
+// Check every byte of a live mapping equals byte_val (all pages, or 64 bytes if head_only != 0).
+// Returns 0 on match, IO_ERROR (-5) on mismatch, or the kernel error code.
+cathedral_memory_raw_check:
+    mov r8, rdi                      // handle
+    mov r9, rsi                      // byte_val
+    mov r10, rdx                     // head_only
+    xor esi, esi
+    xor edx, edx
+    mov eax, 28                      // MEMORY_ADDRESS
+    int 0x80
+    test rax, rax
+    js .Lraw_chk_done
+    mov r11, rax                     // base address
+    test r10, r10
+    jnz .Lraw_chk_head
+    mov rdi, r8
+    xor esi, esi
+    xor edx, edx
+    mov eax, 32                      // MEMORY_PAGES
+    int 0x80
+    test rax, rax
+    js .Lraw_chk_done
+    cmp rax, 512
+    ja .Lraw_chk_invalid
+    shl rax, 12                      // pages * 4096
+    mov rcx, rax
+    jmp .Lraw_chk_loop_init
+.Lraw_chk_head:
+    mov ecx, 64
+.Lraw_chk_loop_init:
+    xor edx, edx
+.Lraw_chk_loop:
+    cmp rdx, rcx
+    je .Lraw_chk_ok
+    movzx eax, byte ptr [r11 + rdx]
+    cmp al, r9b
+    jne .Lraw_chk_mismatch
+    inc rdx
+    jmp .Lraw_chk_loop
+.Lraw_chk_ok:
+    xor eax, eax
+    ret
+.Lraw_chk_mismatch:
+    mov rax, -5
+    ret
+.Lraw_chk_invalid:
+    mov rax, -22
+.Lraw_chk_done:
+    ret
+
+// Deliberately forbidden ring-3 memory probe for disposable memory-lab workers:
+//   mode 1: write byte at addr
+//   mode 2: execute (call) addr
+//   other:  read byte at addr
+// Falls through to ud2 if the access unexpectedly succeeds.
+cathedral_memory_fault_probe:
+    cmp rsi, 1
+    je .Lmem_fault_write
+    cmp rsi, 2
+    je .Lmem_fault_exec
+    mov al, byte ptr [rdi]
+    ud2
+.Lmem_fault_write:
+    mov byte ptr [rdi], 1
+    ud2
+.Lmem_fault_exec:
+    call rdi
+    ud2
+
+// Raw IPC_RECEIVE(handle, addr, 64) for memory-lab copyout probes.
+cathedral_memory_copyout_probe:
+    mov edx, 64
+    mov eax, 5                       // IPC_RECEIVE
+    int 0x80
     ret

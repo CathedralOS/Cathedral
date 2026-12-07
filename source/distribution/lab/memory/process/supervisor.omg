@@ -1,0 +1,85 @@
+// Coordinate private allocation, peer lifetime and hardware-fault exercises.
+// Matches source-rs/distribution/lab/memory/supervisor/supervisor.rs.
+use {kernel_contracts}/user.omg as abi;
+use {runtime}/kernel.omg;
+use faults.omg;
+use peer.omg;
+use private.omg;
+use sharing.omg;
+
+public machine run(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let denied: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    transition denied == |abi|::DENIED {
+        true -> blocks? spawn_peers(gate),
+        _ -> (1u64)
+    }
+
+    machine spawn_peers(gate: @|kernel|::Gate) -> u64
+    reaches none blocks? terminates? {
+        let p_r: |peer|::Spawned = blocks? |peer|::spawn(gate, 0u64);
+        let c_r: |peer|::Spawned = blocks? |peer|::spawn(gate, 1u64);
+        transition p_r {
+            |peer|::Spawned::Ok { item } -> blocks? unwrap_consumer(gate, item, c_r),
+            _ -> (2u64)
+        }
+    }
+
+    machine unwrap_consumer(gate: @|kernel|::Gate, prod: |peer|::Peer, c_r: |peer|::Spawned) -> u64
+    reaches none blocks? terminates? {
+        transition c_r {
+            |peer|::Spawned::Ok { item } -> blocks? run_exercises(gate, prod, item),
+            _ -> (3u64)
+        }
+    }
+
+    machine run_exercises(gate: @|kernel|::Gate, prod: |peer|::Peer, cons: |peer|::Peer) -> u64
+    reaches none blocks? terminates? {
+        mutable producer: |peer|::Peer = prod;
+        mutable consumer: |peer|::Peer = cons;
+        let p_ok: bool = blocks? |private|::exercise(gate, @producer);
+        let s_ok: bool = blocks? |sharing|::exercise(gate, @mutable producer, @mutable consumer);
+        let f_ok: bool = blocks? |faults|::exercise(gate, @mutable producer, @mutable consumer);
+        transition p_ok && s_ok && f_ok {
+            true -> blocks? final_live_cancel(gate, @producer, @consumer),
+            _ -> (4u64)
+        }
+    }
+
+    // Parent exit cancels two live children, including an accepted buffer.
+    machine final_live_cancel(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        consumer: @|peer|::Peer
+    ) -> u64
+    reaches none blocks? {
+        let h_r: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ALLOCATE, 4u64, 0u64);
+        transition h_r {
+            |peer|::Reply::Ok { value } -> blocks? seal_map_and_report(gate, producer, consumer, value),
+            _ -> (5u64)
+        }
+    }
+
+    machine seal_map_and_report(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        consumer: @|peer|::Peer,
+        handle: u64
+    ) -> u64
+    reaches none blocks? {
+        let sealed: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_SEAL, handle, 0u64);
+        let mapped: bool = blocks? |peer|::ok_void(gate, consumer, |abi|::MEMORY_MAP, handle, 0u64);
+        transition sealed && mapped {
+            true -> report(gate),
+            _ -> (6u64)
+        }
+    }
+
+    machine report(gate: @|kernel|::Gate) -> u64 reaches none {
+        let msg: [u8; 55] = "Cathedral: page budgets leases faults and reuse passed\n";
+        transition |peer|::write_marker(gate, @msg[..]) {
+            true -> (0u64),
+            _ -> (7u64)
+        }
+    }
+}

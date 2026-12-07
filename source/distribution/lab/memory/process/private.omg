@@ -1,0 +1,250 @@
+// Private allocation bounds, handle non-reuse, address-slot reuse, and copyout.
+// Matches source-rs/distribution/lab/memory/supervisor/private.rs.
+use {kernel_contracts}/memory.omg as kmem;
+use {kernel_contracts}/user.omg as abi;
+use {runtime}/kernel.omg;
+use peer.omg;
+use worker.omg;
+
+const MAX_U64: u64 = 0xffffffffffffffffu64;
+const PATTERN_A5: u64 = 0xa5a5a5a5a5a5a5a5u64;
+
+public machine exercise(gate: @|kernel|::Gate, producer: @|peer|::Peer) -> bool
+reaches none blocks? terminates? {
+    let bad0: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_ALLOCATE, 0u64, 0u64, |abi|::INVALID_ARGUMENT);
+    let bad1: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_ALLOCATE, |kmem|::MAX_PAGES + 1u64, 0u64, |abi|::INVALID_ARGUMENT);
+    let bad2: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_ALLOCATE, MAX_U64, 0u64, |abi|::INVALID_ARGUMENT);
+    let rel0: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_RELEASE, 0u64, 0u64, |abi|::BAD_HANDLE);
+    transition bad0 && bad1 && bad2 && rel0 {
+        true -> blocks? reuse_loop(gate, producer, 0u64, 0u64, 0u64),
+        _ -> (false)
+    }
+
+    machine reuse_loop(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        round: u64,
+        previous: u64,
+        previous_address: u64
+    ) -> bool
+    requires round <= 16u64
+    reaches none blocks? terminates? {
+        transition round < 16u64 {
+            true -> blocks? reuse_step(gate, producer, round, previous, previous_address),
+            _ -> blocks? out_of_order(gate, producer)
+        }
+    }
+
+    machine reuse_step(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        round: u64,
+        previous: u64,
+        previous_address: u64
+    ) -> bool
+    requires round < 16u64
+    reaches none blocks? terminates? {
+        let alloc: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ALLOCATE, 4u64, 0u64);
+        transition alloc {
+            |peer|::Reply::Ok { value } ->
+                blocks? check_alloc(gate, producer, round, previous, previous_address, value),
+            _ -> (false)
+        }
+    }
+
+    machine check_alloc(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        round: u64,
+        previous: u64,
+        previous_address: u64,
+        handle: u64
+    ) -> bool
+    requires round < 16u64
+    reaches none blocks? terminates? {
+        let addr_reply: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ADDRESS, handle, 0u64);
+        transition addr_reply {
+            |peer|::Reply::Ok { value } ->
+                blocks? check_previous(gate, producer, round, previous, previous_address, handle, value),
+            _ -> (false)
+        }
+    }
+
+    machine check_previous(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        round: u64,
+        previous: u64,
+        previous_address: u64,
+        handle: u64,
+        addr: u64
+    ) -> bool
+    requires round < 16u64
+    reaches none blocks? terminates? {
+        transition {
+            handle == previous -> (false),
+            previous == 0u64 -> blocks? exercise_handle(gate, producer, round, handle, addr),
+            addr == previous_address -> blocks? check_stale_release(gate, producer, round, previous, handle, addr),
+            _ -> (false)
+        }
+    }
+
+    machine check_stale_release(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        round: u64,
+        previous: u64,
+        handle: u64,
+        addr: u64
+    ) -> bool
+    requires round < 16u64
+    reaches none blocks? terminates? {
+        let stale: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_RELEASE, previous, 0u64, |abi|::BAD_HANDLE);
+        transition stale {
+            true -> blocks? exercise_handle(gate, producer, round, handle, addr),
+            _ -> (false)
+        }
+    }
+
+    machine exercise_handle(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        round: u64,
+        handle: u64,
+        addr: u64
+    ) -> bool
+    requires round < 16u64
+    reaches none blocks? terminates? {
+        let pages_ok: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_PAGES, handle, 0u64, 4u64);
+        let zeroed: bool = blocks? |peer|::ok_void(gate, producer, |worker|::CHECK, handle, 0u64);
+        let filled: bool = blocks? |peer|::ok_void(gate, producer, |worker|::FILL, handle, 0x5au64);
+        let checked: bool = blocks? |peer|::ok_void(gate, producer, |worker|::CHECK, handle, 0x5au64);
+        let oom: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_ALLOCATE, 1u64, 0u64, |abi|::NO_MEMORY);
+        let bad_seal: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_SEAL, handle, MAX_U64, |abi|::BAD_HANDLE);
+        let sup_addr: u64 = |kernel|::Kernel::memory_address(gate, handle);
+        let sup_accept: u64 = blocks? |kernel|::Kernel::legacy_shared_accept(gate, handle, 0u64);
+        let released: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_RELEASE, handle, 0u64);
+        let gone: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_ADDRESS, handle, 0u64, |abi|::BAD_HANDLE);
+        transition pages_ok && zeroed && filled && checked && oom && bad_seal
+            && sup_addr == |abi|::BAD_HANDLE && sup_accept == |abi|::BAD_HANDLE
+            && released && gone {
+            true -> blocks? reuse_loop(gate, producer, round + 1u64, handle, addr),
+            _ -> (false)
+        }
+    }
+
+    // Several leaves are removed out of insertion order; copied-pointer ledger
+    // permissions must remain attached to the correct surviving virtual pages.
+    machine out_of_order(gate: @|kernel|::Gate, producer: @|peer|::Peer) -> bool
+    reaches none blocks? terminates? {
+        let r_one: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ALLOCATE, 1u64, 0u64);
+        let r_two: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ALLOCATE, 2u64, 0u64);
+        transition r_one {
+            |peer|::Reply::Ok { value } -> blocks? out_of_order_two(gate, producer, value, r_two),
+            _ -> (false)
+        }
+    }
+
+    machine out_of_order_two(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        one: u64,
+        r_two: |peer|::Reply
+    ) -> bool
+    reaches none blocks? terminates? {
+        transition r_two {
+            |peer|::Reply::Ok { value } -> blocks? check_surviving(gate, producer, one, value),
+            _ -> (false)
+        }
+    }
+
+    machine check_surviving(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        one: u64,
+        two: u64
+    ) -> bool
+    reaches none blocks? terminates? {
+        let filled: bool = blocks? |peer|::ok_void(gate, producer, |worker|::FILL, two, 17u64);
+        let rel_one: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_RELEASE, one, 0u64);
+        let checked: bool = blocks? |peer|::ok_void(gate, producer, |worker|::CHECK, two, 17u64);
+        let addr_reply: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ADDRESS, two, 0u64);
+        transition filled && rel_one && checked {
+            true -> blocks? start_copyout(gate, producer, two, addr_reply),
+            _ -> (false)
+        }
+    }
+
+    machine start_copyout(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        two: u64,
+        addr_reply: |peer|::Reply
+    ) -> bool
+    reaches none blocks? terminates? {
+        transition addr_reply {
+            |peer|::Reply::Ok { value } -> blocks? send_copyout(gate, producer, two, value),
+            _ -> (false)
+        }
+    }
+
+    machine send_copyout(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        two: u64,
+        addr: u64
+    ) -> bool
+    reaches none blocks? terminates? {
+        let sent_cmd: bool = |peer|::send(gate, producer, |worker|::COPYOUT, addr, 0u64);
+        transition sent_cmd {
+            true -> blocks? pump_payload(gate, producer, two),
+            _ -> (false)
+        }
+    }
+
+    machine pump_payload(gate: @|kernel|::Gate, producer: @|peer|::Peer, two: u64) -> bool
+    reaches none blocks? terminates? {
+        mutable payload: [u64; 8];
+        payload[0u64] = PATTERN_A5;
+        payload[1u64] = PATTERN_A5;
+        payload[2u64] = PATTERN_A5;
+        payload[3u64] = PATTERN_A5;
+        payload[4u64] = PATTERN_A5;
+        payload[5u64] = PATTERN_A5;
+        payload[6u64] = PATTERN_A5;
+        payload[7u64] = PATTERN_A5;
+        let sent: u64 = |kernel|::Kernel::send(gate, producer.sender, @payload, 64u64);
+        transition {
+            sent == 64u64 -> blocks? finish_copyout(gate, producer, two),
+            sent == |abi|::WOULD_BLOCK -> blocks? yield_and_retry(gate, producer, two),
+            _ -> (false)
+        }
+    }
+
+    machine yield_and_retry(gate: @|kernel|::Gate, producer: @|peer|::Peer, two: u64) -> bool
+    reaches none blocks? terminates? {
+        _ = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? pump_payload(gate, producer, two)
+    }
+
+    machine finish_copyout(gate: @|kernel|::Gate, producer: @|peer|::Peer, two: u64) -> bool
+    reaches none blocks? {
+        let reply: |peer|::Reply = blocks? |peer|::receive(gate, producer);
+        transition reply {
+            |peer|::Reply::Ok { value } -> blocks? check_head_and_release(gate, producer, two, value),
+            _ -> (false)
+        }
+    }
+
+    machine check_head_and_release(
+        gate: @|kernel|::Gate,
+        producer: @|peer|::Peer,
+        two: u64,
+        received: u64
+    ) -> bool
+    reaches none blocks? {
+        let head_ok: bool = blocks? |peer|::ok_void(gate, producer, |worker|::CHECK_HEAD, two, 0xa5u64);
+        let rel_two: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_RELEASE, two, 0u64);
+        received == 64u64 && head_ok && rel_two
+    }
+}

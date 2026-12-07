@@ -248,6 +248,31 @@ public GateHighX64Layout satisfies |layout|::FixedLayout<GateHighFields> {
     }
 }
 
+public data GateExtra = |layout|::LayoutStorage<GateExtraFields, GateExtraX64Layout>;
+
+public data GateExtraFields {
+    memory_allocate_raw: address;
+    memory_address: address;
+    memory_raw_fill: address;
+    memory_raw_check: address;
+    memory_fault_probe: address;
+    memory_copyout_probe: address;
+}
+
+public GateExtraX64Layout satisfies |layout|::FixedLayout<GateExtraFields> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none {
+        mutable fields: [|layout|::FieldEntry; 64];
+        fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        fields[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 16 } };
+        fields[3] = |layout|::FieldEntry { key: schema.fields[3].key, representation: |layout|::FieldPlan::At { offset: 24 } };
+        fields[4] = |layout|::FieldEntry { key: schema.fields[4].key, representation: |layout|::FieldPlan::At { offset: 32 } };
+        fields[5] = |layout|::FieldEntry { key: schema.fields[5].key, representation: |layout|::FieldPlan::At { offset: 40 } };
+        |layout|::LayoutPlan { entries: fields, entry_count: 6, size_fixed: 48, size_is_dynamic: false, align: 8 }
+    }
+}
+
 public domain GateLowFields::KernelIssued access GateLowIssuance;
 GateLowIssuance satisfies |layout|::AccessPolicy {
     machine plan(schema: |reflection|::TypeSchema) -> |layout|::AccessPlan reaches none {
@@ -262,11 +287,19 @@ GateHighIssuance satisfies |layout|::AccessPolicy {
     }
 }
 
+public domain GateExtraFields::KernelIssued access GateExtraIssuance;
+GateExtraIssuance satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflection|::TypeSchema) -> |layout|::AccessPlan reaches none {
+        |policy|::new_plan(@schema, |layout|::Issuance::Only { routes: [] })
+    }
+}
+
 public data Gate = |layout|::LayoutStorage<GateFields, GateX64Layout>;
 
 public data GateFields {
     low: GateLow in GateLowFields::KernelIssued;
     high: GateHigh in GateHighFields::KernelIssued;
+    extra: GateExtra in GateExtraFields::KernelIssued;
 }
 
 public GateX64Layout satisfies |layout|::FixedLayout<GateFields> {
@@ -275,7 +308,8 @@ public GateX64Layout satisfies |layout|::FixedLayout<GateFields> {
         mutable fields: [|layout|::FieldEntry; 64];
         fields[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
         fields[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 248 } };
-        |layout|::LayoutPlan { entries: fields, entry_count: 2, size_fixed: 760, size_is_dynamic: false, align: 8 }
+        fields[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 760 } };
+        |layout|::LayoutPlan { entries: fields, entry_count: 3, size_fixed: 808, size_is_dynamic: false, align: 8 }
     }
 }
 
@@ -380,6 +414,15 @@ boundary trait KernelHigh: |calling|::Calling<|gate_calling|::GateCalling> {
     machine ipc_probe(gate: @GateHigh in GateHighFields::KernelIssued, op: u64, handle: u64, mode: u64) -> u64 requires op <= 3u64 reaches none blocks?;
 }
 
+boundary trait KernelExtra: |calling|::Calling<|gate_calling|::GateCalling> {
+    machine memory_allocate_raw(gate: @GateExtra in GateExtraFields::KernelIssued, pages: u64) -> u64 reaches none blocks?;
+    machine memory_address(gate: @GateExtra in GateExtraFields::KernelIssued, handle: u64) -> u64 reaches none;
+    machine memory_raw_fill(gate: @GateExtra in GateExtraFields::KernelIssued, handle: u64, byte_val: u64, head_only: u64) -> u64 requires head_only <= 1u64 reaches none;
+    machine memory_raw_check(gate: @GateExtra in GateExtraFields::KernelIssued, handle: u64, byte_val: u64, head_only: u64) -> u64 requires head_only <= 1u64 reaches none;
+    machine memory_fault_probe(gate: @GateExtra in GateExtraFields::KernelIssued, addr: u64, mode: u64) -> u64 reaches none;
+    machine memory_copyout_probe(gate: @GateExtra in GateExtraFields::KernelIssued, handle: u64, addr: u64) -> u64 reaches none blocks?;
+}
+
 public boundary trait Kernel {
     machine yield_now(gate: @Gate) -> u64 reaches none blocks?;
     machine environment(gate: @Gate, buffer: @mutable [u64; 8]) -> u64 reaches none;
@@ -476,6 +519,12 @@ public boundary trait Kernel {
     machine ipc_revoke(gate: @Gate, handle: u64) -> u64 reaches none;
     machine ipc_receive_until(gate: @Gate, handle: u64, buffer: @mutable [u64; 8], deadline: u64) -> u64 reaches none blocks?;
     machine ipc_probe(gate: @Gate, op: u64, handle: u64, mode: u64) -> u64 requires op <= 3u64 reaches none blocks?;
+    machine memory_allocate_raw(gate: @Gate, pages: u64) -> u64 reaches none blocks?;
+    machine memory_address(gate: @Gate, handle: u64) -> u64 reaches none;
+    machine memory_raw_fill(gate: @Gate, handle: u64, byte_val: u64, head_only: u64) -> u64 requires head_only <= 1u64 reaches none;
+    machine memory_raw_check(gate: @Gate, handle: u64, byte_val: u64, head_only: u64) -> u64 requires head_only <= 1u64 reaches none;
+    machine memory_fault_probe(gate: @Gate, addr: u64, mode: u64) -> u64 reaches none;
+    machine memory_copyout_probe(gate: @Gate, handle: u64, addr: u64) -> u64 reaches none blocks?;
 }
 
 
@@ -764,5 +813,23 @@ public NativeKernel satisfies Kernel {
     }
     machine ipc_probe(gate: @Gate, op: u64, handle: u64, mode: u64) -> u64 requires op <= 3u64 reaches none blocks? {
         blocks? KernelHigh::ipc_probe(@gate.high, op, handle, mode)
+    }
+    machine memory_allocate_raw(gate: @Gate, pages: u64) -> u64 reaches none blocks? {
+        blocks? KernelExtra::memory_allocate_raw(@gate.extra, pages)
+    }
+    machine memory_address(gate: @Gate, handle: u64) -> u64 reaches none {
+        KernelExtra::memory_address(@gate.extra, handle)
+    }
+    machine memory_raw_fill(gate: @Gate, handle: u64, byte_val: u64, head_only: u64) -> u64 requires head_only <= 1u64 reaches none {
+        KernelExtra::memory_raw_fill(@gate.extra, handle, byte_val, head_only)
+    }
+    machine memory_raw_check(gate: @Gate, handle: u64, byte_val: u64, head_only: u64) -> u64 requires head_only <= 1u64 reaches none {
+        KernelExtra::memory_raw_check(@gate.extra, handle, byte_val, head_only)
+    }
+    machine memory_fault_probe(gate: @Gate, addr: u64, mode: u64) -> u64 reaches none {
+        KernelExtra::memory_fault_probe(@gate.extra, addr, mode)
+    }
+    machine memory_copyout_probe(gate: @Gate, handle: u64, addr: u64) -> u64 reaches none blocks? {
+        blocks? KernelExtra::memory_copyout_probe(@gate.extra, handle, addr)
     }
 }

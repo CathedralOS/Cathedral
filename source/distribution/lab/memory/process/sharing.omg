@@ -1,0 +1,507 @@
+// Shared read-only leases, persistent physical funding, and peer replacement.
+// Matches source-rs/distribution/lab/memory/supervisor/sharing.rs.
+use {kernel_contracts}/user.omg as abi;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use peer.omg;
+use worker.omg;
+
+machine offer(gate: @|kernel|::Gate, producer: @|peer|::Peer) -> |peer|::Reply
+reaches none blocks? {
+    let alloc: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ALLOCATE, 4u64, 0u64);
+    transition alloc {
+        |peer|::Reply::Ok { value } -> blocks? seal_offer(gate, producer, value),
+        _ -> (|peer|::Reply::Failed)
+    }
+
+    machine seal_offer(gate: @|kernel|::Gate, producer: @|peer|::Peer, handle: u64) -> |peer|::Reply
+    reaches none blocks? {
+        let filled: bool = blocks? |peer|::ok_void(gate, producer, |worker|::FILL, handle, 42u64);
+        let sealed: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_SEAL, handle, 0u64);
+        let busy: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_RELEASE, handle, 0u64, |abi|::BUSY);
+        transition filled && sealed && busy {
+            true -> (|peer|::Reply::Ok { value: handle }),
+            _ -> (|peer|::Reply::Failed)
+        }
+    }
+}
+
+public machine exercise(
+    gate: @|kernel|::Gate,
+    producer: @mutable |peer|::Peer,
+    consumer: @mutable |peer|::Peer
+) -> bool
+reaches none blocks? terminates? {
+    let base_r: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::PHYSICAL_BUDGET, 1u64, 0u64);
+    let rbase_r: |peer|::Reply = blocks? |peer|::ok(gate, consumer, |abi|::PHYSICAL_BUDGET, 1u64, 0u64);
+    transition base_r {
+        |peer|::Reply::Ok { value } ->
+            blocks? check_baselines(gate, producer, consumer, value, rbase_r),
+        _ -> (false)
+    }
+
+    machine check_baselines(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        rbase_r: |peer|::Reply
+    ) -> bool
+    reaches none blocks? terminates? {
+        transition rbase_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? guard_baseline(gate, producer, consumer, baseline, value),
+            _ -> (false)
+        }
+    }
+
+    machine guard_baseline(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reader_baseline: u64
+    ) -> bool
+    reaches none blocks? terminates? {
+        transition baseline < |kernel|::ERROR_BASE {
+            true -> blocks? basic_lease(gate, producer, consumer, baseline, reader_baseline),
+            _ -> (false)
+        }
+    }
+
+    machine basic_lease(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reader_baseline: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE
+    reaches none blocks? terminates? {
+        let offer_r: |peer|::Reply = blocks? offer(gate, producer);
+        transition offer_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? accept_lease(gate, producer, consumer, baseline, reader_baseline, value),
+            _ -> (false)
+        }
+    }
+
+    machine accept_lease(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reader_baseline: u64,
+        handle: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE
+    reaches none blocks? terminates? {
+        let charged_ok: bool = blocks? |peer|::expect(gate, producer, |abi|::PHYSICAL_BUDGET, 1u64, 0u64, baseline + 4u64);
+        let foreign_addr: bool = blocks? |peer|::expect(gate, consumer, |abi|::MEMORY_ADDRESS, handle, 0u64, |abi|::BAD_HANDLE);
+        let reader_r: |peer|::Reply = blocks? |peer|::ok(gate, consumer, |abi|::MEMORY_MAP, handle, 0u64);
+        transition charged_ok && foreign_addr {
+            true -> blocks? verify_lease(gate, producer, consumer, baseline, reader_baseline, handle, reader_r),
+            _ -> (false)
+        }
+    }
+
+    machine verify_lease(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reader_baseline: u64,
+        handle: u64,
+        reader_r: |peer|::Reply
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE
+    reaches none blocks? terminates? {
+        transition reader_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? verify_lease_addr(gate, producer, consumer, baseline, reader_baseline, handle, value),
+            _ -> (false)
+        }
+    }
+
+    machine verify_lease_addr(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reader_baseline: u64,
+        handle: u64,
+        reader: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE
+    reaches none blocks? terminates? {
+        let addr_r: |peer|::Reply = blocks? |peer|::ok(gate, consumer, |abi|::MEMORY_ADDRESS, reader, 0u64);
+        transition addr_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? verify_lease_checks(gate, producer, consumer, baseline, reader_baseline, handle, reader, value),
+            _ -> (false)
+        }
+    }
+
+    machine verify_lease_checks(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reader_baseline: u64,
+        handle: u64,
+        reader: u64,
+        addr: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE
+    reaches none blocks? terminates? {
+        let reader_budget: bool = blocks? |peer|::expect(gate, consumer, |abi|::PHYSICAL_BUDGET, 1u64, 0u64, reader_baseline);
+        let dup_map: bool = blocks? |peer|::expect(gate, consumer, |abi|::MEMORY_MAP, handle, 0u64, |abi|::BUSY);
+        let no_alloc: bool = blocks? |peer|::expect(gate, consumer, |abi|::MEMORY_ALLOCATE, 1u64, 0u64, |abi|::DENIED);
+        let data_ok: bool = blocks? |peer|::ok_void(gate, consumer, |worker|::CHECK, reader, 42u64);
+        let bad_c_copy: bool = blocks? |peer|::expect(gate, consumer, |worker|::COPYOUT, addr, 0u64, |abi|::BAD_ADDRESS);
+        let bad_p_copy: bool = blocks? |peer|::expect(gate, producer, |worker|::COPYOUT, addr, 0u64, |abi|::BAD_ADDRESS);
+        let rel_reader: bool = blocks? |peer|::ok_void(gate, consumer, |abi|::MEMORY_RELEASE, reader, 0u64);
+        let remap_after_r: bool = blocks? |peer|::expect(gate, consumer, |abi|::MEMORY_MAP, handle, 0u64, |abi|::BAD_HANDLE);
+        let rel_owner: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_RELEASE, handle, 0u64);
+        let remap_after_o: bool = blocks? |peer|::expect(gate, consumer, |abi|::MEMORY_MAP, handle, 0u64, |abi|::BAD_HANDLE);
+        transition reader_budget && dup_map && no_alloc && data_ok && bad_c_copy && bad_p_copy
+            && rel_reader && remap_after_r && rel_owner && remap_after_o {
+            true -> blocks? replacement_loop(gate, producer, consumer, baseline, 0u64),
+            _ -> (false)
+        }
+    }
+
+    // An accepted read lease survives producer replacement, but does not confer
+    // any authority over that replacement. Backing still charges the persistent
+    // producer account; restart cannot mint fresh capacity while a reader pins it.
+    machine replacement_loop(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        round: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE && round <= 8u64
+    reaches none blocks? terminates? {
+        transition round < 8u64 {
+            true -> blocks? replacement_step(gate, producer, consumer, baseline, round),
+            _ -> blocks? pinned_idle_funding(gate, producer, consumer, baseline)
+        }
+    }
+
+    machine replacement_step(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        round: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE && round < 8u64
+    reaches none blocks? terminates? {
+        let old_r: |peer|::Reply = blocks? offer(gate, producer);
+        transition old_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? replacement_accept_old(gate, producer, consumer, baseline, round, value),
+            _ -> (false)
+        }
+    }
+
+    machine replacement_accept_old(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        round: u64,
+        old: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE && round < 8u64
+    reaches none blocks? terminates? {
+        let reader_r: |peer|::Reply = blocks? |peer|::ok(gate, consumer, |abi|::MEMORY_MAP, old, 0u64);
+        transition reader_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? replacement_after_restart(gate, producer, consumer, baseline, round, old, value),
+            _ -> (false)
+        }
+    }
+
+    machine replacement_after_restart(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        round: u64,
+        old: u64,
+        old_reader: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE && round < 8u64
+    reaches none blocks? terminates? {
+        let restarted: bool = blocks? |peer|::restart(gate, producer);
+        let still_charged: bool = blocks? |peer|::expect(gate, producer, |abi|::PHYSICAL_BUDGET, 1u64, 0u64, baseline + 4u64);
+        let reader_intact: bool = blocks? |peer|::ok_void(gate, consumer, |worker|::CHECK, old_reader, 42u64);
+        let no_old_handle: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_ADDRESS, old, 0u64, |abi|::BAD_HANDLE);
+        let still_oom: bool = blocks? |peer|::expect(gate, producer, |abi|::MEMORY_ALLOCATE, 1u64, 0u64, |abi|::NO_MEMORY);
+        let rel_old: bool = blocks? |peer|::ok_void(gate, consumer, |abi|::MEMORY_RELEASE, old_reader, 0u64);
+        let refunded: bool = blocks? |peer|::expect(gate, producer, |abi|::PHYSICAL_BUDGET, 1u64, 0u64, baseline);
+        let sup_bad: u64 = |kernel|::Kernel::memory_address(gate, old);
+        transition restarted && still_charged && reader_intact && no_old_handle
+            && still_oom && rel_old && refunded && sup_bad == |abi|::BAD_HANDLE {
+            true -> blocks? replacement_new_offer(gate, producer, consumer, baseline, round),
+            _ -> (false)
+        }
+    }
+
+    machine replacement_new_offer(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        round: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE && round < 8u64
+    reaches none blocks? terminates? {
+        let new_r: |peer|::Reply = blocks? offer(gate, producer);
+        transition new_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? replacement_accept_new(gate, producer, consumer, baseline, round, value),
+            _ -> (false)
+        }
+    }
+
+    machine replacement_accept_new(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        round: u64,
+        new_h: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE && round < 8u64
+    reaches none blocks? terminates? {
+        let reader_r: |peer|::Reply = blocks? |peer|::ok(gate, consumer, |abi|::MEMORY_MAP, new_h, 0u64);
+        transition reader_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? replacement_consumer_restart(gate, producer, consumer, baseline, round, new_h, value),
+            _ -> (false)
+        }
+    }
+
+    machine replacement_consumer_restart(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        round: u64,
+        new_h: u64,
+        new_reader: u64
+    ) -> bool
+    requires baseline < |kernel|::ERROR_BASE && round < 8u64
+    reaches none blocks? terminates? {
+        let checked: bool = blocks? |peer|::ok_void(gate, consumer, |worker|::CHECK, new_reader, 42u64);
+        let restarted: bool = blocks? |peer|::restart(gate, consumer);
+        let stale_map: bool = blocks? |peer|::expect(gate, consumer, |abi|::MEMORY_MAP, new_h, 0u64, |abi|::BAD_HANDLE);
+        let rel_new: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_RELEASE, new_h, 0u64);
+        transition checked && restarted && stale_map && rel_new {
+            true -> blocks? replacement_loop(gate, producer, consumer, baseline, round + 1u64),
+            _ -> (false)
+        }
+    }
+
+    // A surviving reader also pins physical funding while the producer is idle.
+    machine pinned_idle_funding(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64
+    ) -> bool
+    reaches none blocks? {
+        let res_r: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::PHYSICAL_BUDGET, 0u64, 0u64);
+        transition res_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? pinned_offer(gate, producer, consumer, baseline, value),
+            _ -> (false)
+        }
+    }
+
+    machine pinned_offer(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reserved: u64
+    ) -> bool
+    reaches none blocks? {
+        let held_r: |peer|::Reply = blocks? offer(gate, producer);
+        transition held_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? pinned_accept(gate, producer, consumer, baseline, reserved, value),
+            _ -> (false)
+        }
+    }
+
+    machine pinned_accept(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reserved: u64,
+        held: u64
+    ) -> bool
+    reaches none blocks? {
+        let reader_r: |peer|::Reply = blocks? |peer|::ok(gate, consumer, |abi|::MEMORY_MAP, held, 0u64);
+        transition reader_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? pinned_cancel(gate, producer, consumer, baseline, reserved, value),
+            _ -> (false)
+        }
+    }
+
+    machine pinned_cancel(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reserved: u64,
+        held_reader: u64
+    ) -> bool
+    reaches none blocks? {
+        let cancelled: u64 = blocks? |kernel|::Kernel::task_cancel(gate, producer.child);
+        let exit: |task|::Exit = blocks? |task|::wait(gate, producer.child);
+        let launch: u64 = |kernel|::Kernel::launch_at(gate, producer.index);
+        transition |peer|::is_ok(cancelled) && |peer|::is_ok(launch) {
+            true -> blocks? pinned_check_exit(gate, producer, consumer, baseline, reserved, held_reader, launch, exit),
+            _ -> (false)
+        }
+    }
+
+    machine pinned_check_exit(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reserved: u64,
+        held_reader: u64,
+        launch: u64,
+        exit: |task|::Exit
+    ) -> bool
+    reaches none blocks? {
+        transition exit {
+            |task|::Exit::Cancelled ->
+                blocks? pinned_assign(gate, producer, consumer, baseline, reserved, held_reader, launch),
+            _ -> (false)
+        }
+    }
+
+    machine pinned_assign(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        reserved: u64,
+        held_reader: u64,
+        launch: u64
+    ) -> bool
+    reaches none blocks? {
+        let busy_zero: u64 = |kernel|::Kernel::physical_assign(gate, launch, 0u64);
+        let checked: bool = blocks? |peer|::ok_void(gate, consumer, |worker|::CHECK, held_reader, 42u64);
+        let rel_held: bool = blocks? |peer|::ok_void(gate, consumer, |abi|::MEMORY_RELEASE, held_reader, 0u64);
+        let set_zero: u64 = |kernel|::Kernel::physical_assign(gate, launch, 0u64);
+        let spawn_oom: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, 0u64);
+        let restored: u64 = |kernel|::Kernel::physical_assign(gate, launch, reserved);
+        transition busy_zero == |abi|::BUSY && checked && rel_held
+            && |peer|::is_ok(set_zero) && spawn_oom == |abi|::NO_MEMORY && |peer|::is_ok(restored) {
+            true -> blocks? pinned_respawn(gate, producer, consumer, baseline),
+            _ -> (false)
+        }
+    }
+
+    machine pinned_respawn(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64
+    ) -> bool
+    reaches none blocks? {
+        let spawned: |peer|::Spawned = blocks? |peer|::spawn(gate, producer.index);
+        transition spawned {
+            |peer|::Spawned::Ok { item } ->
+                blocks? abandoned_and_cancelled(gate, producer, consumer, baseline, item),
+            _ -> (false)
+        }
+    }
+
+    machine abandoned_and_cancelled(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        baseline: u64,
+        next: |peer|::Peer
+    ) -> bool
+    reaches none blocks? {
+        producer.child = next.child;
+        producer.sender = next.sender;
+        producer.receiver = next.receiver;
+        let base_ok: bool = blocks? |peer|::expect(gate, producer, |abi|::PHYSICAL_BUDGET, 1u64, 0u64, baseline);
+        let abandoned_r: |peer|::Reply = blocks? offer(gate, producer);
+        transition base_ok {
+            true -> blocks? check_abandoned(gate, producer, consumer, abandoned_r),
+            _ -> (false)
+        }
+    }
+
+    machine check_abandoned(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        abandoned_r: |peer|::Reply
+    ) -> bool
+    reaches none blocks? {
+        transition abandoned_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? do_abandoned(gate, producer, consumer, value),
+            _ -> (false)
+        }
+    }
+
+    machine do_abandoned(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        abandoned: u64
+    ) -> bool
+    reaches none blocks? {
+        let restarted: bool = blocks? |peer|::restart(gate, producer);
+        let gone: bool = blocks? |peer|::expect(gate, consumer, |abi|::MEMORY_MAP, abandoned, 0u64, |abi|::BAD_HANDLE);
+        let cancelled_r: |peer|::Reply = blocks? offer(gate, producer);
+        transition restarted && gone {
+            true -> blocks? check_cancelled(gate, producer, consumer, cancelled_r),
+            _ -> (false)
+        }
+    }
+
+    machine check_cancelled(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        cancelled_r: |peer|::Reply
+    ) -> bool
+    reaches none blocks? {
+        transition cancelled_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? do_cancelled(gate, producer, consumer, value),
+            _ -> (false)
+        }
+    }
+
+    machine do_cancelled(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        cancelled: u64
+    ) -> bool
+    reaches none blocks? {
+        let restarted: bool = blocks? |peer|::restart(gate, consumer);
+        let gone: bool = blocks? |peer|::expect(gate, consumer, |abi|::MEMORY_MAP, cancelled, 0u64, |abi|::BAD_HANDLE);
+        let rel: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_RELEASE, cancelled, 0u64);
+        restarted && gone && rel
+    }
+}

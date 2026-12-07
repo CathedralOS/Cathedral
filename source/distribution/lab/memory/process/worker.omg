@@ -1,0 +1,132 @@
+// Raw ABI probes intentionally bypass runtime ownership to test kernel enforcement.
+// Matches source-rs/distribution/lab/memory/worker.rs.
+use {kernel_contracts}/user.omg as abi;
+use {runtime}/kernel.omg;
+
+public const FILL: u64 = 100u64;
+public const CHECK: u64 = 101u64;
+public const FAULT: u64 = 102u64;
+public const COPYOUT: u64 = 103u64;
+public const CHECK_HEAD: u64 = 104u64;
+
+public machine run(gate: @|kernel|::Gate) -> u64
+reaches none blocks? terminates? {
+    let input: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let output: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition input < |kernel|::ERROR_BASE && output < |kernel|::ERROR_BASE {
+        true -> blocks? serve(gate, input, output),
+        _ -> (1u64)
+    }
+
+    machine serve(gate: @|kernel|::Gate, input: u64, output: u64) -> u64
+    reaches none blocks? terminates? {
+        mutable bytes: [u64; 8];
+        let length: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable bytes);
+        transition length == 24u64 {
+            true -> blocks? reply(gate, input, output, bytes[0u64], bytes[1u64], bytes[2u64]),
+            _ -> (2u64)
+        }
+    }
+
+    machine reply(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64,
+        op: u64,
+        first: u64,
+        second: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let result: u64 = blocks? dispatch(gate, op, first, second);
+        mutable out: [u64; 8];
+        out[0u64] = result;
+        let sent: u64 = |kernel|::Kernel::send(gate, output, @out, 8u64);
+        transition sent == 8u64 {
+            true -> blocks? serve(gate, input, output),
+            _ -> (3u64)
+        }
+    }
+
+    machine dispatch(gate: @|kernel|::Gate, op: u64, first: u64, second: u64) -> u64
+    reaches none blocks? {
+        transition {
+            op == |abi|::PHYSICAL_BUDGET -> do_physical_budget(gate, first),
+            op == |abi|::MEMORY_ALLOCATE -> blocks? |kernel|::Kernel::memory_allocate_raw(gate, first),
+            op == |abi|::MEMORY_ADDRESS -> |kernel|::Kernel::memory_address(gate, first),
+            op == |abi|::MEMORY_PAGES -> |kernel|::Kernel::memory_pages(gate, first),
+            op == |abi|::MEMORY_MAP -> blocks? do_map(gate, first),
+            op == |abi|::MEMORY_SEAL -> blocks? do_seal(gate, first, second),
+            op == |abi|::MEMORY_RELEASE -> blocks? do_release(gate, first),
+            op == FILL -> |kernel|::Kernel::memory_raw_fill(gate, first, second, 0u64),
+            op == CHECK -> |kernel|::Kernel::memory_raw_check(gate, first, second, 0u64),
+            op == CHECK_HEAD -> |kernel|::Kernel::memory_raw_check(gate, first, second, 1u64),
+            op == FAULT -> |kernel|::Kernel::memory_fault_probe(gate, first, second),
+            op == COPYOUT -> blocks? do_copyout(gate, first),
+            _ -> (|abi|::UNKNOWN)
+        }
+    }
+
+    machine do_physical_budget(gate: @|kernel|::Gate, selector: u64) -> u64
+    reaches none {
+        mutable record: [u64; 8];
+        let status: u64 = |kernel|::Kernel::physical_budget(gate, @mutable record);
+        transition {
+            status >= |kernel|::ERROR_BASE -> (status),
+            selector == 0u64 -> (record[0u64]),
+            _ -> (record[1u64])
+        }
+    }
+
+    machine do_map(gate: @|kernel|::Gate, offer: u64) -> u64
+    reaches none blocks? {
+        let link: u64 = |kernel|::Kernel::link_handle(gate, 0u64);
+        transition link < |kernel|::ERROR_BASE {
+            true -> blocks? |kernel|::Kernel::legacy_shared_accept(gate, offer, link),
+            _ -> (link)
+        }
+    }
+
+    machine do_seal(gate: @|kernel|::Gate, handle: u64, link_override: u64) -> u64
+    reaches none blocks? {
+        transition link_override == 0u64 {
+            true -> blocks? seal_default(gate, handle),
+            _ -> blocks? seal_with(gate, handle, link_override)
+        }
+    }
+
+    machine seal_default(gate: @|kernel|::Gate, handle: u64) -> u64
+    reaches none blocks? {
+        let link: u64 = |kernel|::Kernel::link_handle(gate, 0u64);
+        transition link < |kernel|::ERROR_BASE {
+            true -> blocks? seal_with(gate, handle, link),
+            _ -> (link)
+        }
+    }
+
+    machine seal_with(gate: @|kernel|::Gate, handle: u64, link: u64) -> u64
+    reaches none blocks? {
+        let status: u64 = blocks? |kernel|::Kernel::legacy_shared_seal(gate, handle, link);
+        transition status < |kernel|::ERROR_BASE {
+            true -> (0u64),
+            _ -> (status)
+        }
+    }
+
+    machine do_release(gate: @|kernel|::Gate, handle: u64) -> u64
+    reaches none blocks? {
+        let status: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        transition status < |kernel|::ERROR_BASE {
+            true -> (0u64),
+            _ -> (status)
+        }
+    }
+
+    machine do_copyout(gate: @|kernel|::Gate, addr: u64) -> u64
+    reaches none blocks? {
+        let input: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        transition input < |kernel|::ERROR_BASE {
+            true -> blocks? |kernel|::Kernel::memory_copyout_probe(gate, input, addr),
+            _ -> (input)
+        }
+    }
+}
