@@ -1,0 +1,269 @@
+// Disposable peer lifecycle, RPC helpers, and fault-verification harness.
+// Matches Peer in source-rs/distribution/lab/memory/supervisor/supervisor.rs.
+use {omega}/language/core/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use worker.omg;
+
+public data Peer [copy] {
+    index: u64;
+    child: u64;
+    sender: u64;
+    receiver: u64;
+}
+
+public data Spawned [copy] {
+    case Ok(item: Peer);
+    case Failed;
+}
+
+public data Reply [copy] {
+    case Ok(value: u64);
+    case Failed;
+}
+
+public machine is_ok(value: u64) -> bool reaches none {
+    value < |kernel|::ERROR_BASE
+}
+
+public machine spawn(gate: @|kernel|::Gate, index: u64) -> Spawned
+reaches none blocks? {
+    let launch: u64 = |kernel|::Kernel::launch_at(gate, index);
+    let port: u64 = |kernel|::Kernel::task_port(gate, index);
+    transition is_ok(launch) && is_ok(port) {
+        true -> blocks? do_spawn(gate, index, launch, port),
+        _ -> (Spawned::Failed)
+    }
+
+    machine do_spawn(gate: @|kernel|::Gate, index: u64, launch: u64, port: u64) -> Spawned
+    reaches none blocks? {
+        let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch, 0u64);
+        let first: u64 = |kernel|::Kernel::task_connect(gate, port);
+        transition is_ok(child) && first < |kernel|::ERROR_BASE {
+            true -> open_pair(gate, index, child, first),
+            _ -> (Spawned::Failed)
+        }
+    }
+
+    machine open_pair(gate: @|kernel|::Gate, index: u64, child: u64, first: u64) -> Spawned
+    requires first < |kernel|::ERROR_BASE
+    reaches none {
+        let sender: u64 = |kernel|::Kernel::bootstrap(gate, first);
+        let receiver: u64 = |kernel|::Kernel::bootstrap(gate, first + 1u64);
+        transition is_ok(sender) && is_ok(receiver) {
+            true -> (Spawned::Ok {
+                item: Peer {
+                    index: index,
+                    child: child,
+                    sender: sender,
+                    receiver: receiver,
+                },
+            }),
+            _ -> (Spawned::Failed)
+        }
+    }
+}
+
+public machine send(gate: @|kernel|::Gate, peer: @Peer, op: u64, first: u64, second: u64) -> bool
+reaches none {
+    mutable bytes: [u64; 8];
+    bytes[0u64] = op;
+    bytes[1u64] = first;
+    bytes[2u64] = second;
+    |kernel|::Kernel::send(gate, peer.sender, @bytes, 24u64) == 24u64
+}
+
+public machine receive(gate: @|kernel|::Gate, peer: @Peer) -> Reply
+reaches none blocks? {
+    mutable bytes: [u64; 8];
+    let len: u64 = blocks? |kernel|::Kernel::receive(gate, peer.receiver, @mutable bytes);
+    transition len == 8u64 {
+        true -> (Reply::Ok { value: bytes[0u64] }),
+        _ -> (Reply::Failed)
+    }
+}
+
+public machine call(gate: @|kernel|::Gate, peer: @Peer, op: u64, first: u64, second: u64) -> Reply
+reaches none blocks? {
+    transition send(gate, peer, op, first, second) {
+        true -> blocks? receive(gate, peer),
+        _ -> (Reply::Failed)
+    }
+}
+
+public machine ok(gate: @|kernel|::Gate, peer: @Peer, op: u64, first: u64, second: u64) -> Reply
+reaches none blocks? {
+    let reply: Reply = blocks? call(gate, peer, op, first, second);
+    transition reply {
+        Reply::Ok { value } -> check_nonneg(value),
+        _ -> (Reply::Failed)
+    }
+
+    machine check_nonneg(value: u64) -> Reply reaches none {
+        transition value < |kernel|::ERROR_BASE {
+            true -> (Reply::Ok { value: value }),
+            _ -> (Reply::Failed)
+        }
+    }
+}
+
+public machine ok_void(gate: @|kernel|::Gate, peer: @Peer, op: u64, first: u64, second: u64) -> bool
+reaches none blocks? {
+    let reply: Reply = blocks? ok(gate, peer, op, first, second);
+    transition reply {
+        Reply::Ok { value } -> (true),
+        _ -> (false)
+    }
+}
+
+public machine expect(
+    gate: @|kernel|::Gate,
+    peer: @Peer,
+    op: u64,
+    first: u64,
+    second: u64,
+    expected: u64
+) -> bool
+reaches none blocks? {
+    let reply: Reply = blocks? call(gate, peer, op, first, second);
+    transition reply {
+        Reply::Ok { value } -> (value == expected),
+        _ -> (false)
+    }
+}
+
+public machine restart(gate: @|kernel|::Gate, peer: @mutable Peer) -> bool
+reaches none blocks? {
+    let cancelled: u64 = blocks? |kernel|::Kernel::task_cancel(gate, peer.child);
+    transition is_ok(cancelled) {
+        true -> blocks? wait_and_respawn(gate, peer),
+        _ -> (false)
+    }
+
+    machine wait_and_respawn(gate: @|kernel|::Gate, peer: @mutable Peer) -> bool
+    reaches none blocks? {
+        let exit: |task|::Exit = blocks? |task|::wait(gate, peer.child);
+        transition exit {
+            |task|::Exit::Cancelled -> blocks? respawn(gate, peer),
+            _ -> (false)
+        }
+    }
+
+    machine respawn(gate: @|kernel|::Gate, peer: @mutable Peer) -> bool
+    reaches none blocks? {
+        let spawned: Spawned = blocks? spawn(gate, peer.index);
+        transition spawned {
+            Spawned::Ok { item } -> apply(peer, item),
+            _ -> (false)
+        }
+    }
+
+    machine apply(peer: @mutable Peer, next: Peer) -> bool reaches none {
+        peer.child = next.child;
+        peer.sender = next.sender;
+        peer.receiver = next.receiver;
+        true
+    }
+}
+
+public machine fault(
+    gate: @|kernel|::Gate,
+    peer: @mutable Peer,
+    addr: u64,
+    operation: u64,
+    expected_error: u64
+) -> bool
+reaches none blocks? {
+    mutable bytes: [u64; 8];
+    bytes[0u64] = |worker|::FAULT;
+    bytes[1u64] = addr;
+    bytes[2u64] = operation;
+    let sent: u64 = |kernel|::Kernel::send(gate, peer.sender, @bytes, 24u64);
+    transition sent == 24u64 {
+        true -> blocks? wait_fault(gate, peer, addr, expected_error),
+        _ -> (false)
+    }
+
+    machine wait_fault(
+        gate: @|kernel|::Gate,
+        peer: @mutable Peer,
+        addr: u64,
+        expected_error: u64
+    ) -> bool
+    reaches none blocks? {
+        let exit: |task|::Exit = blocks? |task|::wait(gate, peer.child);
+        transition exit {
+            |task|::Exit::Fault { vector, error, address, instruction } ->
+                blocks? check_and_respawn(gate, peer, vector, error, address, addr, expected_error),
+            _ -> (false)
+        }
+    }
+
+    machine check_and_respawn(
+        gate: @|kernel|::Gate,
+        peer: @mutable Peer,
+        vector: u64,
+        actual: u64,
+        actual_address: u64,
+        expected_address: u64,
+        expected_error: u64
+    ) -> bool
+    reaches none blocks? {
+        transition vector == 14u64 && (actual & 31u64) == expected_error && actual_address == expected_address {
+            true -> blocks? respawn(gate, peer),
+            _ -> (false)
+        }
+    }
+
+    machine respawn(gate: @|kernel|::Gate, peer: @mutable Peer) -> bool
+    reaches none blocks? {
+        let spawned: Spawned = blocks? spawn(gate, peer.index);
+        transition spawned {
+            Spawned::Ok { item } -> apply(peer, item),
+            _ -> (false)
+        }
+    }
+
+    machine apply(peer: @mutable Peer, next: Peer) -> bool reaches none {
+        peer.child = next.child;
+        peer.sender = next.sender;
+        peer.receiver = next.receiver;
+        true
+    }
+}
+
+public machine write_marker(gate: @|kernel|::Gate, text: @[u8]) -> bool reaches none {
+    let n: u64 = text.length;
+    transition n <= 256u64 {
+        true -> emit(gate, text, n),
+        _ -> (false)
+    }
+
+    machine emit(gate: @|kernel|::Gate, text: @[u8], n: u64) -> bool
+    requires n <= 256u64 && n == text.length
+    reaches none {
+        mutable buf: [u8; 256];
+        copy_bytes(@mutable buf, text, n, 0u64);
+        is_ok(|kernel|::Kernel::write_bytes(gate, @buf, n))
+    }
+
+    machine copy_bytes(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
+    requires n <= 256u64 && n == src.length && i <= n
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        transition i < n {
+            true -> step(dst, src, n, i),
+            _ -> done()
+        }
+    }
+
+    machine step(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
+    requires n <= 256u64 && n == src.length && i < n
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        dst[i] = src[i];
+        copy_bytes(dst, src, n, i + 1u64)
+    }
+
+    machine done() reaches none {}
+}

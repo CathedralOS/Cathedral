@@ -1,0 +1,307 @@
+// Hardware page-fault enforcement for NX, guard pages, unmapped release, and RO leases.
+// Matches source-rs/distribution/lab/memory/supervisor/faults.rs.
+use {kernel_contracts}/user.omg as abi;
+use {runtime}/kernel.omg;
+use peer.omg;
+use worker.omg;
+
+public machine exercise(
+    gate: @|kernel|::Gate,
+    producer: @mutable |peer|::Peer,
+    consumer: @mutable |peer|::Peer
+) -> bool
+reaches none blocks? {
+    // Each case resumes a fresh incarnation and therefore also exercises full
+    // fault-time reclamation, stale offer retirement and reserved-table reuse.
+    let f0: bool = blocks? producer_page_fault(gate, producer, 2u64, 0u64, 21u64);
+    let f1: bool = blocks? producer_page_fault(gate, producer, 1u64, 4096u64, 6u64);
+    let f2: bool = blocks? producer_page_fault(gate, producer, 0u64, 4096u64, 4u64);
+    let f3: bool = blocks? producer_unmapped_after_release(gate, producer);
+    let f4: bool = blocks? consumer_lease_fault(gate, producer, consumer, 1u64, 7u64);
+    let f5: bool = blocks? consumer_lease_fault(gate, producer, consumer, 2u64, 21u64);
+    let f6: bool = blocks? sealed_producer_write_and_consumer_release(gate, producer, consumer);
+    f0 && f1 && f2 && f3 && f4 && f5 && f6
+
+    machine producer_page_fault(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        operation: u64,
+        offset: u64,
+        expected_error: u64
+    ) -> bool
+    requires offset <= 4096u64
+    reaches none blocks? {
+        let h_r: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ALLOCATE, 1u64, 0u64);
+        transition h_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? run_producer_fault(gate, producer, value, operation, offset, expected_error),
+            _ -> (false)
+        }
+    }
+
+    machine run_producer_fault(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        handle: u64,
+        operation: u64,
+        offset: u64,
+        expected_error: u64
+    ) -> bool
+    requires offset <= 4096u64
+    reaches none blocks? {
+        let a_r: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ADDRESS, handle, 0u64);
+        transition a_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? trigger_producer_fault(gate, producer, handle, value, operation, offset, expected_error),
+            _ -> (false)
+        }
+    }
+
+    machine trigger_producer_fault(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        handle: u64,
+        addr: u64,
+        operation: u64,
+        offset: u64,
+        expected_error: u64
+    ) -> bool
+    requires offset <= 4096u64
+    reaches none blocks? {
+        transition addr < |kernel|::ERROR_BASE {
+            true -> blocks? do_producer_fault(gate, producer, handle, addr + offset, operation, expected_error),
+            _ -> (false)
+        }
+    }
+
+    machine do_producer_fault(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        handle: u64,
+        target: u64,
+        operation: u64,
+        expected_error: u64
+    ) -> bool
+    reaches none blocks? {
+        let faulted: bool = blocks? |peer|::fault(gate, producer, target, operation, expected_error);
+        let sup_bad: u64 = |kernel|::Kernel::memory_address(gate, handle);
+        faulted && sup_bad == |abi|::BAD_HANDLE
+    }
+
+    machine producer_unmapped_after_release(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer
+    ) -> bool
+    reaches none blocks? {
+        let h_r: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ALLOCATE, 1u64, 0u64);
+        transition h_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? release_then_fault(gate, producer, value),
+            _ -> (false)
+        }
+    }
+
+    machine release_then_fault(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        handle: u64
+    ) -> bool
+    reaches none blocks? {
+        let a_r: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ADDRESS, handle, 0u64);
+        let rel: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_RELEASE, handle, 0u64);
+        transition rel {
+            true -> blocks? do_release_fault(gate, producer, a_r),
+            _ -> (false)
+        }
+    }
+
+    machine do_release_fault(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        a_r: |peer|::Reply
+    ) -> bool
+    reaches none blocks? {
+        transition a_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? |peer|::fault(gate, producer, value, 0u64, 4u64),
+            _ -> (false)
+        }
+    }
+
+    machine consumer_lease_fault(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        operation: u64,
+        expected_error: u64
+    ) -> bool
+    reaches none blocks? {
+        let h_r: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ALLOCATE, 1u64, 0u64);
+        transition h_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? seal_and_map(gate, producer, consumer, value, operation, expected_error),
+            _ -> (false)
+        }
+    }
+
+    machine seal_and_map(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        handle: u64,
+        operation: u64,
+        expected_error: u64
+    ) -> bool
+    reaches none blocks? {
+        let sealed: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_SEAL, handle, 0u64);
+        let r_r: |peer|::Reply = blocks? |peer|::ok(gate, consumer, |abi|::MEMORY_MAP, handle, 0u64);
+        transition sealed {
+            true -> blocks? map_addr_and_fault(gate, producer, consumer, handle, r_r, operation, expected_error),
+            _ -> (false)
+        }
+    }
+
+    machine map_addr_and_fault(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        handle: u64,
+        r_r: |peer|::Reply,
+        operation: u64,
+        expected_error: u64
+    ) -> bool
+    reaches none blocks? {
+        transition r_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? do_consumer_fault(gate, producer, consumer, handle, value, operation, expected_error),
+            _ -> (false)
+        }
+    }
+
+    machine do_consumer_fault(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        handle: u64,
+        reader: u64,
+        operation: u64,
+        expected_error: u64
+    ) -> bool
+    reaches none blocks? {
+        let a_r: |peer|::Reply = blocks? |peer|::ok(gate, consumer, |abi|::MEMORY_ADDRESS, reader, 0u64);
+        transition a_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? trigger_consumer_fault(gate, producer, consumer, handle, value, operation, expected_error),
+            _ -> (false)
+        }
+    }
+
+    machine trigger_consumer_fault(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        handle: u64,
+        addr: u64,
+        operation: u64,
+        expected_error: u64
+    ) -> bool
+    reaches none blocks? {
+        let faulted: bool = blocks? |peer|::fault(gate, consumer, addr, operation, expected_error);
+        let rel: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_RELEASE, handle, 0u64);
+        faulted && rel
+    }
+
+    machine sealed_producer_write_and_consumer_release(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer
+    ) -> bool
+    reaches none blocks? {
+        let h_r: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ALLOCATE, 1u64, 0u64);
+        transition h_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? fill_seal_map(gate, producer, consumer, value),
+            _ -> (false)
+        }
+    }
+
+    machine fill_seal_map(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        handle: u64
+    ) -> bool
+    reaches none blocks? {
+        let filled: bool = blocks? |peer|::ok_void(gate, producer, |worker|::FILL, handle, 91u64);
+        let sealed: bool = blocks? |peer|::ok_void(gate, producer, |abi|::MEMORY_SEAL, handle, 0u64);
+        let r_r: |peer|::Reply = blocks? |peer|::ok(gate, consumer, |abi|::MEMORY_MAP, handle, 0u64);
+        transition filled && sealed {
+            true -> blocks? fetch_both_addrs(gate, producer, consumer, handle, r_r),
+            _ -> (false)
+        }
+    }
+
+    machine fetch_both_addrs(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        handle: u64,
+        r_r: |peer|::Reply
+    ) -> bool
+    reaches none blocks? {
+        transition r_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? fetch_reader_addr(gate, producer, consumer, handle, value),
+            _ -> (false)
+        }
+    }
+
+    machine fetch_reader_addr(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        handle: u64,
+        reader: u64
+    ) -> bool
+    reaches none blocks? {
+        let ca_r: |peer|::Reply = blocks? |peer|::ok(gate, consumer, |abi|::MEMORY_ADDRESS, reader, 0u64);
+        let pa_r: |peer|::Reply = blocks? |peer|::ok(gate, producer, |abi|::MEMORY_ADDRESS, handle, 0u64);
+        transition ca_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? finish_sealed_faults(gate, producer, consumer, reader, value, pa_r),
+            _ -> (false)
+        }
+    }
+
+    machine finish_sealed_faults(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        reader: u64,
+        addr: u64,
+        pa_r: |peer|::Reply
+    ) -> bool
+    reaches none blocks? {
+        transition pa_r {
+            |peer|::Reply::Ok { value } ->
+                blocks? run_final_faults(gate, producer, consumer, reader, addr, value),
+            _ -> (false)
+        }
+    }
+
+    machine run_final_faults(
+        gate: @|kernel|::Gate,
+        producer: @mutable |peer|::Peer,
+        consumer: @mutable |peer|::Peer,
+        reader: u64,
+        addr: u64,
+        producer_address: u64
+    ) -> bool
+    reaches none blocks? {
+        let p_fault: bool = blocks? |peer|::fault(gate, producer, producer_address, 1u64, 7u64);
+        let c_check: bool = blocks? |peer|::ok_void(gate, consumer, |worker|::CHECK, reader, 91u64);
+        let c_rel: bool = blocks? |peer|::ok_void(gate, consumer, |abi|::MEMORY_RELEASE, reader, 0u64);
+        let c_fault: bool = blocks? |peer|::fault(gate, consumer, addr, 0u64, 4u64);
+        p_fault && c_check && c_rel && c_fault
+    }
+}

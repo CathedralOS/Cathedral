@@ -162,7 +162,7 @@ vanishes in the Omega port; small leaves stay plain files.
 | `kernel/contracts/user.rs` | Shared experimental entry/syscall constants for kernel and user runtime |
 | `kernel/contracts/memory.rs`, `kernel/core/user_tasks/memory/regions/regions.rs` | Page-object grants, quotas, sealing and reader lifetime |
 | `kernel/core/user_tasks/memory/memory.rs` | Boot-stack frame ownership, mapping changes and cleanup |
-| `distribution/lab/memory/main.rs` | Private allocation, shared leases and permission-fault exercises |
+| `../source/distribution/lab/memory/` | Pure-Omega private allocation, shared leases and permission-fault exercises |
 | `distribution/lab/rendering/main.rs`, [investigation](distribution/lab/rendering/README.md) | Checked row delegation versus page-backed flattened composition, host costs and guest bounds probes |
 | `kernel/contracts/framebuffer.rs` | Kernel framebuffer aperture, geometry and DISPLAY_INFO record |
 | `platform/contracts/display/display.rs` | Userspace drawing requests; sibling files own composition, pointers and focus |
