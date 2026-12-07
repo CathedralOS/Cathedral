@@ -1,0 +1,94 @@
+use {omega}/language/core/access/access.omg;
+use {omega}/language/core/extent.omg;
+use {omega}/language/core/layout.omg;
+use {omega}/language/core/reflect/reflect.omg;
+
+// 64 contiguous 4 KiB frames (256 KiB): user page-table hierarchy (PML4, PDPT,
+// PD, image PT, stack PT) plus up to 59 4 KiB user ELF/stack/memory frames.
+public const USER_POOL_PAGES: u64 = 64u64;
+public const USER_POOL_WORDS: u64 = USER_POOL_PAGES * 512u64;
+public const USER_POOL_BYTES: u64 = USER_POOL_PAGES * 4096u64;
+
+public data UserTaskPool { words: [u64; USER_POOL_WORDS]; }
+public data UserTaskPoolStorage = |layout|::LayoutStorage<UserTaskPool, UserTaskPoolLayout>;
+
+public UserTaskPoolLayout satisfies |layout|::FixedLayout<UserTaskPool> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        |layout|::LayoutPlan {
+            entries: entries, entry_count: 1, size_fixed: schema.fields[0].size,
+            size_is_dynamic: false, align: 4096,
+        }
+    }
+}
+
+public domain UserTaskPool::UserVisible access UserTaskPoolAccess;
+public data UserTaskPoolView = UserTaskPoolStorage in UserVisible;
+
+public UserTaskPoolAccess satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
+    reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(@mutable plan, |reflect|::field(UserTaskPool::words),
+            |layout|::FieldAccess::External { read: |layout|::ExternalRead::Read, write: true, exposure: |layout|::Exposure::Exported });
+        plan
+    }
+}
+
+// Single 4 KiB page of 64-bit words for reading UEFI EfiLoaderData bundle pages
+// and copying the active kernel PML4 root entry into a user task's PML4.
+public data RawPageWords { words: [u64; 512]; }
+public data RawPageWordsStorage = |layout|::LayoutStorage<RawPageWords, RawPageWordsLayout>;
+
+public RawPageWordsLayout satisfies |layout|::FixedLayout<RawPageWords> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan
+    reaches none {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        |layout|::LayoutPlan {
+            entries: entries, entry_count: 1, size_fixed: 4096,
+            size_is_dynamic: false, align: 8,
+        }
+    }
+}
+
+public domain RawPageWords::ExternalReadable access RawPageWordsAccess;
+public data RawPageWordsView = RawPageWordsStorage in ExternalReadable;
+
+public RawPageWordsAccess satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan
+    reaches none {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(@mutable plan, |reflect|::field(RawPageWords::words),
+            |layout|::FieldAccess::External { read: |layout|::ExternalRead::Read, write: false, exposure: |layout|::Exposure::Exported });
+        plan
+    }
+}
+
+// External-only 64-bit backing profile for user task RAM and read-only bundle
+// buffers retained after ExitBootServices.
+public data UserRamMemory {}
+public boundary trait UserRamSupply: |layout|::ResourceProfileSupply<UserRamMemory> {}
+
+public UserRamProfileProvider satisfies UserRamSupply {
+    machine profile(storage: @|extent|::Extent in |extent|::Extent::Granted) -> |layout|::ResourceProfile {
+        let services: [u64; 32];
+        mutable transfers: [|layout|::TransferRule; 16];
+        transfers[0] = |layout|::TransferRule { width_bits: 64, alignment_bytes: 8 };
+        mutable regions: [|layout|::ResourceRegion; 32];
+        regions[0] = |layout|::ResourceRegion {
+            range: |layout|::RelativeRange { offset: 0, length: storage.length },
+            peer: |layout|::PeerWritability::HostileShared,
+            stable: |layout|::StableCapability::None,
+            external: |layout|::ExternalCapability::Access {
+                read: |layout|::ExternalReadBehavior::Repeatable, write: true,
+                transfers: |layout|::TransferRules { entries: transfers, rule_count: 1 },
+            },
+            atomic: |layout|::AtomicCapability::None,
+            reach: |layout|::BoundaryReach { services: services, service_count: 0 },
+        };
+        |layout|::ResourceProfile { regions: regions, region_count: 1 }
+    }
+}

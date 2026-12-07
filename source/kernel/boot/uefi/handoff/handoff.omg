@@ -21,17 +21,18 @@ data BootInformation {
     image_size: u64;
     retained_start: u64;
     framebuffer: [u64; 6];
+    bundle: [u64; 4];
     bytes: [u8; 65536];
 }
 
 const BOOT_HANDOFF_MAGIC: u64 = 0x43415448424F4F54;
-const BOOT_HANDOFF_VERSION: u64 = 2;
+const BOOT_HANDOFF_VERSION: u64 = 3;
 
 
 machine publish(storage: @mutable |extent|::Extent in |extent|::Extent::Granted, bytes: @[u8; 65536],
                              map_size: u64, descriptor_size: u64,
                              image_base: u64, image_size: u64, retained_start: u64,
-                             framebuffer: @[u64; 6]) -> bool
+                             framebuffer: @[u64; 6], bundle: @[u64; 4]) -> bool
 requires address::Bound == 18446744073709551616
 reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
 {
@@ -39,27 +40,27 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
                descriptor_size >= 40 && descriptor_size <= map_size &&
                descriptor_size % 8 == 0 && map_size % descriptor_size == 0 &&
                storage.length >= |handoff_storage|::BOOT_HANDOFF_BYTES {
-        true -> open(storage, bytes, map_size, descriptor_size, image_base, image_size, retained_start, framebuffer),
+        true -> open(storage, bytes, map_size, descriptor_size, image_base, image_size, retained_start, framebuffer, bundle),
         _ -> false
     }
 
     machine open(storage: @mutable |extent|::Extent in |extent|::Extent::Granted, bytes: @[u8; 65536],
                map_size: u64, descriptor_size: u64,
                image_base: u64, image_size: u64, retained_start: u64,
-               framebuffer: @[u64; 6]) -> bool
+               framebuffer: @[u64; 6], bundle: @[u64; 4]) -> bool
     requires address::Bound == 18446744073709551616 && map_size <= 65536
     {
         let base: u64 = |address_geometry|::offset_of(storage.base);
         transition |access|::view_extent_mut::<|handoff_access|::BootHandoffView, |profile|::BootMemory>(storage) {
             |layout|::AccessOutcome::Ready { view } -> header(view, bytes, map_size, descriptor_size,
-                image_base, image_size, retained_start, base, framebuffer),
+                image_base, image_size, retained_start, base, framebuffer, bundle),
             |layout|::AccessOutcome::Rejected { returned, reason } -> false
         }
     }
 
     machine header(view: @mutable |handoff_access|::BootHandoffView, bytes: @[u8; 65536],
                  map_size: u64, descriptor_size: u64, image_base: u64, image_size: u64,
-                 retained_start: u64, storage_base: u64, framebuffer: @[u64; 6]) -> bool
+                 retained_start: u64, storage_base: u64, framebuffer: @[u64; 6], bundle: @[u64; 4]) -> bool
     requires map_size <= 65536
     {
         // Clear completion first and publish it last. A partial packet must
@@ -84,14 +85,26 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
         view.framebuffer[3] = f3;
         view.framebuffer[4] = f4;
         view.framebuffer[5] = f5;
-        let fb_sum: u64 in |numeric_policy|::Wrapping =
+        let b0: u64 = bundle[0];
+        let b1: u64 = bundle[1];
+        let b2: u64 = bundle[2];
+        let b3: u64 = bundle[3];
+        view.bundle[0] = b0;
+        view.bundle[1] = b1;
+        view.bundle[2] = b2;
+        view.bundle[3] = b3;
+        let meta_sum: u64 in |numeric_policy|::Wrapping =
             (f0 as u64 + |numeric_policy|::Wrapping)
             + (f1 as u64 + |numeric_policy|::Wrapping)
             + (f2 as u64 + |numeric_policy|::Wrapping)
             + (f3 as u64 + |numeric_policy|::Wrapping)
             + (f4 as u64 + |numeric_policy|::Wrapping)
-            + (f5 as u64 + |numeric_policy|::Wrapping);
-        transition { _ -> copy(view, bytes, map_size, 0, fb_sum) }
+            + (f5 as u64 + |numeric_policy|::Wrapping)
+            + (b0 as u64 + |numeric_policy|::Wrapping)
+            + (b1 as u64 + |numeric_policy|::Wrapping)
+            + (b2 as u64 + |numeric_policy|::Wrapping)
+            + (b3 as u64 + |numeric_policy|::Wrapping);
+        transition { _ -> copy(view, bytes, map_size, 0, meta_sum) }
     }
 
     machine copy(view: @mutable |handoff_access|::BootHandoffView,
@@ -181,14 +194,26 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
         information.framebuffer[3] = f3;
         information.framebuffer[4] = f4;
         information.framebuffer[5] = f5;
-        let fb_sum: u64 in |numeric_policy|::Wrapping =
+        let b0: u64 = view.bundle[0];
+        let b1: u64 = view.bundle[1];
+        let b2: u64 = view.bundle[2];
+        let b3: u64 = view.bundle[3];
+        information.bundle[0] = b0;
+        information.bundle[1] = b1;
+        information.bundle[2] = b2;
+        information.bundle[3] = b3;
+        let meta_sum: u64 in |numeric_policy|::Wrapping =
             (f0 as u64 + |numeric_policy|::Wrapping)
             + (f1 as u64 + |numeric_policy|::Wrapping)
             + (f2 as u64 + |numeric_policy|::Wrapping)
             + (f3 as u64 + |numeric_policy|::Wrapping)
             + (f4 as u64 + |numeric_policy|::Wrapping)
-            + (f5 as u64 + |numeric_policy|::Wrapping);
-        transition { _ -> copy(view, information, map_size, 0, fb_sum) }
+            + (f5 as u64 + |numeric_policy|::Wrapping)
+            + (b0 as u64 + |numeric_policy|::Wrapping)
+            + (b1 as u64 + |numeric_policy|::Wrapping)
+            + (b2 as u64 + |numeric_policy|::Wrapping)
+            + (b3 as u64 + |numeric_policy|::Wrapping);
+        transition { _ -> copy(view, information, map_size, 0, meta_sum) }
     }
 
     machine copy(view: @|handoff_access|::BootHandoffView,

@@ -1,4 +1,5 @@
 use {omega}/language/core/assembly.omg;
+use {omega}/language/core/nat.omg;
 use {omega}/language/core/never.omg;
 
 // Keep COM1, as in the existing post-handoff lab. Poll each byte so the new
@@ -21,6 +22,94 @@ public machine serial_byte(value: u8) reaches |assembly|::PortIo {
     }
     machine ready(value: u8) { asm { out 1016, value } }
     machine done() {}
+}
+
+public machine serial_slice(bytes: @[u8]) reaches |assembly|::PortIo {
+    step(bytes, 0u64)
+    machine step(bytes: @[u8], i: u64)
+    requires i <= bytes.length
+    terminates by i -> |nat|::Nat::IncreasingTo(bytes.length) {
+        transition i < bytes.length {
+            true -> emit(bytes, i),
+            _ -> done()
+        }
+    }
+    machine emit(bytes: @[u8], i: u64)
+    requires i < bytes.length
+    terminates by i -> |nat|::Nat::IncreasingTo(bytes.length) {
+        serial_byte(bytes[i]);
+        step(bytes, i + 1u64)
+    }
+    machine done() {}
+}
+
+public machine serial_u64(val: u64) reaches |assembly|::PortIo {
+    transition val == 0u64 {
+        true -> serial_byte(48u8),
+        _ -> collect(val)
+    }
+    machine collect(v: u64) {
+        mutable digits: [u8; 20];
+        let count: u64 = fill(v, @mutable digits, 0u64);
+        emit(@digits, count)
+    }
+    machine fill(v: u64, digits: @mutable [u8; 20], n: u64) -> u64
+    requires n <= 20u64
+    ensures result <= 20u64
+    terminates by n -> |nat|::Nat::IncreasingTo(20u64) {
+        transition v > 0u64 && n < 20u64 {
+            true -> next_digit(v, digits, n),
+            _ -> (n)
+        }
+    }
+    machine next_digit(v: u64, digits: @mutable [u8; 20], n: u64) -> u64
+    requires n < 20u64
+    ensures result <= 20u64
+    terminates by n -> |nat|::Nat::IncreasingTo(20u64) {
+        digits[n] = (48u64 + (v % 10u64)) as u8;
+        fill(v / 10u64, digits, n + 1u64)
+    }
+    machine emit(digits: @[u8; 20], remaining: u64)
+    requires remaining <= 20u64
+    terminates by remaining -> |nat|::Nat::Descending {
+        transition remaining > 0u64 {
+            true -> out_one(digits, remaining),
+            _ -> done()
+        }
+    }
+    machine out_one(digits: @[u8; 20], remaining: u64)
+    requires remaining > 0u64 && remaining <= 20u64
+    terminates by remaining -> |nat|::Nat::Descending {
+        serial_byte(digits[remaining - 1u64]);
+        emit(digits, remaining - 1u64)
+    }
+    machine done() {}
+}
+
+public machine initial_program_starting() reaches |assembly|::PortIo {
+    let msg: [u8; 53] = "Cathedral kernel: starting supplied initial program\r\n";
+    serial_slice(@msg[..]);
+}
+
+public machine initial_program_returned(status: u64) reaches |assembly|::PortIo {
+    let prefix: [u8; 51] = "Cathedral kernel: initial program stopped: Returned";
+    serial_slice(@prefix[..]);
+    serial_byte(40u8);
+    serial_u64(status);
+    serial_byte(41u8);
+    serial_byte(13u8);
+    serial_byte(10u8);
+}
+
+public machine initial_program_faulted(vec: u64, err: u64) reaches |assembly|::PortIo {
+    let prefix: [u8; 49] = "Cathedral kernel: initial program stopped: Fault(";
+    serial_slice(@prefix[..]);
+    serial_u64(vec);
+    serial_byte(44u8);
+    serial_u64(err);
+    serial_byte(41u8);
+    serial_byte(13u8);
+    serial_byte(10u8);
 }
 
 public machine timer_wakes_observed() reaches |assembly|::PortIo {
