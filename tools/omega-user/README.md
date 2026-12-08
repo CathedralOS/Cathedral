@@ -15,6 +15,7 @@ python tools/omega-user/colors_test.py --compiler path/to/new/omega.exe
 python tools/omega-user/notes_test.py --compiler path/to/new/omega.exe
 python tools/omega-user/chooser_test.py --compiler path/to/new/omega.exe
 python -m unittest discover -s tools/omega-user -p "test_*.py"
+omega run --psi-work-budget 100000000 --run-directories-readonly .::/repo tools/omega-user/check-boundary/build.omg -- --root /repo
 ```
 
 The four stock apps also have hosted tests at `source/distribution/applications/{background,chooser,colors,notes}/bridge/test` that call the shipped adapter with a host packet and verify state size, alignment, and protocol version. On Linux x86-64, set `OMEGA_BIN` and run from the Cathedral root:

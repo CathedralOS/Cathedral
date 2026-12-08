@@ -1,0 +1,1766 @@
+// Pure-Omega user-runtime ABI and ELF admission boundary checker.
+// Ports `tools/omega-user/test_boundary.py` to streaming line-by-line Omega.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const USER_ENTRY_BASE: u64 = 549755813888; // 0x8000000000
+const NAME_CAP: u64 = 40;
+const MAX_CONSTS: u64 = 256;
+const MAX_NAMES: u64 = 160;
+const CHUNK_CAP: u64 = 8192;
+const LINE_CAP: u64 = 512;
+const PATH_CAP: u64 = 512;
+
+data NameEntry {
+    bytes: [u8; 40];
+    len: u64;
+    value: u64;
+}
+
+data ConstTable {
+    entries: [NameEntry; 256];
+    count: u64;
+}
+
+data NameList {
+    entries: [NameEntry; 160];
+    count: u64;
+}
+
+data LineBuf {
+    bytes: [u8; 512];
+    len: u64;
+    overflow: bool;
+}
+
+data PathBuf {
+    bytes: [u8; 512];
+    len: u64;
+    overflow: bool;
+}
+
+data ScanBuf {
+    chunk: [u8; 8192];
+    line: LineBuf;
+}
+
+data LitRes {
+    ok: bool;
+    next: u64;
+}
+
+data NumRes {
+    ok: bool;
+    value: u64;
+    next: u64;
+}
+
+data WordRes {
+    ok: bool;
+    start: u64;
+    len: u64;
+    next: u64;
+}
+
+data CallMatch {
+    found: bool;
+    value: u64;
+    name_start: u64;
+    name_len: u64;
+}
+
+data LookupRes {
+    found: bool;
+    value: u64;
+}
+
+data CallScanState {
+    count: u64;
+    failed: bool;
+}
+
+// ---------- Basic helpers ----------
+
+machine clamp_u64(v: u64, lim: u64) -> u64
+ensures result <= lim
+reaches none {
+    transition v <= lim { true -> v, false -> lim }
+}
+
+machine sat_add_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a <= 18446744073709551615 - b {
+        true -> (a + b),
+        false -> 18446744073709551615
+    }
+}
+
+machine is_word_byte(b: u8) -> bool reaches none {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+machine is_hspace(b: u8) -> bool reaches none {
+    b == 32 || b == 9
+}
+
+machine slices_eq(a: @[u8], b: @[u8]) -> bool reaches none terminates? {
+    transition a.length == b.length {
+        true -> step(a, b, 0),
+        false -> false
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i <= a.length
+    terminates? {
+        transition i < a.length {
+            true -> match a[i] == b[i] {
+                true -> step(a, b, i + 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine consume_lit(s: @[u8], pos: u64, lit: @[u8]) -> LitRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    transition lit.length <= s.length - pos {
+        true -> step(s, pos, lit, 0),
+        false -> LitRes { ok: false, next: pos }
+    }
+    machine step(s: @[u8], pos: u64, lit: @[u8], i: u64) -> LitRes
+    requires pos <= s.length && lit.length <= s.length - pos && i <= lit.length
+    ensures result.next >= pos && result.next <= s.length
+    terminates? {
+        transition i < lit.length {
+            true -> match s[pos + i] == lit[i] {
+                true -> step(s, pos, lit, i + 1),
+                false -> LitRes { ok: false, next: pos }
+            },
+            false -> LitRes { ok: true, next: pos + lit.length }
+        }
+    }
+}
+
+machine skip_hspace(s: @[u8], pos: u64) -> u64
+requires pos <= s.length
+ensures result >= pos && result <= s.length
+reaches none terminates? {
+    transition pos < s.length {
+        true -> match is_hspace(s[pos]) {
+            true -> skip_hspace(s, pos + 1),
+            false -> pos
+        },
+        false -> pos
+    }
+}
+
+machine parse_u64_at(s: @[u8], pos: u64) -> NumRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    step(s, pos, pos, 0, false)
+    machine step(s: @[u8], orig: u64, p: u64, acc: u64, any: bool) -> NumRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> digit(s, orig, p, acc, any, s[p]),
+            false -> NumRes { ok: any, value: acc, next: p }
+        }
+    }
+    machine digit(s: @[u8], orig: u64, p: u64, acc: u64, any: bool, b: u8) -> NumRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b >= 48 && b <= 57 {
+            true -> check_mul(s, orig, p, acc, (b - 48) as u64),
+            false -> NumRes { ok: any, value: acc, next: p }
+        }
+    }
+    machine check_mul(s: @[u8], orig: u64, p: u64, acc: u64, d: u64) -> NumRes
+    requires orig <= p && p < s.length && d <= 9
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition acc <= 1844674407370955161 {
+            true -> check_add(s, orig, p, acc * 10, d),
+            false -> NumRes { ok: false, value: 0, next: orig }
+        }
+    }
+    machine check_add(s: @[u8], orig: u64, p: u64, scaled: u64, d: u64) -> NumRes
+    requires orig <= p && p < s.length && d <= 9
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition scaled <= 18446744073709551615 - d {
+            true -> step(s, orig, p + 1, scaled + d, true),
+            false -> NumRes { ok: false, value: 0, next: orig }
+        }
+    }
+}
+
+machine parse_word_at(s: @[u8], pos: u64) -> WordRes
+requires pos <= s.length
+ensures result.start == pos && result.next >= pos && result.next <= s.length && result.len == result.next - pos
+reaches none terminates? {
+    step(s, pos, pos)
+    machine step(s: @[u8], orig: u64, p: u64) -> WordRes
+    requires orig <= p && p <= s.length
+    ensures result.start == orig && result.next >= orig && result.next <= s.length && result.len == result.next - orig
+    terminates? {
+        transition p < s.length {
+            true -> match is_word_byte(s[p]) {
+                true -> step(s, orig, p + 1),
+                false -> WordRes { ok: p > orig, start: orig, len: p - orig, next: p }
+            },
+            false -> WordRes { ok: p > orig, start: orig, len: p - orig, next: p }
+        }
+    }
+}
+
+machine write_stdout(s: @[u8])
+reaches |proc_auth|::StandardOutput {
+    |console|::Console::write(s);
+}
+
+machine write_stderr(s: @[u8])
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write(s);
+}
+
+machine write_u64_stderr(v: u64)
+reaches |proc_auth|::StandardError
+terminates? {
+    mutable buf: [u8; 24];
+    let n: u64 = fmt_u64(v, @mutable buf[..]);
+    let cn: u64 = clamp_u64(n, 24);
+    write_stderr(@buf[0..cn]);
+}
+
+machine fmt_u64(v: u64, out: @mutable [u8]) -> u64
+requires out.length >= 24
+ensures result <= 24
+reaches none terminates? {
+    transition v == 0 {
+        true -> zero(out),
+        false -> rev(v, out)
+    }
+    machine zero(out: @mutable [u8]) -> u64
+    requires out.length >= 24
+    ensures result <= 24 {
+        out[0] = 48;
+        1
+    }
+    machine rev(val: u64, out: @mutable [u8]) -> u64
+    requires out.length >= 24
+    ensures result <= 24
+    terminates? {
+        mutable tmp: [u8; 24];
+        let cnt: u64 = digits(val, @mutable tmp[..], 0);
+        copy_rev(@tmp[..], out, cnt, 0);
+        cnt
+    }
+    machine digits(val: u64, tmp: @mutable [u8], i: u64) -> u64
+    requires tmp.length >= 24 && i <= 24
+    ensures result <= 24
+    terminates? {
+        transition val > 0 && i < 24 {
+            true -> step_d(val, tmp, i),
+            false -> i
+        }
+    }
+    machine step_d(val: u64, tmp: @mutable [u8], i: u64) -> u64
+    requires tmp.length >= 24 && i < 24
+    ensures result <= 24
+    terminates? {
+        tmp[i] = (48 + (val % 10)) as u8;
+        digits(val / 10, tmp, i + 1)
+    }
+    machine copy_rev(tmp: @[u8], out: @mutable [u8], cnt: u64, i: u64)
+    requires tmp.length >= 24 && out.length >= 24 && cnt <= 24 && i <= cnt
+    terminates? {
+        transition i < cnt {
+            true -> step_c(tmp, out, cnt, i),
+            false -> done()
+        }
+    }
+    machine step_c(tmp: @[u8], out: @mutable [u8], cnt: u64, i: u64)
+    requires tmp.length >= 24 && out.length >= 24 && cnt <= 24 && i < cnt
+    terminates? {
+        out[i] = tmp[cnt - 1 - i];
+        copy_rev(tmp, out, cnt, i + 1);
+    }
+    machine done() {}
+}
+
+// ---------- Path builder ----------
+
+machine path_reset(p: @mutable PathBuf) reaches none {
+    p.len = 0;
+    p.overflow = false;
+}
+
+machine path_push(p: @mutable PathBuf, s: @[u8]) reaches none terminates? {
+    step(p, s, 0);
+    machine step(p: @mutable PathBuf, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> one(p, s, i),
+            false -> done()
+        }
+    }
+    machine one(p: @mutable PathBuf, s: @[u8], i: u64)
+    requires i < s.length
+    terminates? {
+        let cur: u64 = p.len;
+        transition cur < PATH_CAP {
+            true -> store(p, cur, s, i),
+            false -> ov(p)
+        }
+    }
+    machine store(p: @mutable PathBuf, cur: u64, s: @[u8], i: u64)
+    requires cur < PATH_CAP && i < s.length
+    terminates? {
+        p.bytes[cur] = s[i];
+        p.len = cur + 1;
+        step(p, s, i + 1);
+    }
+    machine ov(p: @mutable PathBuf) {
+        p.overflow = true;
+    }
+    machine done() {}
+}
+
+machine join_rel(out: @mutable PathBuf, root: @[u8], rel: @[u8]) -> bool reaches none terminates? {
+    path_reset(out);
+    transition root.length == 0 {
+        true -> finish_only(out, rel),
+        false -> with_root(out, root, rel)
+    }
+    machine finish_only(out: @mutable PathBuf, rel: @[u8]) -> bool terminates? {
+        path_push(out, rel);
+        !out.overflow
+    }
+    machine with_root(out: @mutable PathBuf, root: @[u8], rel: @[u8]) -> bool
+    requires root.length > 0
+    terminates? {
+        path_push(out, root);
+        let last: u8 = root[root.length - 1];
+        transition last != 47 && last != 92 {
+            true -> add_sep(out, rel),
+            false -> add_rel(out, rel)
+        }
+    }
+    machine add_sep(out: @mutable PathBuf, rel: @[u8]) -> bool terminates? {
+        path_push(out, "/");
+        path_push(out, rel);
+        !out.overflow
+    }
+    machine add_rel(out: @mutable PathBuf, rel: @[u8]) -> bool terminates? {
+        path_push(out, rel);
+        !out.overflow
+    }
+}
+
+// ---------- NameEntry / ConstTable / NameList ----------
+
+machine copy_name_to_entry(entry: @mutable NameEntry, src: @[u8], val: u64) -> bool reaches none terminates? {
+    transition src.length <= NAME_CAP {
+        true -> run(entry, src, val),
+        false -> false
+    }
+    machine run(entry: @mutable NameEntry, src: @[u8], val: u64) -> bool
+    requires src.length <= NAME_CAP
+    terminates? {
+        copy_bytes(entry, src, 0);
+        entry.len = src.length;
+        entry.value = val;
+        true
+    }
+    machine copy_bytes(entry: @mutable NameEntry, src: @[u8], i: u64)
+    requires src.length <= NAME_CAP && i <= src.length
+    terminates? {
+        transition i < src.length {
+            true -> one(entry, src, i),
+            false -> done()
+        }
+    }
+    machine one(entry: @mutable NameEntry, src: @[u8], i: u64)
+    requires src.length <= NAME_CAP && i < src.length
+    terminates? {
+        entry.bytes[i] = src[i];
+        copy_bytes(entry, src, i + 1);
+    }
+    machine done() {}
+}
+
+machine entry_eq(entry: @NameEntry, target: @[u8]) -> bool reaches none terminates? {
+    let elen: u64 = clamp_u64(entry.len, NAME_CAP);
+    slices_eq(@entry.bytes[0..elen], target)
+}
+
+machine entries_eq(a: @NameEntry, b: @NameEntry) -> bool reaches none terminates? {
+    let al: u64 = clamp_u64(a.len, NAME_CAP);
+    let bl: u64 = clamp_u64(b.len, NAME_CAP);
+    slices_eq(@a.bytes[0..al], @b.bytes[0..bl])
+}
+
+machine table_put(tbl: @mutable ConstTable, name: @[u8], val: u64) -> bool reaches none terminates? {
+    let cnt: u64 = clamp_u64(tbl.count, MAX_CONSTS);
+    step(tbl, cnt, 0, name, val)
+    machine step(tbl: @mutable ConstTable, cnt: u64, i: u64, name: @[u8], val: u64) -> bool
+    requires cnt <= MAX_CONSTS && i <= cnt
+    terminates? {
+        transition i < cnt {
+            true -> check(tbl, cnt, i, name, val),
+            false -> append(tbl, cnt, name, val)
+        }
+    }
+    machine check(tbl: @mutable ConstTable, cnt: u64, i: u64, name: @[u8], val: u64) -> bool
+    requires cnt <= MAX_CONSTS && i < cnt
+    terminates? {
+        transition entry_eq(@tbl.entries[i], name) {
+            true -> overwrite(tbl, i, val),
+            false -> step(tbl, cnt, i + 1, name, val)
+        }
+    }
+    machine overwrite(tbl: @mutable ConstTable, i: u64, val: u64) -> bool
+    requires i < MAX_CONSTS {
+        tbl.entries[i].value = val;
+        true
+    }
+    machine append(tbl: @mutable ConstTable, cnt: u64, name: @[u8], val: u64) -> bool
+    requires cnt <= MAX_CONSTS
+    terminates? {
+        transition cnt < MAX_CONSTS {
+            true -> store(tbl, cnt, name, val),
+            false -> false
+        }
+    }
+    machine store(tbl: @mutable ConstTable, cnt: u64, name: @[u8], val: u64) -> bool
+    requires cnt < MAX_CONSTS
+    terminates? {
+        let ok: bool = copy_name_to_entry(@mutable tbl.entries[cnt], name, val);
+        transition ok {
+            true -> bump(tbl, cnt),
+            false -> false
+        }
+    }
+    machine bump(tbl: @mutable ConstTable, cnt: u64) -> bool
+    requires cnt < MAX_CONSTS {
+        tbl.count = cnt + 1;
+        true
+    }
+}
+
+machine table_get(tbl: @ConstTable, name: @[u8]) -> LookupRes reaches none terminates? {
+    let cnt: u64 = clamp_u64(tbl.count, MAX_CONSTS);
+    step(tbl, cnt, 0, name)
+    machine step(tbl: @ConstTable, cnt: u64, i: u64, name: @[u8]) -> LookupRes
+    requires cnt <= MAX_CONSTS && i <= cnt
+    terminates? {
+        transition i < cnt {
+            true -> check(tbl, cnt, i, name),
+            false -> LookupRes { found: false, value: 0 }
+        }
+    }
+    machine check(tbl: @ConstTable, cnt: u64, i: u64, name: @[u8]) -> LookupRes
+    requires cnt <= MAX_CONSTS && i < cnt
+    terminates? {
+        transition entry_eq(@tbl.entries[i], name) {
+            true -> LookupRes { found: true, value: tbl.entries[i].value },
+            false -> step(tbl, cnt, i + 1, name)
+        }
+    }
+}
+
+machine list_push(lst: @mutable NameList, name: @[u8]) -> bool reaches none terminates? {
+    let cnt: u64 = clamp_u64(lst.count, MAX_NAMES);
+    transition cnt < MAX_NAMES {
+        true -> store(lst, cnt, name),
+        false -> false
+    }
+    machine store(lst: @mutable NameList, cnt: u64, name: @[u8]) -> bool
+    requires cnt < MAX_NAMES
+    terminates? {
+        let ok: bool = copy_name_to_entry(@mutable lst.entries[cnt], name, 0);
+        transition ok {
+            true -> bump(lst, cnt),
+            false -> false
+        }
+    }
+    machine bump(lst: @mutable NameList, cnt: u64) -> bool
+    requires cnt < MAX_NAMES {
+        lst.count = cnt + 1;
+        true
+    }
+}
+
+// ---------- Part 1: ELF user-image admission (port of test_admitted_entry_and_permissions) ----------
+
+machine le16(b: @[u8], off: u64) -> u16
+requires b.length >= 2 && off <= b.length - 2
+reaches none {
+    (b[off] as u16) | ((b[off + 1] as u16) << 8)
+}
+
+machine le32(b: @[u8], off: u64) -> u32
+requires b.length >= 4 && off <= b.length - 4
+reaches none {
+    (b[off] as u32)
+        | ((b[off + 1] as u32) << 8)
+        | ((b[off + 2] as u32) << 16)
+        | ((b[off + 3] as u32) << 24)
+}
+
+machine le64(b: @[u8], off: u64) -> u64
+requires b.length >= 8 && off <= b.length - 8
+reaches none {
+    (b[off] as u64)
+        | ((b[off + 1] as u64) << 8)
+        | ((b[off + 2] as u64) << 16)
+        | ((b[off + 3] as u64) << 24)
+        | ((b[off + 4] as u64) << 32)
+        | ((b[off + 5] as u64) << 40)
+        | ((b[off + 6] as u64) << 48)
+        | ((b[off + 7] as u64) << 56)
+}
+
+machine put16(b: @mutable [u8], off: u64, v: u16)
+requires b.length >= 2 && off <= b.length - 2
+reaches none {
+    b[off] = (v & 255) as u8;
+    b[off + 1] = ((v >> 8) & 255) as u8;
+}
+
+machine put32(b: @mutable [u8], off: u64, v: u32)
+requires b.length >= 4 && off <= b.length - 4
+reaches none {
+    b[off] = (v & 255) as u8;
+    b[off + 1] = ((v >> 8) & 255) as u8;
+    b[off + 2] = ((v >> 16) & 255) as u8;
+    b[off + 3] = ((v >> 24) & 255) as u8;
+}
+
+machine put64(b: @mutable [u8], off: u64, v: u64)
+requires b.length >= 8 && off <= b.length - 8
+reaches none {
+    b[off] = (v & 255) as u8;
+    b[off + 1] = ((v >> 8) & 255) as u8;
+    b[off + 2] = ((v >> 16) & 255) as u8;
+    b[off + 3] = ((v >> 24) & 255) as u8;
+    b[off + 4] = ((v >> 32) & 255) as u8;
+    b[off + 5] = ((v >> 40) & 255) as u8;
+    b[off + 6] = ((v >> 48) & 255) as u8;
+    b[off + 7] = ((v >> 56) & 255) as u8;
+}
+
+// Mirrors `tools/omega-user/build.py::validate` + `tools/omega-component/elf/elf.omg::validate_user_elf`.
+machine validate_user_image(hdr: @[u8], file_len: u64, machine_id: u16) -> bool reaches none terminates? {
+    transition file_len >= 64 && hdr.length >= 64 {
+        true -> check_ehdr(hdr, file_len, machine_id),
+        false -> false
+    }
+    machine check_ehdr(hdr: @[u8], file_len: u64, machine_id: u16) -> bool
+    requires file_len >= 64 && hdr.length >= 64
+    terminates? {
+        let magic: bool = hdr[0] == 127 && hdr[1] == 69 && hdr[2] == 76 && hdr[3] == 70
+            && hdr[4] == 2 && hdr[5] == 1 && hdr[6] == 1 && hdr[7] == 0;
+        let etype: u16 = le16(hdr, 16);
+        let emach: u16 = le16(hdr, 18);
+        let ever: u32 = le32(hdr, 20);
+        let entry: u64 = le64(hdr, 24);
+        let phoff: u64 = le64(hdr, 32);
+        let phentsize: u16 = le16(hdr, 54);
+        let phnum: u16 = le16(hdr, 56);
+        let ok: bool = magic && etype == 2 && emach == machine_id && ever == 1
+            && entry == USER_ENTRY_BASE && phentsize == 56 && phnum > 0 && phnum <= 64;
+        transition ok {
+            true -> check_ph_range(hdr, file_len, phoff, phnum as u64),
+            false -> false
+        }
+    }
+    machine check_ph_range(hdr: @[u8], file_len: u64, phoff: u64, phnum: u64) -> bool
+    requires phnum <= 64
+    terminates? {
+        let phtab: u64 = phnum * 56;
+        let in_file: bool = phoff <= file_len && phtab <= file_len - phoff;
+        let in_hdr: bool = phoff <= hdr.length && phtab <= hdr.length - phoff;
+        transition in_file && in_hdr {
+            true -> walk_ph(hdr, file_len, phoff, phnum, 0, false),
+            false -> false
+        }
+    }
+    machine walk_ph(hdr: @[u8], file_len: u64, phoff: u64, phnum: u64, i: u64, saw_entry: bool) -> bool
+    requires phnum <= 64 && i <= phnum && phoff <= hdr.length && phnum * 56 <= hdr.length - phoff
+    terminates? {
+        transition i < phnum {
+            true -> one_ph(hdr, file_len, phoff, phnum, i, saw_entry),
+            false -> saw_entry
+        }
+    }
+    machine one_ph(hdr: @[u8], file_len: u64, phoff: u64, phnum: u64, i: u64, saw_entry: bool) -> bool
+    requires phnum <= 64 && i < phnum && phoff <= hdr.length && phnum * 56 <= hdr.length - phoff
+    terminates? {
+        let disp: u64 = i * 56;
+        transition disp <= hdr.length - phoff {
+            true -> check_off(hdr, file_len, phoff, phnum, i, saw_entry, phoff + disp),
+            false -> false
+        }
+    }
+    machine check_off(hdr: @[u8], file_len: u64, phoff: u64, phnum: u64, i: u64, saw_entry: bool, off: u64) -> bool
+    requires phnum <= 64 && i < phnum && phoff <= hdr.length && phnum * 56 <= hdr.length - phoff
+    terminates? {
+        transition hdr.length >= 56 && off <= hdr.length - 56 {
+            true -> inspect_ph(hdr, file_len, phoff, phnum, i, saw_entry, off),
+            false -> false
+        }
+    }
+    machine inspect_ph(hdr: @[u8], file_len: u64, phoff: u64, phnum: u64, i: u64, saw_entry: bool, off: u64) -> bool
+    requires phnum <= 64 && i < phnum && phoff <= hdr.length && phnum * 56 <= hdr.length - phoff
+        && hdr.length >= 56 && off <= hdr.length - 56
+    terminates? {
+        let p_type: u32 = le32(hdr, off);
+        let p_flags: u32 = le32(hdr, off + 4);
+        let p_offset: u64 = le64(hdr, off + 8);
+        let p_vaddr: u64 = le64(hdr, off + 16);
+        let p_filesz: u64 = le64(hdr, off + 32);
+        let p_memsz: u64 = le64(hdr, off + 40);
+        transition p_type == 2 {
+            true -> false, // PT_DYNAMIC refused
+            false -> check_load(hdr, file_len, phoff, phnum, i, saw_entry, p_type, p_flags, p_offset, p_vaddr, p_filesz, p_memsz)
+        }
+    }
+    machine check_load(
+        hdr: @[u8], file_len: u64, phoff: u64, phnum: u64, i: u64, saw_entry: bool,
+        p_type: u32, p_flags: u32, p_offset: u64, p_vaddr: u64, p_filesz: u64, p_memsz: u64
+    ) -> bool
+    requires phnum <= 64 && i < phnum && phoff <= hdr.length && phnum * 56 <= hdr.length - phoff
+    terminates? {
+        transition p_type == 1 {
+            true -> verify_load(hdr, file_len, phoff, phnum, i, saw_entry, p_flags, p_offset, p_vaddr, p_filesz, p_memsz),
+            false -> walk_ph(hdr, file_len, phoff, phnum, i + 1, saw_entry)
+        }
+    }
+    machine verify_load(
+        hdr: @[u8], file_len: u64, phoff: u64, phnum: u64, i: u64, saw_entry: bool,
+        p_flags: u32, p_offset: u64, p_vaddr: u64, p_filesz: u64, p_memsz: u64
+    ) -> bool
+    requires phnum <= 64 && i < phnum && phoff <= hdr.length && phnum * 56 <= hdr.length - phoff
+    terminates? {
+        let aligned_ro: bool = (p_vaddr % 4096) == 0 && (p_flags == 4 || p_flags == 5);
+        let in_bounds: bool = p_offset <= file_len && p_filesz <= file_len - p_offset && p_filesz <= p_memsz;
+        let is_entry: bool = p_vaddr == USER_ENTRY_BASE && p_flags == 5 && p_filesz > 0;
+        transition aligned_ro && in_bounds {
+            true -> walk_ph(hdr, file_len, phoff, phnum, i + 1, saw_entry || is_entry),
+            false -> false
+        }
+    }
+}
+
+machine build_synth_header(buf: @mutable [u8; 128], entry: u64, flags: u32, address: u64, kind: u32) reaches none terminates? {
+    zero(buf, 0);
+    buf[0] = 127;
+    buf[1] = 69;
+    buf[2] = 76;
+    buf[3] = 70;
+    buf[4] = 2;
+    buf[5] = 1;
+    buf[6] = 1;
+    buf[7] = 0;
+    put16(@mutable buf[..], 16, 2);
+    put16(@mutable buf[..], 18, 62);
+    put32(@mutable buf[..], 20, 1);
+    put64(@mutable buf[..], 24, entry);
+    put64(@mutable buf[..], 32, 64);
+    put16(@mutable buf[..], 52, 64);
+    put16(@mutable buf[..], 54, 56);
+    put16(@mutable buf[..], 56, 1);
+    put32(@mutable buf[..], 64, kind);
+    put32(@mutable buf[..], 68, flags);
+    put64(@mutable buf[..], 72, 4096);
+    put64(@mutable buf[..], 80, address);
+    put64(@mutable buf[..], 88, address);
+    put64(@mutable buf[..], 96, 4096);
+    put64(@mutable buf[..], 104, 4096);
+    put64(@mutable buf[..], 112, 4096);
+
+    machine zero(b: @mutable [u8; 128], i: u64)
+    requires i <= 128
+    terminates? {
+        transition i < 128 {
+            true -> set_z(b, i),
+            false -> done()
+        }
+    }
+    machine set_z(b: @mutable [u8; 128], i: u64)
+    requires i < 128
+    terminates? {
+        b[i] = 0;
+        zero(b, i + 1);
+    }
+    machine done() {}
+}
+
+public machine check_admitted_entry_and_permissions() -> bool reaches none terminates? {
+    mutable hdr: [u8; 128];
+    build_synth_header(@mutable hdr, USER_ENTRY_BASE, 5, USER_ENTRY_BASE, 1);
+    let ok0: bool = validate_user_image(@hdr[..], 8192, 62);
+    // Negative 1: entry == 0
+    build_synth_header(@mutable hdr, 0, 5, USER_ENTRY_BASE, 1);
+    let neg1: bool = !validate_user_image(@hdr[..], 8192, 62);
+    // Negative 2: flags == 7 (RWX)
+    build_synth_header(@mutable hdr, USER_ENTRY_BASE, 7, USER_ENTRY_BASE, 1);
+    let neg2: bool = !validate_user_image(@hdr[..], 8192, 62);
+    // Negative 3: flags == 6 (RW)
+    build_synth_header(@mutable hdr, USER_ENTRY_BASE, 6, USER_ENTRY_BASE, 1);
+    let neg3: bool = !validate_user_image(@hdr[..], 8192, 62);
+    // Negative 4: address == USER_ENTRY_BASE + 0x1000
+    build_synth_header(@mutable hdr, USER_ENTRY_BASE, 5, USER_ENTRY_BASE + 4096, 1);
+    let neg4: bool = !validate_user_image(@hdr[..], 8192, 62);
+    // Negative 5: kind == 2 (PT_DYNAMIC)
+    build_synth_header(@mutable hdr, USER_ENTRY_BASE, 5, USER_ENTRY_BASE, 2);
+    let neg5: bool = !validate_user_image(@hdr[..], 8192, 62);
+    // Negative 6: truncated image[:100]
+    build_synth_header(@mutable hdr, USER_ENTRY_BASE, 5, USER_ENTRY_BASE, 1);
+    let neg6: bool = !validate_user_image(@hdr[0..100], 100, 62);
+    ok0 && neg1 && neg2 && neg3 && neg4 && neg5 && neg6
+}
+
+// ---------- Part 2: Line parsers ----------
+
+// Parse `pub const (\w+): u64 = (\d+);` anywhere on a line and insert into `tbl`.
+machine parse_rust_const_line(line: @[u8], tbl: @mutable ConstTable) -> bool reaches none terminates? {
+    scan(line, 0, tbl)
+    machine scan(s: @[u8], pos: u64, tbl: @mutable ConstTable) -> bool
+    requires pos <= s.length
+    terminates? {
+        transition pos < s.length {
+            true -> try_at(s, pos, tbl),
+            false -> true
+        }
+    }
+    machine try_at(s: @[u8], pos: u64, tbl: @mutable ConstTable) -> bool
+    requires pos < s.length
+    terminates? {
+        let p0: LitRes = consume_lit(s, pos, "pub const ");
+        transition p0.ok {
+            true -> parse_body(s, pos, p0.next, tbl),
+            false -> scan(s, pos + 1, tbl)
+        }
+    }
+    machine parse_body(s: @[u8], pos: u64, after_kw: u64, tbl: @mutable ConstTable) -> bool
+    requires pos < s.length && after_kw <= s.length
+    terminates? {
+        let w: WordRes = parse_word_at(s, after_kw);
+        transition w.ok {
+            true -> parse_ty(s, pos, w.start, w.next, tbl),
+            false -> scan(s, pos + 1, tbl)
+        }
+    }
+    machine parse_ty(s: @[u8], pos: u64, ns: u64, ne: u64, tbl: @mutable ConstTable) -> bool
+    requires pos < s.length && ns <= ne && ne <= s.length
+    terminates? {
+        let p1: LitRes = consume_lit(s, ne, ": u64 = ");
+        transition p1.ok {
+            true -> parse_val(s, pos, ns, ne, p1.next, tbl),
+            false -> scan(s, pos + 1, tbl)
+        }
+    }
+    machine parse_val(s: @[u8], pos: u64, ns: u64, ne: u64, vpos: u64, tbl: @mutable ConstTable) -> bool
+    requires pos < s.length && ns <= ne && ne <= s.length && vpos <= s.length
+    terminates? {
+        let nr: NumRes = parse_u64_at(s, vpos);
+        transition nr.ok && nr.next < s.length {
+            true -> check_semi(s, pos, ns, ne, nr.value, nr.next, tbl),
+            false -> scan(s, pos + 1, tbl)
+        }
+    }
+    machine check_semi(s: @[u8], pos: u64, ns: u64, ne: u64, val: u64, semi: u64, tbl: @mutable ConstTable) -> bool
+    requires pos < s.length && ns <= ne && ne <= s.length && semi < s.length
+    terminates? {
+        transition s[semi] == 59 {
+            true -> record(s, semi + 1, ns, ne, val, tbl),
+            false -> scan(s, pos + 1, tbl)
+        }
+    }
+    machine record(s: @[u8], next_pos: u64, ns: u64, ne: u64, val: u64, tbl: @mutable ConstTable) -> bool
+    requires next_pos <= s.length && ns <= ne && ne <= s.length
+    terminates? {
+        let ok: bool = table_put(tbl, @s[ns..ne], val);
+        transition ok {
+            true -> scan(s, next_pos, tbl),
+            false -> false
+        }
+    }
+}
+
+// Match `(?:mov eax, (\d+)|xor eax, eax)\s*// (\w+)` on a line.
+machine match_x86_call_line(line: @[u8]) -> CallMatch
+ensures result.name_start <= line.length && result.name_len <= line.length - result.name_start
+reaches none terminates? {
+    scan(line, 0)
+    machine scan(s: @[u8], pos: u64) -> CallMatch
+    requires pos <= s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        transition pos < s.length {
+            true -> try_at(s, pos),
+            false -> CallMatch { found: false, value: 0, name_start: 0, name_len: 0 }
+        }
+    }
+    machine try_at(s: @[u8], pos: u64) -> CallMatch
+    requires pos < s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        let m: LitRes = consume_lit(s, pos, "mov eax, ");
+        transition m.ok {
+            true -> after_mov(s, pos, m.next),
+            false -> try_xor(s, pos)
+        }
+    }
+    machine after_mov(s: @[u8], pos: u64, p: u64) -> CallMatch
+    requires pos < s.length && p <= s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        let nr: NumRes = parse_u64_at(s, p);
+        transition nr.ok {
+            true -> match_comment(s, pos, nr.value, nr.next),
+            false -> scan(s, pos + 1)
+        }
+    }
+    machine try_xor(s: @[u8], pos: u64) -> CallMatch
+    requires pos < s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        let x: LitRes = consume_lit(s, pos, "xor eax, eax");
+        transition x.ok {
+            true -> match_comment(s, pos, 0, x.next),
+            false -> scan(s, pos + 1)
+        }
+    }
+    machine match_comment(s: @[u8], pos: u64, val: u64, after_ins: u64) -> CallMatch
+    requires pos < s.length && after_ins <= s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        let p1: u64 = skip_hspace(s, after_ins);
+        let c: LitRes = consume_lit(s, p1, "// ");
+        transition c.ok {
+            true -> read_name(s, pos, val, c.next),
+            false -> scan(s, pos + 1)
+        }
+    }
+    machine read_name(s: @[u8], pos: u64, val: u64, npos: u64) -> CallMatch
+    requires pos < s.length && npos <= s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        let w: WordRes = parse_word_at(s, npos);
+        transition w.ok {
+            true -> CallMatch { found: true, value: val, name_start: w.start, name_len: w.len },
+            false -> scan(s, pos + 1)
+        }
+    }
+}
+
+// Match `mov x8, #(\d+)\s*// (\w+)` on a line.
+machine match_arm64_call_line(line: @[u8]) -> CallMatch
+ensures result.name_start <= line.length && result.name_len <= line.length - result.name_start
+reaches none terminates? {
+    scan(line, 0)
+    machine scan(s: @[u8], pos: u64) -> CallMatch
+    requires pos <= s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        transition pos < s.length {
+            true -> try_at(s, pos),
+            false -> CallMatch { found: false, value: 0, name_start: 0, name_len: 0 }
+        }
+    }
+    machine try_at(s: @[u8], pos: u64) -> CallMatch
+    requires pos < s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        let m: LitRes = consume_lit(s, pos, "mov x8, #");
+        transition m.ok {
+            true -> after_mov(s, pos, m.next),
+            false -> scan(s, pos + 1)
+        }
+    }
+    machine after_mov(s: @[u8], pos: u64, p: u64) -> CallMatch
+    requires pos < s.length && p <= s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        let nr: NumRes = parse_u64_at(s, p);
+        transition nr.ok {
+            true -> match_comment(s, pos, nr.value, nr.next),
+            false -> scan(s, pos + 1)
+        }
+    }
+    machine match_comment(s: @[u8], pos: u64, val: u64, after_ins: u64) -> CallMatch
+    requires pos < s.length && after_ins <= s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        let p1: u64 = skip_hspace(s, after_ins);
+        let c: LitRes = consume_lit(s, p1, "// ");
+        transition c.ok {
+            true -> read_name(s, pos, val, c.next),
+            false -> scan(s, pos + 1)
+        }
+    }
+    machine read_name(s: @[u8], pos: u64, val: u64, npos: u64) -> CallMatch
+    requires pos < s.length && npos <= s.length
+    ensures result.name_start <= s.length && result.name_len <= s.length - result.name_start
+    terminates? {
+        let w: WordRes = parse_word_at(s, npos);
+        transition w.ok {
+            true -> CallMatch { found: true, value: val, name_start: w.start, name_len: w.len },
+            false -> scan(s, pos + 1)
+        }
+    }
+}
+
+// Match `^    (\w+): address;` (prefix match at column 0).
+machine match_kernel_field_line(line: @[u8]) -> WordRes
+ensures result.start <= line.length && result.len <= line.length - result.start
+reaches none terminates? {
+    let p0: LitRes = consume_lit(line, 0, "    ");
+    transition p0.ok {
+        true -> read_w(line, p0.next),
+        false -> WordRes { ok: false, start: 0, len: 0, next: 0 }
+    }
+    machine read_w(s: @[u8], p: u64) -> WordRes
+    requires p <= s.length
+    ensures result.start <= s.length && result.len <= s.length - result.start
+    terminates? {
+        let w: WordRes = parse_word_at(s, p);
+        transition w.ok {
+            true -> check_tail(s, w.start, w.len, w.next),
+            false -> WordRes { ok: false, start: 0, len: 0, next: 0 }
+        }
+    }
+    machine check_tail(s: @[u8], st: u64, ln: u64, nx: u64) -> WordRes
+    requires st <= s.length && ln <= s.length - st && nx <= s.length
+    ensures result.start <= s.length && result.len <= s.length - result.start
+    terminates? {
+        let tail: LitRes = consume_lit(s, nx, ": address;");
+        transition tail.ok {
+            true -> WordRes { ok: true, start: st, len: ln, next: tail.next },
+            false -> WordRes { ok: false, start: 0, len: 0, next: 0 }
+        }
+    }
+}
+
+// Match `^    \.quad cathedral_(\w+)$` (exact line after stripping optional `\r`).
+machine match_quad_line(line: @[u8]) -> WordRes
+ensures result.start <= line.length && result.len <= line.length - result.start
+reaches none terminates? {
+    let p0: LitRes = consume_lit(line, 0, "    .quad cathedral_");
+    transition p0.ok {
+        true -> read_w(line, p0.next),
+        false -> WordRes { ok: false, start: 0, len: 0, next: 0 }
+    }
+    machine read_w(s: @[u8], p: u64) -> WordRes
+    requires p <= s.length
+    ensures result.start <= s.length && result.len <= s.length - result.start
+    terminates? {
+        let w: WordRes = parse_word_at(s, p);
+        transition w.ok && w.next == s.length {
+            true -> WordRes { ok: true, start: w.start, len: w.len, next: w.next },
+            false -> WordRes { ok: false, start: 0, len: 0, next: 0 }
+        }
+    }
+}
+
+// ---------- Streaming line reader ----------
+
+machine line_reset(lb: @mutable LineBuf) reaches none {
+    lb.len = 0;
+    lb.overflow = false;
+}
+
+machine line_push_byte(lb: @mutable LineBuf, b: u8) reaches none {
+    let cur: u64 = lb.len;
+    transition cur < LINE_CAP {
+        true -> store(lb, cur, b),
+        false -> ov(lb)
+    }
+    machine store(lb: @mutable LineBuf, cur: u64, b: u8)
+    requires cur < LINE_CAP {
+        lb.bytes[cur] = b;
+        lb.len = cur + 1;
+    }
+    machine ov(lb: @mutable LineBuf) {
+        lb.overflow = true;
+    }
+}
+
+machine trimmed_line_len(lb: @LineBuf) -> u64
+ensures result <= LINE_CAP
+reaches none {
+    let n: u64 = clamp_u64(lb.len, LINE_CAP);
+    transition n > 0 {
+        true -> check_cr(lb, n),
+        false -> 0
+    }
+    machine check_cr(lb: @LineBuf, n: u64) -> u64
+    requires n > 0 && n <= LINE_CAP
+    ensures result <= LINE_CAP {
+        transition lb.bytes[n - 1] == 13 {
+            true -> (n - 1),
+            false -> n
+        }
+    }
+}
+
+// ---------- File scanners ----------
+
+machine load_kernel_consts(path: @[u8], tbl: @mutable ConstTable, sb: @mutable ScanBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+terminates? {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, tbl, sb),
+        false -> false
+    }
+    machine open_it(path: @[u8], tbl: @mutable ConstTable, sb: @mutable ScanBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_file(file, tbl, sb),
+            |fs|::OpenResult::Error { .. } -> blocks? fail_open(path)
+        }
+    }
+    machine fail_open(path: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        write_stderr("check-boundary: cannot open ");
+        write_stderr(path);
+        write_stderr("\n");
+        false
+    }
+    machine read_file(file: |fs|::File, tbl: @mutable ConstTable, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+    terminates? {
+        line_reset(@mutable sb.line);
+        let ok: bool = blocks? loop_chunks(@file, tbl, sb);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok
+    }
+    machine loop_chunks(file: @|fs|::File, tbl: @mutable ConstTable, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable sb.chunk[0..CHUNK_CAP], CHUNK_CAP);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> blocks? got_chunk(file, count, tbl, sb),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine got_chunk(file: @|fs|::File, count: u64, tbl: @mutable ConstTable, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let cn: u64 = clamp_u64(count, CHUNK_CAP);
+        transition cn == 0 {
+            true -> flush_eof(tbl, @sb.line),
+            false -> blocks? feed_and_next(file, cn, tbl, sb)
+        }
+    }
+    machine feed_and_next(file: @|fs|::File, cn: u64, tbl: @mutable ConstTable, sb: @mutable ScanBuf) -> bool
+    requires cn <= CHUNK_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok: bool = feed_chunk(cn, 0, tbl, sb);
+        transition ok {
+            true -> blocks? loop_chunks(file, tbl, sb),
+            false -> false
+        }
+    }
+    machine feed_chunk(cn: u64, i: u64, tbl: @mutable ConstTable, sb: @mutable ScanBuf) -> bool
+    requires cn <= CHUNK_CAP && i <= cn
+    terminates? {
+        transition i < cn {
+            true -> one_byte(cn, i, tbl, sb),
+            false -> true
+        }
+    }
+    machine one_byte(cn: u64, i: u64, tbl: @mutable ConstTable, sb: @mutable ScanBuf) -> bool
+    requires cn <= CHUNK_CAP && i < cn
+    terminates? {
+        let b: u8 = sb.chunk[i];
+        transition b == 10 {
+            true -> end_line(cn, i, tbl, sb),
+            false -> push_next(cn, i, b, tbl, sb)
+        }
+    }
+    machine push_next(cn: u64, i: u64, b: u8, tbl: @mutable ConstTable, sb: @mutable ScanBuf) -> bool
+    requires cn <= CHUNK_CAP && i < cn
+    terminates? {
+        line_push_byte(@mutable sb.line, b);
+        feed_chunk(cn, i + 1, tbl, sb)
+    }
+    machine end_line(cn: u64, i: u64, tbl: @mutable ConstTable, sb: @mutable ScanBuf) -> bool
+    requires cn <= CHUNK_CAP && i < cn
+    terminates? {
+        let n: u64 = trimmed_line_len(@sb.line);
+        let ok: bool = parse_rust_const_line(@sb.line.bytes[0..n], tbl);
+        line_reset(@mutable sb.line);
+        transition ok {
+            true -> feed_chunk(cn, i + 1, tbl, sb),
+            false -> false
+        }
+    }
+    machine flush_eof(tbl: @mutable ConstTable, lb: @LineBuf) -> bool terminates? {
+        let n: u64 = trimmed_line_len(lb);
+        transition n > 0 {
+            true -> parse_rust_const_line(@lb.bytes[0..n], tbl),
+            false -> true
+        }
+    }
+}
+
+machine verify_one_call(line: @[u8], is_arm64: bool, tbl: @ConstTable, st: @mutable CallScanState)
+blocks?
+reaches |proc_auth|::StandardError
+terminates? {
+    let m: CallMatch = match is_arm64 {
+        true -> match_arm64_call_line(line),
+        false -> match_x86_call_line(line)
+    };
+    transition m.found {
+        true -> blocks? check_match(line, m, tbl, st),
+        false -> done()
+    }
+    machine check_match(line: @[u8], m: CallMatch, tbl: @ConstTable, st: @mutable CallScanState)
+    requires m.name_start <= line.length && m.name_len <= line.length - m.name_start
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        st.count = sat_add_u64(st.count, 1);
+        let name: @[u8] = @line[m.name_start..m.name_start + m.name_len];
+        let lk: LookupRes = table_get(tbl, name);
+        transition lk.found && lk.value == m.value {
+            true -> done(),
+            false -> blocks? report_mismatch(name, m.value, lk, st)
+        }
+    }
+    machine report_mismatch(name: @[u8], got: u64, lk: LookupRes, st: @mutable CallScanState)
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        st.failed = true;
+        write_stderr("check-boundary: syscall mismatch for ");
+        write_stderr(name);
+        write_stderr(" got=");
+        write_u64_stderr(got);
+        transition lk.found {
+            true -> blocks? report_expected(lk.value),
+            false -> write_stderr(" (missing from user.rs)\n")
+        }
+    }
+    machine report_expected(exp: u64)
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        write_stderr(" expected=");
+        write_u64_stderr(exp);
+        write_stderr("\n");
+    }
+    machine done() {}
+}
+
+machine scan_entry_calls(
+    path: @[u8],
+    is_arm64: bool,
+    tbl: @ConstTable,
+    sb: @mutable ScanBuf,
+    st: @mutable CallScanState
+) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+terminates? {
+    st.count = 0;
+    st.failed = false;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, is_arm64, tbl, sb, st),
+        false -> false
+    }
+    machine open_it(path: @[u8], is_arm64: bool, tbl: @ConstTable, sb: @mutable ScanBuf, st: @mutable CallScanState) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_file(file, is_arm64, tbl, sb, st),
+            |fs|::OpenResult::Error { .. } -> blocks? fail_open(path)
+        }
+    }
+    machine fail_open(path: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        write_stderr("check-boundary: cannot open ");
+        write_stderr(path);
+        write_stderr("\n");
+        false
+    }
+    machine read_file(file: |fs|::File, is_arm64: bool, tbl: @ConstTable, sb: @mutable ScanBuf, st: @mutable CallScanState) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+    terminates? {
+        line_reset(@mutable sb.line);
+        let ok: bool = blocks? loop_chunks(@file, is_arm64, tbl, sb, st);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok && !st.failed
+    }
+    machine loop_chunks(file: @|fs|::File, is_arm64: bool, tbl: @ConstTable, sb: @mutable ScanBuf, st: @mutable CallScanState) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+    terminates? {
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable sb.chunk[0..CHUNK_CAP], CHUNK_CAP);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> blocks? got_chunk(file, count, is_arm64, tbl, sb, st),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine got_chunk(file: @|fs|::File, count: u64, is_arm64: bool, tbl: @ConstTable, sb: @mutable ScanBuf, st: @mutable CallScanState) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+    terminates? {
+        let cn: u64 = clamp_u64(count, CHUNK_CAP);
+        transition cn == 0 {
+            true -> true, // Python regex requires trailing `\n`, so trailing partial line without `\n` does not match
+            false -> blocks? feed_and_next(file, cn, is_arm64, tbl, sb, st)
+        }
+    }
+    machine feed_and_next(file: @|fs|::File, cn: u64, is_arm64: bool, tbl: @ConstTable, sb: @mutable ScanBuf, st: @mutable CallScanState) -> bool
+    requires cn <= CHUNK_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+    terminates? {
+        blocks? feed_chunk(cn, 0, is_arm64, tbl, sb, st);
+        transition st.failed {
+            true -> false,
+            false -> blocks? loop_chunks(file, is_arm64, tbl, sb, st)
+        }
+    }
+    machine feed_chunk(cn: u64, i: u64, is_arm64: bool, tbl: @ConstTable, sb: @mutable ScanBuf, st: @mutable CallScanState)
+    requires cn <= CHUNK_CAP && i <= cn
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        transition i < cn {
+            true -> blocks? one_byte(cn, i, is_arm64, tbl, sb, st),
+            false -> done()
+        }
+    }
+    machine one_byte(cn: u64, i: u64, is_arm64: bool, tbl: @ConstTable, sb: @mutable ScanBuf, st: @mutable CallScanState)
+    requires cn <= CHUNK_CAP && i < cn
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        let b: u8 = sb.chunk[i];
+        transition b == 10 {
+            true -> blocks? end_line(cn, i, is_arm64, tbl, sb, st),
+            false -> blocks? push_next(cn, i, b, is_arm64, tbl, sb, st)
+        }
+    }
+    machine push_next(cn: u64, i: u64, b: u8, is_arm64: bool, tbl: @ConstTable, sb: @mutable ScanBuf, st: @mutable CallScanState)
+    requires cn <= CHUNK_CAP && i < cn
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        line_push_byte(@mutable sb.line, b);
+        blocks? feed_chunk(cn, i + 1, is_arm64, tbl, sb, st);
+    }
+    machine end_line(cn: u64, i: u64, is_arm64: bool, tbl: @ConstTable, sb: @mutable ScanBuf, st: @mutable CallScanState)
+    requires cn <= CHUNK_CAP && i < cn
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        let n: u64 = trimmed_line_len(@sb.line);
+        blocks? verify_one_call(@sb.line.bytes[0..n], is_arm64, tbl, st);
+        line_reset(@mutable sb.line);
+        blocks? feed_chunk(cn, i + 1, is_arm64, tbl, sb, st);
+    }
+    machine done() {}
+}
+
+machine load_names_from_file(path: @[u8], mode_quad: bool, lst: @mutable NameList, sb: @mutable ScanBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+terminates? {
+    lst.count = 0;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, mode_quad, lst, sb),
+        false -> false
+    }
+    machine open_it(path: @[u8], mode_quad: bool, lst: @mutable NameList, sb: @mutable ScanBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_file(file, mode_quad, lst, sb),
+            |fs|::OpenResult::Error { .. } -> blocks? fail_open(path)
+        }
+    }
+    machine fail_open(path: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        write_stderr("check-boundary: cannot open ");
+        write_stderr(path);
+        write_stderr("\n");
+        false
+    }
+    machine read_file(file: |fs|::File, mode_quad: bool, lst: @mutable NameList, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardError
+    terminates? {
+        line_reset(@mutable sb.line);
+        let ok: bool = blocks? loop_chunks(@file, mode_quad, lst, sb);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok
+    }
+    machine loop_chunks(file: @|fs|::File, mode_quad: bool, lst: @mutable NameList, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable sb.chunk[0..CHUNK_CAP], CHUNK_CAP);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> blocks? got_chunk(file, count, mode_quad, lst, sb),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine got_chunk(file: @|fs|::File, count: u64, mode_quad: bool, lst: @mutable NameList, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let cn: u64 = clamp_u64(count, CHUNK_CAP);
+        transition cn == 0 {
+            true -> flush_eof(mode_quad, lst, @sb.line),
+            false -> blocks? feed_and_next(file, cn, mode_quad, lst, sb)
+        }
+    }
+    machine feed_and_next(file: @|fs|::File, cn: u64, mode_quad: bool, lst: @mutable NameList, sb: @mutable ScanBuf) -> bool
+    requires cn <= CHUNK_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok: bool = feed_chunk(cn, 0, mode_quad, lst, sb);
+        transition ok {
+            true -> blocks? loop_chunks(file, mode_quad, lst, sb),
+            false -> false
+        }
+    }
+    machine feed_chunk(cn: u64, i: u64, mode_quad: bool, lst: @mutable NameList, sb: @mutable ScanBuf) -> bool
+    requires cn <= CHUNK_CAP && i <= cn
+    terminates? {
+        transition i < cn {
+            true -> one_byte(cn, i, mode_quad, lst, sb),
+            false -> true
+        }
+    }
+    machine one_byte(cn: u64, i: u64, mode_quad: bool, lst: @mutable NameList, sb: @mutable ScanBuf) -> bool
+    requires cn <= CHUNK_CAP && i < cn
+    terminates? {
+        let b: u8 = sb.chunk[i];
+        transition b == 10 {
+            true -> end_line(cn, i, mode_quad, lst, sb),
+            false -> push_next(cn, i, b, mode_quad, lst, sb)
+        }
+    }
+    machine push_next(cn: u64, i: u64, b: u8, mode_quad: bool, lst: @mutable NameList, sb: @mutable ScanBuf) -> bool
+    requires cn <= CHUNK_CAP && i < cn
+    terminates? {
+        line_push_byte(@mutable sb.line, b);
+        feed_chunk(cn, i + 1, mode_quad, lst, sb)
+    }
+    machine end_line(cn: u64, i: u64, mode_quad: bool, lst: @mutable NameList, sb: @mutable ScanBuf) -> bool
+    requires cn <= CHUNK_CAP && i < cn
+    terminates? {
+        let n: u64 = trimmed_line_len(@sb.line);
+        let ok: bool = handle_line(@sb.line.bytes[0..n], mode_quad, lst);
+        line_reset(@mutable sb.line);
+        transition ok {
+            true -> feed_chunk(cn, i + 1, mode_quad, lst, sb),
+            false -> false
+        }
+    }
+    machine flush_eof(mode_quad: bool, lst: @mutable NameList, lb: @LineBuf) -> bool terminates? {
+        let n: u64 = trimmed_line_len(lb);
+        transition n > 0 {
+            true -> handle_line(@lb.bytes[0..n], mode_quad, lst),
+            false -> true
+        }
+    }
+    machine handle_line(line: @[u8], mode_quad: bool, lst: @mutable NameList) -> bool terminates? {
+        let w: WordRes = match mode_quad {
+            true -> match_quad_line(line),
+            false -> match_kernel_field_line(line)
+        };
+        transition w.ok {
+            true -> push_word(line, w, mode_quad, lst),
+            false -> true
+        }
+    }
+    machine push_word(line: @[u8], w: WordRes, mode_quad: bool, lst: @mutable NameList) -> bool
+    requires w.start <= line.length && w.len <= line.length - w.start
+    terminates? {
+        let name: @[u8] = @line[w.start..w.start + w.len];
+        transition !mode_quad && slices_eq(name, "yield_now") {
+            true -> list_push(lst, "yield"),
+            false -> list_push(lst, name)
+        }
+    }
+}
+
+machine verify_tail_21(tbl: @NameList) -> bool
+requires tbl.count == 116
+reaches none terminates? {
+    entry_eq(@tbl.entries[95], "memory_allocate_raw")
+        && entry_eq(@tbl.entries[96], "memory_address")
+        && entry_eq(@tbl.entries[97], "memory_raw_fill")
+        && entry_eq(@tbl.entries[98], "memory_raw_check")
+        && entry_eq(@tbl.entries[99], "memory_fault_probe")
+        && entry_eq(@tbl.entries[100], "memory_copyout_probe")
+        && entry_eq(@tbl.entries[101], "cpu_read")
+        && entry_eq(@tbl.entries[102], "task_spawn_with")
+        && entry_eq(@tbl.entries[103], "supervision_probe")
+        && entry_eq(@tbl.entries[104], "spin_forever")
+        && entry_eq(@tbl.entries[105], "memory_unmap_object")
+        && entry_eq(@tbl.entries[106], "memory_receive_bad_copyout")
+        && entry_eq(@tbl.entries[107], "endpoint_try_receive")
+        && entry_eq(@tbl.entries[108], "object_try_receive")
+        && entry_eq(@tbl.entries[109], "notify_try_receive")
+        && entry_eq(@tbl.entries[110], "simd_spin_probe")
+        && entry_eq(@tbl.entries[111], "notify_signal_all")
+        && entry_eq(@tbl.entries[112], "notify_signal_wait")
+        && entry_eq(@tbl.entries[113], "memory_map_shared")
+        && entry_eq(@tbl.entries[114], "channels_probe")
+        && entry_eq(@tbl.entries[115], "legacy_spawn_tree")
+}
+
+machine lists_match(expected: @NameList, actual: @NameList, arch: @[u8]) -> bool
+blocks?
+reaches |proc_auth|::StandardError
+terminates? {
+    transition actual.count == 116 && expected.count == 116 {
+        true -> blocks? cmp_loop(expected, actual, arch, 0),
+        false -> blocks? bad_count(expected.count, actual.count, arch)
+    }
+    machine bad_count(ec: u64, ac: u64, arch: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        write_stderr("check-boundary: gate table length mismatch for ");
+        write_stderr(arch);
+        write_stderr(" expected=");
+        write_u64_stderr(ec);
+        write_stderr(" actual=");
+        write_u64_stderr(ac);
+        write_stderr("\n");
+        false
+    }
+    machine cmp_loop(expected: @NameList, actual: @NameList, arch: @[u8], i: u64) -> bool
+    requires expected.count == 116 && actual.count == 116 && i <= 116
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        transition i < 116 {
+            true -> blocks? cmp_one(expected, actual, arch, i),
+            false -> blocks? check_tail(actual, arch)
+        }
+    }
+    machine cmp_one(expected: @NameList, actual: @NameList, arch: @[u8], i: u64) -> bool
+    requires expected.count == 116 && actual.count == 116 && i < 116
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        transition entries_eq(@actual.entries[i], @expected.entries[i]) {
+            true -> blocks? cmp_loop(expected, actual, arch, i + 1),
+            false -> blocks? report_diff(arch, i)
+        }
+    }
+    machine report_diff(arch: @[u8], i: u64) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        write_stderr("check-boundary: gate table mismatch for ");
+        write_stderr(arch);
+        write_stderr(" at index ");
+        write_u64_stderr(i);
+        write_stderr("\n");
+        false
+    }
+    machine check_tail(actual: @NameList, arch: @[u8]) -> bool
+    requires actual.count == 116
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        transition verify_tail_21(actual) {
+            true -> true,
+            false -> blocks? report_tail(arch)
+        }
+    }
+    machine report_tail(arch: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        write_stderr("check-boundary: gate table tail-21 mismatch for ");
+        write_stderr(arch);
+        write_stderr("\n");
+        false
+    }
+}
+
+// ---------- Full repository boundary check ----------
+
+public machine check_repo(root: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    // 1. ELF admission positive + 6 negative twins
+    let ok_elf: bool = check_admitted_entry_and_permissions();
+    transition ok_elf {
+        true -> blocks? check_abi(root),
+        false -> blocks? fail_msg("check-boundary: FAIL ELF admission checks\n")
+    }
+
+    machine fail_msg(msg: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        write_stderr(msg);
+        false
+    }
+
+    machine check_abi(root: @[u8]) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        mutable pb: PathBuf;
+        mutable sb: ScanBuf;
+        mutable tbl: ConstTable;
+        tbl.count = 0;
+
+        let p_ok: bool = join_rel(@mutable pb, root, "source-rs/kernel/contracts/user.rs");
+        let plen: u64 = clamp_u64(pb.len, PATH_CAP);
+        let loaded: bool = match p_ok {
+            true -> blocks? load_kernel_consts(@pb.bytes[0..plen], @mutable tbl, @mutable sb),
+            false -> false
+        };
+        transition loaded && tbl.count > 0 {
+            true -> blocks? check_calls(root, @tbl, @mutable pb, @mutable sb),
+            false -> blocks? fail_msg("check-boundary: FAIL loading kernel constants\n")
+        }
+    }
+
+    machine check_calls(root: @[u8], tbl: @ConstTable, pb: @mutable PathBuf, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        mutable st: CallScanState;
+        let p1_ok: bool = join_rel(pb, root, "source/platform/libraries/user-runtime/arch/x86_64/entry.S");
+        let p1_len: u64 = clamp_u64(pb.len, PATH_CAP);
+        let ok_x86: bool = match p1_ok {
+            true -> blocks? scan_entry_calls(@pb.bytes[0..p1_len], false, tbl, sb, @mutable st),
+            false -> false
+        };
+        let x86_cnt: u64 = st.count;
+        transition ok_x86 && x86_cnt == 180 {
+            true -> blocks? check_arm64(root, tbl, pb, sb),
+            false -> blocks? bad_x86(x86_cnt)
+        }
+    }
+
+    machine bad_x86(cnt: u64) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        write_stderr("check-boundary: FAIL x86_64 call count (expected 180, got ");
+        write_u64_stderr(cnt);
+        write_stderr(")\n");
+        false
+    }
+
+    machine check_arm64(root: @[u8], tbl: @ConstTable, pb: @mutable PathBuf, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        mutable st: CallScanState;
+        let p2_ok: bool = join_rel(pb, root, "source/platform/libraries/user-runtime/arch/aarch64/entry.S");
+        let p2_len: u64 = clamp_u64(pb.len, PATH_CAP);
+        let ok_arm: bool = match p2_ok {
+            true -> blocks? scan_entry_calls(@pb.bytes[0..p2_len], true, tbl, sb, @mutable st),
+            false -> false
+        };
+        let arm_cnt: u64 = st.count;
+        transition ok_arm && arm_cnt >= 50 {
+            true -> blocks? check_tables(root, pb, sb),
+            false -> blocks? bad_arm(arm_cnt)
+        }
+    }
+
+    machine bad_arm(cnt: u64) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+    terminates? {
+        write_stderr("check-boundary: FAIL aarch64 call count (expected >= 50, got ");
+        write_u64_stderr(cnt);
+        write_stderr(")\n");
+        false
+    }
+
+    machine check_tables(root: @[u8], pb: @mutable PathBuf, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        mutable expected: NameList;
+        mutable actual: NameList;
+        let pk_ok: bool = join_rel(pb, root, "source/platform/libraries/user-runtime/kernel.omg");
+        let pk_len: u64 = clamp_u64(pb.len, PATH_CAP);
+        let ok_k: bool = match pk_ok {
+            true -> blocks? load_names_from_file(@pb.bytes[0..pk_len], false, @mutable expected, sb),
+            false -> false
+        };
+        transition ok_k {
+            true -> blocks? check_arch_x86(root, @expected, @mutable actual, pb, sb),
+            false -> blocks? fail_msg("check-boundary: FAIL loading kernel.omg fields\n")
+        }
+    }
+
+    machine check_arch_x86(root: @[u8], expected: @NameList, actual: @mutable NameList, pb: @mutable PathBuf, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let px_ok: bool = join_rel(pb, root, "source/platform/libraries/user-runtime/arch/x86_64/entry.S");
+        let px_len: u64 = clamp_u64(pb.len, PATH_CAP);
+        let ok_x: bool = match px_ok {
+            true -> blocks? load_names_from_file(@pb.bytes[0..px_len], true, actual, sb),
+            false -> false
+        };
+        let eq_x: bool = match ok_x {
+            true -> blocks? lists_match(expected, actual, "x86_64"),
+            false -> false
+        };
+        transition eq_x {
+            true -> blocks? check_arch_arm(root, expected, actual, pb, sb),
+            false -> false
+        }
+    }
+
+    machine check_arch_arm(root: @[u8], expected: @NameList, actual: @mutable NameList, pb: @mutable PathBuf, sb: @mutable ScanBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let pa_ok: bool = join_rel(pb, root, "source/platform/libraries/user-runtime/arch/aarch64/entry.S");
+        let pa_len: u64 = clamp_u64(pb.len, PATH_CAP);
+        let ok_a: bool = match pa_ok {
+            true -> blocks? load_names_from_file(@pb.bytes[0..pa_len], true, actual, sb),
+            false -> false
+        };
+        let eq_a: bool = match ok_a {
+            true -> blocks? lists_match(expected, actual, "aarch64"),
+            false -> false
+        };
+        transition eq_a {
+            true -> blocks? report_pass(),
+            false -> false
+        }
+    }
+
+    machine report_pass() -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        write_stdout("PASS: check-boundary (ELF admission, x86_64/aarch64 ABI calls, 116-entry gate tables)\n");
+        true
+    }
+}
+
+// ---------- Self-test (positive + negative parser & ELF twins) ----------
+
+public machine run_self_test() -> bool
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    let t1: bool = check_admitted_entry_and_permissions();
+    let t2: bool = test_call_matchers();
+    let t3: bool = test_table_matchers();
+    transition t1 && t2 && t3 {
+        true -> pass_msg(),
+        false -> fail_msg()
+    }
+
+    machine pass_msg() -> bool
+    reaches |proc_auth|::StandardOutput {
+        write_stdout("PASS: check-boundary self-test (3/3)\n");
+        true
+    }
+
+    machine fail_msg() -> bool
+    reaches |proc_auth|::StandardError {
+        write_stderr("FAIL: check-boundary self-test\n");
+        false
+    }
+
+    machine test_call_matchers() -> bool terminates? {
+        mutable tbl: ConstTable;
+        tbl.count = 0;
+        let p1: bool = parse_rust_const_line("pub const WRITE: u64 = 0;", @mutable tbl);
+        let p2: bool = parse_rust_const_line("pub const EXIT: u64 = 2;", @mutable tbl);
+        let p3: bool = parse_rust_const_line("pub const BUSY: u64 = (-16i64) as u64;", @mutable tbl);
+        let l_wr: LookupRes = table_get(@tbl, "WRITE");
+        let l_ex: LookupRes = table_get(@tbl, "EXIT");
+        let l_no: LookupRes = table_get(@tbl, "BUSY");
+
+        let x1: CallMatch = match_x86_call_line("    mov eax, 2                       // EXIT");
+        let x2: CallMatch = match_x86_call_line("    xor eax, eax                     // WRITE");
+        let x3: CallMatch = match_x86_call_line("    mov eax, 99                      // EXIT");
+        let x4: CallMatch = match_x86_call_line("    mov rax, 2 // not eax");
+        let a1: CallMatch = match_arm64_call_line("    mov x8, #2                       // EXIT");
+        let a2: CallMatch = match_arm64_call_line("    mov x8, #99                      // EXIT");
+
+        p1 && p2 && p3
+            && l_wr.found && l_wr.value == 0
+            && l_ex.found && l_ex.value == 2
+            && !l_no.found
+            && x1.found && x1.value == 2 && x1.name_len == 4
+            && x2.found && x2.value == 0 && x2.name_len == 5
+            && x3.found && x3.value == 99 && x3.value != l_ex.value
+            && !x4.found
+            && a1.found && a1.value == 2
+            && a2.found && a2.value != l_ex.value
+    }
+
+    machine test_table_matchers() -> bool terminates? {
+        let k1: WordRes = match_kernel_field_line("    yield_now: address;");
+        let k2: WordRes = match_kernel_field_line("    legacy_spawn_tree: address;");
+        let k3: WordRes = match_kernel_field_line("  wrong_indent: address;");
+        let k4: WordRes = match_kernel_field_line("    count: u64;");
+        let q1: WordRes = match_quad_line("    .quad cathedral_yield");
+        let q2: WordRes = match_quad_line("    .quad cathedral_yield trailing");
+        let q3: WordRes = match_quad_line("    .quad other_sym");
+
+        k1.ok && k1.len == 9
+            && k2.ok && k2.len == 17
+            && !k3.ok && !k4.ok
+            && q1.ok && q1.len == 5
+            && !q2.ok && !q3.ok
+    }
+}
