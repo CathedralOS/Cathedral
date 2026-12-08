@@ -166,7 +166,7 @@ check correctness, progress, and cleanup, with no elapsed-time threshold.
 
 ```powershell
 python tools/boot-harness-rs/run.py --smoke --release --timeout 180
-python tools/boot-harness-rs/timing_report.py build/boot-harness-rs/smoke/serial.log
+omega run --psi-work-budget 100000000 tools/boot-harness-rs/timing-report/build.omg -- build/boot-harness-rs/smoke/serial.log
 ```
 
 The report separates the five periodic runs; `--all` adds other sessions (keep the full

@@ -1,0 +1,675 @@
+// Bounded text, formatting, UTF-16 BOM decoding, and file reading helpers
+// for `tools/boot-harness-rs/timing-report`.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+
+public const FILE_CAP: u64 = 262144;
+public const OUT_CAP: u64 = 131072;
+public const MAX_U64: u64 = 18446744073709551615;
+const MAX_DIV_10: u64 = 1844674407370955161;
+
+public data FileBuf {
+    bytes: [u8; 262144];
+    len: u64;
+    overflow: bool;
+}
+
+public data OutBuf {
+    bytes: [u8; 131072];
+    len: u64;
+    overflow: bool;
+}
+
+public data U64Res [copy] {
+    ok: bool;
+    val: u64;
+    next: u64;
+}
+
+public data WordRes [copy] {
+    ok: bool;
+    start: u64;
+    end: u64;
+}
+
+public data LitRes [copy] {
+    ok: bool;
+    next: u64;
+}
+
+public machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    transition v <= hi {
+        true -> v,
+        false -> hi
+    }
+}
+
+public machine max_u64(a: u64, b: u64) -> u64
+reaches none {
+    transition a >= b {
+        true -> a,
+        false -> b
+    }
+}
+
+public machine sat_add_u64(a: u64, b: u64) -> u64
+reaches none {
+    transition a <= MAX_U64 - b {
+        true -> (a + b),
+        false -> MAX_U64
+    }
+}
+
+public machine is_word_byte(c: u8) -> bool
+reaches none {
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+}
+
+public machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            false -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+// Lexicographic comparison: -1 if a < b, 0 if a == b, 1 if a > b.
+public machine slice_cmp(a: @[u8], b: @[u8]) -> i32
+reaches none
+terminates? {
+    walk(a, b, 0)
+    machine walk(a: @[u8], b: @[u8], i: u64) -> i32
+    requires i <= a.length && i <= b.length
+    terminates? {
+        transition {
+            i < a.length && i < b.length -> cmp_byte(a, b, i),
+            a.length < b.length -> (-1),
+            a.length > b.length -> 1,
+            _ -> 0
+        }
+    }
+    machine cmp_byte(a: @[u8], b: @[u8], i: u64) -> i32
+    requires i < a.length && i < b.length
+    terminates? {
+        transition {
+            a[i] < b[i] -> (-1),
+            a[i] > b[i] -> 1,
+            _ -> walk(a, b, i + 1)
+        }
+    }
+}
+
+public machine find_subslice(hay: @[u8], needle: @[u8], from: u64) -> u64
+reaches none
+requires from <= hay.length
+ensures result <= hay.length
+terminates? {
+    transition {
+        needle.length == 0 -> from,
+        needle.length > hay.length -> hay.length,
+        _ -> scan(hay, needle, from, hay.length - needle.length)
+    }
+    machine scan(hay: @[u8], needle: @[u8], i: u64, lim: u64) -> u64
+    requires needle.length > 0 && needle.length <= hay.length && lim == hay.length - needle.length
+    ensures result <= hay.length
+    terminates? {
+        transition i <= lim {
+            true -> chk(hay, needle, i, lim),
+            false -> hay.length
+        }
+    }
+    machine chk(hay: @[u8], needle: @[u8], i: u64, lim: u64) -> u64
+    requires needle.length > 0 && needle.length <= hay.length && lim == hay.length - needle.length && i <= lim
+    ensures result <= hay.length
+    terminates? {
+        transition slice_eq(@hay[i..(i + needle.length)], needle) {
+            true -> i,
+            false -> scan(hay, needle, i + 1, lim)
+        }
+    }
+}
+
+public machine consume_lit(hay: @[u8], pos: u64, lit: @[u8]) -> LitRes
+reaches none
+requires pos <= hay.length
+ensures result.next <= hay.length
+terminates? {
+    transition lit.length <= hay.length - pos {
+        true -> chk(hay, pos, lit),
+        false -> (LitRes { ok: false, next: pos })
+    }
+    machine chk(hay: @[u8], pos: u64, lit: @[u8]) -> LitRes
+    requires pos <= hay.length && lit.length <= hay.length - pos
+    ensures result.next <= hay.length
+    terminates? {
+        transition slice_eq(@hay[pos..(pos + lit.length)], lit) {
+            true -> (LitRes { ok: true, next: pos + lit.length }),
+            false -> (LitRes { ok: false, next: pos })
+        }
+    }
+}
+
+public machine parse_u64_at(s: @[u8], pos: u64) -> U64Res
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    loop(s, pos, 0, false)
+    machine loop(s: @[u8], i: u64, acc: u64, any: bool) -> U64Res
+    requires i <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i, acc, any),
+            false -> (U64Res { ok: any, val: acc, next: i })
+        }
+    }
+    machine step(s: @[u8], i: u64, acc: u64, any: bool) -> U64Res
+    requires i < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition c >= 48 && c <= 57 {
+            true -> add(s, i, acc, (c - 48) as u64),
+            false -> (U64Res { ok: any, val: acc, next: i })
+        }
+    }
+    machine add(s: @[u8], i: u64, acc: u64, d: u64) -> U64Res
+    requires i < s.length && d <= 9
+    ensures result.next <= s.length
+    terminates? {
+        transition acc < MAX_DIV_10 || (acc == MAX_DIV_10 && d <= 5) {
+            true -> loop(s, i + 1, acc * 10 + d, true),
+            false -> (U64Res { ok: false, val: 0, next: i })
+        }
+    }
+}
+
+public machine parse_word_at(s: @[u8], pos: u64) -> WordRes
+reaches none
+requires pos <= s.length
+ensures result.start <= result.end && result.end <= s.length
+terminates? {
+    let end: u64 = scan(s, pos);
+    WordRes { ok: end > pos, start: pos, end: end }
+
+    machine scan(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result >= i && result <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> chk(s, i),
+            false -> i
+        }
+    }
+    machine chk(s: @[u8], i: u64) -> u64
+    requires i < s.length
+    ensures result >= i && result <= s.length
+    terminates? {
+        transition is_word_byte(s[i]) {
+            true -> scan(s, i + 1),
+            false -> i
+        }
+    }
+}
+
+public machine out_reset(buf: @mutable OutBuf)
+reaches none {
+    buf.len = 0;
+    buf.overflow = false;
+}
+
+public machine out_byte(buf: @mutable OutBuf, b: u8)
+reaches none {
+    let cur: u64 = buf.len;
+    transition cur < OUT_CAP {
+        true -> store(buf, cur, b),
+        false -> mark(buf)
+    }
+    machine store(buf: @mutable OutBuf, cur: u64, b: u8)
+    requires cur < OUT_CAP {
+        buf.bytes[cur] = b;
+        buf.len = cur + 1;
+    }
+    machine mark(buf: @mutable OutBuf) {
+        buf.overflow = true;
+    }
+}
+
+public machine out_slice(buf: @mutable OutBuf, s: @[u8])
+reaches none
+terminates? {
+    loop(buf, s, 0);
+    machine loop(buf: @mutable OutBuf, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(buf, s, i),
+            false -> {}
+        }
+    }
+    machine step(buf: @mutable OutBuf, s: @[u8], i: u64)
+    requires i < s.length
+    terminates? {
+        out_byte(buf, s[i]);
+        loop(buf, s, i + 1);
+    }
+}
+
+public machine out_spaces(buf: @mutable OutBuf, count: u64)
+reaches none
+terminates? {
+    loop(buf, count);
+    machine loop(buf: @mutable OutBuf, rem: u64)
+    terminates? {
+        transition rem > 0 {
+            true -> step(buf, rem - 1),
+            false -> {}
+        }
+    }
+    machine step(buf: @mutable OutBuf, next: u64)
+    terminates? {
+        out_byte(buf, 32);
+        loop(buf, next);
+    }
+}
+
+public machine out_left_pad(buf: @mutable OutBuf, s: @[u8], width: u64)
+reaches none
+terminates? {
+    transition s.length < width {
+        true -> pad(buf, s, width - s.length),
+        false -> out_slice(buf, s)
+    }
+    machine pad(buf: @mutable OutBuf, s: @[u8], sp: u64)
+    terminates? {
+        out_spaces(buf, sp);
+        out_slice(buf, s);
+    }
+}
+
+public machine out_right_pad(buf: @mutable OutBuf, s: @[u8], width: u64)
+reaches none
+terminates? {
+    out_slice(buf, s);
+    transition s.length < width {
+        true -> out_spaces(buf, width - s.length),
+        false -> {}
+    }
+}
+
+public machine u64_digits_len(v: u64) -> u64
+reaches none
+ensures result >= 1 && result <= 20
+terminates? {
+    loop(v, 1)
+    machine loop(cur: u64, n: u64) -> u64
+    requires n >= 1 && n <= 20
+    ensures result >= 1 && result <= 20
+    terminates? {
+        transition cur >= 10 && n < 20 {
+            true -> loop(cur / 10, n + 1),
+            false -> n
+        }
+    }
+}
+
+public machine out_u64(buf: @mutable OutBuf, v: u64)
+reaches none
+terminates? {
+    mutable tmp: [u8; 24];
+    let n: u64 = fmt(v, @mutable tmp, 0);
+    emit_rev(buf, @tmp[..], n);
+
+    machine fmt(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates? {
+        transition cur == 0 && idx > 0 {
+            true -> idx,
+            false -> put(cur, tmp, idx)
+        }
+    }
+    machine put(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates? {
+        transition idx < 24 {
+            true -> store(cur, tmp, idx),
+            false -> idx
+        }
+    }
+    machine store(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx < 24
+    ensures result <= 24
+    terminates? {
+        tmp[idx] = (48 + (cur % 10)) as u8;
+        fmt(cur / 10, tmp, idx + 1)
+    }
+    machine emit_rev(buf: @mutable OutBuf, tmp: @[u8], n: u64)
+    requires n <= tmp.length
+    terminates? {
+        transition n > 0 {
+            true -> one(buf, tmp, n - 1),
+            false -> {}
+        }
+    }
+    machine one(buf: @mutable OutBuf, tmp: @[u8], idx: u64)
+    requires idx < tmp.length
+    terminates? {
+        out_byte(buf, tmp[idx]);
+        emit_rev(buf, tmp, idx);
+    }
+}
+
+public machine out_u64_right(buf: @mutable OutBuf, v: u64, width: u64)
+reaches none
+terminates? {
+    let dlen: u64 = u64_digits_len(v);
+    transition dlen < width {
+        true -> pad_and_emit(buf, v, width - dlen),
+        false -> out_u64(buf, v)
+    }
+    machine pad_and_emit(buf: @mutable OutBuf, v: u64, sp: u64)
+    terminates? {
+        out_spaces(buf, sp);
+        out_u64(buf, v);
+    }
+}
+
+// Compute round_half_to_even((num * 100) / den) without overflow for large num.
+// (num * 100) = (num / den) * 100 * den + (num % den) * 100.
+public machine ratio_hundredths(num: u64, den: u64) -> u64
+reaches none
+requires den > 0 {
+    let whole: u64 = num / den;
+    let rem: u64 = num % den;
+    let frac: u64 = frac_hundredths(rem, den);
+    // whole * 100 + frac
+    let w100: u64 = mul100_sat(whole);
+    sat_add_u64(w100, frac)
+
+    machine mul100_sat(w: u64) -> u64 {
+        transition w <= 184467440737095516 {
+            true -> (w * 100),
+            false -> MAX_U64
+        }
+    }
+
+    machine frac_hundredths(r: u64, d: u64) -> u64
+    requires d > 0 && r < d {
+        transition r <= 184467440737095516 {
+            true -> round_div_even(r * 100, d),
+            false -> round_div_even(r / 100, d / 100 + 1)
+        }
+    }
+
+    machine round_div_even(n: u64, d: u64) -> u64
+    requires d > 0 {
+        let q: u64 = n / d;
+        let r: u64 = n % d;
+        let half: u64 = d / 2;
+        let rem_d: u64 = d % 2;
+        transition {
+            r > half -> inc(q),
+            r == half && rem_d == 0 && (q % 2) == 1 -> inc(q),
+            _ -> q
+        }
+    }
+
+    machine inc(q: u64) -> u64 {
+        transition q < MAX_U64 {
+            true -> (q + 1),
+            false -> q
+        }
+    }
+}
+
+public machine out_ratio_2f_right(buf: @mutable OutBuf, num: u64, den: u64, width: u64)
+reaches none
+requires den > 0
+terminates? {
+    let h: u64 = ratio_hundredths(num, den);
+    let ip: u64 = h / 100;
+    let fp: u64 = h % 100;
+    let total_len: u64 = u64_digits_len(ip) + 3;
+    transition total_len < width {
+        true -> pad_emit(buf, ip, fp, width - total_len),
+        false -> emit(buf, ip, fp)
+    }
+    machine pad_emit(buf: @mutable OutBuf, ip: u64, fp: u64, sp: u64)
+    requires fp < 100
+    terminates? {
+        out_spaces(buf, sp);
+        emit(buf, ip, fp);
+    }
+    machine emit(buf: @mutable OutBuf, ip: u64, fp: u64)
+    requires fp < 100
+    terminates? {
+        out_u64(buf, ip);
+        out_byte(buf, 46);
+        out_byte(buf, (48 + (fp / 10)) as u8);
+        out_byte(buf, (48 + (fp % 10)) as u8);
+    }
+}
+
+// Decode UTF-16LE/BE BOM into ASCII/UTF-8 in `dst` (or copy raw bytes if UTF-8).
+public machine decode_log_bytes(raw: @[u8], dst: @mutable FileBuf)
+reaches none
+requires raw.length <= FILE_CAP
+terminates? {
+    dst.len = 0;
+    dst.overflow = false;
+    transition {
+        raw.length >= 2 && raw[0] == 255 && raw[1] == 254 -> decode16(raw, 2, true, dst),
+        raw.length >= 2 && raw[0] == 254 && raw[1] == 255 -> decode16(raw, 2, false, dst),
+        _ -> copy_raw(raw, 0, dst)
+    }
+
+    machine decode16(raw: @[u8], pos: u64, le: bool, dst: @mutable FileBuf)
+    requires raw.length <= FILE_CAP && pos <= raw.length
+    terminates? {
+        transition pos < raw.length {
+            true -> check_pair(raw, pos, pos + 1, le, dst),
+            false -> {}
+        }
+    }
+
+    machine check_pair(raw: @[u8], p0: u64, p1: u64, le: bool, dst: @mutable FileBuf)
+    requires raw.length <= FILE_CAP && p0 < raw.length && p1 == p0 + 1
+    terminates? {
+        transition p1 < raw.length {
+            true -> step16(raw, p0, p1, le, dst),
+            false -> {}
+        }
+    }
+
+    machine step16(raw: @[u8], p0: u64, p1: u64, le: bool, dst: @mutable FileBuf)
+    requires raw.length <= FILE_CAP && p0 < raw.length && p1 < raw.length
+    terminates? {
+        let b0: u8 = raw[p0];
+        let b1: u8 = raw[p1];
+        let lo: u8 = pick_lo(b0, b1, le);
+        let hi: u8 = pick_hi(b0, b1, le);
+        let ch: u8 = to_ascii(lo, hi);
+        push_dst(dst, ch);
+        decode16(raw, p1 + 1, le, dst);
+    }
+
+    machine pick_lo(b0: u8, b1: u8, le: bool) -> u8 {
+        transition le { true -> b0, false -> b1 }
+    }
+
+    machine pick_hi(b0: u8, b1: u8, le: bool) -> u8 {
+        transition le { true -> b1, false -> b0 }
+    }
+
+    machine to_ascii(lo: u8, hi: u8) -> u8 {
+        transition hi == 0 && lo < 128 {
+            true -> lo,
+            false -> 63
+        }
+    }
+
+    machine copy_raw(raw: @[u8], pos: u64, dst: @mutable FileBuf)
+    requires raw.length <= FILE_CAP && pos <= raw.length
+    terminates? {
+        transition pos < raw.length {
+            true -> copy_step(raw, pos, dst),
+            false -> {}
+        }
+    }
+
+    machine copy_step(raw: @[u8], pos: u64, dst: @mutable FileBuf)
+    requires raw.length <= FILE_CAP && pos < raw.length
+    terminates? {
+        push_dst(dst, raw[pos]);
+        copy_raw(raw, pos + 1, dst);
+    }
+
+    machine push_dst(dst: @mutable FileBuf, c: u8) {
+        let cur: u64 = dst.len;
+        transition cur < FILE_CAP {
+            true -> store(dst, cur, c),
+            false -> mark_ovf(dst)
+        }
+    }
+
+    machine store(dst: @mutable FileBuf, cur: u64, c: u8)
+    requires cur < FILE_CAP {
+        dst.bytes[cur] = c;
+        dst.len = cur + 1;
+    }
+
+    machine mark_ovf(dst: @mutable FileBuf) {
+        dst.overflow = true;
+    }
+}
+
+public machine read_file_into(path: @[u8], dst: @mutable FileBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    dst.len = 0;
+    dst.overflow = false;
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, dst),
+        false -> false
+    }
+
+    machine open_it(p: @[u8], dst: @mutable FileBuf) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_all(file, dst),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine read_all(file: |fs|::File, dst: @mutable FileBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let ok: bool = blocks? loop(file, dst);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok && !dst.overflow
+    }
+
+    machine loop(file: |fs|::File, dst: @mutable FileBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let cur: u64 = dst.len;
+        transition cur < FILE_CAP {
+            true -> blocks? chunk(file, dst, cur),
+            false -> blocks? check_eof(file)
+        }
+    }
+
+    machine chunk(file: |fs|::File, dst: @mutable FileBuf, cur: u64) -> bool
+    requires cur < FILE_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let rem: u64 = FILE_CAP - cur;
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable dst.bytes[cur..FILE_CAP], rem);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? after(file, dst, cur, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+
+    machine after(file: |fs|::File, dst: @mutable FileBuf, cur: u64, count: u64) -> bool
+    requires cur < FILE_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count == 0 {
+            true -> true,
+            false -> blocks? adv(file, dst, cur, count)
+        }
+    }
+
+    machine adv(file: |fs|::File, dst: @mutable FileBuf, cur: u64, count: u64) -> bool
+    requires cur < FILE_CAP && count > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count <= FILE_CAP - cur {
+            true -> blocks? cont(file, dst, cur + count),
+            false -> false
+        }
+    }
+
+    machine cont(file: |fs|::File, dst: @mutable FileBuf, nl: u64) -> bool
+    requires nl <= FILE_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        dst.len = nl;
+        blocks? loop(file, dst)
+    }
+
+    machine check_eof(file: |fs|::File) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable probe: [u8; 1];
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable probe[0..1], 1);
+        transition res {
+            |fs|::IoResult::Ok { count } -> (count == 0),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+}

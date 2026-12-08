@@ -19,7 +19,6 @@ import session_test
 import protocol_test
 import matrix_desktop_test
 import resource_budgets
-import timing_report
 import program_build
 import desktop_composition
 
@@ -28,14 +27,18 @@ WORKSPACE = REPO / "source-rs"
 BUILD = REPO / "build" / "boot-harness-rs"
 
 
-def check_elf_limits(source):
-    target = Path(source).resolve()
+def _omega_env():
     env = os.environ.copy()
     if "OMEGA_LIBRARY_ROOT" not in env:
         repo = Path(os.environ.get("OMEGA_REPO", REPO.parent / "Omega"))
         lib_root = repo / "source/library"
         if lib_root.is_dir():
             env["OMEGA_LIBRARY_ROOT"] = str(lib_root.resolve())
+    return env
+
+
+def check_elf_limits(source):
+    target = Path(source).resolve()
     result = subprocess.run(
         [
             elf_trim._find_compiler(),
@@ -53,7 +56,7 @@ def check_elf_limits(source):
             f"/elf/{target.name}",
         ],
         cwd=REPO,
-        env=env,
+        env=_omega_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -65,6 +68,36 @@ def check_elf_limits(source):
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
         raise ValueError(detail or f"{target}: elf-limits check failed")
+
+
+def verify_periodic_waits(serial_path):
+    target = Path(serial_path).resolve()
+    result = subprocess.run(
+        [
+            elf_trim._find_compiler(),
+            "run",
+            "--psi-work-budget",
+            "100000000",
+            "--run-directories-readonly",
+            f"{target.parent}::/logs",
+            str(REPO / "tools/boot-harness-rs/timing-report/build.omg"),
+            "--",
+            "--verify-waits-only",
+            f"/logs/{target.name}",
+        ],
+        cwd=REPO,
+        env=_omega_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(detail or f"{target}: wait verification failed")
+    lines = [line for line in result.stdout.splitlines() if line and line != "Psi exit 0"]
+    if not lines or not lines[-1].isdigit():
+        raise ValueError(f"unexpected timing-report output: {result.stdout!r}")
+    return int(lines[-1])
 # The kernel contract's per-task caps: private pages fund frames; reader pages
 # pin other tasks' objects, and a matrix hub needs several objects' worth.
 PAGE_LIMITS = (("private_pages", 1024), ("shared_pages", 16384))
@@ -588,7 +621,7 @@ def main():
         raise RuntimeError(f"Boot failed (QEMU exit {result.returncode}); logs: {output}")
     if not args.kernel_only and not args.fault:
         try:
-            cases = timing_report.verify_periodic_waits(serial)
+            cases = verify_periodic_waits(serial_path)
         except ValueError as error:
             raise RuntimeError(f"Wait/selection observations failed: {error}; logs: {output}") from error
         if cases != 5:

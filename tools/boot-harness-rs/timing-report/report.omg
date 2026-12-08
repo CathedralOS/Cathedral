@@ -1,0 +1,1591 @@
+// Kernel-phase and wait-dispatch log parsing, verification, formatting,
+// and self-tests replacing `tools/boot-harness-rs/timing_report.py` and
+// `tools/boot-harness-rs/timing_report_test.py`.
+
+use text_io.omg as tio;
+
+const MAX_CASES: u64 = 16;
+const MAX_CASE_LEN: u64 = 48;
+const MAX_PHASES: u64 = 128;
+const MAX_PHASE_LEN: u64 = 32;
+const MAX_WAITS: u64 = 128;
+const MAX_KIND_LEN: u64 = 24;
+
+public data CaseName [copy] {
+    bytes: [u8; 48];
+    len: u64;
+    has_phase: bool;
+}
+
+public data PhaseEntry [copy] {
+    case_idx: u64;
+    name: [u8; 32];
+    name_len: u64;
+    count: u64;
+    total: u64;
+    maximum: u64;
+    over: u64;
+}
+
+public data WaitEntry [copy] {
+    case_idx: u64;
+    task: u64;
+    kind: [u8; 24];
+    kind_len: u64;
+    completed: u64;
+    selected: u64;
+    cancelled: u64;
+    pending: u64;
+    total_ready_us: u64;
+    max_ready_us: u64;
+    due: u64;
+    total_late_ticks: u64;
+    max_late_ticks: u64;
+}
+
+public data SummaryState {
+    cases: [CaseName; 16];
+    case_count: u64;
+    phase_case_order: [u64; 16];
+    phase_case_count: u64;
+    phases: [PhaseEntry; 128];
+    phase_count: u64;
+    waits: [WaitEntry; 128];
+    wait_count: u64;
+    cur_active: bool;
+    cur_case: CaseName;
+    overflow: bool;
+}
+
+public data CaseMatch [copy] {
+    ok: bool;
+    cap: u64;
+    peer: u64;
+}
+
+public data PhaseMatch [copy] {
+    ok: bool;
+    name: [u8; 32];
+    name_len: u64;
+    count: u64;
+    total: u64;
+    maximum: u64;
+    over: u64;
+}
+
+public data WaitMatch [copy] {
+    ok: bool;
+    task: u64;
+    kind: [u8; 24];
+    kind_len: u64;
+    completed: u64;
+    selected: u64;
+    cancelled: u64;
+    pending: u64;
+    total_ready_us: u64;
+    max_ready_us: u64;
+    due: u64;
+    total_late_ticks: u64;
+    max_late_ticks: u64;
+}
+
+public data VerifyResult [copy] {
+    ok: bool;
+    verified: u64;
+    // 0=ok, 1=ended_without_report, 2=lacks_blocked_count, 3=lacks_one_report,
+    // 4=counts_disagree, 5=inconsistent_elapsed, 6=missing_complete
+    err_code: u64;
+}
+
+data VerifyState [copy] {
+    in_case: bool;
+    row_count: u64;
+    row: WaitMatch;
+    verified: u64;
+    failed: bool;
+    err_code: u64;
+}
+
+machine copy_bytes_32(src: @[u8], dst: @mutable [u8; 32]) -> u64
+reaches none
+ensures result <= 32
+terminates? {
+    let lim: u64 = |tio|::clamp_u64(src.length, 32);
+    loop(src, dst, 0, lim);
+    lim
+    machine loop(src: @[u8], dst: @mutable [u8; 32], i: u64, lim: u64)
+    requires lim <= src.length && lim <= 32 && i <= lim
+    terminates? {
+        transition i < lim {
+            true -> step(src, dst, i, lim),
+            false -> {}
+        }
+    }
+    machine step(src: @[u8], dst: @mutable [u8; 32], i: u64, lim: u64)
+    requires lim <= src.length && lim <= 32 && i < lim
+    terminates? {
+        dst[i] = src[i];
+        loop(src, dst, i + 1, lim);
+    }
+}
+
+machine copy_bytes_24(src: @[u8], dst: @mutable [u8; 24]) -> u64
+reaches none
+ensures result <= 24
+terminates? {
+    let lim: u64 = |tio|::clamp_u64(src.length, 24);
+    loop(src, dst, 0, lim);
+    lim
+    machine loop(src: @[u8], dst: @mutable [u8; 24], i: u64, lim: u64)
+    requires lim <= src.length && lim <= 24 && i <= lim
+    terminates? {
+        transition i < lim {
+            true -> step(src, dst, i, lim),
+            false -> {}
+        }
+    }
+    machine step(src: @[u8], dst: @mutable [u8; 24], i: u64, lim: u64)
+    requires lim <= src.length && lim <= 24 && i < lim
+    terminates? {
+        dst[i] = src[i];
+        loop(src, dst, i + 1, lim);
+    }
+}
+
+machine case_push_byte(c: @mutable CaseName, b: u8)
+reaches none {
+    let n: u64 = c.len;
+    transition n < MAX_CASE_LEN {
+        true -> store(c, n, b),
+        false -> {}
+    }
+    machine store(c: @mutable CaseName, n: u64, b: u8)
+    requires n < MAX_CASE_LEN {
+        c.bytes[n] = b;
+        c.len = n + 1;
+    }
+}
+
+machine case_push_slice(c: @mutable CaseName, s: @[u8])
+reaches none
+terminates? {
+    loop(c, s, 0);
+    machine loop(c: @mutable CaseName, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(c, s, i),
+            false -> {}
+        }
+    }
+    machine step(c: @mutable CaseName, s: @[u8], i: u64)
+    requires i < s.length
+    terminates? {
+        case_push_byte(c, s[i]);
+        loop(c, s, i + 1);
+    }
+}
+
+machine case_push_u64(c: @mutable CaseName, v: u64)
+reaches none
+terminates? {
+    mutable tmp: [u8; 24];
+    let n: u64 = fmt(v, @mutable tmp, 0);
+    emit_rev(c, @tmp[..], n);
+
+    machine fmt(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates? {
+        transition cur == 0 && idx > 0 {
+            true -> idx,
+            false -> put(cur, tmp, idx)
+        }
+    }
+    machine put(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates? {
+        transition idx < 24 {
+            true -> store(cur, tmp, idx),
+            false -> idx
+        }
+    }
+    machine store(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx < 24
+    ensures result <= 24
+    terminates? {
+        tmp[idx] = (48 + (cur % 10)) as u8;
+        fmt(cur / 10, tmp, idx + 1)
+    }
+    machine emit_rev(c: @mutable CaseName, tmp: @[u8], n: u64)
+    requires n <= tmp.length
+    terminates? {
+        transition n > 0 {
+            true -> one(c, tmp, n - 1),
+            false -> {}
+        }
+    }
+    machine one(c: @mutable CaseName, tmp: @[u8], idx: u64)
+    requires idx < tmp.length
+    terminates? {
+        case_push_byte(c, tmp[idx]);
+        emit_rev(c, tmp, idx);
+    }
+}
+
+machine peer_name(peer: u64) -> @[u8]
+reaches none {
+    transition peer {
+        0 -> "busy",
+        1 -> "yielding",
+        2 -> "one-page objects",
+        3 -> "128-page objects",
+        _ -> "unknown"
+    }
+}
+
+machine build_case_name(cap: u64, peer: u64) -> CaseName
+reaches none
+terminates? {
+    mutable c: CaseName;
+    case_push_slice(@mutable c, peer_name(peer));
+    case_push_slice(@mutable c, ", cap=");
+    case_push_u64(@mutable c, cap);
+    case_push_slice(@mutable c, " us");
+    c
+}
+
+machine other_sessions_name() -> CaseName
+reaches none
+terminates? {
+    mutable c: CaseName;
+    case_push_slice(@mutable c, "other sessions");
+    c
+}
+
+machine case_eq(a: CaseName, b: CaseName) -> bool
+reaches none
+terminates? {
+    let al: u64 = |tio|::clamp_u64(a.len, MAX_CASE_LEN);
+    let bl: u64 = |tio|::clamp_u64(b.len, MAX_CASE_LEN);
+    |tio|::slice_eq(@a.bytes[0..al], @b.bytes[0..bl])
+}
+
+// Match `CPU timing: cap_us=(\d+) yielding_peer=(\d+)` anywhere in `line`.
+machine match_case(line: @[u8]) -> CaseMatch
+reaches none
+terminates? {
+    let tag: @[u8] = "CPU timing: cap_us=";
+    let p: u64 = |tio|::find_subslice(line, tag, 0);
+    transition p < line.length && tag.length <= line.length - p {
+        true -> parse_cap(line, p + tag.length),
+        false -> (CaseMatch { ok: false, cap: 0, peer: 0 })
+    }
+    machine parse_cap(line: @[u8], pos: u64) -> CaseMatch
+    requires pos <= line.length
+    terminates? {
+        let cap_r: |tio|::U64Res = |tio|::parse_u64_at(line, pos);
+        let mid_r: |tio|::LitRes = |tio|::consume_lit(line, cap_r.next, " yielding_peer=");
+        transition cap_r.ok && mid_r.ok {
+            true -> parse_peer(line, cap_r.val, mid_r.next),
+            false -> (CaseMatch { ok: false, cap: 0, peer: 0 })
+        }
+    }
+    machine parse_peer(line: @[u8], cap: u64, pos: u64) -> CaseMatch
+    requires pos <= line.length
+    terminates? {
+        let peer_r: |tio|::U64Res = |tio|::parse_u64_at(line, pos);
+        transition peer_r.ok && peer_r.val <= 3 {
+            true -> (CaseMatch { ok: true, cap: cap, peer: peer_r.val }),
+            false -> (CaseMatch { ok: false, cap: 0, peer: 0 })
+        }
+    }
+}
+
+// Match `KERNEL_PHASE phase=(\w+) count=(\d+) total_us=(\d+) max_us=(\d+) over_1ms=(\d+)`.
+machine match_phase(line: @[u8]) -> PhaseMatch
+reaches none
+terminates? {
+    let tag: @[u8] = "KERNEL_PHASE phase=";
+    let p: u64 = |tio|::find_subslice(line, tag, 0);
+    transition p < line.length && tag.length <= line.length - p {
+        true -> parse_name(line, p + tag.length),
+        false -> empty_pm()
+    }
+
+    machine empty_pm() -> PhaseMatch {
+        mutable m: PhaseMatch;
+        m
+    }
+
+    machine parse_name(line: @[u8], pos: u64) -> PhaseMatch
+    requires pos <= line.length
+    terminates? {
+        let w: |tio|::WordRes = |tio|::parse_word_at(line, pos);
+        let l1: |tio|::LitRes = |tio|::consume_lit(line, w.end, " count=");
+        transition w.ok && l1.ok {
+            true -> parse_nums(line, w.start, w.end, l1.next),
+            false -> empty_pm()
+        }
+    }
+
+    machine parse_nums(line: @[u8], ns: u64, ne: u64, pos: u64) -> PhaseMatch
+    requires ns <= ne && ne <= line.length && pos <= line.length
+    terminates? {
+        let r_cnt: |tio|::U64Res = |tio|::parse_u64_at(line, pos);
+        let l2: |tio|::LitRes = |tio|::consume_lit(line, r_cnt.next, " total_us=");
+        transition r_cnt.ok && l2.ok {
+            true -> parse_tot(line, ns, ne, r_cnt.val, l2.next),
+            false -> empty_pm()
+        }
+    }
+
+    machine parse_tot(line: @[u8], ns: u64, ne: u64, cnt: u64, pos: u64) -> PhaseMatch
+    requires ns <= ne && ne <= line.length && pos <= line.length
+    terminates? {
+        let r_tot: |tio|::U64Res = |tio|::parse_u64_at(line, pos);
+        let l3: |tio|::LitRes = |tio|::consume_lit(line, r_tot.next, " max_us=");
+        transition r_tot.ok && l3.ok {
+            true -> parse_max(line, ns, ne, cnt, r_tot.val, l3.next),
+            false -> empty_pm()
+        }
+    }
+
+    machine parse_max(line: @[u8], ns: u64, ne: u64, cnt: u64, tot: u64, pos: u64) -> PhaseMatch
+    requires ns <= ne && ne <= line.length && pos <= line.length
+    terminates? {
+        let r_max: |tio|::U64Res = |tio|::parse_u64_at(line, pos);
+        let l4: |tio|::LitRes = |tio|::consume_lit(line, r_max.next, " over_1ms=");
+        transition r_max.ok && l4.ok {
+            true -> parse_over(line, ns, ne, cnt, tot, r_max.val, l4.next),
+            false -> empty_pm()
+        }
+    }
+
+    machine parse_over(line: @[u8], ns: u64, ne: u64, cnt: u64, tot: u64, mx: u64, pos: u64) -> PhaseMatch
+    requires ns <= ne && ne <= line.length && pos <= line.length
+    terminates? {
+        let r_ov: |tio|::U64Res = |tio|::parse_u64_at(line, pos);
+        transition r_ov.ok {
+            true -> finish(line, ns, ne, cnt, tot, mx, r_ov.val),
+            false -> empty_pm()
+        }
+    }
+
+    machine finish(line: @[u8], ns: u64, ne: u64, cnt: u64, tot: u64, mx: u64, ov: u64) -> PhaseMatch
+    requires ns <= ne && ne <= line.length
+    terminates? {
+        mutable m: PhaseMatch;
+        m.ok = true;
+        m.name_len = copy_bytes_32(@line[ns..ne], @mutable m.name);
+        m.count = cnt;
+        m.total = tot;
+        m.maximum = mx;
+        m.over = ov;
+        m
+    }
+}
+
+// Match `WAIT_DISPATCH task=(\d+) kind=(\w+) completed=(\d+) selected=(\d+)
+//        cancelled=(\d+) pending=(\d+) total_ready_us=(\d+) max_ready_us=(\d+)
+//        due=(\d+) total_late_ticks=(\d+) max_late_ticks=(\d+)`.
+machine match_wait(line: @[u8]) -> WaitMatch
+reaches none
+terminates? {
+    let tag: @[u8] = "WAIT_DISPATCH task=";
+    let p: u64 = |tio|::find_subslice(line, tag, 0);
+    transition p < line.length && tag.length <= line.length - p {
+        true -> parse_task(line, p + tag.length),
+        false -> empty_wm()
+    }
+
+    machine empty_wm() -> WaitMatch {
+        mutable m: WaitMatch;
+        m
+    }
+
+    machine parse_field(line: @[u8], pos: u64, key: @[u8]) -> |tio|::U64Res
+    requires pos <= line.length
+    ensures result.next <= line.length
+    terminates? {
+        let lr: |tio|::LitRes = |tio|::consume_lit(line, pos, key);
+        transition lr.ok {
+            true -> |tio|::parse_u64_at(line, lr.next),
+            false -> (|tio|::U64Res { ok: false, val: 0, next: pos })
+        }
+    }
+
+    machine parse_task(line: @[u8], pos: u64) -> WaitMatch
+    requires pos <= line.length
+    terminates? {
+        let rt: |tio|::U64Res = |tio|::parse_u64_at(line, pos);
+        let lk: |tio|::LitRes = |tio|::consume_lit(line, rt.next, " kind=");
+        transition rt.ok && lk.ok {
+            true -> parse_kind(line, rt.val, lk.next),
+            false -> empty_wm()
+        }
+    }
+
+    machine parse_kind(line: @[u8], task: u64, pos: u64) -> WaitMatch
+    requires pos <= line.length
+    terminates? {
+        let kw: |tio|::WordRes = |tio|::parse_word_at(line, pos);
+        transition kw.ok {
+            true -> parse_rest(line, task, kw.start, kw.end),
+            false -> empty_wm()
+        }
+    }
+
+    machine parse_rest(line: @[u8], task: u64, ks: u64, ke: u64) -> WaitMatch
+    requires ks <= ke && ke <= line.length
+    terminates? {
+        let r0: |tio|::U64Res = parse_field(line, ke, " completed=");
+        let r1: |tio|::U64Res = parse_field(line, r0.next, " selected=");
+        let r2: |tio|::U64Res = parse_field(line, r1.next, " cancelled=");
+        let r3: |tio|::U64Res = parse_field(line, r2.next, " pending=");
+        let r4: |tio|::U64Res = parse_field(line, r3.next, " total_ready_us=");
+        let r5: |tio|::U64Res = parse_field(line, r4.next, " max_ready_us=");
+        let r6: |tio|::U64Res = parse_field(line, r5.next, " due=");
+        let r7: |tio|::U64Res = parse_field(line, r6.next, " total_late_ticks=");
+        let r8: |tio|::U64Res = parse_field(line, r7.next, " max_late_ticks=");
+        let all_ok: bool = r0.ok && r1.ok && r2.ok && r3.ok && r4.ok && r5.ok && r6.ok && r7.ok && r8.ok;
+        transition all_ok {
+            true -> finish(line, task, ks, ke, r0.val, r1.val, r2.val, r3.val, r4.val, r5.val, r6.val, r7.val, r8.val),
+            false -> empty_wm()
+        }
+    }
+
+    machine finish(
+        line: @[u8],
+        task: u64,
+        ks: u64,
+        ke: u64,
+        v0: u64,
+        v1: u64,
+        v2: u64,
+        v3: u64,
+        v4: u64,
+        v5: u64,
+        v6: u64,
+        v7: u64,
+        v8: u64
+    ) -> WaitMatch
+    requires ks <= ke && ke <= line.length
+    terminates? {
+        mutable m: WaitMatch;
+        m.ok = true;
+        m.task = task;
+        m.kind_len = copy_bytes_24(@line[ks..ke], @mutable m.kind);
+        m.completed = v0;
+        m.selected = v1;
+        m.cancelled = v2;
+        m.pending = v3;
+        m.total_ready_us = v4;
+        m.max_ready_us = v5;
+        m.due = v6;
+        m.total_late_ticks = v7;
+        m.max_late_ticks = v8;
+        m
+    }
+}
+
+machine find_or_add_case(st: @mutable SummaryState, name: CaseName, for_phase: bool) -> u64
+reaches none
+ensures result <= MAX_CASES
+terminates? {
+    let cc: u64 = |tio|::clamp_u64(st.case_count, MAX_CASES);
+    let idx: u64 = scan(st, name, 0, cc);
+    transition idx < cc {
+        true -> mark_phase(st, idx, for_phase),
+        false -> add_new(st, name, cc, for_phase)
+    }
+
+    machine scan(st: @SummaryState, name: CaseName, i: u64, cc: u64) -> u64
+    requires i <= cc && cc <= MAX_CASES
+    ensures result <= cc
+    terminates? {
+        transition i < cc {
+            true -> chk(st, name, i, cc),
+            false -> cc
+        }
+    }
+
+    machine chk(st: @SummaryState, name: CaseName, i: u64, cc: u64) -> u64
+    requires i < cc && cc <= MAX_CASES
+    ensures result <= cc
+    terminates? {
+        let cur: CaseName = st.cases[i];
+        transition case_eq(cur, name) {
+            true -> i,
+            false -> scan(st, name, i + 1, cc)
+        }
+    }
+
+    machine mark_phase(st: @mutable SummaryState, idx: u64, for_phase: bool) -> u64
+    requires idx < MAX_CASES
+    ensures result < MAX_CASES {
+        let had: bool = st.cases[idx].has_phase;
+        transition for_phase && !had {
+            true -> record_phase_case(st, idx),
+            false -> idx
+        }
+    }
+
+    machine record_phase_case(st: @mutable SummaryState, idx: u64) -> u64
+    requires idx < MAX_CASES
+    ensures result < MAX_CASES {
+        st.cases[idx].has_phase = true;
+        let pc: u64 = st.phase_case_count;
+        transition pc < MAX_CASES {
+            true -> push_order(st, idx, pc),
+            false -> idx
+        }
+    }
+
+    machine push_order(st: @mutable SummaryState, idx: u64, pc: u64) -> u64
+    requires idx < MAX_CASES && pc < MAX_CASES
+    ensures result < MAX_CASES {
+        st.phase_case_order[pc] = idx;
+        st.phase_case_count = pc + 1;
+        idx
+    }
+
+    machine add_new(st: @mutable SummaryState, name: CaseName, cc: u64, for_phase: bool) -> u64
+    requires cc <= MAX_CASES
+    ensures result <= MAX_CASES {
+        transition cc < MAX_CASES {
+            true -> store_new(st, name, cc, for_phase),
+            false -> fail_full(st)
+        }
+    }
+
+    machine store_new(st: @mutable SummaryState, name: CaseName, cc: u64, for_phase: bool) -> u64
+    requires cc < MAX_CASES
+    ensures result < MAX_CASES {
+        st.cases[cc] = name;
+        st.cases[cc].has_phase = false;
+        st.case_count = cc + 1;
+        mark_phase(st, cc, for_phase)
+    }
+
+    machine fail_full(st: @mutable SummaryState) -> u64
+    ensures result == MAX_CASES {
+        st.overflow = true;
+        MAX_CASES
+    }
+}
+
+machine add_phase_sample(st: @mutable SummaryState, cidx: u64, pm: PhaseMatch)
+reaches none
+requires cidx < MAX_CASES
+terminates? {
+    let pc: u64 = |tio|::clamp_u64(st.phase_count, MAX_PHASES);
+    let idx: u64 = scan(st, cidx, pm, 0, pc);
+    transition idx < pc {
+        true -> merge(st, idx, pm),
+        false -> append(st, cidx, pm, pc)
+    }
+
+    machine scan(st: @SummaryState, cidx: u64, pm: PhaseMatch, i: u64, pc: u64) -> u64
+    requires i <= pc && pc <= MAX_PHASES
+    ensures result <= pc
+    terminates? {
+        transition i < pc {
+            true -> chk(st, cidx, pm, i, pc),
+            false -> pc
+        }
+    }
+
+    machine chk(st: @SummaryState, cidx: u64, pm: PhaseMatch, i: u64, pc: u64) -> u64
+    requires i < pc && pc <= MAX_PHASES
+    ensures result <= pc
+    terminates? {
+        let e: PhaseEntry = st.phases[i];
+        let el: u64 = |tio|::clamp_u64(e.name_len, MAX_PHASE_LEN);
+        let pl: u64 = |tio|::clamp_u64(pm.name_len, MAX_PHASE_LEN);
+        transition e.case_idx == cidx && |tio|::slice_eq(@e.name[0..el], @pm.name[0..pl]) {
+            true -> i,
+            false -> scan(st, cidx, pm, i + 1, pc)
+        }
+    }
+
+    machine merge(st: @mutable SummaryState, idx: u64, pm: PhaseMatch)
+    requires idx < MAX_PHASES {
+        let e: PhaseEntry = st.phases[idx];
+        st.phases[idx].count = |tio|::sat_add_u64(e.count, pm.count);
+        st.phases[idx].total = |tio|::sat_add_u64(e.total, pm.total);
+        st.phases[idx].maximum = |tio|::max_u64(e.maximum, pm.maximum);
+        st.phases[idx].over = |tio|::sat_add_u64(e.over, pm.over);
+    }
+
+    machine append(st: @mutable SummaryState, cidx: u64, pm: PhaseMatch, pc: u64)
+    requires pc <= MAX_PHASES {
+        transition pc < MAX_PHASES {
+            true -> store(st, cidx, pm, pc),
+            false -> mark_ovf(st)
+        }
+    }
+
+    machine store(st: @mutable SummaryState, cidx: u64, pm: PhaseMatch, pc: u64)
+    requires pc < MAX_PHASES {
+        mutable e: PhaseEntry;
+        e.case_idx = cidx;
+        e.name = pm.name;
+        e.name_len = pm.name_len;
+        e.count = pm.count;
+        e.total = pm.total;
+        e.maximum = pm.maximum;
+        e.over = pm.over;
+        st.phases[pc] = e;
+        st.phase_count = pc + 1;
+    }
+
+    machine mark_ovf(st: @mutable SummaryState) {
+        st.overflow = true;
+    }
+}
+
+machine add_wait_sample(st: @mutable SummaryState, cidx: u64, wm: WaitMatch)
+reaches none
+requires cidx < MAX_CASES
+terminates? {
+    let wc: u64 = |tio|::clamp_u64(st.wait_count, MAX_WAITS);
+    let idx: u64 = scan(st, cidx, wm, 0, wc);
+    transition idx < wc {
+        true -> merge(st, idx, wm),
+        false -> append(st, cidx, wm, wc)
+    }
+
+    machine scan(st: @SummaryState, cidx: u64, wm: WaitMatch, i: u64, wc: u64) -> u64
+    requires i <= wc && wc <= MAX_WAITS
+    ensures result <= wc
+    terminates? {
+        transition i < wc {
+            true -> chk(st, cidx, wm, i, wc),
+            false -> wc
+        }
+    }
+
+    machine chk(st: @SummaryState, cidx: u64, wm: WaitMatch, i: u64, wc: u64) -> u64
+    requires i < wc && wc <= MAX_WAITS
+    ensures result <= wc
+    terminates? {
+        let e: WaitEntry = st.waits[i];
+        let el: u64 = |tio|::clamp_u64(e.kind_len, MAX_KIND_LEN);
+        let wl: u64 = |tio|::clamp_u64(wm.kind_len, MAX_KIND_LEN);
+        transition e.case_idx == cidx && e.task == wm.task && |tio|::slice_eq(@e.kind[0..el], @wm.kind[0..wl]) {
+            true -> i,
+            false -> scan(st, cidx, wm, i + 1, wc)
+        }
+    }
+
+    machine merge(st: @mutable SummaryState, idx: u64, wm: WaitMatch)
+    requires idx < MAX_WAITS {
+        let e: WaitEntry = st.waits[idx];
+        st.waits[idx].completed = |tio|::sat_add_u64(e.completed, wm.completed);
+        st.waits[idx].selected = |tio|::sat_add_u64(e.selected, wm.selected);
+        st.waits[idx].cancelled = |tio|::sat_add_u64(e.cancelled, wm.cancelled);
+        st.waits[idx].pending = |tio|::sat_add_u64(e.pending, wm.pending);
+        st.waits[idx].total_ready_us = |tio|::sat_add_u64(e.total_ready_us, wm.total_ready_us);
+        st.waits[idx].max_ready_us = |tio|::max_u64(e.max_ready_us, wm.max_ready_us);
+        st.waits[idx].due = |tio|::sat_add_u64(e.due, wm.due);
+        st.waits[idx].total_late_ticks = |tio|::sat_add_u64(e.total_late_ticks, wm.total_late_ticks);
+        st.waits[idx].max_late_ticks = |tio|::max_u64(e.max_late_ticks, wm.max_late_ticks);
+    }
+
+    machine append(st: @mutable SummaryState, cidx: u64, wm: WaitMatch, wc: u64)
+    requires wc <= MAX_WAITS {
+        transition wc < MAX_WAITS {
+            true -> store(st, cidx, wm, wc),
+            false -> mark_ovf(st)
+        }
+    }
+
+    machine store(st: @mutable SummaryState, cidx: u64, wm: WaitMatch, wc: u64)
+    requires wc < MAX_WAITS {
+        mutable e: WaitEntry;
+        e.case_idx = cidx;
+        e.task = wm.task;
+        e.kind = wm.kind;
+        e.kind_len = wm.kind_len;
+        e.completed = wm.completed;
+        e.selected = wm.selected;
+        e.cancelled = wm.cancelled;
+        e.pending = wm.pending;
+        e.total_ready_us = wm.total_ready_us;
+        e.max_ready_us = wm.max_ready_us;
+        e.due = wm.due;
+        e.total_late_ticks = wm.total_late_ticks;
+        e.max_late_ticks = wm.max_late_ticks;
+        st.waits[wc] = e;
+        st.wait_count = wc + 1;
+    }
+
+    machine mark_ovf(st: @mutable SummaryState) {
+        st.overflow = true;
+    }
+}
+
+public machine summarize_all(text: @[u8], include_all: bool, st: @mutable SummaryState)
+reaches none
+terminates? {
+    st.case_count = 0;
+    st.phase_case_count = 0;
+    st.phase_count = 0;
+    st.wait_count = 0;
+    st.cur_active = false;
+    st.overflow = false;
+    walk_lines(text, 0, include_all, st);
+
+    machine walk_lines(text: @[u8], pos: u64, include_all: bool, st: @mutable SummaryState)
+    requires pos <= text.length
+    terminates? {
+        transition pos < text.length {
+            true -> step_line(text, pos, find_nl(text, pos), include_all, st),
+            false -> {}
+        }
+    }
+
+    machine find_nl(text: @[u8], i: u64) -> u64
+    requires i <= text.length
+    ensures result >= i && result <= text.length
+    terminates? {
+        transition i < text.length {
+            true -> chk_nl(text, i),
+            false -> i
+        }
+    }
+
+    machine chk_nl(text: @[u8], i: u64) -> u64
+    requires i < text.length
+    ensures result >= i && result <= text.length
+    terminates? {
+        transition text[i] == 10 {
+            true -> i,
+            false -> find_nl(text, i + 1)
+        }
+    }
+
+    machine step_line(text: @[u8], start: u64, nl: u64, include_all: bool, st: @mutable SummaryState)
+    requires start <= nl && nl <= text.length
+    terminates? {
+        process_line(@text[start..nl], include_all, st);
+        transition nl < text.length {
+            true -> walk_lines(text, nl + 1, include_all, st),
+            false -> {}
+        }
+    }
+
+    machine process_line(line: @[u8], include_all: bool, st: @mutable SummaryState)
+    terminates? {
+        let cm: CaseMatch = match_case(line);
+        transition cm.ok {
+            true -> set_case(line, cm.cap, cm.peer, include_all, st),
+            false -> after_case(line, include_all, st)
+        }
+    }
+
+    machine set_case(line: @[u8], cap: u64, peer: u64, include_all: bool, st: @mutable SummaryState)
+    terminates? {
+        st.cur_case = build_case_name(cap, peer);
+        st.cur_active = true;
+        after_case(line, include_all, st);
+    }
+
+    machine after_case(line: @[u8], include_all: bool, st: @mutable SummaryState)
+    terminates? {
+        let end_p: u64 = |tio|::find_subslice(line, "CPU timing: periodic=", 0);
+        transition end_p < line.length {
+            true -> clear_and_check(line, include_all, st),
+            false -> check_records(line, include_all, st)
+        }
+    }
+
+    machine clear_and_check(line: @[u8], include_all: bool, st: @mutable SummaryState)
+    terminates? {
+        st.cur_active = false;
+        check_records(line, include_all, st);
+    }
+
+    machine check_records(line: @[u8], include_all: bool, st: @mutable SummaryState)
+    terminates? {
+        let active: bool = st.cur_active;
+        transition active || include_all {
+            true -> record_phase_and_wait(line, active, st),
+            false -> {}
+        }
+    }
+
+    machine record_phase_and_wait(line: @[u8], active: bool, st: @mutable SummaryState)
+    terminates? {
+        let label: CaseName = pick_label(active, st.cur_case);
+        let pm: PhaseMatch = match_phase(line);
+        maybe_phase(st, label, pm);
+        let wm: WaitMatch = match_wait(line);
+        maybe_wait(st, label, wm);
+    }
+
+    machine pick_label(active: bool, cur: CaseName) -> CaseName
+    terminates? {
+        transition active {
+            true -> cur,
+            false -> other_sessions_name()
+        }
+    }
+
+    machine maybe_phase(st: @mutable SummaryState, label: CaseName, pm: PhaseMatch)
+    terminates? {
+        transition pm.ok {
+            true -> do_phase(st, label, pm),
+            false -> {}
+        }
+    }
+
+    machine do_phase(st: @mutable SummaryState, label: CaseName, pm: PhaseMatch)
+    terminates? {
+        let cidx: u64 = find_or_add_case(st, label, true);
+        transition cidx < MAX_CASES {
+            true -> add_phase_sample(st, cidx, pm),
+            false -> {}
+        }
+    }
+
+    machine maybe_wait(st: @mutable SummaryState, label: CaseName, wm: WaitMatch)
+    terminates? {
+        transition wm.ok {
+            true -> do_wait(st, label, wm),
+            false -> {}
+        }
+    }
+
+    machine do_wait(st: @mutable SummaryState, label: CaseName, wm: WaitMatch)
+    terminates? {
+        let cidx: u64 = find_or_add_case(st, label, false);
+        transition cidx < MAX_CASES {
+            true -> add_wait_sample(st, cidx, wm),
+            false -> {}
+        }
+    }
+}
+
+public machine verify_periodic_waits(text: @[u8]) -> VerifyResult
+reaches none
+terminates? {
+    mutable vst: VerifyState;
+    walk_lines(text, 0, @mutable vst);
+    finish(@vst)
+
+    machine finish(vst: @VerifyState) -> VerifyResult {
+        transition {
+            vst.failed -> (VerifyResult { ok: false, verified: 0, err_code: vst.err_code }),
+            vst.in_case || vst.verified == 0 -> (VerifyResult { ok: false, verified: 0, err_code: 6 }),
+            _ -> (VerifyResult { ok: true, verified: vst.verified, err_code: 0 })
+        }
+    }
+
+    machine walk_lines(text: @[u8], pos: u64, vst: @mutable VerifyState)
+    requires pos <= text.length
+    terminates? {
+        let failed: bool = vst.failed;
+        transition !failed && pos < text.length {
+            true -> step_line(text, pos, find_nl(text, pos), vst),
+            false -> {}
+        }
+    }
+
+    machine find_nl(text: @[u8], i: u64) -> u64
+    requires i <= text.length
+    ensures result >= i && result <= text.length
+    terminates? {
+        transition i < text.length {
+            true -> chk_nl(text, i),
+            false -> i
+        }
+    }
+
+    machine chk_nl(text: @[u8], i: u64) -> u64
+    requires i < text.length
+    ensures result >= i && result <= text.length
+    terminates? {
+        transition text[i] == 10 {
+            true -> i,
+            false -> find_nl(text, i + 1)
+        }
+    }
+
+    machine step_line(text: @[u8], start: u64, nl: u64, vst: @mutable VerifyState)
+    requires start <= nl && nl <= text.length
+    terminates? {
+        process_line(@text[start..nl], vst);
+        transition nl < text.length {
+            true -> walk_lines(text, nl + 1, vst),
+            false -> {}
+        }
+    }
+
+    machine process_line(line: @[u8], vst: @mutable VerifyState)
+    terminates? {
+        let cm: CaseMatch = match_case(line);
+        transition cm.ok {
+            true -> on_case(line, vst),
+            false -> on_non_case(line, vst)
+        }
+    }
+
+    machine on_case(line: @[u8], vst: @mutable VerifyState)
+    terminates? {
+        let already: bool = vst.in_case;
+        transition already {
+            true -> fail(vst, 1),
+            false -> start_case(line, vst)
+        }
+    }
+
+    machine start_case(line: @[u8], vst: @mutable VerifyState)
+    terminates? {
+        vst.in_case = true;
+        vst.row_count = 0;
+        on_non_case(line, vst);
+    }
+
+    machine on_non_case(line: @[u8], vst: @mutable VerifyState)
+    terminates? {
+        let active: bool = vst.in_case;
+        transition active {
+            true -> inspect_active(line, vst),
+            false -> {}
+        }
+    }
+
+    machine inspect_active(line: @[u8], vst: @mutable VerifyState)
+    terminates? {
+        let wm: WaitMatch = match_wait(line);
+        maybe_collect_wait(wm, vst);
+        let p: u64 = |tio|::find_subslice(line, "CPU timing: periodic=", 0);
+        transition p < line.length {
+            true -> check_periodic_end(line, vst),
+            false -> {}
+        }
+    }
+
+    machine maybe_collect_wait(wm: WaitMatch, vst: @mutable VerifyState)
+    terminates? {
+        let kl: u64 = |tio|::clamp_u64(wm.kind_len, MAX_KIND_LEN);
+        transition wm.ok && wm.task == 0 && |tio|::slice_eq(@wm.kind[0..kl], "Readiness") {
+            true -> store_row(wm, vst),
+            false -> {}
+        }
+    }
+
+    machine store_row(wm: WaitMatch, vst: @mutable VerifyState) {
+        let rc: u64 = vst.row_count;
+        transition rc == 0 {
+            true -> store_first(wm, vst),
+            false -> bump_rc(rc, vst)
+        }
+    }
+
+    machine store_first(wm: WaitMatch, vst: @mutable VerifyState) {
+        vst.row = wm;
+        vst.row_count = 1;
+    }
+
+    machine bump_rc(rc: u64, vst: @mutable VerifyState) {
+        transition rc < 1000000 {
+            true -> set_rc(rc + 1, vst),
+            false -> {}
+        }
+    }
+
+    machine set_rc(nrc: u64, vst: @mutable VerifyState) {
+        vst.row_count = nrc;
+    }
+
+    machine check_periodic_end(line: @[u8], vst: @mutable VerifyState)
+    terminates? {
+        let key: @[u8] = "periodic_waits=";
+        let p: u64 = |tio|::find_subslice(line, key, 0);
+        transition p < line.length && key.length <= line.length - p {
+            true -> parse_blocked(line, p + key.length, vst),
+            false -> fail(vst, 2)
+        }
+    }
+
+    machine parse_blocked(line: @[u8], pos: u64, vst: @mutable VerifyState)
+    requires pos <= line.length
+    terminates? {
+        let rb: |tio|::U64Res = |tio|::parse_u64_at(line, pos);
+        transition rb.ok {
+            true -> validate_case(rb.val, vst),
+            false -> fail(vst, 2)
+        }
+    }
+
+    machine validate_case(blocked: u64, vst: @mutable VerifyState) {
+        let rc: u64 = vst.row_count;
+        let row: WaitMatch = vst.row;
+        transition {
+            blocked == 0 && rc == 0 -> accept_case(vst),
+            rc != 1 -> fail(vst, 3),
+            row.completed != blocked || row.selected != blocked || row.due != blocked || row.cancelled != 0 || row.pending != 0 -> fail(vst, 4),
+            row.max_ready_us > row.total_ready_us || row.max_late_ticks > row.total_late_ticks -> fail(vst, 5),
+            _ -> accept_case(vst)
+        }
+    }
+
+    machine accept_case(vst: @mutable VerifyState) {
+        let v: u64 = vst.verified;
+        vst.in_case = false;
+        transition v < 1000000 {
+            true -> set_ver(v + 1, vst),
+            false -> {}
+        }
+    }
+
+    machine set_ver(nv: u64, vst: @mutable VerifyState) {
+        vst.verified = nv;
+    }
+
+    machine fail(vst: @mutable VerifyState, code: u64) {
+        vst.failed = true;
+        vst.err_code = code;
+    }
+}
+
+public machine verify_err_text(code: u64) -> @[u8]
+reaches none {
+    transition code {
+        1 -> "periodic case ended without its task report",
+        2 -> "periodic case lacks its blocked-wait count",
+        3 -> "periodic case lacks one complete wait report",
+        4 -> "periodic case wait counts disagree",
+        5 -> "periodic case has inconsistent elapsed counters",
+        _ -> "missing complete periodic observations"
+    }
+}
+
+// --- Formatting (matches Python timing_report.py columns & sorting) ---
+
+data IdxList {
+    items: [u64; 128];
+    count: u64;
+}
+
+machine format_waits_for_case(st: @SummaryState, cidx: u64, out: @mutable |tio|::OutBuf)
+reaches none
+terminates? {
+    mutable idxs: IdxList;
+    let wc: u64 = |tio|::clamp_u64(st.wait_count, MAX_WAITS);
+    collect_and_sort(st, cidx, 0, wc, @mutable idxs);
+    let cnt: u64 = |tio|::clamp_u64(idxs.count, MAX_WAITS);
+    transition cnt > 0 {
+        true -> emit_table(st, @idxs, cnt, out),
+        false -> {}
+    }
+
+    machine collect_and_sort(st: @SummaryState, cidx: u64, i: u64, wc: u64, idxs: @mutable IdxList)
+    requires i <= wc && wc <= MAX_WAITS
+    terminates? {
+        transition i < wc {
+            true -> maybe_ins(st, cidx, i, wc, idxs),
+            false -> {}
+        }
+    }
+
+    machine maybe_ins(st: @SummaryState, cidx: u64, i: u64, wc: u64, idxs: @mutable IdxList)
+    requires i < wc && wc <= MAX_WAITS
+    terminates? {
+        let e: WaitEntry = st.waits[i];
+        transition e.case_idx == cidx {
+            true -> do_ins(st, cidx, i, wc, idxs),
+            false -> collect_and_sort(st, cidx, i + 1, wc, idxs)
+        }
+    }
+
+    machine do_ins(st: @SummaryState, cidx: u64, wi: u64, wc: u64, idxs: @mutable IdxList)
+    requires wi < wc && wc <= MAX_WAITS
+    terminates? {
+        maybe_insert_wait(st, wi, idxs);
+        collect_and_sort(st, cidx, wi + 1, wc, idxs);
+    }
+
+    machine maybe_insert_wait(st: @SummaryState, wi: u64, idxs: @mutable IdxList)
+    requires wi < MAX_WAITS
+    terminates? {
+        let n: u64 = |tio|::clamp_u64(idxs.count, MAX_WAITS);
+        transition n < MAX_WAITS {
+            true -> insert_sorted(st, wi, n, idxs),
+            false -> {}
+        }
+    }
+
+    machine wait_less(a: WaitEntry, b: WaitEntry) -> bool
+    terminates? {
+        let al: u64 = |tio|::clamp_u64(a.kind_len, MAX_KIND_LEN);
+        let bl: u64 = |tio|::clamp_u64(b.kind_len, MAX_KIND_LEN);
+        transition {
+            a.task < b.task -> true,
+            a.task > b.task -> false,
+            _ -> (|tio|::slice_cmp(@a.kind[0..al], @b.kind[0..bl]) < 0)
+        }
+    }
+
+    machine insert_sorted(st: @SummaryState, wi: u64, n: u64, idxs: @mutable IdxList)
+    requires wi < MAX_WAITS && n < MAX_WAITS
+    terminates? {
+        idxs.items[n] = wi;
+        idxs.count = n + 1;
+        sift(st, n, idxs);
+    }
+
+    machine sift(st: @SummaryState, j: u64, idxs: @mutable IdxList)
+    requires j < MAX_WAITS
+    terminates? {
+        transition j > 0 {
+            true -> cmp_swap(st, j - 1, j, idxs),
+            false -> {}
+        }
+    }
+
+    machine cmp_swap(st: @SummaryState, p: u64, j: u64, idxs: @mutable IdxList)
+    requires p < j && j < MAX_WAITS
+    terminates? {
+        let ia: u64 = idxs.items[p];
+        let ib: u64 = idxs.items[j];
+        transition ia < MAX_WAITS && ib < MAX_WAITS {
+            true -> do_cmp(st, p, j, ia, ib, idxs),
+            false -> {}
+        }
+    }
+
+    machine do_cmp(st: @SummaryState, p: u64, j: u64, ia: u64, ib: u64, idxs: @mutable IdxList)
+    requires p < j && j < MAX_WAITS && ia < MAX_WAITS && ib < MAX_WAITS
+    terminates? {
+        transition wait_less(st.waits[ib], st.waits[ia]) {
+            true -> swap_and_cont(st, p, j, ia, ib, idxs),
+            false -> {}
+        }
+    }
+
+    machine swap_and_cont(st: @SummaryState, p: u64, j: u64, ia: u64, ib: u64, idxs: @mutable IdxList)
+    requires p < j && j < MAX_WAITS
+    terminates? {
+        idxs.items[p] = ib;
+        idxs.items[j] = ia;
+        sift(st, p, idxs);
+    }
+
+    machine emit_table(st: @SummaryState, idxs: @IdxList, cnt: u64, out: @mutable |tio|::OutBuf)
+    requires cnt <= MAX_WAITS
+    terminates? {
+        |tio|::out_slice(out, "Registered waits: completion to first CPU selection (includes ceiling/peer delays)\n");
+        |tio|::out_right_pad(out, "task/kind", 18);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "done", 6);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "picked", 6);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "cancel", 6);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "pending", 7);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "mean us", 10);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "max us", 10);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "due", 6);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "late mean ticks", 16);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "late max ticks", 14);
+        |tio|::out_byte(out, 10);
+        emit_rows(st, idxs, 0, cnt, out);
+    }
+
+    machine emit_rows(st: @SummaryState, idxs: @IdxList, i: u64, cnt: u64, out: @mutable |tio|::OutBuf)
+    requires i <= cnt && cnt <= MAX_WAITS
+    terminates? {
+        transition i < cnt {
+            true -> emit_one(st, idxs, i, cnt, out),
+            false -> {}
+        }
+    }
+
+    machine emit_one(st: @SummaryState, idxs: @IdxList, i: u64, cnt: u64, out: @mutable |tio|::OutBuf)
+    requires i < cnt && cnt <= MAX_WAITS
+    terminates? {
+        maybe_fmt_wait(st, idxs.items[i], out);
+        emit_rows(st, idxs, i + 1, cnt, out);
+    }
+
+    machine maybe_fmt_wait(st: @SummaryState, wi: u64, out: @mutable |tio|::OutBuf)
+    terminates? {
+        transition wi < MAX_WAITS {
+            true -> fmt_row(st.waits[wi], out),
+            false -> {}
+        }
+    }
+
+    machine fmt_row(e: WaitEntry, out: @mutable |tio|::OutBuf)
+    terminates? {
+        let kl: u64 = |tio|::clamp_u64(e.kind_len, MAX_KIND_LEN);
+        let tlen: u64 = |tio|::u64_digits_len(e.task) + 1 + kl;
+        |tio|::out_u64(out, e.task);
+        |tio|::out_byte(out, 47);
+        |tio|::out_slice(out, @e.kind[0..kl]);
+        pad_label(out, tlen);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, e.completed, 6);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, e.selected, 6);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, e.cancelled, 6);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, e.pending, 7);
+        |tio|::out_byte(out, 32);
+        emit_opt_ratio(out, e.total_ready_us, e.selected, 10);
+        |tio|::out_byte(out, 32);
+        emit_opt_u64(out, e.max_ready_us, e.selected, 10);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, e.due, 6);
+        |tio|::out_byte(out, 32);
+        emit_opt_ratio(out, e.total_late_ticks, e.due, 16);
+        |tio|::out_byte(out, 32);
+        emit_opt_u64(out, e.max_late_ticks, e.due, 14);
+        |tio|::out_byte(out, 10);
+    }
+
+    machine pad_label(out: @mutable |tio|::OutBuf, tlen: u64)
+    terminates? {
+        transition tlen < 18 {
+            true -> |tio|::out_spaces(out, 18 - tlen),
+            false -> {}
+        }
+    }
+
+    machine emit_opt_ratio(out: @mutable |tio|::OutBuf, num: u64, den: u64, width: u64)
+    terminates? {
+        transition den > 0 {
+            true -> |tio|::out_ratio_2f_right(out, num, den, width),
+            false -> |tio|::out_left_pad(out, "-", width)
+        }
+    }
+
+    machine emit_opt_u64(out: @mutable |tio|::OutBuf, val: u64, den: u64, width: u64)
+    terminates? {
+        transition den > 0 {
+            true -> |tio|::out_u64_right(out, val, width),
+            false -> |tio|::out_left_pad(out, "-", width)
+        }
+    }
+}
+
+public machine format_report(st: @SummaryState, out: @mutable |tio|::OutBuf)
+reaches none
+terminates? {
+    let pcc: u64 = |tio|::clamp_u64(st.phase_case_count, MAX_CASES);
+    walk_cases(st, 0, pcc, out);
+    |tio|::out_slice(out, "\nOverlapping elapsed observations, including host descheduling and probe overhead; no WCET bound.\n");
+
+    machine walk_cases(st: @SummaryState, i: u64, pcc: u64, out: @mutable |tio|::OutBuf)
+    requires i <= pcc && pcc <= MAX_CASES
+    terminates? {
+        transition i < pcc {
+            true -> emit_case_step(st, i, pcc, out),
+            false -> {}
+        }
+    }
+
+    machine emit_case_step(st: @SummaryState, i: u64, pcc: u64, out: @mutable |tio|::OutBuf)
+    requires i < pcc && pcc <= MAX_CASES
+    terminates? {
+        maybe_emit_case(st, st.phase_case_order[i], out);
+        walk_cases(st, i + 1, pcc, out);
+    }
+
+    machine maybe_emit_case(st: @SummaryState, cidx: u64, out: @mutable |tio|::OutBuf)
+    terminates? {
+        transition cidx < MAX_CASES {
+            true -> emit_case(st, cidx, out),
+            false -> {}
+        }
+    }
+
+    machine emit_case(st: @SummaryState, cidx: u64, out: @mutable |tio|::OutBuf)
+    requires cidx < MAX_CASES
+    terminates? {
+        let cn: CaseName = st.cases[cidx];
+        let cl: u64 = |tio|::clamp_u64(cn.len, MAX_CASE_LEN);
+        |tio|::out_byte(out, 10);
+        |tio|::out_slice(out, @cn.bytes[0..cl]);
+        |tio|::out_byte(out, 10);
+        |tio|::out_right_pad(out, "phase", 18);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "count", 9);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "mean us", 12);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, "max us", 12);
+        |tio|::out_byte(out, 32);
+        |tio|::out_left_pad(out, ">=1 ms", 9);
+        |tio|::out_byte(out, 10);
+
+        mutable idxs: IdxList;
+        let pc: u64 = |tio|::clamp_u64(st.phase_count, MAX_PHASES);
+        let has_img: bool = collect_phases(st, cidx, 0, pc, false, @mutable idxs);
+        let cnt: u64 = |tio|::clamp_u64(idxs.count, MAX_PHASES);
+        emit_phase_rows(st, @idxs, 0, cnt, out);
+        maybe_img_note(has_img, out);
+        format_waits_for_case(st, cidx, out);
+    }
+
+    machine maybe_img_note(has_img: bool, out: @mutable |tio|::OutBuf)
+    terminates? {
+        transition has_img {
+            true -> |tio|::out_slice(out, "ImageBacking/File/Zero/Publish: per-page attempts inside ImageBatch; File includes any zero tail, Publish includes cache maintenance and mapping.\n"),
+            false -> {}
+        }
+    }
+
+    machine collect_phases(st: @SummaryState, cidx: u64, i: u64, pc: u64, has_img: bool, idxs: @mutable IdxList) -> bool
+    requires i <= pc && pc <= MAX_PHASES
+    terminates? {
+        transition i < pc {
+            true -> chk_phase(st, cidx, i, pc, has_img, idxs),
+            false -> has_img
+        }
+    }
+
+    machine chk_phase(st: @SummaryState, cidx: u64, i: u64, pc: u64, has_img: bool, idxs: @mutable IdxList) -> bool
+    requires i < pc && pc <= MAX_PHASES
+    terminates? {
+        let e: PhaseEntry = st.phases[i];
+        transition e.case_idx == cidx {
+            true -> ins_phase(st, cidx, i, pc, has_img || is_img_backing(e), idxs),
+            false -> collect_phases(st, cidx, i + 1, pc, has_img, idxs)
+        }
+    }
+
+    machine is_img_backing(e: PhaseEntry) -> bool
+    terminates? {
+        let nl: u64 = |tio|::clamp_u64(e.name_len, MAX_PHASE_LEN);
+        |tio|::slice_eq(@e.name[0..nl], "ImageBacking")
+    }
+
+    machine ins_phase(st: @SummaryState, cidx: u64, pi: u64, pc: u64, has_img: bool, idxs: @mutable IdxList) -> bool
+    requires pi < pc && pc <= MAX_PHASES
+    terminates? {
+        maybe_insert_phase(st, pi, idxs);
+        collect_phases(st, cidx, pi + 1, pc, has_img, idxs)
+    }
+
+    machine maybe_insert_phase(st: @SummaryState, pi: u64, idxs: @mutable IdxList)
+    requires pi < MAX_PHASES
+    terminates? {
+        let n: u64 = |tio|::clamp_u64(idxs.count, MAX_PHASES);
+        transition n < MAX_PHASES {
+            true -> insert_phase_sorted(st, pi, n, idxs),
+            false -> {}
+        }
+    }
+
+    // Stable descending sort by `maximum`: move left strictly while `b.maximum > a.maximum`.
+    machine insert_phase_sorted(st: @SummaryState, pi: u64, n: u64, idxs: @mutable IdxList)
+    requires pi < MAX_PHASES && n < MAX_PHASES
+    terminates? {
+        idxs.items[n] = pi;
+        idxs.count = n + 1;
+        sift(st, n, idxs);
+    }
+
+    machine sift(st: @SummaryState, j: u64, idxs: @mutable IdxList)
+    requires j < MAX_PHASES
+    terminates? {
+        transition j > 0 {
+            true -> cmp_swap(st, j - 1, j, idxs),
+            false -> {}
+        }
+    }
+
+    machine cmp_swap(st: @SummaryState, p: u64, j: u64, idxs: @mutable IdxList)
+    requires p < j && j < MAX_PHASES
+    terminates? {
+        let ia: u64 = idxs.items[p];
+        let ib: u64 = idxs.items[j];
+        transition ia < MAX_PHASES && ib < MAX_PHASES {
+            true -> do_cmp(st, p, j, ia, ib, idxs),
+            false -> {}
+        }
+    }
+
+    machine do_cmp(st: @SummaryState, p: u64, j: u64, ia: u64, ib: u64, idxs: @mutable IdxList)
+    requires p < j && j < MAX_PHASES && ia < MAX_PHASES && ib < MAX_PHASES
+    terminates? {
+        transition st.phases[ib].maximum > st.phases[ia].maximum {
+            true -> swap_and_cont(st, p, j, ia, ib, idxs),
+            false -> {}
+        }
+    }
+
+    machine swap_and_cont(st: @SummaryState, p: u64, j: u64, ia: u64, ib: u64, idxs: @mutable IdxList)
+    requires p < j && j < MAX_PHASES
+    terminates? {
+        idxs.items[p] = ib;
+        idxs.items[j] = ia;
+        sift(st, p, idxs);
+    }
+
+    machine emit_phase_rows(st: @SummaryState, idxs: @IdxList, i: u64, cnt: u64, out: @mutable |tio|::OutBuf)
+    requires i <= cnt && cnt <= MAX_PHASES
+    terminates? {
+        transition i < cnt {
+            true -> emit_one(st, idxs, i, cnt, out),
+            false -> {}
+        }
+    }
+
+    machine emit_one(st: @SummaryState, idxs: @IdxList, i: u64, cnt: u64, out: @mutable |tio|::OutBuf)
+    requires i < cnt && cnt <= MAX_PHASES
+    terminates? {
+        maybe_fmt_phase(st, idxs.items[i], out);
+        emit_phase_rows(st, idxs, i + 1, cnt, out);
+    }
+
+    machine maybe_fmt_phase(st: @SummaryState, pi: u64, out: @mutable |tio|::OutBuf)
+    terminates? {
+        transition pi < MAX_PHASES {
+            true -> fmt_phase(st.phases[pi], out),
+            false -> {}
+        }
+    }
+
+    machine fmt_phase(e: PhaseEntry, out: @mutable |tio|::OutBuf)
+    terminates? {
+        let nl: u64 = |tio|::clamp_u64(e.name_len, MAX_PHASE_LEN);
+        |tio|::out_right_pad(out, @e.name[0..nl], 18);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, e.count, 9);
+        |tio|::out_byte(out, 32);
+        emit_mean(out, e.total, e.count);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, e.maximum, 12);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, e.over, 9);
+        |tio|::out_byte(out, 10);
+    }
+
+    machine emit_mean(out: @mutable |tio|::OutBuf, total: u64, count: u64)
+    terminates? {
+        transition count > 0 {
+            true -> |tio|::out_ratio_2f_right(out, total, count, 12),
+            false -> |tio|::out_left_pad(out, "-", 12)
+        }
+    }
+}
+
+// --- Self-tests (ports all 5 tests from timing_report_test.py + phase/UTF-16 checks) ---
+
+public machine self_test() -> bool
+reaches none
+terminates? {
+    let ok1: bool = test_immediate_timeouts();
+    let ok2: bool = test_unselected_prints_dashes();
+    let ok3: bool = test_periodic_counts_and_units();
+    let ok4: bool = test_refuse_invalid_observations();
+    let ok5: bool = test_aggregation_and_maxima();
+    let ok6: bool = test_phase_report_and_utf16();
+    ok1 && ok2 && ok3 && ok4 && ok5 && ok6
+
+    // 1. test_all_immediate_timeouts_need_no_registered_wait_sample
+    machine test_immediate_timeouts() -> bool
+    terminates? {
+        let log: @[u8] = "CPU timing: cap_us=0 yielding_peer=0\n\nCPU timing: periodic=x peer=y periodic_waits=0\n";
+        let r: VerifyResult = verify_periodic_waits(log);
+        r.ok && r.verified == 1
+    }
+
+    // 2. test_unselected_population_does_not_print_a_zero_latency
+    machine test_unselected_prints_dashes() -> bool
+    terminates? {
+        let log: @[u8] = "CPU timing: cap_us=0 yielding_peer=0\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=0 cancelled=0 pending=2 total_ready_us=0 max_ready_us=0 due=2 total_late_ticks=3 max_late_ticks=3\nCPU timing: periodic=x peer=y periodic_waits=2\n";
+        mutable st: SummaryState;
+        summarize_all(log, false, @mutable st);
+        mutable out: |tio|::OutBuf;
+        format_waits_for_case(@st, 0, @mutable out);
+        let n: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+        let s: @[u8] = @out.bytes[0..n];
+        // Columns 5 & 6 (mean us, max us) must be `-` and `-`
+        let expected: @[u8] = "0/Readiness             2      0      0       2          -          -      2             1.50              3\n";
+        |tio|::find_subslice(s, expected, 0) < s.length
+    }
+
+    // 3. test_periodic_counts_and_units
+    machine test_periodic_counts_and_units() -> bool
+    terminates? {
+        let log: @[u8] = "WAIT_DISPATCH task=0 kind=Readiness completed=2 selected=2 cancelled=0 pending=0 total_ready_us=300 max_ready_us=200 due=2 total_late_ticks=3 max_late_ticks=3\nCPU timing: cap_us=0 yielding_peer=0\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=2 cancelled=0 pending=0 total_ready_us=300 max_ready_us=200 due=2 total_late_ticks=3 max_late_ticks=3\nCPU timing: periodic=x peer=y periodic_waits=2\n";
+        let vr: VerifyResult = verify_periodic_waits(log);
+        mutable st1: SummaryState;
+        summarize_all(log, false, @mutable st1);
+        mutable st2: SummaryState;
+        summarize_all(log, true, @mutable st2);
+        vr.ok && vr.verified == 1
+            && st1.wait_count == 1
+            && st1.waits[0].total_ready_us == 300
+            && st1.waits[0].total_late_ticks == 3
+            && st2.case_count == 2
+            && st2.wait_count == 2
+    }
+
+    // 4. test_missing_duplicate_and_incomplete_observations_refuse_verification
+    machine test_refuse_invalid_observations() -> bool
+    terminates? {
+        let r0: VerifyResult = verify_periodic_waits("");
+        let r1: VerifyResult = verify_periodic_waits("CPU timing: cap_us=0 yielding_peer=0\n\nCPU timing: periodic=x peer=y periodic_waits=2\n");
+        let r2: VerifyResult = verify_periodic_waits("CPU timing: cap_us=0 yielding_peer=0\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=2 cancelled=0 pending=0 total_ready_us=300 max_ready_us=200 due=2 total_late_ticks=3 max_late_ticks=3\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=2 cancelled=0 pending=0 total_ready_us=300 max_ready_us=200 due=2 total_late_ticks=3 max_late_ticks=3\nCPU timing: periodic=x peer=y periodic_waits=2\n");
+        let r3: VerifyResult = verify_periodic_waits("CPU timing: cap_us=0 yielding_peer=0\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=1 cancelled=0 pending=1 total_ready_us=300 max_ready_us=200 due=2 total_late_ticks=3 max_late_ticks=3\nCPU timing: periodic=x peer=y periodic_waits=2\n");
+        let r4: VerifyResult = verify_periodic_waits("CPU timing: cap_us=0 yielding_peer=0\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=2 cancelled=1 pending=0 total_ready_us=300 max_ready_us=200 due=2 total_late_ticks=3 max_late_ticks=3\nCPU timing: periodic=x peer=y periodic_waits=2\n");
+        let r5: VerifyResult = verify_periodic_waits("CPU timing: cap_us=0 yielding_peer=0\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=2 cancelled=0 pending=0 total_ready_us=300 max_ready_us=200 due=2 total_late_ticks=3 max_late_ticks=3\nCPU timing: periodic=x peer=y periodic_waits=3\n");
+        let r6: VerifyResult = verify_periodic_waits("CPU timing: cap_us=0 yielding_peer=0\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=2 cancelled=0 pending=0 total_ready_us=300 max_ready_us=301 due=2 total_late_ticks=3 max_late_ticks=3\nCPU timing: periodic=x peer=y periodic_waits=2\n");
+        let r7: VerifyResult = verify_periodic_waits("CPU timing: cap_us=0 yielding_peer=0\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=2 cancelled=0 pending=0 total_ready_us=300 max_ready_us=200 due=2 total_late_ticks=3 max_late_ticks=3\n");
+        !r0.ok && !r1.ok && !r2.ok && !r3.ok && !r4.ok && !r5.ok && !r6.ok && !r7.ok
+    }
+
+    // 5. test_aggregation_keeps_cancellations_and_maxima
+    machine test_aggregation_and_maxima() -> bool
+    terminates? {
+        let log: @[u8] = "CPU timing: cap_us=0 yielding_peer=0\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=1 cancelled=1 pending=0 total_ready_us=300 max_ready_us=200 due=2 total_late_ticks=3 max_late_ticks=3\nCPU timing: periodic=x peer=y periodic_waits=2\nCPU timing: cap_us=0 yielding_peer=0\nWAIT_DISPATCH task=0 kind=Readiness completed=2 selected=2 cancelled=0 pending=0 total_ready_us=400 max_ready_us=250 due=2 total_late_ticks=3 max_late_ticks=3\nCPU timing: periodic=x peer=y periodic_waits=2\n";
+        mutable st: SummaryState;
+        summarize_all(log, false, @mutable st);
+        st.wait_count == 1
+            && st.waits[0].completed == 4
+            && st.waits[0].selected == 3
+            && st.waits[0].cancelled == 1
+            && st.waits[0].total_ready_us == 700
+            && st.waits[0].max_ready_us == 250
+    }
+
+    // 6. Phase sorting, ImageBacking note, and UTF-16LE BOM decoding
+    machine test_phase_report_and_utf16() -> bool
+    terminates? {
+        let log: @[u8] = "CPU timing: cap_us=20000 yielding_peer=1\nKERNEL_PHASE phase=IpcSend count=4 total_us=100 max_us=40 over_1ms=0\nKERNEL_PHASE phase=ImageBacking count=2 total_us=500 max_us=300 over_1ms=0\nCPU timing: periodic=x peer=y periodic_waits=0\n";
+        mutable st: SummaryState;
+        summarize_all(log, false, @mutable st);
+        mutable out: |tio|::OutBuf;
+        format_report(@st, @mutable out);
+        let n: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+        let s: @[u8] = @out.bytes[0..n];
+        let p_img: u64 = |tio|::find_subslice(s, "ImageBacking", 0);
+        let p_ipc: u64 = |tio|::find_subslice(s, "IpcSend", 0);
+        let p_note: u64 = |tio|::find_subslice(s, "ImageBacking/File/Zero/Publish:", 0);
+
+        // UTF-16LE BOM for "OK\n"
+        let utf16_raw: [u8; 8] = [255, 254, 79, 0, 75, 0, 10, 0];
+        mutable dec: |tio|::FileBuf;
+        |tio|::decode_log_bytes(@utf16_raw[..], @mutable dec);
+        let dl: u64 = |tio|::clamp_u64(dec.len, |tio|::FILE_CAP);
+
+        p_img < p_ipc && p_ipc < p_note && p_note < s.length
+            && |tio|::slice_eq(@dec.bytes[0..dl], "OK\n")
+    }
+}
