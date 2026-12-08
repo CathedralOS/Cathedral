@@ -205,7 +205,7 @@ Guest code and shared libraries are `no_std` (the rendering host benchmark uses 
 Core is host-testable with no firmware dependency; its hardware modules opt into `unsafe`
 and depend on `kernel/arch/`; drivers never depend on core internals; boot wires
 everything together. Bootstrap UART stays privileged while display, input, and storage
-run in userspace. `python tools/source-layout/check.py` enforces layer imports so
+run in userspace. `omega run --psi-work-budget 100000000 tools/source-layout/build.omg` enforces layer imports so
 `distribution/` stays replaceable without platform or kernel imports. `kernel/arch/`
 groups Rust hardware code; both x86-64 and AArch64 boot via UEFI (`uefi` crate; shared
 x86 helpers do not mean a 32-bit kernel). `foundation/` and desktop packages appear only
@@ -334,7 +334,7 @@ From `source-rs/`:
 
 ```text
 cargo test --locked
-python ../tools/source-layout/format-rust.py --check
+omega run --psi-work-budget 100000000 --run-allow ProgramLaunch --run-program /tools/rustfmt "$(rustup which rustfmt)" --run-program-read source-rs/kernel --run-program-read source-rs/platform ../tools/source-layout/format-rust/build.omg -- --check
 cargo check-uefi
 cargo build-uefi
 cargo build --locked --package cathedral-hello --target x86_64-unknown-none

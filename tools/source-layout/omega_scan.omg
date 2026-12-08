@@ -31,90 +31,76 @@ reaches none {
     b == 32 || b == 9 || b == 10 || b == 13
 }
 
-// Strip `//[^\n]*` line comments in-place (preserving `\n` bytes) so regex-style
-// matching sees the exact same character stream as `check.py`, then collect
-// every `\b(?:path\(|location:\s*)"([^"]+)"` match into `out`.
+// Scan `buf[0..len]` in a single pass, skipping `//[^\n]*` line comments and
+// non-candidate bytes immediately, collecting every
+// `\b(?:path\(|location:\s*)"([^"]+)"` match into `out`.
 public machine extract_omega_deps(buf: @mutable [u8], len: u64, out: @mutable OmegaDepList)
 reaches none
 requires len <= buf.length && len <= MAX_MANIFEST_BYTES
 terminates? {
     out.count = 0;
     out.overflowed = false;
-    let stripped_len: u64 = strip_comments(buf, len);
-    scan(@buf[0..stripped_len], 0, out);
-
-    machine strip_comments(buf: @mutable [u8], len: u64) -> u64
-    requires len <= buf.length && len <= MAX_MANIFEST_BYTES
-    ensures result <= len
-    terminates? {
-        let w: u64 = loop_strip(buf, len, 0, 0);
-        transition w <= len { true -> w, _ -> len }
-    }
-
-    machine loop_strip(buf: @mutable [u8], len: u64, r: u64, w: u64) -> u64
-    requires len <= buf.length && len <= MAX_MANIFEST_BYTES && r <= len && w <= r
-    terminates? {
-        transition r < len {
-            true -> step_strip(buf, len, r, w),
-            _ -> w
-        }
-    }
-
-    machine step_strip(buf: @mutable [u8], len: u64, r: u64, w: u64) -> u64
-    requires len <= buf.length && len <= MAX_MANIFEST_BYTES && r < len && w <= r
-    terminates? {
-        let is_comment: bool = buf[r] == 47 && r + 1 < len && buf[r + 1] == 47;
-        transition is_comment {
-            true -> skip_to_nl(buf, len, r + 2, w),
-            _ -> copy_byte(buf, len, r, w)
-        }
-    }
-
-    machine skip_to_nl(buf: @mutable [u8], len: u64, r: u64, w: u64) -> u64
-    requires len <= buf.length && len <= MAX_MANIFEST_BYTES && r <= len && w <= r
-    terminates? {
-        transition r < len {
-            true -> check_nl(buf, len, r, w),
-            _ -> w
-        }
-    }
-
-    machine check_nl(buf: @mutable [u8], len: u64, r: u64, w: u64) -> u64
-    requires len <= buf.length && len <= MAX_MANIFEST_BYTES && r < len && w <= r
-    terminates? {
-        transition buf[r] == 10 {
-            true -> loop_strip(buf, len, r, w),
-            _ -> skip_to_nl(buf, len, r + 1, w)
-        }
-    }
-
-    machine copy_byte(buf: @mutable [u8], len: u64, r: u64, w: u64) -> u64
-    requires len <= buf.length && len <= MAX_MANIFEST_BYTES && r < len && w <= r
-    terminates? {
-        let b: u8 = buf[r];
-        buf[w] = b;
-        transition { _ -> loop_strip(buf, len, r + 1, w + 1) }
-    }
+    scan(@buf[0..len], 0, out);
 
     machine scan(text: @[u8], pos: u64, out: @mutable OmegaDepList)
     requires text.length <= MAX_MANIFEST_BYTES && pos <= text.length
     terminates? {
-        transition pos < text.length {
-            true -> try_match(text, pos, out),
+        match pos < text.length {
+            true -> {
+                let c: u8 = text[pos];
+                transition {
+                    c == 47 -> maybe_comment(text, pos, out),
+                    c == 112 -> maybe_path(text, pos, out),
+                    c == 108 -> maybe_loc(text, pos, out),
+                    _ -> scan(text, pos + 1, out)
+                }
+            },
             _ -> {}
         }
     }
 
-    machine try_match(text: @[u8], pos: u64, out: @mutable OmegaDepList)
+    machine maybe_comment(text: @[u8], pos: u64, out: @mutable OmegaDepList)
+    requires text.length <= MAX_MANIFEST_BYTES && pos < text.length
+    terminates? {
+        let is_comment: bool = pos + 1 < text.length && text[pos + 1] == 47;
+        transition is_comment {
+            true -> skip_comment(text, pos + 2, out),
+            _ -> scan(text, pos + 1, out)
+        }
+    }
+
+    machine skip_comment(text: @[u8], pos: u64, out: @mutable OmegaDepList)
+    requires text.length <= MAX_MANIFEST_BYTES && pos <= text.length
+    terminates? {
+        match pos < text.length {
+            true -> {
+                transition text[pos] == 10 {
+                    true -> scan(text, pos + 1, out),
+                    _ -> skip_comment(text, pos + 1, out)
+                }
+            },
+            _ -> {}
+        }
+    }
+
+    machine maybe_path(text: @[u8], pos: u64, out: @mutable OmegaDepList)
     requires text.length <= MAX_MANIFEST_BYTES && pos < text.length
     terminates? {
         let word_boundary: bool = pos == 0 || !is_word_char(text[pos - 1]);
-        let rem: u64 = text.length - pos;
-        let is_path: bool = word_boundary && rem >= 6 && |bytes|::slice_eq(@text[pos..pos + 6], "path(\"");
-        let is_loc: bool = word_boundary && rem >= 9 && |bytes|::slice_eq(@text[pos..pos + 9], "location:");
-        transition {
-            is_path -> read_quoted(text, pos + 6, pos + 1, out),
-            is_loc -> skip_loc_ws(text, pos + 9, pos + 1, out),
+        let hit: bool = word_boundary && text.length - pos >= 6 && |bytes|::slice_eq(@text[pos..pos + 6], "path(\"");
+        transition hit {
+            true -> read_quoted(text, pos + 6, pos + 1, out),
+            _ -> scan(text, pos + 1, out)
+        }
+    }
+
+    machine maybe_loc(text: @[u8], pos: u64, out: @mutable OmegaDepList)
+    requires text.length <= MAX_MANIFEST_BYTES && pos < text.length
+    terminates? {
+        let word_boundary: bool = pos == 0 || !is_word_char(text[pos - 1]);
+        let hit: bool = word_boundary && text.length - pos >= 9 && |bytes|::slice_eq(@text[pos..pos + 9], "location:");
+        transition hit {
+            true -> skip_loc_ws(text, pos + 9, pos + 1, out),
             _ -> scan(text, pos + 1, out)
         }
     }
@@ -122,19 +108,30 @@ terminates? {
     machine skip_loc_ws(text: @[u8], qpos: u64, fallback: u64, out: @mutable OmegaDepList)
     requires text.length <= MAX_MANIFEST_BYTES && qpos <= text.length && fallback <= text.length
     terminates? {
-        transition qpos < text.length {
-            true -> check_loc_ws(text, qpos, fallback, out),
+        match qpos < text.length {
+            true -> {
+                let c: u8 = text[qpos];
+                transition {
+                    is_ws(c) -> skip_loc_ws(text, qpos + 1, fallback, out),
+                    c == 47 && qpos + 1 < text.length && text[qpos + 1] == 47 -> skip_loc_comment(text, qpos + 2, fallback, out),
+                    c == 34 -> read_quoted(text, qpos + 1, fallback, out),
+                    _ -> scan(text, fallback, out)
+                }
+            },
             _ -> scan(text, fallback, out)
         }
     }
 
-    machine check_loc_ws(text: @[u8], qpos: u64, fallback: u64, out: @mutable OmegaDepList)
-    requires text.length <= MAX_MANIFEST_BYTES && qpos < text.length && fallback <= text.length
+    machine skip_loc_comment(text: @[u8], qpos: u64, fallback: u64, out: @mutable OmegaDepList)
+    requires text.length <= MAX_MANIFEST_BYTES && qpos <= text.length && fallback <= text.length
     terminates? {
-        let c: u8 = text[qpos];
-        transition {
-            is_ws(c) -> skip_loc_ws(text, qpos + 1, fallback, out),
-            c == 34 -> read_quoted(text, qpos + 1, fallback, out),
+        match qpos < text.length {
+            true -> {
+                transition text[qpos] == 10 {
+                    true -> skip_loc_ws(text, qpos + 1, fallback, out),
+                    _ -> skip_loc_comment(text, qpos + 1, fallback, out)
+                }
+            },
             _ -> scan(text, fallback, out)
         }
     }
@@ -148,18 +145,14 @@ terminates? {
     machine find_quote(text: @[u8], start: u64, cur: u64, fallback: u64, out: @mutable OmegaDepList)
     requires text.length <= MAX_MANIFEST_BYTES && start <= cur && cur <= text.length && fallback <= text.length
     terminates? {
-        transition cur < text.length {
-            true -> check_quote(text, start, cur, fallback, out),
+        match cur < text.length {
+            true -> {
+                transition text[cur] == 34 {
+                    true -> record_match(text, start, cur, fallback, out),
+                    _ -> find_quote(text, start, cur + 1, fallback, out)
+                }
+            },
             _ -> scan(text, fallback, out)
-        }
-    }
-
-    machine check_quote(text: @[u8], start: u64, cur: u64, fallback: u64, out: @mutable OmegaDepList)
-    requires text.length <= MAX_MANIFEST_BYTES && start <= cur && cur < text.length && fallback <= text.length
-    terminates? {
-        transition text[cur] == 34 {
-            true -> record_match(text, start, cur, fallback, out),
-            _ -> find_quote(text, start, cur + 1, fallback, out)
         }
     }
 

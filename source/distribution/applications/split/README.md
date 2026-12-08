@@ -11,7 +11,7 @@ and asynchronous owner/child **LOSS** checks before close.
 - `process/`: independent matrix session importing only `platform/` packages
   (`user-runtime`, `matrix/world`, `matrix/capture`, `bitmap-font`, and
   platform contracts — zero `distribution/` dependencies, enforced by
-  `tools/source-layout/check.py`).
+  `tools/source-layout/build.omg`).
 - `native/`: ordinary F5 Split executable (`43` channel/notification allowances,
   `4` descendant slots).
 - `probes/render-demand/`: disposable render-demand observer variant used by

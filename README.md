@@ -116,7 +116,7 @@ directories appear with their first real code. See the
 and [ADR 0002](wiki/decisions/0002-kernel-platform-distribution.md).
 The [discoverability guide](wiki/architecture/discoverability.md) maps executable
 entrances and the rules for keeping each level navigable.
-Run `python tools/source-layout/check.py` to check the implemented boundaries.
+Run `omega run --psi-work-budget 100000000 tools/source-layout/build.omg -- --root /` to check the implemented boundaries.
 
 ### Documentation &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
 

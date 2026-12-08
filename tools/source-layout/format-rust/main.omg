@@ -1,0 +1,1026 @@
+// Pure-Omega Rust workspace formatter for Cathedral (`source-rs/`).
+// Walks `source-rs/{kernel,platform,distribution,foundation}` for all `.rs` files
+// (covering both module files and `include!("...")` bodies), then invokes
+// `/tools/rustfmt` with `--edition 2024` in `--check` mode or `--emit stdout`
+// write-back mode.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {omega}/language/core/process/program_launch.omg as prog_auth;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/program_launch.omg as plaunch;
+use {system}/stderr.omg as stderr;
+
+const MAX_PATH_LEN: u64 = 512;
+const MAX_DIRS: u64 = 512;
+const DIR_POOL_CAP: u64 = 32768;
+const MAX_FILES: u64 = 1024;
+const FILE_POOL_CAP: u64 = 65536;
+const SRC_BUF_CAP: u64 = 262144;
+const ERR_BUF_CAP: u64 = 16384;
+
+data PathBuf [copy] {
+    bytes: [u8; 512];
+    len: u64;
+}
+
+data DirStack {
+    pool: [u8; 32768];
+    used: u64;
+    starts: [u64; 512];
+    lens: [u64; 512];
+    top: u64;
+}
+
+data FileList {
+    pool: [u8; 65536];
+    used: u64;
+    starts: [u64; 1024];
+    lens: [u64; 1024];
+    count: u64;
+    overflowed: bool;
+}
+
+data FormatState {
+    dirs: DirStack;
+    files: FileList;
+    orig_buf: [u8; 262144];
+    out_buf: [u8; 262144];
+    err_buf: [u8; 16384];
+    checked: u64;
+    changed: u64;
+    failed: u64;
+}
+
+machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        _ -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            _ -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine ends_with_rs(s: @[u8]) -> bool
+reaches none
+terminates? {
+    transition s.length >= 3 {
+        true -> check_ext(s),
+        _ -> false
+    }
+    machine check_ext(s: @[u8]) -> bool
+    requires s.length >= 3 {
+        let n: u64 = s.length;
+        s[n - 3] == 46 && s[n - 2] == 114 && s[n - 1] == 115
+    }
+}
+
+machine copy_bytes(dst: @mutable [u8], off: u64, src: @[u8]) -> bool
+reaches none
+requires off <= dst.length
+terminates? {
+    transition src.length <= dst.length - off {
+        true -> walk(dst, off, src, 0),
+        _ -> false
+    }
+    machine walk(dst: @mutable [u8], off: u64, src: @[u8], i: u64) -> bool
+    requires off <= dst.length && src.length <= dst.length - off && i <= src.length
+    terminates? {
+        transition i < src.length {
+            true -> step(dst, off, src, i),
+            _ -> true
+        }
+    }
+    machine step(dst: @mutable [u8], off: u64, src: @[u8], i: u64) -> bool
+    requires off <= dst.length && src.length <= dst.length - off && i < src.length
+    terminates? {
+        dst[off + i] = src[i];
+        transition { _ -> walk(dst, off, src, i + 1) }
+    }
+}
+
+machine join_rel(dir: @[u8], name: @[u8], out: @mutable PathBuf) -> bool
+reaches none
+terminates? {
+    out.len = 0;
+    transition dir.length <= MAX_PATH_LEN && name.length <= MAX_PATH_LEN {
+        true -> do_join(dir, name, out),
+        _ -> false
+    }
+    machine do_join(dir: @[u8], name: @[u8], out: @mutable PathBuf) -> bool
+    requires dir.length <= MAX_PATH_LEN && name.length <= MAX_PATH_LEN
+    terminates? {
+        transition dir.length < MAX_PATH_LEN && name.length <= MAX_PATH_LEN - dir.length - 1 {
+            true -> write_joined(dir, name, out),
+            _ -> false
+        }
+    }
+    machine write_joined(dir: @[u8], name: @[u8], out: @mutable PathBuf) -> bool
+    requires dir.length < MAX_PATH_LEN && name.length <= MAX_PATH_LEN && name.length <= MAX_PATH_LEN - dir.length - 1
+    terminates? {
+        let ok1: bool = copy_bytes(@mutable out.bytes[..], 0, dir);
+        out.bytes[dir.length] = 47;
+        let ok2: bool = copy_bytes(@mutable out.bytes[..], dir.length + 1, name);
+        out.len = dir.length + 1 + name.length;
+        ok1 && ok2
+    }
+}
+
+machine make_guest_path(rel: @[u8], out: @mutable PathBuf) -> bool
+reaches none
+terminates? {
+    out.len = 0;
+    transition rel.length < MAX_PATH_LEN {
+        true -> write_abs(rel, out),
+        _ -> false
+    }
+    machine write_abs(rel: @[u8], out: @mutable PathBuf) -> bool
+    requires rel.length < MAX_PATH_LEN
+    terminates? {
+        out.bytes[0] = 47;
+        let ok: bool = copy_bytes(@mutable out.bytes[..], 1, rel);
+        out.len = 1 + rel.length;
+        ok
+    }
+}
+
+machine write_u64(v: u64)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    mutable buf: [u8; 24];
+    match v == 0 {
+        true -> |console|::Console::write("0"),
+        _ -> fmt(v, @mutable buf, 24)
+    };
+    machine fmt(n: u64, buf: @mutable [u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition n > 0 && pos > 0 {
+            true -> step(n, buf, pos),
+            _ -> |console|::Console::write(@buf[pos..24])
+        }
+    }
+    machine step(n: u64, buf: @mutable [u8; 24], pos: u64)
+    requires pos > 0 && pos <= 24
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let p: u64 = pos - 1;
+        buf[p] = ((n % 10) + 48) as u8;
+        transition { _ -> fmt(n / 10, buf, p) }
+    }
+}
+
+machine dir_push(st: @mutable DirStack, rel: @[u8]) -> bool
+reaches none
+terminates? {
+    let slot: u64 = st.top;
+    let off: u64 = st.used;
+    transition slot < MAX_DIRS && off <= DIR_POOL_CAP && rel.length <= DIR_POOL_CAP - off {
+        true -> put(st, slot, off, rel),
+        _ -> false
+    }
+    machine put(st: @mutable DirStack, slot: u64, off: u64, rel: @[u8]) -> bool
+    requires slot < MAX_DIRS && off <= DIR_POOL_CAP && rel.length <= DIR_POOL_CAP - off
+    terminates? {
+        let ok: bool = copy_bytes(@mutable st.pool[..], off, rel);
+        st.starts[slot] = off;
+        st.lens[slot] = rel.length;
+        st.used = off + rel.length;
+        st.top = slot + 1;
+        ok
+    }
+}
+
+machine file_push(fl: @mutable FileList, rel: @[u8]) -> bool
+reaches none
+terminates? {
+    let slot: u64 = fl.count;
+    let off: u64 = fl.used;
+    transition slot < MAX_FILES && off <= FILE_POOL_CAP && rel.length <= FILE_POOL_CAP - off {
+        true -> put(fl, slot, off, rel),
+        _ -> {
+            fl.overflowed = true;
+            false
+        }
+    }
+    machine put(fl: @mutable FileList, slot: u64, off: u64, rel: @[u8]) -> bool
+    requires slot < MAX_FILES && off <= FILE_POOL_CAP && rel.length <= FILE_POOL_CAP - off
+    terminates? {
+        let ok: bool = copy_bytes(@mutable fl.pool[..], off, rel);
+        fl.starts[slot] = off;
+        fl.lens[slot] = rel.length;
+        fl.used = off + rel.length;
+        fl.count = slot + 1;
+        ok
+    }
+}
+
+machine is_dir_at(guest_path: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(guest_path) {
+        true -> blocks? check(guest_path),
+        _ -> false
+    }
+    machine check(p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_dir(@meta),
+            _ -> false
+        }
+    }
+}
+
+machine collect_layer_files(layer_rel: @[u8], st: @mutable FormatState) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    st.dirs.top = 0;
+    st.dirs.used = 0;
+    mutable gp: PathBuf;
+    let ok_gp: bool = make_guest_path(layer_rel, @mutable gp);
+    let exists: bool = match ok_gp && gp.len <= MAX_PATH_LEN {
+        true -> blocks? is_dir_at(@gp.bytes[0..gp.len]),
+        _ -> false
+    };
+    transition exists {
+        true -> blocks? start(layer_rel, st),
+        _ -> true
+    }
+
+    machine start(layer_rel: @[u8], st: @mutable FormatState) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition dir_push(@mutable st.dirs, layer_rel) {
+            true -> blocks? pop_loop(st),
+            _ -> false
+        }
+    }
+
+    machine pop_loop(st: @mutable FormatState) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition st.dirs.top > 0 && st.dirs.top <= MAX_DIRS {
+            true -> blocks? pop_one(st),
+            _ -> true
+        }
+    }
+
+    machine pop_one(st: @mutable FormatState) -> bool
+    requires st.dirs.top > 0 && st.dirs.top <= MAX_DIRS
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let slot: u64 = st.dirs.top - 1;
+        let s: u64 = st.dirs.starts[slot];
+        let l: u64 = st.dirs.lens[slot];
+        st.dirs.top = slot;
+        st.dirs.used = s;
+        mutable cur_rel: PathBuf;
+        cur_rel.len = 0;
+        let copied: bool = match s <= DIR_POOL_CAP && l <= DIR_POOL_CAP - s && l <= MAX_PATH_LEN {
+            true -> copy_cur_span(@st.dirs.pool, s, l, @mutable cur_rel),
+            _ -> false
+        };
+        let ok: bool = match copied && cur_rel.len <= MAX_PATH_LEN {
+            true -> blocks? scan_dir(@cur_rel.bytes[0..cur_rel.len], st),
+            _ -> false
+        };
+        transition ok {
+            true -> blocks? pop_loop(st),
+            _ -> false
+        }
+    }
+
+    machine copy_cur_span(pool: @[u8; 32768], s: u64, l: u64, dst: @mutable PathBuf) -> bool
+    requires s <= DIR_POOL_CAP && l <= DIR_POOL_CAP - s && l <= MAX_PATH_LEN
+    reaches none
+    terminates? {
+        let src: @[u8] = @pool[s..s + l];
+        let ok: bool = copy_bytes(@mutable dst.bytes[..], 0, src);
+        dst.len = l;
+        ok
+    }
+
+    machine scan_dir(cur_rel: @[u8], st: @mutable FormatState) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable gp: PathBuf;
+        let ok_gp: bool = make_guest_path(cur_rel, @mutable gp);
+        transition ok_gp && gp.len <= MAX_PATH_LEN {
+            true -> blocks? check_nul(cur_rel, @gp.bytes[0..gp.len], st),
+            _ -> false
+        }
+    }
+
+    machine check_nul(cur_rel: @[u8], gp: @[u8], st: @mutable FormatState) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition |byte_obs|::no_nul(gp) {
+            true -> blocks? open_cur_dir(cur_rel, gp, st),
+            _ -> false
+        }
+    }
+
+    machine open_cur_dir(cur_rel: @[u8], gp: @[u8], st: @mutable FormatState) -> bool
+    requires |byte_obs|::no_nul(gp)
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let opened: |fs|::OpenDirResult = blocks? |fs|::Filesystem::open_dir(gp as + |paths|::Path);
+        transition opened {
+            |fs|::OpenDirResult::Ok { directory } -> blocks? enum_dir(cur_rel, move directory, st),
+            |fs|::OpenDirResult::Error { kind } -> false
+        }
+    }
+
+    machine enum_dir(cur_rel: @[u8], dir: |fs|::ReadDir, st: @mutable FormatState) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable d: |fs|::ReadDir = move dir;
+        let res: |fs|::DirEntryResult = blocks? |fs|::Filesystem::read_dir_next(@mutable d);
+        transition res {
+            |fs|::DirEntryResult::End -> blocks? close_dir_res(move d, true),
+            |fs|::DirEntryResult::Ok { entry } -> blocks? handle(cur_rel, move d, entry, st),
+            |fs|::DirEntryResult::Error { kind } -> blocks? close_dir_res(move d, false)
+        }
+    }
+
+    machine close_dir_res(dir: |fs|::ReadDir, ok: bool) -> bool
+    blocks? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close_dir(move dir);
+        ok
+    }
+
+    machine handle(cur_rel: @[u8], dir: |fs|::ReadDir, entry: |fs|::DirEntry, st: @mutable FormatState) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let nlen: u64 = entry.name_len;
+        transition nlen <= 765 {
+            true -> blocks? classify(cur_rel, move dir, @entry.name[0..nlen], entry.is_dir, entry.is_file, st),
+            _ -> blocks? close_dir_res(move dir, false)
+        }
+    }
+
+    machine classify(cur_rel: @[u8], dir: |fs|::ReadDir, name: @[u8], is_dir: bool, is_file: bool, st: @mutable FormatState) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let skip: bool = bytes_eq(name, ".") || bytes_eq(name, "..") || bytes_eq(name, "target");
+        let ok: bool = match skip {
+            true -> true,
+            _ -> record_entry(cur_rel, name, is_dir, is_file, st)
+        };
+        transition ok {
+            true -> blocks? enum_dir(cur_rel, move dir, st),
+            _ -> blocks? close_dir_res(move dir, false)
+        }
+    }
+
+    machine record_entry(cur_rel: @[u8], name: @[u8], is_dir: bool, is_file: bool, st: @mutable FormatState) -> bool
+    reaches none
+    terminates? {
+        mutable child: PathBuf;
+        let ok_j: bool = join_rel(cur_rel, name, @mutable child);
+        transition ok_j && child.len <= MAX_PATH_LEN {
+            true -> push_child(@child.bytes[0..child.len], name, is_dir, is_file, st),
+            _ -> false
+        }
+    }
+
+    machine push_child(child_rel: @[u8], name: @[u8], is_dir: bool, is_file: bool, st: @mutable FormatState) -> bool
+    reaches none
+    terminates? {
+        transition {
+            is_dir -> dir_push(@mutable st.dirs, child_rel),
+            is_file && ends_with_rs(name) -> file_push(@mutable st.files, child_rel),
+            _ -> true
+        }
+    }
+}
+
+data ReadRes [copy] {
+    ok: bool;
+    len: u64;
+}
+
+machine read_file_all(guest_path: @[u8], buf: @mutable [u8]) -> ReadRes
+requires buf.length <= SRC_BUF_CAP
+ensures !result.ok || result.len <= buf.length
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let r: ReadRes = match |byte_obs|::no_nul(guest_path) {
+        true -> blocks? do_read(guest_path, buf),
+        _ -> ReadRes { ok: false, len: 0 }
+    };
+    transition !r.ok || r.len <= buf.length {
+        true -> r,
+        _ -> (ReadRes { ok: false, len: 0 })
+    }
+    machine do_read(p: @[u8], buf: @mutable [u8]) -> ReadRes
+    requires |byte_obs|::no_nul(p) && buf.length <= SRC_BUF_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> blocks? check_and_read(p, meta.length, buf),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+    machine check_and_read(p: @[u8], flen_i: i64, buf: @mutable [u8]) -> ReadRes
+    requires |byte_obs|::no_nul(p) && buf.length <= SRC_BUF_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition flen_i >= 0 && (flen_i as u64) <= buf.length {
+            true -> blocks? call_read_all(p, flen_i as u64, buf),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+    machine call_read_all(p: @[u8], flen: u64, buf: @mutable [u8]) -> ReadRes
+    requires |byte_obs|::no_nul(p) && flen <= buf.length && buf.length <= SRC_BUF_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read_all(p as + |paths|::Path, buf, flen);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> (ReadRes { ok: true, len: count }),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+}
+
+machine write_file_all(guest_path: @[u8], data: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(guest_path) {
+        true -> blocks? do_write(guest_path, data),
+        _ -> false
+    }
+    machine do_write(p: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let wr: |fs|::UnitResult = blocks? |fs|::Filesystem::write_all(p as + |paths|::Path, data);
+        transition wr {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+}
+
+machine format_one_file(rel: @[u8], check_only: bool, st: @mutable FormatState)
+blocks?
+terminates?
+reaches |prog_auth|::ProgramLaunch
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition check_only {
+        true -> blocks? run_check(rel, st),
+        _ -> blocks? run_write(rel, st)
+    }
+
+    machine run_check(rel: @[u8], st: @mutable FormatState)
+    blocks?
+    terminates?
+    reaches |prog_auth|::ProgramLaunch + |proc_auth|::StandardOutput + |proc_auth|::StandardError {
+        let args: [@[u8]; 4] = ["--edition", "2024", "--check", rel];
+        let res: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+            "/tools/rustfmt",
+            @args[..],
+            0,
+            @mutable st.out_buf[..],
+            @mutable st.err_buf[..]
+        );
+        st.checked = match st.checked < 1000000 { true -> st.checked + 1, _ -> st.checked };
+        match res.outcome {
+            |plaunch|::RunResult::Exited { status } -> handle_check_exit(status, res.stdout_len, res.stderr_len, st),
+            _ -> report_launch_fail(rel, st)
+        };
+    }
+
+    machine handle_check_exit(status: u32, olen: u64, elen: u64, st: @mutable FormatState)
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition status == 0 {
+            true -> {},
+            _ -> emit_check_failure(olen, elen, st)
+        }
+    }
+
+    machine emit_check_failure(olen: u64, elen: u64, st: @mutable FormatState)
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        st.failed = match st.failed < 1000000 { true -> st.failed + 1, _ -> st.failed };
+        match olen > 0 && olen <= SRC_BUF_CAP {
+            true -> |console|::Console::write(@st.out_buf[0..olen]),
+            _ -> {}
+        };
+        match elen > 0 && elen <= ERR_BUF_CAP {
+            true -> |stderr|::ErrorConsole::write(@st.err_buf[0..elen]),
+            _ -> {}
+        };
+    }
+
+    machine run_write(rel: @[u8], st: @mutable FormatState)
+    blocks?
+    terminates?
+    reaches |prog_auth|::ProgramLaunch
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let args: [@[u8]; 5] = ["--edition", "2024", "--emit", "stdout", rel];
+        let res: |plaunch|::CapturedRunResult = blocks? |plaunch|::ProgramLauncher::launch_captured(
+            "/tools/rustfmt",
+            @args[..],
+            0,
+            @mutable st.out_buf[..],
+            @mutable st.err_buf[..]
+        );
+        st.checked = match st.checked < 1000000 { true -> st.checked + 1, _ -> st.checked };
+        match res.outcome {
+            |plaunch|::RunResult::Exited { status } -> blocks? maybe_commit(rel, status, res.stdout_len, res.stdout_truncated, res.stderr_len, st),
+            _ -> report_launch_fail(rel, st)
+        };
+    }
+
+    machine maybe_commit(rel: @[u8], status: u32, olen: u64, trunc: bool, elen: u64, st: @mutable FormatState)
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition status == 0 && !trunc && olen <= SRC_BUF_CAP {
+            true -> blocks? commit_if_diff(rel, olen, st),
+            _ -> report_fmt_fail(rel, elen, st)
+        }
+    }
+
+    machine commit_if_diff(rel: @[u8], olen: u64, st: @mutable FormatState)
+    requires olen <= SRC_BUF_CAP
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable gp: PathBuf;
+        let ok_gp: bool = make_guest_path(rel, @mutable gp);
+        transition ok_gp && gp.len <= MAX_PATH_LEN {
+            true -> blocks? compare_and_write(@gp.bytes[0..gp.len], rel, olen, st),
+            _ -> report_write_fail(rel, st)
+        }
+    }
+
+    machine compare_and_write(gp: @[u8], rel: @[u8], olen: u64, st: @mutable FormatState)
+    requires olen <= SRC_BUF_CAP
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let rr: ReadRes = blocks? read_file_all(gp, @mutable st.orig_buf[..]);
+        let same: bool = rr.ok && rr.len <= SRC_BUF_CAP && bytes_eq(@st.orig_buf[0..rr.len], @st.out_buf[0..olen]);
+        transition same {
+            true -> {},
+            _ -> blocks? do_commit(gp, rel, olen, st)
+        }
+    }
+
+    machine do_commit(gp: @[u8], rel: @[u8], olen: u64, st: @mutable FormatState)
+    requires olen <= SRC_BUF_CAP
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let wok: bool = blocks? write_file_all(gp, @st.out_buf[0..olen]);
+        match wok {
+            true -> { st.changed = match st.changed < 1000000 { true -> st.changed + 1, _ -> st.changed }; },
+            _ -> report_write_fail(rel, st)
+        };
+    }
+
+    machine report_launch_fail(rel: @[u8], st: @mutable FormatState)
+    reaches |proc_auth|::StandardError {
+        st.failed = match st.failed < 1000000 { true -> st.failed + 1, _ -> st.failed };
+        |stderr|::ErrorConsole::write("rustfmt launch failed for ");
+        |stderr|::ErrorConsole::write_line(rel);
+    }
+
+    machine report_fmt_fail(rel: @[u8], elen: u64, st: @mutable FormatState)
+    reaches |proc_auth|::StandardError {
+        st.failed = match st.failed < 1000000 { true -> st.failed + 1, _ -> st.failed };
+        |stderr|::ErrorConsole::write("rustfmt failed for ");
+        |stderr|::ErrorConsole::write_line(rel);
+        match elen > 0 && elen <= ERR_BUF_CAP {
+            true -> |stderr|::ErrorConsole::write(@st.err_buf[0..elen]),
+            _ -> {}
+        };
+    }
+
+    machine report_write_fail(rel: @[u8], st: @mutable FormatState)
+    reaches |proc_auth|::StandardError {
+        st.failed = match st.failed < 1000000 { true -> st.failed + 1, _ -> st.failed };
+        |stderr|::ErrorConsole::write("failed to write formatted file ");
+        |stderr|::ErrorConsole::write_line(rel);
+    }
+}
+
+machine process_all_files(check_only: bool, st: @mutable FormatState)
+blocks?
+terminates?
+reaches |prog_auth|::ProgramLaunch
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    blocks? walk(0, check_only, st)
+
+    machine walk(idx: u64, check_only: bool, st: @mutable FormatState)
+    blocks?
+    terminates?
+    reaches |prog_auth|::ProgramLaunch
+          + |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition idx < st.files.count && idx < MAX_FILES {
+            true -> blocks? step(idx, check_only, st),
+            _ -> {}
+        }
+    }
+
+    machine step(idx: u64, check_only: bool, st: @mutable FormatState)
+    requires idx < MAX_FILES
+    blocks?
+    terminates?
+    reaches |prog_auth|::ProgramLaunch
+          + |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let s: u64 = st.files.starts[idx];
+        let l: u64 = st.files.lens[idx];
+        mutable rel: PathBuf;
+        rel.len = 0;
+        let ok: bool = match s <= FILE_POOL_CAP && l <= FILE_POOL_CAP - s && l <= MAX_PATH_LEN {
+            true -> copy_rel(@st.files.pool[s..s + l], @mutable rel),
+            _ -> false
+        };
+        match ok && rel.len <= MAX_PATH_LEN {
+            true -> blocks? format_one_file(@rel.bytes[0..rel.len], check_only, st),
+            _ -> { st.failed = match st.failed < 1000000 { true -> st.failed + 1, _ -> st.failed }; }
+        };
+        transition { _ -> blocks? walk(idx + 1, check_only, st) }
+    }
+
+    machine copy_rel(src: @[u8], dst: @mutable PathBuf) -> bool
+    requires src.length <= MAX_PATH_LEN
+    reaches none
+    terminates? {
+        let ok: bool = copy_bytes(@mutable dst.bytes[..], 0, src);
+        dst.len = src.length;
+        ok
+    }
+}
+
+data ParsedCli [copy] {
+    ok: bool;
+    check_only: bool;
+}
+
+machine parse_cli() -> ParsedCli
+reaches |proc_auth|::ProcessArguments
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    skip_prog(@raw[..], n, 0)
+
+    machine is_ws(c: u8) -> bool reaches none { c == 32 || c == 9 || c == 10 || c == 13 }
+
+    machine skip_prog(raw: @[u8], n: u64, pos: u64) -> ParsedCli
+    requires n <= raw.length && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> check_ws0(raw, n, pos),
+            _ -> (ParsedCli { ok: true, check_only: false })
+        }
+    }
+    machine check_ws0(raw: @[u8], n: u64, pos: u64) -> ParsedCli
+    requires n <= raw.length && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_prog(raw, n, pos + 1),
+            _ -> eat_prog(raw, n, pos)
+        }
+    }
+    machine eat_prog(raw: @[u8], n: u64, pos: u64) -> ParsedCli
+    requires n <= raw.length && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> step_prog(raw, n, pos),
+            _ -> (ParsedCli { ok: true, check_only: false })
+        }
+    }
+    machine step_prog(raw: @[u8], n: u64, pos: u64) -> ParsedCli
+    requires n <= raw.length && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_arg1(raw, n, pos + 1),
+            _ -> eat_prog(raw, n, pos + 1)
+        }
+    }
+    machine skip_arg1(raw: @[u8], n: u64, pos: u64) -> ParsedCli
+    requires n <= raw.length && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> check_ws1(raw, n, pos),
+            _ -> (ParsedCli { ok: true, check_only: false })
+        }
+    }
+    machine check_ws1(raw: @[u8], n: u64, pos: u64) -> ParsedCli
+    requires n <= raw.length && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_arg1(raw, n, pos + 1),
+            _ -> read_arg1(raw, n, pos, pos)
+        }
+    }
+    machine read_arg1(raw: @[u8], n: u64, start: u64, pos: u64) -> ParsedCli
+    requires n <= raw.length && start <= pos && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> step_arg1(raw, n, start, pos),
+            _ -> check_arg1(raw, n, start, pos)
+        }
+    }
+    machine step_arg1(raw: @[u8], n: u64, start: u64, pos: u64) -> ParsedCli
+    requires n <= raw.length && start <= pos && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> check_arg1(raw, n, start, pos),
+            _ -> read_arg1(raw, n, start, pos + 1)
+        }
+    }
+    machine check_arg1(raw: @[u8], n: u64, start: u64, end_pos: u64) -> ParsedCli
+    requires n <= raw.length && start <= end_pos && end_pos <= n
+    terminates? {
+        let is_check: bool = bytes_eq(@raw[start..end_pos], "--check");
+        transition is_check && only_ws_after(raw, n, end_pos) {
+            true -> (ParsedCli { ok: true, check_only: true }),
+            _ -> (ParsedCli { ok: false, check_only: false })
+        }
+    }
+    machine only_ws_after(raw: @[u8], n: u64, pos: u64) -> bool
+    requires n <= raw.length && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> check_tail(raw, n, pos),
+            _ -> true
+        }
+    }
+    machine check_tail(raw: @[u8], n: u64, pos: u64) -> bool
+    requires n <= raw.length && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> only_ws_after(raw, n, pos + 1),
+            _ -> false
+        }
+    }
+}
+
+public machine main()
+blocks?
+terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |proc_exit|::ProcessExit
+      + |prog_auth|::ProgramLaunch
+      + |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let cli: ParsedCli = parse_cli();
+    let code: i32 = match cli.ok {
+        true -> blocks? run(cli.check_only),
+        _ -> usage()
+    };
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine usage() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: format-rust [--check]");
+        2
+    }
+
+    machine run(check_only: bool) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |prog_auth|::ProgramLaunch
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable st: FormatState;
+        st.files.count = 0;
+        st.files.used = 0;
+        st.files.overflowed = false;
+        st.checked = 0;
+        st.changed = 0;
+        st.failed = 0;
+        let ok1: bool = blocks? collect_layer_files("source-rs/kernel", @mutable st);
+        let ok2: bool = match ok1 { true -> blocks? collect_layer_files("source-rs/platform", @mutable st), _ -> false };
+        let ok3: bool = match ok2 { true -> blocks? collect_layer_files("source-rs/distribution", @mutable st), _ -> false };
+        let ok4: bool = match ok3 { true -> blocks? collect_layer_files("source-rs/foundation", @mutable st), _ -> false };
+        transition ok4 && !st.files.overflowed {
+            true -> blocks? run_fmt(check_only, @mutable st),
+            _ -> scan_fail()
+        }
+    }
+
+    machine scan_fail() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("failed to enumerate Rust files under source-rs/");
+        1
+    }
+
+    machine run_fmt(check_only: bool, st: @mutable FormatState) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |prog_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        blocks? process_all_files(check_only, st);
+        transition st.failed == 0 {
+            true -> report_ok(check_only, st.checked, st.changed),
+            _ -> 1
+        }
+    }
+
+    machine report_ok(check_only: bool, checked: u64, changed: u64) -> i32
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        match check_only {
+            true -> {
+                |console|::Console::write("PASS: rustfmt checked ");
+                write_u64(checked);
+                |console|::Console::write_line(" Rust source files");
+            },
+            _ -> {
+                |console|::Console::write("PASS: rustfmt processed ");
+                write_u64(checked);
+                |console|::Console::write(" Rust source files (");
+                write_u64(changed);
+                |console|::Console::write_line(" updated)");
+            }
+        };
+        0
+    }
+}
