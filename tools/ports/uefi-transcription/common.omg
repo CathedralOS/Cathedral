@@ -2356,3 +2356,184 @@ reaches none terminates? {
         }
     }
 }
+
+// ---------- Output buffer and file writer ----------
+
+public data OutBuf {
+    bytes: [u8; 147456];
+    len: u64;
+    overflow: bool;
+}
+
+public machine ob_reset(ob: @mutable OutBuf) reaches none {
+    ob.len = 0;
+    ob.overflow = false;
+}
+
+public machine ob_push_byte(ob: @mutable OutBuf, b: u8) reaches none {
+    let cur: u64 = ob.len;
+    transition cur < BUF_CAP {
+        true -> store(ob, cur, b),
+        false -> mark(ob)
+    }
+    machine store(ob: @mutable OutBuf, cur: u64, b: u8) requires cur < BUF_CAP {
+        ob.bytes[cur] = b;
+        ob.len = cur + 1;
+    }
+    machine mark(ob: @mutable OutBuf) {
+        ob.overflow = true;
+    }
+}
+
+public machine ob_push(ob: @mutable OutBuf, s: @[u8]) reaches none terminates? {
+    let cur: u64 = ob.len;
+    let n: u64 = s.length;
+    transition cur <= BUF_CAP && n <= BUF_CAP - cur {
+        true -> step(ob, s, cur, 0, n),
+        false -> mark(ob)
+    }
+    machine step(ob: @mutable OutBuf, s: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= BUF_CAP && i <= n && n <= s.length && n <= BUF_CAP - dst
+    terminates? {
+        transition i < n {
+            true -> one(ob, s, dst, i, n),
+            false -> fin(ob, dst + n)
+        }
+    }
+    machine one(ob: @mutable OutBuf, s: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= BUF_CAP && i < n && n <= s.length && n <= BUF_CAP - dst
+    terminates? {
+        ob.bytes[dst + i] = s[i];
+        step(ob, s, dst, i + 1, n);
+    }
+    machine fin(ob: @mutable OutBuf, nl: u64) {
+        ob.len = nl;
+    }
+    machine mark(ob: @mutable OutBuf) {
+        ob.overflow = true;
+    }
+}
+
+public machine ob_push_u64(ob: @mutable OutBuf, v: u64) reaches none terminates? {
+    mutable d: [u8; 24];
+    let n: u64 = fmt(@mutable d, v);
+    emit(ob, @d, n);
+    machine fmt(d: @mutable [u8; 24], val: u64) -> u64
+    ensures result <= 24
+    terminates? {
+        transition val == 0 {
+            true -> zero(d),
+            false -> walk(d, val, 0)
+        }
+    }
+    machine zero(d: @mutable [u8; 24]) -> u64 ensures result == 1 {
+        d[0] = 48;
+        1
+    }
+    machine walk(d: @mutable [u8; 24], val: u64, n: u64) -> u64
+    requires n <= 24
+    ensures result <= 24
+    terminates? {
+        transition val > 0 && n < 24 {
+            true -> one(d, val, n),
+            false -> n
+        }
+    }
+    machine one(d: @mutable [u8; 24], val: u64, n: u64) -> u64
+    requires n < 24
+    ensures result <= 24
+    terminates? {
+        d[n] = (48 + (val % 10)) as u8;
+        walk(d, val / 10, n + 1)
+    }
+    machine emit(ob: @mutable OutBuf, d: @[u8; 24], rem: u64)
+    requires rem <= 24
+    terminates? {
+        transition rem > 0 {
+            true -> put(ob, d, rem - 1),
+            false -> {}
+        }
+    }
+    machine put(ob: @mutable OutBuf, d: @[u8; 24], idx: u64)
+    requires idx < 24
+    terminates? {
+        ob_push_byte(ob, d[idx]);
+        emit(ob, d, idx);
+    }
+}
+
+public machine write_out_buf(path: @[u8], src: @OutBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardError
+terminates? {
+    let n: u64 = src.len;
+    transition !src.overflow && n <= BUF_CAP && |byte_obs|::no_nul(path) {
+        true -> blocks? create_it(path, src, n),
+        false -> fail_stderr2("invalid output or buffer overflow", path)
+    }
+    machine create_it(p: @[u8], src: @OutBuf, n: u64) -> bool
+    requires n <= BUF_CAP && |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardError
+    terminates? {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::create(p as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> blocks? write_all(file, src, n, p),
+            |fs|::OpenResult::Error { .. } -> fail_stderr2("cannot create", p)
+        }
+    }
+    machine write_all(file: |fs|::File, src: @OutBuf, n: u64, p: @[u8]) -> bool
+    requires n <= BUF_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |proc_auth|::StandardError
+    terminates? {
+        let ok: bool = blocks? loop_w(@file, src, 0, n);
+        _ = blocks? |fs|::Filesystem::close(file);
+        transition ok {
+            true -> true,
+            false -> fail_stderr2("write failed", p)
+        }
+    }
+    machine loop_w(file: @|fs|::File, src: @OutBuf, off: u64, n: u64) -> bool
+    requires off <= n && n <= BUF_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition off < n {
+            true -> blocks? chunk(file, src, off, n),
+            false -> true
+        }
+    }
+    machine chunk(file: @|fs|::File, src: @OutBuf, off: u64, n: u64) -> bool
+    requires off < n && n <= BUF_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::write(file, @src.bytes[off..n]);
+        transition r {
+            |fs|::IoResult::Ok { count } -> blocks? after_w(file, src, off, n, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine after_w(file: @|fs|::File, src: @OutBuf, off: u64, n: u64, count: u64) -> bool
+    requires off < n && n <= BUF_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition count > 0 && count <= n - off {
+            true -> blocks? loop_w(file, src, off + count, n),
+            false -> false
+        }
+    }
+}
+

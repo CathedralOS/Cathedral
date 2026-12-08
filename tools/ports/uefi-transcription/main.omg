@@ -97,7 +97,7 @@ reaches none terminates? {
 
 machine usage()
 reaches |proc_auth|::StandardError {
-    |stderr|::ErrorConsole::write("usage: uefi-transcription (--self-test | console | hii | network | all) [--root <dir>]\n");
+    |stderr|::ErrorConsole::write("usage: uefi-transcription (--self-test | console | hii | network | network-layouts | all) [--check] [--root <dir>]\n");
 }
 
 machine classify_mode(pa: @ParsedArgs) -> u8 reaches none terminates? {
@@ -111,7 +111,10 @@ machine classify_mode(pa: @ParsedArgs) -> u8 reaches none terminates? {
                     true -> 4,
                     false -> match arg_eq(pa, 1, "all") {
                         true -> 5,
-                        false -> 0
+                        false -> match arg_eq(pa, 1, "network-layouts") {
+                            true -> 6,
+                            false -> 0
+                        }
                     }
                 }
             }
@@ -119,7 +122,7 @@ machine classify_mode(pa: @ParsedArgs) -> u8 reaches none terminates? {
     }
 }
 
-machine run_mode(mode: u8, root: @[u8]) -> i32
+machine run_mode(mode: u8, root: @[u8], check_only: bool) -> i32
 blocks?
 reaches |fs_auth|::FilesystemContentRead
     + |fs_auth|::FilesystemContentWrite
@@ -133,6 +136,7 @@ terminates? {
         3 -> code_of(blocks? |s|::check_hii(root)),
         4 -> code_of(blocks? |s|::check_network(root)),
         5 -> blocks? run_all(root),
+        6 -> code_of(blocks? |s|::generate_network_layouts(root, check_only)),
         _ -> 2
     }
 
@@ -208,13 +212,14 @@ terminates? {
         + |proc_auth|::StandardOutput
         + |proc_auth|::StandardError
     terminates? {
-        transition mode >= 2 && mode <= 5 {
-            true -> blocks? parse_root(pa, mode),
+        transition mode >= 2 && mode <= 6 {
+            true -> blocks? parse_flags(pa, mode, 2, false, MAX_ARGS),
             false -> bad_usage()
         }
     }
 
-    machine parse_root(pa: @ParsedArgs, mode: u8) -> i32
+    machine parse_flags(pa: @ParsedArgs, mode: u8, idx: u64, check_only: bool, root_idx: u64) -> i32
+    requires idx <= MAX_ARGS && root_idx <= MAX_ARGS
     blocks?
     reaches |fs_auth|::FilesystemContentRead
         + |fs_auth|::FilesystemContentWrite
@@ -223,13 +228,15 @@ terminates? {
         + |proc_auth|::StandardOutput
         + |proc_auth|::StandardError
     terminates? {
-        transition pa.count == 2 {
-            true -> blocks? run_mode(mode, "."),
-            false -> blocks? check_root_flag(pa, mode)
+        let cnt: u64 = |c|::clamp_u64(pa.count, MAX_ARGS);
+        transition idx < cnt {
+            true -> blocks? one_flag(pa, mode, idx, cnt, check_only, root_idx),
+            false -> blocks? launch_mode(pa, mode, check_only, root_idx)
         }
     }
 
-    machine check_root_flag(pa: @ParsedArgs, mode: u8) -> i32
+    machine one_flag(pa: @ParsedArgs, mode: u8, idx: u64, cnt: u64, check_only: bool, root_idx: u64) -> i32
+    requires idx < cnt && cnt <= MAX_ARGS && root_idx <= MAX_ARGS
     blocks?
     reaches |fs_auth|::FilesystemContentRead
         + |fs_auth|::FilesystemContentWrite
@@ -238,13 +245,30 @@ terminates? {
         + |proc_auth|::StandardOutput
         + |proc_auth|::StandardError
     terminates? {
-        transition pa.count == 4 && arg_eq(pa, 2, "--root") {
-            true -> blocks? run_with_root(pa, mode),
+        transition mode == 6 && arg_eq(pa, idx, "--check") {
+            true -> blocks? parse_flags(pa, mode, idx + 1, true, root_idx),
+            false -> blocks? try_root(pa, mode, idx, cnt, check_only, root_idx)
+        }
+    }
+
+    machine try_root(pa: @ParsedArgs, mode: u8, idx: u64, cnt: u64, check_only: bool, root_idx: u64) -> i32
+    requires idx < cnt && cnt <= MAX_ARGS && root_idx <= MAX_ARGS
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+    terminates? {
+        transition arg_eq(pa, idx, "--root") && idx + 1 < cnt && root_idx == MAX_ARGS {
+            true -> blocks? parse_flags(pa, mode, idx + 2, check_only, idx + 1),
             false -> bad_usage()
         }
     }
 
-    machine run_with_root(pa: @ParsedArgs, mode: u8) -> i32
+    machine launch_mode(pa: @ParsedArgs, mode: u8, check_only: bool, root_idx: u64) -> i32
+    requires root_idx <= MAX_ARGS
     blocks?
     reaches |fs_auth|::FilesystemContentRead
         + |fs_auth|::FilesystemContentWrite
@@ -253,10 +277,26 @@ terminates? {
         + |proc_auth|::StandardOutput
         + |proc_auth|::StandardError
     terminates? {
-        let st: u64 = |c|::clamp_u64(pa.spans[3].start, CMD_BUF_CAP);
-        let en: u64 = |c|::clamp_u64(pa.spans[3].end, CMD_BUF_CAP);
+        transition root_idx < MAX_ARGS {
+            true -> blocks? run_with_root(pa, mode, check_only, root_idx),
+            false -> blocks? run_mode(mode, "", check_only)
+        }
+    }
+
+    machine run_with_root(pa: @ParsedArgs, mode: u8, check_only: bool, root_idx: u64) -> i32
+    requires root_idx < MAX_ARGS
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+    terminates? {
+        let st: u64 = |c|::clamp_u64(pa.spans[root_idx].start, CMD_BUF_CAP);
+        let en: u64 = |c|::clamp_u64(pa.spans[root_idx].end, CMD_BUF_CAP);
         transition st <= en {
-            true -> blocks? run_mode(mode, @pa.raw[st..en]),
+            true -> blocks? run_mode(mode, @pa.raw[st..en], check_only),
             false -> bad_usage()
         }
     }

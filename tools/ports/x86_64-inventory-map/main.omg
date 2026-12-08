@@ -36,7 +36,8 @@ data ParsedCli [copy] {
 //   4 = addresses
 //   5 = page-entries
 //   6 = pages
-//   7 = all
+//   7 = page-tables
+//   8 = all
 
 machine tokenize_args(raw: @[u8], n: u64, out: @mutable ArgList)
 requires n <= raw.length
@@ -119,7 +120,7 @@ terminates? {
 
 machine parse_cli(args: @ArgList) -> ParsedCli reaches none terminates? {
     let lim: u64 = |ijson|::clamp_u64(args.count, 8);
-    step(args, 1, lim, ParsedCli { mode: 8, check_only: false, self_test: false, ok: true })
+    step(args, 1, lim, ParsedCli { mode: 9, check_only: false, self_test: false, ok: true })
     machine step(args: @ArgList, i: u64, lim: u64, cur: ParsedCli) -> ParsedCli
     requires lim <= 8
     terminates? {
@@ -164,8 +165,11 @@ machine parse_cli(args: @ArgList) -> ParsedCli reaches none terminates? {
         transition |tio|::slice_eq(s, "pages") { true -> ParsedCli { mode: 6, check_only: cur.check_only, self_test: cur.self_test, ok: cur.ok }, false -> a9(s, cur) }
     }
     machine a9(s: @[u8], cur: ParsedCli) -> ParsedCli terminates? {
+        transition |tio|::slice_eq(s, "page-tables") { true -> ParsedCli { mode: 7, check_only: cur.check_only, self_test: cur.self_test, ok: cur.ok }, false -> a10(s, cur) }
+    }
+    machine a10(s: @[u8], cur: ParsedCli) -> ParsedCli terminates? {
         transition |tio|::slice_eq(s, "all") {
-            true -> ParsedCli { mode: 7, check_only: cur.check_only, self_test: cur.self_test, ok: cur.ok },
+            true -> ParsedCli { mode: 8, check_only: cur.check_only, self_test: cur.self_test, ok: cur.ok },
             false -> ParsedCli { mode: cur.mode, check_only: cur.check_only, self_test: cur.self_test, ok: false }
         }
     }
@@ -334,10 +338,28 @@ terminates? {
                 "source/platform/libraries/x86_64/page-entries-inventory.json",
                 src_buf, out_buf, aux_buf
             ),
-            false -> blocks? run_pair(
+            false -> blocks? check6(mode, check_only, src_buf, out_buf, aux_buf)
+        }
+    }
+    machine check6(mode: u64, check_only: bool, src_buf: @mutable |tio|::TextBuf, out_buf: @mutable |tio|::TextBuf, aux_buf: @mutable |tio|::TextBuf) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition mode == 6 {
+            true -> blocks? run_pair(
                 6, check_only,
                 "source/platform/libraries/x86_64/pages-inventory.json",
                 "source/platform/libraries/x86_64/pages-inventory.json",
+                src_buf, out_buf, aux_buf
+            ),
+            false -> blocks? run_pair(
+                7, check_only,
+                "source/platform/libraries/x86_64/tables-inventory.json",
+                "source/platform/libraries/x86_64/tables-inventory.json",
                 src_buf, out_buf, aux_buf
             )
         }
@@ -363,12 +385,12 @@ reaches |proc_auth|::StandardOutput
     + |fs_auth|::FilesystemNamespaceMutation
 terminates? {
     let cli: ParsedCli = parse_cli(args);
-    transition !cli.ok || (!cli.self_test && cli.mode > 7) {
+    transition !cli.ok || (!cli.self_test && cli.mode > 8) {
         true -> usage(),
         false -> blocks? run_valid(cli)
     }
     machine usage() -> i32 reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: cathedral_x86_64_inventory_map (--self-test | addresses | cleanup-branch | cleanup-ranges | mapping-plans | mapping-routes | page-entries | pages | all) [--check]");
+        |stderr|::ErrorConsole::write_line("usage: cathedral_x86_64_inventory_map (--self-test | addresses | cleanup-branch | cleanup-ranges | mapping-plans | mapping-routes | page-entries | page-tables | pages | all) [--check]");
         2
     }
     machine run_valid(cli: ParsedCli) -> i32
@@ -405,7 +427,7 @@ terminates? {
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
     terminates? {
-        transition mode == 7 {
+        transition mode == 8 {
             true -> blocks? loop_all(check_only, 0, src_buf, out_buf, aux_buf),
             false -> blocks? run_single(mode, check_only, src_buf, out_buf, aux_buf)
         }
@@ -419,13 +441,13 @@ terminates? {
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
     terminates? {
-        transition m < 7 {
+        transition m < 8 {
             true -> blocks? step_all(check_only, m, src_buf, out_buf, aux_buf),
-            false -> ok_msg("all 7 x86_64 inventory mappings ok")
+            false -> ok_msg("all 8 x86_64 inventory mappings ok")
         }
     }
     machine step_all(check_only: bool, m: u64, src_buf: @mutable |tio|::TextBuf, out_buf: @mutable |tio|::TextBuf, aux_buf: @mutable |tio|::TextBuf) -> i32
-    requires m < 7
+    requires m < 8
     blocks?
     reaches |proc_auth|::StandardOutput
         + |proc_auth|::StandardError
