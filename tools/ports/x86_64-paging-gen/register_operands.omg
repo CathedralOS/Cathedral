@@ -1,0 +1,787 @@
+// Pure-Omega replacement for `tools/ports/x86_64-register-operands/generate_fixtures.py`.
+
+use text_io.omg as tio;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg as console;
+
+const U64_MAX: u64 = 18446744073709551615;
+
+data CaseRow [copy] {
+    op_start: u64;
+    op_end: u64;
+    args: [u64; 3];
+    arg_len: u64;
+    next_pos: u64;
+    ok: bool;
+}
+
+data ObsRow [copy] {
+    vals: [u64; 5];
+    next_pos: u64;
+    ok: bool;
+}
+
+data CtrlRec [copy] {
+    found: bool;
+    batch: u64;
+    args: [u64; 3];
+    vals: [u64; 5];
+}
+
+data CtrlSet {
+    items: [CtrlRec; 7];
+    batch_counts: [u64; 32];
+    batch_num: u64;
+    total_cases: u64;
+}
+
+machine skip_to_digit(src: @[u8], pos: u64) -> u64
+ensures result <= src.length
+reaches none
+terminates? {
+    let n: u64 = src.length;
+    let p0: u64 = |tio|::clamp_u64(pos, n);
+    step(src, p0, n)
+    machine step(src: @[u8], p: u64, n: u64) -> u64
+    requires p <= n && n == src.length
+    ensures result <= src.length
+    terminates? {
+        transition p < n {
+            true -> chk(src, p, n),
+            false -> p
+        }
+    }
+    machine chk(src: @[u8], p: u64, n: u64) -> u64
+    requires p < n && n == src.length
+    ensures result <= src.length
+    terminates? {
+        let b: u8 = src[p];
+        transition b >= 48 && b <= 57 {
+            true -> p,
+            false -> step(src, p + 1, n)
+        }
+    }
+}
+
+data NumRes [copy] {
+    val: u64;
+    next_pos: u64;
+    ok: bool;
+}
+
+machine parse_u64_at(src: @[u8], pos: u64) -> NumRes
+ensures result.next_pos <= src.length
+reaches none
+terminates? {
+    let n: u64 = src.length;
+    let p0: u64 = |tio|::clamp_u64(pos, n);
+    step(src, p0, n, 0, false)
+    machine step(src: @[u8], p: u64, n: u64, acc: u64, saw: bool) -> NumRes
+    requires p <= n && n == src.length
+    ensures result.next_pos <= src.length
+    terminates? {
+        transition p < n {
+            true -> chk(src, p, n, acc, saw),
+            false -> NumRes { val: acc, next_pos: p, ok: saw }
+        }
+    }
+    machine chk(src: @[u8], p: u64, n: u64, acc: u64, saw: bool) -> NumRes
+    requires p < n && n == src.length
+    ensures result.next_pos <= src.length
+    terminates? {
+        let b: u8 = src[p];
+        transition b >= 48 && b <= 57 {
+            true -> add_dig(src, p, n, acc, (b - 48) as u64),
+            false -> NumRes { val: acc, next_pos: p, ok: saw }
+        }
+    }
+    machine add_dig(src: @[u8], p: u64, n: u64, acc: u64, d: u64) -> NumRes
+    requires p < n && n == src.length && d <= 9
+    ensures result.next_pos <= src.length
+    terminates? {
+        transition acc < 1844674407370955161 || (acc == 1844674407370955161 && d <= 5) {
+            true -> step(src, p + 1, n, acc * 10 + d, true),
+            false -> NumRes { val: 0, next_pos: n, ok: false }
+        }
+    }
+}
+
+machine find_byte(src: @[u8], pos: u64, ch: u8) -> u64
+ensures result <= src.length
+reaches none
+terminates? {
+    let n: u64 = src.length;
+    let p0: u64 = |tio|::clamp_u64(pos, n);
+    step(src, p0, n, ch)
+    machine step(src: @[u8], p: u64, n: u64, ch: u8) -> u64
+    requires p <= n && n == src.length
+    ensures result <= src.length
+    terminates? {
+        transition p < n {
+            true -> chk(src, p, n, ch),
+            false -> n
+        }
+    }
+    machine chk(src: @[u8], p: u64, n: u64, ch: u8) -> u64
+    requires p < n && n == src.length
+    ensures result <= src.length
+    terminates? {
+        transition src[p] == ch {
+            true -> p,
+            false -> step(src, p + 1, n, ch)
+        }
+    }
+}
+
+// Parses next `{ "op": "...", "args": [ ... ] }` from `cases.json` starting at `pos`.
+machine next_case(src: @[u8], pos: u64) -> CaseRow
+ensures result.next_pos <= src.length && (!result.ok || (result.op_start <= result.op_end && result.op_end <= src.length && result.arg_len <= 3))
+reaches none
+terminates? {
+    let n: u64 = src.length;
+    let ob: u64 = find_byte(src, pos, 123);
+    transition ob < n {
+        true -> find_op(src, ob + 1, n),
+        false -> bad(n)
+    }
+    machine bad(n: u64) -> CaseRow
+    ensures result.next_pos == n && !result.ok {
+        CaseRow { op_start: 0, op_end: 0, args: [0, 0, 0], arg_len: 0, next_pos: n, ok: false }
+    }
+    machine find_op(src: @[u8], p: u64, n: u64) -> CaseRow
+    requires p <= n && n == src.length
+    ensures result.next_pos <= src.length && (!result.ok || (result.op_start <= result.op_end && result.op_end <= src.length && result.arg_len <= 3))
+    terminates? {
+        let f: |tio|::FindResult = |tio|::find_substr(src, "\"op\": \"", p);
+        transition f.found && f.pos <= n && n - f.pos >= 7 {
+            true -> read_op(src, f.pos + 7, n),
+            false -> bad(n)
+        }
+    }
+    machine read_op(src: @[u8], s: u64, n: u64) -> CaseRow
+    requires s <= n && n == src.length
+    ensures result.next_pos <= src.length && (!result.ok || (result.op_start <= result.op_end && result.op_end <= src.length && result.arg_len <= 3))
+    terminates? {
+        let e: u64 = find_byte(src, s, 34);
+        transition e < n && e >= s {
+            true -> find_arr(src, s, e, e + 1, n),
+            false -> bad(n)
+        }
+    }
+    machine find_arr(src: @[u8], os: u64, oe: u64, p: u64, n: u64) -> CaseRow
+    requires os <= oe && oe <= p && p <= n && n == src.length
+    ensures result.next_pos <= src.length && (!result.ok || (result.op_start <= result.op_end && result.op_end <= src.length && result.arg_len <= 3))
+    terminates? {
+        let lb: u64 = find_byte(src, p, 91);
+        let rb: u64 = find_byte(src, lb, 93);
+        transition lb < rb && rb < n {
+            true -> read_args(src, os, oe, lb + 1, rb, n),
+            false -> bad(n)
+        }
+    }
+    machine read_args(src: @[u8], os: u64, oe: u64, p: u64, rb: u64, n: u64) -> CaseRow
+    requires os <= oe && oe <= n && p <= rb && rb < n && n == src.length
+    ensures result.next_pos <= src.length && (!result.ok || (result.op_start <= result.op_end && result.op_end <= src.length && result.arg_len <= 3))
+    terminates? {
+        mutable args: [u64; 3] = [0, 0, 0];
+        let alen: u64 = loop_a(src, p, rb, 0, @mutable args);
+        let cb: u64 = find_byte(src, rb + 1, 125);
+        transition cb < n && alen >= 1 && alen <= 3 {
+            true -> CaseRow { op_start: os, op_end: oe, args: args, arg_len: alen, next_pos: cb + 1, ok: true },
+            false -> bad(n)
+        }
+    }
+    machine loop_a(src: @[u8], p: u64, rb: u64, cnt: u64, args: @mutable [u64; 3]) -> u64
+    requires p <= rb && rb <= src.length && cnt <= 3
+    ensures result <= 3
+    terminates? {
+        let d: u64 = skip_to_digit(src, p);
+        transition d < rb && cnt < 3 {
+            true -> read_one(src, d, rb, cnt, args),
+            false -> cnt
+        }
+    }
+    machine read_one(src: @[u8], d: u64, rb: u64, cnt: u64, args: @mutable [u64; 3]) -> u64
+    requires d < rb && rb <= src.length && cnt < 3
+    ensures result <= 3
+    terminates? {
+        let nr: NumRes = parse_u64_at(src, d);
+        transition nr.ok && nr.next_pos <= rb && nr.next_pos > d {
+            true -> store_a(src, nr.val, nr.next_pos, rb, cnt, args),
+            false -> cnt
+        }
+    }
+    machine store_a(src: @[u8], v: u64, next_p: u64, rb: u64, cnt: u64, args: @mutable [u64; 3]) -> u64
+    requires next_p <= rb && rb <= src.length && cnt < 3
+    ensures result <= 3
+    terminates? {
+        args[cnt] = v;
+        loop_a(src, next_p, rb, cnt + 1, args)
+    }
+}
+
+// Parses next `[v0, v1, v2, v3, v4]` inside outer array of `observations.json`.
+machine next_obs(src: @[u8], pos: u64) -> ObsRow
+ensures result.next_pos <= src.length
+reaches none
+terminates? {
+    let n: u64 = src.length;
+    let lb: u64 = find_byte(src, pos, 91);
+    let rb: u64 = find_byte(src, lb, 93);
+    transition lb < rb && rb < n {
+        true -> read_five(src, lb + 1, rb, n),
+        false -> ObsRow { vals: [0, 0, 0, 0, 0], next_pos: n, ok: false }
+    }
+    machine read_five(src: @[u8], p: u64, rb: u64, n: u64) -> ObsRow
+    requires p <= rb && rb < n && n == src.length
+    ensures result.next_pos <= src.length
+    terminates? {
+        mutable vals: [u64; 5] = [0, 0, 0, 0, 0];
+        let cnt: u64 = loop_v(src, p, rb, 0, @mutable vals);
+        ObsRow { vals: vals, next_pos: rb + 1, ok: cnt == 5 }
+    }
+    machine loop_v(src: @[u8], p: u64, rb: u64, cnt: u64, vals: @mutable [u64; 5]) -> u64
+    requires p <= rb && rb <= src.length && cnt <= 5
+    ensures result <= 5
+    terminates? {
+        let d: u64 = skip_to_digit(src, p);
+        transition d < rb && cnt < 5 {
+            true -> read_one(src, d, rb, cnt, vals),
+            false -> cnt
+        }
+    }
+    machine read_one(src: @[u8], d: u64, rb: u64, cnt: u64, vals: @mutable [u64; 5]) -> u64
+    requires d < rb && rb <= src.length && cnt < 5
+    ensures result <= 5
+    terminates? {
+        let nr: NumRes = parse_u64_at(src, d);
+        transition nr.ok && nr.next_pos <= rb && nr.next_pos > d {
+            true -> store_v(src, nr.val, nr.next_pos, rb, cnt, vals),
+            false -> cnt
+        }
+    }
+    machine store_v(src: @[u8], v: u64, next_p: u64, rb: u64, cnt: u64, vals: @mutable [u64; 5]) -> u64
+    requires next_p <= rb && rb <= src.length && cnt < 5
+    ensures result <= 5
+    terminates? {
+        vals[cnt] = v;
+        loop_v(src, next_p, rb, cnt + 1, vals)
+    }
+}
+
+machine reg_kind_name(k: u64) -> @[u8] reaches none {
+    transition k == 0 { true -> "Cr0", false -> k1(k) }
+    machine k1(k: u64) -> @[u8] { transition k == 1 { true -> "Cr4", false -> k2(k) } }
+    machine k2(k: u64) -> @[u8] { transition k == 2 { true -> "Efer", false -> k3(k) } }
+    machine k3(k: u64) -> @[u8] { transition k == 3 { true -> "Rflags", false -> "Xcr0" } }
+}
+
+machine emit_expr(out: @mutable |tio|::TextBuf, op: @[u8], args: [u64; 3], alen: u64, vals: [u64; 5])
+requires alen <= 3
+reaches none
+terminates? {
+    |tio|::push_slice(out, "|checks|::");
+    |tio|::push_slice(out, op);
+    |tio|::push_slice(out, "(");
+    transition |tio|::slice_eq(op, "merge") {
+        true -> e_merge(out, args, vals),
+        false -> c_cr3_obs(out, op, args, alen, vals)
+    }
+    machine e_merge(out: @mutable |tio|::TextBuf, args: [u64; 3], vals: [u64; 5]) terminates? {
+        |tio|::push_slice(out, "|register_operands|::RegisterKind::");
+        |tio|::push_slice(out, reg_kind_name(args[0]));
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, args[1]);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, args[2]);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, vals[1]);
+        |tio|::push_slice(out, ")");
+    }
+    machine c_cr3_obs(out: @mutable |tio|::TextBuf, op: @[u8], args: [u64; 3], alen: u64, vals: [u64; 5])
+    requires alen <= 3
+    terminates? {
+        transition |tio|::slice_eq(op, "cr3_observed") {
+            true -> e_args_vals(out, args, alen, vals, 4),
+            false -> c_cr3_bool(out, op, args, alen, vals)
+        }
+    }
+    machine c_cr3_bool(out: @mutable |tio|::TextBuf, op: @[u8], args: [u64; 3], alen: u64, vals: [u64; 5])
+    requires alen <= 3
+    terminates? {
+        transition |tio|::slice_eq(op, "cr3_raw") || |tio|::slice_eq(op, "cr3_pcid") {
+            true -> e_cr3_bool(out, args, vals),
+            false -> c_star(out, op, args, alen, vals)
+        }
+    }
+    machine e_cr3_bool(out: @mutable |tio|::TextBuf, args: [u64; 3], vals: [u64; 5]) terminates? {
+        |tio|::push_u64(out, args[0]);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, args[1]);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_bool(out, args[2] != 0);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, vals[0]);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, vals[1]);
+        |tio|::push_slice(out, ")");
+    }
+    machine c_star(out: @mutable |tio|::TextBuf, op: @[u8], args: [u64; 3], alen: u64, vals: [u64; 5])
+    requires alen <= 3
+    terminates? {
+        transition |tio|::slice_eq(op, "star") {
+            true -> e_args_vals(out, args, alen, vals, 5),
+            false -> c_obs3(out, op, args, alen, vals)
+        }
+    }
+    machine c_obs3(out: @mutable |tio|::TextBuf, op: @[u8], args: [u64; 3], alen: u64, vals: [u64; 5])
+    requires alen <= 3
+    terminates? {
+        transition |tio|::slice_eq(op, "cet_observed") || |tio|::slice_eq(op, "apic_observed") {
+            true -> e_args_vals(out, args, alen, vals, 3),
+            false -> e_args_vals(out, args, alen, vals, 2)
+        }
+    }
+    machine e_args_vals(out: @mutable |tio|::TextBuf, args: [u64; 3], alen: u64, vals: [u64; 5], vlen: u64)
+    requires alen <= 3 && vlen <= 5
+    terminates? {
+        loop_a(out, args, 0, alen);
+        loop_v(out, vals, 0, vlen, alen > 0);
+        |tio|::push_slice(out, ")");
+    }
+    machine loop_a(out: @mutable |tio|::TextBuf, args: [u64; 3], i: u64, lim: u64) requires i <= lim && lim <= 3 terminates? {
+        transition i < lim {
+            true -> one_a(out, args, i, lim),
+            false -> {}
+        }
+    }
+    machine one_a(out: @mutable |tio|::TextBuf, args: [u64; 3], i: u64, lim: u64) requires i < lim && lim <= 3 terminates? {
+        |tio|::push_slice(out, match i == 0 { true -> "", false -> ", " });
+        |tio|::push_u64(out, args[i]);
+        loop_a(out, args, i + 1, lim)
+    }
+    machine loop_v(out: @mutable |tio|::TextBuf, vals: [u64; 5], i: u64, lim: u64, need_sep: bool) requires i <= lim && lim <= 5 terminates? {
+        transition i < lim {
+            true -> one_v(out, vals, i, lim, need_sep),
+            false -> {}
+        }
+    }
+    machine one_v(out: @mutable |tio|::TextBuf, vals: [u64; 5], i: u64, lim: u64, need_sep: bool) requires i < lim && lim <= 5 terminates? {
+        |tio|::push_slice(out, match i == 0 && !need_sep { true -> "", false -> ", " });
+        |tio|::push_u64(out, vals[i]);
+        loop_v(out, vals, i + 1, lim, true)
+    }
+}
+
+machine ctrl_family(ci: u64) -> @[u8] reaches none {
+    transition ci == 0 { true -> "merge", false -> c1(ci) }
+    machine c1(ci: u64) -> @[u8] { transition ci == 1 { true -> "xcr0", false -> c2(ci) } }
+    machine c2(ci: u64) -> @[u8] { transition ci == 2 { true -> "cr3_raw", false -> c3(ci) } }
+    machine c3(ci: u64) -> @[u8] { transition ci == 3 { true -> "cr8_observed", false -> c4(ci) } }
+    machine c4(ci: u64) -> @[u8] { transition ci == 4 { true -> "star", false -> c5(ci) } }
+    machine c5(ci: u64) -> @[u8] { transition ci == 5 { true -> "cet_observed", false -> "apic_preserving" } }
+}
+
+machine ctrl_alen(ci: u64) -> u64 ensures result <= 3 reaches none {
+    transition ci == 0 || ci == 2 || ci == 6 { true -> 3, false -> c1(ci) }
+    machine c1(ci: u64) -> u64 ensures result <= 3 { transition ci == 1 { true -> 2, false -> 1 } }
+}
+
+machine match_control(op: @[u8], args: [u64; 3], alen: u64) -> u64 reaches none terminates? {
+    transition |tio|::slice_eq(op, "merge") && alen == 3 && args[0] == 0 && args[1] == U64_MAX && args[2] == 1 { true -> 0, false -> c1(op, args, alen) }
+    machine c1(op: @[u8], args: [u64; 3], alen: u64) -> u64 terminates? {
+        transition |tio|::slice_eq(op, "xcr0") && alen == 2 && args[0] == U64_MAX && args[1] == 5 { true -> 1, false -> c2(op, args, alen) }
+    }
+    machine c2(op: @[u8], args: [u64; 3], alen: u64) -> u64 terminates? {
+        transition |tio|::slice_eq(op, "cr3_raw") && alen == 3 && args[0] == 0 && args[1] == 4096 && args[2] == 0 { true -> 2, false -> c3(op, args, alen) }
+    }
+    machine c3(op: @[u8], args: [u64; 3], alen: u64) -> u64 terminates? {
+        transition |tio|::slice_eq(op, "cr8_observed") && alen == 1 && args[0] == 257 { true -> 3, false -> c4(op, args, alen) }
+    }
+    machine c4(op: @[u8], args: [u64; 3], alen: u64) -> u64 terminates? {
+        transition |tio|::slice_eq(op, "star") && alen == 1 && args[0] == 18442240478377148415 { true -> 4, false -> c5(op, args, alen) }
+    }
+    machine c5(op: @[u8], args: [u64; 3], alen: u64) -> u64 terminates? {
+        transition |tio|::slice_eq(op, "cet_observed") && alen == 1 && args[0] == 140737488355328 { true -> 5, false -> c6(op, args, alen) }
+    }
+    machine c6(op: @[u8], args: [u64; 3], alen: u64) -> u64 terminates? {
+        transition |tio|::slice_eq(op, "apic_preserving") && alen == 3 && args[0] == 4096 && args[1] == 8192 && args[2] == 0 { true -> 6, false -> 7 }
+    }
+}
+
+machine mutate_ctrl_vals(ci: u64, vals: [u64; 5]) -> [u64; 5] reaches none {
+    mutable v: [u64; 5] = vals;
+    transition ci == 4 || ci == 5 {
+        true -> zero_v0(v),
+        false -> chk_xcr0(ci, v)
+    }
+    machine zero_v0(v: [u64; 5]) -> [u64; 5] {
+        mutable out: [u64; 5] = v;
+        out[0] = 0;
+        out
+    }
+    machine chk_xcr0(ci: u64, v: [u64; 5]) -> [u64; 5] {
+        mutable out: [u64; 5] = v;
+        transition ci == 1 {
+            true -> set_one(out),
+            false -> flip_v1(out)
+        }
+    }
+    machine set_one(v: [u64; 5]) -> [u64; 5] {
+        mutable out: [u64; 5] = v;
+        out[0] = 1;
+        out
+    }
+    machine flip_v1(v: [u64; 5]) -> [u64; 5] {
+        mutable out: [u64; 5] = v;
+        out[1] = out[1] ^ 1;
+        out
+    }
+}
+
+machine push_2digits(out: @mutable |tio|::TextBuf, n: u64)
+requires n < 100
+reaches none {
+    |tio|::push_byte(out, (48 + (n / 10)) as u8);
+    |tio|::push_byte(out, (48 + (n % 10)) as u8);
+}
+
+machine build_batch_path(bidx: u64, p: @mutable [u8; 64]) -> u64
+requires bidx < 100
+ensures result <= 64
+reaches none
+terminates? {
+    let pre: @[u8] = "tools/ports/x86_64-register-operands/batch_";
+    copy_pre(pre, 0, p);
+    p[43] = (48 + (bidx / 10)) as u8;
+    p[44] = (48 + (bidx % 10)) as u8;
+    p[45] = 46;
+    p[46] = 111;
+    p[47] = 109;
+    p[48] = 103;
+    49
+    machine copy_pre(src: @[u8], i: u64, dst: @mutable [u8; 64])
+    requires i <= src.length && src.length <= 43
+    terminates? {
+        transition i < src.length {
+            true -> put_c(src, i, dst),
+            false -> {}
+        }
+    }
+    machine put_c(src: @[u8], i: u64, dst: @mutable [u8; 64])
+    requires i < src.length && src.length <= 43
+    terminates? {
+        dst[i] = src[i];
+        copy_pre(src, i + 1, dst)
+    }
+}
+
+machine emit_fixtures_json(out: @mutable |tio|::TextBuf, ctrls: @CtrlSet) reaches none terminates? {
+    |tio|::reset(out);
+    |tio|::push_slice(out, "{\n  \"cases\": ");
+    |tio|::push_u64(out, ctrls.total_cases);
+    |tio|::push_slice(out, ",\n  \"batches\": [\n");
+    let bnum: u64 = |tio|::clamp_u64(ctrls.batch_num, 32);
+    loop_b(out, ctrls, 0, bnum);
+    |tio|::push_slice(out, "\n  ],\n  \"controls\": [\n");
+    loop_c(out, ctrls, 0);
+    |tio|::push_slice(out, "\n  ]\n}\n");
+    machine loop_b(out: @mutable |tio|::TextBuf, ctrls: @CtrlSet, bi: u64, bnum: u64)
+    requires bi <= bnum && bnum <= 32
+    terminates? {
+        transition bi < bnum {
+            true -> one_b(out, ctrls, bi, bnum),
+            false -> {}
+        }
+    }
+    machine one_b(out: @mutable |tio|::TextBuf, ctrls: @CtrlSet, bi: u64, bnum: u64)
+    requires bi < bnum && bnum <= 32
+    terminates? {
+        |tio|::push_slice(out, match bi == 0 { true -> "    {\n      \"path\": \"batch_", false -> ",\n    {\n      \"path\": \"batch_" });
+        push_2digits(out, bi);
+        |tio|::push_slice(out, ".omg\",\n      \"start\": ");
+        |tio|::push_u64(out, bi * 96);
+        |tio|::push_slice(out, ",\n      \"count\": ");
+        |tio|::push_u64(out, ctrls.batch_counts[bi]);
+        |tio|::push_slice(out, "\n    }");
+        loop_b(out, ctrls, bi + 1, bnum)
+    }
+    machine loop_c(out: @mutable |tio|::TextBuf, ctrls: @CtrlSet, ci: u64)
+    requires ci <= 7
+    terminates? {
+        transition ci < 7 {
+            true -> one_c(out, ctrls, ci),
+            false -> {}
+        }
+    }
+    machine one_c(out: @mutable |tio|::TextBuf, ctrls: @CtrlSet, ci: u64)
+    requires ci < 7
+    terminates? {
+        let cr: CtrlRec = ctrls.items[ci];
+        let fam: @[u8] = ctrl_family(ci);
+        let alen: u64 = ctrl_alen(ci);
+        let bnum_c: u64 = |tio|::clamp_u64(cr.batch, 99);
+        |tio|::push_slice(out, match ci == 0 { true -> "    {\n      \"path\": \"batch_", false -> ",\n    {\n      \"path\": \"batch_" });
+        push_2digits(out, bnum_c);
+        |tio|::push_slice(out, ".omg\",\n      \"old\": \"");
+        emit_expr(out, fam, cr.args, alen, cr.vals);
+        |tio|::push_slice(out, "\",\n      \"new\": \"");
+        emit_expr(out, fam, cr.args, alen, mutate_ctrl_vals(ci, cr.vals));
+        |tio|::push_slice(out, "\",\n      \"family\": \"");
+        |tio|::push_slice(out, fam);
+        |tio|::push_slice(out, "\"\n    }");
+        loop_c(out, ctrls, ci + 1)
+    }
+}
+
+public machine self_test(out: @mutable |tio|::TextBuf) -> bool reaches none terminates? {
+    |tio|::reset(out);
+    emit_expr(out, "merge", [0, U64_MAX, 1], 3, [0, 42, 0, 0, 0]);
+    let olen: u64 = |tio|::clamp_u64(out.len, |tio|::BUF_CAP);
+    |tio|::slice_eq(@out.bytes[0..olen], "|checks|::merge(|register_operands|::RegisterKind::Cr0, 18446744073709551615, 1, 42)")
+}
+
+public machine run(
+    out: @mutable |tio|::TextBuf,
+    aux: @mutable |tio|::TextBuf,
+    scratch: @mutable |tio|::TextBuf,
+    check_only: bool
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let rd1: bool = blocks? |tio|::read_file_into("tools/ports/x86_64-register-operands/cases.json", aux);
+    transition rd1 {
+        true -> blocks? load_obs(out, aux, scratch, check_only),
+        false -> false
+    }
+    machine load_obs(out: @mutable |tio|::TextBuf, cases_buf: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable obs_buf: |tio|::TextBuf;
+        let rd2: bool = blocks? |tio|::read_file_into("tools/ports/x86_64-register-operands/observations.json", @mutable obs_buf);
+        transition rd2 {
+            true -> blocks? stream_batches(cases_buf, @obs_buf, out, scratch, check_only),
+            false -> false
+        }
+    }
+    machine stream_batches(
+        cases_buf: @|tio|::TextBuf,
+        obs_buf: @|tio|::TextBuf,
+        out: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let clen: u64 = |tio|::clamp_u64(cases_buf.len, |tio|::BUF_CAP);
+        let olen: u64 = |tio|::clamp_u64(obs_buf.len, |tio|::BUF_CAP);
+        let obs_start: u64 = find_byte(@obs_buf.bytes[0..olen], 0, 91);
+        mutable ctrls: CtrlSet;
+        ctrls.batch_num = 0;
+        ctrls.total_cases = 0;
+        transition obs_start < olen {
+            true -> blocks? batch_loop(@cases_buf.bytes[0..clen], @obs_buf.bytes[0..olen], 0, obs_start + 1, 0, @mutable ctrls, out, scratch, check_only),
+            false -> false
+        }
+    }
+    machine batch_loop(
+        csrc: @[u8], osrc: @[u8], cp: u64, op: u64, bidx: u64,
+        ctrls: @mutable CtrlSet, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool
+    ) -> bool
+    requires cp <= csrc.length && op <= osrc.length && bidx <= 32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let peek: CaseRow = next_case(csrc, cp);
+        transition peek.ok && bidx < 32 {
+            true -> blocks? emit_one_batch(csrc, osrc, cp, op, bidx, ctrls, out, scratch, check_only),
+            false -> blocks? finish_all(ctrls, out, scratch, check_only)
+        }
+    }
+    machine emit_one_batch(
+        csrc: @[u8], osrc: @[u8], cp: u64, op: u64, bidx: u64,
+        ctrls: @mutable CtrlSet, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool
+    ) -> bool
+    requires cp <= csrc.length && op <= osrc.length && bidx < 32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        |tio|::reset(out);
+        |tio|::push_slice(out, "use checks.omg;\nuse {x86_values}/register_operands.omg;\nmachine test_result() -> i32 {\n    transition ");
+        blocks? item_loop(csrc, osrc, cp, op, bidx, 0, ctrls, out, scratch, check_only)
+    }
+    machine item_loop(
+        csrc: @[u8], osrc: @[u8], cp: u64, op: u64, bidx: u64, in_b: u64,
+        ctrls: @mutable CtrlSet, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool
+    ) -> bool
+    requires cp <= csrc.length && op <= osrc.length && bidx < 32 && in_b <= 96
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition in_b < 96 {
+            true -> blocks? try_item(csrc, osrc, cp, op, bidx, in_b, ctrls, out, scratch, check_only),
+            false -> blocks? flush_batch(csrc, osrc, cp, op, bidx, in_b, ctrls, out, scratch, check_only)
+        }
+    }
+    machine try_item(
+        csrc: @[u8], osrc: @[u8], cp: u64, op: u64, bidx: u64, in_b: u64,
+        ctrls: @mutable CtrlSet, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool
+    ) -> bool
+    requires cp <= csrc.length && op <= osrc.length && bidx < 32 && in_b < 96
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let cr: CaseRow = next_case(csrc, cp);
+        transition cr.ok {
+            true -> blocks? parse_obs_and_emit(csrc, osrc, cr, op, bidx, in_b, ctrls, out, scratch, check_only),
+            false -> blocks? flush_batch(csrc, osrc, cp, op, bidx, in_b, ctrls, out, scratch, check_only)
+        }
+    }
+    machine parse_obs_and_emit(
+        csrc: @[u8], osrc: @[u8], cr: CaseRow, op: u64, bidx: u64, in_b: u64,
+        ctrls: @mutable CtrlSet, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool
+    ) -> bool
+    requires cr.ok && cr.op_start <= cr.op_end && cr.op_end <= csrc.length && cr.arg_len <= 3 && cr.next_pos <= csrc.length && op <= osrc.length && bidx < 32 && in_b < 96
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let orow: ObsRow = next_obs(osrc, op);
+        transition orow.ok && ctrls.total_cases < 100000 {
+            true -> blocks? emit_and_next(csrc, osrc, cr, orow, bidx, in_b, ctrls, out, scratch, check_only),
+            false -> false
+        }
+    }
+    machine emit_and_next(
+        csrc: @[u8], osrc: @[u8], cr: CaseRow, orow: ObsRow, bidx: u64, in_b: u64,
+        ctrls: @mutable CtrlSet, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool
+    ) -> bool
+    requires cr.ok && cr.op_start <= cr.op_end && cr.op_end <= csrc.length && cr.arg_len <= 3 && cr.next_pos <= csrc.length && orow.next_pos <= osrc.length && bidx < 32 && in_b < 96 && ctrls.total_cases < 100000
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let op_name: @[u8] = csrc[cr.op_start..cr.op_end];
+        |tio|::push_slice(out, match in_b == 0 { true -> "", false -> " &&\n        " });
+        emit_expr(out, op_name, cr.args, cr.arg_len, orow.vals);
+        let ci: u64 = match_control(op_name, cr.args, cr.arg_len);
+        maybe_store_ctrl(ctrls, ci, bidx, cr.args, orow.vals);
+        ctrls.total_cases = ctrls.total_cases + 1;
+        blocks? item_loop(csrc, osrc, cr.next_pos, orow.next_pos, bidx, in_b + 1, ctrls, out, scratch, check_only)
+    }
+    machine maybe_store_ctrl(ctrls: @mutable CtrlSet, ci: u64, bidx: u64, args: [u64; 3], vals: [u64; 5]) {
+        transition ci < 7 {
+            true -> store_ctrl(ctrls, ci, bidx, args, vals),
+            false -> {}
+        }
+    }
+    machine store_ctrl(ctrls: @mutable CtrlSet, ci: u64, bidx: u64, args: [u64; 3], vals: [u64; 5]) requires ci < 7 {
+        ctrls.items[ci] = CtrlRec { found: true, batch: bidx, args: args, vals: vals };
+    }
+    machine flush_batch(
+        csrc: @[u8], osrc: @[u8], cp: u64, op: u64, bidx: u64, in_b: u64,
+        ctrls: @mutable CtrlSet, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool
+    ) -> bool
+    requires cp <= csrc.length && op <= osrc.length && bidx < 32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        |tio|::push_slice(out, " { true -> (0) _ -> (1) }\n}\nconst TEST_RESULT: i32 = test_result();\nmachine require_success(value: i32) requires value == 0; {}\ndata Main {}\nmachine Main::main(&mut self) { require_success(TEST_RESULT); }\n");
+        ctrls.batch_counts[bidx] = in_b;
+        ctrls.batch_num = bidx + 1;
+        mutable pbuf: [u8; 64];
+        let plen: u64 = build_batch_path(bidx, @mutable pbuf);
+        let ok: bool = blocks? |tio|::write_or_check(@pbuf[0..plen], out, scratch, check_only);
+        transition ok {
+            true -> blocks? batch_loop(csrc, osrc, cp, op, bidx + 1, ctrls, out, scratch, check_only),
+            false -> false
+        }
+    }
+    machine finish_all(ctrls: @CtrlSet, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let all_found: bool = ctrls.items[0].found && ctrls.items[1].found && ctrls.items[2].found && ctrls.items[3].found && ctrls.items[4].found && ctrls.items[5].found && ctrls.items[6].found;
+        transition all_found {
+            true -> blocks? emit_manifest(ctrls, out, scratch, check_only),
+            false -> false
+        }
+    }
+    machine emit_manifest(ctrls: @CtrlSet, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        emit_fixtures_json(out, ctrls);
+        let ok: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-register-operands/fixtures.json", out, scratch, check_only);
+        transition ok {
+            true -> ok_msg(),
+            false -> false
+        }
+    }
+    machine ok_msg() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("Generated 1323 checks in 14 bounded batches and 7 body controls");
+        true
+    }
+}

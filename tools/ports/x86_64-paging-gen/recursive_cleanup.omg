@@ -1,0 +1,1079 @@
+// Pure-Omega replacement for `tools/ports/x86_64-recursive-cleanup/generate.py`.
+
+use text_io.omg as tio;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg as console;
+
+const MASK: u64 = 0x000ffffffffff000;
+const DENSE: u64 = 0x0000ffffffffffff;
+const MAXPAGE: u64 = 0xfffffffffffff000;
+const ROOT_ID: u64 = 16384;
+const G_SPAN: u64 = 549755813888;
+const HI_ADDR: u64 = 0xffff800000000000;
+const U64_MAX: u64 = 18446744073709551615;
+const NOT_4095: u64 = 0xfffffffffffff000;
+
+data TreeEntry [copy] {
+    id: u64;
+    slot: u64;
+    word: u64;
+}
+
+data Tree [copy] {
+    items: [TreeEntry; 16];
+    len: u64;
+}
+
+data Scenario [copy] {
+    first: u64;
+    last: u64;
+    rec_idx: u64;
+    budget: u64;
+    seed: Tree;
+}
+
+data StepOut [copy] {
+    page: u64;
+    last: u64;
+    rec_idx: u64;
+    budget: u64;
+    ids: [u64; 4];
+    words: [u64; 4];
+    others: [bool; 4];
+    has_plan: bool;
+    out_words: [u64; 4];
+    retired: [u64; 3];
+    retire_len: u64;
+    write_mask: u64;
+    visited: u64;
+    next_page: u64;
+    remaining: u64;
+    // status: 0=Active, 1=Exhausted, 2=Done
+    status: u64;
+}
+
+data ScenSummary [copy] {
+    step_ids: [u64; 16];
+    step_len: u64;
+    resumes: u64;
+    retired: [u64; 16];
+    retired_len: u64;
+    final_tree: Tree;
+    next_global_step: u64;
+}
+
+data UnwindRes [copy] {
+    mask: u64;
+    ret_n: u64;
+}
+
+machine canonical(x: u64) -> u64 reaches none {
+    transition (x & 140737488355328) != 0 {
+        true -> (x | 0xffff000000000000),
+        false -> x
+    }
+}
+
+machine p4_idx(x: u64) -> u64 reaches none { (x >> 39) & 511 }
+machine p3_idx(x: u64) -> u64 reaches none { (x >> 30) & 511 }
+machine p2_idx(x: u64) -> u64 reaches none { (x >> 21) & 511 }
+machine p1_idx(x: u64) -> u64 reaches none { (x >> 12) & 511 }
+
+machine empty_tree() -> Tree reaches none {
+    mutable t: Tree;
+    t.len = 0;
+    t
+}
+
+machine tree_push(t: Tree, id: u64, slot: u64, word: u64) -> Tree reaches none {
+    transition t.len < 16 {
+        true -> put(t, id, slot, word),
+        false -> t
+    }
+    machine put(t: Tree, id: u64, slot: u64, word: u64) -> Tree requires t.len < 16 {
+        mutable out: Tree = t;
+        let i: u64 = out.len;
+        out.items[i] = TreeEntry { id: id, slot: slot, word: word };
+        out.len = i + 1;
+        out
+    }
+}
+
+machine add_chain(t: Tree, page: u64, second: bool) -> Tree reaches none {
+    let a: u64 = match second { true -> 20480, false -> 4096 };
+    let b: u64 = match second { true -> 24576, false -> 8192 };
+    let c: u64 = match second { true -> 28672, false -> 12288 };
+    let t1: Tree = tree_push(t, ROOT_ID, p4_idx(page), a | 1);
+    let t2: Tree = tree_push(t1, a, p3_idx(page), b | 1);
+    tree_push(t2, b, p2_idx(page), c | 1)
+}
+
+machine scen_name(si: u64) -> @[u8] reaches none {
+    transition si == 0 { true -> "skip-zero", false -> s1(si) }
+    machine s1(si: u64) -> @[u8] { transition si == 1 { true -> "skip-interior", false -> s2(si) } }
+    machine s2(si: u64) -> @[u8] { transition si == 2 { true -> "skip-low-to-high", false -> s3(si) } }
+    machine s3(si: u64) -> @[u8] { transition si == 3 { true -> "skip-high", false -> s4(si) } }
+    machine s4(si: u64) -> @[u8] { transition si == 4 { true -> "skip-final", false -> s5(si) } }
+    machine s5(si: u64) -> @[u8] { transition si == 5 { true -> "skip-final-span", false -> s6(si) } }
+    machine s6(si: u64) -> @[u8] { transition si == 6 { true -> "two-ordinary-around-self", false -> s7(si) } }
+    machine s7(si: u64) -> @[u8] { transition si == 7 { true -> "self-occupancy", false -> s8(si) } }
+    machine s8(si: u64) -> @[u8] { transition si == 8 { true -> "range-ends-in-self", false -> s9(si) } }
+    machine s9(si: u64) -> @[u8] { transition si == 9 { true -> "leaf-neighbor", false -> s10(si) } }
+    machine s10(si: u64) -> @[u8] { transition si == 10 { true -> "leaf-nonpresent", false -> s11(si) } }
+    machine s11(si: u64) -> @[u8] { transition si == 11 { true -> "huge-parent", false -> s12(si) } }
+    machine s12(si: u64) -> @[u8] { transition si == 12 { true -> "nonpresent-parent", false -> s13(si) } }
+    machine s13(si: u64) -> @[u8] { transition si == 13 { true -> "high-ordinary", false -> s14(si) } }
+    machine s14(si: u64) -> @[u8] { transition si == 14 { true -> "gap-ordinary", false -> s15(si) } }
+    machine s15(si: u64) -> @[u8] { transition si == 15 { true -> "last-ordinary", false -> s16(si) } }
+    machine s16(si: u64) -> @[u8] { transition si == 16 { true -> "reversed", false -> s17(si) } }
+    machine s17(si: u64) -> @[u8] { transition si == 17 { true -> "budget-zero", false -> s18(si) } }
+    machine s18(si: u64) -> @[u8] { transition si == 18 { true -> "budget-max-skip", false -> "budget-max-ordinary" } }
+}
+
+machine get_scenario(si: u64) -> Scenario reaches none {
+    let e: Tree = empty_tree();
+    transition si == 0 { true -> Scenario { first: 0, last: 0, rec_idx: 0, budget: 3, seed: e }, false -> s1(si, e) }
+    machine s1(si: u64, e: Tree) -> Scenario { transition si == 1 { true -> Scenario { first: 4096, last: G_SPAN - 8192, rec_idx: 0, budget: 1, seed: e }, false -> s2(si, e) } }
+    machine s2(si: u64, e: Tree) -> Scenario { transition si == 2 { true -> Scenario { first: 255 * G_SPAN, last: HI_ADDR, rec_idx: 255, budget: 1, seed: add_chain(e, HI_ADDR, false) }, false -> s3(si, e) } }
+    machine s3(si: u64, e: Tree) -> Scenario { transition si == 3 { true -> Scenario { first: HI_ADDR, last: HI_ADDR + G_SPAN, rec_idx: 256, budget: 1, seed: add_chain(e, HI_ADDR + G_SPAN, false) }, false -> s4(si, e) } }
+    machine s4(si: u64, e: Tree) -> Scenario { transition si == 4 { true -> Scenario { first: MAXPAGE, last: MAXPAGE, rec_idx: 511, budget: 1, seed: e }, false -> s5(si, e) } }
+    machine s5(si: u64, e: Tree) -> Scenario { transition si == 5 { true -> Scenario { first: canonical(511 * G_SPAN), last: MAXPAGE, rec_idx: 511, budget: 4, seed: e }, false -> s6(si, e) } }
+    machine s6(si: u64, e: Tree) -> Scenario { transition si == 6 { true -> Scenario { first: 0, last: 2 * G_SPAN, rec_idx: 1, budget: 1, seed: add_chain(add_chain(e, 0, false), 2 * G_SPAN, true) }, false -> s7(si, e) } }
+    machine s7(si: u64, e: Tree) -> Scenario { transition si == 7 { true -> Scenario { first: 0, last: 2 * G_SPAN, rec_idx: 1, budget: 4, seed: add_chain(add_chain(e, 0, false), 2 * G_SPAN, true) }, false -> s8(si, e) } }
+    machine s8(si: u64, e: Tree) -> Scenario { transition si == 8 { true -> Scenario { first: 0, last: G_SPAN + 4096, rec_idx: 1, budget: 4, seed: add_chain(e, 0, false) }, false -> s9(si, e) } }
+    machine s9(si: u64, e: Tree) -> Scenario { transition si == 9 { true -> Scenario { first: 0, last: 0, rec_idx: 511, budget: 4, seed: tree_push(add_chain(e, 0, false), 12288, 511, 9223372036854775808) }, false -> s10(si, e) } }
+    machine s10(si: u64, e: Tree) -> Scenario { transition si == 10 { true -> Scenario { first: 0, last: 8192, rec_idx: 511, budget: 4, seed: tree_push(add_chain(e, 0, false), 12288, 0, 512) }, false -> s11(si, e) } }
+    machine s11(si: u64, e: Tree) -> Scenario { transition si == 11 { true -> Scenario { first: 0, last: 2097152, rec_idx: 511, budget: 4, seed: tree_push(tree_push(tree_push(e, ROOT_ID, 0, 4097), 4096, 0, 8193), 8192, 0, 129) }, false -> s12(si, e) } }
+    machine s12(si: u64, e: Tree) -> Scenario { transition si == 12 { true -> Scenario { first: 0, last: 1073741824, rec_idx: 511, budget: 4, seed: tree_push(tree_push(e, ROOT_ID, 0, 4097), 4096, 0, 8192) }, false -> s13(si, e) } }
+    machine s13(si: u64, e: Tree) -> Scenario { transition si == 13 { true -> Scenario { first: HI_ADDR, last: HI_ADDR + 2097152, rec_idx: 0, budget: 4, seed: add_chain(e, HI_ADDR, false) }, false -> s14(si, e) } }
+    machine s14(si: u64, e: Tree) -> Scenario { transition si == 14 { true -> Scenario { first: 0x7ffffffff000, last: HI_ADDR, rec_idx: 0, budget: 1, seed: add_chain(add_chain(e, 0x7ffffffff000, false), HI_ADDR, true) }, false -> s15(si, e) } }
+    machine s15(si: u64, e: Tree) -> Scenario { transition si == 15 { true -> Scenario { first: MAXPAGE, last: MAXPAGE, rec_idx: 0, budget: 4, seed: add_chain(e, MAXPAGE, false) }, false -> s16(si, e) } }
+    machine s16(si: u64, e: Tree) -> Scenario { transition si == 16 { true -> Scenario { first: 4096, last: 0, rec_idx: 511, budget: 4, seed: add_chain(e, 0, false) }, false -> s17(si, e) } }
+    machine s17(si: u64, e: Tree) -> Scenario { transition si == 17 { true -> Scenario { first: 0, last: 0, rec_idx: 511, budget: 0, seed: add_chain(e, 0, false) }, false -> s18(si, e) } }
+    machine s18(si: u64, e: Tree) -> Scenario { transition si == 18 { true -> Scenario { first: 0, last: 0, rec_idx: 0, budget: U64_MAX, seed: e }, false -> Scenario { first: 0, last: 0, rec_idx: 1, budget: U64_MAX, seed: add_chain(e, 0, false) } } }
+}
+
+machine tree_get(t: @Tree, id: u64, slot: u64) -> u64 reaches none terminates? {
+    let lim: u64 = |tio|::clamp_u64(t.len, 16);
+    loop_get(t, id, slot, 0, lim)
+    machine loop_get(t: @Tree, id: u64, slot: u64, i: u64, lim: u64) -> u64
+    requires i <= lim && lim <= 16
+    terminates? {
+        transition i < lim {
+            true -> chk(t, id, slot, i, lim),
+            false -> 0
+        }
+    }
+    machine chk(t: @Tree, id: u64, slot: u64, i: u64, lim: u64) -> u64
+    requires i < lim && lim <= 16
+    terminates? {
+        let e: TreeEntry = t.items[i];
+        transition e.id == id && e.slot == slot {
+            true -> e.word,
+            false -> loop_get(t, id, slot, i + 1, lim)
+        }
+    }
+}
+
+machine tree_has_other(t: @Tree, id: u64, slot: u64) -> bool reaches none terminates? {
+    let lim: u64 = |tio|::clamp_u64(t.len, 16);
+    loop_oth(t, id, slot, 0, lim)
+    machine loop_oth(t: @Tree, id: u64, slot: u64, i: u64, lim: u64) -> bool
+    requires i <= lim && lim <= 16
+    terminates? {
+        transition i < lim {
+            true -> chk(t, id, slot, i, lim),
+            false -> false
+        }
+    }
+    machine chk(t: @Tree, id: u64, slot: u64, i: u64, lim: u64) -> bool
+    requires i < lim && lim <= 16
+    terminates? {
+        let e: TreeEntry = t.items[i];
+        transition e.id == id && e.slot != slot && e.word != 0 {
+            true -> true,
+            false -> loop_oth(t, id, slot, i + 1, lim)
+        }
+    }
+}
+
+machine tree_clear(t: @mutable Tree, id: u64, slot: u64) reaches none terminates? {
+    let lim: u64 = |tio|::clamp_u64(t.len, 16);
+    loop_clr(t, id, slot, 0, lim)
+    machine loop_clr(t: @mutable Tree, id: u64, slot: u64, i: u64, lim: u64)
+    requires i <= lim && lim <= 16
+    terminates? {
+        transition i < lim {
+            true -> chk(t, id, slot, i, lim),
+            false -> {}
+        }
+    }
+    machine chk(t: @mutable Tree, id: u64, slot: u64, i: u64, lim: u64)
+    requires i < lim && lim <= 16
+    terminates? {
+        let e: TreeEntry = t.items[i];
+        transition e.id == id && e.slot == slot {
+            true -> zero_it(t, id, slot, i, lim),
+            false -> loop_clr(t, id, slot, i + 1, lim)
+        }
+    }
+    machine zero_it(t: @mutable Tree, id: u64, slot: u64, i: u64, lim: u64)
+    requires i < lim && lim <= 16
+    terminates? {
+        t.items[i].word = 0;
+        loop_clr(t, id, slot, i + 1, lim)
+    }
+}
+
+machine tree_sorted_nonzero(t: @Tree) -> Tree reaches none terminates? {
+    mutable res: Tree = empty_tree();
+    let lim: u64 = |tio|::clamp_u64(t.len, 16);
+    collect(t, 0, lim, @mutable res);
+    sort_outer(@mutable res, 0);
+    res
+    machine collect(t: @Tree, i: u64, lim: u64, res: @mutable Tree)
+    requires i <= lim && lim <= 16
+    terminates? {
+        transition i < lim {
+            true -> maybe_add(t, i, lim, res),
+            false -> {}
+        }
+    }
+    machine maybe_add(t: @Tree, i: u64, lim: u64, res: @mutable Tree)
+    requires i < lim && lim <= 16
+    terminates? {
+        let e: TreeEntry = t.items[i];
+        let k: u64 = res.len;
+        transition e.word != 0 && k < 16 {
+            true -> do_add(t, i, lim, e, k, res),
+            false -> collect(t, i + 1, lim, res)
+        }
+    }
+    machine do_add(t: @Tree, i: u64, lim: u64, e: TreeEntry, k: u64, res: @mutable Tree)
+    requires i < lim && lim <= 16 && k < 16
+    terminates? {
+        res.items[k] = e;
+        res.len = k + 1;
+        collect(t, i + 1, lim, res)
+    }
+    machine less(a: TreeEntry, b: TreeEntry) -> bool {
+        (a.id < b.id) || (a.id == b.id && a.slot < b.slot) || (a.id == b.id && a.slot == b.slot && a.word < b.word)
+    }
+    machine sort_outer(res: @mutable Tree, i: u64) terminates? {
+        let n: u64 = |tio|::clamp_u64(res.len, 16);
+        transition i < n {
+            true -> sort_inner(res, i, i + 1, n),
+            false -> {}
+        }
+    }
+    machine sort_inner(res: @mutable Tree, i: u64, j: u64, n: u64)
+    requires i < n && j <= n && n <= 16
+    terminates? {
+        transition j < n {
+            true -> maybe_swap(res, i, j, n),
+            false -> sort_outer(res, i + 1)
+        }
+    }
+    machine maybe_swap(res: @mutable Tree, i: u64, j: u64, n: u64)
+    requires i < n && j < n && n <= 16
+    terminates? {
+        let a: TreeEntry = res.items[i];
+        let b: TreeEntry = res.items[j];
+        transition less(b, a) {
+            true -> do_swap(res, i, j, n, a, b),
+            false -> sort_inner(res, i, j + 1, n)
+        }
+    }
+    machine do_swap(res: @mutable Tree, i: u64, j: u64, n: u64, a: TreeEntry, b: TreeEntry)
+    requires i < n && j < n && n <= 16
+    terminates? {
+        res.items[i] = b;
+        res.items[j] = a;
+        sort_inner(res, i, j + 1, n)
+    }
+}
+
+machine run_one_step(tree: @mutable Tree, page: u64, last: u64, r: u64, budget: u64) -> StepOut
+requires budget >= 1
+reaches none
+terminates? {
+    let slots: [u64; 4] = [p4_idx(page), p3_idx(page), p2_idx(page), p1_idx(page)];
+    transition slots[0] == r {
+        true -> finish_step(page, last, r, budget, [0, 1, 2, 3], [129, U64_MAX, 17, 33], [false, false, false, false], false, [0, 0, 0, 0], [0, 0, 0], 0, 0, 0, G_SPAN),
+        false -> walk_ordinary(tree, page, last, r, budget, slots)
+    }
+    machine walk_ordinary(tree: @mutable Tree, page: u64, last: u64, r: u64, budget: u64, slots: [u64; 4]) -> StepOut
+    requires budget >= 1
+    terminates? {
+        mutable ids: [u64; 4] = [ROOT_ID, 0, 0, 0];
+        mutable words: [u64; 4] = [0, 0, 0, 0];
+        mutable others: [bool; 4] = [false, false, false, false];
+        let depth: u64 = descend(tree, slots, 0, @mutable ids, @mutable words, @mutable others);
+        mutable out_w: [u64; 4] = words;
+        mutable ret: [u64; 3] = [0, 0, 0];
+        let uw: UnwindRes = unwind(tree, slots, ids, others, depth, @mutable out_w, @mutable ret, 0, 0);
+        let span: u64 = match (out_w[0] & 129) != 1 {
+            true -> G_SPAN,
+            false -> match (out_w[1] & 129) != 1 {
+                true -> 1073741824,
+                false -> 2097152
+            }
+        };
+        finish_step(page, last, r, budget, ids, words, others, true, out_w, ret, uw.ret_n, uw.mask, depth + 1, span)
+    }
+    machine descend(tree: @Tree, slots: [u64; 4], d: u64, ids: @mutable [u64; 4], words: @mutable [u64; 4], others: @mutable [bool; 4]) -> u64
+    requires d < 4
+    ensures result < 4
+    terminates? {
+        let cur_id: u64 = ids[d];
+        let cur_slot: u64 = slots[d];
+        let w: u64 = tree_get(tree, cur_id, cur_slot);
+        words[d] = w;
+        others[d] = tree_has_other(tree, cur_id, cur_slot);
+        transition d == 3 || (w & 129) != 1 {
+            true -> d,
+            false -> descend_next(tree, slots, d, w, ids, words, others)
+        }
+    }
+    machine descend_next(tree: @Tree, slots: [u64; 4], d: u64, w: u64, ids: @mutable [u64; 4], words: @mutable [u64; 4], others: @mutable [bool; 4]) -> u64
+    requires d < 3
+    ensures result < 4
+    terminates? {
+        ids[d + 1] = w & MASK;
+        descend(tree, slots, d + 1, ids, words, others)
+    }
+    machine unwind(
+        tree: @mutable Tree, slots: [u64; 4], ids: [u64; 4], others: [bool; 4],
+        d: u64, out_w: @mutable [u64; 4], ret: @mutable [u64; 3], rn: u64, mask: u64
+    ) -> UnwindRes
+    requires d < 4 && rn <= 3
+    terminates? {
+        transition d > 0 && out_w[d] == 0 && !others[d] {
+            true -> unwind_one(tree, slots, ids, others, d, out_w, ret, rn, mask),
+            false -> UnwindRes { mask: mask, ret_n: rn }
+        }
+    }
+    machine unwind_one(
+        tree: @mutable Tree, slots: [u64; 4], ids: [u64; 4], others: [bool; 4],
+        d: u64, out_w: @mutable [u64; 4], ret: @mutable [u64; 3], rn: u64, mask: u64
+    ) -> UnwindRes
+    requires d > 0 && d < 4 && rn <= 3
+    terminates? {
+        transition rn < 3 {
+            true -> do_unw(tree, slots, ids, others, d, out_w, ret, rn, mask),
+            false -> UnwindRes { mask: mask, ret_n: rn }
+        }
+    }
+    machine do_unw(
+        tree: @mutable Tree, slots: [u64; 4], ids: [u64; 4], others: [bool; 4],
+        d: u64, out_w: @mutable [u64; 4], ret: @mutable [u64; 3], rn: u64, mask: u64
+    ) -> UnwindRes
+    requires d > 0 && d < 4 && rn < 3
+    terminates? {
+        ret[rn] = ids[d];
+        out_w[d - 1] = 0;
+        let bit: u64 = (1 as u64) << (d - 1);
+        tree_clear(tree, ids[d - 1], slots[d - 1]);
+        unwind(tree, slots, ids, others, d - 1, out_w, ret, rn + 1, mask | bit)
+    }
+    machine finish_step(
+        page: u64, last: u64, r: u64, budget: u64,
+        ids: [u64; 4], words: [u64; 4], others: [bool; 4], has_plan: bool,
+        out_w: [u64; 4], ret: [u64; 3], ret_n: u64, wmask: u64, visited: u64, span: u64
+    ) -> StepOut
+    requires budget >= 1 && span >= 4096 && span <= G_SPAN {
+        let end_addr: u64 = |tio|::clamp_u64(((page & DENSE) | (span - 1)) & NOT_4095, DENSE);
+        let rem: u64 = budget - 1;
+        let done: bool = (last & DENSE) <= end_addr;
+        let next_p: u64 = match done {
+            true -> page,
+            false -> canonical(end_addr + 4096)
+        };
+        let next_st: u64 = match done {
+            true -> 2,
+            false -> match rem == 0 { true -> 1, false -> 0 }
+        };
+        StepOut {
+            page: page, last: last, rec_idx: r, budget: budget,
+            ids: ids, words: words, others: others, has_plan: has_plan,
+            out_words: out_w, retired: ret, retire_len: ret_n,
+            write_mask: wmask, visited: visited, next_page: next_p,
+            remaining: rem, status: next_st
+        }
+    }
+}
+
+machine status_name(st: u64) -> @[u8] reaches none {
+    transition st == 0 { true -> "Active", false -> st12(st) }
+    machine st12(st: u64) -> @[u8] { transition st == 1 { true -> "Exhausted", false -> "Done" } }
+}
+
+machine push_u64_arr4(out: @mutable |tio|::TextBuf, a: [u64; 4]) reaches none terminates? {
+    |tio|::push_slice(out, "[");
+    |tio|::push_u64(out, a[0]);
+    |tio|::push_slice(out, ",");
+    |tio|::push_u64(out, a[1]);
+    |tio|::push_slice(out, ",");
+    |tio|::push_u64(out, a[2]);
+    |tio|::push_slice(out, ",");
+    |tio|::push_u64(out, a[3]);
+    |tio|::push_slice(out, "]");
+}
+
+machine push_bool_arr4(out: @mutable |tio|::TextBuf, a: [bool; 4]) reaches none terminates? {
+    |tio|::push_slice(out, "[");
+    |tio|::push_bool(out, a[0]);
+    |tio|::push_slice(out, ",");
+    |tio|::push_bool(out, a[1]);
+    |tio|::push_slice(out, ",");
+    |tio|::push_bool(out, a[2]);
+    |tio|::push_slice(out, ",");
+    |tio|::push_bool(out, a[3]);
+    |tio|::push_slice(out, "]");
+}
+
+machine emit_step_file(out: @mutable |tio|::TextBuf, si: u64, q: StepOut) reaches none terminates? {
+    |tio|::reset(out);
+    |tio|::push_slice(out, "// SPDX-License-Identifier: MIT OR Apache-2.0\nuse {values}/recursive_cleanup.omg;\nuse {values}/cleanup_ranges.omg;\nuse {values}/cleanup_branch.omg;\n// ");
+    |tio|::push_slice(out, scen_name(si));
+    |tio|::push_slice(out, "\nmachine test()->i32 {\nlet words:[u64;4]=");
+    push_u64_arr4(out, q.words);
+    |tio|::push_slice(out, ";let ids:[u64;4]=");
+    push_u64_arr4(out, q.ids);
+    |tio|::push_slice(out, ";let others:[bool;4]=");
+    push_bool_arr4(out, q.others);
+    |tio|::push_slice(out, ";\nlet cursor:|recursive_cleanup|::RecursiveCursor=|recursive_cleanup|::begin(");
+    |tio|::push_u64(out, q.page);
+    |tio|::push_slice(out, ",");
+    |tio|::push_u64(out, q.last);
+    |tio|::push_slice(out, ",");
+    |tio|::push_u64(out, q.budget);
+    |tio|::push_slice(out, ",");
+    |tio|::push_u64(out, q.rec_idx);
+    |tio|::push_slice(out, ");let value:|recursive_cleanup|::RecursiveStep=|recursive_cleanup|::step(cursor,&words,&ids,&others);\nlet next:u64=value.cursor.range.next_page;let last:u64=value.cursor.range.last_page;let budget:u64=value.cursor.range.budget;\ntransition value.has_plan==");
+    |tio|::push_bool(out, q.has_plan);
+    |tio|::push_slice(out, " && value.cursor.range.status in |cleanup_ranges|::RangeStatus::");
+    |tio|::push_slice(out, status_name(q.status));
+    |tio|::push_slice(out, " && next==");
+    |tio|::push_u64(out, q.next_page);
+    |tio|::push_slice(out, " && last==");
+    |tio|::push_u64(out, q.last);
+    |tio|::push_slice(out, " && budget==");
+    |tio|::push_u64(out, q.remaining);
+    |tio|::push_slice(out, " && value.cursor.recursive_index==");
+    |tio|::push_u64(out, q.rec_idx);
+    |tio|::push_slice(out, " && value.branch.retire_count==");
+    |tio|::push_u64(out, q.retire_len);
+    |tio|::push_slice(out, " && value.branch.write_mask==");
+    |tio|::push_u64(out, q.write_mask);
+    |tio|::push_slice(out, " && value.branch.visited==");
+    |tio|::push_u64(out, q.visited);
+    |tio|::push_slice(out, match q.has_plan { true -> " && value.branch.outcome in |cleanup_branch|::CleanupOutcome::Ready", false -> "" });
+    |tio|::push_slice(out, " && value.branch.words[0]==");
+    |tio|::push_u64(out, q.out_words[0]);
+    |tio|::push_slice(out, " && value.branch.words[1]==");
+    |tio|::push_u64(out, q.out_words[1]);
+    |tio|::push_slice(out, " && value.branch.words[2]==");
+    |tio|::push_u64(out, q.out_words[2]);
+    |tio|::push_slice(out, " && value.branch.words[3]==");
+    |tio|::push_u64(out, q.out_words[3]);
+    |tio|::push_slice(out, " && value.branch.frames_to_retire[0]==");
+    |tio|::push_u64(out, q.retired[0]);
+    |tio|::push_slice(out, " && value.branch.frames_to_retire[1]==");
+    |tio|::push_u64(out, q.retired[1]);
+    |tio|::push_slice(out, " && value.branch.frames_to_retire[2]==");
+    |tio|::push_u64(out, q.retired[2]);
+    |tio|::push_slice(out, " {true -> (0) _ -> (1)}\n}\nconst RESULT:i32=test();\nmachine require_ok(value:i32) requires value==0;{}\ndata Main{}\nmachine Main::main(&mut self){require_ok(RESULT);}\n");
+}
+
+machine emit_step_json(out: @mutable |tio|::TextBuf, first: bool, si: u64, q: StepOut) reaches none terminates? {
+    |tio|::push_slice(out, match first { true -> "", false -> ",\n" });
+    |tio|::push_slice(out, "    {\n      \"scenario\": \"");
+    |tio|::push_slice(out, scen_name(si));
+    |tio|::push_slice(out, "\",\n      \"page\": ");
+    |tio|::push_u64(out, q.page);
+    |tio|::push_slice(out, ",\n      \"last\": ");
+    |tio|::push_u64(out, q.last);
+    |tio|::push_slice(out, ",\n      \"index\": ");
+    |tio|::push_u64(out, q.rec_idx);
+    |tio|::push_slice(out, ",\n      \"budget\": ");
+    |tio|::push_u64(out, q.budget);
+    |tio|::push_slice(out, ",\n      \"ids\": [\n        ");
+    |tio|::push_u64(out, q.ids[0]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_u64(out, q.ids[1]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_u64(out, q.ids[2]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_u64(out, q.ids[3]);
+    |tio|::push_slice(out, "\n      ],\n      \"words\": [\n        ");
+    |tio|::push_u64(out, q.words[0]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_u64(out, q.words[1]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_u64(out, q.words[2]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_u64(out, q.words[3]);
+    |tio|::push_slice(out, "\n      ],\n      \"others\": [\n        ");
+    |tio|::push_bool(out, q.others[0]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_bool(out, q.others[1]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_bool(out, q.others[2]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_bool(out, q.others[3]);
+    |tio|::push_slice(out, "\n      ],\n      \"has_plan\": ");
+    |tio|::push_bool(out, q.has_plan);
+    |tio|::push_slice(out, ",\n      \"out\": [\n        ");
+    |tio|::push_u64(out, q.out_words[0]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_u64(out, q.out_words[1]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_u64(out, q.out_words[2]);
+    |tio|::push_slice(out, ",\n        ");
+    |tio|::push_u64(out, q.out_words[3]);
+    |tio|::push_slice(out, "\n      ],\n      \"retired\": ");
+    emit_json_u64_list3(out, q.retired, q.retire_len);
+    |tio|::push_slice(out, ",\n      \"write\": ");
+    |tio|::push_u64(out, q.write_mask);
+    |tio|::push_slice(out, ",\n      \"visited\": ");
+    |tio|::push_u64(out, q.visited);
+    |tio|::push_slice(out, ",\n      \"next\": ");
+    |tio|::push_u64(out, q.next_page);
+    |tio|::push_slice(out, ",\n      \"remaining\": ");
+    |tio|::push_u64(out, q.remaining);
+    |tio|::push_slice(out, ",\n      \"status\": \"");
+    |tio|::push_slice(out, status_name(q.status));
+    |tio|::push_slice(out, "\"\n    }");
+    machine emit_json_u64_list3(out: @mutable |tio|::TextBuf, a: [u64; 3], len: u64) terminates? {
+        let lim: u64 = |tio|::clamp_u64(len, 3);
+        transition lim == 0 {
+            true -> |tio|::push_slice(out, "[]"),
+            false -> emit_nonempty(out, a, lim)
+        }
+    }
+    machine emit_nonempty(out: @mutable |tio|::TextBuf, a: [u64; 3], lim: u64) requires lim <= 3 terminates? {
+        |tio|::push_slice(out, "[\n");
+        loop_l(out, a, 0, lim);
+        |tio|::push_slice(out, "\n      ]");
+    }
+    machine loop_l(out: @mutable |tio|::TextBuf, a: [u64; 3], i: u64, lim: u64) requires i <= lim && lim <= 3 terminates? {
+        transition i < lim {
+            true -> one_l(out, a, i, lim),
+            false -> {}
+        }
+    }
+    machine one_l(out: @mutable |tio|::TextBuf, a: [u64; 3], i: u64, lim: u64) requires i < lim && lim <= 3 terminates? {
+        |tio|::push_slice(out, match i == 0 { true -> "        ", false -> ",\n        " });
+        |tio|::push_u64(out, a[i]);
+        loop_l(out, a, i + 1, lim)
+    }
+}
+
+machine emit_scen_json(out: @mutable |tio|::TextBuf, first: bool, si: u64, sc: Scenario, entries: Tree, sum: ScenSummary) reaches none terminates? {
+    |tio|::push_slice(out, match first { true -> "", false -> ",\n" });
+    |tio|::push_slice(out, "    {\n      \"name\": \"");
+    |tio|::push_slice(out, scen_name(si));
+    |tio|::push_slice(out, "\",\n      \"first\": ");
+    |tio|::push_u64(out, sc.first);
+    |tio|::push_slice(out, ",\n      \"last\": ");
+    |tio|::push_u64(out, sc.last);
+    |tio|::push_slice(out, ",\n      \"index\": ");
+    |tio|::push_u64(out, sc.rec_idx);
+    |tio|::push_slice(out, ",\n      \"entries\": ");
+    emit_entries_json(out, @entries);
+    |tio|::push_slice(out, ",\n      \"initial_budget\": ");
+    |tio|::push_u64(out, sc.budget);
+    |tio|::push_slice(out, ",\n      \"steps\": ");
+    emit_u64_list16(out, sum.step_ids, sum.step_len);
+    |tio|::push_slice(out, ",\n      \"resumes\": ");
+    |tio|::push_u64(out, sum.resumes);
+    |tio|::push_slice(out, ",\n      \"final\": ");
+    emit_entries_json(out, @sum.final_tree);
+    |tio|::push_slice(out, ",\n      \"retired\": ");
+    emit_u64_list16(out, sum.retired, sum.retired_len);
+    |tio|::push_slice(out, "\n    }");
+    machine emit_entries_json(out: @mutable |tio|::TextBuf, t: @Tree) terminates? {
+        let lim: u64 = |tio|::clamp_u64(t.len, 16);
+        transition lim == 0 {
+            true -> |tio|::push_slice(out, "[]"),
+            false -> emit_en(out, t, lim)
+        }
+    }
+    machine emit_en(out: @mutable |tio|::TextBuf, t: @Tree, lim: u64) requires lim <= 16 terminates? {
+        |tio|::push_slice(out, "[\n");
+        loop_e(out, t, 0, lim);
+        |tio|::push_slice(out, "\n      ]");
+    }
+    machine loop_e(out: @mutable |tio|::TextBuf, t: @Tree, i: u64, lim: u64) requires i <= lim && lim <= 16 terminates? {
+        transition i < lim {
+            true -> one_e(out, t, i, lim),
+            false -> {}
+        }
+    }
+    machine one_e(out: @mutable |tio|::TextBuf, t: @Tree, i: u64, lim: u64) requires i < lim && lim <= 16 terminates? {
+        let e: TreeEntry = t.items[i];
+        |tio|::push_slice(out, match i == 0 { true -> "        [\n          ", false -> ",\n        [\n          " });
+        |tio|::push_u64(out, e.id);
+        |tio|::push_slice(out, ",\n          ");
+        |tio|::push_u64(out, e.slot);
+        |tio|::push_slice(out, ",\n          ");
+        |tio|::push_u64(out, e.word);
+        |tio|::push_slice(out, "\n        ]");
+        loop_e(out, t, i + 1, lim)
+    }
+    machine emit_u64_list16(out: @mutable |tio|::TextBuf, a: [u64; 16], len: u64) terminates? {
+        let lim: u64 = |tio|::clamp_u64(len, 16);
+        transition lim == 0 {
+            true -> |tio|::push_slice(out, "[]"),
+            false -> emit_un(out, a, lim)
+        }
+    }
+    machine emit_un(out: @mutable |tio|::TextBuf, a: [u64; 16], lim: u64) requires lim <= 16 terminates? {
+        |tio|::push_slice(out, "[\n");
+        loop_u(out, a, 0, lim);
+        |tio|::push_slice(out, "\n      ]");
+    }
+    machine loop_u(out: @mutable |tio|::TextBuf, a: [u64; 16], i: u64, lim: u64) requires i <= lim && lim <= 16 terminates? {
+        transition i < lim {
+            true -> one_u(out, a, i, lim),
+            false -> {}
+        }
+    }
+    machine one_u(out: @mutable |tio|::TextBuf, a: [u64; 16], i: u64, lim: u64) requires i < lim && lim <= 16 terminates? {
+        |tio|::push_slice(out, match i == 0 { true -> "        ", false -> ",\n        " });
+        |tio|::push_u64(out, a[i]);
+        loop_u(out, a, i + 1, lim)
+    }
+}
+
+machine emit_rust_check(out: @mutable |tio|::TextBuf, first: bool, si: u64, sc: Scenario, entries: Tree, sum: ScenSummary) reaches none terminates? {
+    |tio|::push_slice(out, match first { true -> "", false -> "\n" });
+    |tio|::push_slice(out, "{let (tree,retired,empty,resolved)=observe(");
+    |tio|::push_u64(out, sc.first);
+    |tio|::push_slice(out, ",");
+    |tio|::push_u64(out, sc.last);
+    |tio|::push_slice(out, ",");
+    |tio|::push_u64(out, sc.rec_idx);
+    |tio|::push_slice(out, ",&[");
+    emit_tuples(out, @entries);
+    |tio|::push_slice(out, "]);assert_eq!(tree,vec![");
+    emit_tuples(out, @sum.final_tree);
+    |tio|::push_slice(out, "],\"");
+    |tio|::push_slice(out, scen_name(si));
+    |tio|::push_slice(out, " final tree\");assert_eq!(retired,vec![");
+    emit_nums(out, sum.retired, sum.retired_len);
+    |tio|::push_slice(out, "],\"");
+    |tio|::push_slice(out, scen_name(si));
+    |tio|::push_slice(out, " retirement order\");assert!(!empty,\"self-link retains root occupancy\");assert!(!resolved.contains(&ROOT_ID));}");
+    machine emit_tuples(out: @mutable |tio|::TextBuf, t: @Tree) terminates? {
+        let lim: u64 = |tio|::clamp_u64(t.len, 16);
+        loop_t(out, t, 0, lim)
+    }
+    machine loop_t(out: @mutable |tio|::TextBuf, t: @Tree, i: u64, lim: u64) requires i <= lim && lim <= 16 terminates? {
+        transition i < lim {
+            true -> one_t(out, t, i, lim),
+            false -> {}
+        }
+    }
+    machine one_t(out: @mutable |tio|::TextBuf, t: @Tree, i: u64, lim: u64) requires i < lim && lim <= 16 terminates? {
+        let e: TreeEntry = t.items[i];
+        |tio|::push_slice(out, match i == 0 { true -> "(", false -> ",(" });
+        |tio|::push_u64(out, e.id);
+        |tio|::push_slice(out, ",");
+        |tio|::push_u64(out, e.slot);
+        |tio|::push_slice(out, ",");
+        |tio|::push_u64(out, e.word);
+        |tio|::push_slice(out, ")");
+        loop_t(out, t, i + 1, lim)
+    }
+    machine emit_nums(out: @mutable |tio|::TextBuf, a: [u64; 16], len: u64) terminates? {
+        let lim: u64 = |tio|::clamp_u64(len, 16);
+        loop_n(out, a, 0, lim)
+    }
+    machine loop_n(out: @mutable |tio|::TextBuf, a: [u64; 16], i: u64, lim: u64) requires i <= lim && lim <= 16 terminates? {
+        transition i < lim {
+            true -> one_n(out, a, i, lim),
+            false -> {}
+        }
+    }
+    machine one_n(out: @mutable |tio|::TextBuf, a: [u64; 16], i: u64, lim: u64) requires i < lim && lim <= 16 terminates? {
+        |tio|::push_slice(out, match i == 0 { true -> "", false -> "," });
+        |tio|::push_u64(out, a[i]);
+        loop_n(out, a, i + 1, lim)
+    }
+}
+
+// Simulates scenario `si`.
+// `mode`: 0 = emit step JSON into `out`, 1 = summary only (no writes into `out`).
+machine sim_scenario(si: u64, g_step: u64, mode: u64, out: @mutable |tio|::TextBuf) -> ScenSummary
+requires g_step < 1000
+reaches none
+terminates? {
+    let sc: Scenario = get_scenario(si);
+    mutable tree: Tree = tree_push(sc.seed, ROOT_ID, sc.rec_idx, ROOT_ID | 1);
+    let init_st: u64 = match sc.first > sc.last {
+        true -> 2,
+        false -> match sc.budget == 0 { true -> 1, false -> 0 }
+    };
+    mutable sum: ScenSummary;
+    sum.next_global_step = g_step;
+    sim_loop(si, sc.last, sc.rec_idx, sc.first, sc.budget, init_st, mode, @mutable tree, @mutable sum, out, 0);
+    sum.final_tree = tree_sorted_nonzero(@tree);
+    sum
+    machine sim_loop(
+        si: u64, last: u64, r: u64, page: u64, budget: u64, st: u64, mode: u64,
+        tree: @mutable Tree, sum: @mutable ScenSummary, out: @mutable |tio|::TextBuf, guard: u64
+    )
+    requires guard <= 16
+    terminates? {
+        transition st != 2 && guard < 16 {
+            true -> step_it(si, last, r, page, budget, st, mode, tree, sum, out, guard),
+            false -> {}
+        }
+    }
+    machine step_it(
+        si: u64, last: u64, r: u64, page: u64, budget: u64, st: u64, mode: u64,
+        tree: @mutable Tree, sum: @mutable ScenSummary, out: @mutable |tio|::TextBuf, guard: u64
+    )
+    requires guard < 16
+    terminates? {
+        let cur_b: u64 = match st == 1 { true -> 2, false -> budget };
+        let res_inc: u64 = match st == 1 { true -> 1, false -> 0 };
+        transition cur_b >= 1 && sum.resumes < 1000 && res_inc <= 1 {
+            true -> exec_step(si, last, r, page, cur_b, res_inc, mode, tree, sum, out, guard),
+            false -> {}
+        }
+    }
+    machine exec_step(
+        si: u64, last: u64, r: u64, page: u64, cur_b: u64, res_inc: u64, mode: u64,
+        tree: @mutable Tree, sum: @mutable ScenSummary, out: @mutable |tio|::TextBuf, guard: u64
+    )
+    requires cur_b >= 1 && guard < 16 && sum.resumes < 1000 && res_inc <= 1
+    terminates? {
+        sum.resumes = sum.resumes + res_inc;
+        let step_out: StepOut = run_one_step(tree, page, last, r, cur_b);
+        let gs: u64 = sum.next_global_step;
+        maybe_emit(mode, out, gs == 0, si, step_out);
+        record_step(sum, gs, step_out);
+        sim_loop(si, last, r, step_out.next_page, step_out.remaining, step_out.status, mode, tree, sum, out, guard + 1)
+    }
+    machine maybe_emit(mode: u64, out: @mutable |tio|::TextBuf, first: bool, si: u64, q: StepOut) terminates? {
+        transition mode == 0 {
+            true -> emit_step_json(out, first, si, q),
+            false -> {}
+        }
+    }
+    machine record_step(sum: @mutable ScenSummary, gs: u64, q: StepOut) terminates? {
+        let sl: u64 = sum.step_len;
+        transition sl < 16 && gs < 10000 {
+            true -> do_rec(sum, gs, sl, q),
+            false -> {}
+        }
+    }
+    machine do_rec(sum: @mutable ScenSummary, gs: u64, sl: u64, q: StepOut) requires sl < 16 && gs < 10000 terminates? {
+        sum.step_ids[sl] = gs;
+        sum.step_len = sl + 1;
+        sum.next_global_step = gs + 1;
+        append_ret(sum, q.retired, 0, |tio|::clamp_u64(q.retire_len, 3));
+    }
+    machine append_ret(sum: @mutable ScenSummary, ret: [u64; 3], i: u64, lim: u64)
+    requires i <= lim && lim <= 3
+    terminates? {
+        transition i < lim {
+            true -> push_one(sum, ret, i, lim),
+            false -> {}
+        }
+    }
+    machine push_one(sum: @mutable ScenSummary, ret: [u64; 3], i: u64, lim: u64)
+    requires i < lim && lim <= 3
+    terminates? {
+        let rl: u64 = sum.retired_len;
+        transition rl < 16 {
+            true -> store_ret(sum, ret, i, lim, rl),
+            false -> {}
+        }
+    }
+    machine store_ret(sum: @mutable ScenSummary, ret: [u64; 3], i: u64, lim: u64, rl: u64)
+    requires i < lim && lim <= 3 && rl < 16
+    terminates? {
+        sum.retired[rl] = ret[i];
+        sum.retired_len = rl + 1;
+        append_ret(sum, ret, i + 1, lim)
+    }
+}
+
+machine write_step_files(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+blocks?
+reaches |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    blocks? loop_sc(0, 0, out, scratch, check_only)
+    machine loop_sc(si: u64, gs: u64, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    requires si <= 20 && gs < 1000
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition si < 20 {
+            true -> blocks? run_sc(si, gs, out, scratch, check_only),
+            false -> true
+        }
+    }
+    machine run_sc(si: u64, gs: u64, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    requires si < 20 && gs < 1000
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let sc: Scenario = get_scenario(si);
+        mutable tree: Tree = tree_push(sc.seed, ROOT_ID, sc.rec_idx, ROOT_ID | 1);
+        let init_st: u64 = match sc.first > sc.last {
+            true -> 2,
+            false -> match sc.budget == 0 { true -> 1, false -> 0 }
+        };
+        let next_gs: u64 = blocks? step_files_loop(si, sc.last, sc.rec_idx, sc.first, sc.budget, init_st, gs, @mutable tree, out, scratch, check_only, 0);
+        transition next_gs < 1000 {
+            true -> blocks? loop_sc(si + 1, next_gs, out, scratch, check_only),
+            false -> false
+        }
+    }
+    machine step_files_loop(
+        si: u64, last: u64, r: u64, page: u64, budget: u64, st: u64, gs: u64,
+        tree: @mutable Tree, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool, guard: u64
+    ) -> u64
+    requires si < 20 && gs < 1000 && guard <= 16
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition st != 2 && guard < 16 {
+            true -> blocks? emit_one_file(si, last, r, page, budget, st, gs, tree, out, scratch, check_only, guard),
+            false -> gs
+        }
+    }
+    machine emit_one_file(
+        si: u64, last: u64, r: u64, page: u64, budget: u64, st: u64, gs: u64,
+        tree: @mutable Tree, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool, guard: u64
+    ) -> u64
+    requires si < 20 && gs < 1000 && guard < 16
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let cur_b: u64 = match st == 1 { true -> 2, false -> budget };
+        transition cur_b >= 1 && gs < 999 {
+            true -> blocks? do_file(si, last, r, page, cur_b, gs, tree, out, scratch, check_only, guard),
+            false -> 1000
+        }
+    }
+    machine do_file(
+        si: u64, last: u64, r: u64, page: u64, cur_b: u64, gs: u64,
+        tree: @mutable Tree, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool, guard: u64
+    ) -> u64
+    requires si < 20 && cur_b >= 1 && gs < 999 && guard < 16
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let q: StepOut = run_one_step(tree, page, last, r, cur_b);
+        emit_step_file(out, si, q);
+        mutable path_buf: [u8; 64];
+        let plen: u64 = build_step_path(gs, @mutable path_buf);
+        let ok: bool = blocks? |tio|::write_or_check(@path_buf[0..plen], out, scratch, check_only);
+        transition ok {
+            true -> blocks? step_files_loop(si, last, r, q.next_page, q.remaining, q.status, gs + 1, tree, out, scratch, check_only, guard + 1),
+            false -> 1000
+        }
+    }
+    machine build_step_path(gs: u64, p: @mutable [u8; 64]) -> u64
+    requires gs < 1000
+    ensures result <= 64
+    terminates? {
+        let pre: @[u8] = "tools/ports/x86_64-recursive-cleanup/cases/step-";
+        copy_at(pre, 0, 0, p);
+        p[48] = (48 + (gs / 100)) as u8;
+        p[49] = (48 + ((gs / 10) % 10)) as u8;
+        p[50] = (48 + (gs % 10)) as u8;
+        p[51] = 46;
+        p[52] = 111;
+        p[53] = 109;
+        p[54] = 103;
+        55
+    }
+    machine copy_at(src: @[u8], i: u64, base: u64, dst: @mutable [u8; 64])
+    requires i <= src.length && base <= 64 && src.length <= 64 - base
+    terminates? {
+        transition i < src.length {
+            true -> put_b(src, i, base, dst),
+            false -> {}
+        }
+    }
+    machine put_b(src: @[u8], i: u64, base: u64, dst: @mutable [u8; 64])
+    requires i < src.length && base <= 64 && src.length <= 64 - base
+    terminates? {
+        dst[base + i] = src[i];
+        copy_at(src, i + 1, base, dst)
+    }
+}
+
+public machine self_test(out: @mutable |tio|::TextBuf) -> bool reaches none terminates? {
+    let s: ScenSummary = sim_scenario(0, 0, 1, out);
+    s.step_len == 1 && s.resumes == 0 && s.retired_len == 0
+}
+
+public machine run(
+    out: @mutable |tio|::TextBuf,
+    aux: @mutable |tio|::TextBuf,
+    scratch: @mutable |tio|::TextBuf,
+    check_only: bool
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let ok1: bool = blocks? write_step_files(out, scratch, check_only);
+    transition ok1 {
+        true -> blocks? do_cases_json(out, aux, scratch, check_only),
+        false -> false
+    }
+    machine do_cases_json(out: @mutable |tio|::TextBuf, aux: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        |tio|::reset(out);
+        |tio|::reset(aux);
+        |tio|::push_slice(out, "{\n  \"scenarios\": [\n");
+        let total_steps: u64 = emit_all_scens(0, 0, out, aux);
+        |tio|::push_slice(out, "\n  ],\n  \"steps\": [\n");
+        let alen: u64 = |tio|::clamp_u64(aux.len, |tio|::BUF_CAP);
+        |tio|::push_slice(out, @aux.bytes[0..alen]);
+        |tio|::push_slice(out, "\n  ]\n}\n");
+        let ok2: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-recursive-cleanup/cases.json", out, scratch, check_only);
+        transition ok2 && total_steps == 29 {
+            true -> blocks? do_rust(out, aux, scratch, check_only),
+            false -> false
+        }
+    }
+    machine emit_all_scens(si: u64, gs: u64, out: @mutable |tio|::TextBuf, steps_buf: @mutable |tio|::TextBuf) -> u64
+    requires si <= 20 && gs < 1000
+    terminates? {
+        transition si < 20 {
+            true -> one_sc(si, gs, out, steps_buf),
+            false -> gs
+        }
+    }
+    machine one_sc(si: u64, gs: u64, out: @mutable |tio|::TextBuf, steps_buf: @mutable |tio|::TextBuf) -> u64
+    requires si < 20 && gs < 1000
+    terminates? {
+        let sc: Scenario = get_scenario(si);
+        let entries: Tree = tree_push(sc.seed, ROOT_ID, sc.rec_idx, ROOT_ID | 1);
+        let sum: ScenSummary = sim_scenario(si, gs, 0, steps_buf);
+        emit_scen_json(out, si == 0, si, sc, entries, sum);
+        transition sum.next_global_step < 1000 {
+            true -> emit_all_scens(si + 1, sum.next_global_step, out, steps_buf),
+            false -> 1000
+        }
+    }
+    machine do_rust(out: @mutable |tio|::TextBuf, aux: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let rd: bool = blocks? |tio|::read_file_into("tools/ports/x86_64-recursive-cleanup/probe.rs.in", aux);
+        transition rd {
+            true -> blocks? finish_rust(out, aux, scratch, check_only),
+            false -> false
+        }
+    }
+    machine finish_rust(out: @mutable |tio|::TextBuf, aux: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        |tio|::reset(scratch);
+        emit_all_rust(0, 0, scratch, out);
+        let alen: u64 = |tio|::clamp_u64(aux.len, |tio|::BUF_CAP);
+        let slen: u64 = |tio|::clamp_u64(scratch.len, |tio|::BUF_CAP);
+        let ok_rep: bool = |tio|::replace_unique(@aux.bytes[0..alen], "// GENERATED_CHECKS", @scratch.bytes[0..slen], out);
+        transition ok_rep {
+            true -> blocks? write_rust(out, aux, check_only),
+            false -> false
+        }
+    }
+    machine emit_all_rust(si: u64, gs: u64, rust_buf: @mutable |tio|::TextBuf, dummy: @mutable |tio|::TextBuf)
+    requires si <= 20 && gs < 1000
+    terminates? {
+        transition si < 20 {
+            true -> one_rust(si, gs, rust_buf, dummy),
+            false -> {}
+        }
+    }
+    machine one_rust(si: u64, gs: u64, rust_buf: @mutable |tio|::TextBuf, dummy: @mutable |tio|::TextBuf)
+    requires si < 20 && gs < 1000
+    terminates? {
+        let sc: Scenario = get_scenario(si);
+        let entries: Tree = tree_push(sc.seed, ROOT_ID, sc.rec_idx, ROOT_ID | 1);
+        let sum: ScenSummary = sim_scenario(si, gs, 1, dummy);
+        emit_rust_check(rust_buf, si == 0, si, sc, entries, sum);
+        transition sum.next_global_step < 1000 {
+            true -> emit_all_rust(si + 1, sum.next_global_step, rust_buf, dummy),
+            false -> {}
+        }
+    }
+    machine write_rust(out: @mutable |tio|::TextBuf, aux: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok3: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-recursive-cleanup/src/main.rs", out, aux, check_only);
+        transition ok3 {
+            true -> ok_msg(),
+            false -> false
+        }
+    }
+    machine ok_msg() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("20 whole-tree witnesses; 29 Omega step fixtures");
+        true
+    }
+}

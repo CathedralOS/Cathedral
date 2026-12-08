@@ -1,0 +1,362 @@
+// Pure-Omega replacement for `tools/ports/x86_64-page-tables/generate.py`.
+
+use text_io.omg as tio;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg as console;
+
+const MASK: u64 = 0x000ffffffffff000;
+const NOT_MASK: u64 = 0xfff0000000000fff;
+const U64_MAX: u64 = 18446744073709551615;
+
+// kind: 0=mapped, 1=not_mapped, 2=root_huge, 3=invalid_virtual
+data Row [copy] {
+    va: u64;
+    w0: u64;
+    w1: u64;
+    w2: u64;
+    w3: u64;
+    kind: u64;
+    frame: u64;
+    size: u64;
+    offset: u64;
+    flags: u64;
+}
+
+machine get_va(vi: u64) -> u64 reaches none {
+    transition vi == 0 {
+        true -> 0,
+        false -> v12(vi)
+    }
+    machine v12(vi: u64) -> u64 {
+        transition vi == 1 {
+            true -> 0xdeadbeef,
+            false -> 0xffff923456789abc
+        }
+    }
+}
+
+machine get_words(wi: u64) -> [u64; 4] reaches none {
+    transition wi == 0 { true -> [0, 0, 0, 0], false -> w1(wi) }
+    machine w1(wi: u64) -> [u64; 4] { transition wi == 1 { true -> [128, 0, 0, 0], false -> w2(wi) } }
+    machine w2(wi: u64) -> [u64; 4] { transition wi == 2 { true -> [0x1081, 0, 0, 0], false -> w3(wi) } }
+    machine w3(wi: u64) -> [u64; 4] { transition wi == 3 { true -> [0x1001, 0, 0, 0], false -> w4(wi) } }
+    machine w4(wi: u64) -> [u64; 4] { transition wi == 4 { true -> [0x1001, 128, 0, 0], false -> w5(wi) } }
+    machine w5(wi: u64) -> [u64; 4] { transition wi == 5 { true -> [0x1001, 0x2001, 0, 0], false -> w6(wi) } }
+    machine w6(wi: u64) -> [u64; 4] { transition wi == 6 { true -> [0x1001, 0x2001, 0x3001, 0], false -> w7(wi) } }
+    machine w7(wi: u64) -> [u64; 4] { transition wi == 7 { true -> [0x1001, 0x2001, 0x3001, 0x200], false -> w8(wi) } }
+    machine w8(wi: u64) -> [u64; 4] { transition wi == 8 { true -> [0x1001, 0x2001, 0x3001, 0xcafe0003], false -> w9(wi) } }
+    machine w9(wi: u64) -> [u64; 4] { transition wi == 9 { true -> [0x1001, 0x2001, 0x3001, 0xcafe0081], false -> w10(wi) } }
+    machine w10(wi: u64) -> [u64; 4] { transition wi == 10 { true -> [0x1001, 0x40001081, 0, 0], false -> w11(wi) } }
+    machine w11(wi: u64) -> [u64; 4] { transition wi == 11 { true -> [0x1001, 0x2001, 0x40201081, 0], false -> w12(wi) } }
+    machine w12(wi: u64) -> [u64; 4] { transition wi == 12 { true -> [0x1001, U64_MAX, 0, 0], false -> [0x1001, 0x2001, U64_MAX, 0] } }
+}
+
+machine eval_row(idx: u64) -> Row
+requires idx < 43
+reaches none {
+    transition idx == 42 {
+        true -> Row { va: 140737488355328, w0: 0x1001, w1: 0x2001, w2: 0x3001, w3: 1, kind: 3, frame: 0, size: 0, offset: 0, flags: 0 },
+        false -> eval_normal(idx)
+    }
+    machine eval_normal(idx: u64) -> Row requires idx < 42 {
+        let va: u64 = get_va(idx / 14);
+        let ws: [u64; 4] = get_words(idx % 14);
+        let a: u64 = ws[0];
+        let b: u64 = ws[1];
+        let c: u64 = ws[2];
+        let d: u64 = ws[3];
+        transition (a & 1) == 0 {
+            true -> Row { va: va, w0: a, w1: b, w2: c, w3: d, kind: 1, frame: 0, size: 0, offset: 0, flags: 0 },
+            false -> chk_a_huge(va, a, b, c, d)
+        }
+    }
+    machine chk_a_huge(va: u64, a: u64, b: u64, c: u64, d: u64) -> Row {
+        transition (a & 128) != 0 {
+            true -> Row { va: va, w0: a, w1: b, w2: c, w3: d, kind: 2, frame: 0, size: 0, offset: 0, flags: 0 },
+            false -> chk_b(va, a, b, c, d)
+        }
+    }
+    machine chk_b(va: u64, a: u64, b: u64, c: u64, d: u64) -> Row {
+        transition (b & 1) == 0 {
+            true -> Row { va: va, w0: a, w1: b, w2: c, w3: d, kind: 1, frame: 0, size: 0, offset: 0, flags: 0 },
+            false -> chk_b_huge(va, a, b, c, d)
+        }
+    }
+    machine chk_b_huge(va: u64, a: u64, b: u64, c: u64, d: u64) -> Row {
+        transition (b & 128) != 0 {
+            true -> make_mapped(va, a, b, c, d, b, 1073741824),
+            false -> chk_c(va, a, b, c, d)
+        }
+    }
+    machine chk_c(va: u64, a: u64, b: u64, c: u64, d: u64) -> Row {
+        transition (c & 1) == 0 {
+            true -> Row { va: va, w0: a, w1: b, w2: c, w3: d, kind: 1, frame: 0, size: 0, offset: 0, flags: 0 },
+            false -> chk_c_huge(va, a, b, c, d)
+        }
+    }
+    machine chk_c_huge(va: u64, a: u64, b: u64, c: u64, d: u64) -> Row {
+        transition (c & 128) != 0 {
+            true -> make_mapped(va, a, b, c, d, c, 2097152),
+            false -> chk_d(va, a, b, c, d)
+        }
+    }
+    machine chk_d(va: u64, a: u64, b: u64, c: u64, d: u64) -> Row {
+        transition d == 0 {
+            true -> Row { va: va, w0: a, w1: b, w2: c, w3: d, kind: 1, frame: 0, size: 0, offset: 0, flags: 0 },
+            false -> make_mapped(va, a, b, c, d, d, 4096)
+        }
+    }
+    machine make_mapped(va: u64, a: u64, b: u64, c: u64, d: u64, word: u64, size: u64) -> Row
+    requires size >= 4096 {
+        let low_mask: u64 = size - 1;
+        let frame_mask: u64 = U64_MAX ^ low_mask;
+        let frame: u64 = (word & MASK) & frame_mask;
+        let offset: u64 = va & low_mask;
+        let flags: u64 = word & NOT_MASK;
+        Row { va: va, w0: a, w1: b, w2: c, w3: d, kind: 0, frame: frame, size: size, offset: offset, flags: flags }
+    }
+}
+
+machine kind_json(k: u64) -> @[u8] reaches none {
+    transition k == 0 { true -> "mapped", false -> k1(k) }
+    machine k1(k: u64) -> @[u8] { transition k == 1 { true -> "not_mapped", false -> k2(k) } }
+    machine k2(k: u64) -> @[u8] { transition k == 2 { true -> "root_huge", false -> "invalid_virtual" } }
+}
+
+machine kind_omega(k: u64) -> @[u8] reaches none {
+    transition k == 1 { true -> "NotMapped", false -> k2(k) }
+    machine k2(k: u64) -> @[u8] { transition k == 2 { true -> "InvalidRootHugePage", false -> "InvalidVirtual" } }
+}
+
+machine emit_json(out: @mutable |tio|::TextBuf) reaches none terminates? {
+    |tio|::reset(out);
+    |tio|::push_slice(out, "[\n");
+    loop_rows(out, 0);
+    |tio|::push_slice(out, "\n]\n");
+    machine loop_rows(out: @mutable |tio|::TextBuf, i: u64) requires i <= 43 terminates? {
+        transition i < 43 {
+            true -> one(out, i),
+            false -> {}
+        }
+    }
+    machine one(out: @mutable |tio|::TextBuf, i: u64) requires i < 43 terminates? {
+        let r: Row = eval_row(i);
+        |tio|::push_slice(out, match i == 0 { true -> "", false -> ",\n" });
+        |tio|::push_slice(out, "  {\n    \"va\": ");
+        |tio|::push_u64(out, r.va);
+        |tio|::push_slice(out, ",\n    \"words\": [\n      ");
+        |tio|::push_u64(out, r.w0);
+        |tio|::push_slice(out, ",\n      ");
+        |tio|::push_u64(out, r.w1);
+        |tio|::push_slice(out, ",\n      ");
+        |tio|::push_u64(out, r.w2);
+        |tio|::push_slice(out, ",\n      ");
+        |tio|::push_u64(out, r.w3);
+        |tio|::push_slice(out, "\n    ],\n    \"kind\": \"");
+        |tio|::push_slice(out, kind_json(r.kind));
+        |tio|::push_slice(out, "\"");
+        emit_mapped_fields(out, r);
+        |tio|::push_slice(out, "\n  }");
+        loop_rows(out, i + 1)
+    }
+    machine emit_mapped_fields(out: @mutable |tio|::TextBuf, r: Row) terminates? {
+        transition r.kind == 0 {
+            true -> do_m(out, r),
+            false -> {}
+        }
+    }
+    machine do_m(out: @mutable |tio|::TextBuf, r: Row) terminates? {
+        |tio|::push_slice(out, ",\n    \"frame\": ");
+        |tio|::push_u64(out, r.frame);
+        |tio|::push_slice(out, ",\n    \"size\": ");
+        |tio|::push_u64(out, r.size);
+        |tio|::push_slice(out, ",\n    \"offset\": ");
+        |tio|::push_u64(out, r.offset);
+        |tio|::push_slice(out, ",\n    \"flags\": ");
+        |tio|::push_u64(out, r.flags);
+    }
+}
+
+machine emit_omega(out: @mutable |tio|::TextBuf) reaches none terminates? {
+    |tio|::reset(out);
+    |tio|::push_slice(out, "// SPDX-License-Identifier: MIT OR Apache-2.0\nuse {x86}/translation.omg;\n");
+    loop_rows(out, 0);
+    |tio|::push_slice(out, "\ndata Main{}\nmachine Main::main(&mut self){}\n");
+    machine loop_rows(out: @mutable |tio|::TextBuf, i: u64) requires i <= 43 terminates? {
+        transition i < 43 {
+            true -> one(out, i),
+            false -> {}
+        }
+    }
+    machine one(out: @mutable |tio|::TextBuf, i: u64) requires i < 43 terminates? {
+        let r: Row = eval_row(i);
+        |tio|::push_slice(out, match i == 0 { true -> "", false -> "\n" });
+        |tio|::push_slice(out, "machine translation_case_");
+        |tio|::push_u64(out, i);
+        |tio|::push_slice(out, "() -> i32 { let result: |translation|::Translation = |translation|::translate_words(");
+        |tio|::push_u64(out, r.va);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, r.w0);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, r.w1);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, r.w2);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, r.w3);
+        |tio|::push_slice(out, ");\n");
+        emit_body(out, r);
+        |tio|::push_slice(out, " }");
+        loop_rows(out, i + 1)
+    }
+    machine emit_body(out: @mutable |tio|::TextBuf, r: Row) terminates? {
+        transition r.kind == 0 {
+            true -> body_mapped(out, r),
+            false -> body_other(out, r.kind)
+        }
+    }
+    machine body_mapped(out: @mutable |tio|::TextBuf, r: Row) terminates? {
+        |tio|::push_slice(out, "transition result { |translation|::Translation::Mapped { frame, size, offset, flags } -> check(frame, size, offset, flags) _ -> (1) }\nstate check(frame:u64,size:u64,offset:u64,flags:u64)->i32 { transition frame == ");
+        |tio|::push_u64(out, r.frame);
+        |tio|::push_slice(out, " && size == ");
+        |tio|::push_u64(out, r.size);
+        |tio|::push_slice(out, " && offset == ");
+        |tio|::push_u64(out, r.offset);
+        |tio|::push_slice(out, " && flags == ");
+        |tio|::push_u64(out, r.flags);
+        |tio|::push_slice(out, " { true -> (0) _ -> (1) } }");
+    }
+    machine body_other(out: @mutable |tio|::TextBuf, k: u64) terminates? {
+        |tio|::push_slice(out, "transition result in |translation|::Translation::");
+        |tio|::push_slice(out, kind_omega(k));
+        |tio|::push_slice(out, " { true -> (0) _ -> (1) }");
+    }
+}
+
+machine emit_rust(out: @mutable |tio|::TextBuf) reaches none terminates? {
+    |tio|::reset(out);
+    |tio|::push_slice(out, "// SPDX-License-Identifier: MIT OR Apache-2.0\nuse x86_64::{PhysAddr,VirtAddr};\nuse x86_64::structures::paging::{PageTable,PhysFrame,PageTableFlags};\nuse x86_64::structures::paging::mapper::{MappedPageTable,Translate,TranslateResult,PageTableFrameMapping};\nstruct Captures { p3: Box<PageTable>, p2: Box<PageTable>, p1: Box<PageTable> }\n// The registry owns three stable, aligned, initialized allocations for the\n// entire mapper lifetime. Every reachable non-leaf ID is one of these IDs;\n// this test calls only immutable translate, never live mapping mutation.\nunsafe impl PageTableFrameMapping for Captures {\n fn frame_to_pointer(&self,frame:PhysFrame)->*mut PageTable {\n  let table=&**match frame.start_address().as_u64() { 0x1000=>&self.p3,0x2000=>&self.p2,0x3000=>&self.p1,_=>panic!(\"unregistered captured table\") };\n  table as *const PageTable as *mut PageTable\n }\n}\nfn store(table:&mut PageTable,index:usize,word:u64) {\n table[index].set_addr(PhysAddr::new(word&0x000ffffffffff000),PageTableFlags::from_bits_retain(word&0xfff0000000000fff));\n}\nfn translate(va:u64,words:[u64;4])->Option<(u64,u64,u64,u64)> {\n let va=VirtAddr::new(va);let mut root=Box::new(PageTable::new());\n let mut captures=Captures{p3:Box::new(PageTable::new()),p2:Box::new(PageTable::new()),p1:Box::new(PageTable::new())};\n store(&mut root,usize::from(va.p4_index()),words[0]);store(&mut captures.p3,usize::from(va.p3_index()),words[1]);\n store(&mut captures.p2,usize::from(va.p2_index()),words[2]);store(&mut captures.p1,usize::from(va.p1_index()),words[3]);\n // Registry and root remain alive and unique throughout the read-only call.\n let mapper=unsafe{MappedPageTable::new(&mut root,captures)};\n match mapper.translate(va){TranslateResult::Mapped{frame,offset,flags}=>Some((frame.start_address().as_u64(),frame.size(),offset,flags.bits())),TranslateResult::NotMapped=>None,TranslateResult::InvalidFrameAddress(_)=>panic!(\"unexpected invalid masked frame\")}\n}\nfn main(){std::panic::set_hook(Box::new(|_|{}));\n let mut table=PageTable::new();assert!(table.is_empty());\n store(&mut table,0,0x12345003);store(&mut table,511,0x8000000000000000);\n assert_eq!(table[0].addr().as_u64()|table[0].flags().bits(),0x12345003);\n assert_eq!(table[511].flags().bits(),0x8000000000000000);assert!(!table.is_empty());\n table[0].set_unused();assert!(!table.is_empty());\n for entry in table.iter_mut(){entry.set_flags(PageTableFlags::from_bits_retain(u64::MAX));}\n assert_eq!(table.iter().filter(|entry|!entry.is_unused()).count(),512);\n table.zero();assert!(table.is_empty());assert!(table.iter().all(|entry|entry.is_unused()));\n");
+    loop_rows(out, 0);
+    |tio|::push_slice(out, "println!(\"42 actual pinned translations and complete512entry table operations passed\");\n}\n");
+    machine loop_rows(out: @mutable |tio|::TextBuf, i: u64) requires i <= 42 terminates? {
+        transition i < 42 {
+            true -> one(out, i),
+            false -> {}
+        }
+    }
+    machine one(out: @mutable |tio|::TextBuf, i: u64) requires i < 42 terminates? {
+        let r: Row = eval_row(i);
+        transition r.kind == 2 {
+            true -> emit_panic(out, i, r),
+            false -> emit_eq(out, i, r)
+        }
+    }
+    machine emit_expr(out: @mutable |tio|::TextBuf, r: Row) terminates? {
+        |tio|::push_slice(out, "translate(");
+        |tio|::push_u64(out, r.va);
+        |tio|::push_slice(out, ", [");
+        |tio|::push_u64(out, r.w0);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, r.w1);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, r.w2);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, r.w3);
+        |tio|::push_slice(out, "])");
+    }
+    machine emit_panic(out: @mutable |tio|::TextBuf, i: u64, r: Row) requires i < 42 terminates? {
+        |tio|::push_slice(out, "assert!(std::panic::catch_unwind(||");
+        emit_expr(out, r);
+        |tio|::push_slice(out, ").is_err(),\"case");
+        |tio|::push_u64(out, i);
+        |tio|::push_slice(out, "\");\n");
+        loop_rows(out, i + 1)
+    }
+    machine emit_eq(out: @mutable |tio|::TextBuf, i: u64, r: Row) requires i < 42 terminates? {
+        |tio|::push_slice(out, "assert_eq!(");
+        emit_expr(out, r);
+        |tio|::push_slice(out, ",");
+        emit_expected(out, r);
+        |tio|::push_slice(out, ",\"case");
+        |tio|::push_u64(out, i);
+        |tio|::push_slice(out, "\");\n");
+        loop_rows(out, i + 1)
+    }
+    machine emit_expected(out: @mutable |tio|::TextBuf, r: Row) terminates? {
+        transition r.kind == 1 {
+            true -> |tio|::push_slice(out, "None"),
+            false -> emit_some(out, r)
+        }
+    }
+    machine emit_some(out: @mutable |tio|::TextBuf, r: Row) terminates? {
+        |tio|::push_slice(out, "Some((");
+        |tio|::push_u64(out, r.frame);
+        |tio|::push_slice(out, ",");
+        |tio|::push_u64(out, r.size);
+        |tio|::push_slice(out, ",");
+        |tio|::push_u64(out, r.offset);
+        |tio|::push_slice(out, ",");
+        |tio|::push_u64(out, r.flags);
+        |tio|::push_slice(out, "))");
+    }
+}
+
+public machine self_test() -> bool reaches none {
+    let r2: Row = eval_row(2);
+    let r8: Row = eval_row(8);
+    let r42: Row = eval_row(42);
+    r2.kind == 2 && r8.kind == 0 && r8.frame == 0xcafe0000 && r8.flags == 3 && r42.kind == 3
+}
+
+public machine run(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    emit_json(out);
+    let ok1: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-page-tables/translations.json", out, scratch, check_only);
+    transition ok1 {
+        true -> blocks? step2(out, scratch, check_only),
+        false -> false
+    }
+    machine step2(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        emit_omega(out);
+        let ok2: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-page-tables/translations.omg", out, scratch, check_only);
+        transition ok2 {
+            true -> blocks? step3(out, scratch, check_only),
+            false -> false
+        }
+    }
+    machine step3(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        emit_rust(out);
+        let ok3: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-page-tables/src/main.rs", out, scratch, check_only);
+        transition ok3 {
+            true -> ok_msg(),
+            false -> false
+        }
+    }
+    machine ok_msg() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("43 Omega translation scenarios; 42 actual Rust mapper calls plus 512 entry operations");
+        true
+    }
+}

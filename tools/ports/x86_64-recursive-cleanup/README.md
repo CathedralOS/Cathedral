@@ -21,7 +21,7 @@ No live recursive mapper, CR3 instruction, allocator custody or DMA is involved.
 The probe uses `cargo +nightly-2026-09-04` with the pinned crate's `step_trait`
 feature; `Cargo.lock` records dependencies.
 
-`generate.py` independently models bounded detached steps, records every step,
+`omega run --psi-work-budget 100000000 tools/ports/x86_64-paging-gen/build.omg -- recursive-cleanup` independently models bounded detached steps, records every step,
 and checks their composed final nonzero table words and retirement order against
 20 whole-tree Rust witnesses. Its 29 Omega step fixtures evaluate the actual
 recursive cursor and shared branch/range machines. The snapshot's `other_nonzero`
