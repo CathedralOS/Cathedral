@@ -1,0 +1,1591 @@
+// Pure-Omega generator and verifier for `tools/ports/acpi/header-cases.json`
+// and `tools/ports/acpi/main.omg` (65 original synthetic ACPI 6.6 header cases).
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const OUT_CAP: u64 = 65536;
+const DATA_CAP: u64 = 4096;
+const TOK_CAP: u64 = 128;
+
+// kind tags
+const KIND_RSDP: u64 = 0;
+const KIND_SDT: u64 = 1;
+const KIND_ROOT: u64 = 2;
+const KIND_ENTRY: u64 = 3;
+const KIND_CHECKSUM: u64 = 4;
+
+// raw_oem / raw_table state tags
+const OPT_ABSENT: u64 = 0;
+const OPT_NULL: u64 = 1;
+const OPT_VAL: u64 = 2;
+
+data OutBuf {
+    bytes: [u8; 65536];
+    len: u64;
+    overflow: bool;
+}
+
+data BytesBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+data Token [copy] {
+    bytes: [u8; 128];
+    len: u64;
+}
+
+data ArgList {
+    items: [Token; 8];
+    count: u64;
+}
+
+data CaseMeta [copy] {
+    kind: u64;
+    length: u64;
+    error: u64;
+    has_address: bool;
+    address: u64;
+    has_revision: bool;
+    revision: u64;
+    has_declared: bool;
+    declared: u64;
+    has_xsdt_u64: bool;
+    xsdt_u64: u64;
+    has_xsdt_bool: bool;
+    xsdt_bool: bool;
+    raw_oem_state: u64;
+    raw_oem: u64;
+    raw_table_state: u64;
+    raw_table: u64;
+    has_reserved_idx: bool;
+    reserved_idx: u64;
+    has_selected: bool;
+    selected: u64;
+    has_count: bool;
+    count: u64;
+    has_addresses: bool;
+    addr_count: u64;
+    addr0: u64;
+    addr1: u64;
+    has_index: bool;
+    index: u64;
+    has_sum: bool;
+    sum: u64;
+    is_rsdp_extended: bool;
+}
+
+data Scratch {
+    jbuf: OutBuf;
+    obuf: OutBuf;
+    rbuf: OutBuf;
+    v1: BytesBuf;
+    v2: BytesBuf;
+    base: BytesBuf;
+    cur: BytesBuf;
+    case_count: u64;
+}
+
+// ---------------------------------------------------------------------------
+// OutBuf & basic helpers
+// ---------------------------------------------------------------------------
+
+machine clamp_u64(v: u64, lim: u64) -> u64
+ensures result <= lim
+reaches none {
+    transition v <= lim { true -> v, false -> lim }
+}
+
+machine ob_reset(b: @mutable OutBuf) reaches none {
+    b.len = 0;
+    b.overflow = false;
+}
+
+machine ob_push_byte(b: @mutable OutBuf, c: u8) reaches none {
+    let cur: u64 = b.len;
+    transition cur < OUT_CAP {
+        true -> put(b, cur, c),
+        false -> ov(b)
+    }
+    machine put(b: @mutable OutBuf, cur: u64, c: u8) requires cur < OUT_CAP {
+        b.bytes[cur] = c;
+        b.len = cur + 1;
+    }
+    machine ov(b: @mutable OutBuf) { b.overflow = true; }
+}
+
+machine ob_push(b: @mutable OutBuf, s: @[u8]) reaches none terminates? {
+    let cur: u64 = b.len;
+    let n: u64 = s.length;
+    transition cur <= OUT_CAP && n <= OUT_CAP - cur {
+        true -> step(b, s, cur, 0, n),
+        false -> ov(b)
+    }
+    machine step(b: @mutable OutBuf, s: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= OUT_CAP && i <= n && n <= s.length && n <= OUT_CAP - dst
+    terminates? {
+        transition i < n {
+            true -> one(b, s, dst, i, n),
+            false -> fin(b, dst + n)
+        }
+    }
+    machine one(b: @mutable OutBuf, s: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= OUT_CAP && i < n && n <= s.length && n <= OUT_CAP - dst
+    terminates? {
+        b.bytes[dst + i] = s[i];
+        step(b, s, dst, i + 1, n);
+    }
+    machine fin(b: @mutable OutBuf, nl: u64) { b.len = nl; }
+    machine ov(b: @mutable OutBuf) { b.overflow = true; }
+}
+
+machine ob_push_u64(b: @mutable OutBuf, v: u64) reaches none terminates? {
+    mutable d: [u8; 24];
+    let n: u64 = fmt(@mutable d, v);
+    emit(b, @d, n);
+    machine fmt(d: @mutable [u8; 24], val: u64) -> u64 ensures result <= 24 terminates? {
+        transition val == 0 {
+            true -> zero(d),
+            false -> dig(d, val, 0)
+        }
+    }
+    machine zero(d: @mutable [u8; 24]) -> u64 ensures result <= 24 {
+        d[0] = 48u8;
+        1
+    }
+    machine dig(d: @mutable [u8; 24], val: u64, n: u64) -> u64
+    requires n <= 24
+    ensures result <= 24
+    terminates? {
+        transition val > 0 && n < 24 {
+            true -> put(d, val, n),
+            false -> n
+        }
+    }
+    machine put(d: @mutable [u8; 24], val: u64, n: u64) -> u64
+    requires n < 24
+    ensures result <= 24
+    terminates? {
+        d[n] = (48u64 + (val % 10u64)) as u8;
+        dig(d, val / 10u64, n + 1)
+    }
+    machine emit(b: @mutable OutBuf, d: @[u8; 24], n: u64)
+    requires n <= 24
+    terminates? {
+        transition n > 0 {
+            true -> step(b, d, n - 1),
+            false -> {}
+        }
+    }
+    machine step(b: @mutable OutBuf, d: @[u8; 24], idx: u64)
+    requires idx < 24
+    terminates? {
+        ob_push_byte(b, d[idx]);
+        emit(b, d, idx);
+    }
+}
+
+machine hex_nibble(v: u8) -> u8
+requires v < 16u8
+reaches none {
+    transition v < 10u8 {
+        true -> (48u8 + v),
+        false -> (87u8 + v)
+    }
+}
+
+machine ob_push_hex(b: @mutable OutBuf, data: @BytesBuf) reaches none terminates? {
+    let n: u64 = clamp_u64(data.len, DATA_CAP);
+    step(b, data, 0, n)
+    machine step(b: @mutable OutBuf, data: @BytesBuf, i: u64, n: u64)
+    requires i <= n && n <= DATA_CAP
+    terminates? {
+        transition i < n {
+            true -> one(b, data, i, n),
+            false -> {}
+        }
+    }
+    machine one(b: @mutable OutBuf, data: @BytesBuf, i: u64, n: u64)
+    requires i < n && n <= DATA_CAP
+    terminates? {
+        let v: u8 = data.bytes[i];
+        ob_push_byte(b, hex_nibble((v >> 4u8) & 15u8));
+        ob_push_byte(b, hex_nibble(v & 15u8));
+        step(b, data, i + 1, n);
+    }
+}
+
+machine ob_push_bool(b: @mutable OutBuf, v: bool) reaches none terminates? {
+    match v {
+        true -> { ob_push(b, "true"); },
+        false -> { ob_push(b, "false"); }
+    };
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool reaches none terminates? {
+    transition a.length == b.length {
+        true -> step(a, b, 0),
+        false -> false
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i <= a.length
+    terminates? {
+        transition i < a.length {
+            true -> cmp(a, b, i),
+            false -> true
+        }
+    }
+    machine cmp(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> step(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BytesBuf builders (RSDP / SDT / checksum fixups)
+// ---------------------------------------------------------------------------
+
+machine bb_zero(b: @mutable BytesBuf, n: u64)
+requires n <= DATA_CAP
+reaches none terminates? {
+    b.len = n;
+    step(b, 0, n)
+    machine step(b: @mutable BytesBuf, i: u64, n: u64)
+    requires i <= n && n <= DATA_CAP
+    terminates? {
+        transition i < n {
+            true -> put(b, i, n),
+            false -> {}
+        }
+    }
+    machine put(b: @mutable BytesBuf, i: u64, n: u64)
+    requires i < n && n <= DATA_CAP
+    terminates? {
+        b.bytes[i] = 0u8;
+        step(b, i + 1, n);
+    }
+}
+
+machine bb_copy(dst: @mutable BytesBuf, src: @BytesBuf) reaches none terminates? {
+    let n: u64 = clamp_u64(src.len, DATA_CAP);
+    dst.len = n;
+    step(dst, src, 0, n)
+    machine step(dst: @mutable BytesBuf, src: @BytesBuf, i: u64, n: u64)
+    requires i <= n && n <= DATA_CAP
+    terminates? {
+        transition i < n {
+            true -> one(dst, src, i, n),
+            false -> {}
+        }
+    }
+    machine one(dst: @mutable BytesBuf, src: @BytesBuf, i: u64, n: u64)
+    requires i < n && n <= DATA_CAP
+    terminates? {
+        dst.bytes[i] = src.bytes[i];
+        step(dst, src, i + 1, n);
+    }
+}
+
+machine bb_put_slice(b: @mutable BytesBuf, off: u64, s: @[u8]) reaches none terminates? {
+    let n: u64 = s.length;
+    transition off <= DATA_CAP && n <= DATA_CAP - off {
+        true -> step(b, off, s, 0, n),
+        false -> {}
+    }
+    machine step(b: @mutable BytesBuf, off: u64, s: @[u8], i: u64, n: u64)
+    requires off <= DATA_CAP && i <= n && n <= s.length && n <= DATA_CAP - off
+    terminates? {
+        transition i < n {
+            true -> one(b, off, s, i, n),
+            false -> {}
+        }
+    }
+    machine one(b: @mutable BytesBuf, off: u64, s: @[u8], i: u64, n: u64)
+    requires off <= DATA_CAP && i < n && n <= s.length && n <= DATA_CAP - off
+    terminates? {
+        b.bytes[off + i] = s[i];
+        step(b, off, s, i + 1, n);
+    }
+}
+
+machine bb_append_slice(b: @mutable BytesBuf, s: @[u8]) reaches none terminates? {
+    let cur: u64 = clamp_u64(b.len, DATA_CAP);
+    let n: u64 = s.length;
+    transition n <= DATA_CAP - cur {
+        true -> do_app(b, cur, s, n),
+        false -> {}
+    }
+    machine do_app(b: @mutable BytesBuf, cur: u64, s: @[u8], n: u64)
+    requires cur <= DATA_CAP && n <= DATA_CAP - cur && n == s.length
+    terminates? {
+        bb_put_slice(b, cur, s);
+        b.len = cur + n;
+    }
+}
+
+machine bb_put_u32le(b: @mutable BytesBuf, off: u64, v: u64)
+requires off <= DATA_CAP - 4
+reaches none {
+    b.bytes[off] = (v & 255u64) as u8;
+    b.bytes[off + 1] = ((v >> 8u64) & 255u64) as u8;
+    b.bytes[off + 2] = ((v >> 16u64) & 255u64) as u8;
+    b.bytes[off + 3] = ((v >> 24u64) & 255u64) as u8;
+}
+
+machine bb_put_u64le(b: @mutable BytesBuf, off: u64, v: u64)
+requires off <= DATA_CAP - 8
+reaches none {
+    b.bytes[off] = (v & 255u64) as u8;
+    b.bytes[off + 1] = ((v >> 8u64) & 255u64) as u8;
+    b.bytes[off + 2] = ((v >> 16u64) & 255u64) as u8;
+    b.bytes[off + 3] = ((v >> 24u64) & 255u64) as u8;
+    b.bytes[off + 4] = ((v >> 32u64) & 255u64) as u8;
+    b.bytes[off + 5] = ((v >> 40u64) & 255u64) as u8;
+    b.bytes[off + 6] = ((v >> 48u64) & 255u64) as u8;
+    b.bytes[off + 7] = ((v >> 56u64) & 255u64) as u8;
+}
+
+machine bb_sum(b: @BytesBuf, limit: u64) -> u8
+requires limit <= DATA_CAP
+reaches none terminates? {
+    step(b, 0, limit, 0u8)
+    machine step(b: @BytesBuf, i: u64, lim: u64, acc: u8) -> u8
+    requires i <= lim && lim <= DATA_CAP
+    terminates? {
+        transition i < lim {
+            true -> step(b, i + 1, lim, acc +% b.bytes[i]),
+            false -> acc
+        }
+    }
+}
+
+machine bb_fix(b: @mutable BytesBuf, offset: u64, length: u64)
+requires offset < DATA_CAP && length <= DATA_CAP
+reaches none terminates? {
+    b.bytes[offset] = 0u8;
+    let s: u8 = step(b, 0, length, 0u8);
+    b.bytes[offset] = 0u8 -% s;
+    machine step(b: @mutable BytesBuf, i: u64, lim: u64, acc: u8) -> u8
+    requires i <= lim && lim <= DATA_CAP
+    terminates? {
+        transition i < lim {
+            true -> adv(b, i, lim, acc),
+            false -> acc
+        }
+    }
+    machine adv(b: @mutable BytesBuf, i: u64, lim: u64, acc: u8) -> u8
+    requires i < lim && lim <= DATA_CAP
+    terminates? {
+        let v: u8 = b.bytes[i];
+        step(b, i + 1, lim, acc +% v)
+    }
+}
+
+machine build_rsdp(b: @mutable BytesBuf, rev: u8, length: u64)
+requires length >= 20 && length <= DATA_CAP
+reaches none terminates? {
+    bb_zero(b, length);
+    bb_put_slice(b, 0, "RSD PTR ");
+    bb_put_slice(b, 9, "CATOS ");
+    b.bytes[15] = rev;
+    bb_put_u32le(b, 16, 0x81234567u64);
+    match rev != 0u8 && length >= 36 {
+        true -> {
+            bb_put_u32le(b, 20, length);
+            bb_put_u64le(b, 24, 0xfedcba9876543210u64);
+        },
+        false -> {}
+    };
+    bb_fix(b, 8, 20);
+    match rev != 0u8 && length >= 36 {
+        true -> { bb_fix(b, 32, length); },
+        false -> {}
+    };
+}
+
+machine build_sdt_header(b: @mutable BytesBuf, sig: @[u8], total_len: u64, rev: u8)
+requires total_len >= 36 && total_len <= DATA_CAP
+reaches none terminates? {
+    bb_zero(b, total_len);
+    bb_put_slice(b, 0, sig);
+    bb_put_u32le(b, 4, total_len);
+    b.bytes[8] = rev;
+    bb_put_slice(b, 10, "CATOS ");
+    bb_put_slice(b, 16, "ORIGINAL");
+    bb_put_u32le(b, 24, 0x12345678u64);
+    bb_put_slice(b, 28, "CATL");
+    bb_put_u32le(b, 32, 0x87654321u64);
+    bb_fix(b, 9, total_len);
+}
+
+// ---------------------------------------------------------------------------
+// Emit one case into both jbuf (header-cases.json) and obuf (main.omg)
+// ---------------------------------------------------------------------------
+
+machine emit_j_u64(b: @mutable OutBuf, key: @[u8], val: u64) reaches none terminates? {
+    ob_push(b, ",\n      \"");
+    ob_push(b, key);
+    ob_push(b, "\": ");
+    ob_push_u64(b, val);
+}
+
+machine emit_j_opt_u64(b: @mutable OutBuf, key: @[u8], st: u64, val: u64) reaches none terminates? {
+    match st {
+        1u64 -> {
+            ob_push(b, ",\n      \"");
+            ob_push(b, key);
+            ob_push(b, "\": null");
+        },
+        2u64 -> { emit_j_u64(b, key, val); },
+        _ -> {}
+    };
+}
+
+machine emit_case_json(jb: @mutable OutBuf, cur: @BytesBuf, case_count: u64, name: @[u8], m: CaseMeta) reaches none terminates? {
+    match case_count > 0 {
+        true -> { ob_push(jb, ",\n"); },
+        false -> {}
+    };
+    let kind_s: @[u8] = match m.kind {
+        0u64 -> "rsdp",
+        1u64 -> "sdt",
+        2u64 -> "root",
+        3u64 -> "entry",
+        _ -> "checksum"
+    };
+    ob_push(jb, "    {\n      \"name\": \"");
+    ob_push(jb, name);
+    ob_push(jb, "\",\n      \"kind\": \"");
+    ob_push(jb, kind_s);
+    ob_push(jb, "\",\n      \"bytes\": \"");
+    ob_push_hex(jb, cur);
+    ob_push(jb, "\",\n      \"length\": ");
+    ob_push_u64(jb, m.length);
+    ob_push(jb, ",\n      \"error\": ");
+    ob_push_u64(jb, m.error);
+
+    match m.has_address && m.kind == KIND_RSDP { true -> { emit_j_u64(jb, "address", m.address); }, false -> {} };
+    match m.has_revision && m.kind == KIND_RSDP { true -> { emit_j_u64(jb, "revision", m.revision); }, false -> {} };
+    match m.has_declared { true -> { emit_j_u64(jb, "declared", m.declared); }, false -> {} };
+    match m.has_revision && m.kind == KIND_SDT { true -> { emit_j_u64(jb, "revision", m.revision); }, false -> {} };
+    match m.has_xsdt_u64 { true -> { emit_j_u64(jb, "xsdt", m.xsdt_u64); }, false -> {} };
+    match m.has_xsdt_bool {
+        true -> {
+            ob_push(jb, ",\n      \"xsdt\": ");
+            ob_push_bool(jb, m.xsdt_bool);
+        },
+        false -> {}
+    };
+    emit_j_opt_u64(jb, "raw_oem", m.raw_oem_state, m.raw_oem);
+    emit_j_opt_u64(jb, "raw_table", m.raw_table_state, m.raw_table);
+    match m.has_reserved_idx { true -> { emit_j_u64(jb, "reserved_index", m.reserved_idx); }, false -> {} };
+    match m.has_selected { true -> { emit_j_u64(jb, "selected", m.selected); }, false -> {} };
+    match m.has_count { true -> { emit_j_u64(jb, "count", m.count); }, false -> {} };
+    match m.has_addresses {
+        true -> {
+            match m.addr_count == 0 {
+                true -> { ob_push(jb, ",\n      \"addresses\": []"); },
+                false -> {
+                    ob_push(jb, ",\n      \"addresses\": [\n        ");
+                    ob_push_u64(jb, m.addr0);
+                    ob_push(jb, ",\n        ");
+                    ob_push_u64(jb, m.addr1);
+                    ob_push(jb, "\n      ]");
+                }
+            };
+        },
+        false -> {}
+    };
+    match m.has_index { true -> { emit_j_u64(jb, "index", m.index); }, false -> {} };
+    match m.has_address && m.kind == KIND_ENTRY { true -> { emit_j_u64(jb, "address", m.address); }, false -> {} };
+    match m.has_sum { true -> { emit_j_u64(jb, "sum", m.sum); }, false -> {} };
+    ob_push(jb, "\n    }");
+}
+
+machine emit_nonzero_inputs(ob: @mutable OutBuf, data: @BytesBuf) reaches none terminates? {
+    let n: u64 = clamp_u64(data.len, DATA_CAP);
+    step(ob, data, 0, n)
+    machine step(ob: @mutable OutBuf, data: @BytesBuf, i: u64, n: u64)
+    requires i <= n && n <= DATA_CAP
+    terminates? {
+        transition i < n {
+            true -> one(ob, data, i, n),
+            false -> {}
+        }
+    }
+    machine one(ob: @mutable OutBuf, data: @BytesBuf, i: u64, n: u64)
+    requires i < n && n <= DATA_CAP
+    terminates? {
+        let v: u8 = data.bytes[i];
+        match v != 0u8 {
+            true -> {
+                ob_push(ob, "    input[");
+                ob_push_u64(ob, i);
+                ob_push(ob, "] = ");
+                ob_push_u64(ob, v as u64);
+                ob_push(ob, ";\n");
+            },
+            false -> {}
+        };
+        step(ob, data, i + 1, n);
+    }
+}
+
+machine emit_case_omega(ob: @mutable OutBuf, cur: @BytesBuf, name: @[u8], m: CaseMeta) reaches none terminates? {
+    ob_push(ob, "machine test_");
+    ob_push(ob, name);
+    ob_push(ob, "() -> bool {\n    let mut input: [u8; 4096];\n");
+    emit_nonzero_inputs(ob, cur);
+
+    // Primary call
+    match m.kind {
+        0u64 -> {
+            ob_push(ob, "    let result: |headers|::RsdpResult = |parser|::parse_rsdp(&input, ");
+            ob_push_u64(ob, m.length);
+            ob_push(ob, ");\n");
+        },
+        1u64 -> {
+            ob_push(ob, "    let result: |headers|::SdtResult = |parser|::parse_sdt(&input, ");
+            ob_push_u64(ob, m.length);
+            ob_push(ob, ", |headers|::SIGNATURE_RSDT);\n");
+        },
+        2u64 -> {
+            ob_push(ob, "    let result: |headers|::RootResult = |parser|::parse_root(&input, ");
+            ob_push_u64(ob, m.length);
+            ob_push(ob, ", ");
+            ob_push_bool(ob, m.xsdt_bool);
+            ob_push(ob, ");\n");
+        },
+        3u64 -> {
+            ob_push(ob, "    let result: |headers|::EntryResult = |parser|::root_entry(&input, ");
+            ob_push_u64(ob, m.length);
+            ob_push(ob, ", ");
+            ob_push_bool(ob, m.xsdt_bool);
+            ob_push(ob, ", ");
+            ob_push_u64(ob, m.index);
+            ob_push(ob, ");\n");
+        },
+        _ -> {
+            ob_push(ob, "    let result: |headers|::ChecksumResult = |bytes|::checksum(&input, ");
+            ob_push_u64(ob, m.length);
+            ob_push(ob, ");\n");
+        }
+    };
+
+    // Extra bindings before checks
+    match m.error == 0 && m.kind == KIND_ROOT {
+        true -> {
+            match m.addr_count == 2 {
+                true -> {
+                    ob_push(ob, "    let entry0: |headers|::EntryResult = |parser|::root_entry(&input, ");
+                    ob_push_u64(ob, m.length);
+                    ob_push(ob, ", ");
+                    ob_push_bool(ob, m.xsdt_bool);
+                    ob_push(ob, ", 0);\n");
+                    ob_push(ob, "    let entry1: |headers|::EntryResult = |parser|::root_entry(&input, ");
+                    ob_push_u64(ob, m.length);
+                    ob_push(ob, ", ");
+                    ob_push_bool(ob, m.xsdt_bool);
+                    ob_push(ob, ", 1);\n");
+                },
+                false -> {}
+            };
+            ob_push(ob, "    let end: |headers|::EntryResult = |parser|::root_entry(&input, ");
+            ob_push_u64(ob, m.length);
+            ob_push(ob, ", ");
+            ob_push_bool(ob, m.xsdt_bool);
+            ob_push(ob, ", ");
+            ob_push_u64(ob, m.count);
+            ob_push(ob, ");\n");
+            ob_push(ob, "    let huge: |headers|::EntryResult = |parser|::root_entry(&input, ");
+            ob_push_u64(ob, m.length);
+            ob_push(ob, ", ");
+            ob_push_bool(ob, m.xsdt_bool);
+            ob_push(ob, ", 18446744073709551615);\n");
+        },
+        false -> {}
+    };
+    match (m.error == 0 && m.kind == KIND_RSDP && m.has_selected) || (m.error != 0 && m.kind == KIND_RSDP) {
+        true -> {
+            ob_push(ob, "    let selected: |headers|::RootPointer = |parser|::select_root(result, false);\n");
+        },
+        false -> {}
+    };
+    match m.error == 0 && m.is_rsdp_extended {
+        true -> {
+            ob_push(ob, "    let preferred: |headers|::RootPointer = |parser|::select_root(result, false);\n");
+            ob_push(ob, "    let fallback: |headers|::RootPointer = |parser|::select_root(result, true);\n");
+        },
+        false -> {}
+    };
+
+    // Checks
+    ob_push(ob, "    result.error == ");
+    ob_push_u64(ob, m.error);
+
+    match m.error == 0 {
+        true -> {
+            match m.has_address && (m.kind == KIND_RSDP || m.kind == KIND_SDT) {
+                true -> {
+                    ob_push(ob, " &&\n    result.value.rsdt_address == ");
+                    ob_push_u64(ob, m.address);
+                },
+                false -> {}
+            };
+            match m.has_declared && (m.kind == KIND_RSDP || m.kind == KIND_SDT) {
+                true -> {
+                    ob_push(ob, " &&\n    result.value.length == ");
+                    ob_push_u64(ob, m.declared);
+                },
+                false -> {}
+            };
+            match m.has_revision && (m.kind == KIND_RSDP || m.kind == KIND_SDT) {
+                true -> {
+                    ob_push(ob, " &&\n    result.value.revision == ");
+                    ob_push_u64(ob, m.revision);
+                },
+                false -> {}
+            };
+            match m.kind == KIND_RSDP && m.has_xsdt_u64 {
+                true -> {
+                    ob_push(ob, " &&\n    result.value.xsdt_address == ");
+                    ob_push_u64(ob, m.xsdt_u64);
+                },
+                false -> {}
+            };
+            match m.kind == KIND_RSDP && m.has_reserved_idx {
+                true -> {
+                    ob_push(ob, " &&\n    result.value.reserved[");
+                    ob_push_u64(ob, m.reserved_idx);
+                    ob_push(ob, "] == 1");
+                },
+                false -> {}
+            };
+            match m.raw_oem_state == OPT_VAL {
+                true -> {
+                    ob_push(ob, " &&\n    result.value.oem_id[0] == ");
+                    ob_push_u64(ob, m.raw_oem);
+                },
+                false -> {}
+            };
+            match m.raw_table_state == OPT_VAL {
+                true -> {
+                    ob_push(ob, " &&\n    result.value.oem_table_id[0] == ");
+                    ob_push_u64(ob, m.raw_table);
+                },
+                false -> {}
+            };
+            match m.kind == KIND_SDT {
+                true -> {
+                    ob_push(ob, " &&\n    result.value.oem_revision == 0x12345678 &&\n    result.value.creator_id == 0x4c544143 &&\n    result.value.creator_revision == 0x87654321");
+                },
+                false -> {}
+            };
+            match m.kind == KIND_ROOT {
+                true -> {
+                    ob_push(ob, " &&\n    result.entry_count == ");
+                    ob_push_u64(ob, m.count);
+                    ob_push(ob, " &&\n    result.entry_size == ");
+                    let esz: u64 = match m.xsdt_bool { true -> 8u64, false -> 4u64 };
+                    ob_push_u64(ob, esz);
+                    match m.addr_count == 2 {
+                        true -> {
+                            ob_push(ob, " &&\n    entry0.error == 0 &&\n    entry0.address == ");
+                            ob_push_u64(ob, m.addr0);
+                            ob_push(ob, " &&\n    entry1.error == 0 &&\n    entry1.address == ");
+                            ob_push_u64(ob, m.addr1);
+                        },
+                        false -> {}
+                    };
+                    ob_push(ob, " &&\n    end.error == 10 &&\n    huge.error == 10");
+                },
+                false -> {}
+            };
+            match m.kind == KIND_ENTRY {
+                true -> {
+                    ob_push(ob, " &&\n    result.address == ");
+                    ob_push_u64(ob, m.address);
+                },
+                false -> {}
+            };
+            match m.kind == KIND_RSDP && m.has_selected {
+                true -> {
+                    ob_push(ob, " &&\n    selected.address == ");
+                    ob_push_u64(ob, m.selected);
+                    ob_push(ob, " &&\n    selected.available == ");
+                    ob_push_bool(ob, m.selected != 0);
+                    ob_push(ob, " &&\n    selected.entry_size == 4");
+                },
+                false -> {}
+            };
+            match m.kind == KIND_CHECKSUM {
+                true -> {
+                    ob_push(ob, " &&\n    result.sum == ");
+                    ob_push_u64(ob, m.sum);
+                },
+                false -> {}
+            };
+            match m.is_rsdp_extended {
+                true -> {
+                    ob_push(ob, " &&\n    preferred.available &&\n    preferred.address == 0xfedcba9876543210 &&\n    preferred.entry_size == 8 &&\n    fallback.available &&\n    fallback.address == 0x81234567 &&\n    fallback.entry_size == 4");
+                },
+                false -> {}
+            };
+        },
+        false -> {
+            match m.kind == KIND_RSDP {
+                true -> {
+                    ob_push(ob, " &&\n    !selected.available &&\n    selected.address == 0");
+                },
+                false -> {}
+            };
+        }
+    };
+    ob_push(ob, "\n }\n");
+}
+
+machine add_case(sc: @mutable Scratch, name: @[u8], m: CaseMeta) reaches none terminates? {
+    emit_case_json(@mutable sc.jbuf, @sc.cur, sc.case_count, name, m);
+    emit_case_omega(@mutable sc.obuf, @sc.cur, name, m);
+    sc.case_count = sc.case_count +% 1;
+}
+
+machine blank_meta(kind: u64, length: u64, error: u64) -> CaseMeta reaches none {
+    CaseMeta {
+        kind: kind, length: length, error: error,
+        has_address: false, address: 0,
+        has_revision: false, revision: 0,
+        has_declared: false, declared: 0,
+        has_xsdt_u64: false, xsdt_u64: 0,
+        has_xsdt_bool: false, xsdt_bool: false,
+        raw_oem_state: OPT_ABSENT, raw_oem: 0,
+        raw_table_state: OPT_ABSENT, raw_table: 0,
+        has_reserved_idx: false, reserved_idx: 0,
+        has_selected: false, selected: 0,
+        has_count: false, count: 0,
+        has_addresses: false, addr_count: 0, addr0: 0, addr1: 0,
+        has_index: false, index: 0,
+        has_sum: false, sum: 0,
+        is_rsdp_extended: false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Generate all 65 original ACPI header cases
+// ---------------------------------------------------------------------------
+
+machine emit_rsdp_cases(sc: @mutable Scratch) reaches none terminates? {
+    build_rsdp(@mutable sc.v1, 0u8, 20);
+    build_rsdp(@mutable sc.v2, 2u8, 36);
+
+    // 1. rsdp_legacy
+    bb_copy(@mutable sc.cur, @sc.v1);
+    mutable m: CaseMeta = blank_meta(KIND_RSDP, 20, 0);
+    m.has_address = true; m.address = 0x81234567u64;
+    m.has_revision = true; m.revision = 0;
+    m.has_declared = true; m.declared = 20;
+    add_case(sc, "rsdp_legacy", m);
+
+    // 2. rsdp_extended
+    bb_copy(@mutable sc.cur, @sc.v2);
+    m = blank_meta(KIND_RSDP, 36, 0);
+    m.has_address = true; m.address = 0x81234567u64;
+    m.has_revision = true; m.revision = 2;
+    m.has_declared = true; m.declared = 36;
+    m.has_xsdt_u64 = true; m.xsdt_u64 = 0xfedcba9876543210u64;
+    m.is_rsdp_extended = true;
+    add_case(sc, "rsdp_extended", m);
+
+    // 3. rsdp_trailing_ignored
+    bb_copy(@mutable sc.cur, @sc.v1);
+    bb_append_slice(@mutable sc.cur, "not part of legacy");
+    m = blank_meta(KIND_RSDP, sc.cur.len, 0);
+    m.has_declared = true; m.declared = 20;
+    add_case(sc, "rsdp_trailing_ignored", m);
+
+    // 4. rsdp_empty
+    bb_zero(@mutable sc.cur, 0);
+    add_case(sc, "rsdp_empty", blank_meta(KIND_RSDP, 0, 2));
+
+    // 5. rsdp_short
+    bb_copy(@mutable sc.cur, @sc.v1);
+    add_case(sc, "rsdp_short", blank_meta(KIND_RSDP, 19, 2));
+
+    // 6. rsdp_capacity
+    bb_copy(@mutable sc.cur, @sc.v2);
+    add_case(sc, "rsdp_capacity", blank_meta(KIND_RSDP, 4097, 1));
+
+    // 7. rsdp_short_extended
+    bb_copy(@mutable sc.cur, @sc.v2);
+    add_case(sc, "rsdp_short_extended", blank_meta(KIND_RSDP, 35, 2));
+
+    // 8. rsdp_signature
+    bb_copy(@mutable sc.cur, @sc.v2);
+    sc.cur.bytes[0] = 0u8;
+    add_case(sc, "rsdp_signature", blank_meta(KIND_RSDP, 36, 3));
+
+    // 9-11. rsdp_revision_{1,3,255}
+    emit_rsdp_rev(sc, "rsdp_revision_1", 1u8);
+    emit_rsdp_rev(sc, "rsdp_revision_3", 3u8);
+    emit_rsdp_rev(sc, "rsdp_revision_255", 255u8);
+
+    // 12. rsdp_oem_bytes
+    bb_copy(@mutable sc.cur, @sc.v2);
+    sc.cur.bytes[9] = 128u8;
+    bb_fix(@mutable sc.cur, 8, 20);
+    bb_fix(@mutable sc.cur, 32, 36);
+    m = blank_meta(KIND_RSDP, 36, 0);
+    m.raw_oem_state = OPT_VAL; m.raw_oem = 128;
+    add_case(sc, "rsdp_oem_bytes", m);
+
+    // 13-14. rsdp_legacy_checksum & rsdp_compensated_legacy_checksum
+    bb_copy(@mutable sc.cur, @sc.v2);
+    sc.cur.bytes[8] = sc.cur.bytes[8] +% 1u8;
+    add_case(sc, "rsdp_legacy_checksum", blank_meta(KIND_RSDP, 36, 6));
+    bb_fix(@mutable sc.cur, 32, 36);
+    add_case(sc, "rsdp_compensated_legacy_checksum", blank_meta(KIND_RSDP, 36, 6));
+
+    // 15. rsdp_extended_checksum
+    bb_copy(@mutable sc.cur, @sc.v2);
+    sc.cur.bytes[32] = sc.cur.bytes[32] +% 1u8;
+    add_case(sc, "rsdp_extended_checksum", blank_meta(KIND_RSDP, 36, 6));
+
+    // 16-20. rsdp_declared_{0,20,35,truncated,max}
+    emit_rsdp_decl(sc, "rsdp_declared_0", 0u64, 5);
+    emit_rsdp_decl(sc, "rsdp_declared_20", 20u64, 5);
+    emit_rsdp_decl(sc, "rsdp_declared_35", 35u64, 5);
+    emit_rsdp_decl(sc, "rsdp_declared_truncated", 37u64, 2);
+    emit_rsdp_decl(sc, "rsdp_declared_max", 0xffffffffu64, 2);
+
+    // 21-22. rsdp_extension & rsdp_extension_checksum
+    build_rsdp(@mutable sc.cur, 2u8, 40);
+    bb_put_slice(@mutable sc.cur, 36, "tail");
+    bb_fix(@mutable sc.cur, 32, 40);
+    m = blank_meta(KIND_RSDP, 40, 0);
+    m.has_declared = true; m.declared = 40;
+    add_case(sc, "rsdp_extension", m);
+    sc.cur.bytes[39] = sc.cur.bytes[39] ^ 1u8;
+    add_case(sc, "rsdp_extension_checksum", blank_meta(KIND_RSDP, 40, 6));
+
+    // 23-25. rsdp_reserved_{33,34,35}
+    emit_rsdp_res(sc, "rsdp_reserved_33", 33);
+    emit_rsdp_res(sc, "rsdp_reserved_34", 34);
+    emit_rsdp_res(sc, "rsdp_reserved_35", 35);
+
+    // 26. rsdp_capacity_exact
+    build_rsdp(@mutable sc.cur, 2u8, 4096);
+    sc.cur.bytes[4095] = 255u8;
+    bb_fix(@mutable sc.cur, 32, 4096);
+    m = blank_meta(KIND_RSDP, 4096, 0);
+    m.has_declared = true; m.declared = 4096;
+    add_case(sc, "rsdp_capacity_exact", m);
+
+    // 27-28. rsdp_zero_xsdt & rsdp_no_root
+    bb_copy(@mutable sc.cur, @sc.v2);
+    bb_put_u64le(@mutable sc.cur, 24, 0u64);
+    bb_fix(@mutable sc.cur, 32, 36);
+    m = blank_meta(KIND_RSDP, 36, 0);
+    m.has_xsdt_u64 = true; m.xsdt_u64 = 0;
+    m.has_selected = true; m.selected = 0x81234567u64;
+    add_case(sc, "rsdp_zero_xsdt", m);
+
+    bb_put_u32le(@mutable sc.cur, 16, 0u64);
+    bb_fix(@mutable sc.cur, 8, 20);
+    bb_fix(@mutable sc.cur, 32, 36);
+    m = blank_meta(KIND_RSDP, 36, 0);
+    m.has_xsdt_u64 = true; m.xsdt_u64 = 0;
+    m.has_selected = true; m.selected = 0;
+    add_case(sc, "rsdp_no_root", m);
+
+    machine emit_rsdp_rev(sc: @mutable Scratch, name: @[u8], rev: u8) terminates? {
+        bb_copy(@mutable sc.cur, @sc.v2);
+        sc.cur.bytes[15] = rev;
+        bb_fix(@mutable sc.cur, 8, 20);
+        bb_fix(@mutable sc.cur, 32, 36);
+        add_case(sc, name, blank_meta(KIND_RSDP, 36, 4));
+    }
+    machine emit_rsdp_decl(sc: @mutable Scratch, name: @[u8], decl: u64, err: u64) terminates? {
+        bb_copy(@mutable sc.cur, @sc.v2);
+        bb_put_u32le(@mutable sc.cur, 20, decl);
+        bb_fix(@mutable sc.cur, 32, 36);
+        add_case(sc, name, blank_meta(KIND_RSDP, 36, err));
+    }
+    machine emit_rsdp_res(sc: @mutable Scratch, name: @[u8], idx: u64)
+    requires idx >= 33 && idx <= 35
+    terminates? {
+        bb_copy(@mutable sc.cur, @sc.v2);
+        sc.cur.bytes[idx] = 1u8;
+        bb_fix(@mutable sc.cur, 32, 36);
+        mutable mm: CaseMeta = blank_meta(KIND_RSDP, 36, 0);
+        mm.has_reserved_idx = true; mm.reserved_idx = idx - 33;
+        add_case(sc, name, mm);
+    }
+}
+
+machine emit_sdt_and_root_cases(sc: @mutable Scratch) reaches none terminates? {
+    build_sdt_header(@mutable sc.base, "RSDT", 36, 1u8);
+
+    // 29. sdt_header
+    bb_copy(@mutable sc.cur, @sc.base);
+    mutable m: CaseMeta = blank_meta(KIND_SDT, 36, 0);
+    m.has_declared = true; m.declared = 36;
+    add_case(sc, "sdt_header", m);
+
+    // 30. sdt_trailing_ignored
+    bb_copy(@mutable sc.cur, @sc.base);
+    bb_append_slice(@mutable sc.cur, "extra");
+    m = blank_meta(KIND_SDT, 41, 0);
+    m.has_declared = true; m.declared = 36;
+    add_case(sc, "sdt_trailing_ignored", m);
+
+    // 31. sdt_empty
+    bb_zero(@mutable sc.cur, 0);
+    add_case(sc, "sdt_empty", blank_meta(KIND_SDT, 0, 2));
+
+    // 32. sdt_short
+    bb_copy(@mutable sc.cur, @sc.base);
+    add_case(sc, "sdt_short", blank_meta(KIND_SDT, 35, 2));
+
+    // 33. sdt_capacity
+    bb_copy(@mutable sc.cur, @sc.base);
+    add_case(sc, "sdt_capacity", blank_meta(KIND_SDT, 4097, 1));
+
+    // 34. sdt_wrong_signature
+    build_sdt_header(@mutable sc.cur, "XSDT", 36, 1u8);
+    add_case(sc, "sdt_wrong_signature", blank_meta(KIND_SDT, 36, 3));
+
+    // 35-38. sdt_declared_{0,35,37,4294967295}
+    emit_sdt_decl(sc, "sdt_declared_0", 0u64, 5);
+    emit_sdt_decl(sc, "sdt_declared_35", 35u64, 5);
+    emit_sdt_decl(sc, "sdt_declared_37", 37u64, 2);
+    emit_sdt_decl(sc, "sdt_declared_4294967295", 0xffffffffu64, 2);
+
+    // 39-40. sdt_oem_bytes_{10,16}
+    bb_copy(@mutable sc.cur, @sc.base);
+    sc.cur.bytes[10] = 128u8;
+    bb_fix(@mutable sc.cur, 9, 36);
+    m = blank_meta(KIND_SDT, 36, 0);
+    m.raw_oem_state = OPT_VAL; m.raw_oem = 128;
+    m.raw_table_state = OPT_NULL;
+    add_case(sc, "sdt_oem_bytes_10", m);
+
+    bb_copy(@mutable sc.cur, @sc.base);
+    sc.cur.bytes[16] = 128u8;
+    bb_fix(@mutable sc.cur, 9, 36);
+    m = blank_meta(KIND_SDT, 36, 0);
+    m.raw_oem_state = OPT_NULL;
+    m.raw_table_state = OPT_VAL; m.raw_table = 128;
+    add_case(sc, "sdt_oem_bytes_16", m);
+
+    // 41. sdt_checksum
+    bb_copy(@mutable sc.cur, @sc.base);
+    sc.cur.bytes[9] = sc.cur.bytes[9] +% 1u8;
+    add_case(sc, "sdt_checksum", blank_meta(KIND_SDT, 36, 6));
+
+    // 42. sdt_revision_preserved
+    build_sdt_header(@mutable sc.cur, "RSDT", 36, 255u8);
+    m = blank_meta(KIND_SDT, 36, 0);
+    m.has_declared = true; m.declared = 36;
+    m.has_revision = true; m.revision = 255;
+    add_case(sc, "sdt_revision_preserved", m);
+
+    // 43-52. rsdt / xsdt root suites
+    emit_root_suite(sc, false);
+    emit_root_suite(sc, true);
+
+    // 53. root_last_4 (RSDT, 1015 entries -> 36 + 4060 = 4096 bytes)
+    build_sdt_header(@mutable sc.cur, "RSDT", 4096, 1u8);
+    bb_put_u32le(@mutable sc.cur, 4092, 0xffffffffu64);
+    bb_fix(@mutable sc.cur, 9, 4096);
+    m = blank_meta(KIND_ENTRY, 4096, 0);
+    m.has_xsdt_bool = true; m.xsdt_bool = false;
+    m.has_index = true; m.index = 1014;
+    m.has_address = true; m.address = 0xffffffffu64;
+    add_case(sc, "root_last_4", m);
+
+    // 54. root_last_8 (XSDT, 507 entries -> 36 + 4056 = 4092 bytes)
+    build_sdt_header(@mutable sc.cur, "XSDT", 4092, 1u8);
+    bb_put_u64le(@mutable sc.cur, 4084, 0xfedcba9876543210u64);
+    bb_fix(@mutable sc.cur, 9, 4092);
+    m = blank_meta(KIND_ENTRY, 4092, 0);
+    m.has_xsdt_bool = true; m.xsdt_bool = true;
+    m.has_index = true; m.index = 506;
+    m.has_address = true; m.address = 0xfedcba9876543210u64;
+    add_case(sc, "root_last_8", m);
+
+    machine emit_sdt_decl(sc: @mutable Scratch, name: @[u8], decl: u64, err: u64) terminates? {
+        bb_copy(@mutable sc.cur, @sc.base);
+        bb_put_u32le(@mutable sc.cur, 4, decl);
+        bb_fix(@mutable sc.cur, 9, 36);
+        add_case(sc, name, blank_meta(KIND_SDT, 36, err));
+    }
+    machine emit_root_suite(sc: @mutable Scratch, xsdt: bool) terminates? {
+        let sig: @[u8] = match xsdt { true -> "XSDT", false -> "RSDT" };
+        let a0: u64 = 0x81234567u64;
+        let a1: u64 = match xsdt { true -> 0xfedcba9876543210u64, false -> 0xffffffffu64 };
+        let total: u64 = match xsdt { true -> 52u64, false -> 44u64 };
+        match xsdt {
+            true -> {
+                build_sdt_header(@mutable sc.cur, sig, 52, 1u8);
+                bb_put_u64le(@mutable sc.cur, 36, a0);
+                bb_put_u64le(@mutable sc.cur, 44, a1);
+                bb_fix(@mutable sc.cur, 9, 52);
+            },
+            false -> {
+                build_sdt_header(@mutable sc.cur, sig, 44, 1u8);
+                bb_put_u32le(@mutable sc.cur, 36, a0);
+                bb_put_u32le(@mutable sc.cur, 40, a1);
+                bb_fix(@mutable sc.cur, 9, 44);
+            }
+        };
+        mutable mm: CaseMeta = blank_meta(KIND_ROOT, total, 0);
+        mm.has_xsdt_bool = true; mm.xsdt_bool = xsdt;
+        mm.has_count = true; mm.count = 2;
+        mm.has_addresses = true; mm.addr_count = 2; mm.addr0 = a0; mm.addr1 = a1;
+        add_case(sc, match xsdt { true -> "xsdt_entries", false -> "rsdt_entries" }, mm);
+
+        build_sdt_header(@mutable sc.cur, sig, 36, 1u8);
+        mm = blank_meta(KIND_ROOT, 36, 0);
+        mm.has_xsdt_bool = true; mm.xsdt_bool = xsdt;
+        mm.has_count = true; mm.count = 0;
+        mm.has_addresses = true; mm.addr_count = 0;
+        add_case(sc, match xsdt { true -> "xsdt_empty", false -> "rsdt_empty" }, mm);
+
+        build_sdt_header(@mutable sc.cur, sig, 37, 1u8);
+        mm = blank_meta(KIND_ROOT, 37, 9);
+        mm.has_xsdt_bool = true; mm.xsdt_bool = xsdt;
+        add_case(sc, match xsdt { true -> "xsdt_partial", false -> "rsdt_partial" }, mm);
+
+        build_sdt_header(@mutable sc.cur, sig, 36, 2u8);
+        mm = blank_meta(KIND_ROOT, 36, 4);
+        mm.has_xsdt_bool = true; mm.xsdt_bool = xsdt;
+        add_case(sc, match xsdt { true -> "xsdt_revision", false -> "rsdt_revision" }, mm);
+
+        // checksum-mutated entries table
+        match xsdt {
+            true -> {
+                build_sdt_header(@mutable sc.cur, sig, 52, 1u8);
+                bb_put_u64le(@mutable sc.cur, 36, a0);
+                bb_put_u64le(@mutable sc.cur, 44, a1);
+                bb_fix(@mutable sc.cur, 9, 52);
+                sc.cur.bytes[51] = sc.cur.bytes[51] ^ 1u8;
+            },
+            false -> {
+                build_sdt_header(@mutable sc.cur, sig, 44, 1u8);
+                bb_put_u32le(@mutable sc.cur, 36, a0);
+                bb_put_u32le(@mutable sc.cur, 40, a1);
+                bb_fix(@mutable sc.cur, 9, 44);
+                sc.cur.bytes[43] = sc.cur.bytes[43] ^ 1u8;
+            }
+        };
+        mm = blank_meta(KIND_ROOT, total, 6);
+        mm.has_xsdt_bool = true; mm.xsdt_bool = xsdt;
+        add_case(sc, match xsdt { true -> "xsdt_checksum", false -> "rsdt_checksum" }, mm);
+    }
+}
+
+machine emit_checksum_cases(sc: @mutable Scratch) reaches none terminates? {
+    // 55-61. checksum_tail_{1..7}
+    emit_tail(sc, "checksum_tail_1", 9);
+    emit_tail(sc, "checksum_tail_2", 10);
+    emit_tail(sc, "checksum_tail_3", 11);
+    emit_tail(sc, "checksum_tail_4", 12);
+    emit_tail(sc, "checksum_tail_5", 13);
+    emit_tail(sc, "checksum_tail_6", 14);
+    emit_tail(sc, "checksum_tail_7", 15);
+
+    // 62. checksum_wrap (257 bytes of 255)
+    fill_const(@mutable sc.cur, 257, 255u8);
+    mutable m: CaseMeta = blank_meta(KIND_CHECKSUM, 257, 0);
+    m.has_sum = true; m.sum = 255;
+    add_case(sc, "checksum_wrap", m);
+
+    // 63. checksum_empty
+    bb_zero(@mutable sc.cur, 0);
+    m = blank_meta(KIND_CHECKSUM, 0, 0);
+    m.has_sum = true; m.sum = 0;
+    add_case(sc, "checksum_empty", m);
+
+    // 64. checksum_capacity
+    bb_zero(@mutable sc.cur, 0);
+    add_case(sc, "checksum_capacity", blank_meta(KIND_CHECKSUM, 4097, 1));
+
+    // 65. checksum_capacity_exact
+    bb_zero(@mutable sc.cur, 4096);
+    sc.cur.bytes[4095] = 255u8;
+    m = blank_meta(KIND_CHECKSUM, 4096, 0);
+    m.has_sum = true; m.sum = 255;
+    add_case(sc, "checksum_capacity_exact", m);
+
+    machine fill_const(b: @mutable BytesBuf, n: u64, v: u8)
+    requires n <= DATA_CAP terminates? {
+        b.len = n;
+        step(b, 0, n, v)
+        machine step(b: @mutable BytesBuf, i: u64, n: u64, v: u8)
+        requires i <= n && n <= DATA_CAP terminates? {
+            transition i < n {
+                true -> put(b, i, n, v),
+                false -> {}
+            }
+        }
+        machine put(b: @mutable BytesBuf, i: u64, n: u64, v: u8)
+        requires i < n && n <= DATA_CAP terminates? {
+            b.bytes[i] = v;
+            step(b, i + 1, n, v);
+        }
+    }
+    machine emit_tail(sc: @mutable Scratch, name: @[u8], count: u64)
+    requires count <= 20 terminates? {
+        sc.cur.len = count;
+        fill_seq(@mutable sc.cur, 0, count);
+        let s: u8 = bb_sum(@sc.cur, count);
+        mutable mm: CaseMeta = blank_meta(KIND_CHECKSUM, count, 0);
+        mm.has_sum = true; mm.sum = s as u64;
+        add_case(sc, name, mm);
+    }
+    machine fill_seq(b: @mutable BytesBuf, i: u64, n: u64)
+    requires i <= n && n <= 20 terminates? {
+        transition i < n {
+            true -> put_s(b, i, n),
+            false -> {}
+        }
+    }
+    machine put_s(b: @mutable BytesBuf, i: u64, n: u64)
+    requires i < n && n <= 20 terminates? {
+        b.bytes[i] = (i + 1) as u8;
+        fill_seq(b, i + 1, n);
+    }
+}
+
+machine generate_all_header_fixtures(sc: @mutable Scratch) reaches none terminates? {
+    ob_reset(@mutable sc.jbuf);
+    ob_reset(@mutable sc.obuf);
+    sc.case_count = 0;
+
+    ob_push(@mutable sc.jbuf, "{\n  \"format\": \"cathedral-acpi-header-cases-v1\",\n  \"provenance\": \"Original initialized synthetic ACPI6.6 test inputs; no captured firmware or upstream AML test input.\",\n  \"cases\": [\n");
+    ob_push(@mutable sc.obuf, "// SPDX-License-Identifier: MIT OR Apache-2.0\n// Generated original fixtures by header_fixtures.py; do not edit.\nuse {acpi}/headers.omg;\nuse {acpi}/parser.omg;\nuse {acpi}/bytes.omg;\n");
+
+    emit_rsdp_cases(sc);
+    emit_sdt_and_root_cases(sc);
+    emit_checksum_cases(sc);
+
+    ob_push(@mutable sc.jbuf, "\n  ]\n}\n");
+    ob_push(@mutable sc.obuf, "// Source-check every authored fixture; check.py evaluates bounded groups separately.\ndata Main {}\nmachine Main::main(&mut self) {}\n");
+}
+
+// ---------------------------------------------------------------------------
+// File read/write/check
+// ---------------------------------------------------------------------------
+
+machine read_file_into(path: @[u8], dst: @mutable OutBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    ob_reset(dst);
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, dst),
+        false -> false
+    }
+    machine open_it(p: @[u8], dst: @mutable OutBuf) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> blocks? read_all(file, dst),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine read_all(file: |fs|::File, dst: @mutable OutBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let ok: bool = blocks? loop_rd(@file, dst);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok
+    }
+    machine loop_rd(file: @|fs|::File, dst: @mutable OutBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let cur: u64 = dst.len;
+        transition cur < OUT_CAP {
+            true -> blocks? chunk(file, dst, cur),
+            false -> blocks? check_eof(file)
+        }
+    }
+    machine chunk(file: @|fs|::File, dst: @mutable OutBuf, cur: u64) -> bool
+    requires cur < OUT_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable dst.bytes[cur..OUT_CAP], OUT_CAP - cur);
+        transition r {
+            |fs|::IoResult::Ok { count } -> blocks? adv(file, dst, cur, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine adv(file: @|fs|::File, dst: @mutable OutBuf, cur: u64, count: u64) -> bool
+    requires cur < OUT_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition {
+            count == 0 -> true,
+            count <= OUT_CAP - cur -> blocks? cont(file, dst, cur + count),
+            _ -> false
+        }
+    }
+    machine cont(file: @|fs|::File, dst: @mutable OutBuf, nl: u64) -> bool
+    requires nl <= OUT_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        dst.len = nl;
+        blocks? loop_rd(file, dst)
+    }
+    machine check_eof(file: @|fs|::File) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable probe: [u8; 1];
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable probe[..], 1);
+        transition r {
+            |fs|::IoResult::Ok { count } -> (count == 0),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+}
+
+machine write_file_from(path: @[u8], src: @OutBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let n: u64 = src.len;
+    transition !src.overflow && n <= OUT_CAP && |byte_obs|::no_nul(path) {
+        true -> blocks? create_it(path, src, n),
+        false -> false
+    }
+    machine create_it(p: @[u8], src: @OutBuf, n: u64) -> bool
+    requires n <= OUT_CAP && |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::create(p as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> blocks? write_all(file, src, n),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine write_all(file: |fs|::File, src: @OutBuf, n: u64) -> bool
+    requires n <= OUT_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let ok: bool = blocks? loop_w(@file, src, 0, n);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok
+    }
+    machine loop_w(file: @|fs|::File, src: @OutBuf, off: u64, n: u64) -> bool
+    requires off <= n && n <= OUT_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition off < n {
+            true -> blocks? step_w(file, src, off, n),
+            false -> true
+        }
+    }
+    machine step_w(file: @|fs|::File, src: @OutBuf, off: u64, n: u64) -> bool
+    requires off < n && n <= OUT_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::write(file, @src.bytes[off..n]);
+        transition r {
+            |fs|::IoResult::Ok { count } -> blocks? adv_w(file, src, off, n, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine adv_w(file: @|fs|::File, src: @OutBuf, off: u64, n: u64, count: u64) -> bool
+    requires off < n && n <= OUT_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition count > 0 && count <= n - off {
+            true -> blocks? loop_w(file, src, off + count, n),
+            false -> false
+        }
+    }
+}
+
+machine emit_or_check(path: @[u8], expected: @OutBuf, rbuf: @mutable OutBuf, check_only: bool) -> bool
+blocks?
+reaches |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition check_only {
+        true -> blocks? do_chk(path, expected, rbuf),
+        false -> blocks? do_wr(path, expected)
+    }
+    machine do_chk(path: @[u8], expected: @OutBuf, rbuf: @mutable OutBuf) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok_r: bool = blocks? read_file_into(path, rbuf);
+        let el: u64 = clamp_u64(expected.len, OUT_CAP);
+        let rl: u64 = clamp_u64(rbuf.len, OUT_CAP);
+        let eq: bool = ok_r && !expected.overflow && slice_eq(@rbuf.bytes[0..rl], @expected.bytes[0..el]);
+        transition eq {
+            true -> true,
+            false -> fail_stale(path)
+        }
+    }
+    machine do_wr(path: @[u8], expected: @OutBuf) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok: bool = blocks? write_file_from(path, expected);
+        transition ok {
+            true -> true,
+            false -> fail_wr(path)
+        }
+    }
+    machine fail_stale(p: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("fixture differs: ");
+        |stderr|::ErrorConsole::write_line(p);
+        false
+    }
+    machine fail_wr(p: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("cannot write: ");
+        |stderr|::ErrorConsole::write_line(p);
+        false
+    }
+}
+
+machine run_header(sc: @mutable Scratch, check_only: bool) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    generate_all_header_fixtures(sc);
+    let ok1: bool = blocks? emit_or_check("tools/ports/acpi/header-cases.json", @sc.jbuf, @mutable sc.rbuf, check_only);
+    let ok2: bool = match ok1 {
+        true -> blocks? emit_or_check("tools/ports/acpi/main.omg", @sc.obuf, @mutable sc.rbuf, check_only),
+        false -> false
+    };
+    transition ok2 {
+        true -> ok_msg(check_only),
+        false -> 1
+    }
+    machine ok_msg(check_only: bool) -> i32 reaches |proc_auth|::StandardOutput {
+        match check_only {
+            true -> { |console|::Console::write_line("65 original header cases verified"); },
+            false -> { |console|::Console::write_line("65 original header cases generated"); }
+        };
+        0
+    }
+}
+
+machine run_self_test(sc: @mutable Scratch) -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    generate_all_header_fixtures(sc);
+    let ok: bool = sc.case_count == 65 && !sc.jbuf.overflow && !sc.obuf.overflow
+        && sc.jbuf.len > 40000 && sc.obuf.len > 50000;
+    transition ok {
+        true -> pass(),
+        false -> fail()
+    }
+    machine pass() -> i32 reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("PASS: cathedral_ports_acpi_gen_fixtures self-tests (65 header cases)");
+        0
+    }
+    machine fail() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("FAIL: cathedral_ports_acpi_gen_fixtures self-tests");
+        1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CLI parsing & main
+// ---------------------------------------------------------------------------
+
+machine is_ws(c: u8) -> bool reaches none {
+    c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8
+}
+
+machine tokenize_args(raw: @[u8], out: @mutable ArgList)
+reaches none terminates? {
+    out.count = 0;
+    skip(raw, 0, out)
+    machine skip(raw: @[u8], pos: u64, out: @mutable ArgList)
+    requires pos <= raw.length terminates? {
+        transition pos < raw.length && out.count < 8 {
+            true -> chk(raw, pos, out),
+            false -> {}
+        }
+    }
+    machine chk(raw: @[u8], pos: u64, out: @mutable ArgList)
+    requires pos < raw.length && out.count < 8 terminates? {
+        let idx: u64 = out.count;
+        transition is_ws(raw[pos]) {
+            true -> skip(raw, pos + 1, out),
+            false -> start(raw, pos, out, idx)
+        }
+    }
+    machine start(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < 8 terminates? {
+        out.items[idx].len = 0;
+        read_t(raw, pos, out, idx)
+    }
+    machine read_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < 8 terminates? {
+        transition pos < raw.length {
+            true -> step_t(raw, pos, out, idx),
+            false -> done_t(raw, pos, out, idx)
+        }
+    }
+    machine step_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < 8 terminates? {
+        let c: u8 = raw[pos];
+        transition is_ws(c) {
+            true -> done_t(raw, pos, out, idx),
+            false -> push_t(raw, pos, out, idx, c)
+        }
+    }
+    machine push_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, c: u8)
+    requires pos < raw.length && idx < 8 terminates? {
+        let cur: u64 = out.items[idx].len;
+        transition cur < TOK_CAP {
+            true -> put_c(raw, pos, out, idx, cur, c),
+            false -> read_t(raw, pos + 1, out, idx)
+        }
+    }
+    machine put_c(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, cur: u64, c: u8)
+    requires pos < raw.length && idx < 8 && cur < TOK_CAP terminates? {
+        out.items[idx].bytes[cur] = c;
+        out.items[idx].len = cur + 1;
+        read_t(raw, pos + 1, out, idx)
+    }
+    machine done_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < 8 terminates? {
+        out.count = idx + 1;
+        skip(raw, pos, out)
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    mutable args: ArgList;
+    tokenize_args(@raw[0..n], @mutable args);
+    mutable sc: Scratch;
+    let code: i32 = blocks? dispatch(@args, @mutable sc);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(args: @ArgList, sc: @mutable Scratch) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition args.count {
+            2 -> blocks? one_arg(args.items[1], sc),
+            3 -> blocks? two_args(args.items[1], args.items[2], sc),
+            _ -> usage()
+        }
+    }
+    machine one_arg(t1: Token, sc: @mutable Scratch) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let l1: u64 = clamp_u64(t1.len, TOK_CAP);
+        let is_st: bool = slice_eq(@t1.bytes[0..l1], "--self-test");
+        let is_hdr: bool = slice_eq(@t1.bytes[0..l1], "header");
+        transition {
+            is_st -> run_self_test(sc),
+            is_hdr -> blocks? run_header(sc, false),
+            _ -> usage()
+        }
+    }
+    machine two_args(t1: Token, t2: Token, sc: @mutable Scratch) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let l1: u64 = clamp_u64(t1.len, TOK_CAP);
+        let l2: u64 = clamp_u64(t2.len, TOK_CAP);
+        let ok: bool = slice_eq(@t1.bytes[0..l1], "header") && slice_eq(@t2.bytes[0..l2], "--check");
+        transition ok {
+            true -> blocks? run_header(sc, true),
+            false -> usage()
+        }
+    }
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: acpi-gen-fixtures (--self-test | header [--check])");
+        2
+    }
+}
