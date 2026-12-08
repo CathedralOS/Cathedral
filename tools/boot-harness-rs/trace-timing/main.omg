@@ -1,0 +1,312 @@
+// CLI entry point for pure-Omega hop-latency and startup-timeline analyzers.
+
+use text_io.omg as tio;
+use hop_latency.omg as hl;
+use startup_timeline.omg as st;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/stderr.omg as stderr;
+
+data Token [copy] {
+    bytes: [u8; 256];
+    len: u64;
+}
+
+data ArgList {
+    items: [Token; 8];
+    count: u64;
+}
+
+machine tokenize_args(raw: @[u8], n: u64, out: @mutable ArgList)
+requires n <= raw.length
+reaches none
+terminates? {
+    out.count = 0;
+    walk(raw, n, 0, out)
+    machine walk(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i <= n && n <= raw.length
+    terminates? {
+        transition i < n {
+            true -> skip(raw, n, i, out),
+            false -> {}
+        }
+    }
+    machine skip(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i < n && n <= raw.length
+    terminates? {
+        let ch: u8 = raw[i];
+        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            true -> walk(raw, n, i + 1, out),
+            false -> start(raw, n, i, out)
+        }
+    }
+    machine start(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i < n && n <= raw.length
+    terminates? {
+        let e: u64 = scan(raw, n, i);
+        let idx: u64 = out.count;
+        transition idx < 8 {
+            true -> store(raw, n, i, e, idx, out),
+            false -> {}
+        }
+    }
+    machine scan(raw: @[u8], n: u64, i: u64) -> u64
+    requires i <= n && n <= raw.length
+    ensures result >= i && result <= n
+    terminates? {
+        transition i < n {
+            true -> chk(raw, n, i),
+            false -> i
+        }
+    }
+    machine chk(raw: @[u8], n: u64, i: u64) -> u64
+    requires i < n && n <= raw.length
+    ensures result >= i && result <= n
+    terminates? {
+        let ch: u8 = raw[i];
+        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            true -> i,
+            false -> scan(raw, n, i + 1)
+        }
+    }
+    machine store(raw: @[u8], n: u64, s: u64, e: u64, idx: u64, out: @mutable ArgList)
+    requires s <= e && e <= n && n <= raw.length && idx < 8
+    terminates? {
+        mutable tok: Token;
+        tok.len = copy_tok(raw, s, e, 0, @mutable tok);
+        out.items[idx] = tok;
+        out.count = idx + 1;
+        walk(raw, n, e, out)
+    }
+    machine copy_tok(raw: @[u8], pos: u64, e: u64, k: u64, tok: @mutable Token) -> u64
+    requires pos <= e && e <= raw.length && k <= 256
+    ensures result <= 256
+    terminates? {
+        transition pos < e && k < 256 {
+            true -> put(raw, pos, e, k, tok),
+            false -> k
+        }
+    }
+    machine put(raw: @[u8], pos: u64, e: u64, k: u64, tok: @mutable Token) -> u64
+    requires pos < e && e <= raw.length && k < 256
+    ensures result <= 256
+    terminates? {
+        tok.bytes[k] = raw[pos];
+        copy_tok(raw, pos + 1, e, k + 1, tok)
+    }
+}
+
+machine run_hop(path: @[u8]) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable fb: |tio|::FileBuf;
+    let ok_r: bool = blocks? |tio|::read_file_into(path, @mutable fb);
+    transition ok_r {
+        true -> emit(@fb),
+        false -> err_read(path)
+    }
+    machine emit(fb: @|tio|::FileBuf) -> i32 reaches |proc_auth|::StandardOutput terminates? {
+        let flen: u64 = |tio|::clamp_u64(fb.len, |tio|::FILE_CAP);
+        mutable out: |tio|::OutBuf;
+        |hl|::render_report(@fb.bytes[0u64..flen], @mutable out);
+        let olen: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+        |console|::Console::write(@out.bytes[0u64..olen]);
+        0
+    }
+    machine err_read(path: @[u8]) -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("failed to read serial log: ");
+        |stderr|::ErrorConsole::write_line(path);
+        1
+    }
+}
+
+machine run_timeline(path: @[u8], neg: bool, mag: u64) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable fb: |tio|::FileBuf;
+    let ok_r: bool = blocks? |tio|::read_file_into(path, @mutable fb);
+    transition ok_r {
+        true -> emit(@fb, neg, mag),
+        false -> err_read(path)
+    }
+    machine emit(fb: @|tio|::FileBuf, neg: bool, mag: u64) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let flen: u64 = |tio|::clamp_u64(fb.len, |tio|::FILE_CAP);
+        mutable out: |tio|::OutBuf;
+        let ok: bool = |st|::render_report(@fb.bytes[0u64..flen], neg, mag, @mutable out);
+        transition ok {
+            true -> write_ok(@out),
+            false -> err_idx()
+        }
+    }
+    machine write_ok(out: @|tio|::OutBuf) -> i32 reaches |proc_auth|::StandardOutput {
+        let olen: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+        |console|::Console::write(@out.bytes[0u64..olen]);
+        0
+    }
+    machine err_idx() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("startup start index out of range");
+        1
+    }
+    machine err_read(path: @[u8]) -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("failed to read serial log: ");
+        |stderr|::ErrorConsole::write_line(path);
+        1
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |tio|::clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
+    mutable alist: ArgList;
+    tokenize_args(@raw[..], n, @mutable alist);
+    let code: i32 = blocks? dispatch(@alist);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(alist: @ArgList) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition alist.count >= 2 {
+            true -> blocks? check_cmd(alist),
+            false -> usage()
+        }
+    }
+    machine check_cmd(alist: @ArgList) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let cmd: Token = alist.items[1];
+        let clen: u64 = |tio|::clamp_u64(cmd.len, 256);
+        let cs: @[u8] = @cmd.bytes[0u64..clen];
+        transition |tio|::slice_eq(cs, "--self-test") && alist.count == 2 {
+            true -> do_self_test(),
+            false -> blocks? chk_hop(alist, cs)
+        }
+    }
+    machine do_self_test() -> i32 reaches |proc_auth|::StandardOutput terminates? {
+        let ok: bool = |hl|::self_test() && |st|::self_test();
+        transition ok {
+            true -> pass(),
+            false -> 1
+        }
+    }
+    machine pass() -> i32 reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("self-test ok");
+        0
+    }
+    machine chk_hop(alist: @ArgList, cs: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition |tio|::slice_eq(cs, "hop-latency") && alist.count == 3 {
+            true -> blocks? call_hop(alist),
+            false -> blocks? chk_tl(alist, cs)
+        }
+    }
+    machine call_hop(alist: @ArgList) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ptok: Token = alist.items[2];
+        let plen: u64 = |tio|::clamp_u64(ptok.len, 256);
+        blocks? run_hop(@ptok.bytes[0u64..plen])
+    }
+    machine chk_tl(alist: @ArgList, cs: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition |tio|::slice_eq(cs, "startup-timeline") && (alist.count == 3 || alist.count == 4) {
+            true -> blocks? call_tl(alist),
+            false -> usage()
+        }
+    }
+    machine call_tl(alist: @ArgList) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ptok: Token = alist.items[2];
+        let plen: u64 = |tio|::clamp_u64(ptok.len, 256);
+        transition alist.count == 3 {
+            true -> blocks? run_timeline(@ptok.bytes[0u64..plen], true, 1),
+            false -> blocks? call_tl_idx(alist, @ptok.bytes[0u64..plen])
+        }
+    }
+    machine call_tl_idx(alist: @ArgList, path: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let itok: Token = alist.items[3];
+        let ilen: u64 = |tio|::clamp_u64(itok.len, 256);
+        let parsed: |tio|::I64Res = |tio|::parse_i64_at(@itok.bytes[0u64..ilen], 0);
+        transition parsed.ok && parsed.next == ilen {
+            true -> blocks? run_timeline(path, parsed.neg, parsed.mag),
+            false -> usage()
+        }
+    }
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: trace-timing (--self-test | hop-latency <serial-log> | startup-timeline <serial-log> [start-index])");
+        2
+    }
+}

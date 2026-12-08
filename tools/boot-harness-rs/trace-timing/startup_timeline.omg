@@ -1,0 +1,511 @@
+// Pure-Omega replacement for `tools/boot-harness-rs/startup_timeline.py`.
+//
+// Builds a matrix startup timeline from STORAGE_TRACE trace-calibrate and
+// root-send / provider-end stamps plus intervening console lines up to the
+// first provider reply after `Cathedral matrix: configured from realm paths`.
+
+use text_io.omg as tio;
+
+const MAX_STARTS: u64 = 128;
+const LINE_CAP: u64 = 1024;
+
+data CleanLine {
+    bytes: [u8; 1024];
+    len: u64;
+}
+
+data StampRes [copy] {
+    found: bool;
+    // 0 = other, 1 = root-send, 2 = provider-end
+    kind: u64;
+    code_neg: bool;
+    code_mag: u64;
+    micros: u64;
+}
+
+data StartTable {
+    offsets: [u64; 128];
+    count: u64;
+}
+
+data TimelineRes [copy] {
+    ok: bool;
+    req_count: u64;
+    has_ans: bool;
+    last_ans_us: u64;
+}
+
+machine clean_line(raw: @[u8], dst: @mutable CleanLine) reaches none terminates? {
+    // Remove all occurrences of "Cathedral Rust lab: " then trim ASCII whitespace.
+    mutable tmp: [u8; 1024];
+    let tlen: u64 = strip_prefix_all(raw, 0, @mutable tmp, 0);
+    let s: u64 = skip_ws_fwd(@tmp, 0, tlen);
+    let e: u64 = skip_ws_back(@tmp, s, tlen);
+    dst.len = copy_range(@tmp, s, e, 0, dst);
+
+    machine strip_prefix_all(raw: @[u8], pos: u64, tmp: @mutable [u8; 1024], out_i: u64) -> u64
+    requires pos <= raw.length && out_i <= LINE_CAP
+    ensures result <= LINE_CAP
+    terminates? {
+        transition pos < raw.length && out_i < LINE_CAP {
+            true -> chk_pfx(raw, pos, tmp, out_i),
+            false -> out_i
+        }
+    }
+    machine chk_pfx(raw: @[u8], pos: u64, tmp: @mutable [u8; 1024], out_i: u64) -> u64
+    requires pos < raw.length && out_i < LINE_CAP
+    ensures result <= LINE_CAP
+    terminates? {
+        // "Cathedral Rust lab: " is 20 bytes.
+        transition raw.length >= 20 && pos <= raw.length - 20 {
+            true -> cmp_pfx(raw, pos, tmp, out_i),
+            false -> copy_one(raw, pos, tmp, out_i)
+        }
+    }
+    machine cmp_pfx(raw: @[u8], pos: u64, tmp: @mutable [u8; 1024], out_i: u64) -> u64
+    requires raw.length >= 20 && pos <= raw.length - 20 && out_i < LINE_CAP
+    ensures result <= LINE_CAP
+    terminates? {
+        let end: u64 = pos + 20;
+        transition |tio|::slice_eq(@raw[pos..end], "Cathedral Rust lab: ") {
+            true -> strip_prefix_all(raw, end, tmp, out_i),
+            false -> copy_one(raw, pos, tmp, out_i)
+        }
+    }
+    machine copy_one(raw: @[u8], pos: u64, tmp: @mutable [u8; 1024], out_i: u64) -> u64
+    requires pos < raw.length && out_i < LINE_CAP
+    ensures result <= LINE_CAP
+    terminates? {
+        tmp[out_i] = raw[pos];
+        strip_prefix_all(raw, pos + 1, tmp, out_i + 1)
+    }
+
+    machine is_ws(c: u8) -> bool {
+        c == 32 || c == 9 || c == 10 || c == 13
+    }
+    machine skip_ws_fwd(buf: @[u8; 1024], i: u64, n: u64) -> u64
+    requires i <= n && n <= LINE_CAP
+    ensures result >= i && result <= n
+    terminates? {
+        transition i < n {
+            true -> chk_f(buf, i, n),
+            false -> i
+        }
+    }
+    machine chk_f(buf: @[u8; 1024], i: u64, n: u64) -> u64
+    requires i < n && n <= LINE_CAP
+    ensures result >= i && result <= n
+    terminates? {
+        transition is_ws(buf[i]) {
+            true -> skip_ws_fwd(buf, i + 1, n),
+            false -> i
+        }
+    }
+    machine skip_ws_back(buf: @[u8; 1024], s: u64, e: u64) -> u64
+    requires s <= e && e <= LINE_CAP
+    ensures result >= s && result <= e
+    terminates? {
+        transition e > s {
+            true -> chk_b(buf, s, e),
+            false -> e
+        }
+    }
+    machine chk_b(buf: @[u8; 1024], s: u64, e: u64) -> u64
+    requires s < e && e <= LINE_CAP
+    ensures result >= s && result <= e
+    terminates? {
+        transition is_ws(buf[e - 1]) {
+            true -> skip_ws_back(buf, s, e - 1),
+            false -> e
+        }
+    }
+    machine copy_range(buf: @[u8; 1024], pos: u64, e: u64, k: u64, dst: @mutable CleanLine) -> u64
+    requires pos <= e && e <= LINE_CAP && k <= LINE_CAP
+    ensures result <= LINE_CAP
+    terminates? {
+        transition pos < e && k < LINE_CAP {
+            true -> cp_one(buf, pos, e, k, dst),
+            false -> k
+        }
+    }
+    machine cp_one(buf: @[u8; 1024], pos: u64, e: u64, k: u64, dst: @mutable CleanLine) -> u64
+    requires pos < e && e <= LINE_CAP && k < LINE_CAP
+    ensures result <= LINE_CAP
+    terminates? {
+        dst.bytes[k] = buf[pos];
+        copy_range(buf, pos + 1, e, k + 1, dst)
+    }
+}
+
+machine parse_stamp(line: @[u8]) -> StampRes reaches none terminates? {
+    let f: |tio|::FindRes = |tio|::find_substr(line, "STORAGE_TRACE ", 0);
+    transition f.found && line.length >= 14 && f.pos <= line.length - 14 {
+        true -> parse_lbl(line, f.pos + 14),
+        false -> StampRes { found: false, kind: 0, code_neg: false, code_mag: 0, micros: 0 }
+    }
+    machine parse_lbl(line: @[u8], p: u64) -> StampRes
+    requires p <= line.length
+    terminates? {
+        let e: u64 = scan_lbl(line, p);
+        transition e > p && e < line.length && line[e] == 32 {
+            true -> parse_nums(line, e + 1, classify_lbl(@line[p..e])),
+            false -> StampRes { found: false, kind: 0, code_neg: false, code_mag: 0, micros: 0 }
+        }
+    }
+    machine scan_lbl(line: @[u8], i: u64) -> u64
+    requires i <= line.length
+    ensures result >= i && result <= line.length
+    terminates? {
+        transition i < line.length {
+            true -> chk_ch(line, i),
+            false -> i
+        }
+    }
+    machine chk_ch(line: @[u8], i: u64) -> u64
+    requires i < line.length
+    ensures result >= i && result <= line.length
+    terminates? {
+        let ch: u8 = line[i];
+        transition (ch >= 97 && ch <= 122) || ch == 45 {
+            true -> scan_lbl(line, i + 1),
+            false -> i
+        }
+    }
+    machine classify_lbl(s: @[u8]) -> u64 terminates? {
+        transition |tio|::slice_eq(s, "root-send") {
+            true -> 1,
+            false -> c2(s)
+        }
+    }
+    machine c2(s: @[u8]) -> u64 terminates? {
+        transition |tio|::slice_eq(s, "provider-end") {
+            true -> 2,
+            false -> 0
+        }
+    }
+    machine expect_sp(line: @[u8], p: u64) -> |tio|::U64Res
+    requires p <= line.length
+    ensures result.next <= line.length {
+        transition p < line.length {
+            true -> chk_sp(line, p),
+            false -> |tio|::U64Res { ok: false, val: 0, next: p }
+        }
+    }
+    machine chk_sp(line: @[u8], p: u64) -> |tio|::U64Res
+    requires p < line.length
+    ensures result.next <= line.length {
+        transition line[p] == 32 {
+            true -> |tio|::U64Res { ok: true, val: 0, next: p + 1 },
+            false -> |tio|::U64Res { ok: false, val: 0, next: p }
+        }
+    }
+    machine parse_nums(line: @[u8], p: u64, kind: u64) -> StampRes
+    requires p <= line.length
+    terminates? {
+        let n1: |tio|::I64Res = |tio|::parse_i64_at(line, p);
+        let s1: |tio|::U64Res = expect_sp(line, n1.next);
+        let n2: |tio|::I64Res = |tio|::parse_i64_at(line, s1.next);
+        let s2: |tio|::U64Res = expect_sp(line, n2.next);
+        let n3: |tio|::U64Res = |tio|::parse_u64_at(line, s2.next);
+        let s3: |tio|::U64Res = expect_sp(line, n3.next);
+        let n4: |tio|::U64Res = |tio|::parse_u64_at(line, s3.next);
+        let s4: |tio|::U64Res = expect_sp(line, n4.next);
+        let n5: |tio|::U64Res = |tio|::parse_u64_at(line, s4.next);
+        let ok: bool = n1.ok && s1.ok && n2.ok && s2.ok && n3.ok && s3.ok && n4.ok && s4.ok && n5.ok && n5.next == line.length;
+        transition ok {
+            true -> StampRes { found: true, kind: kind, code_neg: n2.neg, code_mag: n2.mag, micros: n5.val },
+            false -> StampRes { found: false, kind: 0, code_neg: false, code_mag: 0, micros: 0 }
+        }
+    }
+}
+
+machine out_op_name(out: @mutable |tio|::OutBuf, neg: bool, mag: u64) reaches none terminates? {
+    // Python `% 256` on negative numbers: (-mag) % 256 = (256 - (mag % 256)) % 256.
+    let rem: u64 = match neg {
+        true -> ((256 - (mag % 256)) % 256),
+        false -> (mag % 256)
+    };
+    transition rem == 1 { true -> |tio|::out_slice(out, "HEAD"), false -> o2(out, rem, neg, mag) }
+    machine o2(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 2 { true -> |tio|::out_slice(out, "READ"), false -> o3(out, r, neg, mag) } }
+    machine o3(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 3 { true -> |tio|::out_slice(out, "PUBLISH"), false -> o4(out, r, neg, mag) } }
+    machine o4(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 4 { true -> |tio|::out_slice(out, "COPY"), false -> o5(out, r, neg, mag) } }
+    machine o5(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 5 { true -> |tio|::out_slice(out, "DELETE"), false -> o6(out, r, neg, mag) } }
+    machine o6(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 6 { true -> |tio|::out_slice(out, "LIST"), false -> o7(out, r, neg, mag) } }
+    machine o7(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 7 { true -> |tio|::out_slice(out, "BULK"), false -> o8(out, r, neg, mag) } }
+    machine o8(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 8 { true -> |tio|::out_slice(out, "PIN"), false -> o9(out, r, neg, mag) } }
+    machine o9(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 9 { true -> |tio|::out_slice(out, "RELEASE"), false -> o10(out, r, neg, mag) } }
+    machine o10(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 10 { true -> |tio|::out_slice(out, "BULK_PIN"), false -> o11(out, r, neg, mag) } }
+    machine o11(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 11 { true -> |tio|::out_slice(out, "COLLECT"), false -> o12(out, r, neg, mag) } }
+    machine o12(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 12 { true -> |tio|::out_slice(out, "CLOSE"), false -> o13(out, r, neg, mag) } }
+    machine o13(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 13 { true -> |tio|::out_slice(out, "COPY_TREE"), false -> o14(out, r, neg, mag) } }
+    machine o14(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 14 { true -> |tio|::out_slice(out, "METADATA"), false -> o15(out, r, neg, mag) } }
+    machine o15(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 15 { true -> |tio|::out_slice(out, "SET_METADATA"), false -> o16(out, r, neg, mag) } }
+    machine o16(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 16 { true -> |tio|::out_slice(out, "LOOKUP"), false -> o17(out, r, neg, mag) } }
+    machine o17(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 17 { true -> |tio|::out_slice(out, "FILTER"), false -> o18(out, r, neg, mag) } }
+    machine o18(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 18 { true -> |tio|::out_slice(out, "CREATE_NAMED"), false -> o19(out, r, neg, mag) } }
+    machine o19(out: @mutable |tio|::OutBuf, r: u64, neg: bool, mag: u64) terminates? { transition r == 19 { true -> |tio|::out_slice(out, "ENTRIES"), false -> o_raw(out, neg, mag) } }
+    machine o_raw(out: @mutable |tio|::OutBuf, neg: bool, mag: u64) terminates? {
+        maybe_minus(out, neg && mag > 0);
+        |tio|::out_u64(out, mag)
+    }
+    machine maybe_minus(out: @mutable |tio|::OutBuf, do_m: bool) {
+        transition do_m { true -> |tio|::out_byte(out, 45), false -> {} }
+    }
+}
+
+machine find_nl(text: @[u8], i: u64) -> u64
+requires i <= text.length
+ensures result >= i && result <= text.length
+reaches none
+terminates? {
+    transition i < text.length {
+        true -> chk_nl(text, i),
+        false -> i
+    }
+    machine chk_nl(text: @[u8], i: u64) -> u64
+    requires i < text.length
+    ensures result >= i && result <= text.length
+    terminates? {
+        transition text[i] == 10 { true -> i, false -> find_nl(text, i + 1) }
+    }
+}
+
+machine find_starts(text: @[u8], st: @mutable StartTable) reaches none terminates? {
+    st.count = 0;
+    mutable cl: CleanLine;
+    walk(text, 0, 0, @mutable cl, st)
+
+    machine walk(text: @[u8], pos: u64, cal_seen: u64, cl: @mutable CleanLine, st: @mutable StartTable)
+    requires pos <= text.length
+    terminates? {
+        transition pos < text.length {
+            true -> step(text, pos, cal_seen, cl, st),
+            false -> {}
+        }
+    }
+    machine step(text: @[u8], pos: u64, cal_seen: u64, cl: @mutable CleanLine, st: @mutable StartTable)
+    requires pos < text.length
+    terminates? {
+        let nl: u64 = find_nl(text, pos);
+        clean_line(@text[pos..nl], cl);
+        let clen: u64 = |tio|::clamp_u64(cl.len, LINE_CAP);
+        let f: |tio|::FindRes = |tio|::find_substr(@cl.bytes[0u64..clen], "STORAGE_TRACE trace-calibrate", 0);
+        let next: u64 = match nl < text.length { true -> nl + 1, false -> nl };
+        let next_cal: u64 = match f.found { true -> |tio|::clamp_u64(cal_seen, 100000) + 1, false -> cal_seen };
+        maybe_record(st, f.found && (cal_seen & 1) == 0, pos);
+        walk(text, next, next_cal, cl, st)
+    }
+    machine maybe_record(st: @mutable StartTable, do_rec: bool, pos: u64) {
+        let idx: u64 = st.count;
+        transition do_rec && idx < MAX_STARTS {
+            true -> store(st, idx, pos),
+            false -> {}
+        }
+    }
+    machine store(st: @mutable StartTable, idx: u64, pos: u64) requires idx < MAX_STARTS {
+        st.offsets[idx] = pos;
+        st.count = idx + 1;
+    }
+}
+
+public machine render_report(text: @[u8], start_neg: bool, start_mag: u64, out: @mutable |tio|::OutBuf) -> bool
+reaches none
+terminates? {
+    |tio|::out_reset(out);
+    mutable st: StartTable;
+    find_starts(text, @mutable st);
+    let cnt: u64 = |tio|::clamp_u64(st.count, MAX_STARTS);
+    transition cnt == 0 {
+        true -> emit_empty(out),
+        false -> resolve_start(text, @st, cnt, start_neg, start_mag, out)
+    }
+
+    machine emit_empty(out: @mutable |tio|::OutBuf) -> bool terminates? {
+        |tio|::out_slice(out, "no request of this startup reached the provider\n");
+        true
+    }
+    machine resolve_start(text: @[u8], st: @StartTable, cnt: u64, neg: bool, mag: u64, out: @mutable |tio|::OutBuf) -> bool
+    requires cnt > 0 && cnt <= MAX_STARTS
+    terminates? {
+        transition neg {
+            true -> res_neg(text, st, cnt, mag, out),
+            false -> res_pos(text, st, cnt, mag, out)
+        }
+    }
+    machine res_neg(text: @[u8], st: @StartTable, cnt: u64, mag: u64, out: @mutable |tio|::OutBuf) -> bool
+    requires cnt > 0 && cnt <= MAX_STARTS
+    terminates? {
+        transition mag >= 1 && mag <= cnt {
+            true -> run_from(text, st.offsets[cnt - mag], out),
+            false -> false
+        }
+    }
+    machine res_pos(text: @[u8], st: @StartTable, cnt: u64, mag: u64, out: @mutable |tio|::OutBuf) -> bool
+    requires cnt > 0 && cnt <= MAX_STARTS
+    terminates? {
+        transition mag < cnt {
+            true -> run_from(text, st.offsets[mag], out),
+            false -> false
+        }
+    }
+    machine run_from(text: @[u8], start_off: u64, out: @mutable |tio|::OutBuf) -> bool terminates? {
+        let clamped_off: u64 = |tio|::clamp_u64(start_off, text.length);
+        mutable cl: CleanLine;
+        let res: TimelineRes = scan_loop(text, clamped_off, false, 0, false, 0, false, 0, @mutable cl, out);
+        emit_summary(out, res);
+        true
+    }
+    machine scan_loop(
+        text: @[u8], pos: u64, has_orig: bool, orig: u64, configured: bool,
+        req_count: u64, has_ans: bool, last_ans: u64,
+        cl: @mutable CleanLine, out: @mutable |tio|::OutBuf
+    ) -> TimelineRes
+    requires pos <= text.length
+    terminates? {
+        transition pos < text.length {
+            true -> scan_step(text, pos, has_orig, orig, configured, req_count, has_ans, last_ans, cl, out),
+            false -> TimelineRes { ok: true, req_count: req_count, has_ans: has_ans, last_ans_us: last_ans }
+        }
+    }
+    machine scan_step(
+        text: @[u8], pos: u64, has_orig: bool, orig: u64, configured: bool,
+        req_count: u64, has_ans: bool, last_ans: u64,
+        cl: @mutable CleanLine, out: @mutable |tio|::OutBuf
+    ) -> TimelineRes
+    requires pos < text.length
+    terminates? {
+        let nl: u64 = find_nl(text, pos);
+        clean_line(@text[pos..nl], cl);
+        let clen: u64 = |tio|::clamp_u64(cl.len, LINE_CAP);
+        let sr: StampRes = parse_stamp(@cl.bytes[0u64..clen]);
+        let next: u64 = match nl < text.length { true -> nl + 1, false -> nl };
+        transition sr.found {
+            true -> on_stamp(text, next, sr, has_orig, orig, configured, req_count, has_ans, last_ans, cl, out),
+            false -> on_console(text, next, has_orig, orig, configured, req_count, has_ans, last_ans, cl, out)
+        }
+    }
+    machine on_stamp(
+        text: @[u8], next: u64, sr: StampRes, has_orig: bool, orig: u64, configured: bool,
+        req_count: u64, has_ans: bool, last_ans: u64,
+        cl: @mutable CleanLine, out: @mutable |tio|::OutBuf
+    ) -> TimelineRes
+    requires next <= text.length
+    terminates? {
+        let cur_orig: u64 = match has_orig { true -> orig, false -> sr.micros };
+        let delta: u64 = match sr.micros >= cur_orig { true -> sr.micros - cur_orig, false -> 0 };
+        transition sr.kind == 1 {
+            true -> on_root_send(text, next, sr, cur_orig, delta, configured, req_count, has_ans, last_ans, cl, out),
+            false -> chk_prov_end(text, next, sr, cur_orig, delta, configured, req_count, has_ans, last_ans, cl, out)
+        }
+    }
+    machine on_root_send(
+        text: @[u8], next: u64, sr: StampRes, cur_orig: u64, delta: u64, configured: bool,
+        req_count: u64, has_ans: bool, last_ans: u64,
+        cl: @mutable CleanLine, out: @mutable |tio|::OutBuf
+    ) -> TimelineRes
+    requires next <= text.length
+    terminates? {
+        |tio|::out_ms_1(out, delta, 8);
+        |tio|::out_slice(out, "  root-send     ");
+        out_op_name(out, sr.code_neg, sr.code_mag);
+        |tio|::out_byte(out, 10);
+        let nr: u64 = |tio|::clamp_u64(req_count, 1000000) + 1;
+        scan_loop(text, next, true, cur_orig, configured, nr, has_ans, last_ans, cl, out)
+    }
+    machine chk_prov_end(
+        text: @[u8], next: u64, sr: StampRes, cur_orig: u64, delta: u64, configured: bool,
+        req_count: u64, has_ans: bool, last_ans: u64,
+        cl: @mutable CleanLine, out: @mutable |tio|::OutBuf
+    ) -> TimelineRes
+    requires next <= text.length
+    terminates? {
+        transition sr.kind == 2 {
+            true -> on_prov_end(text, next, sr, cur_orig, delta, configured, req_count, cl, out),
+            false -> scan_loop(text, next, true, cur_orig, configured, req_count, has_ans, last_ans, cl, out)
+        }
+    }
+    machine on_prov_end(
+        text: @[u8], next: u64, sr: StampRes, cur_orig: u64, delta: u64, configured: bool,
+        req_count: u64, cl: @mutable CleanLine, out: @mutable |tio|::OutBuf
+    ) -> TimelineRes
+    requires next <= text.length
+    terminates? {
+        |tio|::out_ms_1(out, delta, 8);
+        |tio|::out_slice(out, "  provider-end  ");
+        out_op_name(out, sr.code_neg, sr.code_mag);
+        |tio|::out_byte(out, 10);
+        transition configured {
+            true -> TimelineRes { ok: true, req_count: req_count, has_ans: true, last_ans_us: delta },
+            false -> scan_loop(text, next, true, cur_orig, configured, req_count, true, delta, cl, out)
+        }
+    }
+    machine on_console(
+        text: @[u8], next: u64, has_orig: bool, orig: u64, configured: bool,
+        req_count: u64, has_ans: bool, last_ans: u64,
+        cl: @mutable CleanLine, out: @mutable |tio|::OutBuf
+    ) -> TimelineRes
+    requires next <= text.length
+    terminates? {
+        let hit_cfg: bool = emit_console_line(cl, out);
+        scan_loop(text, next, has_orig, orig, configured || hit_cfg, req_count, has_ans, last_ans, cl, out)
+    }
+    machine emit_console_line(cl: @CleanLine, out: @mutable |tio|::OutBuf) -> bool terminates? {
+        let clen: u64 = |tio|::clamp_u64(cl.len, LINE_CAP);
+        let line: @[u8] = @cl.bytes[0u64..clen];
+        let has_st: |tio|::FindRes = |tio|::find_substr(line, "STORAGE_TRACE", 0);
+        let has_kp: |tio|::FindRes = |tio|::find_substr(line, "KERNEL_PHASE", 0);
+        let is_console: bool = line.length > 0 && !has_st.found && !has_kp.found;
+        maybe_console(out, is_console, line);
+        is_console && |tio|::slice_eq(line, "Cathedral matrix: configured from realm paths")
+    }
+    machine maybe_console(out: @mutable |tio|::OutBuf, is_c: bool, line: @[u8]) terminates? {
+        transition is_c {
+            true -> write_c(out, line),
+            false -> {}
+        }
+    }
+    machine write_c(out: @mutable |tio|::OutBuf, line: @[u8]) terminates? {
+        |tio|::out_slice(out, "          ");
+        |tio|::out_slice(out, line);
+        |tio|::out_byte(out, 10)
+    }
+    machine emit_summary(out: @mutable |tio|::OutBuf, res: TimelineRes) terminates? {
+        transition !res.has_ans {
+            true -> |tio|::out_slice(out, "no request of this startup reached the provider\n"),
+            false -> write_sum(out, res)
+        }
+    }
+    machine write_sum(out: @mutable |tio|::OutBuf, res: TimelineRes) terminates? {
+        |tio|::out_u64(out, res.req_count);
+        |tio|::out_slice(out, " requests reached the provider; the last was answered ");
+        |tio|::out_ms_1(out, res.last_ans_us, 0);
+        |tio|::out_slice(out, " ms after the matrix started\n")
+    }
+}
+
+public machine self_test() -> bool reaches none terminates? {
+    // Exact unit tests from desktop_timing_test.py::StartupTimelineTests
+    let log: @[u8] = "Cathedral Rust lab: STORAGE_TRACE trace-calibrate 0 0 5 100 1000000\nCathedral Rust lab: STORAGE_TRACE trace-calibrate 0 0 5 300 1000400\nCathedral Rust lab: STORAGE_TRACE nested-send 1 275 5 400 1001000\nCathedral Rust lab: STORAGE_TRACE root-send 1 257 5 500 1010000\nCathedral Rust lab: STORAGE_TRACE provider-begin 0 1 5 600 1011000\nCathedral Rust lab: STORAGE_TRACE provider-end 0 1 5 700 1012000\nCathedral Rust lab: Cathedral matrix: configured from realm paths\nCathedral Rust lab: STORAGE_TRACE root-send 1 275 5 800 1020000\nCathedral Rust lab: STORAGE_TRACE provider-end 0 19 5 900 1025000\nCathedral Rust lab: STORAGE_TRACE root-send 1 263 5 950 1400000\n";
+    let exp1: @[u8] = "    10.0  root-send     HEAD\n    12.0  provider-end  HEAD\n          Cathedral matrix: configured from realm paths\n    20.0  root-send     ENTRIES\n    25.0  provider-end  ENTRIES\n2 requests reached the provider; the last was answered 25.0 ms after the matrix started\n";
+    mutable out: |tio|::OutBuf;
+    let ok_r1: bool = render_report(log, true, 1, @mutable out);
+    let n1: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+    let ok1: bool = ok_r1 && |tio|::slice_eq(@out.bytes[0u64..n1], exp1);
+
+    let both: @[u8] = "Cathedral Rust lab: STORAGE_TRACE trace-calibrate 0 0 4 100 500000\nCathedral Rust lab: STORAGE_TRACE trace-calibrate 0 0 4 300 500400\nCathedral Rust lab: Cathedral matrix: configured from realm paths\nCathedral Rust lab: STORAGE_TRACE root-send 1 275 4 800 505000\nCathedral Rust lab: STORAGE_TRACE provider-end 0 19 4 900 509000\nCathedral Rust lab: STORAGE_TRACE trace-calibrate 0 0 5 100 1000000\nCathedral Rust lab: STORAGE_TRACE trace-calibrate 0 0 5 300 1000400\nCathedral Rust lab: STORAGE_TRACE nested-send 1 275 5 400 1001000\nCathedral Rust lab: STORAGE_TRACE root-send 1 257 5 500 1010000\nCathedral Rust lab: STORAGE_TRACE provider-begin 0 1 5 600 1011000\nCathedral Rust lab: STORAGE_TRACE provider-end 0 1 5 700 1012000\nCathedral Rust lab: Cathedral matrix: configured from realm paths\nCathedral Rust lab: STORAGE_TRACE root-send 1 275 5 800 1020000\nCathedral Rust lab: STORAGE_TRACE provider-end 0 19 5 900 1025000\nCathedral Rust lab: STORAGE_TRACE root-send 1 263 5 950 1400000\n";
+    let exp2: @[u8] = "          Cathedral matrix: configured from realm paths\n     5.0  root-send     ENTRIES\n     9.0  provider-end  ENTRIES\n1 requests reached the provider; the last was answered 9.0 ms after the matrix started\n";
+    let ok_r2: bool = render_report(both, false, 0, @mutable out);
+    let n2: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+    let ok2: bool = ok_r2 && |tio|::slice_eq(@out.bytes[0u64..n2], exp2);
+
+    let ok_r3: bool = render_report(both, true, 1, @mutable out);
+    let n3: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+    let ok3: bool = ok_r3 && |tio|::slice_eq(@out.bytes[0u64..n3], exp1);
+
+    let ok_r4: bool = render_report("Cathedral Rust lab: nothing traced", true, 1, @mutable out);
+    let n4: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+    let ok4: bool = ok_r4 && |tio|::slice_eq(@out.bytes[0u64..n4], "no request of this startup reached the provider\n");
+
+    let ok_oob: bool = !render_report(both, false, 5, @mutable out);
+    ok1 && ok2 && ok3 && ok4 && ok_oob
+}
