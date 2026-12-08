@@ -1,0 +1,1940 @@
+// Report Omega matrix control delays from paired value/clock diagnostics.
+//
+// CPU is the reporting account's work during an interval, including other requests.
+// Elapsed minus CPU is off-CPU time, not proof of a particular IPC/scheduler cause.
+// Startup stamps correlate instances within a boot; they are not process identities.
+//
+// Replaces `tools/boot-harness-rs/control_timing.py` and `control_timing_test.py`.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const FILE_CAP: u64 = 262144;
+const OUT_CAP: u64 = 131072;
+const MAX_EVENTS: u64 = 512;
+const MAX_PENDING: u64 = 256;
+const MAX_ORIGINS: u64 = 64;
+const MAX_ROWS: u64 = 512;
+
+data FileBuf {
+    bytes: [u8; 262144];
+    len: u64;
+    overflow: bool;
+}
+
+data OutBuf {
+    bytes: [u8; 131072];
+    len: u64;
+    overflow: bool;
+}
+
+data Event [copy] {
+    origin: u64;
+    kind: u64;
+    slot: u64;
+    value: u64;
+    micros: u64;
+    cpu: u64;
+}
+
+data PendingSample [copy] {
+    active: bool;
+    origin: u64;
+    kind: u64;
+    slot: u64;
+    micros: u64;
+    cpu: u64;
+}
+
+data OriginPrev [copy] {
+    origin: u64;
+    micros: u64;
+    cpu: u64;
+}
+
+data OpenSpan [copy] {
+    active: bool;
+    origin: u64;
+    slot: u64;
+    opcode: u64;
+    micros: u64;
+    cpu: u64;
+}
+
+data MatrixRow [copy] {
+    origin: u64;
+    slot: u64;
+    wall_us: u64;
+    cpu_us: u64;
+    other_us: u64;
+    // 0 = question status={val:016x}, 1 = queued opcode={val}
+    label_kind: u64;
+    val: u64;
+}
+
+data BgPending [copy] {
+    active: bool;
+    origin: u64;
+    micros: u64;
+    cpu: u64;
+}
+
+data BgRow [copy] {
+    origin: u64;
+    wall_us: u64;
+    cpu_us: u64;
+    other_us: u64;
+    published: bool;
+}
+
+data ParseHex16 [copy] {
+    ok: bool;
+    val: u64;
+}
+
+data StampMatch [copy] {
+    found: bool;
+    origin: u64;
+    kind: u64;
+    slot: u64;
+    micros: u64;
+    cpu: u64;
+}
+
+data ValueMatch [copy] {
+    found: bool;
+    origin: u64;
+    kind: u64;
+    slot: u64;
+    value: u64;
+}
+
+data BgMatch [copy] {
+    found: bool;
+    next_pos: u64;
+    origin: u64;
+    phase: u64;
+    micros: u64;
+    cpu: u64;
+}
+
+data EventsState {
+    events: [Event; 512];
+    event_count: u64;
+    pending: [PendingSample; 256];
+    pending_len: u64;
+    prev: [OriginPrev; 64];
+    prev_count: u64;
+    ok: bool;
+    err: [u8; 256];
+    err_len: u64;
+}
+
+data SpansState {
+    questions: [OpenSpan; 128];
+    q_len: u64;
+    queued: [OpenSpan; 128];
+    qd_len: u64;
+    rows: [MatrixRow; 512];
+    row_count: u64;
+    ok: bool;
+}
+
+data BgState {
+    prev: [OriginPrev; 64];
+    prev_count: u64;
+    pending: [BgPending; 64];
+    pending_len: u64;
+    rows: [BgRow; 512];
+    row_count: u64;
+    ok: bool;
+    err: [u8; 256];
+    err_len: u64;
+}
+
+data Token [copy] {
+    bytes: [u8; 256];
+    len: u64;
+}
+
+data ArgList {
+    items: [Token; 8];
+    count: u64;
+}
+
+machine clamp_u64(v: u64, lim: u64) -> u64
+ensures result <= v && result <= lim
+reaches none {
+    transition v <= lim {
+        true -> v,
+        false -> lim
+    }
+}
+
+machine out_reset(buf: @mutable OutBuf) reaches none {
+    buf.len = 0;
+    buf.overflow = false;
+}
+
+machine out_byte(buf: @mutable OutBuf, b: u8) reaches none {
+    let cur: u64 = buf.len;
+    transition cur < OUT_CAP {
+        true -> store(buf, cur, b),
+        false -> mark(buf)
+    }
+    machine store(buf: @mutable OutBuf, cur: u64, b: u8) requires cur < OUT_CAP {
+        buf.bytes[cur] = b;
+        buf.len = cur + 1;
+    }
+    machine mark(buf: @mutable OutBuf) {
+        buf.overflow = true;
+    }
+}
+
+machine out_slice(buf: @mutable OutBuf, src: @[u8]) reaches none terminates? {
+    let cur: u64 = buf.len;
+    let n: u64 = src.length;
+    transition cur <= OUT_CAP && n <= OUT_CAP - cur {
+        true -> loop(buf, src, cur, 0, n),
+        false -> mark(buf)
+    }
+    machine loop(buf: @mutable OutBuf, src: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= OUT_CAP && i <= n && n <= src.length && n <= OUT_CAP - dst
+    terminates? {
+        transition i < n {
+            true -> step(buf, src, dst, i, n),
+            false -> done(buf, dst + n)
+        }
+    }
+    machine step(buf: @mutable OutBuf, src: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= OUT_CAP && i < n && n <= src.length && n <= OUT_CAP - dst
+    terminates? {
+        buf.bytes[dst + i] = src[i];
+        loop(buf, src, dst, i + 1, n)
+    }
+    machine done(buf: @mutable OutBuf, nl: u64) {
+        buf.len = nl;
+    }
+    machine mark(buf: @mutable OutBuf) {
+        buf.overflow = true;
+    }
+}
+
+machine out_spaces(buf: @mutable OutBuf, count: u64) reaches none terminates? {
+    walk(buf, count)
+    machine walk(buf: @mutable OutBuf, rem: u64) terminates? {
+        transition rem > 0 {
+            true -> step(buf, rem - 1),
+            false -> {}
+        }
+    }
+    machine step(buf: @mutable OutBuf, rem: u64) terminates? {
+        out_byte(buf, 32);
+        walk(buf, rem)
+    }
+}
+
+machine u64_digits(v: u64) -> u64
+ensures result >= 1 && result <= 20
+reaches none
+terminates? {
+    transition v == 0 {
+        true -> 1,
+        false -> walk(v, 0)
+    }
+    machine walk(val: u64, n: u64) -> u64
+    requires n <= 20
+    ensures result >= 1 && result <= 20
+    terminates? {
+        transition val > 0 && n < 20 {
+            true -> walk(val / 10, n + 1),
+            false -> clamp_min1(n)
+        }
+    }
+    machine clamp_min1(n: u64) -> u64 requires n <= 20 ensures result >= 1 && result <= 20 {
+        transition n == 0 { true -> 1, false -> n }
+    }
+}
+
+machine out_u64(buf: @mutable OutBuf, v: u64) reaches none terminates? {
+    mutable d: [u8; 24];
+    let n: u64 = fmt(@mutable d, v);
+    emit(buf, @d, n)
+    machine fmt(d: @mutable [u8; 24], val: u64) -> u64 ensures result <= 24 terminates? {
+        transition val == 0 {
+            true -> z(d),
+            false -> w(d, val, 0)
+        }
+    }
+    machine z(d: @mutable [u8; 24]) -> u64 ensures result == 1 {
+        d[0] = 48;
+        1
+    }
+    machine w(d: @mutable [u8; 24], val: u64, n: u64) -> u64 requires n <= 24 ensures result <= 24 terminates? {
+        transition val > 0 && n < 24 {
+            true -> st(d, val, n),
+            false -> n
+        }
+    }
+    machine st(d: @mutable [u8; 24], val: u64, n: u64) -> u64 requires n < 24 ensures result <= 24 terminates? {
+        d[n] = (48 + (val % 10)) as u8;
+        w(d, val / 10, n + 1)
+    }
+    machine emit(buf: @mutable OutBuf, d: @[u8; 24], rem: u64) requires rem <= 24 terminates? {
+        transition rem > 0 {
+            true -> e1(buf, d, rem - 1),
+            false -> {}
+        }
+    }
+    machine e1(buf: @mutable OutBuf, d: @[u8; 24], idx: u64) requires idx < 24 terminates? {
+        out_byte(buf, d[idx]);
+        emit(buf, d, idx)
+    }
+}
+
+machine out_u64_right(buf: @mutable OutBuf, v: u64, width: u64) reaches none terminates? {
+    let digs: u64 = u64_digits(v);
+    let pad: u64 = match width > digs { true -> width - digs, false -> 0 };
+    out_spaces(buf, pad);
+    out_u64(buf, v)
+}
+
+machine out_ms_fixed(buf: @mutable OutBuf, us: u64, width: u64) reaches none terminates? {
+    let whole: u64 = us / 1000;
+    let frac: u64 = us % 1000;
+    let total_len: u64 = u64_digits(whole) + 4;
+    let pad: u64 = match width > total_len { true -> width - total_len, false -> 0 };
+    out_spaces(buf, pad);
+    out_u64(buf, whole);
+    out_byte(buf, 46);
+    out_byte(buf, (48 + (frac / 100)) as u8);
+    out_byte(buf, (48 + ((frac / 10) % 10)) as u8);
+    out_byte(buf, (48 + (frac % 10)) as u8)
+}
+
+machine out_hex16(buf: @mutable OutBuf, v: u64) reaches none terminates? {
+    walk(buf, v, 0)
+    machine walk(buf: @mutable OutBuf, v: u64, i: u64) requires i <= 16 terminates? {
+        transition i < 16 {
+            true -> step(buf, v, i),
+            false -> {}
+        }
+    }
+    machine step(buf: @mutable OutBuf, v: u64, i: u64) requires i < 16 terminates? {
+        let shift: u64 = (15 - i) * 4;
+        let nib: u64 = (v >> shift) & 15;
+        let ch: u8 = match nib < 10 { true -> (48 + nib) as u8, false -> (87 + nib) as u8 };
+        out_byte(buf, ch);
+        walk(buf, v, i + 1)
+    }
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool reaches none terminates? {
+    transition a.length == b.length {
+        true -> loop(a, b, 0, a.length),
+        false -> false
+    }
+    machine loop(a: @[u8], b: @[u8], i: u64, n: u64) -> bool
+    requires i <= n && n == a.length && n == b.length
+    terminates? {
+        transition i < n {
+            true -> step(a, b, i, n),
+            false -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64, n: u64) -> bool
+    requires i < n && n == a.length && n == b.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> loop(a, b, i + 1, n),
+            false -> false
+        }
+    }
+}
+
+machine parse_hex16(src: @[u8], pos: u64) -> ParseHex16
+requires src.length >= 16 && pos <= src.length - 16
+reaches none
+terminates? {
+    let end: u64 = pos + 16;
+    walk(@src[pos..end], 0, 0)
+    machine walk(win: @[u8], i: u64, acc: u64) -> ParseHex16
+    requires win.length == 16 && i <= 16
+    terminates? {
+        transition i < 16 {
+            true -> step(win, i, acc),
+            false -> ParseHex16 { ok: true, val: acc }
+        }
+    }
+    machine step(win: @[u8], i: u64, acc: u64) -> ParseHex16
+    requires win.length == 16 && i < 16
+    terminates? {
+        let ch: u8 = win[i];
+        let shifted: u64 = (acc & 1152921504606846975) << 4;
+        transition ch >= 48 && ch <= 57 {
+            true -> walk(win, i + 1, shifted | ((ch - 48) as u64)),
+            false -> chk_hex(win, i, shifted, ch)
+        }
+    }
+    machine chk_hex(win: @[u8], i: u64, shifted: u64, ch: u8) -> ParseHex16
+    requires win.length == 16 && i < 16
+    terminates? {
+        transition ch >= 97 && ch <= 102 {
+            true -> walk(win, i + 1, shifted | ((ch - 87) as u64)),
+            false -> ParseHex16 { ok: false, val: 0 }
+        }
+    }
+}
+
+// Match `Matrix t: ([0-9a-f]{16}) ([0-9])([0-7]) ([0-9a-f]{16}) ([0-9a-f]{16})` (63 bytes).
+machine search_stamp(line: @[u8]) -> StampMatch reaches none terminates? {
+    transition line.length >= 63 {
+        true -> scan(line, 0, line.length - 63),
+        false -> StampMatch { found: false, origin: 0, kind: 0, slot: 0, micros: 0, cpu: 0 }
+    }
+    machine scan(line: @[u8], pos: u64, max_pos: u64) -> StampMatch
+    requires line.length >= 63 && max_pos == line.length - 63
+    terminates? {
+        transition pos <= max_pos {
+            true -> try_at(line, pos, max_pos),
+            false -> StampMatch { found: false, origin: 0, kind: 0, slot: 0, micros: 0, cpu: 0 }
+        }
+    }
+    machine try_at(line: @[u8], pos: u64, max_pos: u64) -> StampMatch
+    requires line.length >= 63 && max_pos == line.length - 63 && pos <= max_pos
+    terminates? {
+        let p_end: u64 = pos + 10;
+        let kch: u8 = line[pos + 27];
+        let sch: u8 = line[pos + 28];
+        let ok_fix: bool = slice_eq(@line[pos..p_end], "Matrix t: ")
+            && line[pos + 26] == 32
+            && kch >= 48 && kch <= 57
+            && sch >= 48 && sch <= 55
+            && line[pos + 29] == 32
+            && line[pos + 46] == 32;
+        transition ok_fix {
+            true -> try_hex(line, pos, max_pos, (kch - 48) as u64, (sch - 48) as u64),
+            false -> next(line, pos, max_pos)
+        }
+    }
+    machine try_hex(line: @[u8], pos: u64, max_pos: u64, kind: u64, slot: u64) -> StampMatch
+    requires line.length >= 63 && max_pos == line.length - 63 && pos <= max_pos
+    terminates? {
+        let o: ParseHex16 = parse_hex16(line, pos + 10);
+        let m: ParseHex16 = parse_hex16(line, pos + 30);
+        let c: ParseHex16 = parse_hex16(line, pos + 47);
+        transition o.ok && m.ok && c.ok {
+            true -> StampMatch { found: true, origin: o.val, kind: kind, slot: slot, micros: m.val, cpu: c.val },
+            false -> next(line, pos, max_pos)
+        }
+    }
+    machine next(line: @[u8], pos: u64, max_pos: u64) -> StampMatch
+    requires line.length >= 63 && max_pos == line.length - 63 && pos <= max_pos
+    terminates? {
+        transition pos < max_pos {
+            true -> scan(line, pos + 1, max_pos),
+            false -> StampMatch { found: false, origin: 0, kind: 0, slot: 0, micros: 0, cpu: 0 }
+        }
+    }
+}
+
+// Match `Matrix control: ([0-9a-f]{16}) ([0-9]) ([0-7]) ([0-9a-f]{16})` (53 bytes).
+machine search_value(line: @[u8]) -> ValueMatch reaches none terminates? {
+    transition line.length >= 53 {
+        true -> scan(line, 0, line.length - 53),
+        false -> ValueMatch { found: false, origin: 0, kind: 0, slot: 0, value: 0 }
+    }
+    machine scan(line: @[u8], pos: u64, max_pos: u64) -> ValueMatch
+    requires line.length >= 53 && max_pos == line.length - 53
+    terminates? {
+        transition pos <= max_pos {
+            true -> try_at(line, pos, max_pos),
+            false -> ValueMatch { found: false, origin: 0, kind: 0, slot: 0, value: 0 }
+        }
+    }
+    machine try_at(line: @[u8], pos: u64, max_pos: u64) -> ValueMatch
+    requires line.length >= 53 && max_pos == line.length - 53 && pos <= max_pos
+    terminates? {
+        let p_end: u64 = pos + 16;
+        let kch: u8 = line[pos + 33];
+        let sch: u8 = line[pos + 35];
+        let ok_fix: bool = slice_eq(@line[pos..p_end], "Matrix control: ")
+            && line[pos + 32] == 32
+            && kch >= 48 && kch <= 57
+            && line[pos + 34] == 32
+            && sch >= 48 && sch <= 55
+            && line[pos + 36] == 32;
+        transition ok_fix {
+            true -> try_hex(line, pos, max_pos, (kch - 48) as u64, (sch - 48) as u64),
+            false -> next(line, pos, max_pos)
+        }
+    }
+    machine try_hex(line: @[u8], pos: u64, max_pos: u64, kind: u64, slot: u64) -> ValueMatch
+    requires line.length >= 53 && max_pos == line.length - 53 && pos <= max_pos
+    terminates? {
+        let o: ParseHex16 = parse_hex16(line, pos + 16);
+        let v: ParseHex16 = parse_hex16(line, pos + 37);
+        transition o.ok && v.ok {
+            true -> ValueMatch { found: true, origin: o.val, kind: kind, slot: slot, value: v.val },
+            false -> next(line, pos, max_pos)
+        }
+    }
+    machine next(line: @[u8], pos: u64, max_pos: u64) -> ValueMatch
+    requires line.length >= 53 && max_pos == line.length - 53 && pos <= max_pos
+    terminates? {
+        transition pos < max_pos {
+            true -> scan(line, pos + 1, max_pos),
+            false -> ValueMatch { found: false, origin: 0, kind: 0, slot: 0, value: 0 }
+        }
+    }
+}
+
+// Match `Bg ctl: ([0-9a-f]{16}) ([0-3]) ([0-9a-f]{16}) ([0-9a-f]{16})` (60 bytes).
+machine search_bg(text: @[u8], start: u64) -> BgMatch
+requires start <= text.length
+ensures result.next_pos <= text.length
+reaches none
+terminates? {
+    transition text.length >= 60 && start <= text.length - 60 {
+        true -> scan(text, start, text.length - 60),
+        false -> BgMatch { found: false, next_pos: text.length, origin: 0, phase: 0, micros: 0, cpu: 0 }
+    }
+    machine scan(text: @[u8], pos: u64, max_pos: u64) -> BgMatch
+    requires text.length >= 60 && max_pos == text.length - 60
+    ensures result.next_pos <= text.length
+    terminates? {
+        transition pos <= max_pos {
+            true -> try_at(text, pos, max_pos),
+            false -> BgMatch { found: false, next_pos: text.length, origin: 0, phase: 0, micros: 0, cpu: 0 }
+        }
+    }
+    machine try_at(text: @[u8], pos: u64, max_pos: u64) -> BgMatch
+    requires text.length >= 60 && max_pos == text.length - 60 && pos <= max_pos
+    ensures result.next_pos <= text.length
+    terminates? {
+        let p_end: u64 = pos + 8;
+        let pch: u8 = text[pos + 25];
+        let ok_fix: bool = slice_eq(@text[pos..p_end], "Bg ctl: ")
+            && text[pos + 24] == 32
+            && pch >= 48 && pch <= 51
+            && text[pos + 26] == 32
+            && text[pos + 43] == 32;
+        transition ok_fix {
+            true -> try_hex(text, pos, max_pos, (pch - 48) as u64),
+            false -> next(text, pos, max_pos)
+        }
+    }
+    machine try_hex(text: @[u8], pos: u64, max_pos: u64, phase: u64) -> BgMatch
+    requires text.length >= 60 && max_pos == text.length - 60 && pos <= max_pos
+    ensures result.next_pos <= text.length
+    terminates? {
+        let o: ParseHex16 = parse_hex16(text, pos + 8);
+        let m: ParseHex16 = parse_hex16(text, pos + 27);
+        let c: ParseHex16 = parse_hex16(text, pos + 44);
+        transition o.ok && m.ok && c.ok {
+            true -> BgMatch { found: true, next_pos: pos + 60, origin: o.val, phase: phase, micros: m.val, cpu: c.val },
+            false -> next(text, pos, max_pos)
+        }
+    }
+    machine next(text: @[u8], pos: u64, max_pos: u64) -> BgMatch
+    requires text.length >= 60 && max_pos == text.length - 60 && pos <= max_pos
+    ensures result.next_pos <= text.length
+    terminates? {
+        transition pos < max_pos {
+            true -> scan(text, pos + 1, max_pos),
+            false -> BgMatch { found: false, next_pos: text.length, origin: 0, phase: 0, micros: 0, cpu: 0 }
+        }
+    }
+}
+
+machine set_err_msg(dst: @mutable [u8; 256], prefix: @[u8], suffix: @[u8]) -> u64
+ensures result <= 256
+reaches none
+terminates? {
+    let n1: u64 = copy_part(dst, 0, prefix);
+    copy_part(dst, n1, suffix)
+    machine copy_part(dst: @mutable [u8; 256], start: u64, src: @[u8]) -> u64
+    requires start <= 256
+    ensures result <= 256
+    terminates? {
+        walk(dst, start, src, 0, src.length)
+    }
+    machine walk(dst: @mutable [u8; 256], pos: u64, src: @[u8], i: u64, n: u64) -> u64
+    requires pos <= 256 && i <= n && n == src.length
+    ensures result <= 256
+    terminates? {
+        transition pos < 256 && i < n {
+            true -> step(dst, pos, src, i, n),
+            false -> pos
+        }
+    }
+    machine step(dst: @mutable [u8; 256], pos: u64, src: @[u8], i: u64, n: u64) -> u64
+    requires pos < 256 && i < n && n == src.length
+    ensures result <= 256
+    terminates? {
+        dst[pos] = src[i];
+        walk(dst, pos + 1, src, i + 1, n)
+    }
+}
+
+machine parse_events(text: @[u8], st: @mutable EventsState)
+reaches none
+terminates? {
+    st.event_count = 0;
+    st.pending_len = 0;
+    st.prev_count = 0;
+    st.ok = true;
+    st.err_len = 0;
+    line_loop(text, 0, st);
+    finalize(st)
+
+    machine line_loop(text: @[u8], pos: u64, st: @mutable EventsState)
+    requires pos <= text.length
+    terminates? {
+        transition st.ok && pos < text.length {
+            true -> one_line(text, pos, st),
+            false -> {}
+        }
+    }
+    machine one_line(text: @[u8], pos: u64, st: @mutable EventsState)
+    requires pos < text.length
+    terminates? {
+        let nl: u64 = find_nl(text, pos);
+        let trim_end: u64 = trim_cr(text, pos, nl);
+        process_line(@text[pos..trim_end], st);
+        let next: u64 = match nl < text.length { true -> nl + 1, false -> nl };
+        line_loop(text, next, st)
+    }
+    machine find_nl(text: @[u8], i: u64) -> u64
+    requires i <= text.length
+    ensures result >= i && result <= text.length
+    terminates? {
+        transition i < text.length {
+            true -> check_nl(text, i),
+            false -> i
+        }
+    }
+    machine check_nl(text: @[u8], i: u64) -> u64
+    requires i < text.length
+    ensures result >= i && result <= text.length
+    terminates? {
+        transition text[i] == 10 {
+            true -> i,
+            false -> find_nl(text, i + 1)
+        }
+    }
+    machine trim_cr(text: @[u8], pos: u64, nl: u64) -> u64
+    requires pos <= nl && nl <= text.length
+    ensures result >= pos && result <= nl
+    terminates? {
+        transition nl > pos {
+            true -> chk_cr(text, pos, nl),
+            false -> nl
+        }
+    }
+    machine chk_cr(text: @[u8], pos: u64, nl: u64) -> u64
+    requires pos < nl && nl <= text.length
+    ensures result >= pos && result <= nl {
+        transition text[nl - 1] == 13 {
+            true -> (nl - 1),
+            false -> nl
+        }
+    }
+
+    machine process_line(line: @[u8], st: @mutable EventsState) terminates? {
+        let sm: StampMatch = search_stamp(line);
+        transition sm.found {
+            true -> handle_stamp(line, @sm, st),
+            false -> try_val(line, st)
+        }
+    }
+    machine try_val(line: @[u8], st: @mutable EventsState) terminates? {
+        let vm: ValueMatch = search_value(line);
+        transition vm.found {
+            true -> handle_value(line, @vm, st),
+            false -> {}
+        }
+    }
+    machine handle_stamp(line: @[u8], sm: @StampMatch, st: @mutable EventsState) terminates? {
+        let lim: u64 = clamp_u64(st.prev_count, MAX_ORIGINS);
+        transition sm.origin == 0 || sm.micros == 0 || sm.cpu == 0 {
+            true -> fail_line(st, "clock stamp missing origin/time/CPU: ", line),
+            false -> check_prev(line, sm, st, 0, lim)
+        }
+    }
+    machine check_prev(line: @[u8], sm: @StampMatch, st: @mutable EventsState, i: u64, lim: u64)
+    requires i <= lim && lim <= MAX_ORIGINS
+    terminates? {
+        transition i < lim {
+            true -> cmp_prev(line, sm, st, i, lim),
+            false -> insert_prev(line, sm, st, lim)
+        }
+    }
+    machine cmp_prev(line: @[u8], sm: @StampMatch, st: @mutable EventsState, i: u64, lim: u64)
+    requires i < lim && lim <= MAX_ORIGINS
+    terminates? {
+        transition st.prev[i].origin == sm.origin {
+            true -> update_prev(line, sm, st, i),
+            false -> check_prev(line, sm, st, i + 1, lim)
+        }
+    }
+    machine update_prev(line: @[u8], sm: @StampMatch, st: @mutable EventsState, i: u64)
+    requires i < MAX_ORIGINS
+    terminates? {
+        transition sm.micros < st.prev[i].micros || sm.cpu < st.prev[i].cpu {
+            true -> fail_line(st, "clock/CPU regressed within one instance: ", line),
+            false -> store_prev(sm, st, i)
+        }
+    }
+    machine store_prev(sm: @StampMatch, st: @mutable EventsState, i: u64)
+    requires i < MAX_ORIGINS
+    terminates? {
+        st.prev[i] = OriginPrev { origin: sm.origin, micros: sm.micros, cpu: sm.cpu };
+        push_pending(sm, st)
+    }
+    machine insert_prev(line: @[u8], sm: @StampMatch, st: @mutable EventsState, lim: u64)
+    requires lim <= MAX_ORIGINS
+    terminates? {
+        transition lim < MAX_ORIGINS {
+            true -> add_prev(sm, st, lim),
+            false -> fail_line(st, "too many matrix instances: ", line)
+        }
+    }
+    machine add_prev(sm: @StampMatch, st: @mutable EventsState, idx: u64)
+    requires idx < MAX_ORIGINS
+    terminates? {
+        st.prev[idx] = OriginPrev { origin: sm.origin, micros: sm.micros, cpu: sm.cpu };
+        st.prev_count = idx + 1;
+        push_pending(sm, st)
+    }
+    machine push_pending(sm: @StampMatch, st: @mutable EventsState) terminates? {
+        let idx: u64 = st.pending_len;
+        transition idx < MAX_PENDING {
+            true -> store_pend(sm, st, idx),
+            false -> fail_plain(st, "pending sample buffer full")
+        }
+    }
+    machine store_pend(sm: @StampMatch, st: @mutable EventsState, idx: u64)
+    requires idx < MAX_PENDING {
+        st.pending[idx] = PendingSample { active: true, origin: sm.origin, kind: sm.kind, slot: sm.slot, micros: sm.micros, cpu: sm.cpu };
+        st.pending_len = idx + 1;
+    }
+
+    machine handle_value(line: @[u8], vm: @ValueMatch, st: @mutable EventsState) terminates? {
+        let lim: u64 = clamp_u64(st.pending_len, MAX_PENDING);
+        pop_pend(line, vm, st, 0, lim)
+    }
+    machine pop_pend(line: @[u8], vm: @ValueMatch, st: @mutable EventsState, i: u64, lim: u64)
+    requires i <= lim && lim <= MAX_PENDING
+    terminates? {
+        transition i < lim {
+            true -> chk_pend(line, vm, st, i, lim),
+            false -> fail_line(st, "value without matching timing sample: ", line)
+        }
+    }
+    machine chk_pend(line: @[u8], vm: @ValueMatch, st: @mutable EventsState, i: u64, lim: u64)
+    requires i < lim && lim <= MAX_PENDING
+    terminates? {
+        let p: PendingSample = st.pending[i];
+        transition p.active && p.origin == vm.origin && p.kind == vm.kind && p.slot == vm.slot {
+            true -> consume_pend(vm, st, i, p.micros, p.cpu),
+            false -> pop_pend(line, vm, st, i + 1, lim)
+        }
+    }
+    machine consume_pend(vm: @ValueMatch, st: @mutable EventsState, i: u64, micros: u64, cpu: u64)
+    requires i < MAX_PENDING
+    terminates? {
+        st.pending[i].active = false;
+        let ec: u64 = st.event_count;
+        transition ec < MAX_EVENTS {
+            true -> append_ev(vm, st, ec, micros, cpu),
+            false -> fail_plain(st, "event buffer full")
+        }
+    }
+    machine append_ev(vm: @ValueMatch, st: @mutable EventsState, ec: u64, micros: u64, cpu: u64)
+    requires ec < MAX_EVENTS {
+        st.events[ec] = Event { origin: vm.origin, kind: vm.kind, slot: vm.slot, value: vm.value, micros: micros, cpu: cpu };
+        st.event_count = ec + 1;
+    }
+
+    machine finalize(st: @mutable EventsState) terminates? {
+        transition st.ok {
+            true -> check_nonempty(st),
+            false -> {}
+        }
+    }
+    machine check_nonempty(st: @mutable EventsState) terminates? {
+        let lim: u64 = clamp_u64(st.pending_len, MAX_PENDING);
+        transition st.event_count == 0 {
+            true -> fail_plain(st, "no instrumented matrix control events"),
+            false -> check_leftover(st, 0, lim)
+        }
+    }
+    machine check_leftover(st: @mutable EventsState, i: u64, lim: u64)
+    requires i <= lim && lim <= MAX_PENDING
+    terminates? {
+        transition i < lim {
+            true -> chk_one_left(st, i, lim),
+            false -> {}
+        }
+    }
+    machine chk_one_left(st: @mutable EventsState, i: u64, lim: u64)
+    requires i < lim && lim <= MAX_PENDING
+    terminates? {
+        let active: bool = st.pending[i].active;
+        transition active {
+            true -> fail_plain(st, "incomplete final timing/value pair"),
+            false -> check_leftover(st, i + 1, lim)
+        }
+    }
+    machine fail_line(st: @mutable EventsState, prefix: @[u8], line: @[u8]) terminates? {
+        st.ok = false;
+        st.err_len = set_err_msg(@mutable st.err, prefix, line);
+    }
+    machine fail_plain(st: @mutable EventsState, msg: @[u8]) terminates? {
+        st.ok = false;
+        st.err_len = set_err_msg(@mutable st.err, msg, "");
+    }
+}
+
+machine compute_spans(ev: @EventsState, sp: @mutable SpansState)
+reaches none
+terminates? {
+    sp.q_len = 0;
+    sp.qd_len = 0;
+    sp.row_count = 0;
+    sp.ok = true;
+    let lim: u64 = clamp_u64(ev.event_count, MAX_EVENTS);
+    walk(ev, sp, 0, lim)
+
+    machine walk(ev: @EventsState, sp: @mutable SpansState, i: u64, lim: u64)
+    requires i <= lim && lim <= MAX_EVENTS
+    terminates? {
+        transition sp.ok && i < lim {
+            true -> step(ev, sp, i, lim),
+            false -> {}
+        }
+    }
+    machine step(ev: @EventsState, sp: @mutable SpansState, i: u64, lim: u64)
+    requires i < lim && lim <= MAX_EVENTS
+    terminates? {
+        let e: Event = ev.events[i];
+        dispatch_ev(@e, sp);
+        walk(ev, sp, i + 1, lim)
+    }
+    machine dispatch_ev(e: @Event, sp: @mutable SpansState) terminates? {
+        let lim: u64 = clamp_u64(sp.q_len, 128);
+        transition e.kind == 1 && e.value == 0 {
+            true -> put_q(e, sp, 0, lim),
+            false -> d2(e, sp)
+        }
+    }
+    machine d2(e: @Event, sp: @mutable SpansState) terminates? {
+        let lim: u64 = clamp_u64(sp.q_len, 128);
+        transition e.kind == 2 {
+            true -> pop_q(e, sp, 0, lim),
+            false -> d3(e, sp)
+        }
+    }
+    machine d3(e: @Event, sp: @mutable SpansState) terminates? {
+        let lim: u64 = clamp_u64(sp.qd_len, 128);
+        transition e.kind == 9 {
+            true -> put_qd(e, sp, 0, lim),
+            false -> d4(e, sp)
+        }
+    }
+    machine d4(e: @Event, sp: @mutable SpansState) terminates? {
+        let lim: u64 = clamp_u64(sp.qd_len, 128);
+        transition e.kind == 8 {
+            true -> pop_qd(e, sp, 0, lim),
+            false -> {}
+        }
+    }
+
+    machine put_q(e: @Event, sp: @mutable SpansState, i: u64, lim: u64)
+    requires i <= lim && lim <= 128
+    terminates? {
+        transition i < lim {
+            true -> chk_q_upd(e, sp, i, lim),
+            false -> add_q(e, sp, lim)
+        }
+    }
+    machine chk_q_upd(e: @Event, sp: @mutable SpansState, i: u64, lim: u64)
+    requires i < lim && lim <= 128
+    terminates? {
+        let cur: OpenSpan = sp.questions[i];
+        transition cur.active && cur.origin == e.origin && cur.slot == e.slot {
+            true -> set_q(e, sp, i),
+            false -> put_q(e, sp, i + 1, lim)
+        }
+    }
+    machine set_q(e: @Event, sp: @mutable SpansState, i: u64) requires i < 128 {
+        sp.questions[i] = OpenSpan { active: true, origin: e.origin, slot: e.slot, opcode: 0, micros: e.micros, cpu: e.cpu };
+    }
+    machine add_q(e: @Event, sp: @mutable SpansState, lim: u64) requires lim <= 128 {
+        transition lim < 128 {
+            true -> store_q(e, sp, lim),
+            false -> {}
+        }
+    }
+    machine store_q(e: @Event, sp: @mutable SpansState, idx: u64) requires idx < 128 {
+        sp.questions[idx] = OpenSpan { active: true, origin: e.origin, slot: e.slot, opcode: 0, micros: e.micros, cpu: e.cpu };
+        sp.q_len = idx + 1;
+    }
+
+    machine pop_q(e: @Event, sp: @mutable SpansState, i: u64, lim: u64)
+    requires i <= lim && lim <= 128
+    terminates? {
+        transition i < lim {
+            true -> chk_q_pop(e, sp, i, lim),
+            false -> {}
+        }
+    }
+    machine chk_q_pop(e: @Event, sp: @mutable SpansState, i: u64, lim: u64)
+    requires i < lim && lim <= 128
+    terminates? {
+        let cur: OpenSpan = sp.questions[i];
+        transition cur.active && cur.origin == e.origin && cur.slot == e.slot {
+            true -> finish_q(e, sp, i, cur.micros, cur.cpu),
+            false -> pop_q(e, sp, i + 1, lim)
+        }
+    }
+    machine finish_q(e: @Event, sp: @mutable SpansState, i: u64, sm: u64, sc: u64) requires i < 128 {
+        sp.questions[i].active = false;
+        emit_span_row(e, sp, sm, sc, 0)
+    }
+
+    machine put_qd(e: @Event, sp: @mutable SpansState, i: u64, lim: u64)
+    requires i <= lim && lim <= 128
+    terminates? {
+        transition i < lim {
+            true -> chk_qd_upd(e, sp, i, lim),
+            false -> add_qd(e, sp, lim)
+        }
+    }
+    machine chk_qd_upd(e: @Event, sp: @mutable SpansState, i: u64, lim: u64)
+    requires i < lim && lim <= 128
+    terminates? {
+        let cur: OpenSpan = sp.queued[i];
+        transition cur.active && cur.origin == e.origin && cur.slot == e.slot && cur.opcode == e.value {
+            true -> set_qd(e, sp, i),
+            false -> put_qd(e, sp, i + 1, lim)
+        }
+    }
+    machine set_qd(e: @Event, sp: @mutable SpansState, i: u64) requires i < 128 {
+        sp.queued[i] = OpenSpan { active: true, origin: e.origin, slot: e.slot, opcode: e.value, micros: e.micros, cpu: e.cpu };
+    }
+    machine add_qd(e: @Event, sp: @mutable SpansState, lim: u64) requires lim <= 128 {
+        transition lim < 128 {
+            true -> store_qd(e, sp, lim),
+            false -> {}
+        }
+    }
+    machine store_qd(e: @Event, sp: @mutable SpansState, idx: u64) requires idx < 128 {
+        sp.queued[idx] = OpenSpan { active: true, origin: e.origin, slot: e.slot, opcode: e.value, micros: e.micros, cpu: e.cpu };
+        sp.qd_len = idx + 1;
+    }
+
+    machine pop_qd(e: @Event, sp: @mutable SpansState, i: u64, lim: u64)
+    requires i <= lim && lim <= 128
+    terminates? {
+        transition i < lim {
+            true -> chk_qd_pop(e, sp, i, lim),
+            false -> {}
+        }
+    }
+    machine chk_qd_pop(e: @Event, sp: @mutable SpansState, i: u64, lim: u64)
+    requires i < lim && lim <= 128
+    terminates? {
+        let cur: OpenSpan = sp.queued[i];
+        transition cur.active && cur.origin == e.origin && cur.slot == e.slot && cur.opcode == e.value {
+            true -> finish_qd(e, sp, i, cur.micros, cur.cpu),
+            false -> pop_qd(e, sp, i + 1, lim)
+        }
+    }
+    machine finish_qd(e: @Event, sp: @mutable SpansState, i: u64, sm: u64, sc: u64) requires i < 128 {
+        sp.queued[i].active = false;
+        emit_span_row(e, sp, sm, sc, 1)
+    }
+
+    machine emit_span_row(e: @Event, sp: @mutable SpansState, sm: u64, sc: u64, lkind: u64) {
+        transition e.micros < sm || e.cpu < sc {
+            true -> mark_rev(sp),
+            false -> append_row(e, sp, e.micros - sm, e.cpu - sc, lkind)
+        }
+    }
+    machine mark_rev(sp: @mutable SpansState) {
+        sp.ok = false;
+    }
+    machine append_row(e: @Event, sp: @mutable SpansState, wall: u64, cpu: u64, lkind: u64) {
+        let rc: u64 = sp.row_count;
+        transition rc < MAX_ROWS {
+            true -> store_row(e, sp, rc, wall, cpu, lkind),
+            false -> {}
+        }
+    }
+    machine store_row(e: @Event, sp: @mutable SpansState, rc: u64, wall: u64, cpu: u64, lkind: u64)
+    requires rc < MAX_ROWS {
+        let other: u64 = match wall >= cpu { true -> wall - cpu, false -> 0 };
+        sp.rows[rc] = MatrixRow { origin: e.origin, slot: e.slot, wall_us: wall, cpu_us: cpu, other_us: other, label_kind: lkind, val: e.value };
+        sp.row_count = rc + 1;
+    }
+}
+
+machine parse_background(text: @[u8], bg: @mutable BgState)
+reaches none
+terminates? {
+    bg.prev_count = 0;
+    bg.pending_len = 0;
+    bg.row_count = 0;
+    bg.ok = true;
+    bg.err_len = 0;
+    walk(text, 0, bg)
+
+    machine walk(text: @[u8], pos: u64, bg: @mutable BgState)
+    requires pos <= text.length
+    terminates? {
+        transition bg.ok && pos < text.length {
+            true -> step(text, pos, bg),
+            false -> {}
+        }
+    }
+    machine step(text: @[u8], pos: u64, bg: @mutable BgState)
+    requires pos < text.length
+    terminates? {
+        let m: BgMatch = search_bg(text, pos);
+        transition m.found {
+            true -> apply(text, m, bg),
+            false -> {}
+        }
+    }
+    machine apply(text: @[u8], m: BgMatch, bg: @mutable BgState)
+    requires m.next_pos <= text.length
+    terminates? {
+        let lim: u64 = clamp_u64(bg.prev_count, MAX_ORIGINS);
+        transition m.origin == 0 || m.micros == 0 || m.cpu == 0 {
+            true -> fail_origin(bg, "invalid/nonmonotonic Background stamp for ", m.origin),
+            false -> check_prev(text, m, bg, 0, lim)
+        }
+    }
+    machine check_prev(text: @[u8], m: BgMatch, bg: @mutable BgState, i: u64, lim: u64)
+    requires m.next_pos <= text.length && i <= lim && lim <= MAX_ORIGINS
+    terminates? {
+        transition i < lim {
+            true -> cmp_prev(text, m, bg, i, lim),
+            false -> add_prev(text, m, bg, lim)
+        }
+    }
+    machine cmp_prev(text: @[u8], m: BgMatch, bg: @mutable BgState, i: u64, lim: u64)
+    requires m.next_pos <= text.length && i < lim && lim <= MAX_ORIGINS
+    terminates? {
+        transition bg.prev[i].origin == m.origin {
+            true -> upd_prev(text, m, bg, i),
+            false -> check_prev(text, m, bg, i + 1, lim)
+        }
+    }
+    machine upd_prev(text: @[u8], m: BgMatch, bg: @mutable BgState, i: u64)
+    requires m.next_pos <= text.length && i < MAX_ORIGINS
+    terminates? {
+        transition m.micros < bg.prev[i].micros || m.cpu < bg.prev[i].cpu {
+            true -> fail_origin(bg, "invalid/nonmonotonic Background stamp for ", m.origin),
+            false -> store_upd(text, m, bg, i)
+        }
+    }
+    machine store_upd(text: @[u8], m: BgMatch, bg: @mutable BgState, i: u64)
+    requires m.next_pos <= text.length && i < MAX_ORIGINS
+    terminates? {
+        bg.prev[i] = OriginPrev { origin: m.origin, micros: m.micros, cpu: m.cpu };
+        handle_phase(text, m, bg)
+    }
+    machine add_prev(text: @[u8], m: BgMatch, bg: @mutable BgState, lim: u64)
+    requires m.next_pos <= text.length && lim <= MAX_ORIGINS
+    terminates? {
+        transition lim < MAX_ORIGINS {
+            true -> store_new(text, m, bg, lim),
+            false -> fail_origin(bg, "too many Background instances for ", m.origin)
+        }
+    }
+    machine store_new(text: @[u8], m: BgMatch, bg: @mutable BgState, idx: u64)
+    requires m.next_pos <= text.length && idx < MAX_ORIGINS
+    terminates? {
+        bg.prev[idx] = OriginPrev { origin: m.origin, micros: m.micros, cpu: m.cpu };
+        bg.prev_count = idx + 1;
+        handle_phase(text, m, bg)
+    }
+    machine handle_phase(text: @[u8], m: BgMatch, bg: @mutable BgState)
+    requires m.next_pos <= text.length
+    terminates? {
+        transition m.phase == 0 {
+            true -> walk(text, m.next_pos, bg),
+            false -> chk_p1(text, m, bg)
+        }
+    }
+    machine chk_p1(text: @[u8], m: BgMatch, bg: @mutable BgState)
+    requires m.next_pos <= text.length
+    terminates? {
+        let lim: u64 = clamp_u64(bg.pending_len, MAX_ORIGINS);
+        transition m.phase == 1 {
+            true -> open_query(text, m, bg, 0, lim),
+            false -> close_query(text, m, bg, 0, lim)
+        }
+    }
+    machine open_query(text: @[u8], m: BgMatch, bg: @mutable BgState, i: u64, lim: u64)
+    requires m.next_pos <= text.length && i <= lim && lim <= MAX_ORIGINS
+    terminates? {
+        transition i < lim {
+            true -> chk_overlap(text, m, bg, i, lim),
+            false -> insert_pend(text, m, bg, lim)
+        }
+    }
+    machine chk_overlap(text: @[u8], m: BgMatch, bg: @mutable BgState, i: u64, lim: u64)
+    requires m.next_pos <= text.length && i < lim && lim <= MAX_ORIGINS
+    terminates? {
+        transition bg.pending[i].active && bg.pending[i].origin == m.origin {
+            true -> fail_origin(bg, "Background query overlaps for ", m.origin),
+            false -> open_query(text, m, bg, i + 1, lim)
+        }
+    }
+    machine insert_pend(text: @[u8], m: BgMatch, bg: @mutable BgState, lim: u64)
+    requires m.next_pos <= text.length && lim <= MAX_ORIGINS
+    terminates? {
+        transition lim < MAX_ORIGINS {
+            true -> store_pend(text, m, bg, lim),
+            false -> fail_origin(bg, "too many pending Background queries for ", m.origin)
+        }
+    }
+    machine store_pend(text: @[u8], m: BgMatch, bg: @mutable BgState, idx: u64)
+    requires m.next_pos <= text.length && idx < MAX_ORIGINS
+    terminates? {
+        bg.pending[idx] = BgPending { active: true, origin: m.origin, micros: m.micros, cpu: m.cpu };
+        bg.pending_len = idx + 1;
+        walk(text, m.next_pos, bg)
+    }
+
+    machine close_query(text: @[u8], m: BgMatch, bg: @mutable BgState, i: u64, lim: u64)
+    requires m.next_pos <= text.length && i <= lim && lim <= MAX_ORIGINS
+    terminates? {
+        transition i < lim {
+            true -> chk_match(text, m, bg, i, lim),
+            false -> fail_origin(bg, "Background reply lacks receipt for ", m.origin)
+        }
+    }
+    machine chk_match(text: @[u8], m: BgMatch, bg: @mutable BgState, i: u64, lim: u64)
+    requires m.next_pos <= text.length && i < lim && lim <= MAX_ORIGINS
+    terminates? {
+        let p: BgPending = bg.pending[i];
+        transition p.active && p.origin == m.origin {
+            true -> finish_q(text, m, bg, i, p.micros, p.cpu),
+            false -> close_query(text, m, bg, i + 1, lim)
+        }
+    }
+    machine finish_q(text: @[u8], m: BgMatch, bg: @mutable BgState, i: u64, sm: u64, sc: u64)
+    requires m.next_pos <= text.length && i < MAX_ORIGINS
+    terminates? {
+        bg.pending[i].active = false;
+        let wall: u64 = match m.micros >= sm { true -> m.micros - sm, false -> 0 };
+        let charged: u64 = match m.cpu >= sc { true -> m.cpu - sc, false -> 0 };
+        let other: u64 = match wall >= charged { true -> wall - charged, false -> 0 };
+        let rc: u64 = bg.row_count;
+        transition rc < MAX_ROWS {
+            true -> push_row(text, m, bg, rc, wall, charged, other),
+            false -> walk(text, m.next_pos, bg)
+        }
+    }
+    machine push_row(text: @[u8], m: BgMatch, bg: @mutable BgState, rc: u64, wall: u64, charged: u64, other: u64)
+    requires m.next_pos <= text.length && rc < MAX_ROWS
+    terminates? {
+        bg.rows[rc] = BgRow { origin: m.origin, wall_us: wall, cpu_us: charged, other_us: other, published: m.phase == 2 };
+        bg.row_count = rc + 1;
+        walk(text, m.next_pos, bg)
+    }
+
+    machine fail_origin(bg: @mutable BgState, prefix: @[u8], origin: u64) terminates? {
+        bg.ok = false;
+        mutable hex: [u8; 16];
+        fmt_hex16(@mutable hex, origin);
+        bg.err_len = set_err_msg(@mutable bg.err, prefix, @hex[..]);
+    }
+    machine fmt_hex16(dst: @mutable [u8; 16], v: u64) terminates? {
+        w(dst, v, 0)
+        machine w(dst: @mutable [u8; 16], v: u64, i: u64) requires i <= 16 terminates? {
+            transition i < 16 {
+                true -> s(dst, v, i),
+                false -> {}
+            }
+        }
+        machine s(dst: @mutable [u8; 16], v: u64, i: u64) requires i < 16 terminates? {
+            let nib: u64 = (v >> ((15 - i) * 4)) & 15;
+            dst[i] = match nib < 10 { true -> (48 + nib) as u8, false -> (87 + nib) as u8 };
+            w(dst, v, i + 1)
+        }
+    }
+}
+
+machine sort_costs(a: @mutable [u64; 512], n: u64)
+requires n <= 512
+reaches none
+terminates? {
+    outer(a, 1, n)
+    machine outer(a: @mutable [u64; 512], i: u64, n: u64) requires n <= 512 terminates? {
+        transition i < n {
+            true -> insert(a, i, n),
+            false -> {}
+        }
+    }
+    machine insert(a: @mutable [u64; 512], i: u64, n: u64) requires i < n && n <= 512 terminates? {
+        let key: u64 = a[i];
+        shift(a, i, key);
+        outer(a, i + 1, n)
+    }
+    machine shift(a: @mutable [u64; 512], j: u64, key: u64) requires j < 512 terminates? {
+        transition j > 0 {
+            true -> chk(a, j, key),
+            false -> put(a, 0, key)
+        }
+    }
+    machine chk(a: @mutable [u64; 512], j: u64, key: u64) requires j > 0 && j < 512 terminates? {
+        let prev: u64 = a[j - 1];
+        transition prev > key {
+            true -> mv(a, j, prev, key),
+            false -> put(a, j, key)
+        }
+    }
+    machine mv(a: @mutable [u64; 512], j: u64, prev: u64, key: u64) requires j > 0 && j < 512 terminates? {
+        a[j] = prev;
+        shift(a, j - 1, key)
+    }
+    machine put(a: @mutable [u64; 512], j: u64, key: u64) requires j < 512 {
+        a[j] = key;
+    }
+}
+
+data PriorEv [copy] {
+    origin: u64;
+    kind: u64;
+    slot: u64;
+    cpu: u64;
+}
+
+machine render_report(text: @[u8], out: @mutable OutBuf, err_out: @mutable [u8; 256]) -> u64
+ensures result <= 256
+reaches none
+terminates? {
+    // Returns 0 on success (report written into `out`), or err_len (>0) on error.
+    out_reset(out);
+    mutable ev: EventsState;
+    parse_events(text, @mutable ev);
+    transition ev.ok {
+        true -> step_spans(text, @ev, out, err_out),
+        false -> copy_ev_err(@ev, err_out)
+    }
+
+    machine copy_ev_err(ev: @EventsState, err_out: @mutable [u8; 256]) -> u64 ensures result <= 256 terminates? {
+        let n: u64 = clamp_u64(ev.err_len, 256);
+        let r: u64 = set_err_msg(err_out, @ev.err[0u64..n], "");
+        match r == 0 { true -> set_err_msg(err_out, "invalid control log", ""), false -> r }
+    }
+    machine copy_bg_err(bg: @BgState, err_out: @mutable [u8; 256]) -> u64 ensures result <= 256 terminates? {
+        let n: u64 = clamp_u64(bg.err_len, 256);
+        let r: u64 = set_err_msg(err_out, @bg.err[0u64..n], "");
+        match r == 0 { true -> set_err_msg(err_out, "invalid background log", ""), false -> r }
+    }
+
+    machine step_spans(text: @[u8], ev: @EventsState, out: @mutable OutBuf, err_out: @mutable [u8; 256]) -> u64
+    ensures result <= 256
+    terminates? {
+        mutable sp: SpansState;
+        compute_spans(ev, @mutable sp);
+        transition sp.ok {
+            true -> step_bg(text, ev, @sp, out, err_out),
+            false -> set_err_msg(err_out, "control interval reversed", "")
+        }
+    }
+
+    machine step_bg(text: @[u8], ev: @EventsState, sp: @SpansState, out: @mutable OutBuf, err_out: @mutable [u8; 256]) -> u64
+    ensures result <= 256
+    terminates? {
+        mutable bg: BgState;
+        parse_background(text, @mutable bg);
+        transition bg.ok {
+            true -> emit_all(ev, sp, @bg, out),
+            false -> copy_bg_err(@bg, err_out)
+        }
+    }
+
+    machine emit_all(ev: @EventsState, sp: @SpansState, bg: @BgState, out: @mutable OutBuf) -> u64
+    ensures result == 0
+    terminates? {
+        out_slice(out, "instance-start-us slot elapsed-ms account-CPU-ms off-CPU-ms operation\n");
+        emit_rows(sp, out, 0, clamp_u64(sp.row_count, MAX_ROWS));
+        emit_pend_q(sp, out, 0, clamp_u64(sp.q_len, 128));
+        emit_pend_qd(sp, out, 0, clamp_u64(sp.qd_len, 128));
+        emit_costs(ev, out);
+        out_u64(out, ev.event_count);
+        out_slice(out, " complete samples across ");
+        out_u64(out, ev.prev_count);
+        out_slice(out, " instance tags; tracing perturbs execution.\n");
+        emit_bg_rows(bg, out);
+        emit_bg_pend(bg, out, 0, clamp_u64(bg.pending_len, MAX_ORIGINS));
+        0
+    }
+
+    machine emit_rows(sp: @SpansState, out: @mutable OutBuf, i: u64, lim: u64)
+    requires i <= lim && lim <= MAX_ROWS
+    terminates? {
+        transition i < lim {
+            true -> rstep(sp, out, i, lim),
+            false -> {}
+        }
+    }
+    machine rstep(sp: @SpansState, out: @mutable OutBuf, i: u64, lim: u64)
+    requires i < lim && lim <= MAX_ROWS
+    terminates? {
+        let r: MatrixRow = sp.rows[i];
+        out_u64_right(out, r.origin, 17);
+        out_byte(out, 32);
+        out_u64_right(out, r.slot, 4);
+        out_byte(out, 32);
+        out_ms_fixed(out, r.wall_us, 10);
+        out_byte(out, 32);
+        out_ms_fixed(out, r.cpu_us, 14);
+        out_byte(out, 32);
+        out_ms_fixed(out, r.other_us, 10);
+        out_byte(out, 32);
+        emit_row_lbl(out, r.label_kind, r.val);
+        out_byte(out, 10);
+        emit_rows(sp, out, i + 1, lim)
+    }
+    machine emit_row_lbl(out: @mutable OutBuf, lkind: u64, val: u64) terminates? {
+        transition lkind == 0 {
+            true -> lbl_q(out, val),
+            false -> lbl_qd(out, val)
+        }
+    }
+    machine lbl_q(out: @mutable OutBuf, val: u64) terminates? {
+        out_slice(out, "question status=");
+        out_hex16(out, val)
+    }
+    machine lbl_qd(out: @mutable OutBuf, val: u64) terminates? {
+        out_slice(out, "queued opcode=");
+        out_u64(out, val)
+    }
+
+    machine emit_pend_q(sp: @SpansState, out: @mutable OutBuf, i: u64, lim: u64)
+    requires i <= lim && lim <= 128
+    terminates? {
+        transition i < lim {
+            true -> pq_step(sp, out, i, lim),
+            false -> {}
+        }
+    }
+    machine pq_step(sp: @SpansState, out: @mutable OutBuf, i: u64, lim: u64)
+    requires i < lim && lim <= 128
+    terminates? {
+        let p: OpenSpan = sp.questions[i];
+        maybe_pq(out, @p);
+        emit_pend_q(sp, out, i + 1, lim)
+    }
+    machine maybe_pq(out: @mutable OutBuf, p: @OpenSpan) terminates? {
+        transition p.active {
+            true -> write_pq(out, p),
+            false -> {}
+        }
+    }
+    machine write_pq(out: @mutable OutBuf, p: @OpenSpan) terminates? {
+        out_slice(out, "PENDING instance=");
+        out_u64(out, p.origin);
+        out_slice(out, " slot=");
+        out_u64(out, p.slot);
+        out_slice(out, " since-us=");
+        out_u64(out, p.micros);
+        out_slice(out, " question\n")
+    }
+
+    machine emit_pend_qd(sp: @SpansState, out: @mutable OutBuf, i: u64, lim: u64)
+    requires i <= lim && lim <= 128
+    terminates? {
+        transition i < lim {
+            true -> pqd_step(sp, out, i, lim),
+            false -> {}
+        }
+    }
+    machine pqd_step(sp: @SpansState, out: @mutable OutBuf, i: u64, lim: u64)
+    requires i < lim && lim <= 128
+    terminates? {
+        let p: OpenSpan = sp.queued[i];
+        maybe_pqd(out, @p);
+        emit_pend_qd(sp, out, i + 1, lim)
+    }
+    machine maybe_pqd(out: @mutable OutBuf, p: @OpenSpan) terminates? {
+        transition p.active {
+            true -> write_pqd(out, p),
+            false -> {}
+        }
+    }
+    machine write_pqd(out: @mutable OutBuf, p: @OpenSpan) terminates? {
+        out_slice(out, "PENDING instance=");
+        out_u64(out, p.origin);
+        out_slice(out, " slot=");
+        out_u64(out, p.slot);
+        out_slice(out, " since-us=");
+        out_u64(out, p.micros);
+        out_slice(out, " queued opcode=");
+        out_u64(out, p.opcode);
+        out_byte(out, 10)
+    }
+
+    machine emit_costs(ev: @EventsState, out: @mutable OutBuf) terminates? {
+        mutable priors: [PriorEv; 64];
+        mutable costs: [u64; 512];
+        let lim: u64 = clamp_u64(ev.event_count, MAX_EVENTS);
+        let cn: u64 = collect_costs(ev, @mutable priors, 0, @mutable costs, 0, 0, lim);
+        transition cn > 0 && cn <= 512 {
+            true -> write_costs(@mutable costs, cn, out),
+            false -> {}
+        }
+    }
+    machine collect_costs(
+        ev: @EventsState, priors: @mutable [PriorEv; 64], plen: u64,
+        costs: @mutable [u64; 512], clen: u64, i: u64, lim: u64
+    ) -> u64
+    requires plen <= 64 && clen <= 512 && i <= lim && lim <= MAX_EVENTS
+    ensures result <= 512
+    terminates? {
+        transition i < lim {
+            true -> cc_step(ev, priors, plen, costs, clen, i, lim),
+            false -> clen
+        }
+    }
+    machine cc_step(
+        ev: @EventsState, priors: @mutable [PriorEv; 64], plen: u64,
+        costs: @mutable [u64; 512], clen: u64, i: u64, lim: u64
+    ) -> u64
+    requires plen <= 64 && clen <= 512 && i < lim && lim <= MAX_EVENTS
+    ensures result <= 512
+    terminates? {
+        let e: Event = ev.events[i];
+        find_prior(ev, e, priors, 0, plen, costs, clen, i, lim)
+    }
+    machine find_prior(
+        ev: @EventsState, e: Event, priors: @mutable [PriorEv; 64], pi: u64, plen: u64,
+        costs: @mutable [u64; 512], clen: u64, i: u64, lim: u64
+    ) -> u64
+    requires pi <= plen && plen <= 64 && clen <= 512 && i < lim && lim <= MAX_EVENTS
+    ensures result <= 512
+    terminates? {
+        transition pi < plen {
+            true -> chk_prior(ev, e, priors, pi, plen, costs, clen, i, lim),
+            false -> add_prior(ev, e, priors, plen, costs, clen, i, lim)
+        }
+    }
+    machine chk_prior(
+        ev: @EventsState, e: Event, priors: @mutable [PriorEv; 64], pi: u64, plen: u64,
+        costs: @mutable [u64; 512], clen: u64, i: u64, lim: u64
+    ) -> u64
+    requires pi < plen && plen <= 64 && clen <= 512 && i < lim && lim <= MAX_EVENTS
+    ensures result <= 512
+    terminates? {
+        let lp: PriorEv = priors[pi];
+        transition lp.origin == e.origin {
+            true -> upd_prior(ev, e, lp, priors, pi, plen, costs, clen, i, lim),
+            false -> find_prior(ev, e, priors, pi + 1, plen, costs, clen, i, lim)
+        }
+    }
+    machine upd_prior(
+        ev: @EventsState, e: Event, lp: PriorEv, priors: @mutable [PriorEv; 64], pi: u64, plen: u64,
+        costs: @mutable [u64; 512], clen: u64, i: u64, lim: u64
+    ) -> u64
+    requires pi < plen && plen <= 64 && clen <= 512 && i < lim && lim <= MAX_EVENTS
+    ensures result <= 512
+    terminates? {
+        priors[pi] = PriorEv { origin: e.origin, kind: e.kind, slot: e.slot, cpu: e.cpu };
+        let is_pair: bool = lp.kind == 2 && e.kind == 3 && lp.slot == e.slot && e.cpu >= lp.cpu && clen < 512;
+        transition is_pair {
+            true -> rec_cost(ev, priors, plen, costs, clen, e.cpu - lp.cpu, i, lim),
+            false -> collect_costs(ev, priors, plen, costs, clen, i + 1, lim)
+        }
+    }
+    machine rec_cost(
+        ev: @EventsState, priors: @mutable [PriorEv; 64], plen: u64,
+        costs: @mutable [u64; 512], clen: u64, diff: u64, i: u64, lim: u64
+    ) -> u64
+    requires plen <= 64 && clen < 512 && i < lim && lim <= MAX_EVENTS
+    ensures result <= 512
+    terminates? {
+        costs[clen] = diff;
+        collect_costs(ev, priors, plen, costs, clen + 1, i + 1, lim)
+    }
+    machine add_prior(
+        ev: @EventsState, e: Event, priors: @mutable [PriorEv; 64], plen: u64,
+        costs: @mutable [u64; 512], clen: u64, i: u64, lim: u64
+    ) -> u64
+    requires plen <= 64 && clen <= 512 && i < lim && lim <= MAX_EVENTS
+    ensures result <= 512
+    terminates? {
+        transition plen < 64 {
+            true -> push_prior(ev, e, priors, plen, costs, clen, i, lim),
+            false -> collect_costs(ev, priors, plen, costs, clen, i + 1, lim)
+        }
+    }
+    machine push_prior(
+        ev: @EventsState, e: Event, priors: @mutable [PriorEv; 64], plen: u64,
+        costs: @mutable [u64; 512], clen: u64, i: u64, lim: u64
+    ) -> u64
+    requires plen < 64 && clen <= 512 && i < lim && lim <= MAX_EVENTS
+    ensures result <= 512
+    terminates? {
+        priors[plen] = PriorEv { origin: e.origin, kind: e.kind, slot: e.slot, cpu: e.cpu };
+        collect_costs(ev, priors, plen + 1, costs, clen, i + 1, lim)
+    }
+    machine write_costs(costs: @mutable [u64; 512], cn: u64, out: @mutable OutBuf)
+    requires cn > 0 && cn <= 512
+    terminates? {
+        sort_costs(costs, cn);
+        let mx: u64 = costs[cn - 1];
+        let med: u64 = calc_med(costs, cn);
+        out_slice(out, "Adjacent diagnostic pair CPU gap: median ");
+        out_ms_fixed(out, med, 0);
+        out_slice(out, " ms; max ");
+        out_ms_fixed(out, mx, 0);
+        out_slice(out, " ms\n")
+    }
+    machine calc_med(costs: @[u64; 512], cn: u64) -> u64 requires cn > 0 && cn <= 512 {
+        let mid: u64 = cn / 2;
+        transition (cn & 1) == 1 {
+            true -> costs[mid],
+            false -> check_even(costs, mid)
+        }
+    }
+    machine check_even(costs: @[u64; 512], mid: u64) -> u64 {
+        transition mid > 0 && mid < 512 {
+            true -> even_med(costs, mid),
+            false -> 0
+        }
+    }
+    machine even_med(costs: @[u64; 512], mid: u64) -> u64 requires mid > 0 && mid < 512 {
+        let a: u64 = costs[mid - 1];
+        let b: u64 = costs[mid];
+        let ah: u64 = clamp_u64(a >> 1, 9223372036854775807);
+        let bh: u64 = clamp_u64(b >> 1, 9223372036854775807);
+        let carry: u64 = clamp_u64((a & 1) & (b & 1), 1);
+        let half: u64 = (ah + bh) + carry;
+        let rem_odd: bool = ((a ^ b) & 1) == 1;
+        transition rem_odd && (half & 1) == 1 && half < 18446744073709551615 {
+            true -> (half + 1),
+            false -> half
+        }
+    }
+
+    machine emit_bg_rows(bg: @BgState, out: @mutable OutBuf) terminates? {
+        let lim: u64 = clamp_u64(bg.row_count, MAX_ROWS);
+        transition lim > 0 {
+            true -> emit_bg_tbl(bg, out, lim),
+            false -> {}
+        }
+    }
+    machine emit_bg_tbl(bg: @BgState, out: @mutable OutBuf, lim: u64)
+    requires lim <= MAX_ROWS
+    terminates? {
+        out_slice(out, "Background owner handling: received -> reply (not parent send -> reply)\n");
+        out_slice(out, "instance-start-us elapsed-ms account-CPU-ms off-CPU-ms result\n");
+        bg_loop(bg, out, 0, lim)
+    }
+    machine bg_loop(bg: @BgState, out: @mutable OutBuf, i: u64, lim: u64)
+    requires i <= lim && lim <= MAX_ROWS
+    terminates? {
+        transition i < lim {
+            true -> bg_step(bg, out, i, lim),
+            false -> {}
+        }
+    }
+    machine bg_step(bg: @BgState, out: @mutable OutBuf, i: u64, lim: u64)
+    requires i < lim && lim <= MAX_ROWS
+    terminates? {
+        let r: BgRow = bg.rows[i];
+        out_u64_right(out, r.origin, 17);
+        out_byte(out, 32);
+        out_ms_fixed(out, r.wall_us, 10);
+        out_byte(out, 32);
+        out_ms_fixed(out, r.cpu_us, 14);
+        out_byte(out, 32);
+        out_ms_fixed(out, r.other_us, 10);
+        out_byte(out, 32);
+        emit_bg_res(out, r.published);
+        out_byte(out, 10);
+        bg_loop(bg, out, i + 1, lim)
+    }
+    machine emit_bg_res(out: @mutable OutBuf, pub_ok: bool) terminates? {
+        transition pub_ok {
+            true -> out_slice(out, "published"),
+            false -> out_slice(out, "failed")
+        }
+    }
+
+    machine emit_bg_pend(bg: @BgState, out: @mutable OutBuf, i: u64, lim: u64)
+    requires i <= lim && lim <= MAX_ORIGINS
+    terminates? {
+        transition i < lim {
+            true -> bp_step(bg, out, i, lim),
+            false -> {}
+        }
+    }
+    machine bp_step(bg: @BgState, out: @mutable OutBuf, i: u64, lim: u64)
+    requires i < lim && lim <= MAX_ORIGINS
+    terminates? {
+        let p: BgPending = bg.pending[i];
+        maybe_bp(out, @p);
+        emit_bg_pend(bg, out, i + 1, lim)
+    }
+    machine maybe_bp(out: @mutable OutBuf, p: @BgPending) terminates? {
+        transition p.active {
+            true -> write_bp(out, p),
+            false -> {}
+        }
+    }
+    machine write_bp(out: @mutable OutBuf, p: @BgPending) terminates? {
+        out_slice(out, "PENDING Background instance=");
+        out_u64(out, p.origin);
+        out_slice(out, " since-us=");
+        out_u64(out, p.micros);
+        out_byte(out, 10)
+    }
+}
+
+machine read_file_into(path: @[u8], dst: @mutable FileBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    dst.len = 0;
+    dst.overflow = false;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, dst),
+        false -> false
+    }
+    machine open_it(p: @[u8], dst: @mutable FileBuf) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_all(file, dst),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine read_all(file: |fs|::File, dst: @mutable FileBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let ok: bool = blocks? loop(file, dst);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok && !dst.overflow
+    }
+    machine loop(file: |fs|::File, dst: @mutable FileBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let cur: u64 = dst.len;
+        transition cur < FILE_CAP {
+            true -> blocks? chunk(file, dst, cur),
+            false -> blocks? check_eof(file)
+        }
+    }
+    machine chunk(file: |fs|::File, dst: @mutable FileBuf, cur: u64) -> bool
+    requires cur < FILE_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let rem: u64 = FILE_CAP - cur;
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable dst.bytes[cur..FILE_CAP], rem);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? after(file, dst, cur, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine after(file: |fs|::File, dst: @mutable FileBuf, cur: u64, count: u64) -> bool
+    requires cur < FILE_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count == 0 {
+            true -> true,
+            false -> blocks? adv(file, dst, cur, count)
+        }
+    }
+    machine adv(file: |fs|::File, dst: @mutable FileBuf, cur: u64, count: u64) -> bool
+    requires cur < FILE_CAP && count > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count <= FILE_CAP - cur {
+            true -> blocks? cont(file, dst, cur + count),
+            false -> false
+        }
+    }
+    machine cont(file: |fs|::File, dst: @mutable FileBuf, nl: u64) -> bool
+    requires nl <= FILE_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        dst.len = nl;
+        blocks? loop(file, dst)
+    }
+    machine check_eof(file: |fs|::File) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable probe: [u8; 1];
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable probe[..], 1);
+        transition res {
+            |fs|::IoResult::Ok { count } -> (count == 0),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+}
+
+machine run_self_test() -> bool
+reaches |proc_auth|::StandardOutput
+terminates? {
+    mutable bg: BgState;
+    // 1. Interleaved instances and failed reply (control_timing_test.py::test_interleaved_instances_and_failed_reply)
+    let t1: @[u8] = "Bg ctl: 0000000000000001 0 0000000000000064 000000000000000a\nBg ctl: 0000000000000001 1 00000000000003e8 0000000000000064\nBg ctl: 0000000000000002 1 000000000000044c 0000000000000014\nBg ctl: 0000000000000002 3 00000000000004b0 0000000000000028\nBg ctl: 0000000000000001 2 0000000000000bb8 000000000000044c\n";
+    parse_background(t1, @mutable bg);
+    let ok1: bool = bg.ok && bg.row_count == 2
+        && bg.rows[0].origin == 2 && bg.rows[0].wall_us == 100 && bg.rows[0].cpu_us == 20 && bg.rows[0].other_us == 80 && !bg.rows[0].published
+        && bg.rows[1].origin == 1 && bg.rows[1].wall_us == 2000 && bg.rows[1].cpu_us == 1000 && bg.rows[1].other_us == 1000 && bg.rows[1].published
+        && !bg.pending[0].active && !bg.pending[1].active;
+
+    // 2. Unanswered receipt stays pending
+    parse_background("Bg ctl: 0000000000000001 1 00000000000003e8 0000000000000064\n", @mutable bg);
+    let ok2: bool = bg.ok && bg.row_count == 0 && bg.pending_len == 1 && bg.pending[0].active && bg.pending[0].origin == 1 && bg.pending[0].micros == 1000;
+
+    // 3. Missing or overlapping receipt rejected
+    parse_background("Bg ctl: 0000000000000001 2 00000000000003e8 0000000000000064\n", @mutable bg);
+    let ok3a: bool = !bg.ok;
+    parse_background("Bg ctl: 0000000000000001 1 00000000000003e8 0000000000000064\nBg ctl: 0000000000000001 1 000000000000044c 00000000000000c8\n", @mutable bg);
+    let ok3b: bool = !bg.ok;
+
+    // 4. Nonmonotonic CPU rejected
+    parse_background("Bg ctl: 0000000000000001 1 00000000000003e8 0000000000000064\nBg ctl: 0000000000000001 2 00000000000007d0 0000000000000063\n", @mutable bg);
+    let ok4: bool = !bg.ok;
+
+    // 5. Older log has no leaf samples
+    parse_background("Matrix control: old log", @mutable bg);
+    let ok5: bool = bg.ok && bg.row_count == 0 && bg.pending_len == 0;
+
+    // 6. Full matrix report + adjacent diagnostic pair CPU gap + negative regression
+    mutable out: OutBuf;
+    mutable err: [u8; 256];
+    let sample_log: @[u8] = "Matrix t: 0000000000000064 10 00000000000003e8 0000000000000064\nMatrix control: 0000000000000064 1 0 0000000000000000\nMatrix t: 0000000000000064 20 0000000000000bb8 00000000000001f4\nMatrix control: 0000000000000064 2 0 0000000000000007\nMatrix t: 0000000000000064 30 0000000000000bc2 00000000000001fe\nMatrix control: 0000000000000064 3 0 0000000000000000\n";
+    let rc_ok: u64 = render_report(sample_log, @mutable out, @mutable err);
+    let ok6: bool = rc_ok == 0 && !out.overflow;
+
+    // Negative: clock regressed
+    let bad_log: @[u8] = "Matrix t: 0000000000000064 10 00000000000003e8 0000000000000064\nMatrix control: 0000000000000064 1 0 0000000000000000\nMatrix t: 0000000000000064 20 00000000000003e7 0000000000000065\nMatrix control: 0000000000000064 2 0 0000000000000000\n";
+    let rc_bad: u64 = render_report(bad_log, @mutable out, @mutable err);
+    let ok7: bool = rc_bad > 0;
+
+    transition ok1 && ok2 && ok3a && ok3b && ok4 && ok5 && ok6 && ok7 {
+        true -> pass(),
+        false -> false
+    }
+    machine pass() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("self-test ok");
+        true
+    }
+}
+
+machine tokenize_args(raw: @[u8], n: u64, out: @mutable ArgList)
+requires n <= raw.length
+reaches none
+terminates? {
+    out.count = 0;
+    walk(raw, n, 0, out)
+    machine walk(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i <= n && n <= raw.length
+    terminates? {
+        transition i < n {
+            true -> skip(raw, n, i, out),
+            false -> {}
+        }
+    }
+    machine skip(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i < n && n <= raw.length
+    terminates? {
+        let ch: u8 = raw[i];
+        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            true -> walk(raw, n, i + 1, out),
+            false -> start(raw, n, i, out)
+        }
+    }
+    machine start(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i < n && n <= raw.length
+    terminates? {
+        let e: u64 = scan(raw, n, i);
+        let idx: u64 = out.count;
+        transition idx < 8 {
+            true -> store(raw, n, i, e, idx, out),
+            false -> {}
+        }
+    }
+    machine scan(raw: @[u8], n: u64, i: u64) -> u64
+    requires i <= n && n <= raw.length
+    ensures result >= i && result <= n
+    terminates? {
+        transition i < n {
+            true -> chk(raw, n, i),
+            false -> i
+        }
+    }
+    machine chk(raw: @[u8], n: u64, i: u64) -> u64
+    requires i < n && n <= raw.length
+    ensures result >= i && result <= n
+    terminates? {
+        let ch: u8 = raw[i];
+        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            true -> i,
+            false -> scan(raw, n, i + 1)
+        }
+    }
+    machine store(raw: @[u8], n: u64, s: u64, e: u64, idx: u64, out: @mutable ArgList)
+    requires s <= e && e <= n && n <= raw.length && idx < 8
+    terminates? {
+        mutable tok: Token;
+        tok.len = copy_tok(raw, s, e, 0, @mutable tok);
+        out.items[idx] = tok;
+        out.count = idx + 1;
+        walk(raw, n, e, out)
+    }
+    machine copy_tok(raw: @[u8], pos: u64, e: u64, k: u64, tok: @mutable Token) -> u64
+    requires pos <= e && e <= raw.length && k <= 256
+    ensures result <= 256
+    terminates? {
+        transition pos < e && k < 256 {
+            true -> put(raw, pos, e, k, tok),
+            false -> k
+        }
+    }
+    machine put(raw: @[u8], pos: u64, e: u64, k: u64, tok: @mutable Token) -> u64
+    requires pos < e && e <= raw.length && k < 256
+    ensures result <= 256
+    terminates? {
+        tok.bytes[k] = raw[pos];
+        copy_tok(raw, pos + 1, e, k + 1, tok)
+    }
+}
+
+machine run_file(path: @[u8]) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable fb: FileBuf;
+    let ok_r: bool = blocks? read_file_into(path, @mutable fb);
+    transition ok_r {
+        true -> analyze(@fb),
+        false -> err_read(path)
+    }
+    machine analyze(fb: @FileBuf) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let flen: u64 = clamp_u64(fb.len, FILE_CAP);
+        mutable out: OutBuf;
+        mutable err: [u8; 256];
+        let elen: u64 = render_report(@fb.bytes[0u64..flen], @mutable out, @mutable err);
+        transition elen == 0 && !out.overflow {
+            true -> write_out(@out),
+            false -> write_err(@err, elen)
+        }
+    }
+    machine write_out(out: @OutBuf) -> i32 reaches |proc_auth|::StandardOutput {
+        let olen: u64 = clamp_u64(out.len, OUT_CAP);
+        |console|::Console::write(@out.bytes[0u64..olen]);
+        0
+    }
+    machine write_err(err: @[u8; 256], elen: u64) -> i32 reaches |proc_auth|::StandardError {
+        let n: u64 = clamp_u64(elen, 256);
+        |stderr|::ErrorConsole::write_line(@err[0u64..n]);
+        1
+    }
+    machine err_read(path: @[u8]) -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("failed to read serial log: ");
+        |stderr|::ErrorConsole::write_line(path);
+        1
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
+    mutable alist: ArgList;
+    tokenize_args(@raw[..], n, @mutable alist);
+    let code: i32 = blocks? dispatch(@alist);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(alist: @ArgList) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition alist.count == 2 {
+            true -> blocks? handle_arg(alist),
+            false -> usage()
+        }
+    }
+    machine handle_arg(alist: @ArgList) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let tok: Token = alist.items[1];
+        let tlen: u64 = clamp_u64(tok.len, 256);
+        let arg: @[u8] = @tok.bytes[0u64..tlen];
+        transition slice_eq(arg, "--self-test") {
+            true -> to_rc(run_self_test()),
+            false -> blocks? run_file(arg)
+        }
+    }
+    machine to_rc(ok: bool) -> i32 {
+        transition ok { true -> 0, false -> 1 }
+    }
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: control-timing (--self-test | <serial-log>)");
+        2
+    }
+}
