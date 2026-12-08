@@ -9,16 +9,46 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 import capture
 import database_image
 import disk_image
-import desktop_timing
 import pointer_test
 import probe_programs
 import run as harness
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+
+
+class _DesktopTimings:
+    def __init__(self, output, reboot):
+        self.output = output
+        self.path = output / f'boot-{2 if reboot else 1}-latency.json'
+        self.samples = []
+
+    @contextmanager
+    def step(self, name):
+        serial = self.output / 'serial.log'
+        offset = serial.stat().st_size
+        start = time.perf_counter()
+        completed = False
+        try:
+            yield
+            completed = True
+        finally:
+            elapsed = round((time.perf_counter() - start) * 1000, 1)
+            with serial.open('rb') as stream:
+                stream.seek(offset)
+                raw = stream.read()
+            extracted = harness.extract_desktop_samples(raw)
+            self.samples.append(dict(name=name, observed_ms=elapsed, completed=completed,
+                                     storage=extracted['storage'], redraws=extracted['redraws'],
+                                     input=extracted['input']))
+            self.path.write_text(json.dumps(dict(
+                measurement='Host upper bounds including QMP, input spacing and screenshot polling; guest ticks nominally 100 Hz; trace logging perturbs execution.',
+                steps=self.samples), indent=2))
+            print(f'Desktop latency: {name} {elapsed} ms (observed upper bound)', flush=True)
 
 
 def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=False, service_imports=None, nested=False, nested_saved=False, deep=False, nested_desktop=False, user_check=None, allowed_panics=(), latency=False, pointer_stress=False, interaction_delay=False, nested_depth=3, soak=0, collection_pressure=False, user_layout=(8, 80)):
@@ -28,7 +58,7 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
     assert 'Cathedral matrix: shared storage connection ready' in serial
     position = [40, 40]
     motion_step = 0
-    timings = desktop_timing.Timings(output, reboot)
+    timings = _DesktopTimings(output, reboot)
     font = bytes.fromhex((ROOT / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
     def send(events):
@@ -670,7 +700,7 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
         print(f'PASS: {soak} soak cycles through {nested_depth} nested desktops, exact saved text, bounded provider heap and cold reopen; artifacts: {output}')
         return
     if latency:
-        desktop_timing.report(output)
+        harness.report_desktop_timing(output)
         print(f'PASS: outer and {nested_depth} nested desktop latency, saved text and cold reopen; artifacts: {output}')
         return
     if nested_desktop:

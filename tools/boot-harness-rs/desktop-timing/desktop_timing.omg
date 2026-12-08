@@ -1,0 +1,2097 @@
+// Pure-Omega port of `tools/boot-harness-rs/desktop_timing.py` and
+// `tools/boot-harness-rs/desktop_timing_test.py`.
+// Implements streaming `redraw_samples`, `input_samples`, `report`, and `--self-test`.
+
+use storage_timing.omg as st_mod;
+use text_io.omg as io;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+
+public data RedrawState [copy] {
+    has_pending: bool;
+    p_ticks: u64;
+    p_cpu: u64;
+    emitted: u64;
+}
+
+public data InputState [copy] {
+    emitted: u64;
+}
+
+// Feed one line into redraw_samples (matches all occurrences of
+// `INPUT_TRACE compositor-redraw-(begin|end) (\d+) (\d+)`).
+public machine redraw_feed_line(
+    st: @mutable RedrawState,
+    line: @[u8],
+    out: @mutable |io|::OutBuf
+) reaches none terminates? {
+    walk(st, line, 0, out)
+    machine walk(st: @mutable RedrawState, line: @[u8], pos: u64, out: @mutable |io|::OutBuf)
+    requires pos <= line.length
+    terminates? {
+        let f: |io|::FindRes = |io|::find_from(line, pos, "INPUT_TRACE compositor-redraw-");
+        transition f.found {
+            true -> try_match(st, line, f.pos, out),
+            false -> {}
+        }
+    }
+    machine try_match(st: @mutable RedrawState, line: @[u8], hit: u64, out: @mutable |io|::OutBuf)
+    requires hit <= line.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(line, hit, "INPUT_TRACE compositor-redraw-");
+        transition hit < line.length && m.ok {
+            true -> check_kind(st, line, hit, m.next, out),
+            false -> {}
+        }
+    }
+    machine check_kind(st: @mutable RedrawState, line: @[u8], hit: u64, after: u64, out: @mutable |io|::OutBuf)
+    requires hit < line.length && after <= line.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(line, after, "begin ");
+        transition m.ok {
+            true -> parse_pair(st, line, hit, m.next, true, out),
+            false -> check_end(st, line, hit, after, out)
+        }
+    }
+    machine check_end(st: @mutable RedrawState, line: @[u8], hit: u64, after: u64, out: @mutable |io|::OutBuf)
+    requires hit < line.length && after <= line.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(line, after, "end ");
+        transition m.ok {
+            true -> parse_pair(st, line, hit, m.next, false, out),
+            false -> walk(st, line, hit + 1, out)
+        }
+    }
+    machine parse_pair(
+        st: @mutable RedrawState,
+        line: @[u8],
+        hit: u64,
+        pos: u64,
+        is_begin: bool,
+        out: @mutable |io|::OutBuf
+    )
+    requires hit < line.length && pos <= line.length
+    terminates? {
+        let r1: |io|::U64Res = |io|::parse_u64_at(line, pos);
+        transition r1.ok && r1.next < line.length {
+            true -> check_space(st, line, hit, r1.val, r1.next, is_begin, out),
+            false -> walk(st, line, hit + 1, out)
+        }
+    }
+    machine check_space(
+        st: @mutable RedrawState,
+        line: @[u8],
+        hit: u64,
+        ticks: u64,
+        sp: u64,
+        is_begin: bool,
+        out: @mutable |io|::OutBuf
+    )
+    requires hit < line.length && sp < line.length
+    terminates? {
+        transition line[sp] == 32 {
+            true -> parse_second(st, line, hit, ticks, sp + 1, is_begin, out),
+            false -> walk(st, line, hit + 1, out)
+        }
+    }
+    machine parse_second(
+        st: @mutable RedrawState,
+        line: @[u8],
+        hit: u64,
+        ticks: u64,
+        pos: u64,
+        is_begin: bool,
+        out: @mutable |io|::OutBuf
+    )
+    requires hit < line.length && pos <= line.length
+    terminates? {
+        let r2: |io|::U64Res = |io|::parse_u64_at(line, pos);
+        transition r2.ok {
+            true -> apply(st, line, ticks, r2.val, r2.next, is_begin, out),
+            false -> walk(st, line, hit + 1, out)
+        }
+    }
+    machine apply(
+        st: @mutable RedrawState,
+        line: @[u8],
+        ticks: u64,
+        cpu: u64,
+        next_pos: u64,
+        is_begin: bool,
+        out: @mutable |io|::OutBuf
+    )
+    requires next_pos <= line.length
+    terminates? {
+        transition is_begin {
+            true -> set_begin(st, line, ticks, cpu, next_pos, out),
+            false -> on_end(st, line, ticks, cpu, next_pos, out)
+        }
+    }
+    machine set_begin(
+        st: @mutable RedrawState,
+        line: @[u8],
+        ticks: u64,
+        cpu: u64,
+        next_pos: u64,
+        out: @mutable |io|::OutBuf
+    )
+    requires next_pos <= line.length
+    terminates? {
+        st.has_pending = true;
+        st.p_ticks = ticks;
+        st.p_cpu = cpu;
+        walk(st, line, next_pos, out)
+    }
+    machine on_end(
+        st: @mutable RedrawState,
+        line: @[u8],
+        ticks: u64,
+        cpu: u64,
+        next_pos: u64,
+        out: @mutable |io|::OutBuf
+    )
+    requires next_pos <= line.length
+    terminates? {
+        maybe_emit(st, ticks, cpu, out);
+        st.has_pending = false;
+        walk(st, line, next_pos, out)
+    }
+    machine maybe_emit(st: @mutable RedrawState, ticks: u64, cpu: u64, out: @mutable |io|::OutBuf)
+    terminates? {
+        let hp: bool = st.has_pending;
+        let pt: u64 = st.p_ticks;
+        let pc: u64 = st.p_cpu;
+        transition hp && ticks >= pt && cpu >= pc {
+            true -> emit_one(st, ticks - pt, cpu - pc, out),
+            false -> {}
+        }
+    }
+    machine emit_one(st: @mutable RedrawState, gt: u64, cu: u64, out: @mutable |io|::OutBuf)
+    terminates? {
+        maybe_comma(out, st.emitted);
+        |io|::out_slice(out, "{\"guest_ticks\": ");
+        |io|::out_u64(out, gt);
+        |io|::out_slice(out, ", \"cpu_us\": ");
+        |io|::out_u64(out, cu);
+        |io|::out_byte(out, 125);
+        st.emitted = |io|::sat_add_u64(st.emitted, 1);
+    }
+    machine maybe_comma(out: @mutable |io|::OutBuf, emitted: u64) terminates? {
+        transition emitted > 0 {
+            true -> |io|::out_slice(out, ", "),
+            false -> {}
+        }
+    }
+}
+
+data StageMatch [copy] {
+    id: u8;
+    after: u64;
+}
+
+// Feed one line into input_samples (matches all occurrences of
+// `INPUT_TRACE (source-key|matrix-key|notes-key|notes-paint-begin|notes-paint-end) (\d+) (\d+)`).
+public machine input_feed_line(
+    st: @mutable InputState,
+    line: @[u8],
+    out: @mutable |io|::OutBuf
+) reaches none terminates? {
+    walk(st, line, 0, out)
+    machine walk(st: @mutable InputState, line: @[u8], pos: u64, out: @mutable |io|::OutBuf)
+    requires pos <= line.length
+    terminates? {
+        let f: |io|::FindRes = |io|::find_from(line, pos, "INPUT_TRACE ");
+        transition f.found {
+            true -> try_match(st, line, f.pos, out),
+            false -> {}
+        }
+    }
+    machine try_match(st: @mutable InputState, line: @[u8], hit: u64, out: @mutable |io|::OutBuf)
+    requires hit <= line.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(line, hit, "INPUT_TRACE ");
+        transition hit < line.length && m.ok {
+            true -> check_stage(st, line, hit, m.next, out),
+            false -> {}
+        }
+    }
+    machine match_stage(line: @[u8], pos: u64) -> StageMatch
+    requires pos <= line.length
+    ensures result.after <= line.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(line, pos, "source-key ");
+        transition m.ok {
+            true -> StageMatch { id: 1, after: m.next },
+            false -> s2(line, pos)
+        }
+    }
+    machine s2(line: @[u8], pos: u64) -> StageMatch
+    requires pos <= line.length
+    ensures result.after <= line.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(line, pos, "matrix-key ");
+        transition m.ok {
+            true -> StageMatch { id: 2, after: m.next },
+            false -> s3(line, pos)
+        }
+    }
+    machine s3(line: @[u8], pos: u64) -> StageMatch
+    requires pos <= line.length
+    ensures result.after <= line.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(line, pos, "notes-key ");
+        transition m.ok {
+            true -> StageMatch { id: 3, after: m.next },
+            false -> s4(line, pos)
+        }
+    }
+    machine s4(line: @[u8], pos: u64) -> StageMatch
+    requires pos <= line.length
+    ensures result.after <= line.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(line, pos, "notes-paint-begin ");
+        transition m.ok {
+            true -> StageMatch { id: 4, after: m.next },
+            false -> s5(line, pos)
+        }
+    }
+    machine s5(line: @[u8], pos: u64) -> StageMatch
+    requires pos <= line.length
+    ensures result.after <= line.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(line, pos, "notes-paint-end ");
+        transition m.ok {
+            true -> StageMatch { id: 5, after: m.next },
+            false -> StageMatch { id: 0, after: pos }
+        }
+    }
+    machine check_stage(st: @mutable InputState, line: @[u8], hit: u64, pos: u64, out: @mutable |io|::OutBuf)
+    requires hit < line.length && pos <= line.length
+    terminates? {
+        let sm: StageMatch = match_stage(line, pos);
+        transition sm.id > 0 {
+            true -> parse_nums(st, line, hit, sm.id, sm.after, out),
+            false -> walk(st, line, hit + 1, out)
+        }
+    }
+    machine parse_nums(
+        st: @mutable InputState,
+        line: @[u8],
+        hit: u64,
+        sid: u8,
+        pos: u64,
+        out: @mutable |io|::OutBuf
+    )
+    requires hit < line.length && pos <= line.length
+    terminates? {
+        let r1: |io|::U64Res = |io|::parse_u64_at(line, pos);
+        transition r1.ok && r1.next < line.length {
+            true -> check_sp(st, line, hit, sid, r1.val, r1.next, out),
+            false -> walk(st, line, hit + 1, out)
+        }
+    }
+    machine check_sp(
+        st: @mutable InputState,
+        line: @[u8],
+        hit: u64,
+        sid: u8,
+        ticks: u64,
+        sp: u64,
+        out: @mutable |io|::OutBuf
+    )
+    requires hit < line.length && sp < line.length
+    terminates? {
+        transition line[sp] == 32 {
+            true -> parse_second(st, line, hit, sid, ticks, sp + 1, out),
+            false -> walk(st, line, hit + 1, out)
+        }
+    }
+    machine parse_second(
+        st: @mutable InputState,
+        line: @[u8],
+        hit: u64,
+        sid: u8,
+        ticks: u64,
+        pos: u64,
+        out: @mutable |io|::OutBuf
+    )
+    requires hit < line.length && pos <= line.length
+    terminates? {
+        let r2: |io|::U64Res = |io|::parse_u64_at(line, pos);
+        transition r2.ok {
+            true -> emit_and_cont(st, line, sid, ticks, r2.val, r2.next, out),
+            false -> walk(st, line, hit + 1, out)
+        }
+    }
+    machine emit_and_cont(
+        st: @mutable InputState,
+        line: @[u8],
+        sid: u8,
+        ticks: u64,
+        cpu: u64,
+        next_pos: u64,
+        out: @mutable |io|::OutBuf
+    )
+    requires next_pos <= line.length
+    terminates? {
+        emit_one(st, sid, ticks, cpu, out);
+        walk(st, line, next_pos, out)
+    }
+    machine emit_one(st: @mutable InputState, sid: u8, ticks: u64, cpu: u64, out: @mutable |io|::OutBuf)
+    terminates? {
+        maybe_comma(out, st.emitted);
+        |io|::out_slice(out, "{\"stage\": \"");
+        emit_stage_str(out, sid);
+        |io|::out_slice(out, "\", \"guest_tick\": ");
+        |io|::out_u64(out, ticks);
+        |io|::out_slice(out, ", \"account_cpu_us\": ");
+        |io|::out_u64(out, cpu);
+        |io|::out_byte(out, 125);
+        st.emitted = |io|::sat_add_u64(st.emitted, 1);
+    }
+    machine maybe_comma(out: @mutable |io|::OutBuf, emitted: u64) terminates? {
+        transition emitted > 0 {
+            true -> |io|::out_slice(out, ", "),
+            false -> {}
+        }
+    }
+    machine emit_stage_str(out: @mutable |io|::OutBuf, sid: u8) terminates? {
+        transition sid == 1 { true -> |io|::out_slice(out, "source-key"), false -> st2(out, sid) }
+    }
+    machine st2(out: @mutable |io|::OutBuf, sid: u8) terminates? {
+        transition sid == 2 { true -> |io|::out_slice(out, "matrix-key"), false -> st3(out, sid) }
+    }
+    machine st3(out: @mutable |io|::OutBuf, sid: u8) terminates? {
+        transition sid == 3 { true -> |io|::out_slice(out, "notes-key"), false -> st4(out, sid) }
+    }
+    machine st4(out: @mutable |io|::OutBuf, sid: u8) terminates? {
+        transition sid == 4 { true -> |io|::out_slice(out, "notes-paint-begin"), false -> |io|::out_slice(out, "notes-paint-end") }
+    }
+}
+
+public machine redraw_samples_mem(raw: @[u8], out: @mutable |io|::OutBuf) reaches none terminates? {
+    mutable st: RedrawState;
+    |io|::out_byte(out, 91);
+    redraw_feed_line(@mutable st, raw, out);
+    |io|::out_byte(out, 93)
+}
+
+public machine input_samples_mem(raw: @[u8], out: @mutable |io|::OutBuf) reaches none terminates? {
+    mutable st: InputState;
+    |io|::out_byte(out, 91);
+    input_feed_line(@mutable st, raw, out);
+    |io|::out_byte(out, 93)
+}
+
+// Stream redraw_samples or input_samples from a file directly to stdout (mode: 0=redraw, 1=input).
+public machine trace_samples_stream_stdout(path: @[u8], mode: u8, out: @mutable |io|::OutBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
+terminates? {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, mode, out),
+        false -> false
+    }
+    machine open_it(p: @[u8], mode: u8, out: @mutable |io|::OutBuf) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+    terminates? {
+        let open_res: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition open_res {
+            |fs|::OpenResult::Ok { file } -> blocks? run_open(file, mode, out),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine run_open(file: |fs|::File, mode: u8, out: @mutable |io|::OutBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        mutable rst: RedrawState;
+        mutable ist: InputState;
+        mutable line: |io|::LineBuf;
+        mutable chunk: [u8; 16384];
+        |io|::out_byte(out, 91);
+        let ok: bool = blocks? read_loop(@file, mode, @mutable chunk, @mutable line, @mutable rst, @mutable ist, out);
+        finish_tail(mode, @mutable line, @mutable rst, @mutable ist, out);
+        |io|::out_byte(out, 93);
+        |io|::flush_stdout(out);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok
+    }
+    machine feed_cur(mode: u8, s: @[u8], rst: @mutable RedrawState, ist: @mutable InputState, out: @mutable |io|::OutBuf)
+    terminates? {
+        transition mode == 0 {
+            true -> redraw_feed_line(rst, s, out),
+            false -> input_feed_line(ist, s, out)
+        }
+    }
+    machine finish_tail(mode: u8, line: @mutable |io|::LineBuf, rst: @mutable RedrawState, ist: @mutable InputState, out: @mutable |io|::OutBuf)
+    terminates? {
+        let n: u64 = |io|::clamp_u64(line.len, |io|::LINE_CAP);
+        transition n > 0 {
+            true -> feed_cur(mode, @line.bytes[0..n], rst, ist, out),
+            false -> {}
+        }
+    }
+    machine read_loop(
+        file: @|fs|::File,
+        mode: u8,
+        chunk: @mutable [u8; 16384],
+        line: @mutable |io|::LineBuf,
+        rst: @mutable RedrawState,
+        ist: @mutable InputState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable chunk[0..16384], 16384);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? on_chunk(file, mode, chunk, count, line, rst, ist, out),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine on_chunk(
+        file: @|fs|::File,
+        mode: u8,
+        chunk: @mutable [u8; 16384],
+        got: u64,
+        line: @mutable |io|::LineBuf,
+        rst: @mutable RedrawState,
+        ist: @mutable InputState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        let n: u64 = |io|::clamp_u64(got, 16384);
+        transition n == 0 {
+            true -> true,
+            false -> blocks? walk(file, mode, chunk, n, 0, line, rst, ist, out)
+        }
+    }
+    machine walk(
+        file: @|fs|::File,
+        mode: u8,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        rst: @mutable RedrawState,
+        ist: @mutable InputState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i <= n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        transition i < n {
+            true -> blocks? step(file, mode, chunk, n, i, line, rst, ist, out),
+            false -> blocks? read_loop(file, mode, chunk, line, rst, ist, out)
+        }
+    }
+    machine step(
+        file: @|fs|::File,
+        mode: u8,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        rst: @mutable RedrawState,
+        ist: @mutable InputState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        let b: u8 = chunk[i];
+        transition b == 10 || b == 13 {
+            true -> blocks? flush_l(file, mode, chunk, n, i, line, rst, ist, out),
+            false -> blocks? push_l(file, mode, chunk, n, i, b, line, rst, ist, out)
+        }
+    }
+    machine push_l(
+        file: @|fs|::File,
+        mode: u8,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        b: u8,
+        line: @mutable |io|::LineBuf,
+        rst: @mutable RedrawState,
+        ist: @mutable InputState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        |io|::push_line_byte(line, b);
+        blocks? walk(file, mode, chunk, n, i + 1, line, rst, ist, out)
+    }
+    machine flush_l(
+        file: @|fs|::File,
+        mode: u8,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        rst: @mutable RedrawState,
+        ist: @mutable InputState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        let ln: u64 = |io|::clamp_u64(line.len, |io|::LINE_CAP);
+        maybe_feed(mode, line, ln, rst, ist, out);
+        line.len = 0;
+        line.overflow = false;
+        |io|::flush_stdout_if_high(out);
+        blocks? walk(file, mode, chunk, n, i + 1, line, rst, ist, out)
+    }
+    machine maybe_feed(mode: u8, line: @mutable |io|::LineBuf, ln: u64, rst: @mutable RedrawState, ist: @mutable InputState, out: @mutable |io|::OutBuf)
+    requires ln <= |io|::LINE_CAP
+    terminates? {
+        transition ln > 0 {
+            true -> feed_cur(mode, @line.bytes[0..ln], rst, ist, out),
+            false -> {}
+        }
+    }
+}
+
+// ---------- JSON report() for boot-*-latency.json ----------
+
+data JPos [copy] {
+    ok: bool;
+    next: u64;
+}
+
+data JStr [copy] {
+    ok: bool;
+    start: u64;
+    end_pos: u64;
+    next: u64;
+}
+
+data JBool [copy] {
+    ok: bool;
+    val: bool;
+    next: u64;
+}
+
+data SkipStack {
+    close: [u8; 32];
+    depth: u64;
+}
+
+data ProvAccum [copy] {
+    cpu_us: u64;
+    spans: u64;
+    read_sectors: u64;
+    written_sectors: u64;
+}
+
+data RedrawAccum [copy] {
+    cpu_us: u64;
+    count: u64;
+}
+
+data StepInfo [copy] {
+    ok: bool;
+    name_start: u64;
+    name_end: u64;
+    obs_start: u64;
+    obs_end: u64;
+    completed: bool;
+    has_name: bool;
+    has_obs: bool;
+    has_completed: bool;
+    has_storage: bool;
+    prov: ProvAccum;
+    redraws: RedrawAccum;
+    next: u64;
+}
+
+machine skip_ws(s: @[u8], pos: u64) -> u64
+requires pos <= s.length
+ensures result <= s.length
+reaches none terminates? {
+    transition pos < s.length {
+        true -> step(s, pos),
+        false -> pos
+    }
+    machine step(s: @[u8], pos: u64) -> u64
+    requires pos < s.length
+    ensures result <= s.length
+    terminates? {
+        transition |io|::is_ws(s[pos]) {
+            true -> skip_ws(s, pos + 1),
+            false -> pos
+        }
+    }
+}
+
+machine parse_json_string(s: @[u8], pos: u64) -> JStr
+requires pos <= s.length
+ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> check_open(s, p),
+        false -> JStr { ok: false, start: 0, end_pos: 0, next: p }
+    }
+    machine check_open(s: @[u8], p: u64) -> JStr
+    requires p < s.length
+    ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+    terminates? {
+        transition s[p] == 34 {
+            true -> walk(s, p + 1, p + 1),
+            false -> JStr { ok: false, start: 0, end_pos: 0, next: p }
+        }
+    }
+    machine walk(s: @[u8], start: u64, cur: u64) -> JStr
+    requires start <= cur && cur <= s.length
+    ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+    terminates? {
+        transition cur < s.length {
+            true -> step(s, start, cur),
+            false -> JStr { ok: false, start: 0, end_pos: 0, next: cur }
+        }
+    }
+    machine step(s: @[u8], start: u64, cur: u64) -> JStr
+    requires start <= cur && cur < s.length
+    ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+    terminates? {
+        let b: u8 = s[cur];
+        transition b == 34 {
+            true -> JStr { ok: true, start: start, end_pos: cur, next: cur + 1 },
+            false -> check_esc(s, start, cur, b)
+        }
+    }
+    machine check_esc(s: @[u8], start: u64, cur: u64, b: u8) -> JStr
+    requires start <= cur && cur < s.length
+    ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+    terminates? {
+        transition b == 92 {
+            true -> skip_esc(s, start, cur + 1),
+            false -> walk(s, start, cur + 1)
+        }
+    }
+    machine skip_esc(s: @[u8], start: u64, cur: u64) -> JStr
+    requires start <= cur && cur <= s.length
+    ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+    terminates? {
+        transition cur < s.length {
+            true -> walk(s, start, cur + 1),
+            false -> JStr { ok: false, start: 0, end_pos: 0, next: cur }
+        }
+    }
+}
+
+machine parse_json_number_raw(s: @[u8], pos: u64) -> JStr
+requires pos <= s.length
+ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let end_p: u64 = walk(s, p);
+    transition end_p > p {
+        true -> JStr { ok: true, start: p, end_pos: end_p, next: end_p },
+        false -> JStr { ok: false, start: 0, end_pos: 0, next: p }
+    }
+    machine is_num_ch(b: u8) -> bool {
+        (b >= 48 && b <= 57) || b == 45 || b == 43 || b == 46 || b == 101 || b == 69
+    }
+    machine walk(s: @[u8], cur: u64) -> u64
+    requires cur <= s.length
+    ensures result >= cur && result <= s.length
+    terminates? {
+        transition cur < s.length {
+            true -> step(s, cur),
+            false -> cur
+        }
+    }
+    machine step(s: @[u8], cur: u64) -> u64
+    requires cur < s.length
+    ensures result >= cur && result <= s.length
+    terminates? {
+        transition is_num_ch(s[cur]) {
+            true -> walk(s, cur + 1),
+            false -> cur
+        }
+    }
+}
+
+machine parse_json_u64(s: @[u8], pos: u64) -> |io|::U64Res
+requires pos <= s.length
+ensures result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    |io|::parse_u64_at(s, p)
+}
+
+machine parse_json_bool(s: @[u8], pos: u64) -> JBool
+requires pos <= s.length
+ensures result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let m1: |io|::LitRes = |io|::consume_lit(s, p, "true");
+    transition m1.ok {
+        true -> JBool { ok: true, val: true, next: m1.next },
+        false -> check_false(s, p)
+    }
+    machine check_false(s: @[u8], p: u64) -> JBool
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let m2: |io|::LitRes = |io|::consume_lit(s, p, "false");
+        transition m2.ok {
+            true -> JBool { ok: true, val: false, next: m2.next },
+            false -> JBool { ok: false, val: false, next: p }
+        }
+    }
+}
+
+// Iterative JSON value skipper with explicit stack (no non-tail recursion).
+machine skip_json_value(s: @[u8], pos: u64) -> JPos
+requires pos <= s.length
+ensures result.next <= s.length
+reaches none terminates? {
+    mutable stk: SkipStack;
+    expect_value(s, pos, @mutable stk)
+    machine expect_value(s: @[u8], pos: u64, stk: @mutable SkipStack) -> JPos
+    requires pos <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let p: u64 = skip_ws(s, pos);
+        transition p < s.length {
+            true -> dispatch_val(s, p, stk),
+            false -> JPos { ok: false, next: p }
+        }
+    }
+    machine dispatch_val(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let b: u8 = s[p];
+        transition b == 34 {
+            true -> do_str(s, p, stk),
+            false -> check_open_obj(s, p, b, stk)
+        }
+    }
+    machine do_str(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let r: JStr = parse_json_string(s, p);
+        transition r.ok {
+            true -> after_value(s, r.next, stk),
+            false -> JPos { ok: false, next: r.next }
+        }
+    }
+    machine check_open_obj(s: @[u8], p: u64, b: u8, stk: @mutable SkipStack) -> JPos
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 123 {
+            true -> push_container(s, p + 1, 125, stk),
+            false -> check_open_arr(s, p, b, stk)
+        }
+    }
+    machine check_open_arr(s: @[u8], p: u64, b: u8, stk: @mutable SkipStack) -> JPos
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 91 {
+            true -> push_container(s, p + 1, 93, stk),
+            false -> check_lit(s, p, stk)
+        }
+    }
+    machine push_container(s: @[u8], p: u64, closer: u8, stk: @mutable SkipStack) -> JPos
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let d: u64 = stk.depth;
+        transition d < 32 {
+            true -> store_and_enter(s, p, closer, d, stk),
+            false -> JPos { ok: false, next: p }
+        }
+    }
+    machine store_and_enter(s: @[u8], p: u64, closer: u8, d: u64, stk: @mutable SkipStack) -> JPos
+    requires p <= s.length && d < 32
+    ensures result.next <= s.length
+    terminates? {
+        stk.close[d] = closer;
+        stk.depth = d + 1;
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_empty_container(s, q, closer, stk),
+            false -> JPos { ok: false, next: q }
+        }
+    }
+    machine check_empty_container(s: @[u8], q: u64, closer: u8, stk: @mutable SkipStack) -> JPos
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == closer {
+            true -> pop_container(s, q + 1, stk),
+            false -> enter_element(s, q, closer, stk)
+        }
+    }
+    machine enter_element(s: @[u8], q: u64, closer: u8, stk: @mutable SkipStack) -> JPos
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition closer == 125 {
+            true -> expect_obj_key(s, q, stk),
+            false -> expect_value(s, q, stk)
+        }
+    }
+    machine expect_obj_key(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let k: JStr = parse_json_string(s, p);
+        transition k.ok {
+            true -> expect_colon(s, k.next, stk),
+            false -> JPos { ok: false, next: k.next }
+        }
+    }
+    machine expect_colon(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_colon(s, q, stk),
+            false -> JPos { ok: false, next: q }
+        }
+    }
+    machine check_colon(s: @[u8], q: u64, stk: @mutable SkipStack) -> JPos
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == 58 {
+            true -> expect_value(s, q + 1, stk),
+            false -> JPos { ok: false, next: q }
+        }
+    }
+    machine check_lit(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(s, p, "true");
+        transition m.ok {
+            true -> after_value(s, m.next, stk),
+            false -> check_false_lit(s, p, stk)
+        }
+    }
+    machine check_false_lit(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(s, p, "false");
+        transition m.ok {
+            true -> after_value(s, m.next, stk),
+            false -> check_null_lit(s, p, stk)
+        }
+    }
+    machine check_null_lit(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let m: |io|::LitRes = |io|::consume_lit(s, p, "null");
+        transition m.ok {
+            true -> after_value(s, m.next, stk),
+            false -> do_num(s, p, stk)
+        }
+    }
+    machine do_num(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let r: JStr = parse_json_number_raw(s, p);
+        transition r.ok {
+            true -> after_value(s, r.next, stk),
+            false -> JPos { ok: false, next: r.next }
+        }
+    }
+    machine pop_container(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition stk.depth > 0 {
+            true -> do_pop(s, p, stk),
+            false -> JPos { ok: false, next: p }
+        }
+    }
+    machine do_pop(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p <= s.length && stk.depth > 0
+    ensures result.next <= s.length
+    terminates? {
+        stk.depth = stk.depth - 1;
+        after_value(s, p, stk)
+    }
+    machine after_value(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition stk.depth == 0 {
+            true -> JPos { ok: true, next: p },
+            false -> next_in_container(s, p, stk)
+        }
+    }
+    machine next_in_container(s: @[u8], p: u64, stk: @mutable SkipStack) -> JPos
+    requires p <= s.length && stk.depth > 0
+    ensures result.next <= s.length
+    terminates? {
+        let top_idx: u64 = |io|::clamp_u64(stk.depth - 1, 31);
+        let closer: u8 = stk.close[top_idx];
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_delim(s, q, closer, stk),
+            false -> JPos { ok: false, next: q }
+        }
+    }
+    machine check_delim(s: @[u8], q: u64, closer: u8, stk: @mutable SkipStack) -> JPos
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == closer {
+            true -> pop_container(s, q + 1, stk),
+            false -> check_comma(s, q, b, closer, stk)
+        }
+    }
+    machine check_comma(s: @[u8], q: u64, b: u8, closer: u8, stk: @mutable SkipStack) -> JPos
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> next_after_comma(s, q + 1, closer, stk),
+            false -> JPos { ok: false, next: q }
+        }
+    }
+    machine next_after_comma(s: @[u8], p: u64, closer: u8, stk: @mutable SkipStack) -> JPos
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition closer == 125 {
+            true -> expect_obj_key(s, p, stk),
+            false -> expect_value(s, p, stk)
+        }
+    }
+}
+
+data StorageArrRes [copy] {
+    ok: bool;
+    prov: ProvAccum;
+    next: u64;
+}
+
+data StorageObjRes [copy] {
+    ok: bool;
+    is_provider: bool;
+    cpu_us: u64;
+    read_sectors: u64;
+    written_sectors: u64;
+    next: u64;
+}
+
+machine parse_storage_array(s: @[u8], pos: u64) -> StorageArrRes
+requires pos <= s.length
+ensures result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let zero: ProvAccum = ProvAccum { cpu_us: 0, spans: 0, read_sectors: 0, written_sectors: 0 };
+    transition p < s.length {
+        true -> check_open(s, p, zero),
+        false -> StorageArrRes { ok: false, prov: zero, next: p }
+    }
+    machine check_open(s: @[u8], p: u64, acc: ProvAccum) -> StorageArrRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> after_open(s, p + 1, acc),
+            false -> StorageArrRes { ok: false, prov: acc, next: p }
+        }
+    }
+    machine after_open(s: @[u8], p: u64, acc: ProvAccum) -> StorageArrRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_empty(s, q, acc),
+            false -> StorageArrRes { ok: false, prov: acc, next: q }
+        }
+    }
+    machine check_empty(s: @[u8], q: u64, acc: ProvAccum) -> StorageArrRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == 93 {
+            true -> StorageArrRes { ok: true, prov: acc, next: q + 1 },
+            false -> parse_item(s, q, acc)
+        }
+    }
+    machine parse_item(s: @[u8], p: u64, acc: ProvAccum) -> StorageArrRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let item: StorageObjRes = parse_storage_obj(s, p);
+        transition item.ok {
+            true -> combine(s, item, acc),
+            false -> StorageArrRes { ok: false, prov: acc, next: item.next }
+        }
+    }
+    machine combine(s: @[u8], item: StorageObjRes, acc: ProvAccum) -> StorageArrRes
+    requires item.next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let next_acc: ProvAccum = match item.is_provider {
+            true -> ProvAccum {
+                cpu_us: |io|::sat_add_u64(acc.cpu_us, item.cpu_us),
+                spans: |io|::sat_add_u64(acc.spans, 1),
+                read_sectors: |io|::sat_add_u64(acc.read_sectors, item.read_sectors),
+                written_sectors: |io|::sat_add_u64(acc.written_sectors, item.written_sectors)
+            },
+            false -> acc
+        };
+        after_item(s, item.next, next_acc)
+    }
+    machine after_item(s: @[u8], p: u64, acc: ProvAccum) -> StorageArrRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_sep(s, q, acc),
+            false -> StorageArrRes { ok: false, prov: acc, next: q }
+        }
+    }
+    machine check_sep(s: @[u8], q: u64, acc: ProvAccum) -> StorageArrRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 93 {
+            true -> StorageArrRes { ok: true, prov: acc, next: q + 1 },
+            false -> check_comma(s, q, b, acc)
+        }
+    }
+    machine check_comma(s: @[u8], q: u64, b: u8, acc: ProvAccum) -> StorageArrRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> parse_item(s, q + 1, acc),
+            false -> StorageArrRes { ok: false, prov: acc, next: q }
+        }
+    }
+    machine parse_storage_obj(s: @[u8], pos: u64) -> StorageObjRes
+    requires pos <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let p: u64 = skip_ws(s, pos);
+        let init: StorageObjRes = StorageObjRes { ok: false, is_provider: false, cpu_us: 0, read_sectors: 0, written_sectors: 0, next: p };
+        transition p < s.length {
+            true -> obj_open(s, p, init),
+            false -> init
+        }
+    }
+    machine obj_open(s: @[u8], p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires p < s.length && cur.next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> obj_first(s, p + 1, cur),
+            false -> cur
+        }
+    }
+    machine obj_first(s: @[u8], p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> obj_check_empty(s, q, cur),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: q }
+        }
+    }
+    machine obj_check_empty(s: @[u8], q: u64, cur: StorageObjRes) -> StorageObjRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == 125 {
+            true -> StorageObjRes { ok: true, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: q + 1 },
+            false -> obj_field(s, q, cur)
+        }
+    }
+    machine obj_field(s: @[u8], p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let k: JStr = parse_json_string(s, p);
+        transition k.ok {
+            true -> obj_colon(s, k.start, k.end_pos, k.next, cur),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: k.next }
+        }
+    }
+    machine obj_colon(s: @[u8], ks: u64, ke: u64, p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> obj_check_colon(s, ks, ke, q, cur),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: q }
+        }
+    }
+    machine obj_check_colon(s: @[u8], ks: u64, ke: u64, q: u64, cur: StorageObjRes) -> StorageObjRes
+    requires ks <= ke && ke <= s.length && q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == 58 {
+            true -> obj_val(s, ks, ke, q + 1, cur),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: q }
+        }
+    }
+    machine obj_val(s: @[u8], ks: u64, ke: u64, p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "phase") {
+            true -> val_phase(s, p, cur),
+            false -> obj_val2(s, ks, ke, p, cur)
+        }
+    }
+    machine val_phase(s: @[u8], p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let v: JStr = parse_json_string(s, p);
+        transition v.ok {
+            true -> obj_after(s, v.next, StorageObjRes { ok: true, is_provider: |io|::slice_range_eq(s, v.start, v.end_pos, "provider"), cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: v.next }),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: v.next }
+        }
+    }
+    machine obj_val2(s: @[u8], ks: u64, ke: u64, p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "cpu_us") {
+            true -> val_cpu(s, p, cur),
+            false -> obj_val3(s, ks, ke, p, cur)
+        }
+    }
+    machine val_cpu(s: @[u8], p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let r: |io|::U64Res = parse_json_u64(s, p);
+        transition r.ok {
+            true -> obj_after(s, r.next, StorageObjRes { ok: true, is_provider: cur.is_provider, cpu_us: r.val, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: r.next }),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: r.next }
+        }
+    }
+    machine obj_val3(s: @[u8], ks: u64, ke: u64, p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "read_sectors") {
+            true -> val_reads(s, p, cur),
+            false -> obj_val4(s, ks, ke, p, cur)
+        }
+    }
+    machine val_reads(s: @[u8], p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let r: |io|::U64Res = parse_json_u64(s, p);
+        transition r.ok {
+            true -> obj_after(s, r.next, StorageObjRes { ok: true, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: r.val, written_sectors: cur.written_sectors, next: r.next }),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: r.next }
+        }
+    }
+    machine obj_val4(s: @[u8], ks: u64, ke: u64, p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "written_sectors") {
+            true -> val_writes(s, p, cur),
+            false -> val_skip(s, p, cur)
+        }
+    }
+    machine val_writes(s: @[u8], p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let r: |io|::U64Res = parse_json_u64(s, p);
+        transition r.ok {
+            true -> obj_after(s, r.next, StorageObjRes { ok: true, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: r.val, next: r.next }),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: r.next }
+        }
+    }
+    machine val_skip(s: @[u8], p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let sk: JPos = skip_json_value(s, p);
+        transition sk.ok {
+            true -> obj_after(s, sk.next, cur),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: sk.next }
+        }
+    }
+    machine obj_after(s: @[u8], p: u64, cur: StorageObjRes) -> StorageObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> obj_sep(s, q, cur),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: q }
+        }
+    }
+    machine obj_sep(s: @[u8], q: u64, cur: StorageObjRes) -> StorageObjRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 125 {
+            true -> StorageObjRes { ok: true, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: q + 1 },
+            false -> obj_comma(s, q, b, cur)
+        }
+    }
+    machine obj_comma(s: @[u8], q: u64, b: u8, cur: StorageObjRes) -> StorageObjRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> obj_field(s, q + 1, cur),
+            false -> StorageObjRes { ok: false, is_provider: cur.is_provider, cpu_us: cur.cpu_us, read_sectors: cur.read_sectors, written_sectors: cur.written_sectors, next: q }
+        }
+    }
+}
+
+data RedrawArrRes [copy] {
+    ok: bool;
+    acc: RedrawAccum;
+    next: u64;
+}
+
+data RedrawObjRes [copy] {
+    ok: bool;
+    cpu_us: u64;
+    next: u64;
+}
+
+machine parse_redraws_array(s: @[u8], pos: u64) -> RedrawArrRes
+requires pos <= s.length
+ensures result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let zero: RedrawAccum = RedrawAccum { cpu_us: 0, count: 0 };
+    transition p < s.length {
+        true -> check_open(s, p, zero),
+        false -> RedrawArrRes { ok: false, acc: zero, next: p }
+    }
+    machine check_open(s: @[u8], p: u64, acc: RedrawAccum) -> RedrawArrRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> after_open(s, p + 1, acc),
+            false -> RedrawArrRes { ok: false, acc: acc, next: p }
+        }
+    }
+    machine after_open(s: @[u8], p: u64, acc: RedrawAccum) -> RedrawArrRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_empty(s, q, acc),
+            false -> RedrawArrRes { ok: false, acc: acc, next: q }
+        }
+    }
+    machine check_empty(s: @[u8], q: u64, acc: RedrawAccum) -> RedrawArrRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == 93 {
+            true -> RedrawArrRes { ok: true, acc: acc, next: q + 1 },
+            false -> parse_item(s, q, acc)
+        }
+    }
+    machine parse_item(s: @[u8], p: u64, acc: RedrawAccum) -> RedrawArrRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let item: RedrawObjRes = parse_redraw_obj(s, p);
+        transition item.ok {
+            true -> after_item(s, item.next, RedrawAccum { cpu_us: |io|::sat_add_u64(acc.cpu_us, item.cpu_us), count: |io|::sat_add_u64(acc.count, 1) }),
+            false -> RedrawArrRes { ok: false, acc: acc, next: item.next }
+        }
+    }
+    machine after_item(s: @[u8], p: u64, acc: RedrawAccum) -> RedrawArrRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_sep(s, q, acc),
+            false -> RedrawArrRes { ok: false, acc: acc, next: q }
+        }
+    }
+    machine check_sep(s: @[u8], q: u64, acc: RedrawAccum) -> RedrawArrRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 93 {
+            true -> RedrawArrRes { ok: true, acc: acc, next: q + 1 },
+            false -> check_comma(s, q, b, acc)
+        }
+    }
+    machine check_comma(s: @[u8], q: u64, b: u8, acc: RedrawAccum) -> RedrawArrRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> parse_item(s, q + 1, acc),
+            false -> RedrawArrRes { ok: false, acc: acc, next: q }
+        }
+    }
+    machine parse_redraw_obj(s: @[u8], pos: u64) -> RedrawObjRes
+    requires pos <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let p: u64 = skip_ws(s, pos);
+        transition p < s.length {
+            true -> obj_open(s, p),
+            false -> RedrawObjRes { ok: false, cpu_us: 0, next: p }
+        }
+    }
+    machine obj_open(s: @[u8], p: u64) -> RedrawObjRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> obj_first(s, p + 1, 0),
+            false -> RedrawObjRes { ok: false, cpu_us: 0, next: p }
+        }
+    }
+    machine obj_first(s: @[u8], p: u64, cpu: u64) -> RedrawObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> obj_check_empty(s, q, cpu),
+            false -> RedrawObjRes { ok: false, cpu_us: cpu, next: q }
+        }
+    }
+    machine obj_check_empty(s: @[u8], q: u64, cpu: u64) -> RedrawObjRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == 125 {
+            true -> RedrawObjRes { ok: true, cpu_us: cpu, next: q + 1 },
+            false -> obj_field(s, q, cpu)
+        }
+    }
+    machine obj_field(s: @[u8], p: u64, cpu: u64) -> RedrawObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let k: JStr = parse_json_string(s, p);
+        transition k.ok {
+            true -> obj_colon(s, k.start, k.end_pos, k.next, cpu),
+            false -> RedrawObjRes { ok: false, cpu_us: cpu, next: k.next }
+        }
+    }
+    machine obj_colon(s: @[u8], ks: u64, ke: u64, p: u64, cpu: u64) -> RedrawObjRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> obj_check_colon(s, ks, ke, q, cpu),
+            false -> RedrawObjRes { ok: false, cpu_us: cpu, next: q }
+        }
+    }
+    machine obj_check_colon(s: @[u8], ks: u64, ke: u64, q: u64, cpu: u64) -> RedrawObjRes
+    requires ks <= ke && ke <= s.length && q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == 58 {
+            true -> obj_val(s, ks, ke, q + 1, cpu),
+            false -> RedrawObjRes { ok: false, cpu_us: cpu, next: q }
+        }
+    }
+    machine obj_val(s: @[u8], ks: u64, ke: u64, p: u64, cpu: u64) -> RedrawObjRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "cpu_us") {
+            true -> val_cpu(s, p),
+            false -> val_skip(s, p, cpu)
+        }
+    }
+    machine val_cpu(s: @[u8], p: u64) -> RedrawObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let r: |io|::U64Res = parse_json_u64(s, p);
+        transition r.ok {
+            true -> obj_after(s, r.next, r.val),
+            false -> RedrawObjRes { ok: false, cpu_us: 0, next: r.next }
+        }
+    }
+    machine val_skip(s: @[u8], p: u64, cpu: u64) -> RedrawObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let sk: JPos = skip_json_value(s, p);
+        transition sk.ok {
+            true -> obj_after(s, sk.next, cpu),
+            false -> RedrawObjRes { ok: false, cpu_us: cpu, next: sk.next }
+        }
+    }
+    machine obj_after(s: @[u8], p: u64, cpu: u64) -> RedrawObjRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> obj_sep(s, q, cpu),
+            false -> RedrawObjRes { ok: false, cpu_us: cpu, next: q }
+        }
+    }
+    machine obj_sep(s: @[u8], q: u64, cpu: u64) -> RedrawObjRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 125 {
+            true -> RedrawObjRes { ok: true, cpu_us: cpu, next: q + 1 },
+            false -> obj_comma(s, q, b, cpu)
+        }
+    }
+    machine obj_comma(s: @[u8], q: u64, b: u8, cpu: u64) -> RedrawObjRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> obj_field(s, q + 1, cpu),
+            false -> RedrawObjRes { ok: false, cpu_us: cpu, next: q }
+        }
+    }
+}
+
+machine parse_step_obj(s: @[u8], pos: u64) -> StepInfo
+requires pos <= s.length
+ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let init: StepInfo = StepInfo {
+        ok: false,
+        name_start: 0,
+        name_end: 0,
+        obs_start: 0,
+        obs_end: 0,
+        completed: false,
+        has_name: false,
+        has_obs: false,
+        has_completed: false,
+        has_storage: false,
+        prov: ProvAccum { cpu_us: 0, spans: 0, read_sectors: 0, written_sectors: 0 },
+        redraws: RedrawAccum { cpu_us: 0, count: 0 },
+        next: p
+    };
+    transition p < s.length {
+        true -> open_obj(s, p, init),
+        false -> init
+    }
+    machine fail_step(cur: StepInfo, nxt: u64) -> StepInfo
+    requires cur.name_start <= cur.name_end && cur.obs_start <= cur.obs_end
+    ensures result.next == nxt && result.name_start == cur.name_start && result.name_end == cur.name_end && result.obs_start == cur.obs_start && result.obs_end == cur.obs_end {
+        StepInfo {
+            ok: false,
+            name_start: cur.name_start,
+            name_end: cur.name_end,
+            obs_start: cur.obs_start,
+            obs_end: cur.obs_end,
+            completed: cur.completed,
+            has_name: cur.has_name,
+            has_obs: cur.has_obs,
+            has_completed: cur.has_completed,
+            has_storage: cur.has_storage,
+            prov: cur.prov,
+            redraws: cur.redraws,
+            next: nxt
+        }
+    }
+    machine open_obj(s: @[u8], p: u64, cur: StepInfo) -> StepInfo
+    requires p < s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> first_field(s, p + 1, cur),
+            false -> fail_step(cur, p)
+        }
+    }
+    machine first_field(s: @[u8], p: u64, cur: StepInfo) -> StepInfo
+    requires p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_empty(s, q, cur),
+            false -> fail_step(cur, q)
+        }
+    }
+    machine check_empty(s: @[u8], q: u64, cur: StepInfo) -> StepInfo
+    requires q < s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        transition s[q] == 125 {
+            true -> finish(cur, q + 1),
+            false -> parse_field(s, q, cur)
+        }
+    }
+    machine finish(cur: StepInfo, nxt: u64) -> StepInfo
+    requires cur.name_start <= cur.name_end && cur.obs_start <= cur.obs_end
+    ensures result.next == nxt && result.name_start == cur.name_start && result.name_end == cur.name_end && result.obs_start == cur.obs_start && result.obs_end == cur.obs_end {
+        StepInfo {
+            ok: cur.has_name && cur.has_obs && cur.has_completed && cur.has_storage,
+            name_start: cur.name_start,
+            name_end: cur.name_end,
+            obs_start: cur.obs_start,
+            obs_end: cur.obs_end,
+            completed: cur.completed,
+            has_name: cur.has_name,
+            has_obs: cur.has_obs,
+            has_completed: cur.has_completed,
+            has_storage: cur.has_storage,
+            prov: cur.prov,
+            redraws: cur.redraws,
+            next: nxt
+        }
+    }
+    machine parse_field(s: @[u8], p: u64, cur: StepInfo) -> StepInfo
+    requires p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let k: JStr = parse_json_string(s, p);
+        transition k.ok {
+            true -> expect_colon(s, k.start, k.end_pos, k.next, cur),
+            false -> fail_step(cur, k.next)
+        }
+    }
+    machine expect_colon(s: @[u8], ks: u64, ke: u64, p: u64, cur: StepInfo) -> StepInfo
+    requires ks <= ke && ke <= s.length && p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_colon(s, ks, ke, q, cur),
+            false -> fail_step(cur, q)
+        }
+    }
+    machine check_colon(s: @[u8], ks: u64, ke: u64, q: u64, cur: StepInfo) -> StepInfo
+    requires ks <= ke && ke <= s.length && q < s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        transition s[q] == 58 {
+            true -> val1(s, ks, ke, q + 1, cur),
+            false -> fail_step(cur, q)
+        }
+    }
+    machine val1(s: @[u8], ks: u64, ke: u64, p: u64, cur: StepInfo) -> StepInfo
+    requires ks <= ke && ke <= s.length && p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "name") {
+            true -> do_name(s, p, cur),
+            false -> val2(s, ks, ke, p, cur)
+        }
+    }
+    machine do_name(s: @[u8], p: u64, cur: StepInfo) -> StepInfo
+    requires p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let v: JStr = parse_json_string(s, p);
+        transition v.ok {
+            true -> after_field(s, v.next, StepInfo { ok: cur.ok, name_start: v.start, name_end: v.end_pos, obs_start: cur.obs_start, obs_end: cur.obs_end, completed: cur.completed, has_name: true, has_obs: cur.has_obs, has_completed: cur.has_completed, has_storage: cur.has_storage, prov: cur.prov, redraws: cur.redraws, next: v.next }),
+            false -> fail_step(cur, v.next)
+        }
+    }
+    machine val2(s: @[u8], ks: u64, ke: u64, p: u64, cur: StepInfo) -> StepInfo
+    requires ks <= ke && ke <= s.length && p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "observed_ms") {
+            true -> do_obs(s, p, cur),
+            false -> val3(s, ks, ke, p, cur)
+        }
+    }
+    machine do_obs(s: @[u8], p: u64, cur: StepInfo) -> StepInfo
+    requires p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let v: JStr = parse_json_number_raw(s, p);
+        transition v.ok {
+            true -> after_field(s, v.next, StepInfo { ok: cur.ok, name_start: cur.name_start, name_end: cur.name_end, obs_start: v.start, obs_end: v.end_pos, completed: cur.completed, has_name: cur.has_name, has_obs: true, has_completed: cur.has_completed, has_storage: cur.has_storage, prov: cur.prov, redraws: cur.redraws, next: v.next }),
+            false -> fail_step(cur, v.next)
+        }
+    }
+    machine val3(s: @[u8], ks: u64, ke: u64, p: u64, cur: StepInfo) -> StepInfo
+    requires ks <= ke && ke <= s.length && p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "completed") {
+            true -> do_comp(s, p, cur),
+            false -> val4(s, ks, ke, p, cur)
+        }
+    }
+    machine do_comp(s: @[u8], p: u64, cur: StepInfo) -> StepInfo
+    requires p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let b: JBool = parse_json_bool(s, p);
+        transition b.ok {
+            true -> after_field(s, b.next, StepInfo { ok: cur.ok, name_start: cur.name_start, name_end: cur.name_end, obs_start: cur.obs_start, obs_end: cur.obs_end, completed: b.val, has_name: cur.has_name, has_obs: cur.has_obs, has_completed: true, has_storage: cur.has_storage, prov: cur.prov, redraws: cur.redraws, next: b.next }),
+            false -> fail_step(cur, b.next)
+        }
+    }
+    machine val4(s: @[u8], ks: u64, ke: u64, p: u64, cur: StepInfo) -> StepInfo
+    requires ks <= ke && ke <= s.length && p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "storage") {
+            true -> do_storage(s, p, cur),
+            false -> val5(s, ks, ke, p, cur)
+        }
+    }
+    machine do_storage(s: @[u8], p: u64, cur: StepInfo) -> StepInfo
+    requires p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let r: StorageArrRes = parse_storage_array(s, p);
+        transition r.ok {
+            true -> after_field(s, r.next, StepInfo { ok: cur.ok, name_start: cur.name_start, name_end: cur.name_end, obs_start: cur.obs_start, obs_end: cur.obs_end, completed: cur.completed, has_name: cur.has_name, has_obs: cur.has_obs, has_completed: cur.has_completed, has_storage: true, prov: r.prov, redraws: cur.redraws, next: r.next }),
+            false -> fail_step(cur, r.next)
+        }
+    }
+    machine val5(s: @[u8], ks: u64, ke: u64, p: u64, cur: StepInfo) -> StepInfo
+    requires ks <= ke && ke <= s.length && p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "redraws") {
+            true -> do_redraws(s, p, cur),
+            false -> do_skip(s, p, cur)
+        }
+    }
+    machine do_redraws(s: @[u8], p: u64, cur: StepInfo) -> StepInfo
+    requires p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let r: RedrawArrRes = parse_redraws_array(s, p);
+        transition r.ok {
+            true -> after_field(s, r.next, StepInfo { ok: cur.ok, name_start: cur.name_start, name_end: cur.name_end, obs_start: cur.obs_start, obs_end: cur.obs_end, completed: cur.completed, has_name: cur.has_name, has_obs: cur.has_obs, has_completed: cur.has_completed, has_storage: cur.has_storage, prov: cur.prov, redraws: r.acc, next: r.next }),
+            false -> fail_step(cur, r.next)
+        }
+    }
+    machine do_skip(s: @[u8], p: u64, cur: StepInfo) -> StepInfo
+    requires p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let sk: JPos = skip_json_value(s, p);
+        transition sk.ok {
+            true -> after_field(s, sk.next, cur),
+            false -> fail_step(cur, sk.next)
+        }
+    }
+    machine after_field(s: @[u8], p: u64, cur: StepInfo) -> StepInfo
+    requires p <= s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_sep(s, q, cur),
+            false -> fail_step(cur, q)
+        }
+    }
+    machine check_sep(s: @[u8], q: u64, cur: StepInfo) -> StepInfo
+    requires q < s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 125 {
+            true -> finish(cur, q + 1),
+            false -> check_comma(s, q, b, cur)
+        }
+    }
+    machine check_comma(s: @[u8], q: u64, b: u8, cur: StepInfo) -> StepInfo
+    requires q < s.length && cur.name_start <= cur.name_end && cur.name_end <= s.length && cur.obs_start <= cur.obs_end && cur.obs_end <= s.length
+    ensures result.next <= s.length && result.name_start <= result.name_end && result.name_end <= s.length && result.obs_start <= result.obs_end && result.obs_end <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> parse_field(s, q + 1, cur),
+            false -> fail_step(cur, q)
+        }
+    }
+}
+
+machine emit_step_line(s: @[u8], info: StepInfo, out: @mutable |io|::OutBuf)
+requires info.name_start <= info.name_end && info.name_end <= s.length && info.obs_start <= info.obs_end && info.obs_end <= s.length
+reaches none terminates? {
+    |io|::out_slice(out, "  ");
+    |io|::out_slice(out, @s[info.name_start..info.name_end]);
+    |io|::out_slice(out, ": ");
+    |io|::out_slice(out, @s[info.obs_start..info.obs_end]);
+    |io|::out_slice(out, " ms; provider CPU ");
+    |io|::out_us_as_ms1(out, info.prov.cpu_us);
+    |io|::out_slice(out, " ms (");
+    |io|::out_u64(out, info.prov.spans);
+    |io|::out_slice(out, " spans); sectors R/W ");
+    |io|::out_u64(out, info.prov.read_sectors);
+    |io|::out_byte(out, 47);
+    |io|::out_u64(out, info.prov.written_sectors);
+    |io|::out_slice(out, "; redraw CPU ");
+    emit_redraw(out, info.redraws);
+    |io|::out_slice(out, "; completed=");
+    emit_py_bool(out, info.completed);
+    |io|::out_byte(out, 10)
+    machine emit_redraw(out: @mutable |io|::OutBuf, r: RedrawAccum) terminates? {
+        transition r.count > 0 {
+            true -> emit_redraw_ms(out, r.cpu_us),
+            false -> |io|::out_slice(out, "no samples")
+        }
+    }
+    machine emit_redraw_ms(out: @mutable |io|::OutBuf, us: u64) terminates? {
+        |io|::out_us_as_ms1(out, us);
+        |io|::out_slice(out, " ms")
+    }
+    machine emit_py_bool(out: @mutable |io|::OutBuf, b: bool) terminates? {
+        transition b {
+            true -> |io|::out_slice(out, "True"),
+            false -> |io|::out_slice(out, "False")
+        }
+    }
+}
+
+public machine format_latency_report(filename: @[u8], json_text: @[u8], out: @mutable |io|::OutBuf) -> bool
+reaches none terminates? {
+    let p0: u64 = skip_ws(json_text, 0);
+    transition p0 < json_text.length {
+        true -> check_root(filename, json_text, p0, out),
+        false -> false
+    }
+    machine check_root(filename: @[u8], s: @[u8], p: u64, out: @mutable |io|::OutBuf) -> bool
+    requires p < s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> find_steps(filename, s, p + 1, false, out),
+            false -> false
+        }
+    }
+    machine find_steps(filename: @[u8], s: @[u8], p: u64, saw_steps: bool, out: @mutable |io|::OutBuf) -> bool
+    requires p <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_end(filename, s, q, saw_steps, out),
+            false -> false
+        }
+    }
+    machine check_end(filename: @[u8], s: @[u8], q: u64, saw_steps: bool, out: @mutable |io|::OutBuf) -> bool
+    requires q < s.length
+    terminates? {
+        transition s[q] == 125 {
+            true -> check_tail(s, q + 1, saw_steps),
+            false -> parse_root_field(filename, s, q, saw_steps, out)
+        }
+    }
+    machine check_tail(s: @[u8], p: u64, saw_steps: bool) -> bool
+    requires p <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        saw_steps && q == s.length
+    }
+    machine parse_root_field(filename: @[u8], s: @[u8], p: u64, saw_steps: bool, out: @mutable |io|::OutBuf) -> bool
+    requires p <= s.length
+    terminates? {
+        let k: JStr = parse_json_string(s, p);
+        transition k.ok {
+            true -> expect_colon(filename, s, k.start, k.end_pos, k.next, saw_steps, out),
+            false -> false
+        }
+    }
+    machine expect_colon(filename: @[u8], s: @[u8], ks: u64, ke: u64, p: u64, saw_steps: bool, out: @mutable |io|::OutBuf) -> bool
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_colon(filename, s, ks, ke, q, saw_steps, out),
+            false -> false
+        }
+    }
+    machine check_colon(filename: @[u8], s: @[u8], ks: u64, ke: u64, q: u64, saw_steps: bool, out: @mutable |io|::OutBuf) -> bool
+    requires ks <= ke && ke <= s.length && q < s.length
+    terminates? {
+        transition s[q] == 58 {
+            true -> dispatch_root(filename, s, ks, ke, q + 1, saw_steps, out),
+            false -> false
+        }
+    }
+    machine dispatch_root(filename: @[u8], s: @[u8], ks: u64, ke: u64, p: u64, saw_steps: bool, out: @mutable |io|::OutBuf) -> bool
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        transition |io|::slice_range_eq(s, ks, ke, "steps") {
+            true -> handle_steps(filename, s, p, out),
+            false -> skip_other(filename, s, p, saw_steps, out)
+        }
+    }
+    machine skip_other(filename: @[u8], s: @[u8], p: u64, saw_steps: bool, out: @mutable |io|::OutBuf) -> bool
+    requires p <= s.length
+    terminates? {
+        let sk: JPos = skip_json_value(s, p);
+        transition sk.ok {
+            true -> after_root_field(filename, s, sk.next, saw_steps, out),
+            false -> false
+        }
+    }
+    machine handle_steps(filename: @[u8], s: @[u8], p: u64, out: @mutable |io|::OutBuf) -> bool
+    requires p <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_steps_open(filename, s, q, out),
+            false -> false
+        }
+    }
+    machine check_steps_open(filename: @[u8], s: @[u8], q: u64, out: @mutable |io|::OutBuf) -> bool
+    requires q < s.length
+    terminates? {
+        transition s[q] == 91 {
+            true -> emit_and_walk(filename, s, q + 1, out),
+            false -> false
+        }
+    }
+    machine emit_and_walk(filename: @[u8], s: @[u8], p: u64, out: @mutable |io|::OutBuf) -> bool
+    requires p <= s.length
+    terminates? {
+        |io|::out_slice(out, filename);
+        |io|::out_byte(out, 10);
+        let r: JPos = walk_steps(s, p, out);
+        transition r.ok {
+            true -> after_root_field(filename, s, r.next, true, out),
+            false -> false
+        }
+    }
+    machine walk_steps(s: @[u8], p: u64, out: @mutable |io|::OutBuf) -> JPos
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_empty_steps(s, q, out),
+            false -> JPos { ok: false, next: q }
+        }
+    }
+    machine check_empty_steps(s: @[u8], q: u64, out: @mutable |io|::OutBuf) -> JPos
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == 93 {
+            true -> JPos { ok: true, next: q + 1 },
+            false -> parse_one_step(s, q, out)
+        }
+    }
+    machine parse_one_step(s: @[u8], p: u64, out: @mutable |io|::OutBuf) -> JPos
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let info: StepInfo = parse_step_obj(s, p);
+        transition info.ok {
+            true -> emit_step_and_next(s, info, out),
+            false -> JPos { ok: false, next: info.next }
+        }
+    }
+    machine emit_step_and_next(s: @[u8], info: StepInfo, out: @mutable |io|::OutBuf) -> JPos
+    requires info.next <= s.length && info.name_start <= info.name_end && info.name_end <= s.length && info.obs_start <= info.obs_end && info.obs_end <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        emit_step_line(s, info, out);
+        let q: u64 = skip_ws(s, info.next);
+        transition q < s.length {
+            true -> check_step_sep(s, q, out),
+            false -> JPos { ok: false, next: q }
+        }
+    }
+    machine check_step_sep(s: @[u8], q: u64, out: @mutable |io|::OutBuf) -> JPos
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 93 {
+            true -> JPos { ok: true, next: q + 1 },
+            false -> check_step_comma(s, q, b, out)
+        }
+    }
+    machine check_step_comma(s: @[u8], q: u64, b: u8, out: @mutable |io|::OutBuf) -> JPos
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> parse_one_step(s, q + 1, out),
+            false -> JPos { ok: false, next: q }
+        }
+    }
+    machine after_root_field(filename: @[u8], s: @[u8], p: u64, saw_steps: bool, out: @mutable |io|::OutBuf) -> bool
+    requires p <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_root_sep(filename, s, q, saw_steps, out),
+            false -> false
+        }
+    }
+    machine check_root_sep(filename: @[u8], s: @[u8], q: u64, saw_steps: bool, out: @mutable |io|::OutBuf) -> bool
+    requires q < s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 125 {
+            true -> check_tail(s, q + 1, saw_steps),
+            false -> check_root_comma(filename, s, q, b, saw_steps, out)
+        }
+    }
+    machine check_root_comma(filename: @[u8], s: @[u8], q: u64, b: u8, saw_steps: bool, out: @mutable |io|::OutBuf) -> bool
+    requires q < s.length
+    terminates? {
+        transition b == 44 {
+            true -> parse_root_field(filename, s, q + 1, saw_steps, out),
+            false -> false
+        }
+    }
+}
+
+// ---------- Self-tests (all 5 desktop_timing_test.py cases + summarize + report) ----------
+
+public machine run_self_tests() -> bool reaches none terminates? {
+    mutable out: |io|::OutBuf;
+    let t1: bool = test_input_keeps_hops(@mutable out);
+    let t2: bool = test_collection_nested(@mutable out);
+    let t3: bool = test_truncated_mismatched(@mutable out);
+    let t4: bool = test_unrelated_io(@mutable out);
+    let t5: bool = test_redraw_cpu(@mutable out);
+    let t6: bool = test_summarize_positive_and_negative();
+    let t7: bool = test_report_formatting(@mutable out);
+    t1 && t2 && t3 && t4 && t5 && t6 && t7
+    machine out_eq(out: @mutable |io|::OutBuf, expected: @[u8]) -> bool terminates? {
+        let n: u64 = |io|::clamp_u64(out.len, |io|::OUT_CAP);
+        !out.overflow && |io|::slice_eq(@out.bytes[0..n], expected)
+    }
+    // 1. desktop_timing_test.py::test_input_keeps_hops_separate_and_ignores_releases
+    machine test_input_keeps_hops(out: @mutable |io|::OutBuf) -> bool terminates? {
+        |io|::out_reset(out);
+        let sample: @[u8] = "INPUT_TRACE source-key 10 5000\nINPUT_TRACE source-release 10 5100\nINPUT_TRACE matrix-key 11 100\nINPUT_TRACE matrix-key 12 9000\nINPUT_TRACE notes-key 13 50";
+        input_samples_mem(sample, out);
+        out_eq(
+            out,
+            "[{\"stage\": \"source-key\", \"guest_tick\": 10, \"account_cpu_us\": 5000}, {\"stage\": \"matrix-key\", \"guest_tick\": 11, \"account_cpu_us\": 100}, {\"stage\": \"matrix-key\", \"guest_tick\": 12, \"account_cpu_us\": 9000}, {\"stage\": \"notes-key\", \"guest_tick\": 13, \"account_cpu_us\": 50}]"
+        )
+    }
+    // 2. desktop_timing_test.py::test_collection_is_nested_in_provider_and_io_belongs_to_matching_request
+    machine test_collection_nested(out: @mutable |io|::OutBuf) -> bool terminates? {
+        |io|::out_reset(out);
+        let sample: @[u8] = "Cathedral Rust lab: STORAGE_TRACE provider-begin 0 3 10 100 1000500\nSTORAGE_TRACE nested-send 0 259 11 900 1010000\nSTORAGE_TRACE collect-begin 0 3 12 200 1020000\nSTORAGE_TRACE publish-begin 0 3 15 500 1050000\nSTORAGE_TRACE ata-io 0 3 4 9 3 2 18\nSTORAGE_TRACE provider-end 0 3 17 800 1070000";
+        |st_mod|::provider_samples_mem(sample, out);
+        out_eq(
+            out,
+            "[{\"phase\": \"collection\", \"subject\": 0, \"operation\": 3, \"guest_ticks\": 3, \"cpu_us\": 300}, {\"phase\": \"provider\", \"subject\": 0, \"operation\": 3, \"guest_ticks\": 7, \"cpu_us\": 700, \"read_sectors\": 4, \"written_sectors\": 9, \"flushes\": 3, \"wait_ticks\": 2, \"polls\": 18}]"
+        )
+    }
+    // 3. desktop_timing_test.py::test_truncated_mismatched_or_restarted_clock_produces_no_sample
+    machine test_truncated_mismatched(out: @mutable |io|::OutBuf) -> bool terminates? {
+        |io|::out_reset(out);
+        |st_mod|::provider_samples_mem("STORAGE_TRACE provider-begin 0 13 10 100\nSTORAGE_TRACE ", out);
+        let a: bool = out_eq(out, "[]");
+        |io|::out_reset(out);
+        |st_mod|::provider_samples_mem("STORAGE_TRACE provider-begin 0 13 10 100\nSTORAGE_TRACE provider-end 1 13 20 200", out);
+        let b: bool = out_eq(out, "[]");
+        |io|::out_reset(out);
+        |st_mod|::provider_samples_mem("STORAGE_TRACE provider-begin 0 13 10 100\nSTORAGE_TRACE provider-end 0 13 9 90", out);
+        let c: bool = out_eq(out, "[]");
+        a && b && c
+    }
+    // 4. desktop_timing_test.py::test_unrelated_io_cannot_be_charged_to_provider
+    machine test_unrelated_io(out: @mutable |io|::OutBuf) -> bool terminates? {
+        |io|::out_reset(out);
+        let sample: @[u8] = "STORAGE_TRACE provider-begin 0 3 10 100\nSTORAGE_TRACE ata-io 1 3 999 999 999 999 999\nSTORAGE_TRACE provider-end 0 3 11 200";
+        |st_mod|::provider_samples_mem(sample, out);
+        out_eq(
+            out,
+            "[{\"phase\": \"provider\", \"subject\": 0, \"operation\": 3, \"guest_ticks\": 1, \"cpu_us\": 100}]"
+        )
+    }
+    // 5. desktop_timing_test.py::test_redraw_cpu_is_never_subtracted_from_other_processes
+    machine test_redraw_cpu(out: @mutable |io|::OutBuf) -> bool terminates? {
+        |io|::out_reset(out);
+        let sample: @[u8] = "INPUT_TRACE compositor-redraw-begin 10 100\nINPUT_TRACE present-start 10 800\nINPUT_TRACE compositor-redraw-end 11 250\nINPUT_TRACE compositor-redraw-begin 12 300";
+        redraw_samples_mem(sample, out);
+        out_eq(out, "[{\"guest_ticks\": 1, \"cpu_us\": 150}]")
+    }
+    // 6. storage_timing.py::summarize positive + negative twins
+    machine test_summarize_positive_and_negative() -> bool terminates? {
+        mutable bt: |io|::OutBuf;
+        mutable ba: |io|::OutBuf;
+        mutable br: |io|::OutBuf;
+        let good: @[u8] = "Cathedral Rust lab: STORAGE_TRACE root-admit 0 1 10 100 1000\nSTORAGE_TRACE root-send 0 1 11 120 1100\nSTORAGE_TRACE provider-begin 0 1 12 50 1200\nSTORAGE_TRACE commit-begin 0 1 13 60 1300\nSTORAGE_TRACE ata-io 0 1 2 4 1 3 9\nSTORAGE_TRACE committed 0 1 14 90 1400\nSTORAGE_TRACE provider-end 0 1 15 110 1500\nSTORAGE_TRACE root-reply 0 1 16 200 1600\nSTORAGE_TRACE nested-admit 1 2 20 300 2000\nSTORAGE_TRACE nested-reply 1 2 22 450 2200\nSTORAGE_TRACE storage-retire 1 2 30 31 5\n";
+        let r_ok: |st_mod|::SumResult = |st_mod|::summarize_mem(good, 1, @mutable bt, @mutable ba, @mutable br);
+        let ok1: bool = r_ok.ok && r_ok.spans == 5 && r_ok.io_samples == 1 && r_ok.retirements == 1;
+        let ok_t: bool = out_eq(
+            @mutable bt,
+            "stage,local_scope,opcode,start_tick,elapsed_ticks,account_cpu_us\r\nprovider queue,0,1,11,1,\r\ncommit,0,1,13,1,30\r\nprovider request,0,1,12,3,60\r\nroot service,0,1,10,6,100\r\nnested service,1,2,20,2,150\r\n"
+        );
+        let ok_a: bool = out_eq(@mutable ba, "root,opcode,reads,writes,flushes,wait_ticks,polls\r\n0,1,2,4,1,3,9\r\n");
+        let ok_r: bool = out_eq(@mutable br, "upstream,opcode,deadline,tick,error\r\n1,2,30,31,5\r\n");
+        // Negative: missing nested service must fail (err_code 10)
+        let bad_missing: @[u8] = "STORAGE_TRACE root-admit 0 1 10 100\nSTORAGE_TRACE root-reply 0 1 12 150\n";
+        let r_bad1: |st_mod|::SumResult = |st_mod|::summarize_mem(bad_missing, 1, @mutable bt, @mutable ba, @mutable br);
+        // Negative: boot 1 provider request without commit must fail (err_code 12)
+        let bad_nocommit: @[u8] = "STORAGE_TRACE root-admit 0 1 10 100\nSTORAGE_TRACE provider-begin 0 1 11 50\nSTORAGE_TRACE provider-end 0 1 12 80\nSTORAGE_TRACE root-reply 0 1 13 200\nSTORAGE_TRACE nested-admit 1 2 20 300\nSTORAGE_TRACE nested-reply 1 2 22 450\n";
+        let r_bad2: |st_mod|::SumResult = |st_mod|::summarize_mem(bad_nocommit, 1, @mutable bt, @mutable ba, @mutable br);
+        // Same trace on boot 2 is allowed (boot != 1)
+        let r_boot2: |st_mod|::SumResult = |st_mod|::summarize_mem(bad_nocommit, 2, @mutable bt, @mutable ba, @mutable br);
+        ok1 && ok_t && ok_a && ok_r && !r_bad1.ok && r_bad1.err_code == 10 && !r_bad2.ok && r_bad2.err_code == 12 && r_boot2.ok
+    }
+    // 7. desktop_timing.py::report formatting
+    machine test_report_formatting(out: @mutable |io|::OutBuf) -> bool terminates? {
+        |io|::out_reset(out);
+        let j: @[u8] = "{\"measurement\": \"test\", \"steps\": [{\"name\": \"login\", \"observed_ms\": 123.4, \"completed\": true, \"storage\": [{\"phase\": \"collection\", \"cpu_us\": 900}, {\"phase\": \"provider\", \"cpu_us\": 1200, \"read_sectors\": 4, \"written_sectors\": 2}], \"redraws\": [{\"guest_ticks\": 1, \"cpu_us\": 300}]}, {\"name\": \"save\", \"observed_ms\": 45.0, \"completed\": false, \"storage\": []}]}";
+        let ok: bool = format_latency_report("boot-1-latency.json", j, out);
+        ok && out_eq(
+            out,
+            "boot-1-latency.json\n  login: 123.4 ms; provider CPU 1.2 ms (1 spans); sectors R/W 4/2; redraw CPU 0.3 ms; completed=True\n  save: 45.0 ms; provider CPU 0.0 ms (0 spans); sectors R/W 0/0; redraw CPU no samples; completed=False\n"
+        )
+    }
+}
