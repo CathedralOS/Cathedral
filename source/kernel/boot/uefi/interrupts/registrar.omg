@@ -1,8 +1,9 @@
-use {omega}/language/core/assembly.omg;
+use {omega}/language/core/hardware/assembly.omg;
 use {std}/calling.omg;
-use {omega}/language/core/static_interrupt.omg;
+use {omega}/language/core/hardware/static_interrupt.omg;
 use table.omg;
 use context.omg;
+use runtime_state.omg as rstate;
 use entries/fatal.omg;
 use arrivals.omg;
 use timer.omg;
@@ -53,11 +54,12 @@ public boundary trait BootstrapInterruptRegistrar: |calling|::Calling<BootstrapI
         const UserYield: |traps|::UserYieldRoot::enter
     >(
         table: @mutable |table|::BootstrapIdt, storage: @mutable |task_state|::TaskStateStorage,
-        context: @|context|::BootstrapInterruptContext, profile: @|arrivals|::ProfileArrivalFrames
+        context: @|context|::BootstrapInterruptContext, profile: @|arrivals|::ProfileArrivalFrames,
+        work_state: @mutable |rstate|::KernelWorkState
     ) -> bool
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
     invokes |static_interrupt|::StaticInterruptTableValidation<|table|::BootstrapIdt, |table|::table_policy>
-    invokes |static_interrupt|::StaticInterruptWork<|context|::BootstrapInterruptContext>
+    invokes |static_interrupt|::StaticInterruptWorkWithState<|context|::BootstrapInterruptContext, |rstate|::KernelWorkState>
     crashes? Trap
     terminates?
     ensures result == false;
@@ -105,11 +107,12 @@ public CheckedBootstrapInterruptRegistrar satisfies BootstrapInterruptRegistrar 
         const UserYield: |traps|::UserYieldRoot::enter
     >(
         table: @mutable |table|::BootstrapIdt, storage: @mutable |task_state|::TaskStateStorage,
-        context: @|context|::BootstrapInterruptContext, profile: @|arrivals|::ProfileArrivalFrames
+        context: @|context|::BootstrapInterruptContext, profile: @|arrivals|::ProfileArrivalFrames,
+        work_state: @mutable |rstate|::KernelWorkState
     ) -> bool
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
     invokes |static_interrupt|::StaticInterruptTableValidation<|table|::BootstrapIdt, |table|::table_policy>
-    invokes |static_interrupt|::StaticInterruptWork<|context|::BootstrapInterruptContext>
+    invokes |static_interrupt|::StaticInterruptWorkWithState<|context|::BootstrapInterruptContext, |rstate|::KernelWorkState>
     crashes? Trap
     terminates?
     ensures result == false {
@@ -120,7 +123,7 @@ public CheckedBootstrapInterruptRegistrar satisfies BootstrapInterruptRegistrar 
             |static_interrupt|::StaticInterruptStack { words: @mutable storage.irq_stack[1..512], ist: 4u8 }
         ];
         let arrivals: [|static_interrupt|::StaticInterruptArrival; 38] = |arrivals|::complete_arrivals(profile);
-        |static_interrupt|::X86StaticInterruptScope::run::<
+        |static_interrupt|::X86StaticInterruptScope::run_with_state::<
             BootstrapInterruptRegistrar::install<
                 Trap00, Fatal01, Fatal02, Fatal03, Fatal04, Fatal05, Trap06, Fatal07,
                 Fatal08, Fatal09, Fatal10, Fatal11, Fatal12, Trap13, Trap14, Fatal15,
@@ -129,11 +132,12 @@ public CheckedBootstrapInterruptRegistrar satisfies BootstrapInterruptRegistrar 
                 Timer, Keyboard, Serial, UserEnter, UserSyscall, UserYield
             >,
             |table|::GateSlot32,
-            |table|::BootstrapIdt, |context|::BootstrapInterruptContext, |table|::table_policy,
+            |table|::BootstrapIdt, |context|::BootstrapInterruptContext, |rstate|::KernelWorkState,
+            |table|::table_policy,
             |table|::BootstrapInterruptTableValidator::validate, |timer|::TimerEventLoop::run,
             |pic|::NoopInterruptAcknowledgement::complete, 7
         >(table, @mutable storage.gdt, @storage.task_bytes,
-            @mutable stacks[..], @arrivals[..], context)
+            @mutable stacks[..], @arrivals[..], context, work_state)
     }
 }
 
@@ -141,7 +145,7 @@ public CheckedBootstrapInterruptRegistrar satisfies BootstrapInterruptRegistrar 
 // Binder declaration order and nominal destination order are independent.
 public BootstrapInterruptRegistrarCalling satisfies |calling|::CallingPolicy {
     machine plan(signature: |calling|::BoundarySignature) -> |calling|::BoundaryPlanResult {
-        transition signature.parameter_count == 4 && signature.native_parameter_count == 4
+        transition signature.parameter_count == 5 && signature.native_parameter_count == 5
             && signature.has_result && signature.callback_binder_count == 38
             && signature.callback_demand_count == 38 {
             true -> accept(signature),
@@ -150,7 +154,7 @@ public BootstrapInterruptRegistrarCalling satisfies |calling|::CallingPolicy {
         machine accept(signature: |calling|::BoundarySignature) -> |calling|::BoundaryPlanResult { build(signature) }
         machine build(signature: |calling|::BoundarySignature) -> |calling|::BoundaryPlanResult {
             mutable plan: |calling|::BoundaryEntryPlan;
-            plan.call.parameter_count = 4;
+            plan.call.parameter_count = 5;
             plan.call.parameters[0].shape = |calling|::AbiValueShape { class: |calling|::AbiValueClass::Integer, byte_size: 8, alignment: 8 };
             plan.call.parameters[0].location_count = 1;
             plan.call.parameters[0].locations[0] = |calling|::ValueLocation::Register { register: |calling|::MachineRegister::X86Rdi, value_byte_offset: 0, byte_size: 8 };
@@ -163,6 +167,9 @@ public BootstrapInterruptRegistrarCalling satisfies |calling|::CallingPolicy {
             plan.call.parameters[3].shape = |calling|::AbiValueShape { class: |calling|::AbiValueClass::Integer, byte_size: 8, alignment: 8 };
             plan.call.parameters[3].location_count = 1;
             plan.call.parameters[3].locations[0] = |calling|::ValueLocation::Register { register: |calling|::MachineRegister::X86Rcx, value_byte_offset: 0, byte_size: 8 };
+            plan.call.parameters[4].shape = |calling|::AbiValueShape { class: |calling|::AbiValueClass::Integer, byte_size: 8, alignment: 8 };
+            plan.call.parameters[4].location_count = 1;
+            plan.call.parameters[4].locations[0] = |calling|::ValueLocation::Register { register: |calling|::MachineRegister::X86R8, value_byte_offset: 0, byte_size: 8 };
             plan.call.has_result = true;
             plan.call.result.shape = |calling|::AbiValueShape { class: |calling|::AbiValueClass::Integer, byte_size: 1, alignment: 1 };
             plan.call.result.location_count = 1;

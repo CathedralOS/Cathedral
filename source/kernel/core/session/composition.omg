@@ -1,6 +1,6 @@
 // Boot-time resource graph validation and session startup composition matching
 // source-rs/kernel/core/user_tasks/startup/composition.rs.
-use {omega}/language/core/nat.omg;
+use {omega}/language/core/math/nat.omg;
 use {cathedral_kernel_contracts}/user.omg;
 use {cathedral_core_scheduler}/names.omg;
 use {cathedral_core_scheduler}/scheduler.omg as sch;
@@ -721,13 +721,18 @@ public machine composition_prepare(
         s.cancel_waiters = 0u32;
         s.has_keyboard_owner = false;
         s.keyboard_owner = 0u64;
+        link_launch_parents(s, 0u64, launches_len);
         clear_initial_child_map(s, 0u64, initial_count);
         init_tasks(s, 0u64, initial_count, count);
         mutable flims: [u64; 31];
-        flims[0] = frame_limit;
+        let _fl: u64 = frame_limit;
+        let bound_count: u64 = initial_count + sup_len;
+        fill_funding_limits(@s.regions, @mutable flims, 0u64, bound_count);
+        let dyn_count: u64 = count - bound_count;
+        flims[0] = flims[0] +% dyn_count *% |user|::ADMISSION_ALLOWANCE_FRAMES;
         s.funding = |funding|::funding_new(flims);
         |ret|::retirement_init(@mutable s.retirement);
-        s.pool = make_pool(initial_count + sup_len, count);
+        s.pool = make_pool(bound_count, count);
         _ = |pool|::executables_init(@mutable s.executables, count);
         install_initial_execs(s, sup_len, 0u64, executables_count);
         |devices|::devices_init(@mutable s.devices);
@@ -736,6 +741,35 @@ public machine composition_prepare(
         s.keyboard = |queue|::queue_new();
         _ = |tel|::timing_init(@mutable s.timing, count);
         PrepareOutcome::Ok { count: count }
+    }
+    machine link_launch_parents(s: @mutable |sess|::Session, i: u64, lim: u64)
+    requires i <= lim && lim <= |sess|::MAX_LAUNCHES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+        transition i < lim { true -> step_lp(s, i, lim), _ -> done() }
+        machine step_lp(s: @mutable |sess|::Session, i: u64, lim: u64)
+        requires i < lim && lim <= |sess|::MAX_LAUNCHES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+            let child: u64 = s.launches[i].model.child;
+            let owner: u64 = s.launches[i].model.owner;
+            _ = |sch|::scheduler_set_parent(@mutable s.scheduler, child, owner);
+            link_launch_parents(s, i + 1u64, lim)
+        }
+    }
+    machine fill_funding_limits(reg: @|regions|::Regions, flims: @mutable [u64; 31], i: u64, lim: u64)
+    requires i <= lim && lim <= |sess|::MAX_TASKS
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+        transition i < lim { true -> step_fl(reg, flims, i, lim), _ -> done() }
+        machine step_fl(reg: @|regions|::Regions, flims: @mutable [u64; 31], i: u64, lim: u64)
+        requires i < lim && lim <= |sess|::MAX_TASKS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+            let pair: |regions|::LimitsPair = |regions|::regions_limits(reg, i);
+            flims[i] = |user|::ADMISSION_ALLOWANCE_FRAMES +% pair.private_pages;
+            fill_funding_limits(reg, flims, i + 1u64, lim)
+        }
     }
     machine make_pool(first: u64, count: u64) -> |pool|::Pool
     requires count >= 1u64 && count <= |sess|::MAX_TASKS

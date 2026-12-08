@@ -1,0 +1,200 @@
+// Exclusive mutable Ring-0 kernel work state passed to `Work::run(context, state)`
+// via `X86StaticInterruptScope::run_with_state`.
+//
+// Interrupt handlers never borrow `KernelWorkState` (they only observe the
+// shared atomic mailbox in `BootstrapInterruptContext`). The 64 MiB user RAM
+// pool (`ram_pool`) and the ~430 KiB `Session` (`session_run`) both live in
+// carved physical RAM extents via `Run`, keeping stack usage under ~15 KiB on
+// UEFI's 128 KiB boot stack.
+
+use address_space.omg as aspace;
+use bundle_v2.omg as bv2;
+use {arch}/isa/x86_64/interrupts/fx_state.omg as fx;
+use {core_session}/session.omg as sess;
+use {kernel_contracts}/framebuffer.omg as kfb;
+use {kernel_contracts}/memory.omg as kmem;
+use {omega}/language/core/math/nat.omg;
+
+public domain<T> T::KernelRamPlacement;
+
+// Reserved frames inside `ram_pool`:
+//   - 4 frames for 32 x 512-byte task FX state slots (slots 0..30 + template 31)
+//   - 5 frames for the 2232-entry region backing-list table (5 * 512 = 2560 u64s)
+public const FX_POOL_FRAMES: u64 = 4u64;
+public const FX_TEMPLATE_SLOT: u64 = 31u64;
+public const REGION_TABLE_FRAMES: u64 = 5u64;
+public const ELF_STAGE_FRAMES: u64 = 512u64;
+public const USER_INITIAL_RFLAGS: u64 = 0x202u64;
+
+public data TaskExecState [copy] {
+    active: bool;
+    pml4_frame: u64;
+    cr3: u64;
+    rip: u64;
+    rflags: u64;
+    rsp: u64;
+    gprs: [u64; 15];
+}
+
+public data KernelWorkState {
+    pool: [u8; 67108864];
+    session: |sess|::Session;
+    ram_pool_base: u64;
+    kernel_cr3: u64;
+    kernel_pml4_entry0: u64;
+    smoke_user_cr3: u64;
+    bundle_len: u64;
+    has_framebuffer: bool;
+    framebuffer: |kfb|::Framebuffer;
+    fx_base_frame: u64;
+    region_table_frame: u64;
+    elf_stage_frame: u64;
+    free_bitmap: [u64; 256];
+    fx_scratch: |fx|::FxSaveStorage;
+    bundle: |bv2|::ParsedBundle;
+    task_exec: [TaskExecState; 31];
+    last_ticks: u64;
+    last_kbd_count: u64;
+    keyboard_irq_enabled: bool;
+    com2_irq_armed: bool;
+    tsc_origin: u64;
+    tsc_hz: u64;
+}
+
+public machine empty_task_exec() -> TaskExecState reaches none {
+    let gprs: [u64; 15];
+    TaskExecState {
+        active: false,
+        pml4_frame: 0u64,
+        cr3: 0u64,
+        rip: 0u64,
+        rflags: USER_INITIAL_RFLAGS,
+        rsp: 0u64,
+        gprs: gprs,
+    }
+}
+
+public machine fx_slot_offset(fx_base_frame: u64, slot: u64) -> u64
+requires fx_base_frame <= |aspace|::RAM_POOL_FRAMES - FX_POOL_FRAMES && slot < 32u64
+ensures result <= |aspace|::RAM_POOL_BYTES - 512u64
+reaches none {
+    fx_base_frame * |aspace|::PAGE_SIZE + slot * 512u64
+}
+
+// Region backing table in `ram_pool`: entry `region_idx` holds `0` (none) or
+// `list_frame + 1`, where `list_frame` is a 4 KiB frame storing up to 512
+// `ram_pool` frame indices for that region's physical pages.
+public machine region_get_list_frame_plus1(
+    pool: @[u8],
+    region_table_frame: u64,
+    region_idx: u64
+) -> u64
+requires pool.length == |aspace|::RAM_POOL_BYTES
+    && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+    && region_idx < |kmem|::MAX_REGIONS
+reaches none {
+    |aspace|::read_u64_le(pool, region_table_frame * |aspace|::PAGE_SIZE + region_idx * 8u64)
+}
+
+public machine region_set_list_frame_plus1(
+    pool: @mutable [u8],
+    region_table_frame: u64,
+    region_idx: u64,
+    val: u64
+)
+requires pool.length == |aspace|::RAM_POOL_BYTES
+    && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+    && region_idx < |kmem|::MAX_REGIONS
+reaches none {
+    |aspace|::write_u64_le(pool, region_table_frame * |aspace|::PAGE_SIZE + region_idx * 8u64, val);
+}
+
+public machine region_get_page_frame(
+    pool: @[u8],
+    list_frame: u64,
+    page_idx: u64
+) -> u64
+requires pool.length == |aspace|::RAM_POOL_BYTES
+    && list_frame < |aspace|::RAM_POOL_FRAMES
+    && page_idx < 512u64
+reaches none {
+    |aspace|::read_u64_le(pool, list_frame * |aspace|::PAGE_SIZE + page_idx * 8u64)
+}
+
+public machine region_set_page_frame(
+    pool: @mutable [u8],
+    list_frame: u64,
+    page_idx: u64,
+    frame: u64
+)
+requires pool.length == |aspace|::RAM_POOL_BYTES
+    && list_frame < |aspace|::RAM_POOL_FRAMES
+    && page_idx < 512u64
+reaches none {
+    |aspace|::write_u64_le(pool, list_frame * |aspace|::PAGE_SIZE + page_idx * 8u64, frame);
+}
+
+// Reserve contiguous metadata frames (`0..count`) in `free_bitmap` and zero
+// any frames starting at `zero_start..count`.
+public machine reserve_prefix_frames(
+    bitmap: @mutable [u64; 256],
+    pool: @mutable [u8],
+    count: u64,
+    zero_start: u64
+)
+requires pool.length == |aspace|::RAM_POOL_BYTES
+    && count <= |aspace|::RAM_POOL_FRAMES
+    && zero_start <= count
+reaches none {
+    step(bitmap, pool, count, zero_start, 0u64);
+
+    machine step(
+        bitmap: @mutable [u64; 256],
+        pool: @mutable [u8],
+        count: u64,
+        zero_start: u64,
+        i: u64
+    )
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && count <= |aspace|::RAM_POOL_FRAMES
+        && zero_start <= count
+        && i <= count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        transition i < count {
+            true -> mark(bitmap, pool, count, zero_start, i),
+            _ -> done()
+        }
+    }
+
+    machine mark(
+        bitmap: @mutable [u64; 256],
+        pool: @mutable [u8],
+        count: u64,
+        zero_start: u64,
+        i: u64
+    )
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && count <= |aspace|::RAM_POOL_FRAMES
+        && zero_start <= count
+        && i < count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        let w: u64 = i / 64u64;
+        let b: u64 = i % 64u64;
+        bitmap[w] = bitmap[w] | (1u64 << b);
+        maybe_zero(pool, i, i >= zero_start);
+        step(bitmap, pool, count, zero_start, i + 1u64)
+    }
+
+    machine maybe_zero(pool: @mutable [u8], frame: u64, do_it: bool)
+    requires pool.length == |aspace|::RAM_POOL_BYTES && frame < |aspace|::RAM_POOL_FRAMES
+    reaches none {
+        transition do_it {
+            true -> |aspace|::zero_frame(pool, frame),
+            _ -> done()
+        }
+    }
+
+    machine done() reaches none {}
+}

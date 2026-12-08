@@ -1,13 +1,14 @@
 // IPC, capability transfer, notification syscalls, readiness blocking, and
 // bounded wait-completion waves matching source-rs/kernel/core/user_tasks/syscalls/ipc/
 // and source-rs/kernel/core/user_tasks/execution/waits/waits.rs.
-use {omega}/language/core/nat.omg;
+use {omega}/language/core/math/nat.omg;
 use {cathedral_kernel_contracts}/user.omg;
 use {cathedral_core_scheduler}/scheduler.omg as sch;
 use {cathedral_core_notifications}/table.omg as ntable;
 use {cathedral_core_notifications}/grants.omg as ngrants;
 use {cathedral_core_notifications}/lifetime.omg as nlife;
 use {cathedral_core_notifications}/notifications.omg as notif;
+use {cathedral_core_notifications}/readiness.omg as nready;
 use {cathedral_core_ipc}/table.omg as itable;
 use {cathedral_core_ipc}/budget.omg as ibudget;
 use {cathedral_core_ipc}/bootstrap.omg as iboot;
@@ -369,7 +370,7 @@ public machine session_receive_op(
 public machine session_readiness_op(
     s: @mutable |sess|::Session,
     slot: u64,
-    w: |sess|::ReadinessWait,
+    w: @|sess|::ReadinessWait,
     now: u64
 ) -> |sess|::SyscallOutcome reaches none {
     transition slot < |sess|::MAX_TASKS {
@@ -379,7 +380,7 @@ public machine session_readiness_op(
     machine clk_ok(o: |clock|::ClockHandleOutcome) -> bool reaches none {
         transition o { |clock|::ClockHandleOutcome::Ok { name } -> (true), _ -> (false) }
     }
-    machine check_dl(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReadinessWait, now: u64) -> |sess|::SyscallOutcome
+    machine check_dl(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, now: u64) -> |sess|::SyscallOutcome
     requires slot < |sess|::MAX_TASKS
     reaches none {
         transition {
@@ -388,7 +389,7 @@ public machine session_readiness_op(
             _ -> eval(s, slot, w, now)
         }
     }
-    machine eval(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReadinessWait, now: u64) -> |sess|::SyscallOutcome
+    machine eval(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, now: u64) -> |sess|::SyscallOutcome
     requires slot < |sess|::MAX_TASKS
     reaches none {
         transition |life|::readiness_select(s, slot, w, now) {
@@ -397,14 +398,40 @@ public machine session_readiness_op(
             |life|::ReadinessOutcome::Pending -> reg(s, slot, w, now)
         }
     }
-    machine reg(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReadinessWait, now: u64) -> |sess|::SyscallOutcome
+    machine reg(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, now: u64) -> |sess|::SyscallOutcome
     requires slot < |sess|::MAX_TASKS
     reaches none {
+        observe_all(s, slot, w, 0u64, clamp_wcount(w.count));
         s.tasks[slot].has_notify = true;
-        s.tasks[slot].notify_wait = w;
+        s.tasks[slot].notify_wait = $w;
         _ = |waits|::registry_register(@mutable s.waits, slot, |waits|::WaitKind::Readiness, true, w.deadline, now);
         s.tasks[slot].report.readiness_blocked = s.tasks[slot].report.readiness_blocked +% 1u64;
         |sess|::syscall_ok(0u64, |sch|::Event::Block)
+    }
+    machine clamp_wcount(c: u64) -> u64
+    ensures result <= |user|::MAX_WAIT_HANDLES
+    reaches none {
+        transition c <= |user|::MAX_WAIT_HANDLES { true -> (c), _ -> (|user|::MAX_WAIT_HANDLES) }
+    }
+    machine observe_all(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, i: u64, n: u64)
+    requires i <= n && n <= |user|::MAX_WAIT_HANDLES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        transition i < n { true -> step_obs(s, slot, w, i, n), _ -> done_obs() }
+        machine step_obs(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, i: u64, n: u64)
+        requires i < n && n <= |user|::MAX_WAIT_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+            maybe_obs(s, slot, w.kinds[i] == |user|::WAIT_NOTIFICATION, w.handles[i]);
+            observe_all(s, slot, w, i + 1u64, n)
+        }
+        machine maybe_obs(s: @mutable |sess|::Session, slot: u64, is_n: bool, h: u64) reaches none {
+            transition is_n { true -> do_obs(s, slot, h), _ -> done_obs() }
+            machine do_obs(s: @mutable |sess|::Session, slot: u64, h: u64) reaches none {
+                _ = |nready|::notifications_observe(@mutable s.ipc.notifications, slot, h);
+            }
+        }
+        machine done_obs() reaches none {}
     }
 }
 
@@ -418,7 +445,7 @@ public machine session_ipc_op(
     third: u64,
     payload: @[u8],
     attachment: u64,
-    wait_set: |sess|::ReadinessWait,
+    wait_set: @|sess|::ReadinessWait,
     user_range_ok: bool,
     now: u64
 ) -> |sess|::SyscallOutcome reaches none {
@@ -435,7 +462,7 @@ public machine session_ipc_op(
         third: u64,
         payload: @[u8],
         attachment: u64,
-        wait_set: |sess|::ReadinessWait,
+        wait_set: @|sess|::ReadinessWait,
         user_range_ok: bool,
         now: u64
     ) -> |sess|::SyscallOutcome
@@ -560,9 +587,9 @@ public machine session_ipc_op(
         w.kinds[1] = |user|::WAIT_IPC;
         w.count = 2u64;
         w.deadline = dl;
-        session_readiness_op(s, slot, w, now)
+        session_readiness_op(s, slot, @w, now)
     }
-    machine op_wait_set(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReadinessWait, ok_src: bool, now: u64) -> |sess|::SyscallOutcome reaches none {
+    machine op_wait_set(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, ok_src: bool, now: u64) -> |sess|::SyscallOutcome reaches none {
         transition !ok_src {
             true -> |sess|::syscall_err(|user|::BAD_ADDRESS),
             _ -> session_readiness_op(s, slot, w, now)
@@ -793,29 +820,58 @@ public machine session_wake_readiness(s: @mutable |sess|::Session, slot: u64, no
     machine check_slot(s: @mutable |sess|::Session, slot: u64, now: u64)
     requires slot < |sess|::MAX_TASKS
     reaches none {
-        let w: |sess|::ReadinessWait = s.tasks[slot].notify_wait;
         transition s.tasks[slot].has_notify {
-            true -> eval(s, slot, w, now),
+            true -> eval(s, slot, now),
             _ -> done()
         }
     }
-    machine eval(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReadinessWait, now: u64)
+    machine eval(s: @mutable |sess|::Session, slot: u64, now: u64)
     requires slot < |sess|::MAX_TASKS
     reaches none {
-        transition |life|::readiness_select(s, slot, w, now) {
+        let sel: |life|::ReadinessOutcome = |life|::readiness_select(s, slot, @s.tasks[slot].notify_wait, now);
+        transition sel {
             |life|::ReadinessOutcome::Pending -> done(),
-            |life|::ReadinessOutcome::Ready { index } -> finish(s, slot, w.deadline, now, true, index),
-            |life|::ReadinessOutcome::Err { code } -> finish(s, slot, w.deadline, now, false, code)
+            |life|::ReadinessOutcome::Ready { index } -> finish(s, slot, now, true, index),
+            |life|::ReadinessOutcome::Err { code } -> finish(s, slot, now, false, code)
         }
     }
-    machine finish(s: @mutable |sess|::Session, slot: u64, dl: u64, now: u64, ok: bool, val: u64)
+    machine finish(s: @mutable |sess|::Session, slot: u64, now: u64, ok: bool, val: u64)
     requires slot < |sess|::MAX_TASKS
     reaches none {
+        let has_n: bool = has_notif_entry(@s.tasks[slot].notify_wait, 0u64, clamp_wc(s.tasks[slot].notify_wait.count));
+        let dl: u64 = s.tasks[slot].notify_wait.deadline;
+        maybe_unobs(s, slot, has_n);
         s.tasks[slot].has_notify = false;
         |waits|::registry_remove(@mutable s.waits, slot);
         |sess|::session_complete(s, slot, ok, val);
         |sch|::scheduler_unblock(@mutable s.scheduler, slot);
         maybe_wait_timing(s, slot, |waits|::WaitKind::Readiness, true, dl, now);
+    }
+    machine clamp_wc(c: u64) -> u64
+    ensures result <= |user|::MAX_WAIT_HANDLES
+    reaches none {
+        transition c <= |user|::MAX_WAIT_HANDLES { true -> (c), _ -> (|user|::MAX_WAIT_HANDLES) }
+    }
+    machine has_notif_entry(w: @|sess|::ReadinessWait, i: u64, n: u64) -> bool
+    requires i <= n && n <= |user|::MAX_WAIT_HANDLES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        transition i < n { true -> chk_n(w, i, n), _ -> (false) }
+        machine chk_n(w: @|sess|::ReadinessWait, i: u64, n: u64) -> bool
+        requires i < n && n <= |user|::MAX_WAIT_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+            transition w.kinds[i] == |user|::WAIT_NOTIFICATION {
+                true -> (true),
+                _ -> has_notif_entry(w, i + 1u64, n)
+            }
+        }
+    }
+    machine maybe_unobs(s: @mutable |sess|::Session, slot: u64, has_n: bool) reaches none {
+        transition has_n { true -> do_obs_u(s, slot), _ -> done() }
+        machine do_obs_u(s: @mutable |sess|::Session, slot: u64) reaches none {
+            |nready|::notifications_unobserve(@mutable s.ipc.notifications, slot);
+        }
     }
     machine done() reaches none {}
 }
@@ -923,7 +979,7 @@ public machine session_wake_waits(s: @mutable |sess|::Session, now: u64, writabl
     requires i <= |sess|::MAX_TASKS
     reaches none
     terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
-        transition i < |sess|::MAX_TASKS { true -> step_r(s, mask, now, i), _ -> done() }
+        transition mask != 0u32 && i < |sess|::MAX_TASKS { true -> step_r(s, mask, now, i), _ -> done() }
         machine step_r(s: @mutable |sess|::Session, mask: u32, now: u64, i: u64)
         requires i < |sess|::MAX_TASKS
         reaches none
@@ -939,7 +995,7 @@ public machine session_wake_waits(s: @mutable |sess|::Session, now: u64, writabl
     requires i <= |sess|::MAX_TASKS
     reaches none
     terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
-        transition i < |sess|::MAX_TASKS { true -> step_v(s, mask, now, wmask, i), _ -> done() }
+        transition mask != 0u32 && i < |sess|::MAX_TASKS { true -> step_v(s, mask, now, wmask, i), _ -> done() }
         machine step_v(s: @mutable |sess|::Session, mask: u32, now: u64, wmask: u32, i: u64)
         requires i < |sess|::MAX_TASKS
         reaches none
@@ -955,7 +1011,7 @@ public machine session_wake_waits(s: @mutable |sess|::Session, now: u64, writabl
     requires i <= |sess|::MAX_TASKS
     reaches none
     terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
-        transition i < |sess|::MAX_TASKS { true -> step_c(s, mask, now, wmask, i), _ -> done() }
+        transition mask != 0u32 && i < |sess|::MAX_TASKS { true -> step_c(s, mask, now, wmask, i), _ -> done() }
         machine step_c(s: @mutable |sess|::Session, mask: u32, now: u64, wmask: u32, i: u64)
         requires i < |sess|::MAX_TASKS
         reaches none
@@ -971,7 +1027,7 @@ public machine session_wake_waits(s: @mutable |sess|::Session, now: u64, writabl
     requires i <= |sess|::MAX_TASKS
     reaches none
     terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
-        transition i < |sess|::MAX_TASKS { true -> step_n(s, mask, now, i), _ -> done() }
+        transition mask != 0u32 && i < |sess|::MAX_TASKS { true -> step_n(s, mask, now, i), _ -> done() }
         machine step_n(s: @mutable |sess|::Session, mask: u32, now: u64, i: u64)
         requires i < |sess|::MAX_TASKS
         reaches none

@@ -18,6 +18,7 @@ import pointer_test
 import session_test
 import protocol_test
 import matrix_desktop_test
+import bundle_v2
 import program_build
 
 REPO = Path(__file__).resolve().parents[2]
@@ -520,6 +521,7 @@ def main():
     parser.add_argument("--kernel-only", action="store_true", help="Build/boot without any platform or distribution executable")
     parser.add_argument("--profile", type=Path, default=WORKSPACE / "distribution/profile.json", help="Host composition profile")
     parser.add_argument("--omega-desktop", action="store_true", help="Use the standalone Omega stock matrix for the root, users and nested desktops")
+    parser.add_argument("--omega-kernel", action="store_true", default=os.environ.get("CATHEDRAL_OMEGA_KERNEL") == "1", help="Boot the pure-Omega UEFI kernel with a CATHBND1 v2 bundle instead of the Rust kernel")
     parser.add_argument("--window", action="store_true", help="Show QEMU's display during an ordinary interactive boot")
     parser.add_argument("--fresh", action="store_true", help="Back up the desktop disk and install a freshly seeded lab disk")
     parser.add_argument("--timeout", type=float, default=120, help="Smoke boot timeout in seconds (default: 120; the full suite takes about 40 s on the reference host)")
@@ -695,16 +697,6 @@ def main():
             if not isinstance(trimmed, str):
                 elf_trim.trim(captured[f'realm_{index}'], trimmed, startup['realm_programs'][index].get('display_title'))
                 report_program(trimmed)
-    cargo = ["cargo", "build", "--locked", "--package", boot_package,
-             "--target", target, "--target-dir", str(BUILD / "cargo")]
-    if args.release:
-        cargo.append("--release")
-    features = [] if args.kernel_only else ['bundled-user']
-    if args.smoke:
-        features.append(f"fault-{args.fault}" if args.fault else "smoke-test")
-    if features:
-        cargo.extend(["--features", ','.join(features)])
-    subprocess.run(cargo, cwd=WORKSPACE, check=True, env=environment)
     # Keep smoke images and their terminating feature separate from normal boots.
     output = BUILD / (f"fault-{args.fault}" if args.fault else "smoke" if args.smoke else "test" if (args.compositor_test or args.pointer_test or args.session_test or args.matrix_test or args.matrix_desktop_test or args.matrix_storage_test or args.admission_test or args.ipc_test) else "interactive")
     if args.kernel_only:
@@ -715,7 +707,46 @@ def main():
         output = output.with_name("pressure-" + output.name)
     esp = output / "esp/EFI/BOOT"
     esp.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(BUILD / "cargo" / target / profile / f"{boot_package}.efi", esp / "BOOTX64.EFI")
+    bundle_path = output / "esp/EFI/CATHEDRAL/BUNDLE.BIN"
+    if args.omega_kernel:
+        prebuilt = os.environ.get("CATHEDRAL_OMEGA_EFI")
+        if prebuilt:
+            efi_src = Path(prebuilt).resolve()
+        else:
+            omega_out = BUILD / "omega-kernel"
+            omega_out.mkdir(parents=True, exist_ok=True)
+            compiler = Path(os.environ.get("OMEGA_USER_BIN") or os.environ.get("OMEGA_BIN") or
+                            REPO / "build/omega-user/compiler" / ("omega.exe" if os.name == "nt" else "omega"))
+            subprocess.run(
+                [str(compiler.resolve()), "build", "--target", "uefi_x86_64",
+                 "--build-dir", str(omega_out), str(REPO / "source/kernel/boot/uefi/build.omg")],
+                cwd=REPO, check=True,
+            )
+            efi_src = omega_out / "cathedral.exe"
+            if not efi_src.is_file():
+                efi_src = omega_out / "omega-program.exe"
+        shutil.copyfile(efi_src, esp / "BOOTX64.EFI")
+        if not args.kernel_only and not args.smoke:
+            bundle_path.parent.mkdir(parents=True, exist_ok=True)
+            bundle_path.write_bytes(bundle_v2.pack_from_env(environment))
+        elif bundle_path.exists():
+            bundle_path.unlink()
+        if args.memory < 256:
+            args.memory = 256
+    else:
+        cargo = ["cargo", "build", "--locked", "--package", boot_package,
+                 "--target", target, "--target-dir", str(BUILD / "cargo")]
+        if args.release:
+            cargo.append("--release")
+        features = [] if args.kernel_only else ['bundled-user']
+        if args.smoke:
+            features.append(f"fault-{args.fault}" if args.fault else "smoke-test")
+        if features:
+            cargo.extend(["--features", ','.join(features)])
+        subprocess.run(cargo, cwd=WORKSPACE, check=True, env=environment)
+        shutil.copyfile(BUILD / "cargo" / target / profile / f"{boot_package}.efi", esp / "BOOTX64.EFI")
+        if bundle_path.exists():
+            bundle_path.unlink()
     print(f"EFI image: {esp / 'BOOTX64.EFI'}", flush=True)
     if args.build_only:
         return 0
