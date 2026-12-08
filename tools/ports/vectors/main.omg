@@ -1,0 +1,238 @@
+// CLI entry point for `tools/ports/vectors`.
+
+use vectors.omg as vec;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/stderr.omg as stderr;
+
+const ARGS_CAP: u64 = 4096;
+const MAX_ARGS: u64 = 16;
+
+data ArgSpan {
+    start: u64;
+    end: u64;
+}
+
+data ParsedArgs {
+    raw: [u8; 4096];
+    raw_len: u64;
+    spans: [ArgSpan; 16];
+    count: u64;
+}
+
+machine is_sep(b: u8) -> bool reaches none {
+    b == 0 || b == 32 || b == 9 || b == 10 || b == 13
+}
+
+machine parse_argv(out: @mutable ParsedArgs)
+reaches |proc_auth|::ProcessArguments
+terminates? {
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable out.raw);
+    let cn: u64 = |vec|::clamp_u64(n, ARGS_CAP);
+    out.raw_len = cn;
+    out.count = 0;
+    scan(out, cn, 0, 0);
+
+    machine scan(out: @mutable ParsedArgs, cn: u64, pos: u64, cnt: u64)
+    requires cn <= ARGS_CAP && pos <= cn && cnt <= MAX_ARGS
+    terminates? {
+        transition pos < cn && cnt < MAX_ARGS {
+            true -> skip(out, cn, pos, cnt),
+            false -> finish(out, cnt)
+        }
+    }
+    machine skip(out: @mutable ParsedArgs, cn: u64, pos: u64, cnt: u64)
+    requires cn <= ARGS_CAP && pos < cn && cnt < MAX_ARGS
+    terminates? {
+        transition is_sep(out.raw[pos]) {
+            true -> scan(out, cn, pos + 1, cnt),
+            false -> tok_end(out, cn, pos, pos + 1, cnt)
+        }
+    }
+    machine tok_end(out: @mutable ParsedArgs, cn: u64, start: u64, p: u64, cnt: u64)
+    requires cn <= ARGS_CAP && start < p && p <= cn && cnt < MAX_ARGS
+    terminates? {
+        transition p < cn {
+            true -> match is_sep(out.raw[p]) {
+                true -> store(out, cn, start, p, cnt),
+                false -> tok_end(out, cn, start, p + 1, cnt)
+            },
+            false -> store(out, cn, start, p, cnt)
+        }
+    }
+    machine store(out: @mutable ParsedArgs, cn: u64, start: u64, end: u64, cnt: u64)
+    requires cn <= ARGS_CAP && start < end && end <= cn && cnt < MAX_ARGS
+    terminates? {
+        out.spans[cnt] = ArgSpan { start: start, end: end };
+        scan(out, cn, end, cnt + 1);
+    }
+    machine finish(out: @mutable ParsedArgs, cnt: u64) {
+        out.count = cnt;
+    }
+}
+
+machine arg_eq(a: @ParsedArgs, idx: u64, lit: @[u8]) -> bool
+requires idx < MAX_ARGS
+reaches none terminates? {
+    let st: u64 = |vec|::clamp_u64(a.spans[idx].start, ARGS_CAP);
+    let en: u64 = |vec|::clamp_u64(a.spans[idx].end, ARGS_CAP);
+    transition st <= en {
+        true -> |vec|::slices_eq(@a.raw[st..en], lit),
+        false -> false
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable a: ParsedArgs;
+    parse_argv(@mutable a);
+    let code: i32 = blocks? dispatch(@a);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine usage() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("usage: vectors [--self-test | <expected.json> [--observed <observed.json>]]\n");
+        2
+    }
+
+    machine dispatch(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition a.count == 2 && arg_eq(a, 1, "--self-test") {
+            true -> run_st(),
+            false -> blocks? check_single(a)
+        }
+    }
+
+    machine run_st() -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let ok: bool = |vec|::run_self_tests();
+        match ok { true -> 0, false -> 1 }
+    }
+
+    machine check_single(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition a.count == 2 {
+            true -> blocks? do_validate(a),
+            false -> blocks? check_cmp(a)
+        }
+    }
+
+    machine do_validate(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let st: u64 = |vec|::clamp_u64(a.spans[1].start, ARGS_CAP);
+        let en: u64 = |vec|::clamp_u64(a.spans[1].end, ARGS_CAP);
+        transition st <= en {
+            true -> blocks? exec_val(@a.raw[st..en]),
+            false -> usage()
+        }
+    }
+
+    machine exec_val(path: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok: bool = blocks? |vec|::run_validate_file(path);
+        match ok { true -> 0, false -> 1 }
+    }
+
+    machine check_cmp(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition a.count == 4 && arg_eq(a, 2, "--observed") {
+            true -> blocks? do_cmp(a, 1, 3),
+            false -> blocks? check_cmp_rev(a)
+        }
+    }
+
+    machine check_cmp_rev(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition a.count == 4 && arg_eq(a, 1, "--observed") {
+            true -> blocks? do_cmp(a, 3, 2),
+            false -> usage()
+        }
+    }
+
+    machine do_cmp(a: @ParsedArgs, exp_idx: u64, obs_idx: u64) -> i32
+    requires exp_idx < MAX_ARGS && obs_idx < MAX_ARGS
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let es: u64 = |vec|::clamp_u64(a.spans[exp_idx].start, ARGS_CAP);
+        let ee: u64 = |vec|::clamp_u64(a.spans[exp_idx].end, ARGS_CAP);
+        let os: u64 = |vec|::clamp_u64(a.spans[obs_idx].start, ARGS_CAP);
+        let oe: u64 = |vec|::clamp_u64(a.spans[obs_idx].end, ARGS_CAP);
+        transition es <= ee && os <= oe {
+            true -> blocks? exec_cmp(@a.raw[es..ee], @a.raw[os..oe]),
+            false -> usage()
+        }
+    }
+
+    machine exec_cmp(ep: @[u8], op: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok: bool = blocks? |vec|::run_compare_files(ep, op);
+        match ok { true -> 0, false -> 1 }
+    }
+}
