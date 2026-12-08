@@ -58,7 +58,7 @@ Regeneration after review of the exact existing pin:
 ```sh
 python3 tools/ports/uefi-network/generate.py
 python3 tools/ports/uefi-network/measure.py --write
-python3 tools/ports/uefi-network/generate_layouts.py
+omega run --psi-work-budget 100000000 tools/ports/uefi-transcription/build.omg -- network-layouts
 python3 tools/ports/uefi-network/map_inventory.py
 omega run --psi-work-budget 1000000000 --run-directories-readonly .::/repo tools/ports/uefi-transcription/build.omg -- network --root /repo
 ```

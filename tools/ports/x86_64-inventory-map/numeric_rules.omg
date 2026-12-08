@@ -2,6 +2,7 @@
 //   mode 4 = addresses    (tools/ports/x86_64-addresses/map_inventory.py)
 //   mode 5 = page-entries (tools/ports/x86_64-page-entries/map_inventory.py)
 //   mode 6 = pages        (tools/ports/x86_64-pages/map_inventory.py)
+//   mode 7 = page-tables  (tools/ports/x86_64-page-tables/map_inventory.py)
 
 use text_io.omg as tio;
 use inventory_json.omg as ijson;
@@ -725,23 +726,33 @@ terminates? {
     requires fe.next_pos <= n && fe.symbols_open <= n && n == src.length
     terminates? {
         let is_frame: bool = |ijson|::inner_ends_with(src, fe.path, "/frame.rs");
-        let f_disp: @[u8] = match mode == 5 { true -> "pending", false -> "translated" };
+        let is_pt_file: bool = |ijson|::inner_ends_with(src, fe.path, "/page_table.rs");
+        let is_mpt_file: bool = |ijson|::inner_ends_with(src, fe.path, "/mapped_page_table.rs");
+        let f_disp: @[u8] = match mode == 7 {
+            true -> match is_pt_file { true -> "translated", false -> "pending" },
+            false -> match mode == 5 { true -> "pending", false -> "translated" }
+        };
         let f_reason: @[u8] = match mode {
             4 -> "Complete reviewed numeric addr.rs slice; Rust wrapper/formatting/unsafe pointer/proof infrastructure omissions are explicit per symbol.",
             5 -> "PTE word/index/level slice implemented; complete detached table algorithms remain engineering.",
+            7 -> "Bounded numeric source overlay; remaining mapper interfaces and operations explicitly pending.",
             _ -> "Reviewed numeric page/frame profile; iterator object/ABI/proof infrastructure adaptations and omissions are explicit per symbol and in pages.PORT.md."
         };
         |ijson|::emit_file_head(out, first_file, src, fe.path, f_disp, f_reason, fe.sha256);
-        let ok_syms: bool = stream_numeric_symbols(mode, src, fe.symbols_open, is_frame, out);
+        let file_kind: u64 = match is_pt_file {
+            true -> 1,
+            false -> match is_mpt_file { true -> 2, false -> 3 }
+        };
+        let ok_syms: bool = stream_numeric_symbols(mode, src, fe.symbols_open, is_frame, file_kind, out);
         transition ok_syms {
-            true -> close_file(mode, src, fe, n, out),
+            true -> close_file(mode, src, fe, n, is_pt_file, out),
             false -> false
         }
     }
-    machine close_file(mode: u64, src: @[u8], fe: |ijson|::FileEntry, n: u64, out: @mutable |tio|::TextBuf) -> bool
+    machine close_file(mode: u64, src: @[u8], fe: |ijson|::FileEntry, n: u64, is_pt_file: bool, out: @mutable |tio|::TextBuf) -> bool
     requires fe.next_pos <= n && n == src.length
     terminates? {
-        emit_numeric_file_tail(mode, out);
+        emit_numeric_file_tail(mode, is_pt_file, out);
         file_loop(mode, src, fe.next_pos, n, false, out)
     }
     machine finish_doc(src: @[u8], after_files: u64, out: @mutable |tio|::TextBuf) -> bool terminates? {
@@ -757,95 +768,225 @@ terminates? {
     }
 }
 
-machine emit_numeric_file_tail(mode: u64, out: @mutable |tio|::TextBuf)
+machine emit_numeric_file_tail(mode: u64, is_pt_file: bool, out: @mutable |tio|::TextBuf)
 reaches none
 terminates? {
     transition mode == 4 {
         true -> |ijson|::emit_file_tail_target1(out, "source/platform/libraries/x86_64/addresses.omg", "pub const VIRTUAL_LOW_MAX"),
-        false -> check5(mode, out)
+        false -> check5(mode, is_pt_file, out)
     }
-    machine check5(mode: u64, out: @mutable |tio|::TextBuf) terminates? {
+    machine check5(mode: u64, is_pt_file: bool, out: @mutable |tio|::TextBuf) terminates? {
         transition mode == 5 {
             true -> |ijson|::emit_file_tail_target1(out, "source/platform/libraries/x86_64/page_entries.omg", "public const ADDRESS_MASK"),
+            false -> check7(mode, is_pt_file, out)
+        }
+    }
+    machine check7(mode: u64, is_pt_file: bool, out: @mutable |tio|::TextBuf) terminates? {
+        transition mode == 7 {
+            true -> emit_pt_tail(is_pt_file, out),
             false -> |ijson|::emit_file_tail_target1(out, "source/platform/libraries/x86_64/pages.omg", "pub const SIZE_4K")
+        }
+    }
+    machine emit_pt_tail(is_pt_file: bool, out: @mutable |tio|::TextBuf) terminates? {
+        transition is_pt_file {
+            true -> |ijson|::emit_file_tail_target1(out, "source/platform/libraries/x86_64/page_tables.omg", "pub const ENTRY_COUNT"),
+            false -> |ijson|::emit_file_tail_target1(out, "source/platform/libraries/x86_64/translation.omg", "pub data Translation")
         }
     }
 }
 
-machine stream_numeric_symbols(mode: u64, src: @[u8], pos: u64, is_frame: bool, out: @mutable |tio|::TextBuf) -> bool
+machine stream_numeric_symbols(mode: u64, src: @[u8], pos: u64, is_frame: bool, file_kind: u64, out: @mutable |tio|::TextBuf) -> bool
 requires pos <= src.length
 reaches none
 terminates? {
     let n: u64 = src.length;
-    sym_loop(mode, src, pos, n, is_frame, true, out)
-    machine sym_loop(mode: u64, src: @[u8], p: u64, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf) -> bool
+    sym_loop(mode, src, pos, n, is_frame, file_kind, true, out)
+    machine sym_loop(mode: u64, src: @[u8], p: u64, n: u64, is_frame: bool, file_kind: u64, first: bool, out: @mutable |tio|::TextBuf) -> bool
     requires p <= n && n == src.length
     terminates? {
         let p1: u64 = |ijson|::skip_ws(src, p);
         transition p1 < n {
-            true -> check_end(mode, src, p1, n, is_frame, first, out),
+            true -> check_end(mode, src, p1, n, is_frame, file_kind, first, out),
             false -> false
         }
     }
-    machine check_end(mode: u64, src: @[u8], p1: u64, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf) -> bool
+    machine check_end(mode: u64, src: @[u8], p1: u64, n: u64, is_frame: bool, file_kind: u64, first: bool, out: @mutable |tio|::TextBuf) -> bool
     requires p1 < n && n == src.length
     terminates? {
         let b: u8 = src[p1];
         transition b == 125 {
             true -> true,
-            false -> comma_or_sym(mode, src, p1, n, is_frame, first, out, b)
+            false -> comma_or_sym(mode, src, p1, n, is_frame, file_kind, first, out, b)
         }
     }
-    machine comma_or_sym(mode: u64, src: @[u8], p1: u64, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf, b: u8) -> bool
+    machine comma_or_sym(mode: u64, src: @[u8], p1: u64, n: u64, is_frame: bool, file_kind: u64, first: bool, out: @mutable |tio|::TextBuf, b: u8) -> bool
     requires p1 < n && n == src.length
     terminates? {
         transition b == 44 {
-            true -> sym_loop(mode, src, p1 + 1, n, is_frame, first, out),
-            false -> do_sym(mode, src, p1, n, is_frame, first, out)
+            true -> sym_loop(mode, src, p1 + 1, n, is_frame, file_kind, first, out),
+            false -> do_sym(mode, src, p1, n, is_frame, file_kind, first, out)
         }
     }
-    machine do_sym(mode: u64, src: @[u8], p1: u64, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf) -> bool
+    machine do_sym(mode: u64, src: @[u8], p1: u64, n: u64, is_frame: bool, file_kind: u64, first: bool, out: @mutable |tio|::TextBuf) -> bool
     requires p1 < n && n == src.length
     terminates? {
         let sym: |ijson|::SymFields = |ijson|::parse_symbol(src, p1);
         transition sym.ok && sym.next_pos > p1 {
-            true -> split_and_emit(mode, src, sym, n, is_frame, first, out),
+            true -> split_and_emit(mode, src, sym, n, is_frame, file_kind, first, out),
             false -> false
         }
     }
-    machine split_and_emit(mode: u64, src: @[u8], sym: |ijson|::SymFields, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf) -> bool
+    machine split_and_emit(mode: u64, src: @[u8], sym: |ijson|::SymFields, n: u64, is_frame: bool, file_kind: u64, first: bool, out: @mutable |tio|::TextBuf) -> bool
     requires sym.next_pos <= n && n == src.length
     terminates? {
         let kp: |ijson|::KeyParts = |ijson|::split_sym_key(src, sym.key);
         transition kp.ok {
-            true -> dispatch_sym(mode, src, sym, kp, n, is_frame, first, out),
+            true -> dispatch_sym(mode, src, sym, kp, n, is_frame, file_kind, first, out),
             false -> false
         }
     }
-    machine dispatch_sym(mode: u64, src: @[u8], sym: |ijson|::SymFields, kp: |ijson|::KeyParts, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf) -> bool
+    machine dispatch_sym(mode: u64, src: @[u8], sym: |ijson|::SymFields, kp: |ijson|::KeyParts, n: u64, is_frame: bool, file_kind: u64, first: bool, out: @mutable |tio|::TextBuf) -> bool
     requires sym.next_pos <= n && kp.ok && kp.name_start <= kp.name_end && kp.name_end <= n && n == src.length
     terminates? {
-        let ok: bool = dispatch_one_numeric_sym(mode, first, src, is_frame, sym, kp, out);
+        let ok: bool = dispatch_one_numeric_sym(mode, first, src, is_frame, file_kind, sym, kp, out);
         transition ok {
-            true -> sym_loop(mode, src, sym.next_pos, n, is_frame, false, out),
+            true -> sym_loop(mode, src, sym.next_pos, n, is_frame, file_kind, false, out),
             false -> false
         }
     }
 }
 
-machine dispatch_one_numeric_sym(mode: u64, first: bool, src: @[u8], is_frame: bool, sym: |ijson|::SymFields, kp: |ijson|::KeyParts, out: @mutable |tio|::TextBuf) -> bool
+machine emit_page_tables_sym(
+    out: @mutable |tio|::TextBuf,
+    first: bool,
+    src: @[u8],
+    file_kind: u64,
+    sym: |ijson|::SymFields,
+    kp: |ijson|::KeyParts
+) -> bool
+requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+reaches none
+terminates? {
+    let n: u64 = kp.num;
+    transition file_kind == 1 {
+        true -> do_pt_file(out, first, src, sym, kp, n),
+        false -> do_other_file(out, first, src, file_kind, sym, kp, n)
+    }
+
+    machine do_pt_file(out: @mutable |tio|::TextBuf, first: bool, src: @[u8], sym: |ijson|::SymFields, kp: |ijson|::KeyParts, n: u64) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        transition n >= 202 && n <= 312 {
+            true -> do_pt_pending(out, first, src, sym, kp),
+            false -> emit_page_entries_sym(out, first, src, sym, kp)
+        }
+    }
+
+    machine do_pt_pending(out: @mutable |tio|::TextBuf, first: bool, src: @[u8], sym: |ijson|::SymFields, kp: |ijson|::KeyParts) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        let tbl: @[u8] = "source/platform/libraries/x86_64/page_tables.omg";
+        |ijson|::emit_sym_head(out, first, src, sym.key, sym.anchor);
+        transition |tio|::slice_eq(name, "PageTable") {
+            true -> emit_t(out, "Canonical core candidate retained; pure helpers borrow its initialized array shape without creating a competing table carrier.", "source/kernel/arch/isa/x86_64/memory/validation/images.omg", "public data X86PageTablePageCandidate {"),
+            false -> chk_ec(out, name, tbl)
+        }
+    }
+
+    machine chk_ec(out: @mutable |tio|::TextBuf, name: @[u8], tbl: @[u8]) -> bool terminates? {
+        transition |tio|::slice_eq(name, "ENTRY_COUNT") {
+            true -> emit_t(out, "Fixed512entry geometry retained.", tbl, "pub const ENTRY_COUNT:"),
+            false -> chk_om(out, name, tbl)
+        }
+    }
+
+    machine chk_om(out: @mutable |tio|::TextBuf, name: @[u8], tbl: @[u8]) -> bool terminates? {
+        let is_om: bool = |tio|::slice_eq(name, "Output") || |tio|::slice_eq(name, "fmt") || |tio|::slice_eq(name, "default");
+        transition is_om {
+            true -> emit_no_t(out, "omitted", "Rust presentation/index-trait/default scaffolding replaced by explicit array operations and new_table."),
+            false -> emit_t(out, "Initialized array operation retained; bounded caller-owned indices replace unsafe pointer iteration and trait indexing. No physical reference is fabricated.", tbl, map_pt_anchor(name))
+        }
+    }
+
+    machine map_pt_anchor(name: @[u8]) -> @[u8] terminates? {
+        match |tio|::slice_eq(name, "new") || |tio|::slice_eq(name, "EMPTY") {
+            true -> "pub machine new_table(",
+            false -> match |tio|::slice_eq(name, "zero") {
+                true -> "pub machine zero(",
+                false -> match |tio|::slice_eq(name, "iter") || |tio|::slice_eq(name, "index") {
+                    true -> "pub machine read_word(",
+                    false -> match |tio|::slice_eq(name, "iter_mut") || |tio|::slice_eq(name, "index_mut") {
+                        true -> "pub machine write_word(",
+                        false -> "pub machine is_empty("
+                    }
+                }
+            }
+        }
+    }
+
+    machine do_other_file(out: @mutable |tio|::TextBuf, first: bool, src: @[u8], file_kind: u64, sym: |ijson|::SymFields, kp: |ijson|::KeyParts, n: u64) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        let tr: @[u8] = "source/platform/libraries/x86_64/translation.omg";
+        |ijson|::emit_sym_head(out, first, src, sym.key, sym.anchor);
+        transition file_kind == 2 && n == 487 && |tio|::slice_eq(name, "translate") {
+            true -> emit_t(out, "Pure numeric branching retained from actual mapper translate; borrowed captured-array wrapper checks selected coordinates and supplied link identities. Physical dereferences become explicit initialized snapshots. Root huge-page panic becomes a semantic error case.", tr, "pub machine translate_words("),
+            false -> chk_mod(out, file_kind, name, tr)
+        }
+    }
+
+    machine chk_mod(out: @mutable |tio|::TextBuf, file_kind: u64, name: @[u8], tr: @[u8]) -> bool terminates? {
+        let is_tr_data: bool = |tio|::slice_eq(name, "TranslateResult") || |tio|::slice_eq(name, "MappedFrame") || |tio|::slice_eq(name, "start_address") || |tio|::slice_eq(name, "size");
+        let is_tr_addr: bool = |tio|::slice_eq(name, "translate_addr");
+        let is_tr_fn: bool = |tio|::slice_eq(name, "Translate") || |tio|::slice_eq(name, "translate");
+        transition file_kind == 3 && (is_tr_data || is_tr_addr || is_tr_fn) {
+            true -> emit_t(
+                out,
+                "Pure translation result/operation retained as explicit semantic cases and numeric fields. Leaf flags preserve upstream behavior and are not effective hardware permissions.",
+                tr,
+                match is_tr_addr { true -> "pub machine translated_address(", false -> match is_tr_data { true -> "pub data Translation {", false -> "pub machine translate_words(" } }
+            ),
+            false -> emit_no_t(out, "pending", "Mapped/recursive hierarchy mutation, ownership adapters and related interface/error/flush/cleanup surfaces remain separate engineering or later authority design; this slice makes no completion/blocker claim.")
+        }
+    }
+
+    machine emit_t(out: @mutable |tio|::TextBuf, reason: @[u8], target: @[u8], anchor: @[u8]) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(out, "translated", reason);
+        |ijson|::emit_sym_target1(out, target, anchor);
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+
+    machine emit_no_t(out: @mutable |tio|::TextBuf, disp: @[u8], reason: @[u8]) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(out, disp, reason);
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+}
+
+machine dispatch_one_numeric_sym(mode: u64, first: bool, src: @[u8], is_frame: bool, file_kind: u64, sym: |ijson|::SymFields, kp: |ijson|::KeyParts, out: @mutable |tio|::TextBuf) -> bool
 requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
 reaches none
 terminates? {
     transition mode == 4 {
         true -> emit_addresses_sym(out, first, src, sym, kp),
-        false -> check5(mode, first, src, is_frame, sym, kp, out)
+        false -> check5(mode, first, src, is_frame, file_kind, sym, kp, out)
     }
-    machine check5(mode: u64, first: bool, src: @[u8], is_frame: bool, sym: |ijson|::SymFields, kp: |ijson|::KeyParts, out: @mutable |tio|::TextBuf) -> bool
+    machine check5(mode: u64, first: bool, src: @[u8], is_frame: bool, file_kind: u64, sym: |ijson|::SymFields, kp: |ijson|::KeyParts, out: @mutable |tio|::TextBuf) -> bool
     requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
     terminates? {
         transition mode == 5 {
             true -> emit_page_entries_sym(out, first, src, sym, kp),
+            false -> check7(mode, first, src, is_frame, file_kind, sym, kp, out)
+        }
+    }
+    machine check7(mode: u64, first: bool, src: @[u8], is_frame: bool, file_kind: u64, sym: |ijson|::SymFields, kp: |ijson|::KeyParts, out: @mutable |tio|::TextBuf) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        transition mode == 7 {
+            true -> emit_page_tables_sym(out, first, src, file_kind, sym, kp),
             false -> emit_pages_sym(out, first, src, is_frame, sym, kp)
         }
     }
