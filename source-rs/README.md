@@ -7,7 +7,7 @@ access and no claim to Omega's proof or safety guarantees.
 
 Read the [implementation map](STATUS.md) for the integrated matrix desktop, test
 coverage, limits, and next kernel steps. Before bundling,
-[elf_limits.py](../tools/boot-harness-rs/elf_limits.py) checks each user ELF's load-page
+[elf-limits](../tools/boot-harness-rs/elf-limits/build.omg) (`omega run --psi-work-budget 100000000 tools/boot-harness-rs/elf-limits/build.omg -- <elf>`) checks each user ELF's load-page
 demand (including BSS) against the kernel's image-page cap so oversized providers fail at
 build time with filename and page count instead of hitting QEMU as BAD_EXECUTABLE (this
 does not replace kernel checks).

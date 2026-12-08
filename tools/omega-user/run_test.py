@@ -11,7 +11,6 @@ from build import ROOT, prepare
 
 sys.path.insert(0, str(ROOT / 'tools/boot-harness-rs'))
 import capture
-import elf_limits
 import run as harness
 
 
@@ -23,7 +22,7 @@ def main():
                         help='also check the stock matrix refuses an empty environment with its full exit status')
     args = parser.parse_args()
     image = prepare(ROOT / 'source/distribution/lab/user-entry/native', args.compiler)
-    elf_limits.check(image)
+    harness.check_elf_limits(image)
     output = ROOT / 'build/omega-user/tests' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     for clock in (False, True):
         boot(image, output / ('clock' if clock else 'no-clock'), clock, args.timeout)
@@ -34,7 +33,7 @@ def main():
              composition={'CATHEDRAL_CHANNEL_LIMITS': str(channels)}, expected_exit=status)
     if args.matrix:
         matrix = prepare(ROOT / 'source/distribution/matrix/native', args.compiler)
-        elf_limits.check(matrix)
+        harness.check_elf_limits(matrix)
         matrix_exit(matrix, output / 'matrix', args.timeout)
     print(f'Standalone Omega entry/IPC/parking and failure exits PASS: {output}', flush=True)
 

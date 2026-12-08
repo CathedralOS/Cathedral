@@ -3,7 +3,6 @@
 
 import argparse
 import artifacts
-import elf_limits
 import json
 import os
 from pathlib import Path
@@ -27,6 +26,45 @@ import desktop_composition
 REPO = Path(__file__).resolve().parents[2]
 WORKSPACE = REPO / "source-rs"
 BUILD = REPO / "build" / "boot-harness-rs"
+
+
+def check_elf_limits(source):
+    target = Path(source).resolve()
+    env = os.environ.copy()
+    if "OMEGA_LIBRARY_ROOT" not in env:
+        repo = Path(os.environ.get("OMEGA_REPO", REPO.parent / "Omega"))
+        lib_root = repo / "source/library"
+        if lib_root.is_dir():
+            env["OMEGA_LIBRARY_ROOT"] = str(lib_root.resolve())
+    result = subprocess.run(
+        [
+            elf_trim._find_compiler(),
+            "run",
+            "--psi-work-budget",
+            "100000000",
+            "--run-directories-readonly",
+            f"{REPO}::/",
+            "--run-directories-readonly",
+            f"{target.parent}::/elf",
+            str(REPO / "tools/boot-harness-rs/elf-limits/build.omg"),
+            "--",
+            "--geometry",
+            "/source-rs/kernel/core/user_tasks/address_space/address_space.rs",
+            f"/elf/{target.name}",
+        ],
+        cwd=REPO,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.stdout:
+        for line in result.stdout.splitlines():
+            if line != "Psi exit 0":
+                print(line, flush=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(detail or f"{target}: elf-limits check failed")
 # The kernel contract's per-task caps: private pages fund frames; reader pages
 # pin other tasks' objects, and a matrix hub needs several objects' worth.
 PAGE_LIMITS = (("private_pages", 1024), ("shared_pages", 16384))
@@ -405,7 +443,7 @@ def main():
         if args.collection_pressure and program_build.omega_source(user) is None and user.get("package") == "cathedral-storage-service":
             user_features.append("collection-pressure")
         user_elf = program_build.build(user, args.release, user_features)
-        elf_limits.check(user_elf)
+        check_elf_limits(user_elf)
         captured[name] = artifacts.capture(user_elf, BUILD / 'artifacts')
         environment[f'CATHEDRAL_{name.upper()}_ELF'] = str(captured[name])
 
