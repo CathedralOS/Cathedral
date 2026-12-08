@@ -1,0 +1,893 @@
+// CLI entrypoint for `tools/boot-harness-rs/artifact-capture`.
+//
+// Usage:
+//   artifact-capture --self-test
+//   artifact-capture <source.elf> <out-dir>
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+use elf_trim.omg as et;
+use sha256.omg as sha;
+
+const CHUNK_CAP: u64 = 16384;
+const MAX_ARGS: u64 = 8;
+const MAX_ARG_LEN: u64 = 512;
+const PATH_CAP: u64 = 1024;
+
+data PageBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+data ChunkBuf {
+    bytes: [u8; 16384];
+}
+
+data PathBuf {
+    bytes: [u8; 1024];
+    len: u64;
+}
+
+data Token [copy] {
+    bytes: [u8; 512];
+    len: u64;
+}
+
+data Argv {
+    items: [Token; 8];
+    count: u64;
+}
+
+machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    transition v <= hi {
+        true -> v,
+        false -> hi
+    }
+}
+
+machine min_u64(a: u64, b: u64) -> u64
+reaches none
+ensures result <= a && result <= b {
+    transition a <= b {
+        true -> a,
+        false -> b
+    }
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            false -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+machine path_push_byte(pb: @mutable PathBuf, b: u8)
+reaches none {
+    let n: u64 = pb.len;
+    transition n < PATH_CAP {
+        true -> store(pb, n, b),
+        false -> {}
+    }
+    machine store(pb: @mutable PathBuf, n: u64, b: u8)
+    requires n < PATH_CAP {
+        pb.bytes[n] = b;
+        pb.len = n + 1;
+    }
+}
+
+machine path_push_slice(pb: @mutable PathBuf, s: @[u8])
+reaches none
+terminates? {
+    loop(pb, s, 0);
+    machine loop(pb: @mutable PathBuf, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(pb, s, i),
+            false -> {}
+        }
+    }
+    machine step(pb: @mutable PathBuf, s: @[u8], i: u64)
+    requires i < s.length
+    terminates? {
+        path_push_byte(pb, s[i]);
+        loop(pb, s, i + 1);
+    }
+}
+
+machine tokenize_argv(raw: @[u8], out: @mutable Argv)
+reaches none
+terminates? {
+    out.count = 0;
+    skip_ws(raw, 0, out);
+
+    machine is_ws(c: u8) -> bool {
+        c == 32 || c == 9 || c == 10 || c == 13 || c == 0
+    }
+    machine skip_ws(raw: @[u8], pos: u64, out: @mutable Argv)
+    requires pos <= raw.length
+    terminates? {
+        transition pos < raw.length {
+            true -> chk_ws(raw, pos, out),
+            false -> {}
+        }
+    }
+    machine chk_ws(raw: @[u8], pos: u64, out: @mutable Argv)
+    requires pos < raw.length
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_ws(raw, pos + 1, out),
+            false -> start_tok(raw, pos, out)
+        }
+    }
+    machine start_tok(raw: @[u8], pos: u64, out: @mutable Argv)
+    requires pos < raw.length
+    terminates? {
+        let slot: u64 = out.count;
+        transition slot < MAX_ARGS {
+            true -> read_tok(raw, pos, slot, false, 0, out),
+            false -> {}
+        }
+    }
+    machine read_tok(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, out: @mutable Argv)
+    requires pos <= raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        transition pos < raw.length {
+            true -> step_tok(raw, pos, slot, in_q, tlen, out),
+            false -> finish_tok(raw, pos, slot, tlen, out)
+        }
+    }
+    machine step_tok(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, out: @mutable Argv)
+    requires pos < raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        let c: u8 = raw[pos];
+        transition {
+            !in_q && is_ws(c) -> finish_tok(raw, pos, slot, tlen, out),
+            c == 34 -> read_tok(raw, pos + 1, slot, !in_q, tlen, out),
+            _ -> put_ch(raw, pos, slot, in_q, tlen, c, out)
+        }
+    }
+    machine put_ch(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, c: u8, out: @mutable Argv)
+    requires pos < raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        transition tlen < MAX_ARG_LEN {
+            true -> store_ch(raw, pos, slot, in_q, tlen, c, out),
+            false -> read_tok(raw, pos + 1, slot, in_q, tlen, out)
+        }
+    }
+    machine store_ch(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, c: u8, out: @mutable Argv)
+    requires pos < raw.length && slot < MAX_ARGS && tlen < MAX_ARG_LEN
+    terminates? {
+        out.items[slot].bytes[tlen] = c;
+        read_tok(raw, pos + 1, slot, in_q, tlen + 1, out);
+    }
+    machine finish_tok(raw: @[u8], pos: u64, slot: u64, tlen: u64, out: @mutable Argv)
+    requires pos <= raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        out.items[slot].len = tlen;
+        out.count = slot + 1;
+        skip_ws(raw, pos, out);
+    }
+}
+
+// Read up to `want` bytes into `dst[0..want]`; returns total bytes read (< want only on EOF or error).
+machine read_exact(file: @|fs|::File, dst: @mutable [u8], want: u64) -> u64
+requires want <= dst.length
+ensures result <= want
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+terminates? {
+    blocks? loop(file, dst, 0, want)
+    machine loop(file: @|fs|::File, dst: @mutable [u8], pos: u64, want: u64) -> u64
+    requires pos <= want && want <= dst.length
+    ensures result <= want
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition pos < want {
+            true -> blocks? chunk(file, dst, pos, want),
+            false -> pos
+        }
+    }
+    machine chunk(file: @|fs|::File, dst: @mutable [u8], pos: u64, want: u64) -> u64
+    requires pos < want && want <= dst.length
+    ensures result <= want
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let rem: u64 = want - pos;
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable dst[pos..want], rem);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? adv(file, dst, pos, want, count),
+            |fs|::IoResult::Error { .. } -> pos
+        }
+    }
+    machine adv(file: @|fs|::File, dst: @mutable [u8], pos: u64, want: u64, count: u64) -> u64
+    requires pos < want && want <= dst.length
+    ensures result <= want
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count > 0 && count <= want - pos {
+            true -> blocks? loop(file, dst, pos + count, want),
+            false -> pos
+        }
+    }
+}
+
+machine write_all_bytes(file: @|fs|::File, data: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentWrite
+terminates? {
+    blocks? loop(file, data, 0)
+    machine loop(file: @|fs|::File, data: @[u8], pos: u64) -> bool
+    requires pos <= data.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition pos < data.length {
+            true -> blocks? step(file, data, pos),
+            false -> true
+        }
+    }
+    machine step(file: @|fs|::File, data: @[u8], pos: u64) -> bool
+    requires pos < data.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::write(file, @data[pos..data.length]);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? adv(file, data, pos, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine adv(file: @|fs|::File, data: @[u8], pos: u64, count: u64) -> bool
+    requires pos < data.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition count > 0 && count <= data.length - pos {
+            true -> blocks? loop(file, data, pos + count),
+            false -> false
+        }
+    }
+}
+
+data HashPlanResult [copy] {
+    ok: bool;
+    err: u64;
+    end_offset: u64;
+    digest: |sha|::DigestHex;
+}
+
+// Pass 1: open `src_path`, parse first page, zero section headers, stream `end_offset`
+// bytes into SHA-256 (never reading past `end_offset`).
+machine hash_loadable_elf(src_path: @[u8]) -> HashPlanResult
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition src_path.length > 0 && |byte_obs|::no_nul(src_path) {
+        true -> blocks? open_it(src_path),
+        false -> fail_hp(10)
+    }
+
+    machine fail_hp(code: u64) -> HashPlanResult {
+        mutable r: HashPlanResult;
+        r.ok = false;
+        r.err = code;
+        r
+    }
+
+    machine open_it(p: @[u8]) -> HashPlanResult
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? run_open(file),
+            |fs|::OpenResult::Error { .. } -> fail_hp(10)
+        }
+    }
+
+    machine run_open(file: |fs|::File) -> HashPlanResult
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let res: HashPlanResult = blocks? hash_body(@file);
+        _ = blocks? |fs|::Filesystem::close(file);
+        res
+    }
+
+    machine hash_body(file: @|fs|::File) -> HashPlanResult
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable pg: PageBuf;
+        let pn: u64 = blocks? read_exact(file, @mutable pg.bytes[0..4096], 4096);
+        let plan: |et|::TrimPlan = |et|::plan_loadable_end(@pg.bytes[0..pn]);
+        transition plan.err == |et|::PARSE_OK && pn >= 64 {
+            true -> blocks? hash_planned(file, @mutable pg, pn, plan.end_offset),
+            false -> fail_hp(plan.err)
+        }
+    }
+
+    machine hash_planned(file: @|fs|::File, pg: @mutable PageBuf, pn: u64, end_off: u64) -> HashPlanResult
+    requires pn >= 64 && pn <= 4096
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        |et|::zero_section_headers(@mutable pg.bytes[0..pn]);
+        let first_take: u64 = min_u64(pn, end_off);
+        mutable hst: |sha|::Sha256 = |sha|::init();
+        |sha|::update(@mutable hst, @pg.bytes[0..first_take]);
+        transition end_off <= pn {
+            true -> done_hp(end_off, |sha|::finish_hex(@mutable hst)),
+            false -> blocks? stream_rest(file, @mutable hst, end_off, end_off - pn)
+        }
+    }
+
+    machine done_hp(end_off: u64, d: |sha|::DigestHex) -> HashPlanResult {
+        HashPlanResult { ok: true, err: 0, end_offset: end_off, digest: d }
+    }
+
+    machine stream_rest(file: @|fs|::File, hst: @mutable |sha|::Sha256, end_off: u64, rem: u64) -> HashPlanResult
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable buf: ChunkBuf;
+        let ok: bool = blocks? pump(file, hst, @mutable buf, rem);
+        transition ok {
+            true -> done_hp(end_off, |sha|::finish_hex(hst)),
+            false -> fail_hp(|et|::PARSE_BAD_RANGE)
+        }
+    }
+
+    machine pump(file: @|fs|::File, hst: @mutable |sha|::Sha256, buf: @mutable ChunkBuf, rem: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition rem > 0 {
+            true -> blocks? step(file, hst, buf, rem),
+            false -> true
+        }
+    }
+
+    machine step(file: @|fs|::File, hst: @mutable |sha|::Sha256, buf: @mutable ChunkBuf, rem: u64) -> bool
+    requires rem > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let want: u64 = min_u64(rem, CHUNK_CAP);
+        let got: u64 = blocks? read_exact(file, @mutable buf.bytes[0..want], want);
+        transition got == want {
+            true -> blocks? feed_next(file, hst, buf, rem - want, want),
+            false -> false
+        }
+    }
+
+    machine feed_next(file: @|fs|::File, hst: @mutable |sha|::Sha256, buf: @mutable ChunkBuf, next_rem: u64, want: u64) -> bool
+    requires want <= CHUNK_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        |sha|::update(hst, @buf.bytes[0..want]);
+        blocks? pump(file, hst, buf, next_rem)
+    }
+}
+
+// Pass 2a: verify an already-existing destination artifact matches `src_path`'s trimmed bytes.
+machine verify_existing_artifact(src_path: @[u8], dst_path: @[u8], end_off: u64) -> bool
+requires |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path)
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let os: |fs|::OpenResult = blocks? |fs|::Filesystem::open(src_path as + |paths|::Path);
+    transition os {
+        |fs|::OpenResult::Ok { file } -> blocks? open_dst(file, dst_path, end_off),
+        |fs|::OpenResult::Error { .. } -> false
+    }
+
+    machine open_dst(sf: |fs|::File, dst_path: @[u8], end_off: u64) -> bool
+    requires |byte_obs|::no_nul(dst_path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let od: |fs|::OpenResult = blocks? |fs|::Filesystem::open(dst_path as + |paths|::Path);
+        transition od {
+            |fs|::OpenResult::Ok { file } -> blocks? run_cmp(sf, file, end_off),
+            |fs|::OpenResult::Error { .. } -> blocks? close_sf_fail(sf)
+        }
+    }
+
+    machine close_sf_fail(sf: |fs|::File) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead {
+        _ = blocks? |fs|::Filesystem::close(sf);
+        false
+    }
+
+    machine run_cmp(sf: |fs|::File, df: |fs|::File, end_off: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let ok: bool = blocks? cmp_body(@sf, @df, end_off);
+        _ = blocks? |fs|::Filesystem::close(sf);
+        _ = blocks? |fs|::Filesystem::close(df);
+        ok
+    }
+
+    machine cmp_body(sf: @|fs|::File, df: @|fs|::File, end_off: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable spg: PageBuf;
+        mutable dpg: PageBuf;
+        let want0: u64 = min_u64(4096, end_off);
+        let sn: u64 = blocks? read_exact(sf, @mutable spg.bytes[0..want0], want0);
+        let dn: u64 = blocks? read_exact(df, @mutable dpg.bytes[0..want0], want0);
+        transition sn == want0 && dn == want0 && want0 >= 64 {
+            true -> blocks? cmp_first_and_rest(sf, df, @mutable spg, @dpg, want0, end_off - want0),
+            false -> false
+        }
+    }
+
+    machine cmp_first_and_rest(sf: @|fs|::File, df: @|fs|::File, spg: @mutable PageBuf, dpg: @PageBuf, want0: u64, rem: u64) -> bool
+    requires want0 >= 64 && want0 <= 4096
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        |et|::zero_section_headers(@mutable spg.bytes[0..want0]);
+        transition slice_eq(@spg.bytes[0..want0], @dpg.bytes[0..want0]) {
+            true -> blocks? cmp_tail(sf, df, rem),
+            false -> false
+        }
+    }
+
+    machine cmp_tail(sf: @|fs|::File, df: @|fs|::File, rem: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable sb: ChunkBuf;
+        mutable db: ChunkBuf;
+        let same: bool = blocks? loop(sf, df, @mutable sb, @mutable db, rem);
+        transition same {
+            true -> blocks? check_dst_eof(df),
+            false -> false
+        }
+    }
+
+    machine loop(sf: @|fs|::File, df: @|fs|::File, sb: @mutable ChunkBuf, db: @mutable ChunkBuf, rem: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition rem > 0 {
+            true -> blocks? step(sf, df, sb, db, rem),
+            false -> true
+        }
+    }
+
+    machine step(sf: @|fs|::File, df: @|fs|::File, sb: @mutable ChunkBuf, db: @mutable ChunkBuf, rem: u64) -> bool
+    requires rem > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let want: u64 = min_u64(rem, CHUNK_CAP);
+        let sn: u64 = blocks? read_exact(sf, @mutable sb.bytes[0..want], want);
+        let dn: u64 = blocks? read_exact(df, @mutable db.bytes[0..want], want);
+        transition sn == want && dn == want && slice_eq(@sb.bytes[0..want], @db.bytes[0..want]) {
+            true -> blocks? loop(sf, df, sb, db, rem - want),
+            false -> false
+        }
+    }
+
+    machine check_dst_eof(df: @|fs|::File) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable probe: [u8; 1];
+        let got: u64 = blocks? read_exact(df, @mutable probe[0..1], 1);
+        got == 0
+    }
+}
+
+// Pass 2b: write trimmed `end_off` bytes from `src_path` to `dst_path`.
+machine write_trimmed_artifact(src_path: @[u8], dst_path: @[u8], end_off: u64) -> bool
+requires |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path)
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let os: |fs|::OpenResult = blocks? |fs|::Filesystem::open(src_path as + |paths|::Path);
+    transition os {
+        |fs|::OpenResult::Ok { file } -> blocks? create_dst(file, dst_path, end_off),
+        |fs|::OpenResult::Error { .. } -> false
+    }
+
+    machine create_dst(sf: |fs|::File, dst_path: @[u8], end_off: u64) -> bool
+    requires |byte_obs|::no_nul(dst_path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let cd: |fs|::OpenResult = blocks? |fs|::Filesystem::create(dst_path as + |paths|::Path);
+        transition cd {
+            |fs|::OpenResult::Ok { file } -> blocks? run_copy(sf, file, end_off),
+            |fs|::OpenResult::Error { .. } -> blocks? close_sf_fail(sf)
+        }
+    }
+
+    machine close_sf_fail(sf: |fs|::File) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead {
+        _ = blocks? |fs|::Filesystem::close(sf);
+        false
+    }
+
+    machine run_copy(sf: |fs|::File, df: |fs|::File, end_off: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let ok: bool = blocks? copy_body(@sf, @df, end_off);
+        _ = blocks? |fs|::Filesystem::close(sf);
+        let cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(df);
+        transition cl {
+            |fs|::UnitResult::Ok -> ok,
+            |fs|::UnitResult::Error { .. } -> false
+        }
+    }
+
+    machine copy_body(sf: @|fs|::File, df: @|fs|::File, end_off: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        mutable spg: PageBuf;
+        let want0: u64 = min_u64(4096, end_off);
+        let sn: u64 = blocks? read_exact(sf, @mutable spg.bytes[0..want0], want0);
+        transition sn == want0 && want0 >= 64 {
+            true -> blocks? write_first_and_rest(sf, df, @mutable spg, want0, end_off - want0),
+            false -> false
+        }
+    }
+
+    machine write_first_and_rest(sf: @|fs|::File, df: @|fs|::File, spg: @mutable PageBuf, want0: u64, rem: u64) -> bool
+    requires want0 >= 64 && want0 <= 4096
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        |et|::zero_section_headers(@mutable spg.bytes[0..want0]);
+        let ok0: bool = blocks? write_all_bytes(df, @spg.bytes[0..want0]);
+        transition ok0 {
+            true -> blocks? copy_tail(sf, df, rem),
+            false -> false
+        }
+    }
+
+    machine copy_tail(sf: @|fs|::File, df: @|fs|::File, rem: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        mutable buf: ChunkBuf;
+        blocks? loop(sf, df, @mutable buf, rem)
+    }
+
+    machine loop(sf: @|fs|::File, df: @|fs|::File, buf: @mutable ChunkBuf, rem: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition rem > 0 {
+            true -> blocks? step(sf, df, buf, rem),
+            false -> true
+        }
+    }
+
+    machine step(sf: @|fs|::File, df: @|fs|::File, buf: @mutable ChunkBuf, rem: u64) -> bool
+    requires rem > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let want: u64 = min_u64(rem, CHUNK_CAP);
+        let sn: u64 = blocks? read_exact(sf, @mutable buf.bytes[0..want], want);
+        transition sn == want {
+            true -> blocks? write_and_cont(sf, df, buf, want, rem - want),
+            false -> false
+        }
+    }
+
+    machine write_and_cont(sf: @|fs|::File, df: @|fs|::File, buf: @mutable ChunkBuf, want: u64, next_rem: u64) -> bool
+    requires want <= CHUNK_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let ok: bool = blocks? write_all_bytes(df, @buf.bytes[0..want]);
+        transition ok {
+            true -> blocks? loop(sf, df, buf, next_rem),
+            false -> false
+        }
+    }
+}
+
+machine run_capture(src_path: @[u8], out_dir: @[u8]) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let hp: HashPlanResult = blocks? hash_loadable_elf(src_path);
+    transition hp.ok {
+        true -> blocks? commit_artifact(src_path, out_dir, hp.end_offset, hp.digest),
+        false -> fail_hash(src_path)
+    }
+
+    machine fail_hash(p: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("failed to trim/hash ELF artifact: ");
+        |stderr|::ErrorConsole::write(p);
+        |stderr|::ErrorConsole::write("\n");
+        1
+    }
+
+    machine commit_artifact(src_path: @[u8], out_dir: @[u8], end_off: u64, digest: |sha|::DigestHex) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable dst: PathBuf;
+        path_push_slice(@mutable dst, out_dir);
+        maybe_slash(@mutable dst, out_dir);
+        path_push_slice(@mutable dst, @digest.bytes[..]);
+        path_push_slice(@mutable dst, ".elf");
+        let dlen: u64 = clamp_u64(dst.len, PATH_CAP);
+        blocks? check_and_store(src_path, @dst.bytes[0..dlen], end_off, digest)
+    }
+
+    machine maybe_slash(dst: @mutable PathBuf, dir: @[u8]) {
+        transition dir.length > 0 {
+            true -> chk_last(dst, dir),
+            false -> {}
+        }
+    }
+
+    machine chk_last(dst: @mutable PathBuf, dir: @[u8])
+    requires dir.length > 0 {
+        let last: u8 = dir[dir.length - 1];
+        transition last == 47 || last == 92 {
+            true -> {},
+            false -> path_push_byte(dst, 47)
+        }
+    }
+
+    machine check_and_store(src_path: @[u8], dst_path: @[u8], end_off: u64, digest: |sha|::DigestHex) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path) && dst_path.length > 0 {
+            true -> blocks? check_exists(src_path, dst_path, end_off, digest),
+            false -> fail_write(dst_path)
+        }
+    }
+
+    machine check_exists(src_path: @[u8], dst_path: @[u8], end_off: u64, digest: |sha|::DigestHex) -> i32
+    requires |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path)
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ex: |fs|::ExistsResult = blocks? |fs|::Filesystem::try_exists(dst_path as + |paths|::Path);
+        transition ex {
+            |fs|::ExistsResult::Yes -> blocks? do_verify(src_path, dst_path, end_off, digest),
+            |fs|::ExistsResult::No -> blocks? do_write(src_path, dst_path, end_off, digest),
+            |fs|::ExistsResult::Error { .. } -> fail_write(dst_path)
+        }
+    }
+
+    machine do_verify(src_path: @[u8], dst_path: @[u8], end_off: u64, digest: |sha|::DigestHex) -> i32
+    requires |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path)
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok: bool = blocks? verify_existing_artifact(src_path, dst_path, end_off);
+        transition ok {
+            true -> emit_name(digest),
+            false -> fail_mismatch(dst_path)
+        }
+    }
+
+    machine do_write(src_path: @[u8], dst_path: @[u8], end_off: u64, digest: |sha|::DigestHex) -> i32
+    requires |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path)
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok: bool = blocks? write_trimmed_artifact(src_path, dst_path, end_off);
+        transition ok {
+            true -> emit_name(digest),
+            false -> fail_write(dst_path)
+        }
+    }
+
+    machine emit_name(digest: |sha|::DigestHex) -> i32
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write(@digest.bytes[..]);
+        |console|::Console::write(".elf\n");
+        0
+    }
+
+    machine fail_mismatch(p: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("Artifact snapshot differs from its digest: ");
+        |stderr|::ErrorConsole::write(p);
+        |stderr|::ErrorConsole::write("\n");
+        1
+    }
+
+    machine fail_write(p: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("failed to write artifact snapshot: ");
+        |stderr|::ErrorConsole::write(p);
+        |stderr|::ErrorConsole::write("\n");
+        1
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
+    mutable argv: Argv;
+    tokenize_argv(@raw[0..n], @mutable argv);
+    let code: i32 = blocks? dispatch(@argv);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(argv: @Argv) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition {
+            argv.count == 2 -> check_st(argv.items[1]),
+            argv.count == 3 -> blocks? two_args(argv.items[1], argv.items[2]),
+            _ -> usage()
+        }
+    }
+
+    machine check_st(tok: Token) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let tl: u64 = clamp_u64(tok.len, MAX_ARG_LEN);
+        transition slice_eq(@tok.bytes[0..tl], "--self-test") {
+            true -> do_self_test(),
+            false -> usage()
+        }
+    }
+
+    machine two_args(t1: Token, t2: Token) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let n1: u64 = clamp_u64(t1.len, MAX_ARG_LEN);
+        let n2: u64 = clamp_u64(t2.len, MAX_ARG_LEN);
+        blocks? run_capture(@t1.bytes[0..n1], @t2.bytes[0..n2])
+    }
+
+    machine do_self_test() -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition |et|::self_test() {
+            true -> ok_st(),
+            false -> bad_st()
+        }
+    }
+
+    machine ok_st() -> i32
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("self-test ok");
+        0
+    }
+
+    machine bad_st() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("self-test failed");
+        1
+    }
+
+    machine usage() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: artifact-capture [--self-test | <source.elf> <out-dir>]");
+        2
+    }
+}

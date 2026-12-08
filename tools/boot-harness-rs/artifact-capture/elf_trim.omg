@@ -1,0 +1,317 @@
+// Pure ELF64 loadable-end calculation, section-header zeroing, and self-tests
+// for `tools/boot-harness-rs/artifact-capture`.
+
+use sha256.omg as sha;
+
+public const FIRST_PAGE_BYTES: u64 = 4096;
+public const ELF64_HEADER_BYTES: u64 = 64;
+const PT_LOAD: u32 = 1;
+const U64_MAX: u64 = 18446744073709551615;
+
+public const PARSE_OK: u64 = 0;
+public const PARSE_NOT_ELF64: u64 = 1;
+public const PARSE_PHDRS_OUTSIDE_PAGE: u64 = 2;
+public const PARSE_BAD_RANGE: u64 = 3;
+
+public data TrimPlan [copy] {
+    err: u64;
+    end_offset: u64;
+}
+
+machine read_u16_le(buf: @[u8], off: u64) -> u64
+reaches none
+requires off <= 65536 && off + 2 <= buf.length
+ensures result <= 65535 {
+    (buf[off] as u64) + (buf[off + 1] as u64) * 256
+}
+
+machine read_u32_le(buf: @[u8], off: u64) -> u32
+reaches none
+requires off <= 65536 && off + 4 <= buf.length {
+    (buf[off] as u32)
+        | ((buf[off + 1] as u32) << 8)
+        | ((buf[off + 2] as u32) << 16)
+        | ((buf[off + 3] as u32) << 24)
+}
+
+machine read_u64_le(buf: @[u8], off: u64) -> u64
+reaches none
+requires off <= 65536 && off + 8 <= buf.length {
+    (buf[off] as u64)
+        | ((buf[off + 1] as u64) << 8)
+        | ((buf[off + 2] as u64) << 16)
+        | ((buf[off + 3] as u64) << 24)
+        | ((buf[off + 4] as u64) << 32)
+        | ((buf[off + 5] as u64) << 40)
+        | ((buf[off + 6] as u64) << 48)
+        | ((buf[off + 7] as u64) << 56)
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            false -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+// Compute the loadable byte extent from the first page of an ELF64 image.
+// Matches `tools/elf-trim/elf.omg::parse_elf64_loadable_end`.
+public machine plan_loadable_end(page: @[u8]) -> TrimPlan
+reaches none
+requires page.length <= FIRST_PAGE_BYTES
+terminates? {
+    transition page.length >= ELF64_HEADER_BYTES {
+        true -> check_magic(page),
+        false -> (TrimPlan { err: PARSE_NOT_ELF64, end_offset: 0 })
+    }
+
+    machine check_magic(page: @[u8]) -> TrimPlan
+    requires page.length >= ELF64_HEADER_BYTES && page.length <= FIRST_PAGE_BYTES
+    terminates? {
+        let ok: bool = page[0] == 127 && page[1] == 69 && page[2] == 76 && page[3] == 70 && page[4] == 2;
+        transition ok {
+            true -> check_phdrs(page),
+            false -> (TrimPlan { err: PARSE_NOT_ELF64, end_offset: 0 })
+        }
+    }
+
+    machine check_phdrs(page: @[u8]) -> TrimPlan
+    requires page.length >= ELF64_HEADER_BYTES && page.length <= FIRST_PAGE_BYTES
+    terminates? {
+        let phoff: u64 = read_u64_le(page, 32);
+        let phentsize: u64 = read_u16_le(page, 54);
+        let phnum: u64 = read_u16_le(page, 56);
+        let table_bytes: u64 = phnum * phentsize;
+        let fits: bool = phoff <= FIRST_PAGE_BYTES && table_bytes <= FIRST_PAGE_BYTES - phoff;
+        transition fits {
+            true -> check_shape(page, phoff, phentsize, phnum, phoff + table_bytes),
+            false -> (TrimPlan { err: PARSE_PHDRS_OUTSIDE_PAGE, end_offset: 0 })
+        }
+    }
+
+    machine check_shape(page: @[u8], phoff: u64, phentsize: u64, phnum: u64, table_end: u64) -> TrimPlan
+    requires page.length <= FIRST_PAGE_BYTES && phoff <= FIRST_PAGE_BYTES && table_end <= FIRST_PAGE_BYTES && phentsize <= 65535 && phnum <= 65535
+    terminates? {
+        let shape_ok: bool = phnum == 0 || (phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024);
+        transition table_end <= page.length && shape_ok {
+            true -> scan(page, phoff, phentsize, phnum, 0, table_end),
+            false -> (TrimPlan { err: PARSE_BAD_RANGE, end_offset: 0 })
+        }
+    }
+
+    machine scan(page: @[u8], phoff: u64, phentsize: u64, phnum: u64, idx: u64, best: u64) -> TrimPlan
+    requires page.length <= FIRST_PAGE_BYTES && phoff <= FIRST_PAGE_BYTES && (phnum == 0 || (phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024))
+    terminates? {
+        transition idx < phnum {
+            true -> check_ent(page, phoff, phentsize, phnum, idx, best),
+            false -> (TrimPlan { err: PARSE_OK, end_offset: best })
+        }
+    }
+
+    machine check_ent(page: @[u8], phoff: u64, phentsize: u64, phnum: u64, idx: u64, best: u64) -> TrimPlan
+    requires page.length <= FIRST_PAGE_BYTES && phoff <= FIRST_PAGE_BYTES && idx < phnum && phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024
+    terminates? {
+        let base: u64 = phoff + idx * phentsize;
+        transition base <= FIRST_PAGE_BYTES && page.length >= 40 && base <= page.length - 40 {
+            true -> inspect_ent(page, phoff, phentsize, phnum, idx, best, base),
+            false -> (TrimPlan { err: PARSE_BAD_RANGE, end_offset: 0 })
+        }
+    }
+
+    machine inspect_ent(page: @[u8], phoff: u64, phentsize: u64, phnum: u64, idx: u64, best: u64, base: u64) -> TrimPlan
+    requires page.length <= FIRST_PAGE_BYTES && phoff <= FIRST_PAGE_BYTES && idx < phnum && phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024 && base <= FIRST_PAGE_BYTES && page.length >= 40 && base <= page.length - 40
+    terminates? {
+        let kind: u32 = read_u32_le(page, base);
+        transition kind == PT_LOAD {
+            true -> inspect_load(page, phoff, phentsize, phnum, idx, best, base),
+            false -> scan(page, phoff, phentsize, phnum, idx + 1, best)
+        }
+    }
+
+    machine inspect_load(page: @[u8], phoff: u64, phentsize: u64, phnum: u64, idx: u64, best: u64, base: u64) -> TrimPlan
+    requires page.length <= FIRST_PAGE_BYTES && phoff <= FIRST_PAGE_BYTES && idx < phnum && phentsize >= 40 && phentsize <= FIRST_PAGE_BYTES && phnum <= 1024 && base <= FIRST_PAGE_BYTES && page.length >= 40 && base <= page.length - 40
+    terminates? {
+        let off: u64 = read_u64_le(page, base + 8);
+        let fsz: u64 = read_u64_le(page, base + 32);
+        transition fsz <= U64_MAX - off {
+            true -> scan(page, phoff, phentsize, phnum, idx + 1, max_u64(best, off + fsz)),
+            false -> (TrimPlan { err: PARSE_BAD_RANGE, end_offset: 0 })
+        }
+    }
+
+    machine max_u64(a: u64, b: u64) -> u64 {
+        transition a >= b { true -> a, false -> b }
+    }
+}
+
+// Clear ELF64 section-header fields: e_shoff (40..48) and e_shentsize/e_shnum/e_shstrndx (58..64).
+public machine zero_section_headers(page: @mutable [u8])
+reaches none
+requires page.length >= ELF64_HEADER_BYTES {
+    page[40] = 0;
+    page[41] = 0;
+    page[42] = 0;
+    page[43] = 0;
+    page[44] = 0;
+    page[45] = 0;
+    page[46] = 0;
+    page[47] = 0;
+    page[58] = 0;
+    page[59] = 0;
+    page[60] = 0;
+    page[61] = 0;
+    page[62] = 0;
+    page[63] = 0;
+}
+
+// --- Self-tests (SHA-256 NIST vectors + both artifacts_test.py tests) ---
+
+data SynthElf {
+    bytes: [u8; 512];
+    len: u64;
+}
+
+machine put_u16_le(b: @mutable [u8; 512], off: u64, v: u64)
+reaches none
+requires off <= 510 {
+    b[off] = (v & 255) as u8;
+    b[off + 1] = ((v >> 8) & 255) as u8;
+}
+
+machine put_u32_le(b: @mutable [u8; 512], off: u64, v: u64)
+reaches none
+requires off <= 508 {
+    b[off] = (v & 255) as u8;
+    b[off + 1] = ((v >> 8) & 255) as u8;
+    b[off + 2] = ((v >> 16) & 255) as u8;
+    b[off + 3] = ((v >> 24) & 255) as u8;
+}
+
+machine put_u64_le(b: @mutable [u8; 512], off: u64, v: u64)
+reaches none
+requires off <= 504 {
+    b[off] = (v & 255) as u8;
+    b[off + 1] = ((v >> 8) & 255) as u8;
+    b[off + 2] = ((v >> 16) & 255) as u8;
+    b[off + 3] = ((v >> 24) & 255) as u8;
+    b[off + 4] = ((v >> 32) & 255) as u8;
+    b[off + 5] = ((v >> 40) & 255) as u8;
+    b[off + 6] = ((v >> 48) & 255) as u8;
+    b[off + 7] = ((v >> 56) & 255) as u8;
+}
+
+machine copy_into(b: @mutable [u8; 512], off: u64, src: @[u8])
+reaches none
+requires off <= 512 && src.length <= 512 - off
+terminates? {
+    loop(b, off, src, 0);
+    machine loop(b: @mutable [u8; 512], off: u64, src: @[u8], i: u64)
+    requires off <= 512 && src.length <= 512 - off && i <= src.length
+    terminates? {
+        transition i < src.length {
+            true -> step(b, off, src, i),
+            false -> {}
+        }
+    }
+    machine step(b: @mutable [u8; 512], off: u64, src: @[u8], i: u64)
+    requires off <= 512 && src.length <= 512 - off && i < src.length
+    terminates? {
+        b[off + i] = src[i];
+        loop(b, off, src, i + 1);
+    }
+}
+
+machine build_test_elf(payload: @[u8], debug: @[u8], out: @mutable SynthElf)
+reaches none
+requires payload.length <= 128 && debug.length <= 128
+terminates? {
+    out.bytes[0] = 127;
+    out.bytes[1] = 69;
+    out.bytes[2] = 76;
+    out.bytes[3] = 70;
+    out.bytes[4] = 2;
+    out.bytes[5] = 1;
+    put_u64_le(@mutable out.bytes, 32, 64);
+    put_u16_le(@mutable out.bytes, 54, 56);
+    put_u16_le(@mutable out.bytes, 56, 1);
+    put_u32_le(@mutable out.bytes, 64, 1);
+    put_u32_le(@mutable out.bytes, 68, 5);
+    put_u64_le(@mutable out.bytes, 72, 256);
+    put_u64_le(@mutable out.bytes, 80, 4194304);
+    put_u64_le(@mutable out.bytes, 96, payload.length);
+    put_u64_le(@mutable out.bytes, 104, payload.length + 4096);
+    put_u64_le(@mutable out.bytes, 112, 4096);
+    put_u64_le(@mutable out.bytes, 40, 256 + payload.length);
+    put_u16_le(@mutable out.bytes, 58, 64);
+    put_u16_le(@mutable out.bytes, 60, 1);
+    put_u16_le(@mutable out.bytes, 62, 0);
+    copy_into(@mutable out.bytes, 256, payload);
+    copy_into(@mutable out.bytes, 256 + payload.length, debug);
+    out.len = 256 + payload.length + debug.length;
+}
+
+public machine self_test() -> bool
+reaches none
+terminates? {
+    let ok_sha: bool = test_sha256_vectors();
+    let ok_elf: bool = test_trim_and_identity();
+    ok_sha && ok_elf
+
+    machine test_sha256_vectors() -> bool
+    terminates? {
+        let h0: |sha|::DigestHex = |sha|::sha256_hex("");
+        let h1: |sha|::DigestHex = |sha|::sha256_hex("abc");
+        let h2: |sha|::DigestHex = |sha|::sha256_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+        slice_eq(@h0.bytes[..], "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+            && slice_eq(@h1.bytes[..], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            && slice_eq(@h2.bytes[..], "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+    }
+
+    // Mirrors artifacts_test.py: different payloads get different digests;
+    // changing debug tail preserves trimmed bytes and digest; section headers zeroed.
+    machine test_trim_and_identity() -> bool
+    terminates? {
+        mutable e1: SynthElf;
+        build_test_elf("normal role", "debug-a", @mutable e1);
+        let p1: TrimPlan = plan_loadable_end(@e1.bytes[0..274]);
+        zero_section_headers(@mutable e1.bytes[0..267]);
+        let d1: |sha|::DigestHex = |sha|::sha256_hex(@e1.bytes[0..267]);
+
+        mutable e2: SynthElf;
+        build_test_elf("normal role", "different debug tail here!", @mutable e2);
+        let p2: TrimPlan = plan_loadable_end(@e2.bytes[0..293]);
+        zero_section_headers(@mutable e2.bytes[0..267]);
+        let d2: |sha|::DigestHex = |sha|::sha256_hex(@e2.bytes[0..267]);
+
+        mutable e3: SynthElf;
+        build_test_elf("recovery role", "", @mutable e3);
+        let p3: TrimPlan = plan_loadable_end(@e3.bytes[0..269]);
+        zero_section_headers(@mutable e3.bytes[0..269]);
+        let d3: |sha|::DigestHex = |sha|::sha256_hex(@e3.bytes[0..269]);
+
+        p1.err == PARSE_OK && p1.end_offset == 267
+            && p2.err == PARSE_OK && p2.end_offset == 267
+            && p3.err == PARSE_OK && p3.end_offset == 269
+            && slice_eq(@d1.bytes[..], @d2.bytes[..])
+            && !slice_eq(@d1.bytes[..], @d3.bytes[..])
+            && e1.bytes[40] == 0 && e1.bytes[58] == 0 && e1.bytes[60] == 0
+    }
+}
