@@ -1,0 +1,503 @@
+// Pure-Omega replacement for `tools/boot-harness-rs/hop_latency.py`.
+//
+// Groups consecutive five-value STORAGE_TRACE stage transitions into named
+// intervals, computes total/mean/median/net-median/p90 microseconds, and formats
+// the summary table sorted by descending total time.
+
+use text_io.omg as tio;
+
+const MAX_SAMPLES: u64 = 512;
+const NUM_GROUPS: u64 = 16;
+
+// Stage IDs:
+//   0=trace-calibrate, 1=app-send, 2=app-reply, 3=nested-send, 4=nested-receive,
+//   5=nested-admit, 6=nested-reply, 7=root-send, 8=root-receive, 9=root-admit,
+//   10=root-reply, 11=provider-begin, 12=provider-end, 13=other valid stage, 99=none
+
+data StageLine [copy] {
+    found: bool;
+    stage: u64;
+    micros: u64;
+}
+
+data GroupBuf {
+    vals: [u64; 512];
+    count: u64;
+}
+
+data HopGroups {
+    groups: [GroupBuf; 16];
+}
+
+data SummaryRow [copy] {
+    group_id: u64;
+    count: u64;
+    total_us: u64;
+    mean_us: u64;
+    median_us: u64;
+    net_median_us: u64;
+    p90_us: u64;
+}
+
+data SummaryTable {
+    rows: [SummaryRow; 16];
+    count: u64;
+}
+
+machine classify_stage(s: @[u8]) -> u64 reaches none terminates? {
+    transition |tio|::slice_eq(s, "trace-calibrate") { true -> 0, false -> c1(s) }
+    machine c1(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "app-send") { true -> 1, false -> c2(s) } }
+    machine c2(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "app-reply") { true -> 2, false -> c3(s) } }
+    machine c3(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "nested-send") { true -> 3, false -> c4(s) } }
+    machine c4(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "nested-receive") { true -> 4, false -> c5(s) } }
+    machine c5(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "nested-admit") { true -> 5, false -> c6(s) } }
+    machine c6(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "nested-reply") { true -> 6, false -> c7(s) } }
+    machine c7(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "root-send") { true -> 7, false -> c8(s) } }
+    machine c8(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "root-receive") { true -> 8, false -> c9(s) } }
+    machine c9(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "root-admit") { true -> 9, false -> c10(s) } }
+    machine c10(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "root-reply") { true -> 10, false -> c11(s) } }
+    machine c11(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "provider-begin") { true -> 11, false -> c12(s) } }
+    machine c12(s: @[u8]) -> u64 terminates? { transition |tio|::slice_eq(s, "provider-end") { true -> 12, false -> c_other(s) } }
+    machine c_other(s: @[u8]) -> u64 terminates? {
+        // Also accept any other `(root|nested|app|provider)-(send|receive|admit|reply|begin|end)` per regex.
+        let dash: |tio|::FindRes = |tio|::find_substr(s, "-", 0);
+        transition dash.found && dash.pos < s.length {
+            true -> chk_parts(s, dash.pos),
+            false -> 99
+        }
+    }
+    machine chk_parts(s: @[u8], dp: u64) -> u64 requires dp < s.length terminates? {
+        let pfx: @[u8] = @s[0u64..dp];
+        let sfx: @[u8] = @s[(dp + 1)..s.length];
+        let ok_p: bool = |tio|::slice_eq(pfx, "root") || |tio|::slice_eq(pfx, "nested") || |tio|::slice_eq(pfx, "app") || |tio|::slice_eq(pfx, "provider");
+        let ok_s: bool = |tio|::slice_eq(sfx, "send") || |tio|::slice_eq(sfx, "receive") || |tio|::slice_eq(sfx, "admit") || |tio|::slice_eq(sfx, "reply") || |tio|::slice_eq(sfx, "begin") || |tio|::slice_eq(sfx, "end");
+        transition ok_p && ok_s {
+            true -> 13,
+            false -> 99
+        }
+    }
+}
+
+machine map_transition(prev: u64, cur: u64) -> u64 reaches none {
+    transition prev == 0 && cur == 0 { true -> 0, false -> t1(prev, cur) }
+    machine t1(p: u64, c: u64) -> u64 { transition p == 1 && c == 4 { true -> 1, false -> t2(p, c) } }
+    machine t2(p: u64, c: u64) -> u64 { transition p == 1 && c == 8 { true -> 2, false -> t3(p, c) } }
+    machine t3(p: u64, c: u64) -> u64 { transition p == 3 && c == 4 { true -> 3, false -> t4(p, c) } }
+    machine t4(p: u64, c: u64) -> u64 { transition p == 3 && c == 8 { true -> 4, false -> t5(p, c) } }
+    machine t5(p: u64, c: u64) -> u64 { transition p == 7 && c == 11 { true -> 5, false -> t6(p, c) } }
+    machine t6(p: u64, c: u64) -> u64 { transition p == 4 && c == 5 { true -> 6, false -> t7(p, c) } }
+    machine t7(p: u64, c: u64) -> u64 { transition p == 8 && c == 9 { true -> 7, false -> t8(p, c) } }
+    machine t8(p: u64, c: u64) -> u64 { transition p == 5 && c == 3 { true -> 8, false -> t9(p, c) } }
+    machine t9(p: u64, c: u64) -> u64 { transition p == 9 && c == 7 { true -> 9, false -> t10(p, c) } }
+    machine t10(p: u64, c: u64) -> u64 { transition p == 11 && c == 12 { true -> 10, false -> t11(p, c) } }
+    machine t11(p: u64, c: u64) -> u64 { transition p == 12 && c == 10 { true -> 11, false -> t12(p, c) } }
+    machine t12(p: u64, c: u64) -> u64 { transition p == 10 && c == 6 { true -> 12, false -> t13(p, c) } }
+    machine t13(p: u64, c: u64) -> u64 { transition p == 6 && c == 6 { true -> 13, false -> t14(p, c) } }
+    machine t14(p: u64, c: u64) -> u64 { transition p == 6 && c == 2 { true -> 14, false -> t15(p, c) } }
+    machine t15(p: u64, c: u64) -> u64 { transition p == 10 && c == 2 { true -> 15, false -> 99 } }
+}
+
+machine out_group_name(out: @mutable |tio|::OutBuf, gid: u64) reaches none terminates? {
+    transition gid == 0 { true -> |tio|::out_left(out, "trace line itself", 30), false -> g1(out, gid) }
+    machine g1(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 1 { true -> |tio|::out_left(out, "hop up: app to matrix", 30), false -> g2(out, gid) } }
+    machine g2(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 2 { true -> |tio|::out_left(out, "hop up: app to root", 30), false -> g3(out, gid) } }
+    machine g3(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 3 { true -> |tio|::out_left(out, "hop up: matrix to matrix", 30), false -> g4(out, gid) } }
+    machine g4(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 4 { true -> |tio|::out_left(out, "hop up: matrix to root", 30), false -> g5(out, gid) } }
+    machine g5(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 5 { true -> |tio|::out_left(out, "hop up: root to provider", 30), false -> g6(out, gid) } }
+    machine g6(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 6 { true -> |tio|::out_left(out, "matrix dispatch", 30), false -> g7(out, gid) } }
+    machine g7(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 7 { true -> |tio|::out_left(out, "root dispatch", 30), false -> g8(out, gid) } }
+    machine g8(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 8 { true -> |tio|::out_left(out, "matrix forward", 30), false -> g9(out, gid) } }
+    machine g9(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 9 { true -> |tio|::out_left(out, "root forward", 30), false -> g10(out, gid) } }
+    machine g10(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 10 { true -> |tio|::out_left(out, "provider work", 30), false -> g11(out, gid) } }
+    machine g11(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 11 { true -> |tio|::out_left(out, "hop down: provider to root", 30), false -> g12(out, gid) } }
+    machine g12(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 12 { true -> |tio|::out_left(out, "hop down: root to matrix", 30), false -> g13(out, gid) } }
+    machine g13(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 13 { true -> |tio|::out_left(out, "hop down: matrix to matrix", 30), false -> g14(out, gid) } }
+    machine g14(out: @mutable |tio|::OutBuf, gid: u64) terminates? { transition gid == 14 { true -> |tio|::out_left(out, "hop down: matrix to app", 30), false -> |tio|::out_left(out, "hop down: root to app", 30) } }
+}
+
+machine parse_stage_line(line: @[u8]) -> StageLine reaches none terminates? {
+    let f: |tio|::FindRes = |tio|::find_substr(line, "STORAGE_TRACE ", 0);
+    transition f.found && line.length >= 14 && f.pos <= line.length - 14 {
+        true -> parse_after(line, f.pos + 14),
+        false -> StageLine { found: false, stage: 99, micros: 0 }
+    }
+    machine parse_after(line: @[u8], p: u64) -> StageLine
+    requires p <= line.length
+    terminates? {
+        let sp: u64 = find_sp(line, p);
+        let stage: u64 = classify_stage(@line[p..sp]);
+        transition stage != 99 && sp < line.length {
+            true -> parse_nums(line, sp + 1, stage),
+            false -> StageLine { found: false, stage: 99, micros: 0 }
+        }
+    }
+    machine find_sp(line: @[u8], i: u64) -> u64
+    requires i <= line.length
+    ensures result >= i && result <= line.length
+    terminates? {
+        transition i < line.length {
+            true -> chk_sp(line, i),
+            false -> i
+        }
+    }
+    machine chk_sp(line: @[u8], i: u64) -> u64
+    requires i < line.length
+    ensures result >= i && result <= line.length
+    terminates? {
+        transition line[i] == 32 {
+            true -> i,
+            false -> find_sp(line, i + 1)
+        }
+    }
+    machine expect_sp(line: @[u8], p: u64) -> |tio|::U64Res
+    requires p <= line.length
+    ensures result.next <= line.length {
+        transition p < line.length {
+            true -> chk_b(line, p),
+            false -> |tio|::U64Res { ok: false, val: 0, next: p }
+        }
+    }
+    machine chk_b(line: @[u8], p: u64) -> |tio|::U64Res
+    requires p < line.length
+    ensures result.next <= line.length {
+        transition line[p] == 32 {
+            true -> |tio|::U64Res { ok: true, val: 0, next: p + 1 },
+            false -> |tio|::U64Res { ok: false, val: 0, next: p }
+        }
+    }
+    machine parse_nums(line: @[u8], p: u64, stage: u64) -> StageLine
+    requires p <= line.length
+    terminates? {
+        let n1: |tio|::U64Res = |tio|::parse_u64_at(line, p);
+        let s1: |tio|::U64Res = expect_sp(line, n1.next);
+        let n2: |tio|::U64Res = |tio|::parse_u64_at(line, s1.next);
+        let s2: |tio|::U64Res = expect_sp(line, n2.next);
+        let n3: |tio|::U64Res = |tio|::parse_u64_at(line, s2.next);
+        let s3: |tio|::U64Res = expect_sp(line, n3.next);
+        let n4: |tio|::U64Res = |tio|::parse_u64_at(line, s3.next);
+        let s4: |tio|::U64Res = expect_sp(line, n4.next);
+        let n5: |tio|::U64Res = |tio|::parse_u64_at(line, s4.next);
+        let ok: bool = n1.ok && s1.ok && n2.ok && s2.ok && n3.ok && s3.ok && n4.ok && s4.ok && n5.ok && n5.next == line.length;
+        transition ok {
+            true -> StageLine { found: true, stage: stage, micros: n5.val },
+            false -> StageLine { found: false, stage: 99, micros: 0 }
+        }
+    }
+}
+
+machine collect_intervals(text: @[u8], g: @mutable HopGroups) reaches none terminates? {
+    walk(text, 0, false, 99, 0, g)
+
+    machine walk(text: @[u8], pos: u64, has_prev: bool, prev_stage: u64, prev_us: u64, g: @mutable HopGroups)
+    requires pos <= text.length
+    terminates? {
+        transition pos < text.length {
+            true -> one_line(text, pos, has_prev, prev_stage, prev_us, g),
+            false -> {}
+        }
+    }
+    machine one_line(text: @[u8], pos: u64, has_prev: bool, prev_stage: u64, prev_us: u64, g: @mutable HopGroups)
+    requires pos < text.length
+    terminates? {
+        let nl: u64 = find_nl(text, pos);
+        let end: u64 = trim_cr(text, pos, nl);
+        let sl: StageLine = parse_stage_line(@text[pos..end]);
+        let next: u64 = match nl < text.length { true -> nl + 1, false -> nl };
+        transition sl.found {
+            true -> handle_stage(text, next, has_prev, prev_stage, prev_us, sl.stage, sl.micros, g),
+            false -> walk(text, next, has_prev, prev_stage, prev_us, g)
+        }
+    }
+    machine handle_stage(text: @[u8], next: u64, has_prev: bool, prev_stage: u64, prev_us: u64, cur_stage: u64, cur_us: u64, g: @mutable HopGroups)
+    requires next <= text.length
+    terminates? {
+        let gid: u64 = map_transition(prev_stage, cur_stage);
+        maybe_push(g, has_prev && gid < NUM_GROUPS && cur_us >= prev_us, gid, prev_us, cur_us);
+        walk(text, next, true, cur_stage, cur_us, g)
+    }
+    machine maybe_push(g: @mutable HopGroups, do_push: bool, gid: u64, prev_us: u64, cur_us: u64) {
+        transition do_push && gid < NUM_GROUPS && cur_us >= prev_us {
+            true -> push_val(g, gid, cur_us - prev_us),
+            false -> {}
+        }
+    }
+    machine push_val(g: @mutable HopGroups, gid: u64, diff: u64) requires gid < NUM_GROUPS {
+        let cnt: u64 = g.groups[gid].count;
+        transition cnt < MAX_SAMPLES {
+            true -> store(g, gid, cnt, diff),
+            false -> {}
+        }
+    }
+    machine store(g: @mutable HopGroups, gid: u64, cnt: u64, diff: u64) requires gid < NUM_GROUPS && cnt < MAX_SAMPLES {
+        g.groups[gid].vals[cnt] = diff;
+        g.groups[gid].count = cnt + 1;
+    }
+    machine find_nl(text: @[u8], i: u64) -> u64
+    requires i <= text.length
+    ensures result >= i && result <= text.length
+    terminates? {
+        transition i < text.length {
+            true -> chk_nl(text, i),
+            false -> i
+        }
+    }
+    machine chk_nl(text: @[u8], i: u64) -> u64
+    requires i < text.length
+    ensures result >= i && result <= text.length
+    terminates? {
+        transition text[i] == 10 { true -> i, false -> find_nl(text, i + 1) }
+    }
+    machine trim_cr(text: @[u8], pos: u64, nl: u64) -> u64
+    requires pos <= nl && nl <= text.length
+    ensures result >= pos && result <= nl {
+        transition nl > pos { true -> chk_cr(text, pos, nl), false -> nl }
+    }
+    machine chk_cr(text: @[u8], pos: u64, nl: u64) -> u64
+    requires pos < nl && nl <= text.length
+    ensures result >= pos && result <= nl {
+        transition text[nl - 1] == 13 { true -> (nl - 1), false -> nl }
+    }
+}
+
+machine sort_u64_buf(a: @mutable [u64; 512], n: u64)
+requires n <= 512
+reaches none
+terminates? {
+    outer(a, 1, n)
+    machine outer(a: @mutable [u64; 512], i: u64, n: u64) requires n <= 512 terminates? {
+        transition i < n {
+            true -> insert(a, i, n),
+            false -> {}
+        }
+    }
+    machine insert(a: @mutable [u64; 512], i: u64, n: u64) requires i < n && n <= 512 terminates? {
+        let key: u64 = a[i];
+        shift(a, i, key);
+        outer(a, i + 1, n)
+    }
+    machine shift(a: @mutable [u64; 512], j: u64, key: u64) requires j < 512 terminates? {
+        transition j > 0 {
+            true -> chk(a, j, key),
+            false -> put(a, 0, key)
+        }
+    }
+    machine chk(a: @mutable [u64; 512], j: u64, key: u64) requires j > 0 && j < 512 terminates? {
+        let prev: u64 = a[j - 1];
+        transition prev > key {
+            true -> mv(a, j, prev, key),
+            false -> put(a, j, key)
+        }
+    }
+    machine mv(a: @mutable [u64; 512], j: u64, prev: u64, key: u64) requires j > 0 && j < 512 terminates? {
+        a[j] = prev;
+        shift(a, j - 1, key)
+    }
+    machine put(a: @mutable [u64; 512], j: u64, key: u64) requires j < 512 {
+        a[j] = key;
+    }
+}
+
+machine summarize_groups(g: @mutable HopGroups, tbl: @mutable SummaryTable) reaches none terminates? {
+    tbl.count = 0;
+    let cal_n: u64 = |tio|::clamp_u64(g.groups[0].count, MAX_SAMPLES);
+    let baseline: u64 = calc_baseline(@mutable g.groups[0].vals, cal_n);
+    build_rows(g, tbl, 0, baseline);
+    let rn: u64 = |tio|::clamp_u64(tbl.count, NUM_GROUPS);
+    sort_rows_desc(@mutable tbl.rows, rn)
+
+    machine calc_baseline(vals: @mutable [u64; 512], n: u64) -> u64 requires n <= MAX_SAMPLES terminates? {
+        transition n > 0 {
+            true -> do_base(vals, n),
+            false -> 0
+        }
+    }
+    machine do_base(vals: @mutable [u64; 512], n: u64) -> u64 requires n > 0 && n <= MAX_SAMPLES terminates? {
+        sort_u64_buf(vals, n);
+        let mid: u64 = |tio|::clamp_u64(n / 2, MAX_SAMPLES - 1);
+        vals[mid]
+    }
+    machine build_rows(g: @mutable HopGroups, tbl: @mutable SummaryTable, gid: u64, baseline: u64)
+    requires gid <= NUM_GROUPS
+    terminates? {
+        transition gid < NUM_GROUPS {
+            true -> bstep(g, tbl, gid, baseline),
+            false -> {}
+        }
+    }
+    machine bstep(g: @mutable HopGroups, tbl: @mutable SummaryTable, gid: u64, baseline: u64)
+    requires gid < NUM_GROUPS
+    terminates? {
+        let cnt: u64 = |tio|::clamp_u64(g.groups[gid].count, MAX_SAMPLES);
+        maybe_add_row(@mutable g.groups[gid].vals, cnt, gid, baseline, tbl);
+        build_rows(g, tbl, gid + 1, baseline)
+    }
+    machine maybe_add_row(vals: @mutable [u64; 512], cnt: u64, gid: u64, baseline: u64, tbl: @mutable SummaryTable)
+    requires cnt <= MAX_SAMPLES
+    terminates? {
+        transition cnt > 0 {
+            true -> compute_row(vals, cnt, gid, baseline, tbl),
+            false -> {}
+        }
+    }
+    machine compute_row(vals: @mutable [u64; 512], cnt: u64, gid: u64, baseline: u64, tbl: @mutable SummaryTable)
+    requires cnt > 0 && cnt <= MAX_SAMPLES
+    terminates? {
+        sort_u64_buf(vals, cnt);
+        let total: u64 = sum_vals(vals, 0, cnt, 0);
+        let mean: u64 = |tio|::round_div_even(total, cnt);
+        let mid: u64 = |tio|::clamp_u64(cnt / 2, MAX_SAMPLES - 1);
+        let med: u64 = vals[mid];
+        let net: u64 = match gid == 0 {
+            true -> med,
+            false -> match med >= baseline { true -> med - baseline, false -> 0 }
+        };
+        let p90_raw: u64 = (cnt * 9) / 10;
+        let p90_idx: u64 = |tio|::clamp_u64(p90_raw, cnt - 1);
+        let p90: u64 = vals[p90_idx];
+        let rc: u64 = tbl.count;
+        transition rc < NUM_GROUPS {
+            true -> put_row(tbl, rc, SummaryRow { group_id: gid, count: cnt, total_us: total, mean_us: mean, median_us: med, net_median_us: net, p90_us: p90 }),
+            false -> {}
+        }
+    }
+    machine put_row(tbl: @mutable SummaryTable, rc: u64, row: SummaryRow) requires rc < NUM_GROUPS {
+        tbl.rows[rc] = row;
+        tbl.count = rc + 1;
+    }
+    machine sum_vals(vals: @[u64; 512], i: u64, n: u64, acc: u64) -> u64
+    requires i <= n && n <= MAX_SAMPLES
+    terminates? {
+        transition i < n {
+            true -> sum_step(vals, i, n, acc),
+            false -> acc
+        }
+    }
+    machine sum_step(vals: @[u64; 512], i: u64, n: u64, acc: u64) -> u64
+    requires i < n && n <= MAX_SAMPLES
+    terminates? {
+        let v: u64 = vals[i];
+        let next_acc: u64 = match v <= 18446744073709551615 - acc { true -> acc + v, false -> 18446744073709551615 };
+        sum_vals(vals, i + 1, n, next_acc)
+    }
+
+    // Insertion sort descending by total_us (stable).
+    machine sort_rows_desc(rows: @mutable [SummaryRow; 16], n: u64) requires n <= NUM_GROUPS terminates? {
+        outer(rows, 1, n)
+        machine outer(rows: @mutable [SummaryRow; 16], i: u64, n: u64) requires n <= NUM_GROUPS terminates? {
+            transition i < n {
+                true -> ins(rows, i, n),
+                false -> {}
+            }
+        }
+        machine ins(rows: @mutable [SummaryRow; 16], i: u64, n: u64) requires i < n && n <= NUM_GROUPS terminates? {
+            let key: SummaryRow = rows[i];
+            sh(rows, i, key);
+            outer(rows, i + 1, n)
+        }
+        machine sh(rows: @mutable [SummaryRow; 16], j: u64, key: SummaryRow) requires j < NUM_GROUPS terminates? {
+            transition j > 0 {
+                true -> chk(rows, j, key),
+                false -> put(rows, 0, key)
+            }
+        }
+        machine chk(rows: @mutable [SummaryRow; 16], j: u64, key: SummaryRow) requires j > 0 && j < NUM_GROUPS terminates? {
+            let prev: SummaryRow = rows[j - 1];
+            transition prev.total_us < key.total_us {
+                true -> mv(rows, j, prev, key),
+                false -> put(rows, j, key)
+            }
+        }
+        machine mv(rows: @mutable [SummaryRow; 16], j: u64, prev: SummaryRow, key: SummaryRow) requires j > 0 && j < NUM_GROUPS terminates? {
+            rows[j] = prev;
+            sh(rows, j - 1, key)
+        }
+        machine put(rows: @mutable [SummaryRow; 16], j: u64, key: SummaryRow) requires j < NUM_GROUPS {
+            rows[j] = key;
+        }
+    }
+}
+
+public machine render_report(text: @[u8], out: @mutable |tio|::OutBuf) reaches none terminates? {
+    |tio|::out_reset(out);
+    mutable g: HopGroups;
+    collect_intervals(text, @mutable g);
+    mutable tbl: SummaryTable;
+    summarize_groups(@mutable g, @mutable tbl);
+    |tio|::out_slice(out, "stage                           count  total ms  mean us   median      net      p90\n");
+    let lim: u64 = |tio|::clamp_u64(tbl.count, NUM_GROUPS);
+    emit_rows(@tbl, out, 0, lim);
+    maybe_empty(out, lim)
+
+    machine emit_rows(tbl: @SummaryTable, out: @mutable |tio|::OutBuf, i: u64, lim: u64)
+    requires i <= lim && lim <= NUM_GROUPS
+    terminates? {
+        transition i < lim {
+            true -> step(tbl, out, i, lim),
+            false -> {}
+        }
+    }
+    machine step(tbl: @SummaryTable, out: @mutable |tio|::OutBuf, i: u64, lim: u64)
+    requires i < lim && lim <= NUM_GROUPS
+    terminates? {
+        let r: SummaryRow = tbl.rows[i];
+        out_group_name(out, r.group_id);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, r.count, 6);
+        |tio|::out_byte(out, 32);
+        |tio|::out_ms_1(out, r.total_us, 9);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, r.mean_us, 8);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, r.median_us, 8);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, r.net_median_us, 8);
+        |tio|::out_byte(out, 32);
+        |tio|::out_u64_right(out, r.p90_us, 8);
+        |tio|::out_byte(out, 10);
+        emit_rows(tbl, out, i + 1, lim)
+    }
+    machine maybe_empty(out: @mutable |tio|::OutBuf, lim: u64) terminates? {
+        transition lim == 0 {
+            true -> |tio|::out_slice(out, "no five-value stage traces; build with --trace-storage on a runtime that reports the microsecond clock\n"),
+            false -> {}
+        }
+    }
+}
+
+public machine self_test() -> bool reaches none terminates? {
+    // Exact unit test from desktop_timing_test.py::HopLatencyTests
+    let log: @[u8] = "STORAGE_TRACE trace-calibrate 0 0 9 50 4000\nSTORAGE_TRACE trace-calibrate 0 0 9 60 4100\nSTORAGE_TRACE nested-send 2 257 10 100 5000\nSTORAGE_TRACE root-receive 7 257 10 300 5400\nSTORAGE_TRACE root-admit 7 257 10 350 5450\nSTORAGE_TRACE root-send 0 1 10 400 5600\nSTORAGE_TRACE provider-begin 0 1 10 900 5900\nSTORAGE_TRACE ata-io 0 1 0 0 0 0 0\nSTORAGE_TRACE provider-end 0 1 11 1900 7900\nSTORAGE_TRACE root-reply 7 257 11 500 8200\nSTORAGE_TRACE nested-reply 2 257 11 200 8600\nSTORAGE_TRACE nested-send 2 1 11 250 4000";
+    mutable g: HopGroups;
+    collect_intervals(log, @mutable g);
+    let ok_g: bool = g.groups[4].count == 1 && g.groups[4].vals[0] == 400
+        && g.groups[7].count == 1 && g.groups[7].vals[0] == 50
+        && g.groups[9].count == 1 && g.groups[9].vals[0] == 150
+        && g.groups[5].count == 1 && g.groups[5].vals[0] == 300
+        && g.groups[10].count == 1 && g.groups[10].vals[0] == 2000
+        && g.groups[11].count == 1 && g.groups[11].vals[0] == 300
+        && g.groups[12].count == 1 && g.groups[12].vals[0] == 400
+        && g.groups[3].count == 0
+        && g.groups[0].count == 1 && g.groups[0].vals[0] == 100;
+    mutable tbl: SummaryTable;
+    summarize_groups(@mutable g, @mutable tbl);
+    let ok_top: bool = tbl.count == 8 && tbl.rows[0].group_id == 10 && tbl.rows[0].count == 1 && tbl.rows[0].median_us == 2000 && tbl.rows[0].net_median_us == 1900;
+    let ok_disp: bool = check_root_disp(@tbl, 0, |tio|::clamp_u64(tbl.count, NUM_GROUPS));
+    ok_g && ok_top && ok_disp
+
+    machine check_root_disp(tbl: @SummaryTable, i: u64, lim: u64) -> bool
+    requires i <= lim && lim <= NUM_GROUPS
+    terminates? {
+        transition i < lim {
+            true -> chk_one(tbl, i, lim),
+            false -> false
+        }
+    }
+    machine chk_one(tbl: @SummaryTable, i: u64, lim: u64) -> bool
+    requires i < lim && lim <= NUM_GROUPS
+    terminates? {
+        transition tbl.rows[i].group_id == 7 {
+            true -> (tbl.rows[i].net_median_us == 0),
+            false -> check_root_disp(tbl, i + 1, lim)
+        }
+    }
+}

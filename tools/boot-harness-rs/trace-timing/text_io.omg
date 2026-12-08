@@ -1,0 +1,464 @@
+// Shared bounded buffers, formatting helpers, and file reading for trace-timing.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+
+public const FILE_CAP: u64 = 262144;
+public const OUT_CAP: u64 = 131072;
+
+public data FileBuf {
+    bytes: [u8; 262144];
+    len: u64;
+    overflow: bool;
+}
+
+public data OutBuf {
+    bytes: [u8; 131072];
+    len: u64;
+    overflow: bool;
+}
+
+public data FindRes [copy] {
+    found: bool;
+    pos: u64;
+}
+
+public data U64Res [copy] {
+    ok: bool;
+    val: u64;
+    next: u64;
+}
+
+public data I64Res [copy] {
+    ok: bool;
+    neg: bool;
+    mag: u64;
+    next: u64;
+}
+
+public machine clamp_u64(v: u64, lim: u64) -> u64
+ensures result <= v && result <= lim
+reaches none {
+    transition v <= lim {
+        true -> v,
+        false -> lim
+    }
+}
+
+public machine out_reset(buf: @mutable OutBuf) reaches none {
+    buf.len = 0;
+    buf.overflow = false;
+}
+
+public machine out_byte(buf: @mutable OutBuf, b: u8) reaches none {
+    let cur: u64 = buf.len;
+    transition cur < OUT_CAP {
+        true -> store(buf, cur, b),
+        false -> mark(buf)
+    }
+    machine store(buf: @mutable OutBuf, cur: u64, b: u8) requires cur < OUT_CAP {
+        buf.bytes[cur] = b;
+        buf.len = cur + 1;
+    }
+    machine mark(buf: @mutable OutBuf) {
+        buf.overflow = true;
+    }
+}
+
+public machine out_slice(buf: @mutable OutBuf, src: @[u8]) reaches none terminates? {
+    let cur: u64 = buf.len;
+    let n: u64 = src.length;
+    transition cur <= OUT_CAP && n <= OUT_CAP - cur {
+        true -> loop(buf, src, cur, 0, n),
+        false -> mark(buf)
+    }
+    machine loop(buf: @mutable OutBuf, src: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= OUT_CAP && i <= n && n <= src.length && n <= OUT_CAP - dst
+    terminates? {
+        transition i < n {
+            true -> step(buf, src, dst, i, n),
+            false -> done(buf, dst + n)
+        }
+    }
+    machine step(buf: @mutable OutBuf, src: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= OUT_CAP && i < n && n <= src.length && n <= OUT_CAP - dst
+    terminates? {
+        buf.bytes[dst + i] = src[i];
+        loop(buf, src, dst, i + 1, n)
+    }
+    machine done(buf: @mutable OutBuf, nl: u64) {
+        buf.len = nl;
+    }
+    machine mark(buf: @mutable OutBuf) {
+        buf.overflow = true;
+    }
+}
+
+public machine out_spaces(buf: @mutable OutBuf, count: u64) reaches none terminates? {
+    walk(buf, count)
+    machine walk(buf: @mutable OutBuf, rem: u64) terminates? {
+        transition rem > 0 {
+            true -> step(buf, rem - 1),
+            false -> {}
+        }
+    }
+    machine step(buf: @mutable OutBuf, rem: u64) terminates? {
+        out_byte(buf, 32);
+        walk(buf, rem)
+    }
+}
+
+public machine out_left(buf: @mutable OutBuf, src: @[u8], width: u64) reaches none terminates? {
+    out_slice(buf, src);
+    let pad: u64 = match width > src.length { true -> width - src.length, false -> 0 };
+    out_spaces(buf, pad)
+}
+
+public machine u64_digits(v: u64) -> u64
+ensures result >= 1 && result <= 20
+reaches none
+terminates? {
+    transition v == 0 {
+        true -> 1,
+        false -> walk(v, 0)
+    }
+    machine walk(val: u64, n: u64) -> u64
+    requires n <= 20
+    ensures result >= 1 && result <= 20
+    terminates? {
+        transition val > 0 && n < 20 {
+            true -> walk(val / 10, n + 1),
+            false -> clamp1(n)
+        }
+    }
+    machine clamp1(n: u64) -> u64 requires n <= 20 ensures result >= 1 && result <= 20 {
+        transition n == 0 { true -> 1, false -> n }
+    }
+}
+
+public machine out_u64(buf: @mutable OutBuf, v: u64) reaches none terminates? {
+    mutable d: [u8; 24];
+    let n: u64 = fmt(@mutable d, v);
+    emit(buf, @d, n)
+    machine fmt(d: @mutable [u8; 24], val: u64) -> u64 ensures result <= 24 terminates? {
+        transition val == 0 {
+            true -> z(d),
+            false -> w(d, val, 0)
+        }
+    }
+    machine z(d: @mutable [u8; 24]) -> u64 ensures result == 1 {
+        d[0] = 48;
+        1
+    }
+    machine w(d: @mutable [u8; 24], val: u64, n: u64) -> u64 requires n <= 24 ensures result <= 24 terminates? {
+        transition val > 0 && n < 24 {
+            true -> st(d, val, n),
+            false -> n
+        }
+    }
+    machine st(d: @mutable [u8; 24], val: u64, n: u64) -> u64 requires n < 24 ensures result <= 24 terminates? {
+        d[n] = (48 + (val % 10)) as u8;
+        w(d, val / 10, n + 1)
+    }
+    machine emit(buf: @mutable OutBuf, d: @[u8; 24], rem: u64) requires rem <= 24 terminates? {
+        transition rem > 0 {
+            true -> e1(buf, d, rem - 1),
+            false -> {}
+        }
+    }
+    machine e1(buf: @mutable OutBuf, d: @[u8; 24], idx: u64) requires idx < 24 terminates? {
+        out_byte(buf, d[idx]);
+        emit(buf, d, idx)
+    }
+}
+
+public machine out_u64_right(buf: @mutable OutBuf, v: u64, width: u64) reaches none terminates? {
+    let digs: u64 = u64_digits(v);
+    let pad: u64 = match width > digs { true -> width - digs, false -> 0 };
+    out_spaces(buf, pad);
+    out_u64(buf, v)
+}
+
+// Round `num / den` to nearest integer, half to even (matching Python `round()`).
+public machine round_div_even(num: u64, den: u64) -> u64
+requires den > 0
+reaches none {
+    let q: u64 = num / den;
+    let r: u64 = num % den;
+    let half_lo: u64 = den / 2;
+    let even_den: bool = (den & 1) == 0;
+    let above: bool = r > half_lo;
+    let exact_half: bool = even_den && r == half_lo;
+    let bump: bool = above || (exact_half && (q & 1) == 1);
+    transition bump {
+        true -> inc(q),
+        false -> q
+    }
+    machine inc(q: u64) -> u64 {
+        transition q < 18446744073709551615 {
+            true -> (q + 1),
+            false -> q
+        }
+    }
+}
+
+// Format `us / 1000` with 1 decimal place (`:.1f`), right-aligned to `width`.
+public machine out_ms_1(buf: @mutable OutBuf, us: u64, width: u64) reaches none terminates? {
+    let tenths: u64 = round_div_even(us, 100);
+    let whole: u64 = tenths / 10;
+    let frac: u64 = tenths % 10;
+    let total_len: u64 = u64_digits(whole) + 2;
+    let pad: u64 = match width > total_len { true -> width - total_len, false -> 0 };
+    out_spaces(buf, pad);
+    out_u64(buf, whole);
+    out_byte(buf, 46);
+    out_byte(buf, (48 + frac) as u8)
+}
+
+public machine slice_eq(a: @[u8], b: @[u8]) -> bool reaches none terminates? {
+    transition a.length == b.length {
+        true -> loop(a, b, 0, a.length),
+        false -> false
+    }
+    machine loop(a: @[u8], b: @[u8], i: u64, n: u64) -> bool
+    requires i <= n && n == a.length && n == b.length
+    terminates? {
+        transition i < n {
+            true -> step(a, b, i, n),
+            false -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64, n: u64) -> bool
+    requires i < n && n == a.length && n == b.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> loop(a, b, i + 1, n),
+            false -> false
+        }
+    }
+}
+
+public machine find_substr(hay: @[u8], needle: @[u8], start: u64) -> FindRes
+requires start <= hay.length
+ensures result.pos <= hay.length
+reaches none
+terminates? {
+    let nlen: u64 = needle.length;
+    transition nlen == 0 {
+        true -> FindRes { found: true, pos: start },
+        false -> chk_room(hay, needle, start, nlen)
+    }
+    machine chk_room(hay: @[u8], needle: @[u8], start: u64, nlen: u64) -> FindRes
+    requires start <= hay.length && nlen == needle.length && nlen > 0
+    ensures result.pos <= hay.length
+    terminates? {
+        transition hay.length >= nlen {
+            true -> scan(hay, needle, start, hay.length - nlen, nlen),
+            false -> FindRes { found: false, pos: 0 }
+        }
+    }
+    machine scan(hay: @[u8], needle: @[u8], pos: u64, max_pos: u64, nlen: u64) -> FindRes
+    requires nlen > 0 && nlen == needle.length && hay.length >= nlen && max_pos == hay.length - nlen
+    ensures result.pos <= hay.length
+    terminates? {
+        transition pos <= max_pos {
+            true -> try_at(hay, needle, pos, max_pos, nlen),
+            false -> FindRes { found: false, pos: 0 }
+        }
+    }
+    machine try_at(hay: @[u8], needle: @[u8], pos: u64, max_pos: u64, nlen: u64) -> FindRes
+    requires nlen > 0 && nlen == needle.length && hay.length >= nlen && max_pos == hay.length - nlen && pos <= max_pos
+    ensures result.pos <= hay.length
+    terminates? {
+        let end: u64 = pos + nlen;
+        transition slice_eq(@hay[pos..end], needle) {
+            true -> FindRes { found: true, pos: pos },
+            false -> next_pos(hay, needle, pos, max_pos, nlen)
+        }
+    }
+    machine next_pos(hay: @[u8], needle: @[u8], pos: u64, max_pos: u64, nlen: u64) -> FindRes
+    requires nlen > 0 && nlen == needle.length && hay.length >= nlen && max_pos == hay.length - nlen && pos <= max_pos
+    ensures result.pos <= hay.length
+    terminates? {
+        transition pos < max_pos {
+            true -> scan(hay, needle, pos + 1, max_pos, nlen),
+            false -> FindRes { found: false, pos: 0 }
+        }
+    }
+}
+
+public machine parse_u64_at(src: @[u8], pos: u64) -> U64Res
+requires pos <= src.length
+ensures result.next <= src.length
+reaches none
+terminates? {
+    transition pos < src.length {
+        true -> first(src, pos),
+        false -> U64Res { ok: false, val: 0, next: pos }
+    }
+    machine first(src: @[u8], pos: u64) -> U64Res
+    requires pos < src.length
+    ensures result.next <= src.length
+    terminates? {
+        let ch: u8 = src[pos];
+        transition ch >= 48 && ch <= 57 {
+            true -> walk(src, pos + 1, (ch - 48) as u64),
+            false -> U64Res { ok: false, val: 0, next: pos }
+        }
+    }
+    machine walk(src: @[u8], p: u64, acc: u64) -> U64Res
+    requires p <= src.length
+    ensures result.next <= src.length
+    terminates? {
+        transition p < src.length {
+            true -> step(src, p, acc),
+            false -> U64Res { ok: true, val: acc, next: p }
+        }
+    }
+    machine step(src: @[u8], p: u64, acc: u64) -> U64Res
+    requires p < src.length
+    ensures result.next <= src.length
+    terminates? {
+        let ch: u8 = src[p];
+        transition ch >= 48 && ch <= 57 {
+            true -> mul_add(src, p, acc, (ch - 48) as u64),
+            false -> U64Res { ok: true, val: acc, next: p }
+        }
+    }
+    machine mul_add(src: @[u8], p: u64, acc: u64, d: u64) -> U64Res
+    requires p < src.length && d <= 9
+    ensures result.next <= src.length
+    terminates? {
+        transition acc < 1844674407370955161 || (acc == 1844674407370955161 && d <= 5) {
+            true -> walk(src, p + 1, acc * 10 + d),
+            false -> U64Res { ok: false, val: 0, next: p }
+        }
+    }
+}
+
+public machine parse_i64_at(src: @[u8], pos: u64) -> I64Res
+requires pos <= src.length
+ensures result.next <= src.length
+reaches none
+terminates? {
+    transition pos < src.length {
+        true -> chk_sign(src, pos),
+        false -> I64Res { ok: false, neg: false, mag: 0, next: pos }
+    }
+    machine chk_sign(src: @[u8], pos: u64) -> I64Res
+    requires pos < src.length
+    ensures result.next <= src.length
+    terminates? {
+        transition src[pos] == 45 {
+            true -> parse_mag(src, pos + 1, true),
+            false -> parse_mag(src, pos, false)
+        }
+    }
+    machine parse_mag(src: @[u8], p: u64, neg: bool) -> I64Res
+    requires p <= src.length
+    ensures result.next <= src.length
+    terminates? {
+        let r: U64Res = parse_u64_at(src, p);
+        I64Res { ok: r.ok, neg: neg, mag: r.val, next: r.next }
+    }
+}
+
+public machine read_file_into(path: @[u8], dst: @mutable FileBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    dst.len = 0;
+    dst.overflow = false;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, dst),
+        false -> false
+    }
+    machine open_it(p: @[u8], dst: @mutable FileBuf) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_all(file, dst),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine read_all(file: |fs|::File, dst: @mutable FileBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let ok: bool = blocks? loop(file, dst);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok && !dst.overflow
+    }
+    machine loop(file: |fs|::File, dst: @mutable FileBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let cur: u64 = dst.len;
+        transition cur < FILE_CAP {
+            true -> blocks? chunk(file, dst, cur),
+            false -> blocks? check_eof(file)
+        }
+    }
+    machine chunk(file: |fs|::File, dst: @mutable FileBuf, cur: u64) -> bool
+    requires cur < FILE_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let rem: u64 = FILE_CAP - cur;
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable dst.bytes[cur..FILE_CAP], rem);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? after(file, dst, cur, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine after(file: |fs|::File, dst: @mutable FileBuf, cur: u64, count: u64) -> bool
+    requires cur < FILE_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count == 0 {
+            true -> true,
+            false -> blocks? adv(file, dst, cur, count)
+        }
+    }
+    machine adv(file: |fs|::File, dst: @mutable FileBuf, cur: u64, count: u64) -> bool
+    requires cur < FILE_CAP && count > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count <= FILE_CAP - cur {
+            true -> blocks? cont(file, dst, cur + count),
+            false -> false
+        }
+    }
+    machine cont(file: |fs|::File, dst: @mutable FileBuf, nl: u64) -> bool
+    requires nl <= FILE_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        dst.len = nl;
+        blocks? loop(file, dst)
+    }
+    machine check_eof(file: |fs|::File) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable probe: [u8; 1];
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable probe[..], 1);
+        transition res {
+            |fs|::IoResult::Ok { count } -> (count == 0),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+}
