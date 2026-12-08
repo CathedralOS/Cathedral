@@ -1,0 +1,530 @@
+// Pure-Omega replacement for `tools/ports/x86_64-cleanup-branch/generate.py`.
+//
+// Models all 112 bounded cleanup-branch cases and emits/verifies:
+//   - tools/ports/x86_64-cleanup-branch/cases.json
+//   - tools/ports/x86_64-cleanup-branch/main.omg
+//   - tools/ports/x86_64-cleanup-branch/src/main.rs
+
+use text_io.omg as tio;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg as console;
+
+data BranchCase [copy] {
+    words: [u64; 4];
+    others: u64;
+    out: [u64; 4];
+    retired: [u64; 3];
+    retire_count: u64;
+    write: u64;
+    visited: u64;
+}
+
+data BranchSet {
+    rows: [BranchCase; 112];
+    count: u64;
+}
+
+machine eval_case(depth: u64, word: u64, others: u64) -> BranchCase
+requires depth < 4 && others < 16
+reaches none
+terminates? {
+    mutable words: [u64; 4] = [4097, 8193, 12289, 0];
+    words[depth] = word;
+    mutable out: [u64; 4] = [words[0], words[1], words[2], words[3]];
+    let cur_down: u64 = walk_down(@out, 0);
+    let visited: u64 = cur_down + 1;
+    mutable retired: [u64; 3] = [0, 0, 0];
+    let rc_mask: [u64; 2] = walk_up(@mutable out, @mutable retired, others, cur_down, 0, 0);
+    BranchCase {
+        words: words,
+        others: others,
+        out: out,
+        retired: retired,
+        retire_count: rc_mask[0],
+        write: rc_mask[1],
+        visited: visited
+    }
+    machine walk_down(out: @[u64; 4], cur: u64) -> u64
+    requires cur < 4
+    ensures result < 4
+    terminates? {
+        transition cur < 3 && (out[cur] & 1) != 0 && (out[cur] & 128) == 0 {
+            true -> walk_down(out, cur + 1),
+            false -> cur
+        }
+    }
+    machine walk_up(
+        out: @mutable [u64; 4],
+        retired: @mutable [u64; 3],
+        others: u64,
+        cur: u64,
+        rc: u64,
+        mask: u64
+    ) -> [u64; 2]
+    requires cur < 4 && rc <= 3 && rc + cur <= 3
+    terminates? {
+        let bit: u64 = 1u64 <<% cur;
+        transition cur > 0 && out[cur] == 0 && (others & bit) == 0 && rc < 3 {
+            true -> retire_step(out, retired, others, cur, rc, mask),
+            false -> [rc, mask]
+        }
+    }
+    machine retire_step(
+        out: @mutable [u64; 4],
+        retired: @mutable [u64; 3],
+        others: u64,
+        cur: u64,
+        rc: u64,
+        mask: u64
+    ) -> [u64; 2]
+    requires cur > 0 && cur < 4 && rc < 3 && rc + cur <= 3
+    terminates? {
+        retired[rc] = 4096 * cur;
+        let prev: u64 = cur - 1;
+        out[prev] = 0;
+        let next_mask: u64 = mask | (1u64 <<% prev);
+        walk_up(out, retired, others, prev, rc + 1, next_mask)
+    }
+}
+
+machine build_all_cases(set: @mutable BranchSet) reaches none terminates? {
+    set.count = 0;
+    loop_depth(set, 0)
+    machine loop_depth(set: @mutable BranchSet, depth: u64)
+    requires depth <= 4
+    terminates? {
+        transition depth < 4 {
+            true -> step_depth(set, depth),
+            false -> {}
+        }
+    }
+    machine step_depth(set: @mutable BranchSet, depth: u64)
+    requires depth < 4
+    terminates? {
+        loop_word(set, depth, 0);
+        loop_depth(set, depth + 1)
+    }
+    machine loop_word(set: @mutable BranchSet, depth: u64, wi: u64)
+    requires depth < 4 && wi <= 4
+    terminates? {
+        transition wi < 4 {
+            true -> step_word(set, depth, wi),
+            false -> {}
+        }
+    }
+    machine step_word(set: @mutable BranchSet, depth: u64, wi: u64)
+    requires depth < 4 && wi < 4
+    terminates? {
+        let w: u64 = word_for(depth, wi);
+        let o_lim: u64 = match depth < 3 { true -> 4u64, false -> 16u64 };
+        loop_others(set, depth, w, 0, o_lim);
+        loop_word(set, depth, wi + 1)
+    }
+    machine word_for(depth: u64, wi: u64) -> u64
+    requires depth < 4 && wi < 4 {
+        transition wi {
+            0 -> 0,
+            1 -> 512,
+            2 -> 128,
+            _ -> word_last(depth)
+        }
+    }
+    machine word_last(depth: u64) -> u64
+    requires depth < 4 {
+        transition depth < 3 {
+            true -> ((4096 * (depth + 1)) | 129),
+            false -> 1
+        }
+    }
+    machine loop_others(set: @mutable BranchSet, depth: u64, word: u64, oi: u64, o_lim: u64)
+    requires depth < 4 && oi <= o_lim && o_lim <= 16
+    terminates? {
+        transition oi < o_lim {
+            true -> step_others(set, depth, word, oi, o_lim),
+            false -> {}
+        }
+    }
+    machine step_others(set: @mutable BranchSet, depth: u64, word: u64, oi: u64, o_lim: u64)
+    requires depth < 4 && oi < o_lim && o_lim <= 16
+    terminates? {
+        let oth: u64 = others_for(depth, oi);
+        let c: BranchCase = eval_case(depth, word, oth);
+        append_case(set, c);
+        loop_others(set, depth, word, oi + 1, o_lim)
+    }
+    machine others_for(depth: u64, oi: u64) -> u64
+    requires depth < 4 && oi < 16
+    ensures result < 16 {
+        transition depth < 3 {
+            true -> small_other(oi),
+            false -> oi
+        }
+    }
+    machine small_other(oi: u64) -> u64 ensures result < 16 {
+        transition oi {
+            0 -> 0,
+            1 -> 2,
+            2 -> 4,
+            _ -> 8
+        }
+    }
+    machine append_case(set: @mutable BranchSet, c: BranchCase) {
+        let idx: u64 = set.count;
+        transition idx < 112 {
+            true -> store(set, idx, c),
+            false -> {}
+        }
+    }
+    machine store(set: @mutable BranchSet, idx: u64, c: BranchCase)
+    requires idx < 112 {
+        set.rows[idx] = c;
+        set.count = idx + 1;
+    }
+}
+
+machine push_u64_arr4_compact(buf: @mutable |tio|::TextBuf, a: @[u64; 4]) reaches none terminates? {
+    |tio|::push_byte(buf, 91);
+    |tio|::push_u64(buf, a[0]);
+    |tio|::push_byte(buf, 44);
+    |tio|::push_u64(buf, a[1]);
+    |tio|::push_byte(buf, 44);
+    |tio|::push_u64(buf, a[2]);
+    |tio|::push_byte(buf, 44);
+    |tio|::push_u64(buf, a[3]);
+    |tio|::push_byte(buf, 93);
+}
+
+machine push_u64_arr_json(buf: @mutable |tio|::TextBuf, a: @[u64], n: u64)
+requires n <= a.length
+reaches none
+terminates? {
+    transition n == 0 {
+        true -> |tio|::push_slice(buf, "[]"),
+        false -> emit_nonempty(buf, a, n)
+    }
+    machine emit_nonempty(buf: @mutable |tio|::TextBuf, a: @[u64], n: u64)
+    requires n > 0 && n <= a.length
+    terminates? {
+        |tio|::push_slice(buf, "[\n");
+        loop(buf, a, 0, n);
+        |tio|::push_slice(buf, "    ]");
+    }
+    machine loop(buf: @mutable |tio|::TextBuf, a: @[u64], i: u64, n: u64)
+    requires i <= n && n <= a.length
+    terminates? {
+        transition i < n {
+            true -> step(buf, a, i, n),
+            false -> {}
+        }
+    }
+    machine step(buf: @mutable |tio|::TextBuf, a: @[u64], i: u64, n: u64)
+    requires i < n && n <= a.length
+    terminates? {
+        |tio|::push_slice(buf, "      ");
+        |tio|::push_u64(buf, a[i]);
+        emit_sep(buf, i + 1 < n);
+        loop(buf, a, i + 1, n)
+    }
+    machine emit_sep(buf: @mutable |tio|::TextBuf, more: bool) terminates? {
+        transition more {
+            true -> |tio|::push_slice(buf, ",\n"),
+            false -> |tio|::push_byte(buf, 10)
+        }
+    }
+}
+
+machine render_cases_json(set: @BranchSet, buf: @mutable |tio|::TextBuf) reaches none terminates? {
+    |tio|::reset(buf);
+    |tio|::push_slice(buf, "[\n");
+    let total: u64 = set.count;
+    transition total <= 112 {
+        true -> loop(set, buf, 0, total),
+        false -> {}
+    }
+    machine loop(set: @BranchSet, buf: @mutable |tio|::TextBuf, i: u64, total: u64)
+    requires i <= total && total <= 112
+    terminates? {
+        transition i < total {
+            true -> step(set, buf, i, total),
+            false -> finish(buf)
+        }
+    }
+    machine step(set: @BranchSet, buf: @mutable |tio|::TextBuf, i: u64, total: u64)
+    requires i < total && total <= 112
+    terminates? {
+        let r: BranchCase = set.rows[i];
+        |tio|::push_slice(buf, "  {\n    \"words\": ");
+        push_u64_arr_json(buf, @r.words[..], 4);
+        |tio|::push_slice(buf, ",\n    \"others\": ");
+        |tio|::push_u64(buf, r.others);
+        |tio|::push_slice(buf, ",\n    \"out\": ");
+        push_u64_arr_json(buf, @r.out[..], 4);
+        |tio|::push_slice(buf, ",\n    \"retired\": ");
+        let rc: u64 = match r.retire_count <= 3 { true -> r.retire_count, false -> 3u64 };
+        push_u64_arr_json(buf, @r.retired[..], rc);
+        |tio|::push_slice(buf, ",\n    \"write\": ");
+        |tio|::push_u64(buf, r.write);
+        |tio|::push_slice(buf, ",\n    \"visited\": ");
+        |tio|::push_u64(buf, r.visited);
+        emit_close(buf, i + 1 < total);
+        loop(set, buf, i + 1, total)
+    }
+    machine emit_close(buf: @mutable |tio|::TextBuf, more: bool) terminates? {
+        transition more {
+            true -> |tio|::push_slice(buf, "\n  },\n"),
+            false -> |tio|::push_slice(buf, "\n  }\n")
+        }
+    }
+    machine finish(buf: @mutable |tio|::TextBuf) terminates? {
+        |tio|::push_slice(buf, "]\n");
+    }
+}
+
+machine render_main_omg(set: @BranchSet, buf: @mutable |tio|::TextBuf) reaches none terminates? {
+    |tio|::reset(buf);
+    |tio|::push_slice(buf, "// SPDX-License-Identifier: MIT OR Apache-2.0\nuse {x86}/cleanup_branch.omg;\n");
+    let total: u64 = set.count;
+    transition total <= 112 {
+        true -> loop(set, buf, 0, total),
+        false -> {}
+    }
+    machine loop(set: @BranchSet, buf: @mutable |tio|::TextBuf, i: u64, total: u64)
+    requires i <= total && total <= 112
+    terminates? {
+        transition i < total {
+            true -> step(set, buf, i, total),
+            false -> finish(buf)
+        }
+    }
+    machine step(set: @BranchSet, buf: @mutable |tio|::TextBuf, i: u64, total: u64)
+    requires i < total && total <= 112
+    terminates? {
+        let r: BranchCase = set.rows[i];
+        emit_nl(buf, i > 0);
+        |tio|::push_slice(buf, "machine cleanup_");
+        |tio|::push_u64(buf, i);
+        |tio|::push_slice(buf, "()->i32 { let words:[u64;4]=");
+        push_u64_arr4_compact(buf, @r.words);
+        |tio|::push_slice(buf, "; let ids:[u64;4]=[16384,4096,8192,12288]; let others:[bool;4]=[");
+        |tio|::push_bool(buf, (r.others & 1) != 0);
+        |tio|::push_byte(buf, 44);
+        |tio|::push_bool(buf, (r.others & 2) != 0);
+        |tio|::push_byte(buf, 44);
+        |tio|::push_bool(buf, (r.others & 4) != 0);
+        |tio|::push_byte(buf, 44);
+        |tio|::push_bool(buf, (r.others & 8) != 0);
+        |tio|::push_slice(buf, "]; let result:|cleanup_branch|::CleanupPlan=|cleanup_branch|::plan(&words,&ids,&others,0); transition ");
+        |tio|::push_slice(buf, "result.words[0]==");
+        |tio|::push_u64(buf, r.out[0]);
+        |tio|::push_slice(buf, " && result.words[1]==");
+        |tio|::push_u64(buf, r.out[1]);
+        |tio|::push_slice(buf, " && result.words[2]==");
+        |tio|::push_u64(buf, r.out[2]);
+        |tio|::push_slice(buf, " && result.words[3]==");
+        |tio|::push_u64(buf, r.out[3]);
+        |tio|::push_slice(buf, " && result.frames_to_retire[0]==");
+        |tio|::push_u64(buf, r.retired[0]);
+        |tio|::push_slice(buf, " && result.frames_to_retire[1]==");
+        |tio|::push_u64(buf, r.retired[1]);
+        |tio|::push_slice(buf, " && result.frames_to_retire[2]==");
+        |tio|::push_u64(buf, r.retired[2]);
+        |tio|::push_slice(buf, " && result.retire_count==");
+        |tio|::push_u64(buf, r.retire_count);
+        |tio|::push_slice(buf, " && result.write_mask==");
+        |tio|::push_u64(buf, r.write);
+        |tio|::push_slice(buf, " && result.visited==");
+        |tio|::push_u64(buf, r.visited);
+        |tio|::push_slice(buf, " && result.outcome in |cleanup_branch|::CleanupOutcome::Ready { true -> (0) _ -> (1) } }");
+        loop(set, buf, i + 1, total)
+    }
+    machine emit_nl(buf: @mutable |tio|::TextBuf, yes: bool) terminates? {
+        transition yes {
+            true -> |tio|::push_byte(buf, 10),
+            false -> {}
+        }
+    }
+    machine finish(buf: @mutable |tio|::TextBuf) terminates? {
+        |tio|::push_slice(buf, "\ndata Main{}\nmachine Main::main(&mut self){}\n");
+    }
+}
+
+machine render_rust_checks(set: @BranchSet, buf: @mutable |tio|::TextBuf) reaches none terminates? {
+    |tio|::reset(buf);
+    let total: u64 = set.count;
+    transition total <= 112 {
+        true -> loop(set, buf, 0, total),
+        false -> {}
+    }
+    machine loop(set: @BranchSet, buf: @mutable |tio|::TextBuf, i: u64, total: u64)
+    requires i <= total && total <= 112
+    terminates? {
+        transition i < total {
+            true -> step(set, buf, i, total),
+            false -> {}
+        }
+    }
+    machine step(set: @BranchSet, buf: @mutable |tio|::TextBuf, i: u64, total: u64)
+    requires i < total && total <= 112
+    terminates? {
+        let r: BranchCase = set.rows[i];
+        emit_nl(buf, i > 0);
+        |tio|::push_slice(buf, "assert_eq!(observe(");
+        push_u64_arr4_compact(buf, @r.words);
+        |tio|::push_byte(buf, 44);
+        |tio|::push_u64(buf, r.others);
+        |tio|::push_slice(buf, "),(");
+        push_u64_arr4_compact(buf, @r.out);
+        |tio|::push_slice(buf, ",vec![");
+        let rc: u64 = match r.retire_count <= 3 { true -> r.retire_count, false -> 3u64 };
+        push_retired_compact(buf, @r.retired, 0, rc);
+        |tio|::push_slice(buf, "]),\"case ");
+        |tio|::push_u64(buf, i);
+        |tio|::push_slice(buf, "\");");
+        loop(set, buf, i + 1, total)
+    }
+    machine emit_nl(buf: @mutable |tio|::TextBuf, yes: bool) terminates? {
+        transition yes {
+            true -> |tio|::push_byte(buf, 10),
+            false -> {}
+        }
+    }
+    machine push_retired_compact(buf: @mutable |tio|::TextBuf, a: @[u64; 3], j: u64, n: u64)
+    requires j <= n && n <= 3
+    terminates? {
+        transition j < n {
+            true -> step_r(buf, a, j, n),
+            false -> {}
+        }
+    }
+    machine step_r(buf: @mutable |tio|::TextBuf, a: @[u64; 3], j: u64, n: u64)
+    requires j < n && n <= 3
+    terminates? {
+        emit_comma(buf, j > 0);
+        |tio|::push_u64(buf, a[j]);
+        push_retired_compact(buf, a, j + 1, n)
+    }
+    machine emit_comma(buf: @mutable |tio|::TextBuf, yes: bool) terminates? {
+        transition yes {
+            true -> |tio|::push_byte(buf, 44),
+            false -> {}
+        }
+    }
+}
+
+public machine run(
+    out: @mutable |tio|::TextBuf,
+    aux: @mutable |tio|::TextBuf,
+    scratch: @mutable |tio|::TextBuf,
+    check_only: bool
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable set: BranchSet;
+    build_all_cases(@mutable set);
+
+    render_cases_json(@set, out);
+    let ok1: bool = blocks? |tio|::write_or_check(
+        "tools/ports/x86_64-cleanup-branch/cases.json",
+        out,
+        scratch,
+        check_only
+    );
+    transition ok1 {
+        true -> blocks? step_main(@set, out, aux, scratch, check_only),
+        false -> false
+    }
+    machine step_main(
+        set: @BranchSet,
+        out: @mutable |tio|::TextBuf,
+        aux: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        render_main_omg(set, out);
+        let ok2: bool = blocks? |tio|::write_or_check(
+            "tools/ports/x86_64-cleanup-branch/main.omg",
+            out,
+            scratch,
+            check_only
+        );
+        transition ok2 {
+            true -> blocks? step_rust(set, out, aux, scratch, check_only),
+            false -> false
+        }
+    }
+    machine step_rust(
+        set: @BranchSet,
+        out: @mutable |tio|::TextBuf,
+        aux: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok_tpl: bool = blocks? |tio|::read_file_into(
+            "tools/ports/x86_64-cleanup-branch/probe.rs.in",
+            aux
+        );
+        render_rust_checks(set, scratch);
+        let tlen: u64 = aux.len;
+        let clen: u64 = scratch.len;
+        let ok_rep: bool = match ok_tpl && tlen <= |tio|::BUF_CAP && clen <= |tio|::BUF_CAP {
+            true -> |tio|::replace_unique(@aux.bytes[0u64..tlen], "// GENERATED_CHECKS", @scratch.bytes[0u64..clen], out),
+            false -> false
+        };
+        transition ok_rep {
+            true -> blocks? write_rust(out, aux, check_only),
+            false -> false
+        }
+    }
+    machine write_rust(
+        out: @|tio|::TextBuf,
+        scratch2: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok3: bool = blocks? |tio|::write_or_check(
+            "tools/ports/x86_64-cleanup-branch/src/main.rs",
+            out,
+            scratch2,
+            check_only
+        );
+        transition ok3 {
+            true -> report_done(),
+            false -> false
+        }
+    }
+    machine report_done() -> bool
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("112 cleanup branch cases");
+        true
+    }
+}
