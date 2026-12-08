@@ -29,21 +29,6 @@ def fix(data, offset, length=None):
     return data
 
 
-def rsdp(revision=2, length=36):
-    data = bytearray(max(20, length))
-    data[:8] = b'RSD PTR '
-    data[9:15] = b'CATOS '
-    data[15] = revision
-    data[16:20] = (0x81234567).to_bytes(4, 'little')
-    if revision:
-        data[20:24] = length.to_bytes(4, 'little')
-        data[24:32] = (0xfedcba9876543210).to_bytes(8, 'little')
-    fix(data, 8, 20)
-    if revision:
-        fix(data, 32)
-    return data
-
-
 def sdt(signature=b'RSDT', payload=b'', revision=1):
     data = bytearray(36) + payload
     data[:4] = signature
@@ -58,76 +43,7 @@ def sdt(signature=b'RSDT', payload=b'', revision=1):
 
 
 def cases():
-    rows = []
-    def add(name, kind, data, error=0, length=None, **extra):
-        rows.append(dict(name=name, kind=kind, bytes=data.hex(), length=len(data) if length is None else length,
-                         error=error, **extra))
-    v1, v2 = rsdp(0,20), rsdp()
-    add('rsdp_legacy', 'rsdp', v1, address=0x81234567, revision=0, declared=20)
-    add('rsdp_extended', 'rsdp', v2, address=0x81234567, revision=2, declared=36, xsdt=0xfedcba9876543210)
-    add('rsdp_trailing_ignored', 'rsdp', v1 + b'not part of legacy', declared=20)
-    add('rsdp_empty', 'rsdp', b'', 2)
-    add('rsdp_short', 'rsdp', v1, 2, length=19)
-    add('rsdp_capacity', 'rsdp', v2, 1, length=4097)
-    add('rsdp_short_extended', 'rsdp', v2, 2, length=35)
-    data=bytearray(v2); data[0]=0; add('rsdp_signature', 'rsdp', data,3)
-    for rev in (1,3,255):
-        data=bytearray(v2);data[15]=rev;fix(data,8,20);fix(data,32)
-        add('rsdp_revision_'+str(rev),'rsdp',data,4)
-    data=bytearray(v2);data[9]=128;fix(data,8,20);fix(data,32);add('rsdp_oem_bytes','rsdp',data,raw_oem=128)
-    data=bytearray(v2);data[8]=(data[8]+1)&255;add('rsdp_legacy_checksum','rsdp',data,6)
-    fix(data,32);add('rsdp_compensated_legacy_checksum','rsdp',data,6)
-    data=bytearray(v2);data[32]=(data[32]+1)&255;add('rsdp_extended_checksum','rsdp',data,6)
-    for declared in (0,20,35):
-        data=bytearray(v2);data[20:24]=declared.to_bytes(4,'little');fix(data,32)
-        add('rsdp_declared_'+str(declared),'rsdp',data,5)
-    data=bytearray(v2);data[20:24]=(37).to_bytes(4,'little');fix(data,32);add('rsdp_declared_truncated','rsdp',data,2)
-    data=bytearray(v2);data[20:24]=(0xffffffff).to_bytes(4,'little');fix(data,32);add('rsdp_declared_max','rsdp',data,2)
-    data=rsdp(2,40);data[36:40]=b'tail';fix(data,32);add('rsdp_extension','rsdp',data,declared=40)
-    data[-1]^=1;add('rsdp_extension_checksum','rsdp',data,6)
-    for i in (33,34,35):
-        data=bytearray(v2);data[i]=1;fix(data,32);add('rsdp_reserved_'+str(i),'rsdp',data,reserved_index=i-33)
-    data=rsdp(2,4096);data[-1]=255;fix(data,32);add('rsdp_capacity_exact','rsdp',data,declared=4096)
-    data=bytearray(v2);data[24:32]=bytes(8);fix(data,32);add('rsdp_zero_xsdt','rsdp',data,xsdt=0,selected=0x81234567)
-    data[16:20]=bytes(4);fix(data,8,20);fix(data,32);add('rsdp_no_root','rsdp',data,xsdt=0,selected=0)
-    base=sdt()
-    add('sdt_header','sdt',base,declared=36)
-    add('sdt_trailing_ignored','sdt',base+b'extra',declared=36)
-    add('sdt_empty','sdt',b'',2)
-    add('sdt_short','sdt',base,2,length=35)
-    add('sdt_capacity','sdt',base,1,length=4097)
-    add('sdt_wrong_signature','sdt',sdt(b'XSDT'),3)
-    for declared in (0,35):
-        data=bytearray(base);data[4:8]=declared.to_bytes(4,'little');fix(data,9)
-        add('sdt_declared_'+str(declared),'sdt',data,5)
-    for declared in (37,0xffffffff):
-        data=bytearray(base);data[4:8]=declared.to_bytes(4,'little');fix(data,9)
-        add('sdt_declared_'+str(declared),'sdt',data,2)
-    for offset in (10,16):
-        data=bytearray(base);data[offset]=128;fix(data,9);add('sdt_oem_bytes_'+str(offset),'sdt',data,raw_oem=128 if offset==10 else None,raw_table=128 if offset==16 else None)
-    data=bytearray(base);data[9]=(data[9]+1)&255;add('sdt_checksum','sdt',data,6)
-    add('sdt_revision_preserved','sdt',sdt(revision=255),declared=36,revision=255)
-    for xsdt,width in ((False,4),(True,8)):
-        sig=b'XSDT' if xsdt else b'RSDT'
-        addresses=[0x81234567,0xfedcba9876543210 if xsdt else 0xffffffff]
-        data=sdt(sig,b''.join(a.to_bytes(width,'little') for a in addresses))
-        prefix='xsdt' if xsdt else 'rsdt'
-        add(prefix+'_entries','root',data,xsdt=xsdt,count=2,addresses=addresses)
-        add(prefix+'_empty','root',sdt(sig),xsdt=xsdt,count=0,addresses=[])
-        add(prefix+'_partial','root',sdt(sig,b'\0'),9,xsdt=xsdt)
-        add(prefix+'_revision','root',sdt(sig,revision=2),4,xsdt=xsdt)
-        data=bytearray(data);data[-1]^=1;add(prefix+'_checksum','root',data,6,xsdt=xsdt)
-    for xsdt,width,count in ((False,4,1015),(True,8,507)):
-        payload=bytearray(width*count);address=0xfedcba9876543210 if xsdt else 0xffffffff
-        payload[-width:]=address.to_bytes(width,'little')
-        add('root_last_'+str(width),'entry',sdt(b'XSDT' if xsdt else b'RSDT',payload),xsdt=xsdt,index=count-1,address=address)
-    for tail in range(1,8):
-        data=bytes(range(1,9+tail));add('checksum_tail_'+str(tail),'checksum',data,sum=sum(data)&255)
-    add('checksum_wrap','checksum',bytes([255])*257,sum=255)
-    add('checksum_empty','checksum',b'',sum=0)
-    add('checksum_capacity','checksum',b'',1,length=4097)
-    add('checksum_capacity_exact','checksum',bytes(4095)+b'\xff',sum=255)
-    return rows
+    return json.loads((HERE / 'header-cases.json').read_text())['cases']
 
 
 def render(rows, evaluate=True):
@@ -183,14 +99,12 @@ def render(rows, evaluate=True):
 
 
 def main():
+    import os, subprocess
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--check',action='store_true');args=parser.parse_args()
-    rows=cases()
-    outputs={HERE/'header-cases.json':json.dumps({'format':'cathedral-acpi-header-cases-v1','provenance':'Original initialized synthetic ACPI6.6 test inputs; no captured firmware or upstream AML test input.','cases':rows},indent=2)+'\n', HERE/'main.omg':render(rows, evaluate=False)}
-    for path,text in outputs.items():
-        if args.check:
-            if not path.exists() or path.read_text()!=text:raise SystemExit(f'fixture differs: {path}')
-        else:path.write_text(text)
-    print(f'{len(rows)} original header cases '+('verified'if args.check else 'generated'))
+    cmd=[os.environ.get('OMEGA','omega'),'run','--psi-work-budget','100000000',str(HERE/'gen-fixtures/build.omg'),'--','header']
+    if args.check:
+        cmd.append('--check')
+    subprocess.run(cmd,cwd=ROOT,stdin=subprocess.DEVNULL,check=True)
 
 
 if __name__=='__main__':main()

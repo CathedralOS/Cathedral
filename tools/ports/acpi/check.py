@@ -16,8 +16,8 @@ def main():
     parser.add_argument('--omega',type=Path,default=ROOT.parent/'Omega/target/release/omega')
     args=parser.parse_args();compiler=args.omega.resolve()
     print('Omega binary SHA-256:',hashlib.sha256(compiler.read_bytes()).hexdigest(),flush=True)
-    for script in ['header_evidence.py','header_fixtures.py']:
-        subprocess.run(['python3',str(HERE/script),'--check'],cwd=ROOT,check=True)
+    subprocess.run(['python3',str(HERE/'header_evidence.py'),'--check'],cwd=ROOT,check=True)
+    subprocess.run([str(compiler),'run','--psi-work-budget','100000000',str(HERE/'gen-fixtures/build.omg'),'--','header','--check'],cwd=ROOT,check=True)
     subprocess.run([str(compiler),'--check',str(HERE/'main.omg')],cwd=ROOT,check=True)
     cases=header_fixtures.cases()
     rows={row['name']:row for row in cases}

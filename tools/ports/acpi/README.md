@@ -30,8 +30,9 @@ python3 tools/ports/vectors.py source/platform/libraries/acpi/headers.vectors.js
 python3 tools/ports/acpi/check.py --omega /tmp/cathedral-omega-eaa7993/release/omega
 ```
 
-`header_fixtures.py` generates 65 original synthetic scenarios and their authored
-Omega test functions. `check.py` checks all functions, then executes them in
+`omega run --psi-work-budget 100000000 tools/ports/acpi/gen-fixtures/build.omg -- header --check`
+verifies the 65 original synthetic header scenarios (`header-cases.json` and `main.omg`).
+`check.py` runs that check, source-checks all functions, then executes them in
 bounded groups using one constant assertion per temporary fixture. It verifies
 three body-mutating negative controls. Every fixture calls the actual Omega
 parser. This is semantic evaluation, without native execution or firmware access.
