@@ -47,7 +47,7 @@ python3 tools/ports/acpi/pipeline/check.py --record tools/ports/acpi/pipeline/ve
 python3 tools/ports/acpi/aml/fields/check_interpreted.py
 python3 tools/ports/acpi/pipeline/verify_record.py
 python3 tools/ports/acpi/interpreter/execution/verify_record.py
-python3 tools/ports/acpi/aml/fields/verify_interpreted.py
+omega run --psi-work-budget 100000000 tools/ports/verify-record/build.omg -- acpi-fields-interpreted
 ```
 
 These rerun the original 27, 79, 22 and 18 assertion/control pairs respectively.
