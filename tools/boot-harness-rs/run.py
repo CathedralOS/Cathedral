@@ -18,7 +18,6 @@ import pointer_test
 import session_test
 import protocol_test
 import matrix_desktop_test
-import resource_budgets
 import program_build
 import desktop_composition
 
@@ -98,6 +97,42 @@ def verify_periodic_waits(serial_path):
     if not lines or not lines[-1].isdigit():
         raise ValueError(f"unexpected timing-report output: {result.stdout!r}")
     return int(lines[-1])
+
+
+def validate_resource_budgets(startup):
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        payload = Path(tmp) / "startup.json"
+        payload.write_text(json.dumps(startup), encoding="utf-8")
+        result = subprocess.run(
+            [
+                elf_trim._find_compiler(),
+                "run",
+                "--psi-work-budget",
+                "100000000",
+                "--run-directories-readonly",
+                f"{payload.parent}::/input",
+                str(REPO / "tools/boot-harness-rs/resource-budgets/build.omg"),
+                "--",
+                f"/input/{payload.name}",
+            ],
+            cwd=REPO,
+            env=_omega_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(detail or "resource budget validation failed")
+    parsed = {}
+    for line in result.stdout.splitlines():
+        if "=" in line:
+            key, val = line.split("=", 1)
+            parsed[key] = [int(item) for item in val.split(",")] if val else []
+    if "channels" not in parsed or "cpu" not in parsed:
+        raise ValueError(f"unexpected resource-budgets output: {result.stdout!r}")
+    return parsed["channels"], parsed["cpu"]
 # The kernel contract's per-task caps: private pages fund frames; reader pages
 # pin other tasks' objects, and a matrix hub needs several objects' worth.
 PAGE_LIMITS = (("private_pages", 1024), ("shared_pages", 16384))
@@ -398,8 +433,7 @@ def main():
         else:
             startup = composition["startup"]
             try:
-                limits = resource_budgets.channel_limits(startup)
-                cpu_limits = resource_budgets.cpu_limits(startup)
+                limits, cpu_limits = validate_resource_budgets(startup)
             except ValueError as error:
                 parser.error(str(error))
             environment["CATHEDRAL_CHANNEL_LIMITS"] = ",".join(map(str, limits))

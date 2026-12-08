@@ -1,0 +1,1239 @@
+// Validate boot/launch IPC backing and CPU ceilings from a startup/profile JSON.
+// Replaces `tools/boot-harness-rs/resource_budgets.py` and `resource_budgets_test.py`.
+
+public const MAX_ACCOUNTS: u64 = 31;
+public const MAX_DYNAMIC: u64 = 30;
+public const MAX_IPC_CHANNELS: u64 = 252;
+public const MAX_IPC_POOL: u64 = 256;
+public const MAX_CPU_BUDGET_US: u64 = 100000;
+const MAX_JSON_DEPTH: u64 = 32;
+const MAX_DIV_10: u64 = 1844674407370955161;
+
+public const ERR_OK: u64 = 0;
+public const ERR_JSON: u64 = 1;
+public const ERR_DYNAMIC: u64 = 2;
+public const ERR_ACCOUNTS: u64 = 3;
+public const ERR_IPC_RANGE: u64 = 4;
+public const ERR_IPC_POOL: u64 = 5;
+public const ERR_CPU_RANGE: u64 = 6;
+
+public data BudgetResult [copy] {
+    err: u64;
+    count: u64;
+    channels: [u64; 31];
+    cpu: [u64; 31];
+}
+
+data PosRes [copy] {
+    ok: bool;
+    next: u64;
+}
+
+data StrSpan [copy] {
+    ok: bool;
+    start: u64;
+    end: u64;
+    next: u64;
+}
+
+data IntRes [copy] {
+    ok: bool;
+    val: u64;
+    next: u64;
+}
+
+data ProgEntry [copy] {
+    err: u64;
+    channels: u64;
+    cpu: u64;
+    next: u64;
+}
+
+data StartupParse [copy] {
+    err: u64;
+    has_initial: bool;
+    initial_chan: u64;
+    initial_cpu: u64;
+    has_launches: bool;
+    launches_count: u64;
+    launches_chan: [u64; 32];
+    launches_cpu: [u64; 32];
+    launches_overflow: bool;
+    has_launch: bool;
+    launch_chan: u64;
+    launch_cpu: u64;
+    dynamic_tasks: u64;
+    next: u64;
+}
+
+machine is_ws(c: u8) -> bool
+reaches none {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+machine skip_ws(s: @[u8], pos: u64) -> u64
+reaches none
+requires pos <= s.length
+ensures result >= pos && result <= s.length
+terminates? {
+    transition pos < s.length {
+        true -> chk(s, pos),
+        false -> pos
+    }
+    machine chk(s: @[u8], pos: u64) -> u64
+    requires pos < s.length
+    ensures result >= pos && result <= s.length
+    terminates? {
+        transition is_ws(s[pos]) {
+            true -> skip_ws(s, pos + 1),
+            false -> pos
+        }
+    }
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            false -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+machine starts_lit(s: @[u8], pos: u64, lit: @[u8]) -> PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    transition lit.length <= s.length - pos {
+        true -> chk(s, pos, lit),
+        false -> (PosRes { ok: false, next: pos })
+    }
+    machine chk(s: @[u8], pos: u64, lit: @[u8]) -> PosRes
+    requires pos <= s.length && lit.length <= s.length - pos
+    ensures result.next <= s.length
+    terminates? {
+        transition slice_eq(@s[pos..(pos + lit.length)], lit) {
+            true -> (PosRes { ok: true, next: pos + lit.length }),
+            false -> (PosRes { ok: false, next: pos })
+        }
+    }
+}
+
+// Parse a JSON string starting at `"` and return its raw inner slice [start..end) and next pos.
+machine parse_string(s: @[u8], pos: u64) -> StrSpan
+reaches none
+requires pos <= s.length
+ensures result.start <= result.end && result.end <= s.length && result.next <= s.length
+terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p),
+        false -> (StrSpan { ok: false, start: 0, end: 0, next: p })
+    }
+    machine chk_open(s: @[u8], p: u64) -> StrSpan
+    requires p < s.length
+    ensures result.start <= result.end && result.end <= s.length && result.next <= s.length
+    terminates? {
+        transition s[p] == 34 {
+            true -> scan(s, p + 1, p + 1),
+            false -> (StrSpan { ok: false, start: 0, end: 0, next: p })
+        }
+    }
+    machine scan(s: @[u8], start: u64, i: u64) -> StrSpan
+    requires start <= i && i <= s.length
+    ensures result.start <= result.end && result.end <= s.length && result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(s, start, i),
+            false -> (StrSpan { ok: false, start: 0, end: 0, next: i })
+        }
+    }
+    machine step(s: @[u8], start: u64, i: u64) -> StrSpan
+    requires start <= i && i < s.length
+    ensures result.start <= result.end && result.end <= s.length && result.next <= s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition {
+            c == 34 -> (StrSpan { ok: true, start: start, end: i, next: i + 1 }),
+            c == 92 -> esc(s, start, i + 1),
+            _ -> scan(s, start, i + 1)
+        }
+    }
+    machine esc(s: @[u8], start: u64, i: u64) -> StrSpan
+    requires start <= i && i <= s.length
+    ensures result.start <= result.end && result.end <= s.length && result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> scan(s, start, i + 1),
+            false -> (StrSpan { ok: false, start: 0, end: 0, next: i })
+        }
+    }
+}
+
+// Parse a strict non-negative integer (no `-`, no `.`, no `e`/`E`, not bool/null/string) <= max_val.
+machine parse_strict_int(s: @[u8], pos: u64, max_val: u64) -> IntRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> check_first(s, p, max_val),
+        false -> (IntRes { ok: false, val: 0, next: p })
+    }
+    machine check_first(s: @[u8], p: u64, max_val: u64) -> IntRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition c >= 48 && c <= 57 {
+            true -> digits(s, p + 1, (c - 48) as u64, max_val),
+            false -> (IntRes { ok: false, val: 0, next: p })
+        }
+    }
+    machine digits(s: @[u8], i: u64, acc: u64, max_val: u64) -> IntRes
+    requires i <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step_d(s, i, acc, max_val),
+            false -> finish(acc, i, max_val)
+        }
+    }
+    machine step_d(s: @[u8], i: u64, acc: u64, max_val: u64) -> IntRes
+    requires i < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition {
+            c >= 48 && c <= 57 -> add_d(s, i, acc, (c - 48) as u64, max_val),
+            c == 46 || c == 101 || c == 69 -> (IntRes { ok: false, val: 0, next: i }),
+            _ -> finish(acc, i, max_val)
+        }
+    }
+    machine add_d(s: @[u8], i: u64, acc: u64, d: u64, max_val: u64) -> IntRes
+    requires i < s.length && d <= 9
+    ensures result.next <= s.length
+    terminates? {
+        transition acc < MAX_DIV_10 || (acc == MAX_DIV_10 && d <= 5) {
+            true -> digits(s, i + 1, acc * 10 + d, max_val),
+            false -> (IntRes { ok: false, val: 0, next: i })
+        }
+    }
+    machine finish(acc: u64, next: u64, max_val: u64) -> IntRes
+    ensures result.next == next {
+        transition acc <= max_val {
+            true -> (IntRes { ok: true, val: acc, next: next }),
+            false -> (IntRes { ok: false, val: 0, next: next })
+        }
+    }
+}
+
+machine skip_number(s: @[u8], pos: u64) -> PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p0: u64 = skip_neg(s, pos);
+    let p1: u64 = scan_num(s, p0);
+    transition p1 > p0 {
+        true -> (PosRes { ok: true, next: p1 }),
+        false -> (PosRes { ok: false, next: pos })
+    }
+    machine skip_neg(s: @[u8], p: u64) -> u64
+    requires p <= s.length
+    ensures result >= p && result <= s.length {
+        transition p < s.length {
+            true -> chk_neg(s, p),
+            false -> p
+        }
+    }
+    machine chk_neg(s: @[u8], p: u64) -> u64
+    requires p < s.length
+    ensures result >= p && result <= s.length {
+        transition s[p] == 45 {
+            true -> (p + 1),
+            false -> p
+        }
+    }
+    machine is_num_ch(c: u8) -> bool {
+        (c >= 48 && c <= 57) || c == 46 || c == 101 || c == 69 || c == 43 || c == 45
+    }
+    machine scan_num(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result >= i && result <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> chk_n(s, i),
+            false -> i
+        }
+    }
+    machine chk_n(s: @[u8], i: u64) -> u64
+    requires i < s.length
+    ensures result >= i && result <= s.length
+    terminates? {
+        transition is_num_ch(s[i]) {
+            true -> scan_num(s, i + 1),
+            false -> i
+        }
+    }
+}
+
+data SkipStack [copy] {
+    close: [u8; 32];
+    depth: u64;
+}
+
+machine skip_json_value(s: @[u8], pos: u64) -> PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> start_val(s, p),
+        false -> (PosRes { ok: false, next: p })
+    }
+
+    machine start_val(s: @[u8], p: u64) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 34 -> skip_str(s, p),
+            c == 123 -> run_nested(s, p + 1, 125),
+            c == 91 -> run_nested(s, p + 1, 93),
+            c == 116 -> starts_lit(s, p, "true"),
+            c == 102 -> starts_lit(s, p, "false"),
+            c == 110 -> starts_lit(s, p, "null"),
+            c == 45 || (c >= 48 && c <= 57) -> skip_number(s, p),
+            _ -> (PosRes { ok: false, next: p })
+        }
+    }
+
+    machine skip_str(s: @[u8], p: u64) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let sr: StrSpan = parse_string(s, p);
+        PosRes { ok: sr.ok, next: sr.next }
+    }
+
+    machine run_nested(s: @[u8], p: u64, expected_close: u8) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        mutable st: SkipStack;
+        st.close[0] = expected_close;
+        st.depth = 1;
+        scan(s, p, @mutable st)
+    }
+
+    machine scan(s: @[u8], p: u64, st: @mutable SkipStack) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> step(s, p, st),
+            false -> (PosRes { ok: false, next: p })
+        }
+    }
+
+    machine step(s: @[u8], p: u64, st: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 34 -> step_str(s, p, st),
+            c == 123 -> push_open(s, p + 1, 125, st),
+            c == 91 -> push_open(s, p + 1, 93, st),
+            c == 125 || c == 93 -> pop_close(s, p, c, st),
+            _ -> scan(s, p + 1, st)
+        }
+    }
+
+    machine step_str(s: @[u8], p: u64, st: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let sr: StrSpan = parse_string(s, p);
+        transition sr.ok {
+            true -> scan(s, sr.next, st),
+            false -> (PosRes { ok: false, next: sr.next })
+        }
+    }
+
+    machine push_open(s: @[u8], p: u64, close_ch: u8, st: @mutable SkipStack) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let d: u64 = st.depth;
+        transition d < MAX_JSON_DEPTH {
+            true -> store_push(s, p, d, close_ch, st),
+            false -> (PosRes { ok: false, next: p })
+        }
+    }
+
+    machine store_push(s: @[u8], p: u64, d: u64, close_ch: u8, st: @mutable SkipStack) -> PosRes
+    requires p <= s.length && d < MAX_JSON_DEPTH
+    ensures result.next <= s.length
+    terminates? {
+        st.close[d] = close_ch;
+        st.depth = d + 1;
+        scan(s, p, st)
+    }
+
+    machine pop_close(s: @[u8], p: u64, ch: u8, st: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let d: u64 = st.depth;
+        transition d > 0 && d <= MAX_JSON_DEPTH {
+            true -> chk_pop(s, p, ch, d - 1, st),
+            false -> (PosRes { ok: false, next: p })
+        }
+    }
+
+    machine chk_pop(s: @[u8], p: u64, ch: u8, top: u64, st: @mutable SkipStack) -> PosRes
+    requires p < s.length && top < MAX_JSON_DEPTH
+    ensures result.next <= s.length
+    terminates? {
+        let want: u8 = st.close[top];
+        transition want == ch {
+            true -> commit_pop(s, p + 1, top, st),
+            false -> (PosRes { ok: false, next: p })
+        }
+    }
+
+    machine commit_pop(s: @[u8], next_p: u64, new_d: u64, st: @mutable SkipStack) -> PosRes
+    requires next_p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        st.depth = new_d;
+        transition new_d == 0 {
+            true -> (PosRes { ok: true, next: next_p }),
+            false -> scan(s, next_p, st)
+        }
+    }
+}
+
+// Parse a single program object `{ ... }`, extracting `ipc_channels` (default 4)
+// and `cpu_budget_us` (default 0) with strict integer range checks.
+machine parse_program_object(s: @[u8], pos: u64) -> ProgEntry
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p),
+        false -> (ProgEntry { err: ERR_JSON, channels: 0, cpu: 0, next: p })
+    }
+
+    machine chk_open(s: @[u8], p: u64) -> ProgEntry
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> start_fields(s, skip_ws(s, p + 1)),
+            false -> (ProgEntry { err: ERR_JSON, channels: 0, cpu: 0, next: p })
+        }
+    }
+
+    machine start_fields(s: @[u8], p: u64) -> ProgEntry
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p),
+            false -> (ProgEntry { err: ERR_JSON, channels: 0, cpu: 0, next: p })
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64) -> ProgEntry
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> (ProgEntry { err: ERR_OK, channels: 4, cpu: 0, next: p + 1 }),
+            false -> read_field(s, p, 4, 0)
+        }
+    }
+
+    machine read_field(s: @[u8], p: u64, chan: u64, cpu: u64) -> ProgEntry
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let kr: StrSpan = parse_string(s, p);
+        transition kr.ok {
+            true -> check_colon(s, kr.start, kr.end, skip_ws(s, kr.next), chan, cpu),
+            false -> (ProgEntry { err: ERR_JSON, channels: 0, cpu: 0, next: kr.next })
+        }
+    }
+
+    machine check_colon(s: @[u8], ks: u64, ke: u64, p: u64, chan: u64, cpu: u64) -> ProgEntry
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> verify_colon(s, ks, ke, p, chan, cpu),
+            false -> (ProgEntry { err: ERR_JSON, channels: 0, cpu: 0, next: p })
+        }
+    }
+
+    machine verify_colon(s: @[u8], ks: u64, ke: u64, p: u64, chan: u64, cpu: u64) -> ProgEntry
+    requires ks <= ke && ke <= s.length && p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, chan, cpu),
+            false -> (ProgEntry { err: ERR_JSON, channels: 0, cpu: 0, next: p })
+        }
+    }
+
+    machine read_val(s: @[u8], ks: u64, ke: u64, p: u64, chan: u64, cpu: u64) -> ProgEntry
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let is_ipc: bool = slice_eq(@s[ks..ke], "ipc_channels");
+        let is_cpu: bool = slice_eq(@s[ks..ke], "cpu_budget_us");
+        transition {
+            is_ipc -> read_ipc(s, p, cpu),
+            is_cpu -> read_cpu(s, p, chan),
+            _ -> skip_other(s, p, chan, cpu)
+        }
+    }
+
+    machine read_ipc(s: @[u8], p: u64, cpu: u64) -> ProgEntry
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ir: IntRes = parse_strict_int(s, p, MAX_IPC_CHANNELS);
+        transition ir.ok {
+            true -> after_val(s, skip_ws(s, ir.next), ir.val, cpu),
+            false -> (ProgEntry { err: ERR_IPC_RANGE, channels: 0, cpu: 0, next: ir.next })
+        }
+    }
+
+    machine read_cpu(s: @[u8], p: u64, chan: u64) -> ProgEntry
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ir: IntRes = parse_strict_int(s, p, MAX_CPU_BUDGET_US);
+        transition ir.ok {
+            true -> after_val(s, skip_ws(s, ir.next), chan, ir.val),
+            false -> (ProgEntry { err: ERR_CPU_RANGE, channels: 0, cpu: 0, next: ir.next })
+        }
+    }
+
+    machine skip_other(s: @[u8], p: u64, chan: u64, cpu: u64) -> ProgEntry
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let vr: PosRes = skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_val(s, skip_ws(s, vr.next), chan, cpu),
+            false -> (ProgEntry { err: ERR_JSON, channels: 0, cpu: 0, next: vr.next })
+        }
+    }
+
+    machine after_val(s: @[u8], p: u64, chan: u64, cpu: u64) -> ProgEntry
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_or_end(s, p, chan, cpu),
+            false -> (ProgEntry { err: ERR_JSON, channels: 0, cpu: 0, next: p })
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, chan: u64, cpu: u64) -> ProgEntry
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> (ProgEntry { err: ERR_OK, channels: chan, cpu: cpu, next: p + 1 }),
+            c == 44 -> read_field(s, p + 1, chan, cpu),
+            _ -> (ProgEntry { err: ERR_JSON, channels: 0, cpu: 0, next: p })
+        }
+    }
+}
+
+machine parse_launches_array(s: @[u8], pos: u64, sp: @mutable StartupParse) -> PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, sp),
+        false -> fail_arr(sp, ERR_JSON, p)
+    }
+
+    machine fail_arr(sp: @mutable StartupParse, code: u64, next: u64) -> PosRes
+    ensures result.next == next {
+        sp.err = code;
+        PosRes { ok: false, next: next }
+    }
+
+    machine chk_open(s: @[u8], p: u64, sp: @mutable StartupParse) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> start_elems(s, skip_ws(s, p + 1), sp),
+            false -> fail_arr(sp, ERR_JSON, p)
+        }
+    }
+
+    machine start_elems(s: @[u8], p: u64, sp: @mutable StartupParse) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, sp),
+            false -> fail_arr(sp, ERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, sp: @mutable StartupParse) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 93 {
+            true -> (PosRes { ok: true, next: p + 1 }),
+            false -> read_elem(s, p, sp)
+        }
+    }
+
+    machine read_elem(s: @[u8], p: u64, sp: @mutable StartupParse) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let pe: ProgEntry = parse_program_object(s, p);
+        transition pe.err == ERR_OK {
+            true -> store_elem(s, pe, sp),
+            false -> fail_arr(sp, pe.err, pe.next)
+        }
+    }
+
+    machine store_elem(s: @[u8], pe: ProgEntry, sp: @mutable StartupParse) -> PosRes
+    requires pe.next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let lc: u64 = sp.launches_count;
+        transition lc < 32 {
+            true -> put_slot(s, pe, lc, sp),
+            false -> mark_ovf_and_cont(s, pe.next, sp)
+        }
+    }
+
+    machine put_slot(s: @[u8], pe: ProgEntry, lc: u64, sp: @mutable StartupParse) -> PosRes
+    requires lc < 32 && pe.next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        sp.launches_chan[lc] = pe.channels;
+        sp.launches_cpu[lc] = pe.cpu;
+        sp.launches_count = lc + 1;
+        after_elem(s, skip_ws(s, pe.next), sp)
+    }
+
+    machine mark_ovf_and_cont(s: @[u8], p: u64, sp: @mutable StartupParse) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        sp.launches_overflow = true;
+        after_elem(s, skip_ws(s, p), sp)
+    }
+
+    machine after_elem(s: @[u8], p: u64, sp: @mutable StartupParse) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_or_end(s, p, sp),
+            false -> fail_arr(sp, ERR_JSON, p)
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, sp: @mutable StartupParse) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> (PosRes { ok: true, next: p + 1 }),
+            c == 44 -> read_elem(s, p + 1, sp),
+            _ -> fail_arr(sp, ERR_JSON, p)
+        }
+    }
+}
+
+machine parse_startup_object(s: @[u8], pos: u64) -> StartupParse
+reaches none
+requires pos <= s.length
+terminates? {
+    mutable sp: StartupParse;
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> run_obj(s, p, @mutable sp),
+        false -> fail_ret(ERR_JSON)
+    }
+
+    machine fail_ret(code: u64) -> StartupParse {
+        mutable out: StartupParse;
+        out.err = code;
+        out
+    }
+
+    machine run_obj(s: @[u8], p: u64, sp: @mutable StartupParse) -> StartupParse
+    requires p < s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> finish_obj(s, skip_ws(s, p + 1), sp),
+            false -> fail_ret(ERR_JSON)
+        }
+    }
+
+    machine finish_obj(s: @[u8], p: u64, sp: @mutable StartupParse) -> StartupParse
+    requires p <= s.length
+    terminates? {
+        parse_fields_start(s, p, sp);
+        sp
+    }
+
+    machine parse_fields_start(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, sp),
+            false -> set_err(sp, ERR_JSON)
+        }
+    }
+
+    machine set_err(sp: @mutable StartupParse, code: u64) {
+        sp.err = code;
+    }
+
+    machine chk_empty(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> set_next(sp, p + 1),
+            false -> read_field(s, p, sp)
+        }
+    }
+
+    machine set_next(sp: @mutable StartupParse, next: u64) {
+        sp.next = next;
+    }
+
+    machine read_field(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p <= s.length
+    terminates? {
+        let kr: StrSpan = parse_string(s, p);
+        transition kr.ok {
+            true -> chk_colon_p(s, kr.start, kr.end, skip_ws(s, kr.next), sp),
+            false -> set_err(sp, ERR_JSON)
+        }
+    }
+
+    machine chk_colon_p(s: @[u8], ks: u64, ke: u64, p: u64, sp: @mutable StartupParse)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> verify_colon(s, ks, ke, p, sp),
+            false -> set_err(sp, ERR_JSON)
+        }
+    }
+
+    machine verify_colon(s: @[u8], ks: u64, ke: u64, p: u64, sp: @mutable StartupParse)
+    requires ks <= ke && ke <= s.length && p < s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, sp),
+            false -> set_err(sp, ERR_JSON)
+        }
+    }
+
+    machine read_val(s: @[u8], ks: u64, ke: u64, p: u64, sp: @mutable StartupParse)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let is_init: bool = slice_eq(@s[ks..ke], "initial");
+        let is_ls: bool = slice_eq(@s[ks..ke], "launches");
+        let is_l: bool = slice_eq(@s[ks..ke], "launch");
+        let is_dyn: bool = slice_eq(@s[ks..ke], "dynamic_tasks");
+        transition {
+            is_init -> handle_initial(s, p, sp),
+            is_ls -> handle_launches(s, p, sp),
+            is_l -> handle_launch(s, p, sp),
+            is_dyn -> handle_dynamic(s, p, sp),
+            _ -> skip_other(s, p, sp)
+        }
+    }
+
+    machine handle_initial(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p <= s.length
+    terminates? {
+        let pe: ProgEntry = parse_program_object(s, p);
+        transition pe.err == ERR_OK {
+            true -> store_initial(s, pe, sp),
+            false -> set_err(sp, pe.err)
+        }
+    }
+
+    machine store_initial(s: @[u8], pe: ProgEntry, sp: @mutable StartupParse)
+    requires pe.next <= s.length
+    terminates? {
+        sp.has_initial = true;
+        sp.initial_chan = pe.channels;
+        sp.initial_cpu = pe.cpu;
+        after_val(s, skip_ws(s, pe.next), sp);
+    }
+
+    machine handle_launches(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p <= s.length
+    terminates? {
+        sp.has_launches = true;
+        sp.launches_count = 0;
+        sp.launches_overflow = false;
+        let ar: PosRes = parse_launches_array(s, p, sp);
+        transition ar.ok {
+            true -> after_val(s, skip_ws(s, ar.next), sp),
+            false -> {}
+        }
+    }
+
+    machine handle_launch(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p <= s.length
+    terminates? {
+        let vp: u64 = skip_ws(s, p);
+        let nr: PosRes = starts_lit(s, vp, "null");
+        transition nr.ok {
+            true -> after_val(s, skip_ws(s, nr.next), sp),
+            false -> parse_launch_obj(s, vp, sp)
+        }
+    }
+
+    machine parse_launch_obj(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p <= s.length
+    terminates? {
+        let pe: ProgEntry = parse_program_object(s, p);
+        transition pe.err == ERR_OK {
+            true -> store_launch(s, pe, sp),
+            false -> set_err(sp, pe.err)
+        }
+    }
+
+    machine store_launch(s: @[u8], pe: ProgEntry, sp: @mutable StartupParse)
+    requires pe.next <= s.length
+    terminates? {
+        sp.has_launch = true;
+        sp.launch_chan = pe.channels;
+        sp.launch_cpu = pe.cpu;
+        after_val(s, skip_ws(s, pe.next), sp);
+    }
+
+    machine handle_dynamic(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p <= s.length
+    terminates? {
+        let ir: IntRes = parse_strict_int(s, p, MAX_DYNAMIC);
+        transition ir.ok {
+            true -> store_dynamic(s, ir.val, ir.next, sp),
+            false -> set_err(sp, ERR_DYNAMIC)
+        }
+    }
+
+    machine store_dynamic(s: @[u8], val: u64, next: u64, sp: @mutable StartupParse)
+    requires next <= s.length
+    terminates? {
+        sp.dynamic_tasks = val;
+        after_val(s, skip_ws(s, next), sp);
+    }
+
+    machine skip_other(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p <= s.length
+    terminates? {
+        let vr: PosRes = skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_val(s, skip_ws(s, vr.next), sp),
+            false -> set_err(sp, ERR_JSON)
+        }
+    }
+
+    machine after_val(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_or_end(s, p, sp),
+            false -> set_err(sp, ERR_JSON)
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, sp: @mutable StartupParse)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> set_next(sp, p + 1),
+            c == 44 -> read_field(s, p + 1, sp),
+            _ -> set_err(sp, ERR_JSON)
+        }
+    }
+}
+
+// Find `"startup"` inside a top-level profile object; if absent, returns `ok = false`.
+machine find_startup_field(s: @[u8]) -> PosRes
+reaches none
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = skip_ws(s, 0);
+    transition p < s.length {
+        true -> chk_open(s, p),
+        false -> (PosRes { ok: false, next: 0 })
+    }
+    machine chk_open(s: @[u8], p: u64) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> start(s, skip_ws(s, p + 1)),
+            false -> (PosRes { ok: false, next: 0 })
+        }
+    }
+    machine start(s: @[u8], p: u64) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p),
+            false -> (PosRes { ok: false, next: 0 })
+        }
+    }
+    machine chk_empty(s: @[u8], p: u64) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> (PosRes { ok: false, next: 0 }),
+            false -> read_f(s, p)
+        }
+    }
+    machine read_f(s: @[u8], p: u64) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let kr: StrSpan = parse_string(s, p);
+        transition kr.ok {
+            true -> chk_c(s, kr.start, kr.end, skip_ws(s, kr.next)),
+            false -> (PosRes { ok: false, next: 0 })
+        }
+    }
+    machine chk_c(s: @[u8], ks: u64, ke: u64, p: u64) -> PosRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_c(s, ks, ke, p),
+            false -> (PosRes { ok: false, next: 0 })
+        }
+    }
+    machine ver_c(s: @[u8], ks: u64, ke: u64, p: u64) -> PosRes
+    requires ks <= ke && ke <= s.length && p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> chk_key(s, ks, ke, p + 1),
+            false -> (PosRes { ok: false, next: 0 })
+        }
+    }
+    machine chk_key(s: @[u8], ks: u64, ke: u64, p: u64) -> PosRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let is_st: bool = slice_eq(@s[ks..ke], "startup");
+        transition is_st {
+            true -> (PosRes { ok: true, next: p }),
+            false -> skip_v(s, p)
+        }
+    }
+    machine skip_v(s: @[u8], p: u64) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let vr: PosRes = skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_v(s, skip_ws(s, vr.next)),
+            false -> (PosRes { ok: false, next: 0 })
+        }
+    }
+    machine after_v(s: @[u8], p: u64) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_v(s, p),
+            false -> (PosRes { ok: false, next: 0 })
+        }
+    }
+    machine sep_v(s: @[u8], p: u64) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 44 {
+            true -> read_f(s, p + 1),
+            false -> (PosRes { ok: false, next: 0 })
+        }
+    }
+}
+
+public machine validate_json(s: @[u8]) -> BudgetResult
+reaches none
+terminates? {
+    let found: PosRes = find_startup_field(s);
+    let sp: StartupParse = parse_selected(s, found);
+    evaluate(@sp)
+
+    machine parse_selected(s: @[u8], found: PosRes) -> StartupParse
+    requires found.next <= s.length
+    terminates? {
+        transition found.ok {
+            true -> parse_startup_object(s, found.next),
+            false -> parse_startup_object(s, 0)
+        }
+    }
+
+    machine fail_res(code: u64) -> BudgetResult {
+        mutable r: BudgetResult;
+        r.err = code;
+        r
+    }
+
+    machine evaluate(sp: @StartupParse) -> BudgetResult
+    terminates? {
+        transition {
+            sp.err != ERR_OK -> fail_res(sp.err),
+            !sp.has_initial -> fail_res(ERR_JSON),
+            sp.has_launches && sp.launches_overflow -> fail_res(ERR_ACCOUNTS),
+            _ -> assemble(sp)
+        }
+    }
+
+    machine assemble(sp: @StartupParse) -> BudgetResult
+    terminates? {
+        let launch_cnt: u64 = pick_launch_cnt(sp);
+        let dyn_cnt: u64 = sp.dynamic_tasks;
+        transition launch_cnt <= MAX_ACCOUNTS && dyn_cnt <= MAX_DYNAMIC && 1 + launch_cnt <= MAX_ACCOUNTS - dyn_cnt {
+            true -> build_arrays(sp, launch_cnt, dyn_cnt),
+            false -> fail_res(ERR_ACCOUNTS)
+        }
+    }
+
+    machine pick_launch_cnt(sp: @StartupParse) -> u64 {
+        transition {
+            sp.has_launches -> sp.launches_count,
+            sp.has_launch -> 1,
+            _ -> 0
+        }
+    }
+
+    machine build_arrays(sp: @StartupParse, launch_cnt: u64, dyn_cnt: u64) -> BudgetResult
+    requires launch_cnt <= MAX_ACCOUNTS && dyn_cnt <= MAX_DYNAMIC && 1 + launch_cnt + dyn_cnt <= MAX_ACCOUNTS
+    terminates? {
+        mutable out: BudgetResult;
+        out.err = ERR_OK;
+        out.channels[0] = sp.initial_chan;
+        out.cpu[0] = sp.initial_cpu;
+        let sum0: u64 = sp.initial_chan;
+        let sum1: u64 = copy_launches(sp, launch_cnt, 0, sum0, @mutable out);
+        zero_dynamic(1 + launch_cnt, dyn_cnt, @mutable out);
+        out.count = 1 + launch_cnt + dyn_cnt;
+        transition sum1 <= MAX_IPC_POOL {
+            true -> out,
+            false -> fail_res(ERR_IPC_POOL)
+        }
+    }
+
+    machine copy_launches(sp: @StartupParse, launch_cnt: u64, i: u64, acc: u64, out: @mutable BudgetResult) -> u64
+    requires launch_cnt <= MAX_ACCOUNTS && 1 + launch_cnt <= MAX_ACCOUNTS && i <= launch_cnt
+    terminates? {
+        transition i < launch_cnt {
+            true -> copy_one(sp, launch_cnt, i, acc, out),
+            false -> acc
+        }
+    }
+
+    machine copy_one(sp: @StartupParse, launch_cnt: u64, i: u64, acc: u64, out: @mutable BudgetResult) -> u64
+    requires launch_cnt <= MAX_ACCOUNTS && 1 + launch_cnt <= MAX_ACCOUNTS && i < launch_cnt
+    terminates? {
+        let ch: u64 = get_lchan(sp, i);
+        let cp: u64 = get_lcpu(sp, i);
+        out.channels[1 + i] = ch;
+        out.cpu[1 + i] = cp;
+        let next_acc: u64 = add_capped(acc, ch);
+        copy_launches(sp, launch_cnt, i + 1, next_acc, out)
+    }
+
+    machine get_lchan(sp: @StartupParse, i: u64) -> u64
+    requires i < MAX_ACCOUNTS {
+        transition sp.has_launches {
+            true -> sp.launches_chan[i],
+            false -> sp.launch_chan
+        }
+    }
+
+    machine get_lcpu(sp: @StartupParse, i: u64) -> u64
+    requires i < MAX_ACCOUNTS {
+        transition sp.has_launches {
+            true -> sp.launches_cpu[i],
+            false -> sp.launch_cpu
+        }
+    }
+
+    machine add_capped(a: u64, b: u64) -> u64 {
+        transition a <= 1000000 && b <= 1000000 {
+            true -> (a + b),
+            false -> 1000001
+        }
+    }
+
+    machine zero_dynamic(base: u64, rem: u64, out: @mutable BudgetResult)
+    requires base <= MAX_ACCOUNTS && rem <= MAX_ACCOUNTS - base
+    terminates? {
+        transition rem > 0 && base < MAX_ACCOUNTS {
+            true -> zero_one(base, rem, out),
+            false -> {}
+        }
+    }
+
+    machine zero_one(base: u64, rem: u64, out: @mutable BudgetResult)
+    requires base < MAX_ACCOUNTS && rem > 0 && rem <= MAX_ACCOUNTS - base
+    terminates? {
+        out.channels[base] = 0;
+        out.cpu[base] = 0;
+        zero_dynamic(base + 1, rem - 1, out);
+    }
+}
+
+public machine err_message(code: u64) -> @[u8]
+reaches none {
+    transition code {
+        2 -> "dynamic_tasks must be an integer in 0..30",
+        3 -> "resource budgets require 1..31 boot/launch accounts",
+        4 -> "ipc_channels must be an integer between 0 and 252",
+        5 -> "IPC channel reservations exceed the 256-channel backing pool",
+        6 -> "cpu_budget_us must be an integer between 0 and 100000",
+        _ -> "invalid startup resource budget JSON"
+    }
+}
+
+// --- Self-tests (ports all 6 unit tests from resource_budgets_test.py) ---
+
+public machine self_test() -> bool
+reaches none
+terminates? {
+    let ok1: bool = test_nine_accounts();
+    let ok2: bool = test_dynamic_accounts();
+    let ok3: bool = test_cpu_ceilings();
+    let ok4: bool = test_defaults_and_eight();
+    let ok5: bool = test_zero_and_full_pool();
+    let ok6: bool = test_invalid_and_overcommit();
+    ok1 && ok2 && ok3 && ok4 && ok5 && ok6
+
+    // 1. test_nine_accounts_fit_with_explicit_backing
+    machine test_nine_accounts() -> bool
+    terminates? {
+        let r: BudgetResult = validate_json("{\"initial\": {}, \"launches\": [{}, {}, {\"ipc_channels\": 20}, {\"ipc_channels\": 0}], \"dynamic_tasks\": 4}");
+        r.err == ERR_OK && r.count == 9
+            && r.channels[0] == 4 && r.channels[1] == 4 && r.channels[2] == 4
+            && r.channels[3] == 20 && r.channels[4] == 0
+            && r.channels[5] == 0 && r.channels[8] == 0
+    }
+
+    // 2. test_dynamic_accounts_have_no_unfunded_channel_capacity
+    machine test_dynamic_accounts() -> bool
+    terminates? {
+        let r: BudgetResult = validate_json("{\"initial\": {}, \"launches\": [{}], \"dynamic_tasks\": 6}");
+        let b0: BudgetResult = validate_json("{\"initial\": {}, \"launches\": [{}], \"dynamic_tasks\": -1}");
+        let b1: BudgetResult = validate_json("{\"initial\": {}, \"launches\": [{}], \"dynamic_tasks\": 30}");
+        let b2: BudgetResult = validate_json("{\"initial\": {}, \"launches\": [{}], \"dynamic_tasks\": true}");
+        let b3: BudgetResult = validate_json("{\"initial\": {}, \"launches\": [{}], \"dynamic_tasks\": \"2\"}");
+        r.err == ERR_OK && r.count == 8
+            && r.channels[0] == 4 && r.channels[1] == 4 && r.channels[2] == 0 && r.channels[7] == 0
+            && r.cpu[0] == 0 && r.cpu[7] == 0
+            && b0.err == ERR_DYNAMIC && b1.err == ERR_ACCOUNTS && b2.err == ERR_DYNAMIC && b3.err == ERR_DYNAMIC
+    }
+
+    // 3. test_cpu_inheritance_and_ceiling_values
+    machine test_cpu_ceilings() -> bool
+    terminates? {
+        let r0: BudgetResult = validate_json("{\"initial\": {}, \"launches\": [{}, {}]}");
+        let r1: BudgetResult = validate_json("{\"initial\": {\"cpu_budget_us\": 20000}, \"launch\": {\"cpu_budget_us\": 100000}}");
+        let b0: BudgetResult = validate_json("{\"initial\": {\"cpu_budget_us\": -1}}");
+        let b1: BudgetResult = validate_json("{\"initial\": {\"cpu_budget_us\": 100001}}");
+        let b2: BudgetResult = validate_json("{\"initial\": {\"cpu_budget_us\": true}}");
+        let b3: BudgetResult = validate_json("{\"initial\": {\"cpu_budget_us\": \"20000\"}}");
+        let b4: BudgetResult = validate_json("{\"initial\": {\"cpu_budget_us\": 0.5}}");
+        let b5: BudgetResult = validate_json("{\"initial\": {\"cpu_budget_us\": null}}");
+        r0.err == ERR_OK && r0.count == 3 && r0.cpu[0] == 0 && r0.cpu[2] == 0
+            && r1.err == ERR_OK && r1.count == 2 && r1.cpu[0] == 20000 && r1.cpu[1] == 100000
+            && b0.err == ERR_CPU_RANGE && b1.err == ERR_CPU_RANGE && b2.err == ERR_CPU_RANGE
+            && b3.err == ERR_CPU_RANGE && b4.err == ERR_CPU_RANGE && b5.err == ERR_CPU_RANGE
+    }
+
+    // 4. test_defaults_are_stable_and_eight_full_reservations_fit
+    machine test_defaults_and_eight() -> bool
+    terminates? {
+        let r0: BudgetResult = validate_json("{\"initial\": {}}");
+        let r1: BudgetResult = validate_json("{\"initial\": {}, \"launches\": [{},{},{},{},{},{},{}]}");
+        r0.err == ERR_OK && r0.count == 1 && r0.channels[0] == 4
+            && r1.err == ERR_OK && r1.count == 8 && r1.channels[0] == 4 && r1.channels[7] == 4
+    }
+
+    // 5. test_explicit_zero_and_full_pool
+    machine test_zero_and_full_pool() -> bool
+    terminates? {
+        let r0: BudgetResult = validate_json("{\"initial\": {\"ipc_channels\": 252}, \"launches\": [{}]}");
+        let r1: BudgetResult = validate_json("{\"initial\": {\"ipc_channels\": 0}, \"launch\": {\"ipc_channels\": 8}}");
+        let r2: BudgetResult = validate_json("{\"initial\": {\"ipc_channels\": 8}, \"launches\": [{\"ipc_channels\": 8}, {}, {}, {}, {}]}");
+        r0.err == ERR_OK && r0.count == 2 && r0.channels[0] == 252 && r0.channels[1] == 4
+            && r1.err == ERR_OK && r1.count == 2 && r1.channels[0] == 0 && r1.channels[1] == 8
+            && r2.err == ERR_OK && r2.count == 6 && r2.channels[0] == 8 && r2.channels[1] == 8 && r2.channels[5] == 4
+    }
+
+    // 6. test_invalid_values_and_overcommit
+    machine test_invalid_and_overcommit() -> bool
+    terminates? {
+        let b0: BudgetResult = validate_json("{\"initial\": {\"ipc_channels\": -1}}");
+        let b1: BudgetResult = validate_json("{\"initial\": {\"ipc_channels\": 253}}");
+        let b2: BudgetResult = validate_json("{\"initial\": {\"ipc_channels\": true}}");
+        let b3: BudgetResult = validate_json("{\"initial\": {\"ipc_channels\": \"4\"}}");
+        let b4: BudgetResult = validate_json("{\"initial\": {\"ipc_channels\": 1.5}}");
+        let b5: BudgetResult = validate_json("{\"initial\": {\"ipc_channels\": null}}");
+        let b6: BudgetResult = validate_json("{\"initial\": {\"ipc_channels\": 252}, \"launch\": {\"ipc_channels\": 5}}");
+        let b7: BudgetResult = validate_json("{\"initial\": {}, \"launches\": [{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}]}");
+        b0.err == ERR_IPC_RANGE && b1.err == ERR_IPC_RANGE && b2.err == ERR_IPC_RANGE
+            && b3.err == ERR_IPC_RANGE && b4.err == ERR_IPC_RANGE && b5.err == ERR_IPC_RANGE
+            && b6.err == ERR_IPC_POOL && b7.err == ERR_ACCOUNTS
+    }
+}
