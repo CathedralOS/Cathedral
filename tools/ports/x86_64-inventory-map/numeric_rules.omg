@@ -1,0 +1,852 @@
+// Pure-Omega inventory mapping rules for:
+//   mode 4 = addresses    (tools/ports/x86_64-addresses/map_inventory.py)
+//   mode 5 = page-entries (tools/ports/x86_64-page-entries/map_inventory.py)
+//   mode 6 = pages        (tools/ports/x86_64-pages/map_inventory.py)
+
+use text_io.omg as tio;
+use inventory_json.omg as ijson;
+
+machine is_addr_omitted(name: @[u8]) -> bool reaches none terminates? {
+    |tio|::slice_eq(name, "fmt")
+        || |tio|::slice_eq(name, "Output")
+        || |tio|::slice_eq(name, "any")
+        || |tio|::slice_eq(name, "tests")
+        || |tio|::slice_eq(name, "proofs")
+        || |tio|::slice_eq(name, "from_ptr")
+        || |tio|::slice_eq(name, "as_ptr")
+        || |tio|::slice_eq(name, "as_mut_ptr")
+        || |tio|::slice_eq(name, "test_from_ptr_array")
+        || |tio|::slice_eq(name, "new_unsafe")
+        || |tio|::slice_eq(name, "zero")
+        || |tio|::slice_eq(name, "as_u64")
+        || |tio|::slice_eq(name, "is_null")
+}
+
+machine is_addr_wrapper(name: @[u8]) -> bool reaches none terminates? {
+    |tio|::slice_eq(name, "VirtAddr")
+        || |tio|::slice_eq(name, "PhysAddr")
+        || |tio|::slice_eq(name, "VirtAddrNotValid")
+        || |tio|::slice_eq(name, "PhysAddrNotValid")
+}
+
+machine is_page_idx_name(name: @[u8]) -> bool reaches none terminates? {
+    |tio|::slice_eq(name, "p1_index")
+        || |tio|::slice_eq(name, "p2_index")
+        || |tio|::slice_eq(name, "p3_index")
+        || |tio|::slice_eq(name, "p4_index")
+        || |tio|::slice_eq(name, "page_table_index")
+}
+
+machine is_addr_step(name: @[u8]) -> bool reaches none terminates? {
+    |tio|::slice_eq(name, "forward_checked_impl")
+        || |tio|::slice_eq(name, "forward_checked_u64")
+        || |tio|::slice_eq(name, "backward_checked_u64")
+        || |tio|::slice_eq(name, "forward_checked")
+        || |tio|::slice_eq(name, "backward_checked")
+}
+
+machine emit_addresses_sym(
+    out: @mutable |tio|::TextBuf,
+    first: bool,
+    src: @[u8],
+    sym: |ijson|::SymFields,
+    kp: |ijson|::KeyParts
+) -> bool
+requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+reaches none
+terminates? {
+    let name: @[u8] = src[kp.name_start..kp.name_end];
+    let number: u64 = kp.num;
+    let source_p: @[u8] = "source/platform/libraries/x86_64/addresses.omg";
+    let fixture_p: @[u8] = "tools/ports/x86_64-addresses/main.omg";
+    let extra_p: @[u8] = "tools/ports/x86_64-addresses/extras.omg";
+    |ijson|::emit_sym_head(out, first, src, sym.key, sym.anchor);
+    transition is_addr_omitted(name) {
+        true -> emit_omitted(out, src, sym),
+        false -> check_kani(out, src, kp, number, source_p, fixture_p, extra_p)
+    }
+    machine emit_omitted(out: @mutable |tio|::TextBuf, src: @[u8], sym: |ijson|::SymFields) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(
+            out,
+            "omitted",
+            "Rust formatting/trait/newtype/proof-runner plumbing is not reproduced; numeric identity/zero/null are ordinary u64 values. Pointer conversions and unchecked construction are deliberately absent."
+        );
+        |ijson|::emit_sym_targets_raw(out, src, sym.targets);
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+    machine check_kani(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, number: u64, source_p: @[u8], fixture_p: @[u8], extra_p: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        transition number >= 1036 {
+            true -> emit_kani(out, extra_p),
+            false -> check_tests(out, src, kp, number, source_p, fixture_p, extra_p)
+        }
+    }
+    machine emit_kani(out: @mutable |tio|::TextBuf, extra_p: @[u8]) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(
+            out,
+            "omitted",
+            "Kani universal proof machinery is not translated or claimed. Its six semantic relations have finite Omega boundary instances in extras.omg; these are tests, not replacement proofs."
+        );
+        |ijson|::emit_sym_target1(out, extra_p, "machine relations(");
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+    machine check_tests(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, number: u64, source_p: @[u8], fixture_p: @[u8], extra_p: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        transition number >= 777 {
+            true -> emit_test(out, src, kp, fixture_p, extra_p),
+            false -> check_space_const(out, src, kp, number, source_p)
+        }
+    }
+    machine emit_test(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, fixture_p: @[u8], extra_p: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        let is_ovf: bool = |tio|::slice_eq(name, "virtaddr_step_overflowing");
+        |ijson|::emit_sym_disp_reason(
+            out,
+            "translated",
+            "Pinned test expectations translated to deterministic Omega body checks; panic cases become Rejected. See generated vectors for the individual inputs and outputs."
+        );
+        |ijson|::emit_sym_target1(
+            out,
+            match is_ovf { true -> "tools/ports/x86_64-addresses/extras.omg", false -> "tools/ports/x86_64-addresses/main.omg" },
+            match is_ovf { true -> "pub machine run(", false -> "machine test_result(" }
+        );
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+    machine check_space_const(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, number: u64, source_p: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        transition |tio|::slice_eq(name, "ADDRESS_SPACE_SIZE") {
+            true -> emit_space_const(out, source_p),
+            false -> check_wrapper(out, src, kp, number, source_p)
+        }
+    }
+    machine emit_space_const(out: @mutable |tio|::TextBuf, source_p: @[u8]) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(
+            out,
+            "translated",
+            "Dense canonical ordinal maximum is one less than upstream ADDRESS_SPACE_SIZE; step bounds preserve the same 48-bit envelope."
+        );
+        |ijson|::emit_sym_target1(out, source_p, "pub const VIRTUAL_DENSE_MAX:");
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+    machine check_wrapper(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, number: u64, source_p: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        transition is_addr_wrapper(name) {
+            true -> emit_wrapper(out, source_p),
+            false -> emit_helper(out, src, kp, number, source_p)
+        }
+    }
+    machine emit_wrapper(out: @mutable |tio|::TextBuf, source_p: @[u8]) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(
+            out,
+            "translated",
+            "Explicit u64 numeric inputs and case-bearing results replace Rust nominal address wrappers; every address-specific helper validates inputs. Rejection leaves the original input with its caller instead of duplicating it in an error wrapper."
+        );
+        |ijson|::emit_sym_target1(out, source_p, "pub data NumberResult");
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+    machine emit_helper(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, number: u64, source_p: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        let physical: bool = number >= 539 && number < 750;
+        let anchor: @[u8] = addr_helper_anchor(name, number, physical);
+        transition anchor.length > 0 {
+            true -> finish_helper(out, source_p, anchor),
+            false -> false
+        }
+    }
+    machine finish_helper(out: @mutable |tio|::TextBuf, source_p: @[u8], anchor: @[u8]) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(
+            out,
+            "translated",
+            "Checked numeric helper preserves pure behavior; errors become an explicit Rejected case, with no raw pointer or address authority."
+        );
+        |ijson|::emit_sym_target1(out, source_p, anchor);
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+}
+
+machine addr_helper_anchor(name: @[u8], number: u64, physical: bool) -> @[u8]
+reaches none
+terminates? {
+    transition |tio|::slice_eq(name, "new") || |tio|::slice_eq(name, "try_new") {
+        true -> match physical { true -> "machine physical_check(", false -> "machine virtual_check(" },
+        false -> c_trunc(name, number, physical)
+    }
+    machine c_trunc(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "new_truncate") {
+            true -> match physical { true -> "machine physical_truncate(", false -> "machine virtual_truncate(" },
+            false -> c_align(name, number, physical)
+        }
+    }
+    machine c_align(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "align_up") || |tio|::slice_eq(name, "align_down") || |tio|::slice_eq(name, "align_down_u64") {
+            true -> align_name(name, number, physical),
+            false -> c_is_aligned(name, number, physical)
+        }
+    }
+    machine align_name(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition number >= 750 {
+            true -> align_free(name),
+            false -> match physical { true -> "machine physical_align(", false -> "machine virtual_align(" }
+        }
+    }
+    machine align_free(name: @[u8]) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "align_up") {
+            true -> "machine align_up(",
+            false -> match |tio|::slice_eq(name, "align_down") { true -> "machine align_down(", false -> "machine align_down_u64(" }
+        }
+    }
+    machine c_is_aligned(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "is_aligned") || |tio|::slice_eq(name, "is_aligned_u64") {
+            true -> match physical { true -> "machine physical_is_aligned(", false -> "machine virtual_is_aligned(" },
+            false -> c_idx(name, number, physical)
+        }
+    }
+    machine c_idx(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition is_page_idx_name(name) {
+            true -> "machine page_index(",
+            false -> c_off(name, number, physical)
+        }
+    }
+    machine c_off(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "page_offset") {
+            true -> "machine page_offset(",
+            false -> c_steps(name, number, physical)
+        }
+    }
+    machine c_steps(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition |ijson|::span_starts_with(name, 0, name.length, "steps_between") {
+            true -> "machine virtual_steps_between(",
+            false -> c_step(name, number, physical)
+        }
+    }
+    machine c_step(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition is_addr_step(name) {
+            true -> "machine virtual_step(",
+            false -> c_ovf(name, number, physical)
+        }
+    }
+    machine c_ovf(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "forward_overflowing") || |tio|::slice_eq(name, "backward_overflowing") {
+            true -> "machine virtual_step_overflowing(",
+            false -> c_add(name, number, physical)
+        }
+    }
+    machine c_add(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "add") || |tio|::slice_eq(name, "add_assign") {
+            true -> match physical { true -> "machine physical_add(", false -> "machine virtual_add(" },
+            false -> c_sub(name, number, physical)
+        }
+    }
+    machine c_sub(name: @[u8], number: u64, physical: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "sub") || |tio|::slice_eq(name, "sub_assign") {
+            true -> sub_name(number, physical),
+            false -> ""
+        }
+    }
+    machine sub_name(number: u64, physical: bool) -> @[u8] {
+        transition number == 465 || number == 732 {
+            true -> "machine checked_sub(",
+            false -> match physical { true -> "machine physical_sub(", false -> "machine virtual_sub(" }
+        }
+    }
+}
+
+machine is_pe_omitted(name: @[u8]) -> bool reaches none terminates? {
+    |tio|::slice_eq(name, "fmt")
+        || |tio|::slice_eq(name, "from")
+        || |tio|::slice_eq(name, "into_u64")
+        || |tio|::slice_eq(name, "tests")
+        || |tio|::slice_eq(name, "default")
+}
+
+machine pe_map_anchor(name: @[u8]) -> @[u8] reaches none terminates? {
+    transition |tio|::slice_eq(name, "is_unused") { true -> "public machine is_unused(", false -> c1(name) }
+    machine c1(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "flags") { true -> "public machine flags(", false -> c2(name) } }
+    machine c2(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "addr") { true -> "public machine address(", false -> c3(name) } }
+    machine c3(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "frame") { true -> "public machine frame(", false -> c4(name) } }
+    machine c4(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "set_addr") { true -> "public machine set_address(", false -> c5(name) } }
+    machine c5(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "set_frame") { true -> "public machine set_frame(", false -> c6(name) } }
+    machine c6(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "set_flags") { true -> "public machine set_flags(", false -> c7(name) } }
+    machine c7(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "steps_between") { true -> "public machine index_distance(", false -> c8(name) } }
+    machine c8(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "forward_checked") || |tio|::slice_eq(name, "backward_checked") { true -> "public machine index_step(", false -> c9(name) } }
+    machine c9(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "forward_overflowing") || |tio|::slice_eq(name, "backward_overflowing") { true -> "public machine index_overflowing(", false -> c10(name) } }
+    machine c10(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "next_lower_level") || |tio|::slice_eq(name, "next_higher_level") { true -> "public machine next_level(", false -> c11(name) } }
+    machine c11(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "table_address_space_alignment") || |tio|::slice_eq(name, "entry_address_space_alignment") { true -> "public machine level_alignment(", false -> "" } }
+}
+
+machine emit_page_entries_sym(
+    out: @mutable |tio|::TextBuf,
+    first: bool,
+    src: @[u8],
+    sym: |ijson|::SymFields,
+    kp: |ijson|::KeyParts
+) -> bool
+requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+reaches none
+terminates? {
+    let n: u64 = kp.num;
+    let target: @[u8] = "source/platform/libraries/x86_64/page_entries.omg";
+    let facts: @[u8] = "source/platform/drivers/facts/x86_page_table_entry.omg";
+    let default_reason: @[u8] = "Checked numeric operation over canonical Cathedral PTE schema; no memory access or hardware authority.";
+    |ijson|::emit_sym_head(out, first, src, sym.key, sym.anchor);
+    transition n >= 202 && n <= 312 {
+        true -> emit_no_target(out, "pending", "Detached full-table storage/iteration remains subsequent engineering; existing core page candidate remains canonical."),
+        false -> check_omit(out, src, kp, n, target, facts, default_reason)
+    }
+    machine emit_no_target(out: @mutable |tio|::TextBuf, disp: @[u8], reason: @[u8]) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(out, disp, reason);
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+    machine emit_with_target(out: @mutable |tio|::TextBuf, disp: @[u8], reason: @[u8], dest: @[u8], anchor: @[u8]) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(out, disp, reason);
+        |ijson|::emit_sym_target1(out, dest, anchor);
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+    machine check_omit(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, n: u64, target: @[u8], facts: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        transition is_pe_omitted(name) {
+            true -> emit_no_target(out, "omitted", "Rust nominal/formatting/conversion scaffolding omitted; raw numeric results and explicit constructors preserve the retained operations."),
+            false -> check_enc(out, src, kp, n, target, facts, default_reason)
+        }
+    }
+    machine check_enc(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, n: u64, target: @[u8], facts: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        transition n == 28 || n == 115 {
+            true -> emit_no_target(out, "omitted", "Ambient atomic memory-encryption configuration is outside this explicit default-mask slice; addresses.omg separately supports explicit mask inputs."),
+            false -> check_schema(out, src, kp, n, target, facts, default_reason)
+        }
+    }
+    machine check_schema(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, n: u64, target: @[u8], facts: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        transition |tio|::slice_eq(name, "PageTableEntry") || |tio|::slice_eq(name, "PageTableFlags") {
+            true -> emit_with_target(out, "translated", "Reuses canonical field schema, including software/protection-key fields; no duplicate wrapper or bitflags type.", facts, "public data X86PageTableEntry"),
+            false -> check_upper(out, src, kp, n, target, default_reason)
+        }
+    }
+    machine check_upper(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, n: u64, target: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        transition |ijson|::span_is_upper(src, kp.name_start, kp.name_end) {
+            true -> emit_with_target(out, "translated", "Pinned flag bit is represented in the existing canonical field(s), decoded and encoded without loss; no redundant flag wrapper. Single-bit fixtures cover every position.", target, "public machine decode("),
+            false -> check_frame_err(out, src, kp, n, target, default_reason)
+        }
+    }
+    machine check_frame_err(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, n: u64, target: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        transition |tio|::slice_eq(name, "FrameError") {
+            true -> emit_with_target(out, "translated", default_reason, target, "public data FrameResult {"),
+            false -> check_zero_ctor(out, src, kp, n, target, default_reason)
+        }
+    }
+    machine check_zero_ctor(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, n: u64, target: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        transition (|tio|::slice_eq(name, "new") || |tio|::slice_eq(name, "set_unused")) && n < 100 {
+            true -> emit_with_target(out, "translated", "Zero construction/reset represented by decode(0) and ordinary owned-value replacement; no interior mutable alias.", target, "public machine decode("),
+            false -> check_mask(out, src, kp, n, target, default_reason)
+        }
+    }
+    machine check_mask(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, n: u64, target: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        transition |tio|::slice_eq(name, "physical_address_mask") {
+            true -> emit_with_target(out, "translated", default_reason, target, "public const ADDRESS_MASK:"),
+            false -> check_wrapper(out, src, kp, n, target, default_reason)
+        }
+    }
+    machine check_wrapper(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, n: u64, target: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        let w_anc: @[u8] = match |tio|::slice_eq(name, "PageTableIndex") {
+            true -> "public machine index_checked(",
+            false -> match |tio|::slice_eq(name, "PageOffset") {
+                true -> "public machine offset_checked(",
+                false -> match |tio|::slice_eq(name, "PageTableLevel") || |tio|::slice_eq(name, "One") {
+                    true -> "public machine next_level(",
+                    false -> ""
+                }
+            }
+        };
+        transition w_anc.length > 0 {
+            true -> emit_with_target(out, "translated", "Nominal wrapper/level becomes checked explicit numeric input; no unchecked foreign integer establishes semantic membership.", target, w_anc),
+            false -> check_new_trunc(out, src, kp, n, target, default_reason)
+        }
+    }
+    machine check_new_trunc(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, n: u64, target: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        transition |tio|::slice_eq(name, "new") {
+            true -> emit_with_target(out, "translated", default_reason, target, match n == 328 { true -> "public machine index_checked(", false -> "public machine offset_checked(" }),
+            false -> check_trunc(out, src, kp, n, target, default_reason)
+        }
+    }
+    machine check_trunc(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, n: u64, target: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        transition |tio|::slice_eq(name, "new_truncate") {
+            true -> emit_with_target(out, "translated", default_reason, target, match n == 335 { true -> "public machine index_truncate(", false -> "public machine offset_truncate(" }),
+            false -> check_step_test(out, src, kp, target, default_reason)
+        }
+    }
+    machine check_step_test(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, target: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        transition |tio|::slice_eq(name, "page_table_index_step_overflowing") {
+            true -> emit_with_target(out, "translated", "All four pinned overflowing-step assertions execute against actual Rust and translated Omega bodies, plus extreme-count cases.", "tools/ports/x86_64-page-entries/generate.py", "index_overflowing("),
+            false -> check_map(out, src, kp, target, default_reason)
+        }
+    }
+    machine check_map(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, target: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        let anc: @[u8] = pe_map_anchor(name);
+        transition anc.length > 0 {
+            true -> emit_with_target(out, "translated", default_reason, target, anc),
+            false -> false
+        }
+    }
+}
+
+machine is_pages_omitted(src: @[u8], a: u64, b: u64) -> bool
+requires a <= b && b <= src.length
+reaches none
+terminates? {
+    let name: @[u8] = src[a..b];
+    |ijson|::span_contains(src, a, b, "unchecked")
+        || |tio|::slice_eq(name, "fmt")
+        || |tio|::slice_eq(name, "Output")
+        || |tio|::slice_eq(name, "Item")
+        || |tio|::slice_eq(name, "any")
+        || |tio|::slice_eq(name, "tests")
+        || |tio|::slice_eq(name, "proofs")
+        || |tio|::slice_eq(name, "test_is_hash")
+        || |tio|::slice_eq(name, "test_page_is_hash")
+        || |tio|::slice_eq(name, "PageSize")
+        || |tio|::slice_eq(name, "NotGiantPageSize")
+        || |tio|::slice_eq(name, "DEBUG_STR")
+}
+
+machine is_pages_extra_test(name: @[u8]) -> bool reaches none terminates? {
+    |tio|::slice_eq(name, "test_frame_range_len")
+        || |tio|::slice_eq(name, "test_page_ranges")
+        || |tio|::slice_eq(name, "test_page_range_inclusive_overflow")
+        || |tio|::slice_eq(name, "page_step_overflowing")
+}
+
+machine pages_direct_anchor(name: @[u8]) -> @[u8] reaches none terminates? {
+    transition |tio|::slice_eq(name, "from_start_address") { true -> "machine from_start(", false -> c1(name) }
+    machine c1(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "containing_address") { true -> "machine containing(", false -> c2(name) } }
+    machine c2(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "from_pfn") || |tio|::slice_eq(name, "try_from_pfn") { true -> "machine frame_from_pfn(", false -> c3(name) } }
+    machine c3(name: @[u8]) -> @[u8] terminates? { transition |tio|::slice_eq(name, "pfn") { true -> "machine frame_pfn(", false -> c4(name) } }
+    machine c4(name: @[u8]) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "range") || |tio|::slice_eq(name, "range_inclusive") || |tio|::slice_eq(name, "is_empty") || |tio|::slice_eq(name, "len") || |tio|::slice_eq(name, "size_hint") || |tio|::slice_eq(name, "as_4kib_page_range") {
+            true -> "machine range_count(",
+            false -> c5(name)
+        }
+    }
+    machine c5(name: @[u8]) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "next") || |tio|::slice_eq(name, "nth") || |tio|::slice_eq(name, "next_back") || |tio|::slice_eq(name, "nth_back") {
+            true -> "machine range_at(",
+            false -> c6(name)
+        }
+    }
+    machine c6(name: @[u8]) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "add") || |tio|::slice_eq(name, "add_assign") || |tio|::slice_eq(name, "sub_assign") {
+            true -> "machine arithmetic(",
+            false -> c7(name)
+        }
+    }
+    machine c7(name: @[u8]) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "steps_between_u64") || |tio|::slice_eq(name, "steps_between_impl") || |tio|::slice_eq(name, "steps_between") {
+            true -> "machine steps_between(",
+            false -> c8(name)
+        }
+    }
+    machine c8(name: @[u8]) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "forward_checked_impl") || |tio|::slice_eq(name, "forward_checked") || |tio|::slice_eq(name, "backward_checked") {
+            true -> "machine step(",
+            false -> c9(name)
+        }
+    }
+    machine c9(name: @[u8]) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "forward_overflowing") || |tio|::slice_eq(name, "backward_overflowing") {
+            true -> "machine step_overflowing(",
+            false -> c10(name)
+        }
+    }
+    machine c10(name: @[u8]) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "from_page_table_indices") || |tio|::slice_eq(name, "from_page_table_indices_2mib") || |tio|::slice_eq(name, "from_page_table_indices_1gib") {
+            true -> "machine from_indices(",
+            false -> ""
+        }
+    }
+}
+
+machine is_pages_from_start_group(name: @[u8]) -> bool reaches none terminates? {
+    |tio|::slice_eq(name, "Page")
+        || |tio|::slice_eq(name, "PhysFrame")
+        || |tio|::slice_eq(name, "start_address")
+        || |tio|::slice_eq(name, "AddressNotAligned")
+        || |tio|::slice_eq(name, "PfnNotValid")
+}
+
+machine is_pages_range_group(name: @[u8]) -> bool reaches none terminates? {
+    |tio|::slice_eq(name, "PageRange")
+        || |tio|::slice_eq(name, "PageRangeInclusive")
+        || |tio|::slice_eq(name, "PhysFrameRange")
+        || |tio|::slice_eq(name, "PhysFrameRangeInclusive")
+        || |tio|::slice_eq(name, "start")
+        || |tio|::slice_eq(name, "end")
+}
+
+machine emit_pages_sym(
+    out: @mutable |tio|::TextBuf,
+    first: bool,
+    src: @[u8],
+    frame: bool,
+    sym: |ijson|::SymFields,
+    kp: |ijson|::KeyParts
+) -> bool
+requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+reaches none
+terminates? {
+    let number: u64 = kp.num;
+    let source_p: @[u8] = "source/platform/libraries/x86_64/pages.omg";
+    let fixture_p: @[u8] = "tools/ports/x86_64-pages/main.omg";
+    let extras_p: @[u8] = "tools/ports/x86_64-pages/extras.omg";
+    let default_reason: @[u8] = "Pure numeric geometry/operation retained with explicit checked inputs/results; page/frame ownership and native representation are not recreated.";
+    |ijson|::emit_sym_head(out, first, src, sym.key, sym.anchor);
+    transition is_pages_omitted(src, kp.name_start, kp.name_end) {
+        true -> emit_omitted(out, src, sym),
+        false -> check_kani(out, src, frame, sym, kp, number, source_p, fixture_p, extras_p, default_reason)
+    }
+    machine emit_omitted(out: @mutable |tio|::TextBuf, src: @[u8], sym: |ijson|::SymFields) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(
+            out,
+            "omitted",
+            "Rust formatting/trait/newtype/unchecked-construction machinery deliberately omitted. Explicit size validation and checked numeric operations replace it."
+        );
+        |ijson|::emit_sym_targets_raw(out, src, sym.targets);
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+    machine check_kani(out: @mutable |tio|::TextBuf, src: @[u8], frame: bool, sym: |ijson|::SymFields, kp: |ijson|::KeyParts, number: u64, source_p: @[u8], fixture_p: @[u8], extras_p: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        transition (frame && number >= 534) || (!frame && number >= 952) {
+            true -> emit_kani(out, src, sym),
+            false -> check_tests(out, src, frame, kp, number, source_p, fixture_p, extras_p, default_reason)
+        }
+    }
+    machine emit_kani(out: @mutable |tio|::TextBuf, src: @[u8], sym: |ijson|::SymFields) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(
+            out,
+            "omitted",
+            "Kani proof infrastructure is retained as upstream audit metadata, not claimed as an Omega universal proof. Finite boundaries and iterator behavior have executable fixtures."
+        );
+        |ijson|::emit_sym_targets_raw(out, src, sym.targets);
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+    machine check_tests(out: @mutable |tio|::TextBuf, src: @[u8], frame: bool, kp: |ijson|::KeyParts, number: u64, source_p: @[u8], fixture_p: @[u8], extras_p: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        transition (frame && number >= 520) || (!frame && number >= 691) {
+            true -> emit_test(out, src, kp, fixture_p, extras_p),
+            false -> emit_mapped(out, src, frame, kp, number, source_p, default_reason)
+        }
+    }
+    machine emit_test(out: @mutable |tio|::TextBuf, src: @[u8], kp: |ijson|::KeyParts, fixture_p: @[u8], extras_p: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        let is_ex: bool = is_pages_extra_test(name);
+        |ijson|::emit_sym_disp_reason(
+            out,
+            "translated",
+            "Adapted expectations: all stepping tables and overflow outcomes; representative positions of the 1000-element ranges, explicit checked gap-range deviations. Original host tests additionally execute unchanged."
+        );
+        |ijson|::emit_sym_target1(
+            out,
+            match is_ex { true -> "tools/ports/x86_64-pages/extras.omg", false -> "tools/ports/x86_64-pages/main.omg" },
+            match is_ex { true -> "pub machine result(", false -> "machine test_result(" }
+        );
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+    machine emit_mapped(out: @mutable |tio|::TextBuf, src: @[u8], frame: bool, kp: |ijson|::KeyParts, number: u64, source_p: @[u8], default_reason: @[u8]) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        let direct: @[u8] = pages_direct_anchor(name);
+        let is_idx: bool = is_page_idx_name(name);
+        let tgt: @[u8] = match is_idx {
+            true -> "source/platform/libraries/x86_64/addresses.omg",
+            false -> "source/platform/libraries/x86_64/pages.omg"
+        };
+        transition direct.length > 0 {
+            true -> finish_mapped(out, default_reason, tgt, direct),
+            false -> emit_mapped_other(out, src, frame, kp, number, default_reason, tgt, is_idx)
+        }
+    }
+    machine emit_mapped_other(out: @mutable |tio|::TextBuf, src: @[u8], frame: bool, kp: |ijson|::KeyParts, number: u64, default_reason: @[u8], tgt: @[u8], is_idx: bool) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        let name: @[u8] = src[kp.name_start..kp.name_end];
+        let anc: @[u8] = pages_other_anchor(name, frame, number, is_idx);
+        transition anc.length > 0 {
+            true -> finish_mapped(out, default_reason, tgt, anc),
+            false -> false
+        }
+    }
+    machine finish_mapped(out: @mutable |tio|::TextBuf, default_reason: @[u8], tgt: @[u8], anc: @[u8]) -> bool terminates? {
+        |ijson|::emit_sym_disp_reason(out, "translated", default_reason);
+        |ijson|::emit_sym_target1(out, tgt, anc);
+        |ijson|::emit_sym_tail(out);
+        true
+    }
+}
+
+machine pages_other_anchor(name: @[u8], frame: bool, number: u64, is_idx: bool) -> @[u8] reaches none terminates? {
+    transition |tio|::slice_eq(name, "sub") { true -> sub_anc(frame, number), false -> c1(name, frame, number, is_idx) }
+    machine sub_anc(frame: bool, number: u64) -> @[u8] {
+        transition (frame && number == 222) || (!frame && number == 300) { true -> "machine difference(", false -> "machine arithmetic(" }
+    }
+    machine c1(name: @[u8], frame: bool, number: u64, is_idx: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "Size4KiB") { true -> "pub const SIZE_4K:", false -> c2(name, frame, number, is_idx) }
+    }
+    machine c2(name: @[u8], frame: bool, number: u64, is_idx: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "Size2MiB") { true -> "pub const SIZE_2M:", false -> c3(name, frame, number, is_idx) }
+    }
+    machine c3(name: @[u8], frame: bool, number: u64, is_idx: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "Size1GiB") { true -> "pub const SIZE_1G:", false -> c4(name, frame, number, is_idx) }
+    }
+    machine c4(name: @[u8], frame: bool, number: u64, is_idx: bool) -> @[u8] terminates? {
+        transition |tio|::slice_eq(name, "SIZE") || |tio|::slice_eq(name, "size") { true -> size_anc(frame, number), false -> c5(name, is_idx) }
+    }
+    machine size_anc(frame: bool, number: u64) -> @[u8] {
+        transition (frame && (number == 256 || number == 397)) || (!frame && (number == 370 || number == 526)) { true -> "machine range_bytes(", false -> "machine page_size_valid(" }
+    }
+    machine c5(name: @[u8], is_idx: bool) -> @[u8] terminates? {
+        transition is_idx { true -> "machine page_index(", false -> c6(name) }
+    }
+    machine c6(name: @[u8]) -> @[u8] terminates? {
+        transition is_pages_from_start_group(name) { true -> "machine from_start(", false -> c7(name) }
+    }
+    machine c7(name: @[u8]) -> @[u8] terminates? {
+        transition is_pages_range_group(name) { true -> "machine range_count(", false -> "" }
+    }
+}
+
+public machine transform_numeric(mode: u64, src: @[u8], out: @mutable |tio|::TextBuf) -> bool
+reaches none
+terminates? {
+    |tio|::reset(out);
+    let n: u64 = src.length;
+    let fpos: u64 = |ijson|::find_files_open(src);
+    transition fpos < n {
+        true -> start(mode, src, fpos, n, out),
+        false -> false
+    }
+    machine start(mode: u64, src: @[u8], fpos: u64, n: u64, out: @mutable |tio|::TextBuf) -> bool
+    requires fpos < n && n == src.length
+    terminates? {
+        |tio|::push_slice(out, "{\n  \"files\": {\n");
+        file_loop(mode, src, fpos, n, true, out)
+    }
+    machine file_loop(mode: u64, src: @[u8], p: u64, n: u64, first_file: bool, out: @mutable |tio|::TextBuf) -> bool
+    requires p <= n && n == src.length
+    terminates? {
+        let p1: u64 = |ijson|::skip_ws(src, p);
+        transition p1 < n {
+            true -> check_files_end(mode, src, p1, n, first_file, out),
+            false -> false
+        }
+    }
+    machine check_files_end(mode: u64, src: @[u8], p1: u64, n: u64, first_file: bool, out: @mutable |tio|::TextBuf) -> bool
+    requires p1 < n && n == src.length
+    terminates? {
+        let b: u8 = src[p1];
+        transition b == 125 {
+            true -> finish_doc(src, p1 + 1, out),
+            false -> comma_or_file(mode, src, p1, n, first_file, out, b)
+        }
+    }
+    machine comma_or_file(mode: u64, src: @[u8], p1: u64, n: u64, first_file: bool, out: @mutable |tio|::TextBuf, b: u8) -> bool
+    requires p1 < n && n == src.length
+    terminates? {
+        transition b == 44 {
+            true -> file_loop(mode, src, p1 + 1, n, first_file, out),
+            false -> do_file(mode, src, p1, n, first_file, out)
+        }
+    }
+    machine do_file(mode: u64, src: @[u8], p1: u64, n: u64, first_file: bool, out: @mutable |tio|::TextBuf) -> bool
+    requires p1 < n && n == src.length
+    terminates? {
+        let fe: |ijson|::FileEntry = |ijson|::parse_file_entry(src, p1);
+        transition fe.ok && fe.next_pos > p1 {
+            true -> emit_this_file(mode, src, fe, n, first_file, out),
+            false -> false
+        }
+    }
+    machine emit_this_file(mode: u64, src: @[u8], fe: |ijson|::FileEntry, n: u64, first_file: bool, out: @mutable |tio|::TextBuf) -> bool
+    requires fe.next_pos <= n && fe.symbols_open <= n && n == src.length
+    terminates? {
+        let is_frame: bool = |ijson|::inner_ends_with(src, fe.path, "/frame.rs");
+        let f_disp: @[u8] = match mode == 5 { true -> "pending", false -> "translated" };
+        let f_reason: @[u8] = match mode {
+            4 -> "Complete reviewed numeric addr.rs slice; Rust wrapper/formatting/unsafe pointer/proof infrastructure omissions are explicit per symbol.",
+            5 -> "PTE word/index/level slice implemented; complete detached table algorithms remain engineering.",
+            _ -> "Reviewed numeric page/frame profile; iterator object/ABI/proof infrastructure adaptations and omissions are explicit per symbol and in pages.PORT.md."
+        };
+        |ijson|::emit_file_head(out, first_file, src, fe.path, f_disp, f_reason, fe.sha256);
+        let ok_syms: bool = stream_numeric_symbols(mode, src, fe.symbols_open, is_frame, out);
+        transition ok_syms {
+            true -> close_file(mode, src, fe, n, out),
+            false -> false
+        }
+    }
+    machine close_file(mode: u64, src: @[u8], fe: |ijson|::FileEntry, n: u64, out: @mutable |tio|::TextBuf) -> bool
+    requires fe.next_pos <= n && n == src.length
+    terminates? {
+        emit_numeric_file_tail(mode, out);
+        file_loop(mode, src, fe.next_pos, n, false, out)
+    }
+    machine finish_doc(src: @[u8], after_files: u64, out: @mutable |tio|::TextBuf) -> bool terminates? {
+        let tail: |ijson|::RootTail = |ijson|::parse_root_tail(src, after_files);
+        transition tail.ok {
+            true -> emit_end(src, tail, out),
+            false -> false
+        }
+    }
+    machine emit_end(src: @[u8], tail: |ijson|::RootTail, out: @mutable |tio|::TextBuf) -> bool terminates? {
+        |ijson|::emit_doc_tail(out, src, tail, |ijson|::empty_span());
+        !out.overflow
+    }
+}
+
+machine emit_numeric_file_tail(mode: u64, out: @mutable |tio|::TextBuf)
+reaches none
+terminates? {
+    transition mode == 4 {
+        true -> |ijson|::emit_file_tail_target1(out, "source/platform/libraries/x86_64/addresses.omg", "pub const VIRTUAL_LOW_MAX"),
+        false -> check5(mode, out)
+    }
+    machine check5(mode: u64, out: @mutable |tio|::TextBuf) terminates? {
+        transition mode == 5 {
+            true -> |ijson|::emit_file_tail_target1(out, "source/platform/libraries/x86_64/page_entries.omg", "public const ADDRESS_MASK"),
+            false -> |ijson|::emit_file_tail_target1(out, "source/platform/libraries/x86_64/pages.omg", "pub const SIZE_4K")
+        }
+    }
+}
+
+machine stream_numeric_symbols(mode: u64, src: @[u8], pos: u64, is_frame: bool, out: @mutable |tio|::TextBuf) -> bool
+requires pos <= src.length
+reaches none
+terminates? {
+    let n: u64 = src.length;
+    sym_loop(mode, src, pos, n, is_frame, true, out)
+    machine sym_loop(mode: u64, src: @[u8], p: u64, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf) -> bool
+    requires p <= n && n == src.length
+    terminates? {
+        let p1: u64 = |ijson|::skip_ws(src, p);
+        transition p1 < n {
+            true -> check_end(mode, src, p1, n, is_frame, first, out),
+            false -> false
+        }
+    }
+    machine check_end(mode: u64, src: @[u8], p1: u64, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf) -> bool
+    requires p1 < n && n == src.length
+    terminates? {
+        let b: u8 = src[p1];
+        transition b == 125 {
+            true -> true,
+            false -> comma_or_sym(mode, src, p1, n, is_frame, first, out, b)
+        }
+    }
+    machine comma_or_sym(mode: u64, src: @[u8], p1: u64, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf, b: u8) -> bool
+    requires p1 < n && n == src.length
+    terminates? {
+        transition b == 44 {
+            true -> sym_loop(mode, src, p1 + 1, n, is_frame, first, out),
+            false -> do_sym(mode, src, p1, n, is_frame, first, out)
+        }
+    }
+    machine do_sym(mode: u64, src: @[u8], p1: u64, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf) -> bool
+    requires p1 < n && n == src.length
+    terminates? {
+        let sym: |ijson|::SymFields = |ijson|::parse_symbol(src, p1);
+        transition sym.ok && sym.next_pos > p1 {
+            true -> split_and_emit(mode, src, sym, n, is_frame, first, out),
+            false -> false
+        }
+    }
+    machine split_and_emit(mode: u64, src: @[u8], sym: |ijson|::SymFields, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf) -> bool
+    requires sym.next_pos <= n && n == src.length
+    terminates? {
+        let kp: |ijson|::KeyParts = |ijson|::split_sym_key(src, sym.key);
+        transition kp.ok {
+            true -> dispatch_sym(mode, src, sym, kp, n, is_frame, first, out),
+            false -> false
+        }
+    }
+    machine dispatch_sym(mode: u64, src: @[u8], sym: |ijson|::SymFields, kp: |ijson|::KeyParts, n: u64, is_frame: bool, first: bool, out: @mutable |tio|::TextBuf) -> bool
+    requires sym.next_pos <= n && kp.ok && kp.name_start <= kp.name_end && kp.name_end <= n && n == src.length
+    terminates? {
+        let ok: bool = dispatch_one_numeric_sym(mode, first, src, is_frame, sym, kp, out);
+        transition ok {
+            true -> sym_loop(mode, src, sym.next_pos, n, is_frame, false, out),
+            false -> false
+        }
+    }
+}
+
+machine dispatch_one_numeric_sym(mode: u64, first: bool, src: @[u8], is_frame: bool, sym: |ijson|::SymFields, kp: |ijson|::KeyParts, out: @mutable |tio|::TextBuf) -> bool
+requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+reaches none
+terminates? {
+    transition mode == 4 {
+        true -> emit_addresses_sym(out, first, src, sym, kp),
+        false -> check5(mode, first, src, is_frame, sym, kp, out)
+    }
+    machine check5(mode: u64, first: bool, src: @[u8], is_frame: bool, sym: |ijson|::SymFields, kp: |ijson|::KeyParts, out: @mutable |tio|::TextBuf) -> bool
+    requires kp.ok && kp.name_start <= kp.name_end && kp.name_end <= src.length
+    terminates? {
+        transition mode == 5 {
+            true -> emit_page_entries_sym(out, first, src, sym, kp),
+            false -> emit_pages_sym(out, first, src, is_frame, sym, kp)
+        }
+    }
+}

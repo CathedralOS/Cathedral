@@ -7,7 +7,7 @@ def run(*args):subprocess.run([str(x) for x in args],cwd=ROOT,check=True)
 def main():
  p=argparse.ArgumentParser();p.add_argument('--omega',type=Path,default=ROOT.parent/'Omega/target/release/omega');p.add_argument('--host-only',action='store_true');args=p.parse_args()
  run(sys.executable,HERE/'generate.py','--check')
- run(sys.executable,HERE/'map_inventory.py','--check')
+ run(args.omega.resolve(),'run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-inventory-map/build.omg','--','page-entries','--check')
  run(sys.executable,ROOT/'tools/ports/inventory.py','check',ROOT/'source/platform/libraries/x86_64/page-entries-inventory.json','--checkout',ROOT/'reference_code/rust-osdev/x86_64')
  run('cargo','+nightly-2026-09-04','run','--quiet','--locked','--manifest-path',HERE/'Cargo.toml')
  run('cargo','+nightly-2026-09-04','test','--quiet','--manifest-path',ROOT/'reference_code/rust-osdev/x86_64/Cargo.toml','--no-default-features','--features','step_trait','--lib','structures::paging::page_table::tests')
