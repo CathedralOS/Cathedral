@@ -1,0 +1,1216 @@
+// Encode a process's declared imports in the existing platform ELF record.
+// Replaces `tools/omega-user/manifest.py` and `tools/omega-user/test_manifest.py`.
+//
+// Wire owner: `source-rs/platform/contracts/imports/imports.rs`.
+
+const U64_MAX: u64 = 18446744073709551615;
+const MAX_DIV_10: u64 = 1844674407370955161;
+
+public const ERR_OK: u64 = 0;
+public const ERR_TOP_KEYS: u64 = 1;
+public const ERR_PROFILE: u64 = 2;
+public const ERR_IMPORTS_LEN: u64 = 3;
+public const ERR_IMPORT_KEYS: u64 = 4;
+public const ERR_BOUNDED: u64 = 5;
+public const ERR_REQUIRED_DUP: u64 = 6;
+public const ERR_JSON: u64 = 7;
+
+public data EncodedManifest [copy] {
+    err: u64;
+    len: u64;
+    bytes: [u8; 168];
+}
+
+data StrSpan [copy] {
+    ok: bool;
+    start: u64;
+    end: u64;
+    next: u64;
+}
+
+data IntRes [copy] {
+    ok: bool;
+    val: u64;
+    next: u64;
+}
+
+data BoolRes [copy] {
+    ok: bool;
+    val: bool;
+    next: u64;
+}
+
+data PosRes [copy] {
+    ok: bool;
+    next: u64;
+}
+
+data ImportItem [copy] {
+    contract: u64;
+    minimum: u64;
+    maximum: u64;
+    required: bool;
+}
+
+data ImportParse [copy] {
+    err: u64;
+    has_contract: bool;
+    has_min: bool;
+    has_max: bool;
+    has_req: bool;
+    item: ImportItem;
+    next: u64;
+}
+
+data ProfileParse [copy] {
+    err: u64;
+    has_priv: bool;
+    has_read: bool;
+    has_surf: bool;
+    private_pages: u64;
+    reader_pages: u64;
+    surfaces: u64;
+    next: u64;
+}
+
+data ManifestParse [copy] {
+    err: u64;
+    has_imports: bool;
+    has_channels: bool;
+    has_descendants: bool;
+    has_profile_key: bool;
+    has_profile: bool;
+    channels: u64;
+    descendants: u64;
+    import_count: u64;
+    imports: [ImportItem; 4];
+    private_pages: u64;
+    reader_pages: u64;
+    surfaces: u64;
+    next: u64;
+}
+
+machine is_ws(c: u8) -> bool
+reaches none {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+machine skip_ws(s: @[u8], pos: u64) -> u64
+reaches none
+requires pos <= s.length
+ensures result >= pos && result <= s.length
+terminates? {
+    transition pos < s.length {
+        true -> chk(s, pos),
+        false -> pos
+    }
+    machine chk(s: @[u8], pos: u64) -> u64
+    requires pos < s.length
+    ensures result >= pos && result <= s.length
+    terminates? {
+        transition is_ws(s[pos]) {
+            true -> skip_ws(s, pos + 1),
+            false -> pos
+        }
+    }
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            false -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+machine starts_lit(s: @[u8], pos: u64, lit: @[u8]) -> PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    transition lit.length <= s.length - pos {
+        true -> chk(s, pos, lit),
+        false -> (PosRes { ok: false, next: pos })
+    }
+    machine chk(s: @[u8], pos: u64, lit: @[u8]) -> PosRes
+    requires pos <= s.length && lit.length <= s.length - pos
+    ensures result.next <= s.length
+    terminates? {
+        transition slice_eq(@s[pos..(pos + lit.length)], lit) {
+            true -> (PosRes { ok: true, next: pos + lit.length }),
+            false -> (PosRes { ok: false, next: pos })
+        }
+    }
+}
+
+machine parse_string(s: @[u8], pos: u64) -> StrSpan
+reaches none
+requires pos <= s.length
+ensures result.start <= result.end && result.end <= s.length && result.next <= s.length
+terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p),
+        false -> (StrSpan { ok: false, start: 0, end: 0, next: p })
+    }
+    machine chk_open(s: @[u8], p: u64) -> StrSpan
+    requires p < s.length
+    ensures result.start <= result.end && result.end <= s.length && result.next <= s.length
+    terminates? {
+        transition s[p] == 34 {
+            true -> scan(s, p + 1, p + 1),
+            false -> (StrSpan { ok: false, start: 0, end: 0, next: p })
+        }
+    }
+    machine scan(s: @[u8], start: u64, i: u64) -> StrSpan
+    requires start <= i && i <= s.length
+    ensures result.start <= result.end && result.end <= s.length && result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(s, start, i),
+            false -> (StrSpan { ok: false, start: 0, end: 0, next: i })
+        }
+    }
+    machine step(s: @[u8], start: u64, i: u64) -> StrSpan
+    requires start <= i && i < s.length
+    ensures result.start <= result.end && result.end <= s.length && result.next <= s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition {
+            c == 34 -> (StrSpan { ok: true, start: start, end: i, next: i + 1 }),
+            c == 92 -> esc(s, start, i + 1),
+            _ -> scan(s, start, i + 1)
+        }
+    }
+    machine esc(s: @[u8], start: u64, i: u64) -> StrSpan
+    requires start <= i && i <= s.length
+    ensures result.start <= result.end && result.end <= s.length && result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> scan(s, start, i + 1),
+            false -> (StrSpan { ok: false, start: 0, end: 0, next: i })
+        }
+    }
+}
+
+machine parse_strict_u64(s: @[u8], pos: u64, min_val: u64, max_val: u64) -> IntRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_first(s, p, min_val, max_val),
+        false -> (IntRes { ok: false, val: 0, next: p })
+    }
+    machine chk_first(s: @[u8], p: u64, min_val: u64, max_val: u64) -> IntRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition c >= 48 && c <= 57 {
+            true -> digits(s, p + 1, (c - 48) as u64, min_val, max_val),
+            false -> (IntRes { ok: false, val: 0, next: p })
+        }
+    }
+    machine digits(s: @[u8], i: u64, acc: u64, min_val: u64, max_val: u64) -> IntRes
+    requires i <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step_d(s, i, acc, min_val, max_val),
+            false -> finish(acc, i, min_val, max_val)
+        }
+    }
+    machine step_d(s: @[u8], i: u64, acc: u64, min_val: u64, max_val: u64) -> IntRes
+    requires i < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition {
+            c >= 48 && c <= 57 -> add_d(s, i, acc, (c - 48) as u64, min_val, max_val),
+            c == 46 || c == 101 || c == 69 -> (IntRes { ok: false, val: 0, next: i }),
+            _ -> finish(acc, i, min_val, max_val)
+        }
+    }
+    machine add_d(s: @[u8], i: u64, acc: u64, d: u64, min_val: u64, max_val: u64) -> IntRes
+    requires i < s.length && d <= 9
+    ensures result.next <= s.length
+    terminates? {
+        transition acc < MAX_DIV_10 || (acc == MAX_DIV_10 && d <= 5) {
+            true -> digits(s, i + 1, acc * 10 + d, min_val, max_val),
+            false -> (IntRes { ok: false, val: 0, next: i })
+        }
+    }
+    machine finish(acc: u64, next: u64, min_val: u64, max_val: u64) -> IntRes
+    ensures result.next == next {
+        transition acc >= min_val && acc <= max_val {
+            true -> (IntRes { ok: true, val: acc, next: next }),
+            false -> (IntRes { ok: false, val: 0, next: next })
+        }
+    }
+}
+
+machine parse_strict_bool(s: @[u8], pos: u64) -> BoolRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let tr: PosRes = starts_lit(s, p, "true");
+    let fr: PosRes = starts_lit(s, p, "false");
+    transition {
+        tr.ok -> (BoolRes { ok: true, val: true, next: tr.next }),
+        fr.ok -> (BoolRes { ok: true, val: false, next: fr.next }),
+        _ -> (BoolRes { ok: false, val: false, next: p })
+    }
+}
+
+// Parse one import object: exact keys `contract`, `minimum`, `maximum`, `required`.
+machine parse_import_obj(s: @[u8], pos: u64) -> ImportParse
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    mutable ip: ImportParse;
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, @mutable ip),
+        false -> fail_ip(ERR_IMPORT_KEYS, p)
+    }
+
+    machine fail_ip(code: u64, next: u64) -> ImportParse
+    ensures result.next == next {
+        mutable r: ImportParse;
+        r.err = code;
+        r.next = next;
+        r
+    }
+
+    machine set_err(ip: @mutable ImportParse, code: u64, next: u64) {
+        ip.err = code;
+        ip.next = next;
+    }
+
+    machine chk_open(s: @[u8], p: u64, ip: @mutable ImportParse) -> ImportParse
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> run_fields(s, skip_ws(s, p + 1), ip),
+            false -> fail_ip(ERR_IMPORT_KEYS, p)
+        }
+    }
+
+    machine run_fields(s: @[u8], p: u64, ip: @mutable ImportParse) -> ImportParse
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        read_field(s, p, ip);
+        let nx: u64 = ip.next;
+        transition nx <= s.length {
+            true -> validate(ip, nx),
+            false -> fail_ip(ERR_JSON, s.length)
+        }
+    }
+
+    machine validate(ip: @ImportParse, nx: u64) -> ImportParse
+    ensures result.next == nx {
+        transition {
+            ip.err != ERR_OK -> fail_ip(ip.err, nx),
+            !ip.has_contract || !ip.has_min || !ip.has_max || !ip.has_req -> fail_ip(ERR_IMPORT_KEYS, nx),
+            ip.item.maximum < ip.item.minimum -> fail_ip(ERR_BOUNDED, nx),
+            _ -> (ImportParse {
+                err: ERR_OK,
+                has_contract: true,
+                has_min: true,
+                has_max: true,
+                has_req: true,
+                item: ip.item,
+                next: nx
+            })
+        }
+    }
+
+    machine read_field(s: @[u8], p: u64, ip: @mutable ImportParse)
+    requires p <= s.length
+    terminates? {
+        let kr: StrSpan = parse_string(s, p);
+        transition kr.ok {
+            true -> chk_colon(s, kr.start, kr.end, skip_ws(s, kr.next), ip),
+            false -> set_err(ip, ERR_IMPORT_KEYS, kr.next)
+        }
+    }
+
+    machine chk_colon(s: @[u8], ks: u64, ke: u64, p: u64, ip: @mutable ImportParse)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_colon(s, ks, ke, p, ip),
+            false -> set_err(ip, ERR_JSON, p)
+        }
+    }
+
+    machine ver_colon(s: @[u8], ks: u64, ke: u64, p: u64, ip: @mutable ImportParse)
+    requires ks <= ke && ke <= s.length && p < s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> dispatch_key(s, ks, ke, p + 1, ip),
+            false -> set_err(ip, ERR_JSON, p)
+        }
+    }
+
+    machine dispatch_key(s: @[u8], ks: u64, ke: u64, p: u64, ip: @mutable ImportParse)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let is_c: bool = slice_eq(@s[ks..ke], "contract");
+        let is_mn: bool = slice_eq(@s[ks..ke], "minimum");
+        let is_mx: bool = slice_eq(@s[ks..ke], "maximum");
+        let is_rq: bool = slice_eq(@s[ks..ke], "required");
+        transition {
+            is_c -> read_contract(s, p, ip),
+            is_mn -> read_min(s, p, ip),
+            is_mx -> read_max(s, p, ip),
+            is_rq -> read_req(s, p, ip),
+            _ -> set_err(ip, ERR_IMPORT_KEYS, p)
+        }
+    }
+
+    machine read_contract(s: @[u8], p: u64, ip: @mutable ImportParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = ip.has_contract;
+        let ir: IntRes = parse_strict_u64(s, p, 1, U64_MAX);
+        transition !dup && ir.ok {
+            true -> store_contract(s, ir.val, ir.next, ip),
+            false -> set_err(ip, ERR_BOUNDED, ir.next)
+        }
+    }
+
+    machine store_contract(s: @[u8], v: u64, nx: u64, ip: @mutable ImportParse)
+    requires nx <= s.length
+    terminates? {
+        ip.has_contract = true;
+        ip.item.contract = v;
+        after_val(s, skip_ws(s, nx), ip);
+    }
+
+    machine read_min(s: @[u8], p: u64, ip: @mutable ImportParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = ip.has_min;
+        let ir: IntRes = parse_strict_u64(s, p, 1, U64_MAX);
+        transition !dup && ir.ok {
+            true -> store_min(s, ir.val, ir.next, ip),
+            false -> set_err(ip, ERR_BOUNDED, ir.next)
+        }
+    }
+
+    machine store_min(s: @[u8], v: u64, nx: u64, ip: @mutable ImportParse)
+    requires nx <= s.length
+    terminates? {
+        ip.has_min = true;
+        ip.item.minimum = v;
+        after_val(s, skip_ws(s, nx), ip);
+    }
+
+    machine read_max(s: @[u8], p: u64, ip: @mutable ImportParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = ip.has_max;
+        let ir: IntRes = parse_strict_u64(s, p, 1, U64_MAX);
+        transition !dup && ir.ok {
+            true -> store_max(s, ir.val, ir.next, ip),
+            false -> set_err(ip, ERR_BOUNDED, ir.next)
+        }
+    }
+
+    machine store_max(s: @[u8], v: u64, nx: u64, ip: @mutable ImportParse)
+    requires nx <= s.length
+    terminates? {
+        ip.has_max = true;
+        ip.item.maximum = v;
+        after_val(s, skip_ws(s, nx), ip);
+    }
+
+    machine read_req(s: @[u8], p: u64, ip: @mutable ImportParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = ip.has_req;
+        let br: BoolRes = parse_strict_bool(s, p);
+        transition !dup && br.ok {
+            true -> store_req(s, br.val, br.next, ip),
+            false -> set_err(ip, ERR_REQUIRED_DUP, br.next)
+        }
+    }
+
+    machine store_req(s: @[u8], v: bool, nx: u64, ip: @mutable ImportParse)
+    requires nx <= s.length
+    terminates? {
+        ip.has_req = true;
+        ip.item.required = v;
+        after_val(s, skip_ws(s, nx), ip);
+    }
+
+    machine after_val(s: @[u8], p: u64, ip: @mutable ImportParse)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_or_end(s, p, ip),
+            false -> set_err(ip, ERR_JSON, p)
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, ip: @mutable ImportParse)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> set_done(ip, p + 1),
+            c == 44 -> read_field(s, p + 1, ip),
+            _ -> set_err(ip, ERR_JSON, p)
+        }
+    }
+
+    machine set_done(ip: @mutable ImportParse, nx: u64) {
+        ip.next = nx;
+    }
+}
+
+// Parse optional `profile` object: exact keys `private_pages`, `reader_pages`, `surfaces`.
+machine parse_profile_obj(s: @[u8], pos: u64) -> ProfileParse
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    mutable pp: ProfileParse;
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, @mutable pp),
+        false -> fail_pp(ERR_PROFILE, p)
+    }
+
+    machine fail_pp(code: u64, next: u64) -> ProfileParse
+    ensures result.next == next {
+        mutable r: ProfileParse;
+        r.err = code;
+        r.next = next;
+        r
+    }
+
+    machine set_err(pp: @mutable ProfileParse, code: u64, next: u64) {
+        pp.err = code;
+        pp.next = next;
+    }
+
+    machine chk_open(s: @[u8], p: u64, pp: @mutable ProfileParse) -> ProfileParse
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> run_fields(s, skip_ws(s, p + 1), pp),
+            false -> fail_pp(ERR_PROFILE, p)
+        }
+    }
+
+    machine run_fields(s: @[u8], p: u64, pp: @mutable ProfileParse) -> ProfileParse
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        read_field(s, p, pp);
+        let nx: u64 = pp.next;
+        transition nx <= s.length {
+            true -> validate(pp, nx),
+            false -> fail_pp(ERR_JSON, s.length)
+        }
+    }
+
+    machine validate(pp: @ProfileParse, nx: u64) -> ProfileParse
+    ensures result.next == nx {
+        transition {
+            pp.err != ERR_OK -> fail_pp(pp.err, nx),
+            !pp.has_priv || !pp.has_read || !pp.has_surf -> fail_pp(ERR_PROFILE, nx),
+            _ -> (ProfileParse {
+                err: ERR_OK,
+                has_priv: true,
+                has_read: true,
+                has_surf: true,
+                private_pages: pp.private_pages,
+                reader_pages: pp.reader_pages,
+                surfaces: pp.surfaces,
+                next: nx
+            })
+        }
+    }
+
+    machine read_field(s: @[u8], p: u64, pp: @mutable ProfileParse)
+    requires p <= s.length
+    terminates? {
+        let kr: StrSpan = parse_string(s, p);
+        transition kr.ok {
+            true -> chk_colon(s, kr.start, kr.end, skip_ws(s, kr.next), pp),
+            false -> set_err(pp, ERR_PROFILE, kr.next)
+        }
+    }
+
+    machine chk_colon(s: @[u8], ks: u64, ke: u64, p: u64, pp: @mutable ProfileParse)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_colon(s, ks, ke, p, pp),
+            false -> set_err(pp, ERR_JSON, p)
+        }
+    }
+
+    machine ver_colon(s: @[u8], ks: u64, ke: u64, p: u64, pp: @mutable ProfileParse)
+    requires ks <= ke && ke <= s.length && p < s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> dispatch_key(s, ks, ke, p + 1, pp),
+            false -> set_err(pp, ERR_JSON, p)
+        }
+    }
+
+    machine dispatch_key(s: @[u8], ks: u64, ke: u64, p: u64, pp: @mutable ProfileParse)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let is_p: bool = slice_eq(@s[ks..ke], "private_pages");
+        let is_r: bool = slice_eq(@s[ks..ke], "reader_pages");
+        let is_s: bool = slice_eq(@s[ks..ke], "surfaces");
+        transition {
+            is_p -> read_priv(s, p, pp),
+            is_r -> read_read(s, p, pp),
+            is_s -> read_surf(s, p, pp),
+            _ -> set_err(pp, ERR_PROFILE, p)
+        }
+    }
+
+    machine read_priv(s: @[u8], p: u64, pp: @mutable ProfileParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = pp.has_priv;
+        let ir: IntRes = parse_strict_u64(s, p, 0, U64_MAX);
+        transition !dup && ir.ok {
+            true -> store_priv(s, ir.val, ir.next, pp),
+            false -> set_err(pp, ERR_BOUNDED, ir.next)
+        }
+    }
+
+    machine store_priv(s: @[u8], v: u64, nx: u64, pp: @mutable ProfileParse)
+    requires nx <= s.length
+    terminates? {
+        pp.has_priv = true;
+        pp.private_pages = v;
+        after_val(s, skip_ws(s, nx), pp);
+    }
+
+    machine read_read(s: @[u8], p: u64, pp: @mutable ProfileParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = pp.has_read;
+        let ir: IntRes = parse_strict_u64(s, p, 0, U64_MAX);
+        transition !dup && ir.ok {
+            true -> store_read(s, ir.val, ir.next, pp),
+            false -> set_err(pp, ERR_BOUNDED, ir.next)
+        }
+    }
+
+    machine store_read(s: @[u8], v: u64, nx: u64, pp: @mutable ProfileParse)
+    requires nx <= s.length
+    terminates? {
+        pp.has_read = true;
+        pp.reader_pages = v;
+        after_val(s, skip_ws(s, nx), pp);
+    }
+
+    machine read_surf(s: @[u8], p: u64, pp: @mutable ProfileParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = pp.has_surf;
+        let ir: IntRes = parse_strict_u64(s, p, 0, U64_MAX);
+        transition !dup && ir.ok {
+            true -> store_surf(s, ir.val, ir.next, pp),
+            false -> set_err(pp, ERR_BOUNDED, ir.next)
+        }
+    }
+
+    machine store_surf(s: @[u8], v: u64, nx: u64, pp: @mutable ProfileParse)
+    requires nx <= s.length
+    terminates? {
+        pp.has_surf = true;
+        pp.surfaces = v;
+        after_val(s, skip_ws(s, nx), pp);
+    }
+
+    machine after_val(s: @[u8], p: u64, pp: @mutable ProfileParse)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_or_end(s, p, pp),
+            false -> set_err(pp, ERR_JSON, p)
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, pp: @mutable ProfileParse)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> set_done(pp, p + 1),
+            c == 44 -> read_field(s, p + 1, pp),
+            _ -> set_err(pp, ERR_JSON, p)
+        }
+    }
+
+    machine set_done(pp: @mutable ProfileParse, nx: u64) {
+        pp.next = nx;
+    }
+}
+
+machine has_dup_contract(mp: @ManifestParse, count: u64, contract: u64) -> bool
+reaches none
+requires count <= 4
+terminates? {
+    walk(mp, 0, count, contract)
+    machine walk(mp: @ManifestParse, i: u64, count: u64, contract: u64) -> bool
+    requires i <= count && count <= 4
+    terminates? {
+        transition i < count {
+            true -> chk(mp, i, count, contract),
+            false -> false
+        }
+    }
+    machine chk(mp: @ManifestParse, i: u64, count: u64, contract: u64) -> bool
+    requires i < count && count <= 4
+    terminates? {
+        transition mp.imports[i].contract == contract {
+            true -> true,
+            false -> walk(mp, i + 1, count, contract)
+        }
+    }
+}
+
+machine parse_imports_array(s: @[u8], pos: u64, mp: @mutable ManifestParse) -> PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, mp),
+        false -> fail_a(mp, ERR_IMPORTS_LEN, p)
+    }
+
+    machine fail_a(mp: @mutable ManifestParse, code: u64, nx: u64) -> PosRes
+    ensures result.next == nx {
+        mp.err = code;
+        PosRes { ok: false, next: nx }
+    }
+
+    machine chk_open(s: @[u8], p: u64, mp: @mutable ManifestParse) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> start_elems(s, skip_ws(s, p + 1), mp),
+            false -> fail_a(mp, ERR_IMPORTS_LEN, p)
+        }
+    }
+
+    machine start_elems(s: @[u8], p: u64, mp: @mutable ManifestParse) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, mp),
+            false -> fail_a(mp, ERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, mp: @mutable ManifestParse) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 93 {
+            true -> (PosRes { ok: true, next: p + 1 }),
+            false -> read_elem(s, p, mp)
+        }
+    }
+
+    machine read_elem(s: @[u8], p: u64, mp: @mutable ManifestParse) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ic: u64 = mp.import_count;
+        transition ic < 4 {
+            true -> parse_slot(s, p, ic, mp),
+            false -> fail_a(mp, ERR_IMPORTS_LEN, p)
+        }
+    }
+
+    machine parse_slot(s: @[u8], p: u64, ic: u64, mp: @mutable ManifestParse) -> PosRes
+    requires p <= s.length && ic < 4
+    ensures result.next <= s.length
+    terminates? {
+        let ip: ImportParse = parse_import_obj(s, p);
+        transition ip.err == ERR_OK {
+            true -> check_dup_and_store(s, ip, ic, mp),
+            false -> fail_a(mp, ip.err, ip.next)
+        }
+    }
+
+    machine check_dup_and_store(s: @[u8], ip: ImportParse, ic: u64, mp: @mutable ManifestParse) -> PosRes
+    requires ip.next <= s.length && ic < 4
+    ensures result.next <= s.length
+    terminates? {
+        let dup: bool = has_dup_contract(mp, ic, ip.item.contract);
+        transition dup {
+            true -> fail_a(mp, ERR_REQUIRED_DUP, ip.next),
+            false -> store_slot(s, ip, ic, mp)
+        }
+    }
+
+    machine store_slot(s: @[u8], ip: ImportParse, ic: u64, mp: @mutable ManifestParse) -> PosRes
+    requires ip.next <= s.length && ic < 4
+    ensures result.next <= s.length
+    terminates? {
+        mp.imports[ic] = ip.item;
+        mp.import_count = ic + 1;
+        after_elem(s, skip_ws(s, ip.next), mp)
+    }
+
+    machine after_elem(s: @[u8], p: u64, mp: @mutable ManifestParse) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_or_end(s, p, mp),
+            false -> fail_a(mp, ERR_JSON, p)
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, mp: @mutable ManifestParse) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> (PosRes { ok: true, next: p + 1 }),
+            c == 44 -> read_elem(s, p + 1, mp),
+            _ -> fail_a(mp, ERR_JSON, p)
+        }
+    }
+}
+
+machine write_u64_le(buf: @mutable [u8; 168], off: u64, v: u64)
+reaches none
+requires off <= 160 {
+    buf[off] = (v & 255) as u8;
+    buf[off + 1] = ((v >> 8) & 255) as u8;
+    buf[off + 2] = ((v >> 16) & 255) as u8;
+    buf[off + 3] = ((v >> 24) & 255) as u8;
+    buf[off + 4] = ((v >> 32) & 255) as u8;
+    buf[off + 5] = ((v >> 40) & 255) as u8;
+    buf[off + 6] = ((v >> 48) & 255) as u8;
+    buf[off + 7] = ((v >> 56) & 255) as u8;
+}
+
+machine encode_parsed(mp: @ManifestParse) -> EncodedManifest
+reaches none
+terminates? {
+    mutable out: EncodedManifest;
+    out.err = ERR_OK;
+    // "CTHIMP03" = 0x3330504d49485443, "CTHIMP05" = 0x3530504d49485443
+    let magic: u64 = pick_magic(mp.has_profile);
+    write_u64_le(@mutable out.bytes, 0, magic);
+    let ic: u64 = clamp4(mp.import_count);
+    let hdr_word: u64 = ic | ((mp.channels & 65535) << 16) | ((mp.descendants & 65535) << 32);
+    write_u64_le(@mutable out.bytes, 8, hdr_word);
+    write_imports(mp, 0, ic, @mutable out);
+    finish_profile(mp, @mutable out);
+    out
+
+    machine pick_magic(has_prof: bool) -> u64 {
+        transition has_prof {
+            true -> 3832651575764472899,
+            false -> 3688536387688617027
+        }
+    }
+
+    machine clamp4(v: u64) -> u64
+    ensures result <= 4 {
+        transition v <= 4 {
+            true -> v,
+            false -> 4
+        }
+    }
+
+    machine write_imports(mp: @ManifestParse, i: u64, ic: u64, out: @mutable EncodedManifest)
+    requires i <= ic && ic <= 4
+    terminates? {
+        transition i < ic {
+            true -> write_one(mp, i, ic, out),
+            false -> {}
+        }
+    }
+
+    machine write_one(mp: @ManifestParse, i: u64, ic: u64, out: @mutable EncodedManifest)
+    requires i < ic && ic <= 4
+    terminates? {
+        let item: ImportItem = mp.imports[i];
+        let base: u64 = 16 + i * 32;
+        write_u64_le(@mutable out.bytes, base, item.contract);
+        write_u64_le(@mutable out.bytes, base + 8, item.minimum);
+        write_u64_le(@mutable out.bytes, base + 16, item.maximum);
+        write_u64_le(@mutable out.bytes, base + 24, bool_to_u64(item.required));
+        write_imports(mp, i + 1, ic, out);
+    }
+
+    machine bool_to_u64(b: bool) -> u64 {
+        transition b { true -> 1, false -> 0 }
+    }
+
+    machine finish_profile(mp: @ManifestParse, out: @mutable EncodedManifest) {
+        transition mp.has_profile {
+            true -> write_prof(mp, out),
+            false -> set_len144(out)
+        }
+    }
+
+    machine write_prof(mp: @ManifestParse, out: @mutable EncodedManifest) {
+        write_u64_le(@mutable out.bytes, 144, mp.private_pages);
+        write_u64_le(@mutable out.bytes, 152, mp.reader_pages);
+        write_u64_le(@mutable out.bytes, 160, mp.surfaces);
+        out.len = 168;
+    }
+
+    machine set_len144(out: @mutable EncodedManifest) {
+        out.len = 144;
+    }
+}
+
+public machine encode_json(s: @[u8]) -> EncodedManifest
+reaches none
+terminates? {
+    mutable mp: ManifestParse;
+    let p: u64 = skip_ws(s, 0);
+    transition p < s.length {
+        true -> chk_open(s, p, @mutable mp),
+        false -> fail_em(ERR_TOP_KEYS)
+    }
+
+    machine fail_em(code: u64) -> EncodedManifest {
+        mutable r: EncodedManifest;
+        r.err = code;
+        r
+    }
+
+    machine set_err(mp: @mutable ManifestParse, code: u64) {
+        mp.err = code;
+    }
+
+    machine chk_open(s: @[u8], p: u64, mp: @mutable ManifestParse) -> EncodedManifest
+    requires p < s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> run_obj(s, skip_ws(s, p + 1), mp),
+            false -> fail_em(ERR_TOP_KEYS)
+        }
+    }
+
+    machine run_obj(s: @[u8], p: u64, mp: @mutable ManifestParse) -> EncodedManifest
+    requires p <= s.length
+    terminates? {
+        read_field(s, p, mp);
+        let nx: u64 = mp.next;
+        transition {
+            mp.err != ERR_OK -> fail_em(mp.err),
+            !mp.has_imports || !mp.has_channels || !mp.has_descendants -> fail_em(ERR_TOP_KEYS),
+            nx > s.length -> fail_em(ERR_JSON),
+            skip_ws(s, nx) != s.length -> fail_em(ERR_JSON),
+            _ -> encode_parsed(mp)
+        }
+    }
+
+    machine read_field(s: @[u8], p: u64, mp: @mutable ManifestParse)
+    requires p <= s.length
+    terminates? {
+        let kr: StrSpan = parse_string(s, p);
+        transition kr.ok {
+            true -> chk_colon(s, kr.start, kr.end, skip_ws(s, kr.next), mp),
+            false -> set_err(mp, ERR_TOP_KEYS)
+        }
+    }
+
+    machine chk_colon(s: @[u8], ks: u64, ke: u64, p: u64, mp: @mutable ManifestParse)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_colon(s, ks, ke, p, mp),
+            false -> set_err(mp, ERR_JSON)
+        }
+    }
+
+    machine ver_colon(s: @[u8], ks: u64, ke: u64, p: u64, mp: @mutable ManifestParse)
+    requires ks <= ke && ke <= s.length && p < s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> dispatch_key(s, ks, ke, p + 1, mp),
+            false -> set_err(mp, ERR_JSON)
+        }
+    }
+
+    machine dispatch_key(s: @[u8], ks: u64, ke: u64, p: u64, mp: @mutable ManifestParse)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let is_imp: bool = slice_eq(@s[ks..ke], "imports");
+        let is_ch: bool = slice_eq(@s[ks..ke], "channels");
+        let is_ds: bool = slice_eq(@s[ks..ke], "descendants");
+        let is_pr: bool = slice_eq(@s[ks..ke], "profile");
+        transition {
+            is_imp -> read_imports(s, p, mp),
+            is_ch -> read_channels(s, p, mp),
+            is_ds -> read_descendants(s, p, mp),
+            is_pr -> read_profile(s, p, mp),
+            _ -> set_err(mp, ERR_TOP_KEYS)
+        }
+    }
+
+    machine read_imports(s: @[u8], p: u64, mp: @mutable ManifestParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = mp.has_imports;
+        transition dup {
+            true -> set_err(mp, ERR_TOP_KEYS),
+            false -> do_imports(s, p, mp)
+        }
+    }
+
+    machine do_imports(s: @[u8], p: u64, mp: @mutable ManifestParse)
+    requires p <= s.length
+    terminates? {
+        mp.has_imports = true;
+        let ar: PosRes = parse_imports_array(s, p, mp);
+        transition ar.ok {
+            true -> after_val(s, skip_ws(s, ar.next), mp),
+            false -> {}
+        }
+    }
+
+    machine read_channels(s: @[u8], p: u64, mp: @mutable ManifestParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = mp.has_channels;
+        let ir: IntRes = parse_strict_u64(s, p, 0, 65535);
+        transition !dup && ir.ok {
+            true -> store_channels(s, ir.val, ir.next, mp),
+            false -> set_err(mp, ERR_BOUNDED)
+        }
+    }
+
+    machine store_channels(s: @[u8], v: u64, nx: u64, mp: @mutable ManifestParse)
+    requires nx <= s.length
+    terminates? {
+        mp.has_channels = true;
+        mp.channels = v;
+        after_val(s, skip_ws(s, nx), mp);
+    }
+
+    machine read_descendants(s: @[u8], p: u64, mp: @mutable ManifestParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = mp.has_descendants;
+        let ir: IntRes = parse_strict_u64(s, p, 0, 65535);
+        transition !dup && ir.ok {
+            true -> store_descendants(s, ir.val, ir.next, mp),
+            false -> set_err(mp, ERR_BOUNDED)
+        }
+    }
+
+    machine store_descendants(s: @[u8], v: u64, nx: u64, mp: @mutable ManifestParse)
+    requires nx <= s.length
+    terminates? {
+        mp.has_descendants = true;
+        mp.descendants = v;
+        after_val(s, skip_ws(s, nx), mp);
+    }
+
+    machine read_profile(s: @[u8], p: u64, mp: @mutable ManifestParse)
+    requires p <= s.length
+    terminates? {
+        let dup: bool = mp.has_profile_key;
+        transition dup {
+            true -> set_err(mp, ERR_PROFILE),
+            false -> do_profile(s, skip_ws(s, p), mp)
+        }
+    }
+
+    machine do_profile(s: @[u8], p: u64, mp: @mutable ManifestParse)
+    requires p <= s.length
+    terminates? {
+        mp.has_profile_key = true;
+        let nr: PosRes = starts_lit(s, p, "null");
+        transition nr.ok {
+            true -> after_val(s, skip_ws(s, nr.next), mp),
+            false -> parse_prof(s, p, mp)
+        }
+    }
+
+    machine parse_prof(s: @[u8], p: u64, mp: @mutable ManifestParse)
+    requires p <= s.length
+    terminates? {
+        let pp: ProfileParse = parse_profile_obj(s, p);
+        transition pp.err == ERR_OK {
+            true -> store_prof(s, pp, mp),
+            false -> set_err(mp, pp.err)
+        }
+    }
+
+    machine store_prof(s: @[u8], pp: ProfileParse, mp: @mutable ManifestParse)
+    requires pp.next <= s.length
+    terminates? {
+        mp.has_profile = true;
+        mp.private_pages = pp.private_pages;
+        mp.reader_pages = pp.reader_pages;
+        mp.surfaces = pp.surfaces;
+        after_val(s, skip_ws(s, pp.next), mp);
+    }
+
+    machine after_val(s: @[u8], p: u64, mp: @mutable ManifestParse)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_or_end(s, p, mp),
+            false -> set_err(mp, ERR_JSON)
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, mp: @mutable ManifestParse)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> set_done(mp, p + 1),
+            c == 44 -> read_field(s, p + 1, mp),
+            _ -> set_err(mp, ERR_JSON)
+        }
+    }
+
+    machine set_done(mp: @mutable ManifestParse, nx: u64) {
+        mp.next = nx;
+    }
+}
+
+public machine err_message(code: u64) -> @[u8]
+reaches none {
+    transition code {
+        1 -> "process manifest requires imports, channels and descendants, with an optional profile",
+        2 -> "a process profile names private_pages, reader_pages and surfaces",
+        3 -> "process manifest supports at most four imports",
+        4 -> "an import requires contract, minimum, maximum and required",
+        5 -> "manifest field value out of range or non-integer",
+        6 -> "import required must be boolean and contracts must be unique",
+        _ -> "invalid process manifest JSON"
+    }
+}
+
+// --- Self-tests (ports all 4 tests from tools/omega-user/test_manifest.py) ---
+
+machine read_u64_le(buf: @[u8; 168], off: u64) -> u64
+reaches none
+requires off <= 160 {
+    (buf[off] as u64)
+        | ((buf[off + 1] as u64) << 8)
+        | ((buf[off + 2] as u64) << 16)
+        | ((buf[off + 3] as u64) << 24)
+        | ((buf[off + 4] as u64) << 32)
+        | ((buf[off + 5] as u64) << 40)
+        | ((buf[off + 6] as u64) << 48)
+        | ((buf[off + 7] as u64) << 56)
+}
+
+public machine self_test() -> bool
+reaches none
+terminates? {
+    let ok1: bool = test_funded_interaction();
+    let ok2: bool = test_unknown_optional_contract();
+    let ok3: bool = test_profile_record();
+    let ok4: bool = test_reject_invalid();
+    ok1 && ok2 && ok3 && ok4
+
+    // 1. test_funded_interaction_record
+    machine test_funded_interaction() -> bool
+    terminates? {
+        let r: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 1, \"maximum\": 1, \"required\": true}], \"channels\": 2, \"descendants\": 0}");
+        r.err == ERR_OK && r.len == 144
+            && slice_eq(@r.bytes[0..8], "CTHIMP03")
+            && read_u64_le(@r.bytes, 8) == 131073
+            && read_u64_le(@r.bytes, 16) == 1
+            && read_u64_le(@r.bytes, 24) == 1
+            && read_u64_le(@r.bytes, 32) == 1
+            && read_u64_le(@r.bytes, 40) == 1
+            && read_u64_le(@r.bytes, 48) == 0
+            && read_u64_le(@r.bytes, 136) == 0
+    }
+
+    // 2. test_unknown_optional_contract_is_preserved
+    machine test_unknown_optional_contract() -> bool
+    terminates? {
+        let r: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 18446744073709551615, \"minimum\": 3, \"maximum\": 5, \"required\": false}], \"channels\": 2, \"descendants\": 0}");
+        r.err == ERR_OK && r.len == 144
+            && read_u64_le(@r.bytes, 16) == U64_MAX
+            && read_u64_le(@r.bytes, 24) == 3
+            && read_u64_le(@r.bytes, 32) == 5
+            && read_u64_le(@r.bytes, 40) == 0
+    }
+
+    // 3. test_profile_record_appends_pages_and_surfaces
+    machine test_profile_record() -> bool
+    terminates? {
+        let funded: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 1, \"maximum\": 1, \"required\": true}], \"channels\": 2, \"descendants\": 0}");
+        let prof: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 1, \"maximum\": 1, \"required\": true}], \"channels\": 2, \"descendants\": 0, \"profile\": {\"private_pages\": 560, \"reader_pages\": 768, \"surfaces\": 24}}");
+        let bad0: EncodedManifest = encode_json("{\"imports\": [], \"channels\": 2, \"descendants\": 0, \"profile\": {\"private_pages\": 1}}");
+        let bad1: EncodedManifest = encode_json("{\"imports\": [], \"channels\": 2, \"descendants\": 0, \"profile\": {\"private_pages\": 1, \"reader_pages\": 1, \"surfaces\": -1}}");
+        let bad2: EncodedManifest = encode_json("{\"imports\": [], \"channels\": 2, \"descendants\": 0, \"profile\": 7}");
+        funded.err == ERR_OK && prof.err == ERR_OK && prof.len == 168
+            && slice_eq(@prof.bytes[0..8], "CTHIMP05")
+            && slice_eq(@prof.bytes[8..144], @funded.bytes[8..144])
+            && read_u64_le(@prof.bytes, 144) == 560
+            && read_u64_le(@prof.bytes, 152) == 768
+            && read_u64_le(@prof.bytes, 160) == 24
+            && bad0.err != ERR_OK && bad1.err != ERR_OK && bad2.err != ERR_OK
+    }
+
+    // 4. test_reject_invalid_or_ambiguous_metadata
+    machine test_reject_invalid() -> bool
+    terminates? {
+        let b0: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 1, \"maximum\": 1, \"required\": true}], \"channels\": true, \"descendants\": 0}");
+        let b1: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 1, \"maximum\": 1, \"required\": true}], \"channels\": 65536, \"descendants\": 0}");
+        let b2: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 1, \"maximum\": 1, \"required\": true}], \"channels\": 2, \"descendants\": -1}");
+        let b3: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 1, \"maximum\": 1, \"required\": true}], \"channels\": 2, \"descendants\": 0, \"extra\": 1}");
+        let b4: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 1, \"maximum\": 1, \"required\": true}, {\"contract\": 1, \"minimum\": 1, \"maximum\": 1, \"required\": true}], \"channels\": 2, \"descendants\": 0}");
+        let b5: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 0, \"minimum\": 1, \"maximum\": 1, \"required\": true}], \"channels\": 2, \"descendants\": 0}");
+        let b6: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 0, \"maximum\": 1, \"required\": true}], \"channels\": 2, \"descendants\": 0}");
+        let b7: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 1, \"maximum\": 0, \"required\": true}], \"channels\": 2, \"descendants\": 0}");
+        let b8: EncodedManifest = encode_json("{\"imports\": [{\"contract\": 1, \"minimum\": 1, \"maximum\": 1, \"required\": 1}], \"channels\": 2, \"descendants\": 0}");
+        b0.err != ERR_OK && b1.err != ERR_OK && b2.err != ERR_OK && b3.err != ERR_OK && b4.err != ERR_OK
+            && b5.err != ERR_OK && b6.err != ERR_OK && b7.err != ERR_OK && b8.err != ERR_OK
+    }
+}

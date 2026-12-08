@@ -8,20 +8,23 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
+import platform
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+MANIFEST_TOOL = Path(__file__).resolve().parent / 'manifest'
 sys.path.insert(0, str(ROOT / 'tools/omega-component'))
 spec = importlib.util.spec_from_file_location('omega_component_build', ROOT / 'tools/omega-component/build.py')
 component_build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(component_build)
 from elf import Elf
 from locking import exclusive
-import manifest
 
 ABI = ROOT / 'source/platform/libraries/user-runtime/arch/x86_64'
 TARGETS = {
@@ -38,6 +41,61 @@ TARGETS = {
         'machine': 183,
     },
 }
+
+
+def _find_omega_compiler(explicit=None):
+    if explicit is not None and Path(explicit).is_file():
+        return str(Path(explicit).resolve())
+    for var in ('OMEGA_BIN', 'OMEGA_USER_BIN'):
+        raw = os.environ.get(var)
+        if raw and Path(raw).is_file():
+            return str(Path(raw).resolve())
+    installed = shutil.which('omega')
+    if installed:
+        return installed
+    repo = Path(os.environ.get('OMEGA_REPO', Path(__file__).resolve().parents[3] / 'Omega'))
+    exe = 'omega.exe' if platform.system() == 'Windows' else 'omega'
+    for candidate in (repo / 'target/release' / exe, repo / 'target/debug' / exe):
+        if candidate.is_file():
+            return str(candidate.resolve())
+    raise RuntimeError('No Omega compiler found to run tools/omega-user/manifest; set OMEGA_BIN or OMEGA_REPO.')
+
+
+def encode_manifest(source_json_path, compiler=None):
+    src = Path(source_json_path).resolve()
+    env = os.environ.copy()
+    if 'OMEGA_LIBRARY_ROOT' not in env:
+        repo = Path(os.environ.get('OMEGA_REPO', Path(__file__).resolve().parents[3] / 'Omega'))
+        lib_root = repo / 'source/library'
+        if lib_root.is_dir():
+            env['OMEGA_LIBRARY_ROOT'] = str(lib_root.resolve())
+    with tempfile.TemporaryDirectory() as tmp:
+        out_dir = Path(tmp)
+        result = subprocess.run(
+            [
+                _find_omega_compiler(compiler), 'run', '--psi-work-budget', '100000000',
+                '--run-directories-readonly', f'{src.parent}::/in',
+                '--run-directories-readwrite', f'{out_dir}::/out',
+                str(MANIFEST_TOOL / 'build.omg'), '--',
+                f'/in/{src.name}', '/out/imports.bin',
+            ],
+            cwd=MANIFEST_TOOL.parents[1],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()
+            raise ValueError(detail or f'manifest encoding failed for {src}')
+        return (out_dir / 'imports.bin').read_bytes()
+
+
+def encode_manifest_value(value, compiler=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        payload = Path(tmp) / 'process.json'
+        payload.write_text(json.dumps(value), encoding='utf-8')
+        return encode_manifest(payload, compiler=compiler)
 
 
 def validate(data, machine=62):
@@ -82,10 +140,10 @@ def prepare(source, compiler=None, target='linux_x86_64'):
         if not clang or not linker:
             raise ValueError('LLVM clang and ld.lld are required to assemble the native entry adapter')
         inputs = [Path(__file__), abi / 'entry.S', abi / 'user.ld', component / 'component.S',
-                  component / 'app.bin', component / 'receipt.json', Path(manifest.__file__)]
+                  component / 'app.bin', component / 'receipt.json', MANIFEST_TOOL / 'manifest.omg']
         declaration = source / 'process.json'
         declared_bytes = declaration.read_bytes() if declaration.is_file() else None
-        record = manifest.encode(json.loads(declared_bytes)) if declared_bytes is not None else None
+        record = encode_manifest(declaration, compiler=compiler) if declared_bytes is not None else None
         if record is not None:
             inputs.append(declaration)
         # The program's own stack need, declared through PT_GNU_STACK; the kernel

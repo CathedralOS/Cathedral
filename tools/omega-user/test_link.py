@@ -7,7 +7,6 @@ import unittest
 from unittest.mock import patch
 
 import build
-from manifest import encode
 
 
 @unittest.skipUnless(shutil.which('clang') and shutil.which('ld.lld'), 'requires LLVM')
@@ -38,7 +37,7 @@ class LinkTests(unittest.TestCase):
                 loads = build.validate(data).loads
                 readonly = [offset for offset, _, files, _, flags in loads if flags == 4 and files]
                 self.assertEqual(len(readonly), 1)
-                self.assertEqual(data[readonly[0]:readonly[0] + 144], encode(metadata))
+                self.assertEqual(data[readonly[0]:readonly[0] + 144], build.encode_manifest_value(metadata))
                 receipt = json.loads(image.with_name('receipt.json').read_text())
                 self.assertIn(str(declaration), receipt['inputs'])
 
