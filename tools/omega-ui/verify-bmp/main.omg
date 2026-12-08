@@ -1,0 +1,355 @@
+// CLI entry point for `tools/omega-ui/verify-bmp`.
+
+use bmp.omg as b;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/stderr.omg as stderr;
+
+const ARGS_CAP: u64 = 4096;
+const MAX_ARGS: u64 = 16;
+
+data ArgSpan {
+    start: u64;
+    end: u64;
+}
+
+data ParsedArgs {
+    raw: [u8; 4096];
+    raw_len: u64;
+    spans: [ArgSpan; 16];
+    count: u64;
+}
+
+machine is_sep(b: u8) -> bool reaches none {
+    b == 0 || b == 32 || b == 9 || b == 10 || b == 13
+}
+
+machine parse_argv(out: @mutable ParsedArgs)
+reaches |proc_auth|::ProcessArguments
+terminates? {
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable out.raw);
+    let cn: u64 = |b|::clamp_u64(n, ARGS_CAP);
+    out.raw_len = cn;
+    out.count = 0;
+    scan(out, cn, 0, 0);
+
+    machine scan(out: @mutable ParsedArgs, cn: u64, pos: u64, cnt: u64)
+    requires cn <= ARGS_CAP && pos <= cn && cnt <= MAX_ARGS
+    terminates? {
+        transition pos < cn && cnt < MAX_ARGS {
+            true -> skip(out, cn, pos, cnt),
+            false -> finish(out, cnt)
+        }
+    }
+    machine skip(out: @mutable ParsedArgs, cn: u64, pos: u64, cnt: u64)
+    requires cn <= ARGS_CAP && pos < cn && cnt < MAX_ARGS
+    terminates? {
+        transition is_sep(out.raw[pos]) {
+            true -> scan(out, cn, pos + 1, cnt),
+            false -> tok_end(out, cn, pos, pos + 1, cnt)
+        }
+    }
+    machine tok_end(out: @mutable ParsedArgs, cn: u64, start: u64, p: u64, cnt: u64)
+    requires cn <= ARGS_CAP && start < p && p <= cn && cnt < MAX_ARGS
+    terminates? {
+        transition p < cn {
+            true -> match is_sep(out.raw[p]) {
+                true -> store(out, cn, start, p, cnt),
+                false -> tok_end(out, cn, start, p + 1, cnt)
+            },
+            false -> store(out, cn, start, p, cnt)
+        }
+    }
+    machine store(out: @mutable ParsedArgs, cn: u64, start: u64, end: u64, cnt: u64)
+    requires cn <= ARGS_CAP && start < end && end <= cn && cnt < MAX_ARGS
+    terminates? {
+        out.spans[cnt] = ArgSpan { start: start, end: end };
+        scan(out, cn, end, cnt + 1);
+    }
+    machine finish(out: @mutable ParsedArgs, cnt: u64) {
+        out.count = cnt;
+    }
+}
+
+machine arg_eq(a: @ParsedArgs, idx: u64, lit: @[u8]) -> bool
+requires idx < MAX_ARGS
+reaches none terminates? {
+    let st: u64 = |b|::clamp_u64(a.spans[idx].start, ARGS_CAP);
+    let en: u64 = |b|::clamp_u64(a.spans[idx].end, ARGS_CAP);
+    transition st <= en {
+        true -> |b|::slices_eq(@a.raw[st..en], lit),
+        false -> false
+    }
+}
+
+machine arg_u64(a: @ParsedArgs, idx: u64) -> |b|::U64Res
+requires idx < MAX_ARGS
+reaches none terminates? {
+    let st: u64 = |b|::clamp_u64(a.spans[idx].start, ARGS_CAP);
+    let en: u64 = |b|::clamp_u64(a.spans[idx].end, ARGS_CAP);
+    transition st <= en {
+        true -> |b|::parse_u64_exact(@a.raw[st..en]),
+        false -> |b|::U64Res { ok: false, val: 0 }
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable a: ParsedArgs;
+    parse_argv(@mutable a);
+    let code: i32 = blocks? dispatch(@a);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine usage() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("usage: verify-bmp [--self-test | pair <direct> <ref> <w> <h> | overlay <bg> <ov> <l> <t> <r> <b> | snapshots <dir> | ref-exec <log>]\n");
+        2
+    }
+
+    machine fail_code(err: u8) -> i32
+    reaches |proc_auth|::StandardError {
+        |b|::write_err(err);
+        1
+    }
+
+    machine dispatch(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition a.count == 2 && arg_eq(a, 1, "--self-test") {
+            true -> run_st(),
+            false -> blocks? check_pair(a)
+        }
+    }
+
+    machine run_st() -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let ok: bool = |b|::run_self_tests();
+        match ok { true -> 0, false -> 1 }
+    }
+
+    machine check_pair(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition a.count == 6 && arg_eq(a, 1, "pair") {
+            true -> blocks? do_pair(a),
+            false -> blocks? check_overlay(a)
+        }
+    }
+
+    machine do_pair(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let s2: u64 = |b|::clamp_u64(a.spans[2].start, ARGS_CAP);
+        let e2: u64 = |b|::clamp_u64(a.spans[2].end, ARGS_CAP);
+        let s3: u64 = |b|::clamp_u64(a.spans[3].start, ARGS_CAP);
+        let e3: u64 = |b|::clamp_u64(a.spans[3].end, ARGS_CAP);
+        let w: |b|::U64Res = arg_u64(a, 4);
+        let h: |b|::U64Res = arg_u64(a, 5);
+        transition s2 <= e2 && s3 <= e3 && w.ok && h.ok {
+            true -> blocks? exec_pair(@a.raw[s2..e2], @a.raw[s3..e3], w.val, h.val),
+            false -> usage()
+        }
+    }
+
+    machine exec_pair(p1: @[u8], p2: @[u8], w: u64, h: u64) -> i32
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let err: u8 = blocks? |b|::verify_pair_files(p1, p2, w, h);
+        transition err == |b|::ERR_OK {
+            true -> 0,
+            false -> fail_code(err)
+        }
+    }
+
+    machine check_overlay(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition a.count == 8 && arg_eq(a, 1, "overlay") {
+            true -> blocks? do_overlay(a),
+            false -> blocks? check_snaps(a)
+        }
+    }
+
+    machine do_overlay(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let s2: u64 = |b|::clamp_u64(a.spans[2].start, ARGS_CAP);
+        let e2: u64 = |b|::clamp_u64(a.spans[2].end, ARGS_CAP);
+        let s3: u64 = |b|::clamp_u64(a.spans[3].start, ARGS_CAP);
+        let e3: u64 = |b|::clamp_u64(a.spans[3].end, ARGS_CAP);
+        let l: |b|::U64Res = arg_u64(a, 4);
+        let t: |b|::U64Res = arg_u64(a, 5);
+        let r: |b|::U64Res = arg_u64(a, 6);
+        let bt: |b|::U64Res = arg_u64(a, 7);
+        transition s2 <= e2 && s3 <= e3 && l.ok && t.ok && r.ok && bt.ok {
+            true -> blocks? exec_overlay(@a.raw[s2..e2], @a.raw[s3..e3], l.val, t.val, r.val, bt.val),
+            false -> usage()
+        }
+    }
+
+    machine exec_overlay(p1: @[u8], p2: @[u8], l: u64, t: u64, r: u64, bt: u64) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let res: |b|::OverlayRes = blocks? |b|::verify_overlay_files(p1, p2, l, t, r, bt);
+        transition res.err == |b|::ERR_OK {
+            true -> emit_size(res.width, res.height),
+            false -> fail_code(res.err)
+        }
+    }
+
+    machine emit_size(w: u64, h: u64) -> i32
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |b|::write_u64_stdout(w);
+        |console|::Console::write(" ");
+        |b|::write_u64_stdout(h);
+        |console|::Console::write("\n");
+        0
+    }
+
+    machine check_snaps(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition a.count == 3 && arg_eq(a, 1, "snapshots") {
+            true -> blocks? do_snaps(a),
+            false -> blocks? check_ref_exec(a)
+        }
+    }
+
+    machine do_snaps(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let s2: u64 = |b|::clamp_u64(a.spans[2].start, ARGS_CAP);
+        let e2: u64 = |b|::clamp_u64(a.spans[2].end, ARGS_CAP);
+        transition s2 <= e2 {
+            true -> blocks? exec_snaps(@a.raw[s2..e2]),
+            false -> usage()
+        }
+    }
+
+    machine exec_snaps(dir: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let err: u8 = blocks? |b|::verify_snapshots_dir(dir);
+        transition err == |b|::ERR_OK {
+            true -> 0,
+            false -> fail_code(err)
+        }
+    }
+
+    machine check_ref_exec(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition a.count == 3 && arg_eq(a, 1, "ref-exec") {
+            true -> blocks? do_ref_exec(a),
+            false -> usage()
+        }
+    }
+
+    machine do_ref_exec(a: @ParsedArgs) -> i32
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let s2: u64 = |b|::clamp_u64(a.spans[2].start, ARGS_CAP);
+        let e2: u64 = |b|::clamp_u64(a.spans[2].end, ARGS_CAP);
+        transition s2 <= e2 {
+            true -> blocks? exec_ref(@a.raw[s2..e2]),
+            false -> usage()
+        }
+    }
+
+    machine exec_ref(path: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let err: u8 = blocks? |b|::verify_ref_exec_file(path);
+        transition err == |b|::ERR_OK {
+            true -> 0,
+            false -> fail_code(err)
+        }
+    }
+}
