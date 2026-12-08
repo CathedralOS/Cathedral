@@ -7,7 +7,8 @@ def run(*args):subprocess.run([str(a) for a in args],cwd=ROOT,check=True)
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--omega',type=Path,default=ROOT.parent/'Omega/target/release/omega');p.add_argument('--host-only',action='store_true');p.add_argument('--controls-only',action='store_true');a=p.parse_args()
  run(a.omega.resolve(),'run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-cleanup-gen/build.omg','--','mapper-reference','--check')
- for name in ('generate_fixtures.py','generate_inventory.py'):run(sys.executable,HERE/name,'--check')
+ run(a.omega.resolve(),'run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-fixture-gen/build.omg','--','mapper-fixtures','--check')
+ run(sys.executable,HERE/'generate_inventory.py','--check')
  run(sys.executable,ROOT/'tools/ports/inventory.py','check',ROOT/'source/platform/libraries/x86_64/mapper-conveniences-inventory.json','--checkout',ROOT/'reference_code/rust-osdev/x86_64','--require-transcribed')
  run('cargo','run','--quiet','--locked','--manifest-path',HERE/'Cargo.toml')
  if a.host_only:return

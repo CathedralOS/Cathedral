@@ -10,7 +10,8 @@ def expect(omega,path,needle):
  print('REPRODUCED',path.name,needle,flush=True)
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--omega',type=Path,default=ROOT.parent/'Omega/target/release/omega');p.add_argument('--host-only',action='store_true');a=p.parse_args()
- for name in ('generate_reference.py','generate_fixtures.py','generate_inventory.py'):run(sys.executable,HERE/name,'--check')
+ run(a.omega.resolve(),'run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-fixture-gen/build.omg','--','tlb-fixtures','--check')
+ for name in ('generate_reference.py','generate_inventory.py'):run(sys.executable,HERE/name,'--check')
  run(sys.executable,ROOT/'tools/ports/inventory.py','check',ROOT/'source/platform/libraries/x86_64/tlb-operands-inventory.json','--checkout',ROOT/'reference_code/rust-osdev/x86_64','--require-transcribed')
  run(sys.executable,HERE/'measure.py');run(sys.executable,ROOT/'tools/ports/vectors.py',ROOT/'source/platform/libraries/x86_64/tlb-operands.vectors.json')
  run('cargo','+nightly-2026-09-04','test','--quiet','--locked','--manifest-path',HERE/'Cargo.toml')

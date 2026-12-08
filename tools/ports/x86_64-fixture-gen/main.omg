@@ -1,0 +1,345 @@
+// CLI entry point for pure-Omega x86_64 fixture and case generators.
+
+use text_io.omg as tio;
+use mapper_fixtures.omg as mapper_fix;
+use tlb_fixtures.omg as tlb_fix;
+use registers_fixtures.omg as reg_fix;
+use recursive_route_cases.omg as rr_cases;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/stderr.omg as stderr;
+
+const TOK_CAP: u64 = 256;
+
+data Token [copy] {
+    bytes: [u8; 256];
+    len: u64;
+}
+
+data ArgList {
+    items: [Token; 8];
+    count: u64;
+}
+
+machine tokenize_args(raw: @[u8], n: u64, out: @mutable ArgList)
+requires n <= raw.length
+reaches none
+terminates? {
+    out.count = 0;
+    walk(raw, n, 0, out)
+    machine walk(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i <= n && n <= raw.length
+    terminates? {
+        transition i < n {
+            true -> skip_sp(raw, n, i, out),
+            false -> {}
+        }
+    }
+    machine skip_sp(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i < n && n <= raw.length
+    terminates? {
+        let ch: u8 = raw[i];
+        transition ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            true -> walk(raw, n, i + 1, out),
+            false -> start_tok(raw, n, i, out)
+        }
+    }
+    machine start_tok(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i < n && n <= raw.length
+    terminates? {
+        let slot: u64 = out.count;
+        transition slot < 8 {
+            true -> read_tok(raw, n, i, out, slot, 0),
+            false -> {}
+        }
+    }
+    machine read_tok(raw: @[u8], n: u64, i: u64, out: @mutable ArgList, slot: u64, tlen: u64)
+    requires i <= n && n <= raw.length && slot < 8 && tlen <= TOK_CAP
+    terminates? {
+        transition i < n {
+            true -> check_ch(raw, n, i, out, slot, tlen),
+            false -> finish_tok(raw, n, i, out, slot, tlen)
+        }
+    }
+    machine check_ch(raw: @[u8], n: u64, i: u64, out: @mutable ArgList, slot: u64, tlen: u64)
+    requires i < n && n <= raw.length && slot < 8 && tlen <= TOK_CAP
+    terminates? {
+        let ch: u8 = raw[i];
+        transition ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            true -> finish_tok(raw, n, i, out, slot, tlen),
+            false -> append_ch(raw, n, i, out, slot, tlen, ch)
+        }
+    }
+    machine append_ch(raw: @[u8], n: u64, i: u64, out: @mutable ArgList, slot: u64, tlen: u64, ch: u8)
+    requires i < n && n <= raw.length && slot < 8 && tlen <= TOK_CAP
+    terminates? {
+        transition tlen < TOK_CAP {
+            true -> store_ch(raw, n, i, out, slot, tlen, ch),
+            false -> read_tok(raw, n, i + 1, out, slot, tlen)
+        }
+    }
+    machine store_ch(raw: @[u8], n: u64, i: u64, out: @mutable ArgList, slot: u64, tlen: u64, ch: u8)
+    requires i < n && n <= raw.length && slot < 8 && tlen < TOK_CAP
+    terminates? {
+        out.items[slot].bytes[tlen] = ch;
+        read_tok(raw, n, i + 1, out, slot, tlen + 1)
+    }
+    machine finish_tok(raw: @[u8], n: u64, i: u64, out: @mutable ArgList, slot: u64, tlen: u64)
+    requires i <= n && n <= raw.length && slot < 8 && tlen <= TOK_CAP
+    terminates? {
+        out.items[slot].len = tlen;
+        out.count = slot + 1;
+        walk(raw, n, i, out)
+    }
+}
+
+machine arg_is(args: @ArgList, idx: u64, lit: @[u8]) -> bool
+requires idx < 8
+reaches none
+terminates? {
+    let tok: Token = args.items[idx];
+    let n: u64 = tok.len;
+    transition n <= TOK_CAP {
+        true -> |tio|::slice_eq(@tok.bytes[0u64..n], lit),
+        false -> false
+    }
+}
+
+machine run_self_test() -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    mutable b: |tio|::TextBuf;
+    |tio|::push_u64(@mutable b, 0xffff920340000000u64);
+    let n: u64 = match b.len <= |tio|::BUF_CAP { true -> b.len, false -> |tio|::BUF_CAP };
+    let ok1: bool = |tio|::slice_eq(@b.bytes[0u64..n], "18446623141389139968");
+    let ok2: bool = !|tio|::slice_eq(@b.bytes[0u64..n], "0");
+    transition ok1 && ok2 {
+        true -> pass(),
+        false -> fail()
+    }
+    machine pass() -> i32 reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("PASS: x86_64_fixture_gen self-tests");
+        0
+    }
+    machine fail() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("FAIL: x86_64_fixture_gen self-tests");
+        1
+    }
+}
+
+machine run_all(
+    out: @mutable |tio|::TextBuf,
+    aux: @mutable |tio|::TextBuf,
+    scratch: @mutable |tio|::TextBuf,
+    check_only: bool
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let ok1: bool = blocks? |mapper_fix|::run(out, aux, scratch, check_only);
+    transition ok1 {
+        true -> blocks? step2(out, aux, scratch, check_only),
+        false -> false
+    }
+    machine step2(
+        out: @mutable |tio|::TextBuf,
+        aux: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok2: bool = blocks? |tlb_fix|::run(out, scratch, check_only);
+        transition ok2 {
+            true -> blocks? step3(out, aux, scratch, check_only),
+            false -> false
+        }
+    }
+    machine step3(
+        out: @mutable |tio|::TextBuf,
+        aux: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok3: bool = blocks? |reg_fix|::run(out, aux, scratch, check_only);
+        transition ok3 {
+            true -> blocks? |rr_cases|::run(out, scratch, check_only),
+            false -> false
+        }
+    }
+}
+
+machine dispatch(args: @ArgList) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition args.count >= 2 {
+        true -> blocks? check_mode(args),
+        false -> usage()
+    }
+    machine check_mode(args: @ArgList) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition arg_is(args, 1, "--self-test") {
+            true -> run_self_test(),
+            false -> blocks? run_profile(args)
+        }
+    }
+    machine run_profile(args: @ArgList) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let check_only: bool = args.count >= 3 && arg_is(args, 2, "--check");
+        mutable out: |tio|::TextBuf;
+        mutable aux: |tio|::TextBuf;
+        mutable scratch: |tio|::TextBuf;
+        transition arg_is(args, 1, "mapper-fixtures") {
+            true -> to_exit(blocks? |mapper_fix|::run(@mutable out, @mutable aux, @mutable scratch, check_only)),
+            false -> blocks? try_tlb(args, @mutable out, @mutable aux, @mutable scratch, check_only)
+        }
+    }
+    machine try_tlb(
+        args: @ArgList,
+        out: @mutable |tio|::TextBuf,
+        aux: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition arg_is(args, 1, "tlb-fixtures") {
+            true -> to_exit(blocks? |tlb_fix|::run(out, scratch, check_only)),
+            false -> blocks? try_regs(args, out, aux, scratch, check_only)
+        }
+    }
+    machine try_regs(
+        args: @ArgList,
+        out: @mutable |tio|::TextBuf,
+        aux: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition arg_is(args, 1, "registers-fixtures") {
+            true -> to_exit(blocks? |reg_fix|::run(out, aux, scratch, check_only)),
+            false -> blocks? try_rr(args, out, aux, scratch, check_only)
+        }
+    }
+    machine try_rr(
+        args: @ArgList,
+        out: @mutable |tio|::TextBuf,
+        aux: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition arg_is(args, 1, "recursive-route-cases") {
+            true -> to_exit(blocks? |rr_cases|::run(out, scratch, check_only)),
+            false -> blocks? try_all(args, out, aux, scratch, check_only)
+        }
+    }
+    machine try_all(
+        args: @ArgList,
+        out: @mutable |tio|::TextBuf,
+        aux: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition arg_is(args, 1, "all") {
+            true -> to_exit(blocks? run_all(out, aux, scratch, check_only)),
+            false -> usage()
+        }
+    }
+    machine to_exit(ok: bool) -> i32 {
+        transition ok { true -> 0, false -> 1 }
+    }
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: cathedral_x86_64_fixture_gen (--self-test | mapper-fixtures | tlb-fixtures | registers-fixtures | recursive-route-cases | all) [--check]");
+        2
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    mutable args: ArgList;
+    tokenize_args(@raw[..], n, @mutable args);
+    let code: i32 = blocks? dispatch(@args);
+    |proc_exit|::ProcessExit::exit_process(code);
+}

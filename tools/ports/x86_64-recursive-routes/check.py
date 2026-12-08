@@ -8,7 +8,8 @@ def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--omega',type=Path,default=ROOT.parent/'Omega/target/release/omega');p.add_argument('--host-only',action='store_true');g=p.add_mutually_exclusive_group();g.add_argument('--positive-only',action='store_true');g.add_argument('--controls-only',action='store_true');p.add_argument('--route-batch',type=int);a=p.parse_args()
  f=json.loads((HERE/'fixtures.json').read_text())
  if a.route_batch is not None and (a.controls_only or not 0<=a.route_batch<len(f['routes'])):p.error('route-batch must select an existing positive batch')
- for script in ['generate_reference.py','generate_cases.py','generate_main.py','generate_fixtures.py','generate_inventory.py']:run(sys.executable,HERE/script,'--check')
+ run(a.omega.resolve(),'run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-fixture-gen/build.omg','--','recursive-route-cases','--check')
+ for script in ['generate_reference.py','generate_main.py','generate_fixtures.py','generate_inventory.py']:run(sys.executable,HERE/script,'--check')
  actual=json.loads(subprocess.check_output(['cargo','run','--quiet','--locked','--manifest-path',str(HERE/'Cargo.toml')],cwd=ROOT,text=True));assert actual==json.loads((HERE/'observations.json').read_text()),'fresh adapted-body observations changed'
  print('PASS232 adapted source-body route observations and90 translation observations',flush=True)
  if a.host_only:return
