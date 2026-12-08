@@ -6,7 +6,7 @@ Cathedral root:
 ```sh
 python3 tools/ports/inventory.py check source/contracts/uefi/raw/hii-inventory.json --checkout reference_code/rust-osdev/uefi-rs
 python3 tools/ports/uefi-hii/measure.py
-python3 tools/ports/uefi-hii/check_transcription.py
+omega run --psi-work-budget 1000000000 --run-directories-readonly .::/repo tools/ports/uefi-transcription/build.omg -- hii --root /repo
 python3 tools/ports/vectors.py source/contracts/uefi/raw/hii.vectors.json
 cargo test --locked --manifest-path tools/ports/uefi-hii/Cargo.toml
 python3 tools/ports/uefi-hii/check_omega.py
@@ -18,8 +18,8 @@ steps. Cargo dependencies are locked; `x86_64-unknown-uefi` must be installed.
 numeric fact and GUID byte for UEFI x64. It checks complete assertion coverage.
 `--write` refreshes vectors only after those checks pass.
 
-`check_transcription.py` independently compares source field order/types,
-constants and explicit fixed layout plans to target-checked facts. Union
+`tools/ports/uefi-transcription/build.omg` (`hii` mode) independently compares
+source field order/types, constants and explicit fixed layout plans to target-checked facts. Union
 WireStorage types only retain opaque bytes/alignment; they do not acquire typed
 union member semantics. Tail offsets remain independent from fixed prefix size.
 These checks are not an Omega ABI inspection.

@@ -56,9 +56,15 @@ def main():
         for slice_name in ['tables', 'storage', 'tcg', 'machine']:
             run([python, f'tools/ports/uefi-{slice_name}/check.py'])
         run([python, 'tools/ports/uefi-machine/check.py', '--slice', 'shell'])
+        omega_bin = args.omega.resolve() if args.omega.exists() else 'omega'
         for slice_name in ['console', 'network', 'hii']:
             run([python, f'tools/ports/uefi-{slice_name}/measure.py'])
-            run([python, f'tools/ports/uefi-{slice_name}/check_transcription.py'])
+            run([
+                omega_bin, 'run', '--psi-work-budget', '1000000000',
+                '--run-directories-readonly', f'{ROOT}::/repo',
+                'tools/ports/uefi-transcription/build.omg', '--',
+                slice_name, '--root', '/repo',
+            ])
         for slice_name in ['console', 'hii']:
             run(['cargo', 'test', '--locked', '--manifest-path', f'tools/ports/uefi-{slice_name}/Cargo.toml'])
     if args.host_only:
