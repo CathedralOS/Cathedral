@@ -57,7 +57,7 @@ python tools/boot-harness-rs/run.py --release --window --fresh --omega-desktop
 python tools/boot-harness-rs/desktop_test.py --omega-desktop
 ```
 
-Both share [desktop_composition.py](desktop_composition.py), running Omega for root, user, and nested matrices while keeping Rust kernel and hardware/storage providers. F5 keeps the Rust matrix during qualification ([the handoff](../../TASKS_RUST.md#shared-omega-desktop-launcher-qualification)).
+Both share [desktop-composition](desktop-composition/build.omg), running Omega for root, user, and nested matrices while keeping Rust kernel and hardware/storage providers. F5 keeps the Rust matrix during qualification ([the handoff](../../TASKS_RUST.md#shared-omega-desktop-launcher-qualification)).
 
 ## Retained compositor profile
 

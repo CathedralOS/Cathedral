@@ -19,7 +19,6 @@ import session_test
 import protocol_test
 import matrix_desktop_test
 import program_build
-import desktop_composition
 
 REPO = Path(__file__).resolve().parents[2]
 WORKSPACE = REPO / "source-rs"
@@ -266,6 +265,38 @@ def report_desktop_timing(output):
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
         raise RuntimeError(detail or f"{out_dir}: desktop-timing report failed")
+
+
+def compose_omega_desktop(output, source_profile=None):
+    out_dir = Path(output).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    src = Path(source_profile or (WORKSPACE / "distribution/profile.json")).resolve()
+    out_name = f"omega-desktop-{out_dir.name}.json"
+    result = subprocess.run(
+        [
+            elf_trim._find_compiler(),
+            "run",
+            "--psi-work-budget",
+            "100000000",
+            "--run-directories-readonly",
+            f"{src.parent}::/in",
+            "--run-directories-readwrite",
+            f"{out_dir}::/out",
+            str(Path(__file__).resolve().parent / "desktop-composition" / "build.omg"),
+            "--",
+            f"/in/{src.name}",
+            f"/out/{out_name}",
+        ],
+        cwd=REPO,
+        env=_omega_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(detail or f"{src}: desktop-composition failed")
+    return out_dir / out_name
 
 
 # The kernel contract's per-task caps: private pages fund frames; reader pages
@@ -528,8 +559,8 @@ def main():
     composition = ({"target": "x86_64-unknown-uefi", "boot_package": "cathedral-boot-uefi"}
                    if args.kernel_only else json.loads(args.profile.read_text(encoding="utf-8")))
     if args.omega_desktop:
-        composition = desktop_composition.omega_matrix(composition)
-        args.profile = desktop_composition.write(BUILD / 'desktop-composition', composition)
+        args.profile = compose_omega_desktop(BUILD / 'desktop-composition', args.profile)
+        composition = json.loads(args.profile.read_text(encoding='utf-8'))
         print('Desktop matrix: Omega; kernel and hardware/storage providers: Rust', flush=True)
     if desktop and not args.build_only:
         database_image.require_available(BUILD / "cathedral-storage.raw")

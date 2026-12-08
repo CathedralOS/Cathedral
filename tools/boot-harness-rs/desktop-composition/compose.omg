@@ -1,0 +1,1679 @@
+// Pure-Omega port of `tools/boot-harness-rs/desktop_composition.py` and
+// `tools/boot-harness-rs/test_desktop_composition.py`.
+//
+// Transforms a stock desktop profile JSON so that the root launch, user template
+// (`programs[2]`), and every nested `cathedral-stock-matrix` entry in
+// `realm_programs` select `distribution/matrix/native/main.omg` without `features`,
+// preserving all other providers, grants, and structure.
+
+public const BUF_CAP: u64 = 131072;
+
+public data OutBuf {
+    bytes: [u8; 131072];
+    len: u64;
+    overflow: bool;
+}
+
+public data ComposeResult [copy] {
+    ok: bool;
+    err_code: u8;
+}
+
+// Error codes:
+//   0 = ok
+//   1 = invalid JSON syntax or missing required structure
+//   2 = the stock composition must launch one root matrix
+//   3 = object three must be the stock user template
+//   4 = output buffer overflow
+//   5 = stock profile does not default to Omega matrix
+
+data Span [copy] {
+    ok: bool;
+    start: u64;
+    end_pos: u64;
+    next: u64;
+}
+
+data PosRes [copy] {
+    ok: bool;
+    next: u64;
+}
+
+data LitRes [copy] {
+    ok: bool;
+    next: u64;
+}
+
+data SkipStack {
+    close: [u8; 32];
+    depth: u64;
+}
+
+public machine clamp_u64(v: u64, lim: u64) -> u64
+ensures result <= v && result <= lim
+reaches none {
+    transition v <= lim {
+        true -> v,
+        false -> lim
+    }
+}
+
+machine sat_add_u64(a: u64, b: u64) -> u64 reaches none {
+    transition b <= 18446744073709551615 - a {
+        true -> (a + b),
+        false -> 18446744073709551615
+    }
+}
+
+public machine out_reset(out: @mutable OutBuf) reaches none {
+    out.len = 0;
+    out.overflow = false;
+}
+
+machine out_byte(out: @mutable OutBuf, b: u8) reaches none {
+    let cur: u64 = out.len;
+    transition cur < BUF_CAP {
+        true -> store(out, cur, b),
+        false -> mark(out)
+    }
+    machine store(out: @mutable OutBuf, cur: u64, b: u8) requires cur < BUF_CAP {
+        out.bytes[cur] = b;
+        out.len = cur + 1;
+    }
+    machine mark(out: @mutable OutBuf) {
+        out.overflow = true;
+    }
+}
+
+machine out_slice(out: @mutable OutBuf, src: @[u8]) reaches none terminates? {
+    let cur: u64 = out.len;
+    let n: u64 = src.length;
+    transition cur <= BUF_CAP && n <= BUF_CAP - cur {
+        true -> loop(out, src, cur, 0, n),
+        false -> mark(out)
+    }
+    machine loop(out: @mutable OutBuf, src: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= BUF_CAP && i <= n && n <= src.length && n <= BUF_CAP - dst
+    terminates? {
+        transition i < n {
+            true -> step(out, src, dst, i, n),
+            false -> done(out, dst + n)
+        }
+    }
+    machine step(out: @mutable OutBuf, src: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= BUF_CAP && i < n && n <= src.length && n <= BUF_CAP - dst
+    terminates? {
+        out.bytes[dst + i] = src[i];
+        loop(out, src, dst, i + 1, n)
+    }
+    machine done(out: @mutable OutBuf, nl: u64) { out.len = nl; }
+    machine mark(out: @mutable OutBuf) { out.overflow = true; }
+}
+
+machine out_indent(out: @mutable OutBuf, spaces: u64) reaches none terminates? {
+    walk(out, spaces)
+    machine walk(out: @mutable OutBuf, rem: u64) terminates? {
+        transition rem > 0 {
+            true -> step(out, rem - 1),
+            false -> {}
+        }
+    }
+    machine step(out: @mutable OutBuf, rem: u64) terminates? {
+        out_byte(out, 32);
+        walk(out, rem)
+    }
+}
+
+public machine slice_eq(a: @[u8], b: @[u8]) -> bool reaches none terminates? {
+    transition a.length == b.length {
+        true -> loop(a, b, 0),
+        false -> false
+    }
+    machine loop(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i <= a.length
+    terminates? {
+        transition i < a.length {
+            true -> check(a, b, i),
+            false -> true
+        }
+    }
+    machine check(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> loop(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+machine range_eq(hay: @[u8], start: u64, end_pos: u64, lit: @[u8]) -> bool
+requires start <= end_pos && end_pos <= hay.length
+reaches none terminates? {
+    transition end_pos - start == lit.length {
+        true -> loop(hay, start, lit, 0),
+        false -> false
+    }
+    machine loop(hay: @[u8], start: u64, lit: @[u8], i: u64) -> bool
+    requires i <= lit.length && start <= hay.length && lit.length <= hay.length - start
+    terminates? {
+        transition i < lit.length {
+            true -> check(hay, start, lit, i),
+            false -> true
+        }
+    }
+    machine check(hay: @[u8], start: u64, lit: @[u8], i: u64) -> bool
+    requires i < lit.length && start <= hay.length && lit.length <= hay.length - start
+    terminates? {
+        transition hay[start + i] == lit[i] {
+            true -> loop(hay, start, lit, i + 1),
+            false -> false
+        }
+    }
+}
+
+machine starts_with_at(hay: @[u8], pos: u64, needle: @[u8]) -> bool
+requires pos <= hay.length
+reaches none terminates? {
+    transition needle.length <= hay.length - pos {
+        true -> loop(hay, pos, needle, 0),
+        false -> false
+    }
+    machine loop(hay: @[u8], pos: u64, needle: @[u8], i: u64) -> bool
+    requires pos <= hay.length && needle.length <= hay.length - pos && i <= needle.length
+    terminates? {
+        transition i < needle.length {
+            true -> check(hay, pos, needle, i),
+            false -> true
+        }
+    }
+    machine check(hay: @[u8], pos: u64, needle: @[u8], i: u64) -> bool
+    requires pos <= hay.length && needle.length <= hay.length - pos && i < needle.length
+    terminates? {
+        transition hay[pos + i] == needle[i] {
+            true -> loop(hay, pos, needle, i + 1),
+            false -> false
+        }
+    }
+}
+
+machine consume_lit(hay: @[u8], pos: u64, needle: @[u8]) -> LitRes
+requires pos <= hay.length
+ensures result.next >= pos && result.next <= hay.length
+reaches none terminates? {
+    transition needle.length <= hay.length - pos {
+        true -> check_match(hay, pos, needle),
+        false -> LitRes { ok: false, next: pos }
+    }
+    machine check_match(hay: @[u8], pos: u64, needle: @[u8]) -> LitRes
+    requires pos <= hay.length && needle.length <= hay.length - pos
+    ensures result.next >= pos && result.next <= hay.length
+    terminates? {
+        transition starts_with_at(hay, pos, needle) {
+            true -> LitRes { ok: true, next: pos + needle.length },
+            false -> LitRes { ok: false, next: pos }
+        }
+    }
+}
+
+machine skip_ws(s: @[u8], pos: u64) -> u64
+requires pos <= s.length
+ensures result <= s.length
+reaches none terminates? {
+    transition pos < s.length {
+        true -> step(s, pos),
+        false -> pos
+    }
+    machine step(s: @[u8], pos: u64) -> u64
+    requires pos < s.length
+    ensures result <= s.length
+    terminates? {
+        let b: u8 = s[pos];
+        transition b == 32 || b == 9 || b == 10 || b == 13 {
+            true -> skip_ws(s, pos + 1),
+            false -> pos
+        }
+    }
+}
+
+// Parse JSON string -> inner span [start..end_pos), next after closing quote.
+machine parse_jstr(s: @[u8], pos: u64) -> Span
+requires pos <= s.length
+ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> check_open(s, p),
+        false -> Span { ok: false, start: 0, end_pos: 0, next: p }
+    }
+    machine check_open(s: @[u8], p: u64) -> Span
+    requires p < s.length
+    ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+    terminates? {
+        transition s[p] == 34 {
+            true -> walk(s, p + 1, p + 1),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: p }
+        }
+    }
+    machine walk(s: @[u8], start: u64, cur: u64) -> Span
+    requires start <= cur && cur <= s.length
+    ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+    terminates? {
+        transition cur < s.length {
+            true -> step(s, start, cur),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: cur }
+        }
+    }
+    machine step(s: @[u8], start: u64, cur: u64) -> Span
+    requires start <= cur && cur < s.length
+    ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+    terminates? {
+        let b: u8 = s[cur];
+        transition b == 34 {
+            true -> Span { ok: true, start: start, end_pos: cur, next: cur + 1 },
+            false -> check_esc(s, start, cur, b)
+        }
+    }
+    machine check_esc(s: @[u8], start: u64, cur: u64, b: u8) -> Span
+    requires start <= cur && cur < s.length
+    ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+    terminates? {
+        transition b == 92 {
+            true -> skip_esc(s, start, cur + 1),
+            false -> walk(s, start, cur + 1)
+        }
+    }
+    machine skip_esc(s: @[u8], start: u64, cur: u64) -> Span
+    requires start <= cur && cur <= s.length
+    ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+    terminates? {
+        transition cur < s.length {
+            true -> walk(s, start, cur + 1),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: cur }
+        }
+    }
+}
+
+machine parse_jnum(s: @[u8], pos: u64) -> Span
+requires pos <= s.length
+ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let end_p: u64 = walk(s, p);
+    transition end_p > p {
+        true -> Span { ok: true, start: p, end_pos: end_p, next: end_p },
+        false -> Span { ok: false, start: 0, end_pos: 0, next: p }
+    }
+    machine is_num(b: u8) -> bool {
+        (b >= 48 && b <= 57) || b == 45 || b == 43 || b == 46 || b == 101 || b == 69
+    }
+    machine walk(s: @[u8], cur: u64) -> u64
+    requires cur <= s.length
+    ensures result >= cur && result <= s.length
+    terminates? {
+        transition cur < s.length {
+            true -> step(s, cur),
+            false -> cur
+        }
+    }
+    machine step(s: @[u8], cur: u64) -> u64
+    requires cur < s.length
+    ensures result >= cur && result <= s.length
+    terminates? {
+        transition is_num(s[cur]) {
+            true -> walk(s, cur + 1),
+            false -> cur
+        }
+    }
+}
+
+// Parse any JSON value and return its exact trimmed source span [start..end_pos).
+machine parse_jval_span(s: @[u8], pos: u64) -> Span
+requires pos <= s.length
+ensures result.next <= s.length && result.start <= result.end_pos && result.end_pos <= s.length
+reaches none terminates? {
+    let start: u64 = skip_ws(s, pos);
+    mutable stk: SkipStack;
+    let r: PosRes = expect_val(s, start, @mutable stk);
+    transition r.ok && start <= r.next {
+        true -> Span { ok: true, start: start, end_pos: r.next, next: r.next },
+        false -> Span { ok: false, start: 0, end_pos: 0, next: r.next }
+    }
+    machine expect_val(s: @[u8], pos: u64, stk: @mutable SkipStack) -> PosRes
+    requires pos <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let p: u64 = skip_ws(s, pos);
+        transition p < s.length {
+            true -> dispatch(s, p, stk),
+            false -> PosRes { ok: false, next: p }
+        }
+    }
+    machine dispatch(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let b: u8 = s[p];
+        transition b == 34 {
+            true -> do_str(s, p, stk),
+            false -> check_obj(s, p, b, stk)
+        }
+    }
+    machine do_str(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let r: Span = parse_jstr(s, p);
+        transition r.ok {
+            true -> after_val(s, r.next, stk),
+            false -> PosRes { ok: false, next: r.next }
+        }
+    }
+    machine check_obj(s: @[u8], p: u64, b: u8, stk: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 123 {
+            true -> push_c(s, p + 1, 125, stk),
+            false -> check_arr(s, p, b, stk)
+        }
+    }
+    machine check_arr(s: @[u8], p: u64, b: u8, stk: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 91 {
+            true -> push_c(s, p + 1, 93, stk),
+            false -> check_true(s, p, stk)
+        }
+    }
+    machine push_c(s: @[u8], p: u64, closer: u8, stk: @mutable SkipStack) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let d: u64 = stk.depth;
+        transition d < 32 {
+            true -> enter_c(s, p, closer, d, stk),
+            false -> PosRes { ok: false, next: p }
+        }
+    }
+    machine enter_c(s: @[u8], p: u64, closer: u8, d: u64, stk: @mutable SkipStack) -> PosRes
+    requires p <= s.length && d < 32
+    ensures result.next <= s.length
+    terminates? {
+        stk.close[d] = closer;
+        stk.depth = d + 1;
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_empty(s, q, closer, stk),
+            false -> PosRes { ok: false, next: q }
+        }
+    }
+    machine check_empty(s: @[u8], q: u64, closer: u8, stk: @mutable SkipStack) -> PosRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == closer {
+            true -> pop_c(s, q + 1, stk),
+            false -> first_el(s, q, closer, stk)
+        }
+    }
+    machine first_el(s: @[u8], q: u64, closer: u8, stk: @mutable SkipStack) -> PosRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition closer == 125 {
+            true -> obj_key(s, q, stk),
+            false -> expect_val(s, q, stk)
+        }
+    }
+    machine obj_key(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let k: Span = parse_jstr(s, p);
+        transition k.ok {
+            true -> obj_colon(s, k.next, stk),
+            false -> PosRes { ok: false, next: k.next }
+        }
+    }
+    machine obj_colon(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_col(s, q, stk),
+            false -> PosRes { ok: false, next: q }
+        }
+    }
+    machine check_col(s: @[u8], q: u64, stk: @mutable SkipStack) -> PosRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[q] == 58 {
+            true -> expect_val(s, q + 1, stk),
+            false -> PosRes { ok: false, next: q }
+        }
+    }
+    machine check_true(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let m: LitRes = consume_lit(s, p, "true");
+        transition m.ok {
+            true -> after_val(s, m.next, stk),
+            false -> check_false(s, p, stk)
+        }
+    }
+    machine check_false(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let m: LitRes = consume_lit(s, p, "false");
+        transition m.ok {
+            true -> after_val(s, m.next, stk),
+            false -> check_null(s, p, stk)
+        }
+    }
+    machine check_null(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let m: LitRes = consume_lit(s, p, "null");
+        transition m.ok {
+            true -> after_val(s, m.next, stk),
+            false -> do_num(s, p, stk)
+        }
+    }
+    machine do_num(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let r: Span = parse_jnum(s, p);
+        transition r.ok {
+            true -> after_val(s, r.next, stk),
+            false -> PosRes { ok: false, next: r.next }
+        }
+    }
+    machine pop_c(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition stk.depth > 0 {
+            true -> do_pop(s, p, stk),
+            false -> PosRes { ok: false, next: p }
+        }
+    }
+    machine do_pop(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p <= s.length && stk.depth > 0
+    ensures result.next <= s.length
+    terminates? {
+        stk.depth = stk.depth - 1;
+        after_val(s, p, stk)
+    }
+    machine after_val(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition stk.depth == 0 {
+            true -> PosRes { ok: true, next: p },
+            false -> next_in_c(s, p, stk)
+        }
+    }
+    machine next_in_c(s: @[u8], p: u64, stk: @mutable SkipStack) -> PosRes
+    requires p <= s.length && stk.depth > 0
+    ensures result.next <= s.length
+    terminates? {
+        let top: u64 = clamp_u64(stk.depth - 1, 31);
+        let closer: u8 = stk.close[top];
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_delim(s, q, closer, stk),
+            false -> PosRes { ok: false, next: q }
+        }
+    }
+    machine check_delim(s: @[u8], q: u64, closer: u8, stk: @mutable SkipStack) -> PosRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == closer {
+            true -> pop_c(s, q + 1, stk),
+            false -> check_comma(s, q, b, closer, stk)
+        }
+    }
+    machine check_comma(s: @[u8], q: u64, b: u8, closer: u8, stk: @mutable SkipStack) -> PosRes
+    requires q < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> after_comma(s, q + 1, closer, stk),
+            false -> PosRes { ok: false, next: q }
+        }
+    }
+    machine after_comma(s: @[u8], p: u64, closer: u8, stk: @mutable SkipStack) -> PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition closer == 125 {
+            true -> obj_key(s, p, stk),
+            false -> expect_val(s, p, stk)
+        }
+    }
+}
+
+// Look up a key's raw value span inside a JSON object slice `s[obj_start..obj_end)`.
+machine obj_lookup(s: @[u8], obj_start: u64, obj_end: u64, want_key: @[u8]) -> Span
+requires obj_start <= obj_end && obj_end <= s.length
+ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(@s[0..obj_end], obj_start);
+    transition p < obj_end {
+        true -> open_o(s, p, obj_end, want_key),
+        false -> Span { ok: false, start: 0, end_pos: 0, next: p }
+    }
+    machine open_o(s: @[u8], p: u64, obj_end: u64, want: @[u8]) -> Span
+    requires p < obj_end && obj_end <= s.length
+    ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> first_f(s, p + 1, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: p }
+        }
+    }
+    machine first_f(s: @[u8], p: u64, obj_end: u64, want: @[u8]) -> Span
+    requires p <= obj_end && obj_end <= s.length
+    ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..obj_end], p);
+        transition q < obj_end {
+            true -> check_end(s, q, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: q }
+        }
+    }
+    machine check_end(s: @[u8], q: u64, obj_end: u64, want: @[u8]) -> Span
+    requires q < obj_end && obj_end <= s.length
+    ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+    terminates? {
+        transition s[q] == 125 {
+            true -> Span { ok: false, start: 0, end_pos: 0, next: q + 1 },
+            false -> field(s, q, obj_end, want)
+        }
+    }
+    machine field(s: @[u8], p: u64, obj_end: u64, want: @[u8]) -> Span
+    requires p <= obj_end && obj_end <= s.length
+    ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+    terminates? {
+        let k: Span = parse_jstr(@s[0..obj_end], p);
+        transition k.ok {
+            true -> colon(s, k.start, k.end_pos, k.next, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: k.next }
+        }
+    }
+    machine colon(s: @[u8], ks: u64, ke: u64, p: u64, obj_end: u64, want: @[u8]) -> Span
+    requires ks <= ke && ke <= obj_end && p <= obj_end && obj_end <= s.length
+    ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..obj_end], p);
+        transition q < obj_end {
+            true -> check_col(s, ks, ke, q, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: q }
+        }
+    }
+    machine check_col(s: @[u8], ks: u64, ke: u64, q: u64, obj_end: u64, want: @[u8]) -> Span
+    requires ks <= ke && ke <= obj_end && q < obj_end && obj_end <= s.length
+    ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+    terminates? {
+        transition s[q] == 58 {
+            true -> read_v(s, ks, ke, q + 1, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: q }
+        }
+    }
+    machine read_v(s: @[u8], ks: u64, ke: u64, p: u64, obj_end: u64, want: @[u8]) -> Span
+    requires ks <= ke && ke <= obj_end && p <= obj_end && obj_end <= s.length
+    ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+    terminates? {
+        let v: Span = parse_jval_span(@s[0..obj_end], p);
+        transition v.ok {
+            true -> check_match(s, ks, ke, v, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: v.next }
+        }
+    }
+    machine check_match(s: @[u8], ks: u64, ke: u64, v: Span, obj_end: u64, want: @[u8]) -> Span
+    requires ks <= ke && ke <= obj_end && v.start <= v.end_pos && v.end_pos <= obj_end && v.next <= obj_end && obj_end <= s.length
+    ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+    terminates? {
+        transition range_eq(s, ks, ke, want) {
+            true -> v,
+            false -> after_v(s, v.next, obj_end, want)
+        }
+    }
+    machine after_v(s: @[u8], p: u64, obj_end: u64, want: @[u8]) -> Span
+    requires p <= obj_end && obj_end <= s.length
+    ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..obj_end], p);
+        transition q < obj_end {
+            true -> check_sep(s, q, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: q }
+        }
+    }
+    machine check_sep(s: @[u8], q: u64, obj_end: u64, want: @[u8]) -> Span
+    requires q < obj_end && obj_end <= s.length
+    ensures result.start <= result.end_pos && result.end_pos <= s.length && result.next <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 44 {
+            true -> field(s, q + 1, obj_end, want),
+            false -> Span { ok: false, start: 0, end_pos: 0, next: q }
+        }
+    }
+}
+
+machine obj_pkg_is_stock_matrix(s: @[u8], start: u64, end_pos: u64) -> bool
+requires start <= end_pos && end_pos <= s.length
+reaches none terminates? {
+    let v: Span = obj_lookup(s, start, end_pos, "package");
+    transition v.ok {
+        true -> range_eq(s, v.start, v.end_pos, "\"cathedral-stock-matrix\""),
+        false -> false
+    }
+}
+
+// Emit rewritten root launch object at indent 6 (inside startup.launches[]).
+machine emit_omega_launch(s: @[u8], start: u64, end_pos: u64, out: @mutable OutBuf) -> bool
+requires start <= end_pos && end_pos <= s.length
+reaches none terminates? {
+    let v_target: Span = obj_lookup(s, start, end_pos, "target");
+    let v_arg: Span = obj_lookup(s, start, end_pos, "argument");
+    let v_ipc: Span = obj_lookup(s, start, end_pos, "ipc_channels");
+    let v_priv: Span = obj_lookup(s, start, end_pos, "private_pages");
+    let v_sh: Span = obj_lookup(s, start, end_pos, "shared_pages");
+    transition v_target.ok && v_ipc.ok && v_priv.ok && v_sh.ok {
+        true -> write_it(s, v_target, v_arg, v_ipc, v_priv, v_sh, out),
+        false -> false
+    }
+    machine write_it(
+        s: @[u8],
+        v_target: Span,
+        v_arg: Span,
+        v_ipc: Span,
+        v_priv: Span,
+        v_sh: Span,
+        out: @mutable OutBuf
+    ) -> bool
+    requires v_target.start <= v_target.end_pos && v_target.end_pos <= s.length
+        && v_arg.start <= v_arg.end_pos && v_arg.end_pos <= s.length
+        && v_ipc.start <= v_ipc.end_pos && v_ipc.end_pos <= s.length
+        && v_priv.start <= v_priv.end_pos && v_priv.end_pos <= s.length
+        && v_sh.start <= v_sh.end_pos && v_sh.end_pos <= s.length
+    terminates? {
+        out_slice(out, "{\n        \"package\": \"cathedral-stock-matrix\",\n        \"target\": ");
+        out_slice(out, @s[v_target.start..v_target.end_pos]);
+        out_slice(out, ",\n        \"clock\": true,\n        \"argument\": ");
+        emit_arg(s, v_arg, out);
+        out_slice(out, ",\n        \"entry\": \"distribution/matrix/native/main.omg\",\n        \"ipc_channels\": ");
+        out_slice(out, @s[v_ipc.start..v_ipc.end_pos]);
+        out_slice(out, ",\n        \"private_pages\": ");
+        out_slice(out, @s[v_priv.start..v_priv.end_pos]);
+        out_slice(out, ",\n        \"shared_pages\": ");
+        out_slice(out, @s[v_sh.start..v_sh.end_pos]);
+        out_slice(out, "\n      }");
+        true
+    }
+    machine emit_arg(s: @[u8], v_arg: Span, out: @mutable OutBuf)
+    requires v_arg.start <= v_arg.end_pos && v_arg.end_pos <= s.length
+    terminates? {
+        transition v_arg.ok {
+            true -> out_slice(out, @s[v_arg.start..v_arg.end_pos]),
+            false -> out_byte(out, 48)
+        }
+    }
+}
+
+// Emit rewritten programs[2] user template object at indent 6.
+machine emit_omega_template(s: @[u8], start: u64, end_pos: u64, out: @mutable OutBuf) -> u8
+requires start <= end_pos && end_pos <= s.length
+reaches none terminates? {
+    let v_pkg: Span = obj_lookup(s, start, end_pos, "package");
+    let v_inside: Span = obj_lookup(s, start, end_pos, "inside");
+    let is_tpl: bool = v_pkg.ok && v_inside.ok
+        && range_eq(s, v_pkg.start, v_pkg.end_pos, "\"cathedral-stock-matrix\"")
+        && range_eq(s, v_inside.start, v_inside.end_pos, "1");
+    transition is_tpl {
+        true -> write_tpl(s, start, end_pos, out),
+        false -> 3
+    }
+    machine write_tpl(s: @[u8], start: u64, end_pos: u64, out: @mutable OutBuf) -> u8
+    requires start <= end_pos && end_pos <= s.length
+    terminates? {
+        let v_target: Span = obj_lookup(s, start, end_pos, "target");
+        let v_title: Span = obj_lookup(s, start, end_pos, "display_title");
+        transition v_target.ok && v_title.ok {
+            true -> emit_body(s, v_target, v_title, out),
+            false -> 1
+        }
+    }
+    machine emit_body(s: @[u8], v_target: Span, v_title: Span, out: @mutable OutBuf) -> u8
+    requires v_target.start <= v_target.end_pos && v_target.end_pos <= s.length
+        && v_title.start <= v_title.end_pos && v_title.end_pos <= s.length
+    terminates? {
+        out_slice(out, "{\n        \"package\": \"cathedral-stock-matrix\",\n        \"entry\": \"distribution/matrix/native/main.omg\",\n        \"target\": ");
+        out_slice(out, @s[v_target.start..v_target.end_pos]);
+        out_slice(out, ",\n        \"inside\": 1,\n        \"display_title\": ");
+        out_slice(out, @s[v_title.start..v_title.end_pos]);
+        out_slice(out, "\n      }");
+        0
+    }
+}
+
+// Emit rewritten realm_programs object: drop "features" and "entry", append "entry": "distribution/matrix/native/main.omg".
+machine emit_omega_realm_entry(s: @[u8], obj_start: u64, obj_end: u64, out: @mutable OutBuf) -> bool
+requires obj_start <= obj_end && obj_end <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(@s[0..obj_end], obj_start);
+    transition p < obj_end {
+        true -> check_open(s, p, obj_end, out),
+        false -> false
+    }
+    machine check_open(s: @[u8], p: u64, obj_end: u64, out: @mutable OutBuf) -> bool
+    requires p < obj_end && obj_end <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> start_emit(s, p + 1, obj_end, out),
+            false -> false
+        }
+    }
+    machine start_emit(s: @[u8], p: u64, obj_end: u64, out: @mutable OutBuf) -> bool
+    requires p <= obj_end && obj_end <= s.length
+    terminates? {
+        out_slice(out, "{\n");
+        let q: u64 = skip_ws(@s[0..obj_end], p);
+        transition q < obj_end {
+            true -> check_empty(s, q, obj_end, out),
+            false -> false
+        }
+    }
+    machine check_empty(s: @[u8], q: u64, obj_end: u64, out: @mutable OutBuf) -> bool
+    requires q < obj_end && obj_end <= s.length
+    terminates? {
+        transition s[q] == 125 {
+            true -> finish(out, 0),
+            false -> walk(s, q, obj_end, 0, out)
+        }
+    }
+    machine finish(out: @mutable OutBuf, emitted: u64) -> bool terminates? {
+        maybe_comma_nl(out, emitted);
+        out_slice(out, "        \"entry\": \"distribution/matrix/native/main.omg\"\n      }");
+        true
+    }
+    machine maybe_comma_nl(out: @mutable OutBuf, emitted: u64) terminates? {
+        transition emitted > 0 {
+            true -> out_slice(out, ",\n"),
+            false -> {}
+        }
+    }
+    machine walk(s: @[u8], p: u64, obj_end: u64, emitted: u64, out: @mutable OutBuf) -> bool
+    requires p <= obj_end && obj_end <= s.length
+    terminates? {
+        let k: Span = parse_jstr(@s[0..obj_end], p);
+        transition k.ok {
+            true -> colon(s, k.start, k.end_pos, k.next, obj_end, emitted, out),
+            false -> false
+        }
+    }
+    machine colon(s: @[u8], ks: u64, ke: u64, p: u64, obj_end: u64, emitted: u64, out: @mutable OutBuf) -> bool
+    requires ks <= ke && ke <= obj_end && p <= obj_end && obj_end <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..obj_end], p);
+        transition q < obj_end {
+            true -> check_col(s, ks, ke, q, obj_end, emitted, out),
+            false -> false
+        }
+    }
+    machine check_col(s: @[u8], ks: u64, ke: u64, q: u64, obj_end: u64, emitted: u64, out: @mutable OutBuf) -> bool
+    requires ks <= ke && ke <= obj_end && q < obj_end && obj_end <= s.length
+    terminates? {
+        transition s[q] == 58 {
+            true -> val(s, ks, ke, q + 1, obj_end, emitted, out),
+            false -> false
+        }
+    }
+    machine val(s: @[u8], ks: u64, ke: u64, p: u64, obj_end: u64, emitted: u64, out: @mutable OutBuf) -> bool
+    requires ks <= ke && ke <= obj_end && p <= obj_end && obj_end <= s.length
+    terminates? {
+        let v: Span = parse_jval_span(@s[0..obj_end], p);
+        transition v.ok {
+            true -> emit_or_drop(s, ks, ke, v, obj_end, emitted, out),
+            false -> false
+        }
+    }
+    machine emit_or_drop(s: @[u8], ks: u64, ke: u64, v: Span, obj_end: u64, emitted: u64, out: @mutable OutBuf) -> bool
+    requires ks <= ke && ke <= obj_end && v.start <= v.end_pos && v.end_pos <= obj_end && v.next <= obj_end && obj_end <= s.length
+    terminates? {
+        let drop: bool = range_eq(s, ks, ke, "features") || range_eq(s, ks, ke, "entry");
+        let next_em: u64 = match drop {
+            true -> emitted,
+            false -> emit_kv(s, ks, ke, v, emitted, out)
+        };
+        after_kv(s, v.next, obj_end, next_em, out)
+    }
+    machine emit_kv(s: @[u8], ks: u64, ke: u64, v: Span, emitted: u64, out: @mutable OutBuf) -> u64
+    requires ks <= ke && ke <= s.length && v.start <= v.end_pos && v.end_pos <= s.length
+    terminates? {
+        maybe_comma_nl(out, emitted);
+        out_slice(out, "        \"");
+        out_slice(out, @s[ks..ke]);
+        out_slice(out, "\": ");
+        out_slice(out, @s[v.start..v.end_pos]);
+        sat_add_u64(emitted, 1)
+    }
+    machine after_kv(s: @[u8], p: u64, obj_end: u64, emitted: u64, out: @mutable OutBuf) -> bool
+    requires p <= obj_end && obj_end <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..obj_end], p);
+        transition q < obj_end {
+            true -> sep(s, q, obj_end, emitted, out),
+            false -> false
+        }
+    }
+    machine sep(s: @[u8], q: u64, obj_end: u64, emitted: u64, out: @mutable OutBuf) -> bool
+    requires q < obj_end && obj_end <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 125 {
+            true -> finish(out, emitted),
+            false -> comma(s, q, b, obj_end, emitted, out)
+        }
+    }
+    machine comma(s: @[u8], q: u64, b: u8, obj_end: u64, emitted: u64, out: @mutable OutBuf) -> bool
+    requires q < obj_end && obj_end <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> walk(s, q + 1, obj_end, emitted, out),
+            false -> false
+        }
+    }
+}
+
+// Transform one array in `startup`: mode 0 = launches, 1 = programs, 2 = realm_programs.
+machine transform_array(s: @[u8], arr_start: u64, arr_end: u64, mode: u8, out: @mutable OutBuf) -> u8
+requires arr_start <= arr_end && arr_end <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(@s[0..arr_end], arr_start);
+    transition p < arr_end {
+        true -> check_open(s, p, arr_end, mode, out),
+        false -> 1
+    }
+    machine check_open(s: @[u8], p: u64, arr_end: u64, mode: u8, out: @mutable OutBuf) -> u8
+    requires p < arr_end && arr_end <= s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> begin_arr(s, p + 1, arr_end, mode, out),
+            false -> 1
+        }
+    }
+    machine begin_arr(s: @[u8], p: u64, arr_end: u64, mode: u8, out: @mutable OutBuf) -> u8
+    requires p <= arr_end && arr_end <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..arr_end], p);
+        transition q < arr_end {
+            true -> check_empty(s, q, arr_end, mode, out),
+            false -> 1
+        }
+    }
+    machine check_empty(s: @[u8], q: u64, arr_end: u64, mode: u8, out: @mutable OutBuf) -> u8
+    requires q < arr_end && arr_end <= s.length
+    terminates? {
+        transition s[q] == 93 {
+            true -> finish_empty(mode, out),
+            false -> start_nonempty(s, q, arr_end, mode, out)
+        }
+    }
+    machine finish_empty(mode: u8, out: @mutable OutBuf) -> u8 terminates? {
+        out_slice(out, "[]");
+        transition mode == 0 {
+            true -> 2,
+            false -> check_prog_empty(mode)
+        }
+    }
+    machine check_prog_empty(mode: u8) -> u8 {
+        transition mode == 1 {
+            true -> 3,
+            false -> 0
+        }
+    }
+    machine start_nonempty(s: @[u8], q: u64, arr_end: u64, mode: u8, out: @mutable OutBuf) -> u8
+    requires q < arr_end && arr_end <= s.length
+    terminates? {
+        out_slice(out, "[\n");
+        walk(s, q, arr_end, mode, 0, 0, out)
+    }
+    machine walk(s: @[u8], p: u64, arr_end: u64, mode: u8, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires p <= arr_end && arr_end <= s.length
+    terminates? {
+        let el: Span = parse_jval_span(@s[0..arr_end], p);
+        transition el.ok {
+            true -> handle_el(s, el, arr_end, mode, idx, replaced, out),
+            false -> 1
+        }
+    }
+    machine handle_el(s: @[u8], el: Span, arr_end: u64, mode: u8, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
+    terminates? {
+        maybe_comma(out, idx);
+        out_indent(out, 6);
+        dispatch_el(s, el, arr_end, mode, idx, replaced, out)
+    }
+    machine maybe_comma(out: @mutable OutBuf, idx: u64) terminates? {
+        transition idx > 0 {
+            true -> out_slice(out, ",\n"),
+            false -> {}
+        }
+    }
+    machine dispatch_el(s: @[u8], el: Span, arr_end: u64, mode: u8, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
+    terminates? {
+        transition mode == 0 {
+            true -> do_launch(s, el, arr_end, idx, replaced, out),
+            false -> check_mode1(s, el, arr_end, mode, idx, replaced, out)
+        }
+    }
+    machine do_launch(s: @[u8], el: Span, arr_end: u64, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
+    terminates? {
+        transition obj_pkg_is_stock_matrix(s, el.start, el.end_pos) {
+            true -> emit_l(s, el, arr_end, idx, replaced, out),
+            false -> copy_el(s, el, arr_end, 0, idx, replaced, out)
+        }
+    }
+    machine emit_l(s: @[u8], el: Span, arr_end: u64, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
+    terminates? {
+        let ok: bool = emit_omega_launch(s, el.start, el.end_pos, out);
+        transition ok {
+            true -> after_el(s, el.next, arr_end, 0, sat_add_u64(idx, 1), sat_add_u64(replaced, 1), out),
+            false -> 1
+        }
+    }
+    machine check_mode1(s: @[u8], el: Span, arr_end: u64, mode: u8, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
+    terminates? {
+        transition mode == 1 {
+            true -> do_program(s, el, arr_end, idx, replaced, out),
+            false -> do_realm(s, el, arr_end, idx, replaced, out)
+        }
+    }
+    machine do_program(s: @[u8], el: Span, arr_end: u64, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
+    terminates? {
+        transition idx == 2 {
+            true -> emit_p2(s, el, arr_end, idx, replaced, out),
+            false -> copy_el(s, el, arr_end, 1, idx, replaced, out)
+        }
+    }
+    machine emit_p2(s: @[u8], el: Span, arr_end: u64, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
+    terminates? {
+        let err: u8 = emit_omega_template(s, el.start, el.end_pos, out);
+        transition err == 0 {
+            true -> after_el(s, el.next, arr_end, 1, sat_add_u64(idx, 1), sat_add_u64(replaced, 1), out),
+            false -> err
+        }
+    }
+    machine do_realm(s: @[u8], el: Span, arr_end: u64, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
+    terminates? {
+        transition obj_pkg_is_stock_matrix(s, el.start, el.end_pos) {
+            true -> emit_r(s, el, arr_end, idx, replaced, out),
+            false -> copy_el(s, el, arr_end, 2, idx, replaced, out)
+        }
+    }
+    machine emit_r(s: @[u8], el: Span, arr_end: u64, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
+    terminates? {
+        let ok: bool = emit_omega_realm_entry(s, el.start, el.end_pos, out);
+        transition ok {
+            true -> after_el(s, el.next, arr_end, 2, sat_add_u64(idx, 1), sat_add_u64(replaced, 1), out),
+            false -> 1
+        }
+    }
+    machine copy_el(s: @[u8], el: Span, arr_end: u64, mode: u8, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires el.start <= el.end_pos && el.end_pos <= arr_end && el.next <= arr_end && arr_end <= s.length
+    terminates? {
+        out_slice(out, @s[el.start..el.end_pos]);
+        after_el(s, el.next, arr_end, mode, sat_add_u64(idx, 1), replaced, out)
+    }
+    machine after_el(s: @[u8], p: u64, arr_end: u64, mode: u8, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires p <= arr_end && arr_end <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..arr_end], p);
+        transition q < arr_end {
+            true -> sep(s, q, arr_end, mode, idx, replaced, out),
+            false -> 1
+        }
+    }
+    machine sep(s: @[u8], q: u64, arr_end: u64, mode: u8, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires q < arr_end && arr_end <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 93 {
+            true -> finish(mode, idx, replaced, out),
+            false -> comma(s, q, b, arr_end, mode, idx, replaced, out)
+        }
+    }
+    machine comma(s: @[u8], q: u64, b: u8, arr_end: u64, mode: u8, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8
+    requires q < arr_end && arr_end <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> walk(s, q + 1, arr_end, mode, idx, replaced, out),
+            false -> 1
+        }
+    }
+    machine finish(mode: u8, idx: u64, replaced: u64, out: @mutable OutBuf) -> u8 terminates? {
+        out_slice(out, "\n    ]");
+        transition mode == 0 {
+            true -> match replaced == 1 { true -> 0, false -> 2 },
+            false -> check_p(mode, idx)
+        }
+    }
+    machine check_p(mode: u8, idx: u64) -> u8 {
+        transition mode == 1 {
+            true -> match idx >= 3 { true -> 0, false -> 3 },
+            false -> 0
+        }
+    }
+}
+
+// Transform the `startup` object at indent 2.
+machine transform_startup(s: @[u8], obj_start: u64, obj_end: u64, out: @mutable OutBuf) -> u8
+requires obj_start <= obj_end && obj_end <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(@s[0..obj_end], obj_start);
+    transition p < obj_end {
+        true -> check_open(s, p, obj_end, out),
+        false -> 1
+    }
+    machine check_open(s: @[u8], p: u64, obj_end: u64, out: @mutable OutBuf) -> u8
+    requires p < obj_end && obj_end <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> begin_o(s, p + 1, obj_end, out),
+            false -> 1
+        }
+    }
+    machine begin_o(s: @[u8], p: u64, obj_end: u64, out: @mutable OutBuf) -> u8
+    requires p <= obj_end && obj_end <= s.length
+    terminates? {
+        out_slice(out, "{\n");
+        let q: u64 = skip_ws(@s[0..obj_end], p);
+        transition q < obj_end {
+            true -> check_empty(s, q, obj_end, out),
+            false -> 1
+        }
+    }
+    machine check_empty(s: @[u8], q: u64, obj_end: u64, out: @mutable OutBuf) -> u8
+    requires q < obj_end && obj_end <= s.length
+    terminates? {
+        transition s[q] == 125 {
+            true -> 1,
+            false -> walk(s, q, obj_end, 0, false, false, false, out)
+        }
+    }
+    machine walk(
+        s: @[u8],
+        p: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool,
+        saw_p: bool,
+        saw_r: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires p <= obj_end && obj_end <= s.length
+    terminates? {
+        let k: Span = parse_jstr(@s[0..obj_end], p);
+        transition k.ok {
+            true -> colon(s, k.start, k.end_pos, k.next, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+    machine colon(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool,
+        saw_p: bool,
+        saw_r: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires ks <= ke && ke <= obj_end && p <= obj_end && obj_end <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..obj_end], p);
+        transition q < obj_end {
+            true -> check_col(s, ks, ke, q, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+    machine check_col(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        q: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool,
+        saw_p: bool,
+        saw_r: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires ks <= ke && ke <= obj_end && q < obj_end && obj_end <= s.length
+    terminates? {
+        transition s[q] == 58 {
+            true -> val(s, ks, ke, q + 1, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+    machine val(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        p: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool,
+        saw_p: bool,
+        saw_r: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires ks <= ke && ke <= obj_end && p <= obj_end && obj_end <= s.length
+    terminates? {
+        let v: Span = parse_jval_span(@s[0..obj_end], p);
+        transition v.ok {
+            true -> emit_field(s, ks, ke, v, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+    machine maybe_comma(out: @mutable OutBuf, emitted: u64) terminates? {
+        transition emitted > 0 {
+            true -> out_slice(out, ",\n"),
+            false -> {}
+        }
+    }
+    machine emit_field(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        v: Span,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool,
+        saw_p: bool,
+        saw_r: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires ks <= ke && ke <= obj_end && v.start <= v.end_pos && v.end_pos <= obj_end && v.next <= obj_end && obj_end <= s.length
+    terminates? {
+        maybe_comma(out, emitted);
+        out_slice(out, "    \"");
+        out_slice(out, @s[ks..ke]);
+        out_slice(out, "\": ");
+        let is_l: bool = range_eq(s, ks, ke, "launches");
+        let is_p: bool = range_eq(s, ks, ke, "programs");
+        let is_r: bool = range_eq(s, ks, ke, "realm_programs");
+        let err: u8 = emit_val(s, v, is_l, is_p, is_r, out);
+        transition err == 0 {
+            true -> after_f(s, v.next, obj_end, sat_add_u64(emitted, 1), saw_l || is_l, saw_p || is_p, saw_r || is_r, out),
+            false -> err
+        }
+    }
+    machine emit_val(s: @[u8], v: Span, is_l: bool, is_p: bool, is_r: bool, out: @mutable OutBuf) -> u8
+    requires v.start <= v.end_pos && v.end_pos <= s.length
+    terminates? {
+        transition is_l {
+            true -> transform_array(s, v.start, v.end_pos, 0, out),
+            false -> check_p_r(s, v, is_p, is_r, out)
+        }
+    }
+    machine check_p_r(s: @[u8], v: Span, is_p: bool, is_r: bool, out: @mutable OutBuf) -> u8
+    requires v.start <= v.end_pos && v.end_pos <= s.length
+    terminates? {
+        transition is_p {
+            true -> transform_array(s, v.start, v.end_pos, 1, out),
+            false -> check_r(s, v, is_r, out)
+        }
+    }
+    machine check_r(s: @[u8], v: Span, is_r: bool, out: @mutable OutBuf) -> u8
+    requires v.start <= v.end_pos && v.end_pos <= s.length
+    terminates? {
+        transition is_r {
+            true -> transform_array(s, v.start, v.end_pos, 2, out),
+            false -> copy_raw(s, v, out)
+        }
+    }
+    machine copy_raw(s: @[u8], v: Span, out: @mutable OutBuf) -> u8
+    requires v.start <= v.end_pos && v.end_pos <= s.length
+    terminates? {
+        out_slice(out, @s[v.start..v.end_pos]);
+        0
+    }
+    machine after_f(
+        s: @[u8],
+        p: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool,
+        saw_p: bool,
+        saw_r: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires p <= obj_end && obj_end <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..obj_end], p);
+        transition q < obj_end {
+            true -> sep(s, q, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+    machine sep(
+        s: @[u8],
+        q: u64,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool,
+        saw_p: bool,
+        saw_r: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires q < obj_end && obj_end <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 125 {
+            true -> finish(saw_l, saw_p, saw_r, out),
+            false -> comma(s, q, b, obj_end, emitted, saw_l, saw_p, saw_r, out)
+        }
+    }
+    machine comma(
+        s: @[u8],
+        q: u64,
+        b: u8,
+        obj_end: u64,
+        emitted: u64,
+        saw_l: bool,
+        saw_p: bool,
+        saw_r: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires q < obj_end && obj_end <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> walk(s, q + 1, obj_end, emitted, saw_l, saw_p, saw_r, out),
+            false -> 1
+        }
+    }
+    machine finish(saw_l: bool, saw_p: bool, saw_r: bool, out: @mutable OutBuf) -> u8 terminates? {
+        out_slice(out, "\n  }");
+        transition saw_l && saw_p && saw_r {
+            true -> 0,
+            false -> 1
+        }
+    }
+}
+
+// Top-level omega_matrix(stock_json) -> rewritten JSON into `out`.
+public machine omega_matrix_json(s: @[u8], out: @mutable OutBuf) -> ComposeResult
+reaches none terminates? {
+    out_reset(out);
+    let p0: u64 = skip_ws(s, 0);
+    transition p0 < s.length {
+        true -> check_open(s, p0, out),
+        false -> ComposeResult { ok: false, err_code: 1 }
+    }
+    machine check_open(s: @[u8], p: u64, out: @mutable OutBuf) -> ComposeResult
+    requires p < s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> begin_root(s, p + 1, out),
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+    machine begin_root(s: @[u8], p: u64, out: @mutable OutBuf) -> ComposeResult
+    requires p <= s.length
+    terminates? {
+        out_slice(out, "{\n");
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_empty(s, q, out),
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+    machine check_empty(s: @[u8], q: u64, out: @mutable OutBuf) -> ComposeResult
+    requires q < s.length
+    terminates? {
+        transition s[q] == 125 {
+            true -> ComposeResult { ok: false, err_code: 1 },
+            false -> walk(s, q, 0, false, false, out)
+        }
+    }
+    machine walk(s: @[u8], p: u64, emitted: u64, saw_name: bool, saw_startup: bool, out: @mutable OutBuf) -> ComposeResult
+    requires p <= s.length
+    terminates? {
+        let k: Span = parse_jstr(s, p);
+        transition k.ok {
+            true -> colon(s, k.start, k.end_pos, k.next, emitted, saw_name, saw_startup, out),
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+    machine colon(s: @[u8], ks: u64, ke: u64, p: u64, emitted: u64, saw_name: bool, saw_startup: bool, out: @mutable OutBuf) -> ComposeResult
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_col(s, ks, ke, q, emitted, saw_name, saw_startup, out),
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+    machine check_col(s: @[u8], ks: u64, ke: u64, q: u64, emitted: u64, saw_name: bool, saw_startup: bool, out: @mutable OutBuf) -> ComposeResult
+    requires ks <= ke && ke <= s.length && q < s.length
+    terminates? {
+        transition s[q] == 58 {
+            true -> val(s, ks, ke, q + 1, emitted, saw_name, saw_startup, out),
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+    machine val(s: @[u8], ks: u64, ke: u64, p: u64, emitted: u64, saw_name: bool, saw_startup: bool, out: @mutable OutBuf) -> ComposeResult
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let v: Span = parse_jval_span(s, p);
+        transition v.ok {
+            true -> emit_root_field(s, ks, ke, v, emitted, saw_name, saw_startup, out),
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+    machine maybe_comma(out: @mutable OutBuf, emitted: u64) terminates? {
+        transition emitted > 0 {
+            true -> out_slice(out, ",\n"),
+            false -> {}
+        }
+    }
+    machine emit_root_field(s: @[u8], ks: u64, ke: u64, v: Span, emitted: u64, saw_name: bool, saw_startup: bool, out: @mutable OutBuf) -> ComposeResult
+    requires ks <= ke && ke <= s.length && v.start <= v.end_pos && v.end_pos <= s.length && v.next <= s.length
+    terminates? {
+        maybe_comma(out, emitted);
+        out_slice(out, "  \"");
+        out_slice(out, @s[ks..ke]);
+        out_slice(out, "\": ");
+        let is_name: bool = range_eq(s, ks, ke, "name");
+        let is_startup: bool = range_eq(s, ks, ke, "startup");
+        let err: u8 = emit_rval(s, v, is_name, is_startup, out);
+        transition err == 0 {
+            true -> after_f(s, v.next, sat_add_u64(emitted, 1), saw_name || is_name, saw_startup || is_startup, out),
+            false -> ComposeResult { ok: false, err_code: err }
+        }
+    }
+    machine emit_rval(s: @[u8], v: Span, is_name: bool, is_startup: bool, out: @mutable OutBuf) -> u8
+    requires v.start <= v.end_pos && v.end_pos <= s.length
+    terminates? {
+        transition is_name {
+            true -> emit_new_name(out),
+            false -> check_st(s, v, is_startup, out)
+        }
+    }
+    machine emit_new_name(out: @mutable OutBuf) -> u8 terminates? {
+        out_slice(out, "\"Cathedral desktop over the Omega stock matrix\"");
+        0
+    }
+    machine check_st(s: @[u8], v: Span, is_startup: bool, out: @mutable OutBuf) -> u8
+    requires v.start <= v.end_pos && v.end_pos <= s.length
+    terminates? {
+        transition is_startup {
+            true -> transform_startup(s, v.start, v.end_pos, out),
+            false -> copy_raw(s, v, out)
+        }
+    }
+    machine copy_raw(s: @[u8], v: Span, out: @mutable OutBuf) -> u8
+    requires v.start <= v.end_pos && v.end_pos <= s.length
+    terminates? {
+        out_slice(out, @s[v.start..v.end_pos]);
+        0
+    }
+    machine after_f(s: @[u8], p: u64, emitted: u64, saw_name: bool, saw_startup: bool, out: @mutable OutBuf) -> ComposeResult
+    requires p <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> sep(s, q, emitted, saw_name, saw_startup, out),
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+    machine sep(s: @[u8], q: u64, emitted: u64, saw_name: bool, saw_startup: bool, out: @mutable OutBuf) -> ComposeResult
+    requires q < s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 125 {
+            true -> finish(s, q + 1, emitted, saw_name, saw_startup, out),
+            false -> comma(s, q, b, emitted, saw_name, saw_startup, out)
+        }
+    }
+    machine comma(s: @[u8], q: u64, b: u8, emitted: u64, saw_name: bool, saw_startup: bool, out: @mutable OutBuf) -> ComposeResult
+    requires q < s.length
+    terminates? {
+        transition b == 44 {
+            true -> walk(s, q + 1, emitted, saw_name, saw_startup, out),
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+    machine finish(s: @[u8], p: u64, emitted: u64, saw_name: bool, saw_startup: bool, out: @mutable OutBuf) -> ComposeResult
+    requires p <= s.length
+    terminates? {
+        maybe_append_name(out, emitted, saw_name);
+        out_slice(out, "\n}");
+        let tail: u64 = skip_ws(s, p);
+        transition tail == s.length && saw_startup {
+            true -> check_overflow(out),
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+    machine maybe_append_name(out: @mutable OutBuf, emitted: u64, saw_name: bool) terminates? {
+        transition !saw_name {
+            true -> append_name(out, emitted),
+            false -> {}
+        }
+    }
+    machine append_name(out: @mutable OutBuf, emitted: u64) terminates? {
+        maybe_comma(out, emitted);
+        out_slice(out, "  \"name\": \"Cathedral desktop over the Omega stock matrix\"")
+    }
+    machine check_overflow(out: @mutable OutBuf) -> ComposeResult {
+        transition out.overflow {
+            true -> ComposeResult { ok: false, err_code: 4 },
+            false -> ComposeResult { ok: true, err_code: 0 }
+        }
+    }
+}
+
+// Verify that a stock profile defaults to `distribution/matrix/native/main.omg`
+// without `features` for every `cathedral-stock-matrix` entry across launches,
+// programs, and realm_programs (port of `test_stock_profile_defaults_to_omega_matrix`).
+public machine verify_stock_defaults(s: @[u8]) -> bool reaches none terminates? {
+    let st: Span = obj_lookup(s, 0, s.length, "startup");
+    transition st.ok {
+        true -> check_startup(s, st.start, st.end_pos),
+        false -> false
+    }
+    machine check_startup(s: @[u8], st_s: u64, st_e: u64) -> bool
+    requires st_s <= st_e && st_e <= s.length
+    terminates? {
+        let l: Span = obj_lookup(s, st_s, st_e, "launches");
+        let p: Span = obj_lookup(s, st_s, st_e, "programs");
+        let r: Span = obj_lookup(s, st_s, st_e, "realm_programs");
+        transition l.ok && p.ok && r.ok {
+            true -> (check_arr(s, l.start, l.end_pos, true)
+                && check_arr(s, p.start, p.end_pos, false)
+                && check_arr(s, r.start, r.end_pos, false)),
+            false -> false
+        }
+    }
+    machine check_arr(s: @[u8], a_s: u64, a_e: u64, require_one: bool) -> bool
+    requires a_s <= a_e && a_e <= s.length
+    terminates? {
+        let p: u64 = skip_ws(@s[0..a_e], a_s);
+        transition p < a_e {
+            true -> open_a(s, p, a_e, require_one),
+            false -> false
+        }
+    }
+    machine open_a(s: @[u8], p: u64, a_e: u64, require_one: bool) -> bool
+    requires p < a_e && a_e <= s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> first_el(s, p + 1, a_e, require_one),
+            false -> false
+        }
+    }
+    machine first_el(s: @[u8], p: u64, a_e: u64, require_one: bool) -> bool
+    requires p <= a_e && a_e <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..a_e], p);
+        transition q < a_e {
+            true -> check_empty(s, q, a_e, require_one),
+            false -> false
+        }
+    }
+    machine check_empty(s: @[u8], q: u64, a_e: u64, require_one: bool) -> bool
+    requires q < a_e && a_e <= s.length
+    terminates? {
+        transition s[q] == 93 {
+            true -> !require_one,
+            false -> walk(s, q, a_e, require_one, 0)
+        }
+    }
+    machine walk(s: @[u8], p: u64, a_e: u64, require_one: bool, found: u64) -> bool
+    requires p <= a_e && a_e <= s.length
+    terminates? {
+        let el: Span = parse_jval_span(@s[0..a_e], p);
+        transition el.ok {
+            true -> check_el(s, el, a_e, require_one, found),
+            false -> false
+        }
+    }
+    machine check_el(s: @[u8], el: Span, a_e: u64, require_one: bool, found: u64) -> bool
+    requires el.start <= el.end_pos && el.end_pos <= a_e && el.next <= a_e && a_e <= s.length
+    terminates? {
+        let is_m: bool = obj_pkg_is_stock_matrix(s, el.start, el.end_pos);
+        let ok: bool = match is_m {
+            true -> check_matrix_entry(s, el.start, el.end_pos, require_one),
+            false -> true
+        };
+        let nf: u64 = match is_m { true -> sat_add_u64(found, 1), false -> found };
+        transition ok {
+            true -> after_el(s, el.next, a_e, require_one, nf),
+            false -> false
+        }
+    }
+    machine check_matrix_entry(s: @[u8], start: u64, end_pos: u64, is_launch: bool) -> bool
+    requires start <= end_pos && end_pos <= s.length
+    terminates? {
+        let ent: Span = obj_lookup(s, start, end_pos, "entry");
+        let feat: Span = obj_lookup(s, start, end_pos, "features");
+        let ent_ok: bool = ent.ok && range_eq(s, ent.start, ent.end_pos, "\"distribution/matrix/native/main.omg\"");
+        transition is_launch {
+            true -> ent_ok,
+            false -> (ent_ok && !feat.ok)
+        }
+    }
+    machine after_el(s: @[u8], p: u64, a_e: u64, require_one: bool, found: u64) -> bool
+    requires p <= a_e && a_e <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..a_e], p);
+        transition q < a_e {
+            true -> sep(s, q, a_e, require_one, found),
+            false -> false
+        }
+    }
+    machine sep(s: @[u8], q: u64, a_e: u64, require_one: bool, found: u64) -> bool
+    requires q < a_e && a_e <= s.length
+    terminates? {
+        let b: u8 = s[q];
+        transition b == 93 {
+            true -> (!require_one || found == 1),
+            false -> comma(s, q, b, a_e, require_one, found)
+        }
+    }
+    machine comma(s: @[u8], q: u64, b: u8, a_e: u64, require_one: bool, found: u64) -> bool
+    requires q < a_e && a_e <= s.length
+    terminates? {
+        transition b == 44 {
+            true -> walk(s, q + 1, a_e, require_one, found),
+            false -> false
+        }
+    }
+}
+
+// ---------- Self-tests (all pure tests from test_desktop_composition.py) ----------
+
+public machine run_self_tests() -> bool reaches none terminates? {
+    mutable out: OutBuf;
+    let t1: bool = test_transform_and_preserve(@mutable out);
+    let t2: bool = test_ambiguous_root_rejected(@mutable out);
+    let t3: bool = test_missing_root_rejected(@mutable out);
+    let t4: bool = test_moved_template_rejected(@mutable out);
+    let t5: bool = test_stock_defaults_check(@mutable out);
+    t1 && t2 && t3 && t4 && t5
+
+    machine test_transform_and_preserve(out: @mutable OutBuf) -> bool terminates? {
+        let stock: @[u8] = "{\n  \"name\": \"Cathedral desktop\",\n  \"startup\": {\n    \"initial\": {\"package\": \"cathedral-desktop\"},\n    \"links\": [[3, 4]],\n    \"launches\": [\n      {\"package\": \"cathedral-display-service\", \"target\": \"x86_64-unknown-none\"},\n      {\"package\": \"cathedral-stock-matrix\", \"target\": \"x86_64-unknown-none\", \"clock\": true, \"features\": [\"rust-old\"], \"ipc_channels\": 224, \"private_pages\": 1024, \"shared_pages\": 16384}\n    ],\n    \"programs\": [\n      {\"package\": \"cathedral-chooser\"},\n      {\"folder\": true},\n      {\"package\": \"cathedral-stock-matrix\", \"target\": \"x86_64-unknown-none\", \"inside\": 1, \"features\": [\"rust-old\"], \"display_title\": \"USER TEMPLATE\"}\n    ],\n    \"realm_programs\": [\n      {\"path\": \"Nested\", \"package\": \"cathedral-stock-matrix\", \"features\": [\"legacy\"], \"target\": \"x86_64-unknown-none\", \"display_title\": \"NESTED\"},\n      {\"path\": \"Notes\", \"package\": \"cathedral-notes\", \"entry\": \"distribution/applications/notes/native/main.omg\"}\n    ]\n  }\n}";
+        let r: ComposeResult = omega_matrix_json(stock, out);
+        let n: u64 = clamp_u64(out.len, BUF_CAP);
+        let res_s: @[u8] = @out.bytes[0..n];
+        let name_v: Span = obj_lookup(res_s, 0, n, "name");
+        let name_ok: bool = name_v.ok && range_eq(res_s, name_v.start, name_v.end_pos, "\"Cathedral desktop over the Omega stock matrix\"");
+        let defaults_ok: bool = verify_stock_defaults(res_s);
+        let st_v: Span = obj_lookup(res_s, 0, n, "startup");
+        let init_ok: bool = check_init_links(res_s, st_v);
+        r.ok && name_ok && defaults_ok && init_ok
+    }
+    machine check_init_links(s: @[u8], st_v: Span) -> bool
+    requires st_v.start <= st_v.end_pos && st_v.end_pos <= s.length
+    terminates? {
+        transition st_v.ok {
+            true -> check_both(s, st_v.start, st_v.end_pos),
+            false -> false
+        }
+    }
+    machine check_both(s: @[u8], a: u64, b: u64) -> bool
+    requires a <= b && b <= s.length
+    terminates? {
+        let iv: Span = obj_lookup(s, a, b, "initial");
+        let lv: Span = obj_lookup(s, a, b, "links");
+        iv.ok && lv.ok && range_eq(s, iv.start, iv.end_pos, "{\"package\": \"cathedral-desktop\"}") && range_eq(s, lv.start, lv.end_pos, "[[3, 4]]")
+    }
+    // Negative: two root cathedral-stock-matrix launches rejected (err_code 2)
+    machine test_ambiguous_root_rejected(out: @mutable OutBuf) -> bool terminates? {
+        let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 1, \"display_title\": \"U\"}], \"realm_programs\": []}}";
+        let r: ComposeResult = omega_matrix_json(bad, out);
+        !r.ok && r.err_code == 2
+    }
+    // Negative: zero root cathedral-stock-matrix launches rejected (err_code 2)
+    machine test_missing_root_rejected(out: @mutable OutBuf) -> bool terminates? {
+        let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-display-service\"}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 1, \"display_title\": \"U\"}], \"realm_programs\": []}}";
+        let r: ComposeResult = omega_matrix_json(bad, out);
+        !r.ok && r.err_code == 2
+    }
+    // Negative: moved user template (programs[2].inside == 0) rejected (err_code 3)
+    machine test_moved_template_rejected(out: @mutable OutBuf) -> bool terminates? {
+        let bad: @[u8] = "{\"name\": \"x\", \"startup\": {\"launches\": [{\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"ipc_channels\": 1, \"private_pages\": 1, \"shared_pages\": 1}], \"programs\": [{}, {}, {\"package\": \"cathedral-stock-matrix\", \"target\": \"t\", \"inside\": 0, \"display_title\": \"U\"}], \"realm_programs\": []}}";
+        let r: ComposeResult = omega_matrix_json(bad, out);
+        !r.ok && r.err_code == 3
+    }
+    // Positive & negative verify_stock_defaults
+    machine test_stock_defaults_check(out: @mutable OutBuf) -> bool terminates? {
+        let bad_feat: @[u8] = "{\"startup\": {\"launches\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"programs\": [], \"realm_programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\", \"features\": [\"old\"]}]}}";
+        let good: @[u8] = "{\"startup\": {\"launches\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"realm_programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}]}}";
+        !verify_stock_defaults(bad_feat) && verify_stock_defaults(good)
+    }
+}
