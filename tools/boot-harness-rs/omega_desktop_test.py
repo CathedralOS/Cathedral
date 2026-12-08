@@ -34,7 +34,7 @@ import disk_image
 import pointer_test
 import run as harness
 # Shared with the ordinary launcher; fixtures still import this established name.
-from desktop_composition import compose
+compose = harness.compose_omega_desktop
 
 ROOT = harness.REPO
 MARKERS = (

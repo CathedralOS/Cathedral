@@ -771,9 +771,8 @@ if __name__ == '__main__':
     if args.omega_desktop:
         if args.profile:
             parser.error('--omega-desktop and --profile select different compositions')
-        from desktop_composition import compose
         selected = harness.BUILD / 'omega-desktop-profiles' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-        args.profile = compose(selected)
+        args.profile = harness.compose_omega_desktop(selected)
 
     if args.timeout <= 0:
         parser.error('timeout must be positive')
