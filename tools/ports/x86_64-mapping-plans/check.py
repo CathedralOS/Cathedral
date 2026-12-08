@@ -6,7 +6,7 @@ HERE=Path(__file__).resolve().parent;ROOT=HERE.parents[2]
 def run(*args):subprocess.run([str(x) for x in args],cwd=ROOT,check=True)
 def main():
  p=argparse.ArgumentParser();p.add_argument('--omega',type=Path,default=ROOT.parent/'Omega/target/release/omega');p.add_argument('--host-only',action='store_true');args=p.parse_args()
- run(sys.executable,HERE/'generate.py','--check')
+ run(args.omega.resolve() if args.omega.exists() else 'omega','run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-arch-gen/build.omg','--','mapping-plans-gen','--check')
  run(args.omega.resolve(),'run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-inventory-map/build.omg','--','mapping-plans','--check')
  run(sys.executable,ROOT/'tools/ports/inventory.py','check',ROOT/'source/platform/libraries/x86_64/mapping-plans-inventory.json','--checkout',ROOT/'reference_code/rust-osdev/x86_64')
  run('cargo','run','--quiet','--locked','--manifest-path',HERE/'Cargo.toml')

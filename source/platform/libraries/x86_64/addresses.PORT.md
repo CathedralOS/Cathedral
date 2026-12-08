@@ -62,7 +62,7 @@ file: 106 lexical anchors, 64 translated and 42 deliberate omissions, zero
 pending/blocked. Every source byte is hash-bound. This is a lexical audit, not
 macro expansion or proof that a Rust trait API has been reproduced.
 
-The deterministic [fixture generator](../../../../tools/ports/x86_64-addresses/generate.py)
+The deterministic [fixture generator](../../../../tools/ports/x86_64-arch-gen/addresses_gen.omg)
 retains **110 numeric cases**: canonical boundaries, truncation, physical
 limits, alignment, malformed inputs, arithmetic overflow/underflow, all pinned
 forward/backward/distance examples, indices and offsets, and added explicit-mask

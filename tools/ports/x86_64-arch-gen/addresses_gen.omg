@@ -1,0 +1,719 @@
+// Pure-Omega generator and freshness checker replacing
+// `tools/ports/x86_64-addresses/generate.py`.
+//
+// Emits or checks:
+//   - tools/ports/x86_64-addresses/main.omg
+//   - tools/ports/x86_64-addresses/vectors.json
+//   - tools/ports/x86_64-addresses/src/main.rs
+
+use text_io.omg as tio;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg as console;
+
+const MAX_U64: u64 = 18446744073709551615;
+const LOW: u64 = 140737488355327; // 2^47 - 1
+const HIGH: u64 = 18446603336221196288; // 2^64 - 2^47
+const HIGH_MASK: u64 = 18446462598732840960; // 0xffff000000000000
+const PHY: u64 = 4503599627370495; // 2^52 - 1
+const DENSE: u64 = 281474976710655; // 2^48 - 1
+
+// Group tags:
+// 0=canonical, 1=truncate, 2=physical, 3=alignment, 4=virtual_alignment,
+// 5=physical_alignment, 6=arithmetic, 7=stepping, 8=distance, 9=indices, 10=added_validation
+// Op tags:
+// 0=virtual_check(a)
+// 1=virtual_truncate(a)
+// 2=physical_check(a, b)
+// 3=physical_truncate(a, b)
+// 4=align_up(a, b)
+// 5=align_down(a, b)
+// 6=virtual_align(a, b, flag)
+// 7=physical_align(a, b, flag, 0)
+// 8=virtual_add(a, b) / virtual_sub(a, b) [flag=sub]
+// 9=physical_add(a, b, 0) / physical_sub(a, b, 0) [flag=sub]
+// 10=virtual_step(a, b, flag) [flag=backwards]
+// 11=virtual_steps_between(a, b)
+// 12=page_index(a, b)
+// 13=page_offset(a)
+data AddrRow [copy] {
+    group: u8;
+    op: u8;
+    a: u64;
+    b: u64;
+    flag: bool;
+    has_exp: bool;
+    exp: u64;
+    has_rust: bool;
+}
+
+data AddrData {
+    rows: [AddrRow; 128];
+    count: u64;
+}
+
+machine push_row(d: @mutable AddrData, r: AddrRow) reaches none {
+    let idx: u64 = d.count;
+    transition idx < 128 {
+        true -> store(d, idx, r),
+        false -> {}
+    }
+    machine store(d: @mutable AddrData, idx: u64, r: AddrRow) requires idx < 128 {
+        d.rows[idx] = r;
+        d.count = idx + 1;
+    }
+}
+
+machine populate_addr_data(d: @mutable AddrData) reaches none terminates? {
+    d.count = 0;
+    // canonical
+    let c_xs: [u64; 7] = [0, 123, LOW, LOW + 1, HIGH - 1, HIGH, MAX_U64];
+    add_canon(d, @c_xs, 0);
+    // truncate
+    let t_xs: [u64; 5] = [0, 140737488355328, 123, 17310711067705344, MAX_U64];
+    add_trunc(d, @t_xs, 0);
+    // physical
+    let p_xs: [u64; 4] = [0, PHY, PHY + 1, MAX_U64];
+    add_phys(d, @p_xs, 0);
+    // align_up
+    add_au(d, 0, 1); add_au(d, 1234, 1); add_au(d, MAX_U64, 1);
+    add_au(d, 0, 2); add_au(d, 1233, 2); add_au(d, MAX_U64 - 1, 2);
+    add_au(d, 0, 128); add_au(d, 0, 9223372036854775808); add_au(d, MAX_U64, 2);
+    add_au(d, 1, 0); add_au(d, 1, 3);
+    // align_down
+    add_ad(d, 1233, 16); add_ad(d, MAX_U64, 2); add_ad(d, 0, 1);
+    add_ad(d, 123, 0); add_ad(d, 123, 3);
+    // virtual_alignment
+    push_row(d, AddrRow { group: 4, op: 6, a: LOW, b: 2, flag: true, has_exp: true, exp: HIGH, has_rust: true });
+    push_row(d, AddrRow { group: 4, op: 6, a: HIGH, b: 281474976710656, flag: false, has_exp: true, exp: 0, has_rust: true });
+    push_row(d, AddrRow { group: 4, op: 6, a: MAX_U64, b: 2, flag: true, has_exp: false, exp: 0, has_rust: true });
+    push_row(d, AddrRow { group: 4, op: 6, a: 1233, b: 2, flag: true, has_exp: true, exp: 1234, has_rust: true });
+    // physical_alignment
+    push_row(d, AddrRow { group: 5, op: 7, a: PHY, b: 2, flag: true, has_exp: false, exp: 0, has_rust: true });
+    push_row(d, AddrRow { group: 5, op: 7, a: 1233, b: 16, flag: false, has_exp: true, exp: 1232, has_rust: true });
+    // arithmetic (virtual then physical)
+    add_arith_batch(d, false);
+    add_arith_batch(d, true);
+    // stepping (forward then backward)
+    add_step(d, false, 0, 0); add_step(d, false, 0, 1); add_step(d, false, LOW, 1);
+    add_step(d, false, HIGH, 1); add_step(d, false, MAX_U64, 1);
+    add_step(d, false, LOW, 20015998343869); // 0x123456789abd
+    add_step(d, false, LOW, 140737488355328); // 2^47
+    add_step(d, false, LOW - 255, 140737488355583); // 2^47 + 255
+    add_step(d, false, LOW - 255, 140737488355584); // 2^47 + 256
+    add_step(d, false, LOW, 140737488355329); // 2^47 + 1
+    add_step(d, false, 0, 281474976710656); // 2^48
+    add_step(d, true, 0, 0); add_step(d, true, 0, 1); add_step(d, true, 1, 1);
+    add_step(d, true, HIGH, 1); add_step(d, true, HIGH + 1, 1);
+    add_step(d, true, 18446623352219540156, 20015998343869); // 0xffff923456789abc
+    add_step(d, true, HIGH, 140737488355328);
+    add_step(d, true, HIGH, 140737488355073); // 0x7fffffffff01
+    add_step(d, true, HIGH, 140737488355329);
+    add_step(d, true, MAX_U64, 281474976710656);
+    // distance
+    add_dist(d, 0, 0); add_dist(d, 0, 1); add_dist(d, 1, 0);
+    add_dist(d, LOW, HIGH); add_dist(d, HIGH, LOW); add_dist(d, HIGH, HIGH);
+    add_dist(d, HIGH, HIGH + 1); add_dist(d, HIGH + 1, HIGH);
+    add_dist(d, 0, 4294967296); add_dist(d, 0, MAX_U64);
+    // indices
+    add_idx_group(d, 0);
+    add_idx_group(d, 20015998343868); // 0x123456789abc
+    add_idx_group(d, MAX_U64);
+    // added_validation (no rust)
+    push_row(d, AddrRow { group: 10, op: 12, a: 0, b: 0, flag: false, has_exp: false, exp: 0, has_rust: false });
+    push_row(d, AddrRow { group: 10, op: 12, a: 0, b: 5, flag: false, has_exp: false, exp: 0, has_rust: false });
+    push_row(d, AddrRow { group: 10, op: 13, a: 140737488355328, b: 0, flag: false, has_exp: false, exp: 0, has_rust: false });
+    push_row(d, AddrRow { group: 10, op: 2, a: 4096, b: 4096, flag: false, has_exp: false, exp: 0, has_rust: false });
+    push_row(d, AddrRow { group: 10, op: 3, a: 12288, b: 4096, flag: false, has_exp: true, exp: 8192, has_rust: false });
+    push_row(d, AddrRow { group: 10, op: 2, a: 0, b: 3, flag: false, has_exp: false, exp: 0, has_rust: false });
+    push_row(d, AddrRow { group: 10, op: 3, a: 0, b: 3, flag: false, has_exp: false, exp: 0, has_rust: false });
+    push_row(d, AddrRow { group: 10, op: 3, a: 0, b: 4503599627370496, flag: false, has_exp: false, exp: 0, has_rust: false });
+
+    machine add_canon(d: @mutable AddrData, xs: @[u64; 7], i: u64) requires i <= 7 terminates? {
+        transition i < 7 { true -> one_c(d, xs, i), false -> {} }
+    }
+    machine one_c(d: @mutable AddrData, xs: @[u64; 7], i: u64) requires i < 7 terminates? {
+        let x: u64 = xs[i];
+        let ok: bool = x <= LOW || x >= HIGH;
+        push_row(d, AddrRow { group: 0, op: 0, a: x, b: 0, flag: false, has_exp: ok, exp: match ok { true -> x, false -> 0 }, has_rust: true });
+        add_canon(d, xs, i + 1);
+    }
+    machine add_trunc(d: @mutable AddrData, xs: @[u64; 5], i: u64) requires i <= 5 terminates? {
+        transition i < 5 { true -> one_t(d, xs, i), false -> {} }
+    }
+    machine one_t(d: @mutable AddrData, xs: @[u64; 5], i: u64) requires i < 5 terminates? {
+        let x: u64 = xs[i];
+        let y0: u64 = x & DENSE;
+        let y: u64 = match y0 <= LOW { true -> y0, false -> (y0 | HIGH_MASK) };
+        push_row(d, AddrRow { group: 1, op: 1, a: x, b: 0, flag: false, has_exp: true, exp: y, has_rust: true });
+        add_trunc(d, xs, i + 1);
+    }
+    machine add_phys(d: @mutable AddrData, xs: @[u64; 4], i: u64) requires i <= 4 terminates? {
+        transition i < 4 { true -> one_p(d, xs, i), false -> {} }
+    }
+    machine one_p(d: @mutable AddrData, xs: @[u64; 4], i: u64) requires i < 4 terminates? {
+        let x: u64 = xs[i];
+        let ok: bool = x <= PHY;
+        push_row(d, AddrRow { group: 2, op: 2, a: x, b: 0, flag: false, has_exp: ok, exp: match ok { true -> x, false -> 0 }, has_rust: true });
+        push_row(d, AddrRow { group: 2, op: 3, a: x, b: 0, flag: false, has_exp: true, exp: x & PHY, has_rust: true });
+        add_phys(d, xs, i + 1);
+    }
+    machine add_au(d: @mutable AddrData, x: u64, a: u64) {
+        transition a > 0 {
+            true -> au_nz(d, x, a),
+            false -> push_row(d, AddrRow { group: 3, op: 4, a: x, b: a, flag: false, has_exp: false, exp: 0, has_rust: true })
+        }
+    }
+    machine au_nz(d: @mutable AddrData, x: u64, a: u64) requires a > 0 {
+        transition (a & (a - 1)) == 0 {
+            true -> au_valid(d, x, a),
+            false -> push_row(d, AddrRow { group: 3, op: 4, a: x, b: a, flag: false, has_exp: false, exp: 0, has_rust: true })
+        }
+    }
+    machine au_valid(d: @mutable AddrData, x: u64, a: u64) requires a > 0 {
+        let rem: u64 = x % a;
+        let need: u64 = match rem == 0 { true -> 0, false -> (a - rem) };
+        let ok: bool = x <= MAX_U64 - need;
+        let exp: u64 = match ok { true -> (x + need), false -> 0 };
+        push_row(d, AddrRow { group: 3, op: 4, a: x, b: a, flag: false, has_exp: ok, exp: exp, has_rust: true });
+    }
+    machine add_ad(d: @mutable AddrData, x: u64, a: u64) {
+        transition a > 0 {
+            true -> ad_nz(d, x, a),
+            false -> push_row(d, AddrRow { group: 3, op: 5, a: x, b: a, flag: false, has_exp: false, exp: 0, has_rust: true })
+        }
+    }
+    machine ad_nz(d: @mutable AddrData, x: u64, a: u64) requires a > 0 {
+        let ok: bool = (a & (a - 1)) == 0;
+        let exp: u64 = match ok { true -> (x & (MAX_U64 ^ (a - 1))), false -> 0 };
+        push_row(d, AddrRow { group: 3, op: 5, a: x, b: a, flag: false, has_exp: ok, exp: exp, has_rust: true });
+    }
+    machine add_arith(d: @mutable AddrData, phys: bool, x: u64, n: u64, sub: bool) {
+        transition sub {
+            true -> arith_sub(d, phys, x, n),
+            false -> arith_add(d, phys, x, n)
+        }
+    }
+    machine arith_sub(d: @mutable AddrData, phys: bool, x: u64, n: u64) {
+        let in_rng: bool = x >= n;
+        let y: u64 = match in_rng { true -> (x - n), false -> 0 };
+        let valid: bool = in_rng && match phys {
+            true -> (x <= PHY && y <= PHY),
+            false -> ((x <= LOW || x >= HIGH) && (y <= LOW || y >= HIGH))
+        };
+        let op: u8 = match phys { true -> 9, false -> 8 };
+        push_row(d, AddrRow { group: 6, op: op, a: x, b: n, flag: true, has_exp: valid, exp: match valid { true -> y, false -> 0 }, has_rust: true });
+    }
+    machine arith_add(d: @mutable AddrData, phys: bool, x: u64, n: u64) {
+        let in_rng: bool = x <= MAX_U64 - n;
+        let y: u64 = match in_rng { true -> (x + n), false -> 0 };
+        let valid: bool = in_rng && match phys {
+            true -> (x <= PHY && y <= PHY),
+            false -> ((x <= LOW || x >= HIGH) && (y <= LOW || y >= HIGH))
+        };
+        let op: u8 = match phys { true -> 9, false -> 8 };
+        push_row(d, AddrRow { group: 6, op: op, a: x, b: n, flag: false, has_exp: valid, exp: match valid { true -> y, false -> 0 }, has_rust: true });
+    }
+    machine add_arith_batch(d: @mutable AddrData, phys: bool) {
+        let lim: u64 = match phys { true -> PHY, false -> MAX_U64 };
+        add_arith(d, phys, lim, 1, false);
+        add_arith(d, phys, 0, 1, true);
+        add_arith(d, phys, 41, 1, false);
+        add_arith(d, phys, 41, 1, true);
+        add_arith(d, phys, LOW, 1, false);
+        add_arith(d, phys, HIGH, 1, true);
+        add_arith(d, phys, PHY, HIGH_MASK, false);
+    }
+    machine add_step(d: @mutable AddrData, back: bool, x: u64, n: u64) {
+        transition back {
+            true -> step_b(d, x, n),
+            false -> step_f(d, x, n)
+        }
+    }
+    machine step_b(d: @mutable AddrData, x: u64, n: u64) {
+        let xd: u64 = x & DENSE;
+        let ok: bool = xd >= n;
+        let y: u64 = match ok { true -> (xd - n), false -> 0 };
+        let exp: u64 = match ok {
+            true -> match y <= LOW { true -> y, false -> (y | HIGH_MASK) },
+            false -> 0
+        };
+        push_row(d, AddrRow { group: 7, op: 10, a: x, b: n, flag: true, has_exp: ok, exp: exp, has_rust: true });
+    }
+    machine step_f(d: @mutable AddrData, x: u64, n: u64) {
+        let xd: u64 = x & DENSE;
+        transition xd <= DENSE && n <= DENSE - xd {
+            true -> step_f_ok(d, x, n, xd),
+            false -> push_row(d, AddrRow { group: 7, op: 10, a: x, b: n, flag: false, has_exp: false, exp: 0, has_rust: true })
+        }
+    }
+    machine step_f_ok(d: @mutable AddrData, x: u64, n: u64, xd: u64)
+    requires xd <= DENSE && n <= DENSE - xd {
+        let y: u64 = xd + n;
+        let exp: u64 = match y <= LOW { true -> y, false -> (y | HIGH_MASK) };
+        push_row(d, AddrRow { group: 7, op: 10, a: x, b: n, flag: false, has_exp: true, exp: exp, has_rust: true });
+    }
+    machine add_dist(d: @mutable AddrData, a: u64, b: u64) {
+        let ok: bool = b >= a && (b & DENSE) >= (a & DENSE);
+        let exp: u64 = match ok { true -> ((b & DENSE) - (a & DENSE)), false -> 0 };
+        push_row(d, AddrRow { group: 8, op: 11, a: a, b: b, flag: false, has_exp: ok, exp: exp, has_rust: true });
+    }
+    machine add_idx_group(d: @mutable AddrData, x: u64) {
+        push_row(d, AddrRow { group: 9, op: 12, a: x, b: 1, flag: false, has_exp: true, exp: (x >> 12) & 511, has_rust: true });
+        push_row(d, AddrRow { group: 9, op: 12, a: x, b: 2, flag: false, has_exp: true, exp: (x >> 21) & 511, has_rust: true });
+        push_row(d, AddrRow { group: 9, op: 12, a: x, b: 3, flag: false, has_exp: true, exp: (x >> 30) & 511, has_rust: true });
+        push_row(d, AddrRow { group: 9, op: 12, a: x, b: 4, flag: false, has_exp: true, exp: (x >> 39) & 511, has_rust: true });
+        push_row(d, AddrRow { group: 9, op: 13, a: x, b: 0, flag: false, has_exp: true, exp: x & 4095, has_rust: true });
+    }
+}
+
+machine push_group_name(b: @mutable |tio|::TextBuf, g: u8) reaches none terminates? {
+    transition g {
+        0 -> |tio|::push_slice(b, "canonical"),
+        1 -> |tio|::push_slice(b, "truncate"),
+        2 -> |tio|::push_slice(b, "physical"),
+        3 -> |tio|::push_slice(b, "alignment"),
+        4 -> |tio|::push_slice(b, "virtual_alignment"),
+        5 -> |tio|::push_slice(b, "physical_alignment"),
+        6 -> |tio|::push_slice(b, "arithmetic"),
+        7 -> |tio|::push_slice(b, "stepping"),
+        8 -> |tio|::push_slice(b, "distance"),
+        9 -> |tio|::push_slice(b, "indices"),
+        _ -> |tio|::push_slice(b, "added_validation")
+    }
+}
+
+machine push_call(b: @mutable |tio|::TextBuf, r: AddrRow) reaches none terminates? {
+    transition r.op {
+        0 -> call_1(b, "virtual_check(", r.a),
+        1 -> call_1(b, "virtual_truncate(", r.a),
+        2 -> call_2(b, "physical_check(", r.a, r.b),
+        3 -> call_2(b, "physical_truncate(", r.a, r.b),
+        4 -> call_2(b, "align_up(", r.a, r.b),
+        5 -> call_2(b, "align_down(", r.a, r.b),
+        6 -> call_valign(b, r.a, r.b, r.flag),
+        7 -> call_palign(b, r.a, r.b, r.flag),
+        8 -> call_varith(b, r.a, r.b, r.flag),
+        9 -> call_parith(b, r.a, r.b, r.flag),
+        10 -> call_vstep(b, r.a, r.b, r.flag),
+        11 -> call_2(b, "virtual_steps_between(", r.a, r.b),
+        12 -> call_2(b, "page_index(", r.a, r.b),
+        _ -> call_1(b, "page_offset(", r.a)
+    }
+    machine call_1(b: @mutable |tio|::TextBuf, pfx: @[u8], a: u64) terminates? {
+        |tio|::push_slice(b, pfx);
+        |tio|::push_u64(b, a);
+        |tio|::push_byte(b, 41);
+    }
+    machine call_2(b: @mutable |tio|::TextBuf, pfx: @[u8], a: u64, c: u64) terminates? {
+        |tio|::push_slice(b, pfx);
+        |tio|::push_u64(b, a);
+        |tio|::push_slice(b, ", ");
+        |tio|::push_u64(b, c);
+        |tio|::push_byte(b, 41);
+    }
+    machine call_valign(b: @mutable |tio|::TextBuf, a: u64, al: u64, up: bool) terminates? {
+        |tio|::push_slice(b, "virtual_align(");
+        |tio|::push_u64(b, a);
+        |tio|::push_slice(b, ", ");
+        |tio|::push_u64(b, al);
+        |tio|::push_slice(b, ", ");
+        |tio|::push_bool(b, up);
+        |tio|::push_byte(b, 41);
+    }
+    machine call_palign(b: @mutable |tio|::TextBuf, a: u64, al: u64, up: bool) terminates? {
+        |tio|::push_slice(b, "physical_align(");
+        |tio|::push_u64(b, a);
+        |tio|::push_slice(b, ", ");
+        |tio|::push_u64(b, al);
+        |tio|::push_slice(b, ", ");
+        |tio|::push_bool(b, up);
+        |tio|::push_slice(b, ", 0)");
+    }
+    machine call_varith(b: @mutable |tio|::TextBuf, a: u64, n: u64, sub: bool) terminates? {
+        transition sub {
+            true -> call_2(b, "virtual_sub(", a, n),
+            false -> call_2(b, "virtual_add(", a, n)
+        }
+    }
+    machine call_parith(b: @mutable |tio|::TextBuf, a: u64, n: u64, sub: bool) terminates? {
+        |tio|::push_slice(b, match sub { true -> "physical_sub(", false -> "physical_add(" });
+        |tio|::push_u64(b, a);
+        |tio|::push_slice(b, ", ");
+        |tio|::push_u64(b, n);
+        |tio|::push_slice(b, ", 0)");
+    }
+    machine call_vstep(b: @mutable |tio|::TextBuf, a: u64, n: u64, back: bool) terminates? {
+        |tio|::push_slice(b, "virtual_step(");
+        |tio|::push_u64(b, a);
+        |tio|::push_slice(b, ", ");
+        |tio|::push_u64(b, n);
+        |tio|::push_slice(b, ", ");
+        |tio|::push_bool(b, back);
+        |tio|::push_byte(b, 41);
+    }
+}
+
+machine push_rust_expr(b: @mutable |tio|::TextBuf, r: AddrRow) reaches none terminates? {
+    transition r.op {
+        0 -> r_vtry(b, r.a),
+        1 -> r_vtrunc(b, r.a),
+        2 -> r_ptry(b, r.a),
+        3 -> r_ptrunc(b, r.a),
+        4 -> r_au(b, r.a, r.b),
+        5 -> r_ad(b, r.a, r.b),
+        6 -> r_valign(b, r.a, r.b, r.flag),
+        7 -> r_palign(b, r.a, r.b, r.flag),
+        8 -> r_arith(b, "VirtAddr", r.a, r.b, r.flag),
+        9 -> r_arith(b, "PhysAddr", r.a, r.b, r.flag),
+        10 -> r_step(b, r.a, r.b, r.flag),
+        11 -> r_dist(b, r.a, r.b),
+        12 -> r_pidx(b, r.a, r.b),
+        _ -> r_poff(b, r.a)
+    }
+    machine r_vtry(b: @mutable |tio|::TextBuf, a: u64) terminates? {
+        |tio|::push_slice(b, "VirtAddr::try_new("); |tio|::push_u64(b, a); |tio|::push_slice(b, ").ok().map(VirtAddr::as_u64)");
+    }
+    machine r_vtrunc(b: @mutable |tio|::TextBuf, a: u64) terminates? {
+        |tio|::push_slice(b, "Some(VirtAddr::new_truncate("); |tio|::push_u64(b, a); |tio|::push_slice(b, ").as_u64())");
+    }
+    machine r_ptry(b: @mutable |tio|::TextBuf, a: u64) terminates? {
+        |tio|::push_slice(b, "PhysAddr::try_new("); |tio|::push_u64(b, a); |tio|::push_slice(b, ").ok().map(PhysAddr::as_u64)");
+    }
+    machine r_ptrunc(b: @mutable |tio|::TextBuf, a: u64) terminates? {
+        |tio|::push_slice(b, "Some(PhysAddr::new_truncate("); |tio|::push_u64(b, a); |tio|::push_slice(b, ").as_u64())");
+    }
+    machine r_au(b: @mutable |tio|::TextBuf, a: u64, al: u64) terminates? {
+        |tio|::push_slice(b, "caught(|| x86_64::align_up("); |tio|::push_u64(b, a); |tio|::push_slice(b, ", "); |tio|::push_u64(b, al); |tio|::push_slice(b, "))");
+    }
+    machine r_ad(b: @mutable |tio|::TextBuf, a: u64, al: u64) terminates? {
+        |tio|::push_slice(b, "caught(|| x86_64::align_down("); |tio|::push_u64(b, a); |tio|::push_slice(b, ", "); |tio|::push_u64(b, al); |tio|::push_slice(b, "))");
+    }
+    machine r_valign(b: @mutable |tio|::TextBuf, a: u64, al: u64, up: bool) terminates? {
+        |tio|::push_slice(b, "caught(|| VirtAddr::new("); |tio|::push_u64(b, a);
+        |tio|::push_slice(b, match up { true -> ").align_up(", false -> ").align_down(" });
+        |tio|::push_u64(b, al); |tio|::push_slice(b, "u64).as_u64())");
+    }
+    machine r_palign(b: @mutable |tio|::TextBuf, a: u64, al: u64, up: bool) terminates? {
+        |tio|::push_slice(b, "caught(|| PhysAddr::new("); |tio|::push_u64(b, a);
+        |tio|::push_slice(b, match up { true -> ").align_up(", false -> ").align_down(" });
+        |tio|::push_u64(b, al); |tio|::push_slice(b, "u64).as_u64())");
+    }
+    machine r_arith(b: @mutable |tio|::TextBuf, typ: @[u8], a: u64, n: u64, sub: bool) terminates? {
+        |tio|::push_slice(b, "caught(|| ("); |tio|::push_slice(b, typ); |tio|::push_slice(b, "::new(");
+        |tio|::push_u64(b, a);
+        |tio|::push_slice(b, match sub { true -> ") - ", false -> ") + " });
+        |tio|::push_u64(b, n); |tio|::push_slice(b, "u64).as_u64())");
+    }
+    machine r_step(b: @mutable |tio|::TextBuf, a: u64, n: u64, back: bool) terminates? {
+        |tio|::push_slice(b, match back { true -> "Step::backward_checked(VirtAddr::new(", false -> "Step::forward_checked(VirtAddr::new(" });
+        |tio|::push_u64(b, a); |tio|::push_slice(b, "), "); |tio|::push_u64(b, n); |tio|::push_slice(b, ").map(VirtAddr::as_u64)");
+    }
+    machine r_dist(b: @mutable |tio|::TextBuf, a: u64, c: u64) terminates? {
+        |tio|::push_slice(b, "Step::steps_between(&VirtAddr::new("); |tio|::push_u64(b, a);
+        |tio|::push_slice(b, "), &VirtAddr::new("); |tio|::push_u64(b, c);
+        |tio|::push_slice(b, ")).1.map(|n| n as u64)");
+    }
+    machine r_pidx(b: @mutable |tio|::TextBuf, a: u64, lv: u64) terminates? {
+        |tio|::push_slice(b, "Some(u64::from(VirtAddr::new("); |tio|::push_u64(b, a);
+        |tio|::push_slice(b, ").p"); |tio|::push_u64(b, lv); |tio|::push_slice(b, "_index()))");
+    }
+    machine r_poff(b: @mutable |tio|::TextBuf, a: u64) terminates? {
+        |tio|::push_slice(b, "Some(u64::from(VirtAddr::new("); |tio|::push_u64(b, a);
+        |tio|::push_slice(b, ").page_offset()))");
+    }
+}
+
+machine render_addr_main(d: @AddrData, out: @mutable |tio|::TextBuf) reaches none terminates? {
+    |tio|::reset(out);
+    |tio|::push_slice(out, "// SPDX-License-Identifier: MIT OR Apache-2.0\n// Modified addr.rs test scenarios; generated by generate.py, with added boundaries.\nuse {x86}/addresses.omg;\nuse extras.omg;\nmachine equal(result: |addresses|::NumberResult, expected: u64) -> bool {\n    transition result { |addresses|::NumberResult::Value { value } -> (value == expected), _ -> (false) }\n}\nmachine rejected(result: |addresses|::NumberResult) -> bool { result in |addresses|::NumberResult::Rejected }\n\n");
+    let n: u64 = match d.count <= 128 { true -> d.count, false -> 128 };
+    emit_groups(d, out, 0, n);
+    |tio|::push_slice(out, "machine test_result() -> i32 {\n    let extra_ok: bool = |extras|::run();\n");
+    emit_g_calls(out, 0, n);
+    |tio|::push_slice(out, "    transition extra_ok");
+    emit_g_and(out, 0, n);
+    |tio|::push_slice(out, " { true -> (0), _ -> (1) }\n}\nmachine require(value: bool) crashes? Trap {\n    transition value { true -> done(), false -> fail() }\n    machine done() {}\n    machine fail() crashes Trap { crash Trap; }\n}\npublic machine entry() crashes? Trap {\n    require(test_result() == 0);\n}\n");
+
+    machine emit_groups(d: @AddrData, out: @mutable |tio|::TextBuf, start: u64, n: u64)
+    requires start <= n && n <= 128
+    terminates? {
+        transition start < n {
+            true -> one_grp(d, out, start, n),
+            false -> {}
+        }
+    }
+    machine one_grp(d: @AddrData, out: @mutable |tio|::TextBuf, start: u64, n: u64)
+    requires start < n && n <= 128
+    terminates? {
+        let end: u64 = match n - start > 8 { true -> (start + 8), false -> n };
+        |tio|::push_slice(out, "machine group_");
+        |tio|::push_u64(out, start);
+        |tio|::push_slice(out, "() -> bool {\n");
+        emit_items(d, out, start, end);
+        |tio|::push_slice(out, "    ");
+        emit_passed(out, start, start, end);
+        |tio|::push_slice(out, "\n}\n");
+        emit_groups(d, out, end, n);
+    }
+    machine emit_items(d: @AddrData, out: @mutable |tio|::TextBuf, i: u64, end: u64)
+    requires i <= end && end <= 128
+    terminates? {
+        transition i < end {
+            true -> one_it(d, out, i, end),
+            false -> {}
+        }
+    }
+    machine one_it(d: @AddrData, out: @mutable |tio|::TextBuf, i: u64, end: u64)
+    requires i < end && end <= 128
+    terminates? {
+        let r: AddrRow = d.rows[i];
+        let raw: bool = r.op == 1;
+        |tio|::push_slice(out, "    let result");
+        |tio|::push_u64(out, i);
+        |tio|::push_slice(out, match raw { true -> ": u64 = |addresses|::", false -> ": |addresses|::NumberResult = |addresses|::" });
+        push_call(out, r);
+        |tio|::push_slice(out, ";\n    let passed");
+        |tio|::push_u64(out, i);
+        |tio|::push_slice(out, ": bool = ");
+        emit_pred(out, i, raw, r.has_exp, r.exp);
+        |tio|::push_slice(out, ";\n");
+        emit_items(d, out, i + 1, end);
+    }
+    machine emit_pred(out: @mutable |tio|::TextBuf, i: u64, raw: bool, has_exp: bool, exp: u64) terminates? {
+        transition raw {
+            true -> pred_raw(out, i, exp),
+            false -> match !has_exp {
+                true -> pred_rej(out, i),
+                false -> pred_eq(out, i, exp)
+            }
+        }
+    }
+    machine pred_raw(out: @mutable |tio|::TextBuf, i: u64, exp: u64) terminates? {
+        |tio|::push_slice(out, "result"); |tio|::push_u64(out, i); |tio|::push_slice(out, " == "); |tio|::push_u64(out, exp);
+    }
+    machine pred_rej(out: @mutable |tio|::TextBuf, i: u64) terminates? {
+        |tio|::push_slice(out, "rejected(result"); |tio|::push_u64(out, i); |tio|::push_byte(out, 41);
+    }
+    machine pred_eq(out: @mutable |tio|::TextBuf, i: u64, exp: u64) terminates? {
+        |tio|::push_slice(out, "equal(result"); |tio|::push_u64(out, i); |tio|::push_slice(out, ", "); |tio|::push_u64(out, exp); |tio|::push_byte(out, 41);
+    }
+    machine emit_passed(out: @mutable |tio|::TextBuf, first: u64, i: u64, end: u64)
+    requires first <= i && i <= end && end <= 128
+    terminates? {
+        transition i < end {
+            true -> one_p(out, first, i, end),
+            false -> {}
+        }
+    }
+    machine one_p(out: @mutable |tio|::TextBuf, first: u64, i: u64, end: u64)
+    requires first <= i && i < end && end <= 128
+    terminates? {
+        transition i > first { true -> sep_p(out, first, i, end), false -> body_p(out, first, i, end) }
+    }
+    machine sep_p(out: @mutable |tio|::TextBuf, first: u64, i: u64, end: u64)
+    requires first <= i && i < end && end <= 128
+    terminates? {
+        |tio|::push_slice(out, " && ");
+        body_p(out, first, i, end);
+    }
+    machine body_p(out: @mutable |tio|::TextBuf, first: u64, i: u64, end: u64)
+    requires first <= i && i < end && end <= 128
+    terminates? {
+        |tio|::push_slice(out, "passed");
+        |tio|::push_u64(out, i);
+        emit_passed(out, first, i + 1, end);
+    }
+    machine emit_g_calls(out: @mutable |tio|::TextBuf, start: u64, n: u64)
+    requires start <= n && n <= 128
+    terminates? {
+        transition start < n {
+            true -> one_gc(out, start, n),
+            false -> {}
+        }
+    }
+    machine one_gc(out: @mutable |tio|::TextBuf, start: u64, n: u64)
+    requires start < n && n <= 128
+    terminates? {
+        let nxt: u64 = match n - start > 8 { true -> (start + 8), false -> n };
+        |tio|::push_slice(out, "    let group_");
+        |tio|::push_u64(out, start);
+        |tio|::push_slice(out, "_ok: bool = group_");
+        |tio|::push_u64(out, start);
+        |tio|::push_slice(out, "();\n");
+        emit_g_calls(out, nxt, n);
+    }
+    machine emit_g_and(out: @mutable |tio|::TextBuf, start: u64, n: u64)
+    requires start <= n && n <= 128
+    terminates? {
+        transition start < n {
+            true -> one_ga(out, start, n),
+            false -> {}
+        }
+    }
+    machine one_ga(out: @mutable |tio|::TextBuf, start: u64, n: u64)
+    requires start < n && n <= 128
+    terminates? {
+        let nxt: u64 = match n - start > 8 { true -> (start + 8), false -> n };
+        |tio|::push_slice(out, " && group_");
+        |tio|::push_u64(out, start);
+        |tio|::push_slice(out, "_ok");
+        emit_g_and(out, nxt, n);
+    }
+}
+
+machine render_addr_json(d: @AddrData, out: @mutable |tio|::TextBuf) reaches none terminates? {
+    |tio|::reset(out);
+    |tio|::push_slice(out, "{\n  \"scope\": \"expected numeric results, not ABI observations\",\n  \"cases\": [\n");
+    let n: u64 = match d.count <= 128 { true -> d.count, false -> 128 };
+    emit_j(d, out, 0, n);
+    |tio|::push_slice(out, "\n  ]\n}\n");
+
+    machine emit_j(d: @AddrData, out: @mutable |tio|::TextBuf, i: u64, n: u64)
+    requires i <= n && n <= 128
+    terminates? {
+        transition i < n { true -> one_j(d, out, i, n), false -> {} }
+    }
+    machine emit_opt_u64(out: @mutable |tio|::TextBuf, has: bool, val: u64) terminates? {
+        transition has { true -> |tio|::push_u64(out, val), false -> |tio|::push_slice(out, "null") }
+    }
+    machine emit_opt_rust(out: @mutable |tio|::TextBuf, r: AddrRow) terminates? {
+        transition r.has_rust { true -> with_r(out, r), false -> |tio|::push_slice(out, "null") }
+    }
+    machine with_r(out: @mutable |tio|::TextBuf, r: AddrRow) terminates? {
+        |tio|::push_byte(out, 34);
+        push_rust_expr(out, r);
+        |tio|::push_byte(out, 34);
+    }
+    machine one_j(d: @AddrData, out: @mutable |tio|::TextBuf, i: u64, n: u64)
+    requires i < n && n <= 128
+    terminates? {
+        let r: AddrRow = d.rows[i];
+        |tio|::push_slice(out, "    {\n      \"group\": \"");
+        push_group_name(out, r.group);
+        |tio|::push_slice(out, "\",\n      \"call\": \"");
+        push_call(out, r);
+        |tio|::push_slice(out, "\",\n      \"expected\": ");
+        emit_opt_u64(out, r.has_exp, r.exp);
+        |tio|::push_slice(out, ",\n      \"rust\": ");
+        emit_opt_rust(out, r);
+        |tio|::push_slice(out, "\n    }");
+        transition i + 1 < n {
+            true -> sep_j(d, out, i, n),
+            false -> emit_j(d, out, i + 1, n)
+        }
+    }
+    machine sep_j(d: @AddrData, out: @mutable |tio|::TextBuf, i: u64, n: u64)
+    requires i < n && n <= 128
+    terminates? {
+        |tio|::push_slice(out, ",\n");
+        emit_j(d, out, i + 1, n);
+    }
+}
+
+machine render_addr_rust(d: @AddrData, out: @mutable |tio|::TextBuf) reaches none terminates? {
+    |tio|::reset(out);
+    |tio|::push_slice(out, "#![feature(step_trait)]\nuse x86_64::{VirtAddr, PhysAddr};\nuse core::iter::Step;\nfn caught(f: impl FnOnce() -> u64 + std::panic::UnwindSafe) -> Option<u64> { std::panic::catch_unwind(f).ok() }\nfn main() {\nstd::panic::set_hook(Box::new(|_| {}));\n");
+    let n: u64 = match d.count <= 128 { true -> d.count, false -> 128 };
+    let rcnt: u64 = emit_r(d, out, 0, n, 0);
+    |tio|::push_slice(out, "println!(\"");
+    |tio|::push_u64(out, rcnt);
+    |tio|::push_slice(out, " pinned Rust address witnesses passed\");\n}\n");
+
+    machine emit_r(d: @AddrData, out: @mutable |tio|::TextBuf, i: u64, n: u64, acc: u64) -> u64
+    requires i <= n && n <= 128 && acc <= 128
+    terminates? {
+        transition i < n { true -> one_r(d, out, i, n, acc), false -> acc }
+    }
+    machine emit_exp(out: @mutable |tio|::TextBuf, has: bool, exp: u64) terminates? {
+        transition has { true -> some_e(out, exp), false -> |tio|::push_slice(out, "None") }
+    }
+    machine some_e(out: @mutable |tio|::TextBuf, exp: u64) terminates? {
+        |tio|::push_slice(out, "Some("); |tio|::push_u64(out, exp); |tio|::push_slice(out, "u64)");
+    }
+    machine one_r(d: @AddrData, out: @mutable |tio|::TextBuf, i: u64, n: u64, acc: u64) -> u64
+    requires i < n && n <= 128 && acc <= 128
+    terminates? {
+        let r: AddrRow = d.rows[i];
+        transition r.has_rust && acc < 128 {
+            true -> write_r(d, out, i, n, acc, r),
+            false -> emit_r(d, out, i + 1, n, acc)
+        }
+    }
+    machine write_r(d: @AddrData, out: @mutable |tio|::TextBuf, i: u64, n: u64, acc: u64, r: AddrRow) -> u64
+    requires i < n && n <= 128 && acc < 128
+    terminates? {
+        |tio|::push_slice(out, "assert_eq!(");
+        push_rust_expr(out, r);
+        |tio|::push_slice(out, ", ");
+        emit_exp(out, r.has_exp, r.exp);
+        |tio|::push_slice(out, ", \"case ");
+        |tio|::push_u64(out, i);
+        |tio|::push_slice(out, ": ");
+        push_call(out, r);
+        |tio|::push_slice(out, "\");\n");
+        emit_r(d, out, i + 1, n, acc + 1)
+    }
+}
+
+public machine run(
+    out: @mutable |tio|::TextBuf,
+    scratch: @mutable |tio|::TextBuf,
+    check_only: bool
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable d: AddrData;
+    populate_addr_data(@mutable d);
+    render_addr_main(@d, out);
+    let ok1: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-addresses/main.omg", out, scratch, check_only);
+    transition ok1 {
+        true -> blocks? step_json(@d, out, scratch, check_only),
+        false -> false
+    }
+
+    machine step_json(d: @AddrData, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        render_addr_json(d, out);
+        let ok2: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-addresses/vectors.json", out, scratch, check_only);
+        transition ok2 {
+            true -> blocks? step_rust(d, out, scratch, check_only),
+            false -> false
+        }
+    }
+
+    machine step_rust(d: @AddrData, out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        render_addr_rust(d, out);
+        let ok3: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-addresses/src/main.rs", out, scratch, check_only);
+        transition ok3 {
+            true -> report_ok(),
+            false -> false
+        }
+    }
+
+    machine report_ok() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("110 Omega cases, 102 pinned Rust witnesses generated");
+        true
+    }
+}
