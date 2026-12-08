@@ -1,0 +1,621 @@
+// CLI entry point for Cathedral Omega component ELF validator & extractor.
+// Usage:
+//   elf --self-test
+//   elf needed <elf-path> <kind> [machine]
+//   elf component <so-path> <out-bin> [machine]
+//   elf validate-user <elf-path> [machine]
+
+use elf.omg as e;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const MAX_ARGS: u64 = 16;
+
+data Args {
+    buf: [u8; 4096];
+    starts: [u64; 16];
+    lens: [u64; 16];
+    count: u64;
+}
+
+data U64Res [copy] {
+    ok: bool;
+    val: u64;
+}
+
+data WinBuf {
+    bytes: [u8; 16384];
+}
+
+machine tokenize_argv(raw: @[u8], out: @mutable Args)
+reaches none terminates? {
+    out.count = 0;
+    let n: u64 = |e|::clamp_u64(raw.length, 4096);
+    copy_buf(raw, out, 0, n);
+    skip_ws(raw, 0, n, out)
+    machine copy_buf(raw: @[u8], out: @mutable Args, i: u64, n: u64)
+    requires i <= n && n <= raw.length && n <= 4096
+    terminates? {
+        transition i < n {
+            true -> step(raw, out, i, n),
+            false -> {}
+        }
+    }
+    machine step(raw: @[u8], out: @mutable Args, i: u64, n: u64)
+    requires i < n && n <= raw.length && n <= 4096
+    terminates? {
+        out.buf[i] = raw[i];
+        copy_buf(raw, out, i + 1, n)
+    }
+    machine is_sep(c: u8) -> bool {
+        c == 32 || c == 9 || c == 10 || c == 13 || c == 0
+    }
+    machine skip_ws(raw: @[u8], pos: u64, n: u64, out: @mutable Args)
+    requires pos <= n && n <= raw.length && n <= 4096
+    terminates? {
+        transition pos < n && out.count < MAX_ARGS {
+            true -> check_ws(raw, pos, n, out),
+            false -> {}
+        }
+    }
+    machine check_ws(raw: @[u8], pos: u64, n: u64, out: @mutable Args)
+    requires pos < n && n <= raw.length && n <= 4096 && out.count < MAX_ARGS
+    terminates? {
+        transition is_sep(raw[pos]) {
+            true -> skip_ws(raw, pos + 1, n, out),
+            false -> scan(raw, pos, pos, n, out)
+        }
+    }
+    machine scan(raw: @[u8], start: u64, cur: u64, n: u64, out: @mutable Args)
+    requires start <= cur && cur <= n && n <= raw.length && n <= 4096 && out.count < MAX_ARGS
+    terminates? {
+        transition cur < n {
+            true -> check_end(raw, start, cur, n, out),
+            false -> store(raw, start, cur, n, out)
+        }
+    }
+    machine check_end(raw: @[u8], start: u64, cur: u64, n: u64, out: @mutable Args)
+    requires start <= cur && cur < n && n <= raw.length && n <= 4096 && out.count < MAX_ARGS
+    terminates? {
+        transition is_sep(raw[cur]) {
+            true -> store(raw, start, cur, n, out),
+            false -> scan(raw, start, cur + 1, n, out)
+        }
+    }
+    machine store(raw: @[u8], start: u64, cur: u64, n: u64, out: @mutable Args)
+    requires start <= cur && cur <= n && n <= raw.length && n <= 4096 && out.count < MAX_ARGS
+    terminates? {
+        let idx: u64 = out.count;
+        out.starts[idx] = start;
+        out.lens[idx] = cur - start;
+        out.count = idx + 1;
+        skip_ws(raw, cur, n, out)
+    }
+}
+
+machine arg_eq(a: @Args, idx: u64, lit: @[u8]) -> bool
+requires idx < MAX_ARGS
+reaches none terminates? {
+    let s: u64 = |e|::clamp_u64(a.starts[idx], 4096);
+    let l: u64 = |e|::clamp_u64(a.lens[idx], 4096 - s);
+    |e|::slice_eq(@a.buf[s..(s + l)], lit)
+}
+
+machine parse_u16_exact(s: @[u8]) -> U64Res reaches none terminates? {
+    transition s.length > 0 {
+        true -> walk(s, 0, 0),
+        false -> U64Res { ok: false, val: 0 }
+    }
+    machine walk(s: @[u8], i: u64, acc: u64) -> U64Res
+    requires i <= s.length && acc <= 65535
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i, acc),
+            false -> U64Res { ok: true, val: acc }
+        }
+    }
+    machine step(s: @[u8], i: u64, acc: u64) -> U64Res
+    requires i < s.length && acc <= 65535
+    terminates? {
+        let b: u8 = s[i];
+        transition b >= 48 && b <= 57 {
+            true -> accum(s, i, acc, (b - 48) as u64),
+            false -> U64Res { ok: false, val: 0 }
+        }
+    }
+    machine accum(s: @[u8], i: u64, acc: u64, d: u64) -> U64Res
+    requires i < s.length && acc <= 65535 && d <= 9
+    terminates? {
+        let next: u64 = acc * 10 + d;
+        transition next <= 65535 {
+            true -> walk(s, i + 1, next),
+            false -> U64Res { ok: false, val: 0 }
+        }
+    }
+}
+
+machine write_all_bytes(file: @|fs|::File, data: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentWrite
+terminates? {
+    blocks? walk(file, data, 0)
+    machine walk(file: @|fs|::File, data: @[u8], off: u64) -> bool
+    requires off <= data.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition off < data.length {
+            true -> blocks? step(file, data, off),
+            false -> true
+        }
+    }
+    machine step(file: @|fs|::File, data: @[u8], off: u64) -> bool
+    requires off < data.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::write(file, @data[off..data.length]);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? adv(file, data, off, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine adv(file: @|fs|::File, data: @[u8], off: u64, wrote: u64) -> bool
+    requires off < data.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition wrote > 0 && wrote <= data.length - off {
+            true -> blocks? walk(file, data, off + wrote),
+            false -> false
+        }
+    }
+}
+
+machine emit_err_code(code: u8) -> i32 reaches |proc_auth|::StandardError {
+    transition code == 30 { true -> msg("standalone process must not require a dynamic loader"), false -> e31(code) }
+    machine msg(s: @[u8]) -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(s);
+        1
+    }
+    machine e31(c: u8) -> i32 reaches |proc_auth|::StandardError {
+        transition c == 31 { true -> msg("process entry must be executable at the reference kernel image base"), false -> e32(c) }
+    }
+    machine e32(c: u8) -> i32 reaches |proc_auth|::StandardError {
+        transition c == 32 { true -> msg("prototype process loads must be page-aligned and read-only"), false -> e40(c) }
+    }
+    machine e40(c: u8) -> i32 reaches |proc_auth|::StandardError {
+        transition c == 40 { true -> msg("UI component must have no external dependencies"), false -> e41(c) }
+    }
+    machine e41(c: u8) -> i32 reaches |proc_auth|::StandardError {
+        transition c == 41 { true -> msg("one text section"), false -> e42(c) }
+    }
+    machine e42(c: u8) -> i32 reaches |proc_auth|::StandardError {
+        transition c == 42 { true -> msg("executable text"), false -> e43(c) }
+    }
+    machine e43(c: u8) -> i32 reaches |proc_auth|::StandardError {
+        transition c == 43 { true -> msg("unsupported runtime state or relocations"), false -> e45(c) }
+    }
+    machine e45(c: u8) -> i32 reaches |proc_auth|::StandardError {
+        transition c == 45 { true -> msg("undefined component symbol"), false -> e47(c) }
+    }
+    machine e47(c: u8) -> i32 reaches |proc_auth|::StandardError {
+        transition c == 47 { true -> msg("unsupported allocated code/data section"), false -> e48(c) }
+    }
+    machine e48(c: u8) -> i32 reaches |proc_auth|::StandardError {
+        transition c == 48 { true -> msg("section/load disagreement"), false -> msg("invalid ELF container") }
+    }
+}
+
+machine run_needed(elf_path: @[u8], kind: u16, machine_id: u16) -> i32
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+terminates? {
+    mutable elf: |e|::ElfInfo;
+    let ok_e: bool = blocks? |e|::parse_elf(false, "", elf_path, kind, machine_id, @mutable elf);
+    transition ok_e {
+        true -> blocks? do_needed(elf_path, @elf),
+        false -> emit_err_code(elf.err_code)
+    }
+    machine do_needed(elf_path: @[u8], elf: @|e|::ElfInfo) -> i32
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+    terminates? {
+        let nr: |e|::NeededResult = blocks? |e|::elf_needed(false, "", elf_path, elf, true);
+        transition nr.ok {
+            true -> 0,
+            false -> emit_err_code(nr.err_code)
+        }
+    }
+}
+
+machine run_validate_user(elf_path: @[u8], machine_id: u16) -> i32
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+terminates? {
+    mutable elf: |e|::ElfInfo;
+    let ok_e: bool = blocks? |e|::parse_elf(false, "", elf_path, 2, machine_id, @mutable elf);
+    transition ok_e {
+        true -> check_u(@elf),
+        false -> emit_err_code(elf.err_code)
+    }
+    machine check_u(elf: @|e|::ElfInfo) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let err: u8 = |e|::validate_user_elf(elf);
+        transition err == 0 {
+            true -> print_loads(elf, |e|::clamp_u64(elf.load_count, |e|::MAX_LOADS), 0),
+            false -> emit_err_code(err)
+        }
+    }
+    machine print_loads(elf: @|e|::ElfInfo, lc: u64, i: u64) -> i32
+    requires lc <= |e|::MAX_LOADS && i <= lc
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition i < lc {
+            true -> print_one(elf, lc, i),
+            false -> 0
+        }
+    }
+    machine print_one(elf: @|e|::ElfInfo, lc: u64, i: u64) -> i32
+    requires lc <= |e|::MAX_LOADS && i < lc
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let seg: |e|::LoadSeg = elf.loads[i];
+        |e|::write_u64_stdout(seg.offset);
+        |console|::Console::write(" ");
+        |e|::write_u64_stdout(seg.address);
+        |console|::Console::write(" ");
+        |e|::write_u64_stdout(seg.files);
+        |console|::Console::write(" ");
+        |e|::write_u64_stdout(seg.memory);
+        |console|::Console::write(" ");
+        |e|::write_u64_stdout(seg.flags as u64);
+        |console|::Console::write("\n");
+        print_loads(elf, lc, i + 1)
+    }
+}
+
+machine run_component(so_path: @[u8], out_path: @[u8], machine_id: u16) -> i32
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+terminates? {
+    mutable elf: |e|::ElfInfo;
+    let ok_e: bool = blocks? |e|::parse_elf(false, "", so_path, 3, machine_id, @mutable elf);
+    transition ok_e {
+        true -> blocks? do_validate(so_path, out_path, @elf),
+        false -> emit_err_code(elf.err_code)
+    }
+    machine do_validate(so_path: @[u8], out_path: @[u8], elf: @|e|::ElfInfo) -> i32
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+    terminates? {
+        mutable exp: |e|::ExportInfo;
+        let ok_c: bool = blocks? |e|::validate_component(false, "", so_path, elf, @mutable exp);
+        transition ok_c {
+            true -> blocks? write_image(so_path, out_path, elf, @exp),
+            false -> emit_err_code(exp.err_code)
+        }
+    }
+    machine write_image(so_path: @[u8], out_path: @[u8], elf: @|e|::ElfInfo, exp: @|e|::ExportInfo) -> i32
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+    terminates? {
+        transition out_path.length > 0 && |byte_obs|::no_nul(out_path) {
+            true -> blocks? create_out(so_path, out_path, elf, exp),
+            false -> emit_err_code(1)
+        }
+    }
+    machine create_out(so_path: @[u8], out_path: @[u8], elf: @|e|::ElfInfo, exp: @|e|::ExportInfo) -> i32
+    requires |byte_obs|::no_nul(out_path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+    terminates? {
+        let cr: |fs|::OpenResult = blocks? |fs|::Filesystem::create(out_path as + |paths|::Path);
+        transition cr {
+            |fs|::OpenResult::Ok { file } -> blocks? stream_out(so_path, elf, exp, file),
+            |fs|::OpenResult::Error { .. } -> emit_err_code(1)
+        }
+    }
+    machine stream_out(so_path: @[u8], elf: @|e|::ElfInfo, exp: @|e|::ExportInfo, file: |fs|::File) -> i32
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+    terminates? {
+        mutable win: WinBuf;
+        let ok_w: bool = blocks? emit_windows(so_path, elf, exp, @file, @mutable win, 0, exp.image_len);
+        let closed: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        let ok_cl: bool = match closed {
+            |fs|::UnitResult::Ok -> ok_w,
+            |fs|::UnitResult::Error { .. } -> false
+        };
+        transition ok_cl {
+            true -> print_export(exp),
+            false -> emit_err_code(1)
+        }
+    }
+    machine emit_windows(
+        so_path: @[u8],
+        elf: @|e|::ElfInfo,
+        exp: @|e|::ExportInfo,
+        file: @|fs|::File,
+        win: @mutable WinBuf,
+        pos: u64,
+        total: u64
+    ) -> bool
+    requires pos <= total
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition pos < total {
+            true -> blocks? one_win(so_path, elf, exp, file, win, pos, total),
+            false -> true
+        }
+    }
+    machine one_win(
+        so_path: @[u8],
+        elf: @|e|::ElfInfo,
+        exp: @|e|::ExportInfo,
+        file: @|fs|::File,
+        win: @mutable WinBuf,
+        pos: u64,
+        total: u64
+    ) -> bool
+    requires pos < total
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let take: u64 = |e|::min_u64(total - pos, |e|::CHUNK_CAP);
+        let ok_f: bool = blocks? |e|::fill_component_window(false, "", so_path, elf, exp, pos, take, @mutable win.bytes[0..take]);
+        let ok_w: bool = blocks? maybe_write(ok_f, file, win, take);
+        transition ok_w {
+            true -> blocks? emit_windows(so_path, elf, exp, file, win, pos + take, total),
+            false -> false
+        }
+    }
+    machine maybe_write(ok_f: bool, file: @|fs|::File, win: @mutable WinBuf, take: u64) -> bool
+    requires take <= |e|::CHUNK_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition ok_f {
+            true -> blocks? write_all_bytes(file, @win.bytes[0..take]),
+            false -> false
+        }
+    }
+    machine print_export(exp: @|e|::ExportInfo) -> i32
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let sl: u64 = |e|::clamp_u64(exp.sym_len, |e|::SYM_CAP);
+        |console|::Console::write(@exp.sym_bytes[0..sl]);
+        |console|::Console::write("\t");
+        |e|::write_u64_stdout(exp.entry_offset);
+        |console|::Console::write("\n");
+        0
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |e|::clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
+    mutable a: Args;
+    tokenize_argv(@raw[0..n], @mutable a);
+    let code: i32 = blocks? dispatch(@a);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: elf [--self-test | needed <elf> <kind> [machine] | component <so> <out-bin> [machine] | validate-user <elf> [machine]]");
+        2
+    }
+    machine dispatch(a: @Args) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition a.count == 2 && arg_eq(a, 1, "--self-test") {
+            true -> blocks? do_self_test(),
+            false -> blocks? check_needed(a)
+        }
+    }
+    machine do_self_test() -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition blocks? |e|::run_self_tests() {
+            true -> pass_st(),
+            false -> fail_st()
+        }
+    }
+    machine pass_st() -> i32 reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("omega-component/elf: self-test passed (4/4)");
+        0
+    }
+    machine fail_st() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("omega-component/elf: self-test FAILED");
+        1
+    }
+    machine check_needed(a: @Args) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition arg_eq(a, 1, "needed") && (a.count == 4 || a.count == 5) {
+            true -> blocks? call_needed(a),
+            false -> blocks? check_component(a)
+        }
+    }
+    machine call_needed(a: @Args) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let s2: u64 = |e|::clamp_u64(a.starts[2], 4096);
+        let l2: u64 = |e|::clamp_u64(a.lens[2], 4096 - s2);
+        let s3: u64 = |e|::clamp_u64(a.starts[3], 4096);
+        let l3: u64 = |e|::clamp_u64(a.lens[3], 4096 - s3);
+        let kr: U64Res = parse_u16_exact(@a.buf[s3..(s3 + l3)]);
+        let mr: U64Res = parse_opt_machine(a, 4, 5);
+        transition kr.ok && mr.ok {
+            true -> blocks? run_needed(@a.buf[s2..(s2 + l2)], (kr.val & 65535) as u16, (mr.val & 65535) as u16),
+            false -> usage()
+        }
+    }
+    machine parse_opt_machine(a: @Args, idx: u64, want_cnt: u64) -> U64Res
+    requires idx < MAX_ARGS
+    terminates? {
+        transition a.count == want_cnt {
+            true -> parse_at(a, idx),
+            false -> U64Res { ok: true, val: 62 }
+        }
+    }
+    machine parse_at(a: @Args, idx: u64) -> U64Res
+    requires idx < MAX_ARGS
+    terminates? {
+        let s: u64 = |e|::clamp_u64(a.starts[idx], 4096);
+        let l: u64 = |e|::clamp_u64(a.lens[idx], 4096 - s);
+        parse_u16_exact(@a.buf[s..(s + l)])
+    }
+    machine check_component(a: @Args) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition arg_eq(a, 1, "component") && (a.count == 4 || a.count == 5) {
+            true -> blocks? call_component(a),
+            false -> blocks? check_validate_user(a)
+        }
+    }
+    machine call_component(a: @Args) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let s2: u64 = |e|::clamp_u64(a.starts[2], 4096);
+        let l2: u64 = |e|::clamp_u64(a.lens[2], 4096 - s2);
+        let s3: u64 = |e|::clamp_u64(a.starts[3], 4096);
+        let l3: u64 = |e|::clamp_u64(a.lens[3], 4096 - s3);
+        let mr: U64Res = parse_opt_machine(a, 4, 5);
+        transition mr.ok {
+            true -> blocks? run_component(@a.buf[s2..(s2 + l2)], @a.buf[s3..(s3 + l3)], (mr.val & 65535) as u16),
+            false -> usage()
+        }
+    }
+    machine check_validate_user(a: @Args) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition arg_eq(a, 1, "validate-user") && (a.count == 3 || a.count == 4) {
+            true -> blocks? call_validate_user(a),
+            false -> usage()
+        }
+    }
+    machine call_validate_user(a: @Args) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let s2: u64 = |e|::clamp_u64(a.starts[2], 4096);
+        let l2: u64 = |e|::clamp_u64(a.lens[2], 4096 - s2);
+        let mr: U64Res = parse_opt_machine(a, 3, 4);
+        transition mr.ok {
+            true -> blocks? run_validate_user(@a.buf[s2..(s2 + l2)], (mr.val & 65535) as u16),
+            false -> usage()
+        }
+    }
+}

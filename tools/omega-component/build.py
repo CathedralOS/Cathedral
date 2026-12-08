@@ -6,12 +6,99 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from elf import Elf, component
+import tempfile
+from types import SimpleNamespace
 from locking import exclusive
 import process
 import compiler_cli
 
 ROOT = Path(__file__).resolve().parents[2]
+ELF_TOOL = Path(__file__).resolve().parent / 'elf'
+
+
+def _omega_env():
+    env = os.environ.copy()
+    if 'OMEGA_LIBRARY_ROOT' not in env:
+        repo = Path(os.environ.get('OMEGA_REPO', Path(__file__).resolve().parents[3] / 'Omega'))
+        lib_root = repo / 'source/library'
+        if lib_root.is_dir():
+            env['OMEGA_LIBRARY_ROOT'] = str(lib_root.resolve())
+    return env
+
+
+def _find_omega_compiler(explicit=None):
+    local = Path(__file__).resolve().parents[2] / 'build/omega-user/compiler' / ('omega.exe' if os.name == 'nt' else 'omega')
+    selected = explicit or os.environ.get('OMEGA_BIN') or (local if local.is_file() else shutil.which('omega'))
+    if not selected:
+        raise ValueError('build the qualified producer in tools/omega-user/README.md or set OMEGA_BIN')
+    return str(Path(selected).resolve())
+
+
+def _run_elf_tool(args, readonly_dir, readwrite_dir=None, compiler=None):
+    cmd = [
+        _find_omega_compiler(compiler),
+        'run',
+        '--psi-work-budget',
+        '100000000',
+        '--run-directories-readonly',
+        f'{Path(readonly_dir).resolve()}::/in',
+    ]
+    if readwrite_dir is not None:
+        cmd.extend(['--run-directories-readwrite', f'{Path(readwrite_dir).resolve()}::/out'])
+    cmd.extend([str(ELF_TOOL / 'build.omg'), '--', *args])
+    result = subprocess.run(
+        cmd,
+        cwd=ELF_TOOL.parents[1],
+        env=_omega_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(detail or 'omega-component/elf check failed')
+    return [line for line in result.stdout.splitlines() if line != 'Psi exit 0']
+
+
+def elf_needed(source, kind, machine=62, compiler=None):
+    if isinstance(source, (bytes, bytearray)):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'input.elf'
+            p.write_bytes(source)
+            lines = _run_elf_tool(['needed', '/in/input.elf', str(kind), str(machine)], tmp, compiler=compiler)
+    else:
+        p = Path(source).resolve()
+        lines = _run_elf_tool(['needed', f'/in/{p.name}', str(kind), str(machine)], p.parent, compiler=compiler)
+    return [line.encode('utf-8') for line in lines if line]
+
+
+def component(source, machine=62, compiler=None):
+    with tempfile.TemporaryDirectory() as out_tmp:
+        out_dir = Path(out_tmp)
+        if isinstance(source, (bytes, bytearray)):
+            in_path = out_dir / 'input.so'
+            in_path.write_bytes(source)
+            lines = _run_elf_tool(['component', '/in/input.so', '/out/app.bin', str(machine)], out_dir, out_dir, compiler=compiler)
+        else:
+            p = Path(source).resolve()
+            lines = _run_elf_tool(['component', f'/in/{p.name}', '/out/app.bin', str(machine)], p.parent, out_dir, compiler=compiler)
+        if not lines or '\t' not in lines[-1]:
+            raise ValueError(f'unexpected component output: {lines!r}')
+        symbol, offset = lines[-1].split('\t', 1)
+        return (out_dir / 'app.bin').read_bytes(), (symbol, int(offset))
+
+
+def validate_user_elf(source, machine=62, compiler=None):
+    if isinstance(source, (bytes, bytearray)):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'input.elf'
+            p.write_bytes(source)
+            lines = _run_elf_tool(['validate-user', '/in/input.elf', str(machine)], tmp, compiler=compiler)
+    else:
+        p = Path(source).resolve()
+        lines = _run_elf_tool(['validate-user', f'/in/{p.name}', str(machine)], p.parent, compiler=compiler)
+    loads = [tuple(int(tok) for tok in line.split()) for line in lines if line]
+    return SimpleNamespace(loads=loads)
 
 
 def digest(path):
@@ -52,7 +139,7 @@ def prepare_locked(source, compiler, output, target='linux_x86_64'):
         roots.add(root)
         manifest = (root / 'build.omg').read_text(encoding='utf-8')
         pending.extend(root / path for path in re.findall(r'location:\s*"([^"]+)"', manifest))
-    paths = {compiler, Path(__file__), Path(__file__).with_name('elf.py'), Path(__file__).with_name('locking.py'), Path(__file__).with_name('process.py'), Path(compiler_cli.__file__)}
+    paths = {compiler, Path(__file__), *sorted(ELF_TOOL.glob('*.omg')), Path(__file__).with_name('locking.py'), Path(__file__).with_name('process.py'), Path(compiler_cli.__file__)}
     for root in roots:
         paths.update(p for p in root.rglob('*.omg') if 'build' not in p.relative_to(root).parts[:-1])
     inputs = lambda: {str(path): digest(path) for path in sorted(paths)}
@@ -82,7 +169,7 @@ def prepare_locked(source, compiler, output, target='linux_x86_64'):
             raise RuntimeError(f'{step} failed: {log}')
     program = native / 'omega-program'
     if program.is_file():
-        needed = Elf(program.read_bytes(), 2, machine).needed()
+        needed = elf_needed(program, 2, machine, compiler=compiler)
         dependency = needed[0].decode() if len(needed) == 1 else ''
         filename = dependency.removeprefix('$ORIGIN/')
         if not filename or Path(filename).name != filename or dependency != '$ORIGIN/' + filename:
@@ -93,7 +180,7 @@ def prepare_locked(source, compiler, output, target='linux_x86_64'):
         if len(libraries) != 1:
             raise ValueError('shared-library consumer must emit exactly one local .so component')
         binary = libraries[0]
-    body, (symbol, entry) = component(binary.read_bytes(), machine)
+    body, (symbol, entry) = component(binary, machine, compiler=compiler)
     blob = output / 'app.bin'
     blob.write_bytes(body)
     align = 4096 if target == 'linux_arm64' else 16

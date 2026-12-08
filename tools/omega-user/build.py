@@ -23,7 +23,6 @@ sys.path.insert(0, str(ROOT / 'tools/omega-component'))
 spec = importlib.util.spec_from_file_location('omega_component_build', ROOT / 'tools/omega-component/build.py')
 component_build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(component_build)
-from elf import Elf
 from locking import exclusive
 
 ABI = ROOT / 'source/platform/libraries/user-runtime/arch/x86_64'
@@ -98,18 +97,8 @@ def encode_manifest_value(value, compiler=None):
         return encode_manifest(payload, compiler=compiler)
 
 
-def validate(data, machine=62):
-    elf = Elf(data, 2, machine)
-    if elf.needed() or elf.dynamic is not None:
-        raise ValueError('standalone process must not require a dynamic loader')
-    entry, = elf.unpack('<Q', 24)
-    if entry != 0x8000000000 or not any(
-            base == entry and flags == 5 and files > 0
-            for _, base, files, _, flags in elf.loads):
-        raise ValueError('process entry must be executable at the reference kernel image base')
-    if any(base % 4096 or flags not in (4, 5) for _, base, _, _, flags in elf.loads):
-        raise ValueError('prototype process loads must be page-aligned and read-only')
-    return elf
+def validate(data, machine=62, compiler=None):
+    return component_build.validate_user_elf(data, machine=machine, compiler=compiler)
 
 
 def declare_stack(image, size):
