@@ -59,4 +59,5 @@ mapper/frame compositions in the parent closure audit.
 
 The [verification record](../../../../tools/ports/x86_64-encrypted-registers/verification.json)
 binds current source/fixture hashes and retained reference output. Use
-`verify_record.py` to check correspondence without claiming a fresh execution.
+`omega run --psi-work-budget 100000000 tools/ports/verify-record/build.omg -- x86_64-encrypted-registers`
+to check correspondence without claiming a fresh execution.

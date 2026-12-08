@@ -50,5 +50,6 @@ clean Omega `eaa7993a23623cd8fabf45350340479c5c9c7879`, SHA-256
 `2ac9ce5859896c4689ed54ac55f79dd211050a530fe03e3d475cc543b9b523c4`.
 
 The [verification record](../../../../tools/ports/x86_64-encrypted-projection/verification.json)
-binds tested source/fixture hashes and exact reference output. `verify_record.py`
+binds tested source/fixture hashes and exact reference output.
+`omega run --psi-work-budget 100000000 tools/ports/verify-record/build.omg -- x86_64-encrypted-projection`
 checks that correspondence without claiming a fresh semantic run.

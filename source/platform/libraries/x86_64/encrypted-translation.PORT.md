@@ -64,4 +64,5 @@ Compiler: clean Omega `eaa7993a23623cd8fabf45350340479c5c9c7879`, SHA-256
 `2ac9ce5859896c4689ed54ac55f79dd211050a530fe03e3d475cc543b9b523c4`.
 The [verification record](../../../../tools/ports/x86_64-encrypted-translation/verification.json)
 binds the tested source closure, fixture bodies and exact retained Rust results.
-`verify_record.py` checks those current hashes without rerunning semantic tests.
+`omega run --psi-work-budget 100000000 tools/ports/verify-record/build.omg -- x86_64-encrypted-translation`
+checks those current hashes without rerunning semantic tests.
