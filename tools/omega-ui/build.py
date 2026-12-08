@@ -6,9 +6,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import importlib.util
 import sys
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'omega-component'))
-from elf import Elf, component
+_COMPONENT_DIR = Path(__file__).resolve().parents[1] / 'omega-component'
+sys.path.insert(0, str(_COMPONENT_DIR))
+_comp_spec = importlib.util.spec_from_file_location('omega_component_build', _COMPONENT_DIR / 'build.py')
+_comp_build = importlib.util.module_from_spec(_comp_spec)
+_comp_spec.loader.exec_module(_comp_build)
 import process
 import compiler_cli
 
@@ -39,7 +43,8 @@ def fingerprint(library, compiler):
     inputs['adapter/build.py'] = digest(Path(__file__))
     inputs['adapter/../omega-component/compiler_cli.py'] = digest(Path(compiler_cli.__file__))
     inputs['adapter/../omega-component/process.py'] = digest(Path(process.__file__))
-    inputs['adapter/../omega-component/elf.py'] = digest(Path(__file__).parent.parent / 'omega-component/elf.py')
+    for elf_src in sorted((_COMPONENT_DIR / 'elf').glob('*.omg')):
+        inputs[f'adapter/../omega-component/elf/{elf_src.name}'] = digest(elf_src)
     for folder in ('src', 'platform/native', 'tests/native_component'):
         for path in sorted((library / folder).rglob('*.omg')):
             if 'build' not in path.relative_to(library / folder).parts[:-1]:
@@ -101,13 +106,13 @@ def prepare(compiler=None):
                 result = process.run([str(compiler), *arguments], cwd=project, stdout=log, stderr=subprocess.STDOUT)
             if result.returncode:
                 raise RuntimeError(f'{name} {step} failed; see {OUTPUT / (name + "-" + step + ".log")}')
-        dependencies = Elf((directory / 'omega-program').read_bytes(), 2).needed()
+        dependencies = _comp_build.elf_needed(directory / 'omega-program', 2, compiler=compiler)
         dependency = dependencies[0].decode() if len(dependencies) == 1 else ''
         filename = dependency.removeprefix('$ORIGIN/')
         if not filename or Path(filename).name != filename or dependency != '$ORIGIN/' + filename:
             raise ValueError('the probe must select one local component')
         source = directory / filename
-        body, (symbol, entry) = component(source.read_bytes())
+        body, (symbol, entry) = _comp_build.component(source, compiler=compiler)
         blob = OUTPUT / f'{name}.bin'
         blob.write_bytes(body)
         assembly.extend([
