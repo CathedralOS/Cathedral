@@ -14,7 +14,7 @@ def main():
  parser.add_argument('--host-only',action='store_true')
  args=parser.parse_args()
  run(sys.executable,ROOT/'tools/ports/inventory.py','check',ROOT/'source/platform/libraries/x86_64/addresses-inventory.json','--checkout',ROOT/'reference_code/rust-osdev/x86_64','--require-transcribed')
- run(sys.executable,HERE/'generate.py','--check')
+ run(args.omega.resolve() if args.omega.exists() else 'omega','run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-arch-gen/build.omg','--','addresses-gen','--check')
  run('cargo','+nightly-2026-09-04','run','--quiet','--locked','--manifest-path',HERE/'Cargo.toml')
  if args.host_only:return
  compiler=args.omega.resolve();print('Omega binary SHA-256:',hashlib.sha256(compiler.read_bytes()).hexdigest(),flush=True)

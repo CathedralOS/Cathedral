@@ -10,9 +10,9 @@ python3 tools/ports/x86_64-addresses/check.py --host-only
 
 The pinned Rust witness needs `nightly-2026-09-04` for its Step trait API. It runs
 only arithmetic and catches expected panics; it performs no hardware operations.
-`generate.py --check` verifies committed deterministic numeric vectors, Omega
-cases and Rust witnesses. Plain `generate.py` rewrites those artifacts after
-review. `omega run --psi-work-budget 100000000 tools/ports/x86_64-inventory-map/build.omg -- addresses` applies reviewed dispositions to a fresh addr.rs
+`omega run --psi-work-budget 100000000 tools/ports/x86_64-arch-gen/build.omg -- addresses-gen --check`
+verifies committed deterministic numeric vectors, Omega cases and Rust witnesses.
+Omitting `--check` rewrites those artifacts after review. `omega run --psi-work-budget 100000000 tools/ports/x86_64-inventory-map/build.omg -- addresses` applies reviewed dispositions to a fresh addr.rs
 snapshot and must be revisited on a pin change.
 
 Omega tests evaluate 110 generated cases plus authored overflowing-result,

@@ -12,7 +12,7 @@ def main():
  parser.add_argument('--numeric-controls-only',action='store_true',help='Recheck only the two numeric-corpus body mutations')
  args=parser.parse_args()
  run(sys.executable,ROOT/'tools/ports/inventory.py','check',ROOT/'source/platform/libraries/x86_64/pages-inventory.json','--checkout',ROOT/'reference_code/rust-osdev/x86_64','--require-transcribed')
- run(sys.executable,HERE/'generate.py','--check')
+ run(args.omega.resolve() if args.omega.exists() else 'omega','run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-arch-gen/build.omg','--','pages-gen','--check')
  run('cargo','+nightly-2026-09-04','run','--quiet','--locked','--manifest-path',HERE/'Cargo.toml')
  for scope in ['structures::paging::page::tests','structures::paging::frame::tests']:
   run('cargo','+nightly-2026-09-04','test','--quiet','--manifest-path',ROOT/'reference_code/rust-osdev/x86_64/Cargo.toml','--no-default-features','--features','step_trait','--lib',scope)
