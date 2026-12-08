@@ -1,0 +1,879 @@
+// Pure-Omega probe variant selector for Cathedral's boot-harness-rs.
+// Every selector routes to a standalone Omega probe ELF under `source/`,
+// leaving default shipping binaries probe-free.
+
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/stderr.omg as stderr;
+
+const TOK_CAP: u64 = 128;
+const MAX_ARGS: u64 = 16;
+
+data Token [copy] {
+    bytes: [u8; 128];
+    len: u64;
+}
+
+data ArgList {
+    items: [Token; 16];
+    count: u64;
+}
+
+data MaskResult [copy] {
+    ok: bool;
+    mask: u64;
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool reaches none terminates? {
+    transition a.length == b.length {
+        true -> step(a, b, 0),
+        false -> false
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i <= a.length
+    terminates? {
+        transition i < a.length {
+            true -> cmp(a, b, i),
+            false -> true
+        }
+    }
+    machine cmp(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> step(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+machine tok_len(t: @Token) -> u64 ensures result <= TOK_CAP reaches none {
+    transition t.len <= TOK_CAP { true -> t.len, false -> TOK_CAP }
+}
+
+machine fail_msg(prefix: @[u8], detail: @[u8]) -> i32
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write(prefix);
+    |stderr|::ErrorConsole::write_line(detail);
+    1
+}
+
+machine emit_entry(prefix: @[u8], variant: @[u8]) -> i32
+reaches |proc_auth|::StandardOutput {
+    |console|::Console::write(prefix);
+    |console|::Console::write(variant);
+    |console|::Console::write_line("/main.omg");
+    0
+}
+
+// ---------------------------------------------------------------------------
+// Single-feature selectors
+// ---------------------------------------------------------------------------
+
+machine resolve_notes(pkg: @[u8], feat: @[u8]) -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    transition slice_eq(pkg, "cathedral-notes") {
+        true -> lookup(feat),
+        false -> fail_msg("Notes probe requires a Notes program entry", "")
+    }
+    machine lookup(f: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let p: @[u8] = "distribution/applications/notes/probes/";
+        transition {
+            slice_eq(f, "render-demand-probe") -> emit_entry(p, "render-demand"),
+            slice_eq(f, "capture-source-exit") -> emit_entry(p, "capture-source-exit"),
+            slice_eq(f, "capture-source-stall") -> emit_entry(p, "capture-source-stall"),
+            slice_eq(f, "input-receiver-probe") -> emit_entry(p, "input-receiver"),
+            slice_eq(f, "input-producer-partial") -> emit_entry(p, "input-producer-partial"),
+            slice_eq(f, "input-producer-probe") -> emit_entry(p, "input-producer"),
+            slice_eq(f, "control-delay-probe") -> emit_entry(p, "control-delay"),
+            slice_eq(f, "render-probes") -> emit_entry(p, "render-gates"),
+            slice_eq(f, "startup-fault") -> emit_entry(p, "startup-fault"),
+            slice_eq(f, "admitted-fault") -> emit_entry(p, "admitted-fault"),
+            slice_eq(f, "management-probes") -> emit_entry(p, "management"),
+            _ -> fail_msg("Unknown Omega Notes probe: ", f)
+        }
+    }
+}
+
+machine resolve_chooser(pkg: @[u8], feat: @[u8]) -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    transition slice_eq(pkg, "cathedral-chooser") {
+        true -> lookup(feat),
+        false -> fail_msg("Chooser probe requires a chooser program entry", "")
+    }
+    machine lookup(f: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let p: @[u8] = "distribution/applications/chooser/probes/";
+        transition {
+            slice_eq(f, "recovery-probes") -> emit_entry(p, "recovery"),
+            slice_eq(f, "launcher-startup-fault") -> emit_entry(p, "launcher-startup-fault"),
+            slice_eq(f, "picker-startup-fault") -> emit_entry(p, "picker-startup-fault"),
+            _ -> fail_msg("Unknown Omega chooser probe: ", f)
+        }
+    }
+}
+
+machine resolve_input_service(pkg: @[u8], feat: @[u8]) -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    transition slice_eq(pkg, "cathedral-input-service") {
+        true -> lookup(feat),
+        false -> fail_msg("Input probe requires an input service entry", "")
+    }
+    machine lookup(f: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let p: @[u8] = "platform/services/input/probes/";
+        transition {
+            slice_eq(f, "bootstrap-probes") -> emit_entry(p, "bootstrap"),
+            slice_eq(f, "display-wait-probe") -> emit_entry(p, "display-wait"),
+            _ -> fail_msg("Unknown Omega input probe: ", f)
+        }
+    }
+}
+
+machine resolve_input_demo(pkg: @[u8], feat: @[u8]) -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    transition slice_eq(pkg, "cathedral-input-demo") {
+        true -> lookup(feat),
+        false -> fail_msg("Input participant probe requires an input-demo program entry", "")
+    }
+    machine lookup(f: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let p: @[u8] = "distribution/applications/input-demo/probes/";
+        transition {
+            slice_eq(f, "cursor") -> emit_entry(p, "cursor"),
+            slice_eq(f, "hold") -> emit_entry(p, "hold"),
+            slice_eq(f, "disconnect") -> emit_entry(p, "disconnect"),
+            slice_eq(f, "pressure") -> emit_entry(p, "pressure"),
+            _ -> fail_msg("Unknown Omega input-demo probe: ", f)
+        }
+    }
+}
+
+machine resolve_capture_demo(pkg: @[u8], feat: @[u8]) -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    transition slice_eq(pkg, "cathedral-capture-demo") {
+        true -> lookup(feat),
+        false -> fail_msg("Capture viewer probe requires a capture-demo program entry", "")
+    }
+    machine lookup(f: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let p: @[u8] = "distribution/applications/capture-demo/probes/";
+        transition {
+            slice_eq(f, "verify") -> emit_entry(p, "verify"),
+            slice_eq(f, "recipient-exit") -> emit_entry(p, "recipient-exit"),
+            slice_eq(f, "timeout") -> emit_entry(p, "timeout"),
+            _ -> fail_msg("Unknown Omega capture-demo probe: ", f)
+        }
+    }
+}
+
+machine resolve_split(pkg: @[u8], feat: @[u8]) -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    transition slice_eq(pkg, "cathedral-split") {
+        true -> lookup(feat),
+        false -> fail_msg("Split probe requires a Split program entry", "")
+    }
+    machine lookup(f: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition slice_eq(f, "render-demand") {
+            true -> emit_entry("distribution/applications/split/probes/", "render-demand"),
+            false -> fail_msg("Unknown Omega split probe: ", f)
+        }
+    }
+}
+
+machine resolve_display_service(pkg: @[u8], feat: @[u8]) -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    transition slice_eq(pkg, "cathedral-display-service") {
+        true -> lookup(feat),
+        false -> fail_msg("Display probe requires a display service entry", "")
+    }
+    machine lookup(f: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let p: @[u8] = "platform/services/display/probes/";
+        transition {
+            slice_eq(f, "bootstrap-probes") -> emit_entry(p, "bootstrap"),
+            slice_eq(f, "presentation-delay") -> emit_entry(p, "presentation-delay"),
+            _ -> fail_msg("Unknown Omega display probe: ", f)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stock-matrix set-based selector (19 feature bits + ignored-feature filter)
+// ---------------------------------------------------------------------------
+
+machine stock_feature_bit(f: @[u8]) -> MaskResult reaches none terminates? {
+    transition {
+        slice_eq(f, "trace-storage") || slice_eq(f, "trace-input") || slice_eq(f, "desktop-host") -> MaskResult { ok: true, mask: 0u64 },
+        slice_eq(f, "bootstrap-probes") -> MaskResult { ok: true, mask: 1u64 << 0u64 },
+        slice_eq(f, "startup-fault") -> MaskResult { ok: true, mask: 1u64 << 1u64 },
+        slice_eq(f, "input-producer-probe") -> MaskResult { ok: true, mask: 1u64 << 2u64 },
+        slice_eq(f, "control-failure-probe") -> MaskResult { ok: true, mask: 1u64 << 3u64 },
+        slice_eq(f, "recovery-delay") -> MaskResult { ok: true, mask: 1u64 << 4u64 },
+        slice_eq(f, "launch-delay") -> MaskResult { ok: true, mask: 1u64 << 5u64 },
+        slice_eq(f, "launch-bind-failure") -> MaskResult { ok: true, mask: 1u64 << 6u64 },
+        slice_eq(f, "launch-place-failure") -> MaskResult { ok: true, mask: 1u64 << 7u64 },
+        slice_eq(f, "binding-delay") -> MaskResult { ok: true, mask: 1u64 << 8u64 },
+        slice_eq(f, "binding-drop-reply") -> MaskResult { ok: true, mask: 1u64 << 9u64 },
+        slice_eq(f, "scene-delay") -> MaskResult { ok: true, mask: 1u64 << 10u64 },
+        slice_eq(f, "scene-failure") -> MaskResult { ok: true, mask: 1u64 << 11u64 },
+        slice_eq(f, "scene-commit-hold") -> MaskResult { ok: true, mask: 1u64 << 12u64 },
+        slice_eq(f, "selection-delay") -> MaskResult { ok: true, mask: 1u64 << 13u64 },
+        slice_eq(f, "interaction-delay") -> MaskResult { ok: true, mask: 1u64 << 14u64 },
+        slice_eq(f, "loss-query-probe") -> MaskResult { ok: true, mask: 1u64 << 15u64 },
+        slice_eq(f, "funding-delay") -> MaskResult { ok: true, mask: 1u64 << 16u64 },
+        slice_eq(f, "construction-probe") -> MaskResult { ok: true, mask: 1u64 << 17u64 },
+        slice_eq(f, "handoff-probe") -> MaskResult { ok: true, mask: 1u64 << 18u64 },
+        _ -> MaskResult { ok: false, mask: 0u64 }
+    }
+}
+
+machine stock_mask_variant(mask: u64) -> @[u8] reaches none {
+    transition mask {
+        1u64 -> "bootstrap",
+        2u64 -> "startup-fault",
+        4u64 -> "input-producer",
+        8u64 -> "control-failure",
+        16u64 -> "recovery-delay",
+        32u64 -> "launch-delay",
+        96u64 -> "launch-bind-failure",
+        160u64 -> "launch-place-failure",
+        256u64 -> "binding-delay",
+        768u64 -> "binding-timeout",
+        1024u64 -> "scene-delay",
+        3072u64 -> "scene-failure",
+        5120u64 -> "scene-commit-hold",
+        8192u64 -> "selection-delay",
+        10240u64 -> "selection-failure",
+        12288u64 -> "selection-commit-hold",
+        16384u64 -> "interaction-delay",
+        49152u64 -> "loss-query",
+        81920u64 -> "funding-delay",
+        147456u64 -> "construction",
+        278528u64 -> "handoff",
+        409600u64 -> "handoff",
+        _ -> ""
+    }
+}
+
+machine resolve_stock_matrix(args: @ArgList, pkg: @[u8], feat_start: u64) -> i32
+requires feat_start <= args.count && args.count <= MAX_ARGS
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    transition slice_eq(pkg, "cathedral-stock-matrix") {
+        true -> check_exact_trace(args, feat_start),
+        false -> fail_msg("Stock matrix probe requires a stock matrix program entry", "")
+    }
+    machine check_exact_trace(args: @ArgList, start: u64) -> i32
+    requires start <= args.count && args.count <= MAX_ARGS
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition args.count == start + 1 {
+            true -> check_single_trace(args, start),
+            false -> fold_mask(args, start, 0u64)
+        }
+    }
+    machine check_single_trace(args: @ArgList, idx: u64) -> i32
+    requires idx < args.count && args.count <= MAX_ARGS
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let tok: Token = args.items[idx];
+        let l: u64 = tok_len(@tok);
+        let is_trace: bool = slice_eq(@tok.bytes[0..l], "trace-storage");
+        transition is_trace {
+            true -> emit_entry("distribution/matrix/probes/", "trace-storage"),
+            false -> fold_mask(args, idx, 0u64)
+        }
+    }
+    machine fold_mask(args: @ArgList, i: u64, acc: u64) -> i32
+    requires i <= args.count && args.count <= MAX_ARGS
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition i < args.count {
+            true -> step_m(args, i, acc),
+            false -> finish_m(acc)
+        }
+    }
+    machine step_m(args: @ArgList, i: u64, acc: u64) -> i32
+    requires i < args.count && args.count <= MAX_ARGS
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let tok: Token = args.items[i];
+        let l: u64 = tok_len(@tok);
+        let r: MaskResult = stock_feature_bit(@tok.bytes[0..l]);
+        match r.ok {
+            true -> {},
+            false -> { _ = fail_msg("Unknown stock matrix probe: ", @tok.bytes[0..l]); }
+        };
+        transition r.ok {
+            true -> fold_mask(args, i + 1, acc | r.mask),
+            false -> 1
+        }
+    }
+    machine finish_m(mask: u64) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
+        transition mask == 0u64 {
+            true -> emit_native(),
+            false -> lookup_mask(mask)
+        }
+    }
+    machine emit_native() -> i32 reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("distribution/matrix/native/main.omg");
+        0
+    }
+    machine lookup_mask(mask: u64) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
+        let v: @[u8] = stock_mask_variant(mask);
+        transition v.length > 0 {
+            true -> emit_entry("distribution/matrix/probes/", v),
+            false -> fail_msg("Unknown stock matrix probe", "")
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Desktop set-based selector (30 bootstrap + 25 explicit = 55 variants)
+// ---------------------------------------------------------------------------
+
+machine desktop_feature_bit(f: @[u8]) -> MaskResult reaches none terminates? {
+    transition {
+        // Bootstrap stages (bits 0..2), modes (bits 3..6), repeat (bit 7)
+        slice_eq(f, "bootstrap-display") -> MaskResult { ok: true, mask: 1u64 << 0u64 },
+        slice_eq(f, "bootstrap-input") -> MaskResult { ok: true, mask: 1u64 << 1u64 },
+        slice_eq(f, "bootstrap-root") -> MaskResult { ok: true, mask: 1u64 << 2u64 },
+        slice_eq(f, "bootstrap-stall") -> MaskResult { ok: true, mask: 1u64 << 3u64 },
+        slice_eq(f, "bootstrap-malformed") -> MaskResult { ok: true, mask: 1u64 << 4u64 },
+        slice_eq(f, "bootstrap-refusal") -> MaskResult { ok: true, mask: 1u64 << 5u64 },
+        slice_eq(f, "bootstrap-bad-ready") -> MaskResult { ok: true, mask: 1u64 << 6u64 },
+        slice_eq(f, "bootstrap-repeat") -> MaskResult { ok: true, mask: 1u64 << 7u64 },
+        // Storage & desktop probes (bits 8..32)
+        slice_eq(f, "storage-startup-fault") -> MaskResult { ok: true, mask: 1u64 << 8u64 },
+        slice_eq(f, "storage-startup-stall") -> MaskResult { ok: true, mask: 1u64 << 9u64 },
+        slice_eq(f, "storage-startup-bad-ready") -> MaskResult { ok: true, mask: 1u64 << 10u64 },
+        slice_eq(f, "storage-startup-bad-setup") -> MaskResult { ok: true, mask: 1u64 << 11u64 },
+        slice_eq(f, "storage-startup-repeat") -> MaskResult { ok: true, mask: 1u64 << 12u64 },
+        slice_eq(f, "storage-live-probes") -> MaskResult { ok: true, mask: 1u64 << 13u64 },
+        slice_eq(f, "storage-live-postcommit") -> MaskResult { ok: true, mask: 1u64 << 14u64 },
+        slice_eq(f, "storage-live-repeat") -> MaskResult { ok: true, mask: 1u64 << 15u64 },
+        slice_eq(f, "storage-live-readiness-stall") -> MaskResult { ok: true, mask: 1u64 << 16u64 },
+        slice_eq(f, "storage-live-nested") -> MaskResult { ok: true, mask: 1u64 << 17u64 },
+        slice_eq(f, "storage-live-deep") -> MaskResult { ok: true, mask: 1u64 << 18u64 },
+        slice_eq(f, "notes-probes") -> MaskResult { ok: true, mask: 1u64 << 19u64 },
+        slice_eq(f, "login-recovery-probe") -> MaskResult { ok: true, mask: 1u64 << 20u64 },
+        slice_eq(f, "display-wait-probe") -> MaskResult { ok: true, mask: 1u64 << 21u64 },
+        slice_eq(f, "launcher-stop-probe") -> MaskResult { ok: true, mask: 1u64 << 22u64 },
+        slice_eq(f, "launcher-revoke-probe") -> MaskResult { ok: true, mask: 1u64 << 23u64 },
+        slice_eq(f, "management-revoke-probe") -> MaskResult { ok: true, mask: 1u64 << 24u64 },
+        slice_eq(f, "launcher-read-stop-probe") -> MaskResult { ok: true, mask: 1u64 << 25u64 },
+        slice_eq(f, "launcher-read-revoke-probe") -> MaskResult { ok: true, mask: 1u64 << 26u64 },
+        slice_eq(f, "launch-read-stop-probe") -> MaskResult { ok: true, mask: 1u64 << 27u64 },
+        slice_eq(f, "launch-read-revoke-probe") -> MaskResult { ok: true, mask: 1u64 << 28u64 },
+        slice_eq(f, "launch-pending-loss-probe") -> MaskResult { ok: true, mask: 1u64 << 29u64 },
+        slice_eq(f, "launch-target-stop-probe") -> MaskResult { ok: true, mask: 1u64 << 30u64 },
+        slice_eq(f, "selection-stop-probe") -> MaskResult { ok: true, mask: 1u64 << 31u64 },
+        _ -> MaskResult { ok: false, mask: 0u64 }
+    }
+}
+
+machine desktop_explicit_variant(mask: u64) -> @[u8] reaches none {
+    transition mask {
+        256u64 -> "storage-startup-fault",
+        512u64 -> "storage-startup-stall",
+        1024u64 -> "storage-startup-bad-ready",
+        2048u64 -> "storage-startup-bad-setup",
+        4352u64 -> "storage-startup-fault-repeat",
+        8192u64 -> "storage-live-precommit",
+        16384u64 -> "storage-live-postcommit",
+        32768u64 -> "storage-live-repeat",
+        65536u64 -> "storage-live-readiness-stall",
+        131072u64 -> "storage-live-nested",
+        262144u64 -> "storage-live-deep",
+        524288u64 -> "notes-probes",
+        1048576u64 -> "login-recovery",
+        2097152u64 -> "display-wait",
+        4194304u64 -> "launcher-stop",
+        8388608u64 -> "launcher-revoke",
+        16777216u64 -> "management-revoke",
+        33554432u64 -> "launcher-read-stop",
+        67108864u64 -> "launcher-read-revoke",
+        134217728u64 -> "launch-read-stop",
+        268435456u64 -> "launch-read-revoke",
+        671088640u64 -> "launch-read-stop-loss",
+        805306368u64 -> "launch-read-revoke-loss",
+        1610612736u64 -> "launch-target-stop-loss",
+        2684354560u64 -> "selection-stop-loss",
+        _ -> ""
+    }
+}
+
+machine desktop_bootstrap_stage(bits: u64) -> @[u8] reaches none {
+    transition bits {
+        1u64 -> "display",
+        2u64 -> "input",
+        4u64 -> "root",
+        _ -> ""
+    }
+}
+
+machine desktop_bootstrap_mode(bits: u64) -> @[u8] reaches none {
+    transition bits {
+        0u64 -> "death",
+        8u64 -> "stall",
+        16u64 -> "malformed",
+        32u64 -> "refusal",
+        64u64 -> "bad-ready",
+        _ -> ""
+    }
+}
+
+machine emit_desktop_mask(mask: u64) -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
+    // Either pure bootstrap bits (0..7) with exactly one stage and at most one mode, or an explicit variant.
+    transition mask != 0u64 && (mask & 255u64) == mask {
+        true -> emit_boot(mask),
+        false -> emit_explicit(mask)
+    }
+    machine emit_boot(m: u64) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
+        let stage: @[u8] = desktop_bootstrap_stage(m & 7u64);
+        let mode: @[u8] = desktop_bootstrap_mode(m & 120u64);
+        let rep: @[u8] = match (m & 128u64) != 0u64 { true -> "repeat", false -> "once" };
+        transition stage.length > 0 && mode.length > 0 {
+            true -> write_boot(stage, mode, rep),
+            false -> fail_msg("Unknown Omega desktop probe", "")
+        }
+    }
+    machine write_boot(stage: @[u8], mode: @[u8], rep: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write("distribution/desktop/shell/probes/bootstrap-");
+        |console|::Console::write(stage);
+        |console|::Console::write("-");
+        |console|::Console::write(mode);
+        |console|::Console::write("-");
+        |console|::Console::write(rep);
+        |console|::Console::write_line("/main.omg");
+        0
+    }
+    machine emit_explicit(m: u64) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
+        let v: @[u8] = desktop_explicit_variant(m);
+        transition v.length > 0 {
+            true -> emit_entry("distribution/desktop/shell/probes/", v),
+            false -> fail_msg("Unknown Omega desktop probe", "")
+        }
+    }
+}
+
+machine resolve_desktop(args: @ArgList, pkg: @[u8], feat_start: u64) -> i32
+requires feat_start <= args.count && args.count <= MAX_ARGS
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    transition slice_eq(pkg, "cathedral-desktop") {
+        true -> check_nonempty(args, feat_start),
+        false -> fail_msg("Desktop probe requires a desktop shell entry", "")
+    }
+    machine check_nonempty(args: @ArgList, start: u64) -> i32
+    requires start <= args.count && args.count <= MAX_ARGS
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition start < args.count {
+            true -> fold_d(args, start, 0u64),
+            false -> fail_msg("Unknown Omega desktop probe: ()", "")
+        }
+    }
+    machine fold_d(args: @ArgList, i: u64, acc: u64) -> i32
+    requires i <= args.count && args.count <= MAX_ARGS
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition i < args.count {
+            true -> step_d(args, i, acc),
+            false -> emit_desktop_mask(acc)
+        }
+    }
+    machine step_d(args: @ArgList, i: u64, acc: u64) -> i32
+    requires i < args.count && args.count <= MAX_ARGS
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let tok: Token = args.items[i];
+        let l: u64 = tok_len(@tok);
+        let r: MaskResult = desktop_feature_bit(@tok.bytes[0..l]);
+        match r.ok {
+            true -> {},
+            false -> { _ = fail_msg("Unknown Omega desktop probe: ", @tok.bytes[0..l]); }
+        };
+        transition r.ok {
+            true -> fold_d(args, i + 1, acc | r.mask),
+            false -> 1
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// dump-all: emit full canonical tables for callers that cache mappings
+// Format: `<selector>|<feat1,feat2,...>|<variant>`
+// ---------------------------------------------------------------------------
+
+machine emit_row(sel: @[u8], feats: @[u8], variant: @[u8])
+reaches |proc_auth|::StandardOutput {
+    |console|::Console::write(sel);
+    |console|::Console::write("|");
+    |console|::Console::write(feats);
+    |console|::Console::write("|");
+    |console|::Console::write_line(variant);
+}
+
+machine dump_boot_desktop_rows()
+reaches |proc_auth|::StandardOutput
+terminates? {
+    loop_stage(0)
+    machine loop_stage(s: u64) reaches |proc_auth|::StandardOutput terminates? {
+        transition s < 3 {
+            true -> do_stage(s),
+            false -> {}
+        }
+    }
+    machine do_stage(s: u64) requires s < 3 reaches |proc_auth|::StandardOutput terminates? {
+        loop_mode(s, 0);
+        loop_stage(s + 1);
+    }
+    machine loop_mode(s: u64, m: u64) requires s < 3 reaches |proc_auth|::StandardOutput terminates? {
+        transition m < 5 {
+            true -> do_mode(s, m),
+            false -> {}
+        }
+    }
+    machine do_mode(s: u64, m: u64) requires s < 3 && m < 5 reaches |proc_auth|::StandardOutput terminates? {
+        emit_one(s, m, false);
+        emit_one(s, m, true);
+        loop_mode(s, m + 1);
+    }
+    machine stage_name(s: u64) -> @[u8] reaches none {
+        transition s { 0 -> "display", 1 -> "input", _ -> "root" }
+    }
+    machine mode_name(m: u64) -> @[u8] reaches none {
+        transition m { 0 -> "death", 1 -> "stall", 2 -> "malformed", 3 -> "refusal", _ -> "bad-ready" }
+    }
+    machine emit_one(s: u64, m: u64, rep: bool) reaches |proc_auth|::StandardOutput {
+        let sn: @[u8] = stage_name(s);
+        let mn: @[u8] = mode_name(m);
+        |console|::Console::write("desktop|bootstrap-");
+        |console|::Console::write(sn);
+        match m != 0 {
+            true -> {
+                |console|::Console::write(",bootstrap-");
+                |console|::Console::write(mn);
+            },
+            false -> {}
+        };
+        match rep {
+            true -> { |console|::Console::write(",bootstrap-repeat"); },
+            false -> {}
+        };
+        |console|::Console::write("|bootstrap-");
+        |console|::Console::write(sn);
+        |console|::Console::write("-");
+        |console|::Console::write(mn);
+        match rep {
+            true -> { |console|::Console::write_line("-repeat"); },
+            false -> { |console|::Console::write_line("-once"); }
+        };
+    }
+}
+
+machine dump_all() -> i32
+reaches |proc_auth|::StandardOutput
+terminates? {
+    // notes
+    emit_row("notes", "render-demand-probe", "render-demand");
+    emit_row("notes", "capture-source-exit", "capture-source-exit");
+    emit_row("notes", "capture-source-stall", "capture-source-stall");
+    emit_row("notes", "input-receiver-probe", "input-receiver");
+    emit_row("notes", "input-producer-partial", "input-producer-partial");
+    emit_row("notes", "input-producer-probe", "input-producer");
+    emit_row("notes", "control-delay-probe", "control-delay");
+    emit_row("notes", "render-probes", "render-gates");
+    emit_row("notes", "startup-fault", "startup-fault");
+    emit_row("notes", "admitted-fault", "admitted-fault");
+    emit_row("notes", "management-probes", "management");
+    // chooser
+    emit_row("chooser", "recovery-probes", "recovery");
+    emit_row("chooser", "launcher-startup-fault", "launcher-startup-fault");
+    emit_row("chooser", "picker-startup-fault", "picker-startup-fault");
+    // input_service
+    emit_row("input_service", "bootstrap-probes", "bootstrap");
+    emit_row("input_service", "display-wait-probe", "display-wait");
+    // input_demo
+    emit_row("input_demo", "cursor", "cursor");
+    emit_row("input_demo", "hold", "hold");
+    emit_row("input_demo", "disconnect", "disconnect");
+    emit_row("input_demo", "pressure", "pressure");
+    // capture_demo
+    emit_row("capture_demo", "verify", "verify");
+    emit_row("capture_demo", "recipient-exit", "recipient-exit");
+    emit_row("capture_demo", "timeout", "timeout");
+    // split
+    emit_row("split", "render-demand", "render-demand");
+    // display_service
+    emit_row("display_service", "bootstrap-probes", "bootstrap");
+    emit_row("display_service", "presentation-delay", "presentation-delay");
+    // stock_matrix
+    emit_row("stock_matrix", "bootstrap-probes", "bootstrap");
+    emit_row("stock_matrix", "startup-fault", "startup-fault");
+    emit_row("stock_matrix", "input-producer-probe", "input-producer");
+    emit_row("stock_matrix", "control-failure-probe", "control-failure");
+    emit_row("stock_matrix", "recovery-delay", "recovery-delay");
+    emit_row("stock_matrix", "launch-delay", "launch-delay");
+    emit_row("stock_matrix", "launch-delay,launch-bind-failure", "launch-bind-failure");
+    emit_row("stock_matrix", "launch-delay,launch-place-failure", "launch-place-failure");
+    emit_row("stock_matrix", "binding-delay", "binding-delay");
+    emit_row("stock_matrix", "binding-delay,binding-drop-reply", "binding-timeout");
+    emit_row("stock_matrix", "scene-delay", "scene-delay");
+    emit_row("stock_matrix", "scene-delay,scene-failure", "scene-failure");
+    emit_row("stock_matrix", "scene-delay,scene-commit-hold", "scene-commit-hold");
+    emit_row("stock_matrix", "selection-delay", "selection-delay");
+    emit_row("stock_matrix", "selection-delay,scene-failure", "selection-failure");
+    emit_row("stock_matrix", "selection-delay,scene-commit-hold", "selection-commit-hold");
+    emit_row("stock_matrix", "interaction-delay", "interaction-delay");
+    emit_row("stock_matrix", "interaction-delay,loss-query-probe", "loss-query");
+    emit_row("stock_matrix", "interaction-delay,funding-delay", "funding-delay");
+    emit_row("stock_matrix", "interaction-delay,construction-probe", "construction");
+    emit_row("stock_matrix", "interaction-delay,handoff-probe", "handoff");
+    emit_row("stock_matrix", "interaction-delay,construction-probe,handoff-probe", "handoff");
+    // desktop (30 bootstrap + 25 explicit)
+    dump_boot_desktop_rows();
+    emit_row("desktop", "storage-startup-fault", "storage-startup-fault");
+    emit_row("desktop", "storage-startup-stall", "storage-startup-stall");
+    emit_row("desktop", "storage-startup-bad-ready", "storage-startup-bad-ready");
+    emit_row("desktop", "storage-startup-bad-setup", "storage-startup-bad-setup");
+    emit_row("desktop", "storage-startup-fault,storage-startup-repeat", "storage-startup-fault-repeat");
+    emit_row("desktop", "storage-live-probes", "storage-live-precommit");
+    emit_row("desktop", "storage-live-postcommit", "storage-live-postcommit");
+    emit_row("desktop", "storage-live-repeat", "storage-live-repeat");
+    emit_row("desktop", "storage-live-readiness-stall", "storage-live-readiness-stall");
+    emit_row("desktop", "storage-live-nested", "storage-live-nested");
+    emit_row("desktop", "storage-live-deep", "storage-live-deep");
+    emit_row("desktop", "notes-probes", "notes-probes");
+    emit_row("desktop", "login-recovery-probe", "login-recovery");
+    emit_row("desktop", "display-wait-probe", "display-wait");
+    emit_row("desktop", "launcher-stop-probe", "launcher-stop");
+    emit_row("desktop", "launcher-revoke-probe", "launcher-revoke");
+    emit_row("desktop", "management-revoke-probe", "management-revoke");
+    emit_row("desktop", "launcher-read-stop-probe", "launcher-read-stop");
+    emit_row("desktop", "launcher-read-revoke-probe", "launcher-read-revoke");
+    emit_row("desktop", "launch-read-stop-probe", "launch-read-stop");
+    emit_row("desktop", "launch-read-revoke-probe", "launch-read-revoke");
+    emit_row("desktop", "launch-read-stop-probe,launch-pending-loss-probe", "launch-read-stop-loss");
+    emit_row("desktop", "launch-read-revoke-probe,launch-pending-loss-probe", "launch-read-revoke-loss");
+    emit_row("desktop", "launch-target-stop-probe,launch-pending-loss-probe", "launch-target-stop-loss");
+    emit_row("desktop", "selection-stop-probe,launch-pending-loss-probe", "selection-stop-loss");
+    0
+}
+
+// ---------------------------------------------------------------------------
+// Self-test
+// ---------------------------------------------------------------------------
+
+machine run_self_test() -> i32
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    let sm1: MaskResult = stock_feature_bit("interaction-delay");
+    let sm2: MaskResult = stock_feature_bit("loss-query-probe");
+    let sm3: MaskResult = stock_feature_bit("construction-probe");
+    let sm4: MaskResult = stock_feature_bit("handoff-probe");
+    let sm_bad: MaskResult = stock_feature_bit("unknown-feat");
+    let sm_ign: MaskResult = stock_feature_bit("desktop-host");
+
+    let d1: MaskResult = desktop_feature_bit("bootstrap-root");
+    let d2: MaskResult = desktop_feature_bit("bootstrap-bad-ready");
+    let d3: MaskResult = desktop_feature_bit("bootstrap-repeat");
+    let d4: MaskResult = desktop_feature_bit("selection-stop-probe");
+    let d5: MaskResult = desktop_feature_bit("launch-pending-loss-probe");
+    let d_bad: MaskResult = desktop_feature_bit("trace-storage");
+
+    let ok_sm: bool = sm1.ok && sm2.ok && sm3.ok && sm4.ok && !sm_bad.ok && sm_ign.ok && sm_ign.mask == 0u64
+        && slice_eq(stock_mask_variant(sm1.mask | sm2.mask), "loss-query")
+        && slice_eq(stock_mask_variant(sm1.mask | sm3.mask | sm4.mask), "handoff")
+        && slice_eq(stock_mask_variant(sm2.mask), "");
+
+    let boot_m: u64 = d1.mask | d2.mask | d3.mask;
+    let ok_d: bool = d1.ok && d2.ok && d3.ok && d4.ok && d5.ok && !d_bad.ok
+        && slice_eq(desktop_bootstrap_stage(boot_m & 7u64), "root")
+        && slice_eq(desktop_bootstrap_mode(boot_m & 120u64), "bad-ready")
+        && (boot_m & 128u64) != 0u64
+        && slice_eq(desktop_explicit_variant(d4.mask | d5.mask), "selection-stop-loss")
+        && slice_eq(desktop_explicit_variant(d4.mask), "");
+
+    transition ok_sm && ok_d {
+        true -> pass(),
+        false -> fail()
+    }
+    machine pass() -> i32 reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("PASS: cathedral_boot_harness_probe_programs self-tests");
+        0
+    }
+    machine fail() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("FAIL: cathedral_boot_harness_probe_programs self-tests");
+        1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CLI argument parsing & main entry
+// ---------------------------------------------------------------------------
+
+machine is_ws(c: u8) -> bool reaches none {
+    c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8
+}
+
+machine tokenize_args(raw: @[u8], out: @mutable ArgList)
+reaches none terminates? {
+    out.count = 0;
+    skip(raw, 0, out)
+    machine skip(raw: @[u8], pos: u64, out: @mutable ArgList)
+    requires pos <= raw.length terminates? {
+        transition pos < raw.length && out.count < MAX_ARGS {
+            true -> chk(raw, pos, out),
+            false -> {}
+        }
+    }
+    machine chk(raw: @[u8], pos: u64, out: @mutable ArgList)
+    requires pos < raw.length && out.count < MAX_ARGS terminates? {
+        let idx: u64 = out.count;
+        transition is_ws(raw[pos]) {
+            true -> skip(raw, pos + 1, out),
+            false -> start(raw, pos, out, idx)
+        }
+    }
+    machine start(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_ARGS terminates? {
+        out.items[idx].len = 0;
+        read_t(raw, pos, out, idx)
+    }
+    machine read_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < MAX_ARGS terminates? {
+        transition pos < raw.length {
+            true -> step_t(raw, pos, out, idx),
+            false -> done_t(raw, pos, out, idx)
+        }
+    }
+    machine step_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos < raw.length && idx < MAX_ARGS terminates? {
+        let c: u8 = raw[pos];
+        transition is_ws(c) {
+            true -> done_t(raw, pos, out, idx),
+            false -> push_t(raw, pos, out, idx, c)
+        }
+    }
+    machine push_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, c: u8)
+    requires pos < raw.length && idx < MAX_ARGS terminates? {
+        let cur: u64 = out.items[idx].len;
+        transition cur < TOK_CAP {
+            true -> put_c(raw, pos, out, idx, cur, c),
+            false -> read_t(raw, pos + 1, out, idx)
+        }
+    }
+    machine put_c(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, cur: u64, c: u8)
+    requires pos < raw.length && idx < MAX_ARGS && cur < TOK_CAP terminates? {
+        out.items[idx].bytes[cur] = c;
+        out.items[idx].len = cur + 1;
+        read_t(raw, pos + 1, out, idx)
+    }
+    machine done_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
+    requires pos <= raw.length && idx < MAX_ARGS terminates? {
+        out.count = idx + 1;
+        skip(raw, pos, out)
+    }
+}
+
+public machine main()
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    mutable args: ArgList;
+    tokenize_args(@raw[0..n], @mutable args);
+    let code: i32 = dispatch(@args);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(args: @ArgList) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition args.count >= 2 && args.count <= MAX_ARGS {
+            true -> dispatch_cmd(args),
+            false -> usage()
+        }
+    }
+    machine dispatch_cmd(args: @ArgList) -> i32
+    requires args.count >= 2 && args.count <= MAX_ARGS
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let t1: Token = args.items[1];
+        let l1: u64 = tok_len(@t1);
+        let is_st: bool = slice_eq(@t1.bytes[0..l1], "--self-test") && args.count == 2;
+        let is_da: bool = slice_eq(@t1.bytes[0..l1], "dump-all") && args.count == 2;
+        let is_res: bool = slice_eq(@t1.bytes[0..l1], "resolve") && args.count >= 4;
+        transition {
+            is_st -> run_self_test(),
+            is_da -> dump_all(),
+            is_res -> dispatch_resolve(args),
+            _ -> usage()
+        }
+    }
+    machine dispatch_resolve(args: @ArgList) -> i32
+    requires args.count >= 4 && args.count <= MAX_ARGS
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let ts: Token = args.items[2];
+        let tp: Token = args.items[3];
+        let ls: u64 = tok_len(@ts);
+        let lp: u64 = tok_len(@tp);
+        let res: i32 = match {
+            slice_eq(@ts.bytes[0..ls], "stock_matrix") -> resolve_stock_matrix(args, @tp.bytes[0..lp], 4),
+            slice_eq(@ts.bytes[0..ls], "desktop") -> resolve_desktop(args, @tp.bytes[0..lp], 4),
+            args.count == 5 -> dispatch_single(@ts.bytes[0..ls], @tp.bytes[0..lp], args.items[4]),
+            _ -> usage()
+        };
+        res
+    }
+    machine dispatch_single(sel: @[u8], pkg: @[u8], ftok: Token) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let lf: u64 = tok_len(@ftok);
+        let res: i32 = match {
+            slice_eq(sel, "notes") -> resolve_notes(pkg, @ftok.bytes[0..lf]),
+            slice_eq(sel, "chooser") -> resolve_chooser(pkg, @ftok.bytes[0..lf]),
+            slice_eq(sel, "input_service") -> resolve_input_service(pkg, @ftok.bytes[0..lf]),
+            slice_eq(sel, "input_demo") -> resolve_input_demo(pkg, @ftok.bytes[0..lf]),
+            slice_eq(sel, "capture_demo") -> resolve_capture_demo(pkg, @ftok.bytes[0..lf]),
+            slice_eq(sel, "split") -> resolve_split(pkg, @ftok.bytes[0..lf]),
+            slice_eq(sel, "display_service") -> resolve_display_service(pkg, @ftok.bytes[0..lf]),
+            _ -> usage()
+        };
+        res
+    }
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: probe-programs (--self-test | dump-all | resolve <selector> <package> [feature...])");
+        2
+    }
+}
