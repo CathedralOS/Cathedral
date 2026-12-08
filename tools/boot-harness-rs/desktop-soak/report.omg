@@ -1,0 +1,2029 @@
+// Pure-Omega soak JSON reader (`resume`, `report`, `report-dir`) porting
+// `cycles_before`, `last_token`, and `report` from `desktop_soak.py`.
+
+use analyze.omg as an;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const JSON_CAP: u64 = 131072;
+const STR_CAP: u64 = 64;
+const FMT_CAP: u64 = 512;
+const MAX_JSON_DEPTH: u64 = 32;
+
+data JsonBuf {
+    bytes: [u8; 131072];
+    len: u64;
+}
+
+data PosRes {
+    ok: bool;
+    next: u64;
+}
+
+data SpanRes {
+    ok: bool;
+    start: u64;
+    end: u64;
+    next: u64;
+}
+
+data OptU64 {
+    some: bool;
+    val: u64;
+}
+
+data OptU64Res {
+    ok: bool;
+    some: bool;
+    val: u64;
+    next: u64;
+}
+
+data BoolRes {
+    ok: bool;
+    val: bool;
+    next: u64;
+}
+
+data TextBuf {
+    bytes: [u8; 512];
+    len: u64;
+}
+
+data ResumeInfo {
+    ok: bool;
+    cycles: u64;
+    tok: [u8; 64];
+    tok_len: u64;
+}
+
+data CycleInfo {
+    cycle: u64;
+    seconds_cs: u64;
+    heap_live_end: OptU64;
+    heap_peak: OptU64;
+    heap_capacity: OptU64;
+    provider_requests: u64;
+    collection_passes: u64;
+    windows: u64;
+    acc_priv: OptU64;
+    acc_rdr: OptU64;
+    acc_frames: OptU64;
+    acc_free: OptU64;
+    provider_pages_low: OptU64;
+    provider_frames_low: OptU64;
+    has_shell_low: bool;
+    sh0: u64;
+    sh1: u64;
+    sh2: u64;
+    sh3: u64;
+    failures: TextBuf;
+    phases: TextBuf;
+    edit_steps: TextBuf;
+}
+
+data ReportHeader {
+    ok: bool;
+    nested_depth: u64;
+    reboot: bool;
+    has_cycles: bool;
+    cycles_pos: u64;
+}
+
+data TrendState {
+    count: u64;
+    first0: u64;
+    first1: u64;
+    prev: u64;
+    last: u64;
+}
+
+// ---------- Low-level JSON scanner ----------
+
+machine is_ws(b: u8) -> bool reaches none {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+machine skip_ws(s: @[u8], pos: u64) -> u64
+requires pos <= s.length
+ensures result >= pos && result <= s.length
+reaches none terminates? {
+    transition pos < s.length {
+        true -> match is_ws(s[pos]) {
+            true -> skip_ws(s, pos + 1),
+            false -> pos
+        },
+        false -> pos
+    }
+}
+
+machine parse_json_string(s: @[u8], pos: u64) -> SpanRes
+requires pos <= s.length
+ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> check_q(s, pos, p),
+        false -> SpanRes { ok: false, start: 0, end: 0, next: pos }
+    }
+    machine check_q(s: @[u8], orig: u64, p: u64) -> SpanRes
+    requires orig <= p && p < s.length
+    ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= orig && result.next <= s.length
+    terminates? {
+        transition s[p] == 34 {
+            true -> walk(s, orig, p + 1, p + 1),
+            false -> SpanRes { ok: false, start: 0, end: 0, next: orig }
+        }
+    }
+    machine walk(s: @[u8], orig: u64, start: u64, i: u64) -> SpanRes
+    requires orig <= start && start <= i && i <= s.length
+    ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= orig && result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(s, orig, start, i, s[i]),
+            false -> SpanRes { ok: false, start: 0, end: 0, next: orig }
+        }
+    }
+    machine step(s: @[u8], orig: u64, start: u64, i: u64, b: u8) -> SpanRes
+    requires orig <= start && start <= i && i < s.length
+    ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 34 {
+            true -> SpanRes { ok: true, start: start, end: i, next: i + 1 },
+            false -> check_esc(s, orig, start, i, b)
+        }
+    }
+    machine check_esc(s: @[u8], orig: u64, start: u64, i: u64, b: u8) -> SpanRes
+    requires orig <= start && start <= i && i < s.length
+    ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 92 {
+            true -> esc_skip(s, orig, start, i),
+            false -> walk(s, orig, start, i + 1)
+        }
+    }
+    machine esc_skip(s: @[u8], orig: u64, start: u64, i: u64) -> SpanRes
+    requires orig <= start && start <= i && i < s.length
+    ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= orig && result.next <= s.length
+    terminates? {
+        transition i + 1 < s.length {
+            true -> walk(s, orig, start, i + 2),
+            false -> SpanRes { ok: false, start: 0, end: 0, next: orig }
+        }
+    }
+}
+
+machine skip_json_value(s: @[u8], pos: u64, depth: u64) -> PosRes
+requires pos <= s.length && depth <= MAX_JSON_DEPTH
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> dispatch(s, pos, p, s[p]),
+        false -> PosRes { ok: false, next: pos }
+    }
+    machine dispatch(s: @[u8], orig: u64, p: u64, b: u8) -> PosRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 34 {
+            true -> skip_str(s, orig, p),
+            false -> check_nest(s, orig, p, b)
+        }
+    }
+    machine skip_str(s: @[u8], orig: u64, p: u64) -> PosRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let sr: SpanRes = parse_json_string(s, p);
+        PosRes { ok: sr.ok, next: sr.next }
+    }
+    machine check_nest(s: @[u8], orig: u64, p: u64, b: u8) -> PosRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 123 || b == 91 {
+            true -> skip_bal(s, orig, p + 1, 1),
+            false -> skip_prim(s, orig, p)
+        }
+    }
+    machine skip_bal(s: @[u8], orig: u64, p: u64, d: u64) -> PosRes
+    requires orig <= p && p <= s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> bal_step(s, orig, p, d, s[p]),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine bal_step(s: @[u8], orig: u64, p: u64, d: u64, b: u8) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 34 {
+            true -> bal_str(s, orig, p, d),
+            false -> bal_open(s, orig, p, d, b)
+        }
+    }
+    machine bal_str(s: @[u8], orig: u64, p: u64, d: u64) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let sr: SpanRes = parse_json_string(s, p);
+        transition sr.ok {
+            true -> skip_bal(s, orig, sr.next, d),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine bal_open(s: @[u8], orig: u64, p: u64, d: u64, b: u8) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 123 || b == 91 {
+            true -> bal_push(s, orig, p, d),
+            false -> bal_close(s, orig, p, d, b)
+        }
+    }
+    machine bal_push(s: @[u8], orig: u64, p: u64, d: u64) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition d < 1024 {
+            true -> skip_bal(s, orig, p + 1, d + 1),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine bal_close(s: @[u8], orig: u64, p: u64, d: u64, b: u8) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 125 || b == 93 {
+            true -> bal_pop(s, orig, p, d),
+            false -> skip_bal(s, orig, p + 1, d)
+        }
+    }
+    machine bal_pop(s: @[u8], orig: u64, p: u64, d: u64) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition d == 1 {
+            true -> PosRes { ok: true, next: p + 1 },
+            false -> skip_bal(s, orig, p + 1, d - 1)
+        }
+    }
+    machine skip_prim(s: @[u8], orig: u64, p: u64) -> PosRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let q: u64 = walk_prim(s, p);
+        transition q > p {
+            true -> PosRes { ok: true, next: q },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine walk_prim(s: @[u8], p: u64) -> u64
+    requires p <= s.length
+    ensures result >= p && result <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> check_p(s, p, s[p]),
+            false -> p
+        }
+    }
+    machine check_p(s: @[u8], p: u64, b: u8) -> u64
+    requires p < s.length
+    ensures result >= p && result <= s.length
+    terminates? {
+        let stop: bool = is_ws(b) || b == 44 || b == 125 || b == 93 || b == 58;
+        transition stop {
+            true -> p,
+            false -> walk_prim(s, p + 1)
+        }
+    }
+}
+
+machine parse_json_opt_u64(s: @[u8], pos: u64) -> OptU64Res
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let nl: |an|::LitRes = |an|::consume_lit(s, p, "null");
+    transition nl.ok {
+        true -> OptU64Res { ok: true, some: false, val: 0, next: nl.next },
+        false -> parse_num(s, pos, p)
+    }
+    machine parse_num(s: @[u8], orig: u64, p: u64) -> OptU64Res
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let nr: |an|::NumRes = |an|::parse_u64_at(s, p);
+        transition nr.ok {
+            true -> OptU64Res { ok: true, some: true, val: nr.value, next: nr.next },
+            false -> OptU64Res { ok: false, some: false, val: 0, next: orig }
+        }
+    }
+}
+
+machine parse_json_bool(s: @[u8], pos: u64) -> BoolRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let tr: |an|::LitRes = |an|::consume_lit(s, p, "true");
+    transition tr.ok {
+        true -> BoolRes { ok: true, val: true, next: tr.next },
+        false -> try_false(s, pos, p)
+    }
+    machine try_false(s: @[u8], orig: u64, p: u64) -> BoolRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let fr: |an|::LitRes = |an|::consume_lit(s, p, "false");
+        transition fr.ok {
+            true -> BoolRes { ok: true, val: false, next: fr.next },
+            false -> BoolRes { ok: false, val: false, next: orig }
+        }
+    }
+}
+
+// Parse a non-negative decimal number into centiseconds (rounded to 2 decimal places).
+machine parse_centiseconds(s: @[u8], pos: u64) -> |an|::NumRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let whole: |an|::NumRes = |an|::parse_u64_at(s, p);
+    transition whole.ok && whole.value <= 100000000000000 {
+        true -> check_dot(s, pos, whole.value, whole.next),
+        false -> |an|::NumRes { ok: false, value: 0, next: pos }
+    }
+    machine check_dot(s: @[u8], orig: u64, w: u64, p: u64) -> |an|::NumRes
+    requires orig <= p && p <= s.length && w <= 100000000000000
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 46 {
+                true -> frac(s, orig, w * 100, p + 1, 0, 0),
+                false -> |an|::NumRes { ok: true, value: w * 100, next: p }
+            },
+            false -> |an|::NumRes { ok: true, value: w * 100, next: p }
+        }
+    }
+    machine frac(s: @[u8], orig: u64, base: u64, p: u64, fval: u64, fcnt: u64) -> |an|::NumRes
+    requires orig <= p && p <= s.length && base <= 10000000000000000 && fval <= 99 && fcnt <= 2
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> fstep(s, orig, base, p, fval, fcnt, s[p]),
+            false -> finish(base, fval, fcnt, p)
+        }
+    }
+    machine fstep(s: @[u8], orig: u64, base: u64, p: u64, fval: u64, fcnt: u64, b: u8) -> |an|::NumRes
+    requires orig <= p && p < s.length && base <= 10000000000000000 && fval <= 99 && fcnt <= 2
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b >= 48 && b <= 57 {
+            true -> fdigit(s, orig, base, p, fval, fcnt, (b - 48) as u64),
+            false -> finish(base, fval, fcnt, p)
+        }
+    }
+    machine fdigit(s: @[u8], orig: u64, base: u64, p: u64, fval: u64, fcnt: u64, d: u64) -> |an|::NumRes
+    requires orig <= p && p < s.length && base <= 10000000000000000 && fval <= 99 && fcnt <= 2 && d <= 9
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition fcnt == 0 {
+            true -> frac(s, orig, base, p + 1, d * 10, 1),
+            false -> fsecond(s, orig, base, p, fval, fcnt, d)
+        }
+    }
+    machine fsecond(s: @[u8], orig: u64, base: u64, p: u64, fval: u64, fcnt: u64, d: u64) -> |an|::NumRes
+    requires orig <= p && p < s.length && base <= 10000000000000000 && fval <= 99 && fcnt <= 2 && d <= 9
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition fcnt == 1 && fval <= 90 {
+            true -> frac(s, orig, base, p + 1, fval + d, 2),
+            false -> frac(s, orig, base, p + 1, fval, 2)
+        }
+    }
+    machine finish(base: u64, fval: u64, fcnt: u64, p: u64) -> |an|::NumRes
+    requires base <= 10000000000000000 && fval <= 99
+    ensures result.next == p {
+        |an|::NumRes { ok: true, value: base + fval, next: p }
+    }
+}
+
+// ---------- TextBuf helpers ----------
+
+machine tb_reset(tb: @mutable TextBuf) reaches none {
+    tb.len = 0;
+}
+
+machine tb_push(tb: @mutable TextBuf, s: @[u8]) reaches none terminates? {
+    step(tb, s, 0);
+    machine step(tb: @mutable TextBuf, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> one(tb, s, i),
+            false -> done()
+        }
+    }
+    machine one(tb: @mutable TextBuf, s: @[u8], i: u64)
+    requires i < s.length
+    terminates? {
+        let cur: u64 = tb.len;
+        transition cur < FMT_CAP {
+            true -> store(tb, cur, s, i),
+            false -> done()
+        }
+    }
+    machine store(tb: @mutable TextBuf, cur: u64, s: @[u8], i: u64)
+    requires cur < FMT_CAP && i < s.length
+    terminates? {
+        tb.bytes[cur] = s[i];
+        tb.len = cur + 1;
+        step(tb, s, i + 1);
+    }
+    machine done() {}
+}
+
+// ---------- File loader (returns false if missing or > JSON_CAP) ----------
+
+machine read_json_file(path: @[u8], out: @mutable JsonBuf) -> u8
+// Returns: 0 = ok, 1 = open failed (missing), 2 = read error / too large
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    out.len = 0;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, out),
+        false -> 2
+    }
+    machine open_it(path: @[u8], out: @mutable JsonBuf) -> u8
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_all(file, out),
+            |fs|::OpenResult::Error { .. } -> 1
+        }
+    }
+    machine read_all(file: |fs|::File, out: @mutable JsonBuf) -> u8
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let st: u8 = blocks? loop_rd(@file, out, 0);
+        _ = blocks? |fs|::Filesystem::close(file);
+        st
+    }
+    machine loop_rd(file: @|fs|::File, out: @mutable JsonBuf, pos: u64) -> u8
+    requires pos <= JSON_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition pos < JSON_CAP {
+            true -> blocks? rd_chunk(file, out, pos),
+            false -> blocks? check_eof(file, out)
+        }
+    }
+    machine rd_chunk(file: @|fs|::File, out: @mutable JsonBuf, pos: u64) -> u8
+    requires pos < JSON_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let rem: u64 = JSON_CAP - pos;
+        let want: u64 = match rem > 8192 { true -> 8192, false -> rem };
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..pos + want], want);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> blocks? adv(file, out, pos, count, want),
+            |fs|::IoResult::Error { .. } -> 2
+        }
+    }
+    machine adv(file: @|fs|::File, out: @mutable JsonBuf, pos: u64, count: u64, want: u64) -> u8
+    requires pos < JSON_CAP && want <= JSON_CAP - pos
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let cn: u64 = |an|::clamp_u64(count, want);
+        transition cn == 0 {
+            true -> done_ok(out, pos),
+            false -> blocks? loop_rd(file, out, pos + cn)
+        }
+    }
+    machine check_eof(file: @|fs|::File, out: @mutable JsonBuf) -> u8
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable extra: [u8; 1];
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable extra[0..1], 1);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> done_ok(out, JSON_CAP),
+                false -> 2
+            },
+            |fs|::IoResult::Error { .. } -> 2
+        }
+    }
+    machine done_ok(out: @mutable JsonBuf, n: u64) -> u8 {
+        out.len = n;
+        0
+    }
+}
+
+// ---------- `resume`: cycles_before + last_token ----------
+
+machine copy_tok(dst: @mutable ResumeInfo, s: @[u8]) reaches none terminates? {
+    let cl: u64 = |an|::clamp_u64(s.length, STR_CAP);
+    step(dst, s, cl, 0);
+    dst.tok_len = cl;
+    machine step(dst: @mutable ResumeInfo, s: @[u8], cl: u64, i: u64)
+    requires cl <= STR_CAP && cl <= s.length && i <= cl
+    terminates? {
+        transition i < cl {
+            true -> one(dst, s, cl, i),
+            false -> done()
+        }
+    }
+    machine one(dst: @mutable ResumeInfo, s: @[u8], cl: u64, i: u64)
+    requires cl <= STR_CAP && cl <= s.length && i < cl
+    terminates? {
+        dst.tok[i] = s[i];
+        step(dst, s, cl, i + 1);
+    }
+    machine done() {}
+}
+
+machine parse_resume_json(s: @[u8], out: @mutable ResumeInfo) reaches none terminates? {
+    out.ok = false;
+    out.cycles = 0;
+    out.tok_len = 0;
+    let p: u64 = skip_ws(s, 0);
+    transition p < s.length {
+        true -> match s[p] == 123 {
+            true -> walk_top(s, skip_ws(s, p + 1), out),
+            false -> done()
+        },
+        false -> done()
+    }
+    machine walk_top(s: @[u8], p: u64, out: @mutable ResumeInfo)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 125 {
+                true -> done(),
+                false -> pair(s, p, out)
+            },
+            false -> done()
+        }
+    }
+    machine pair(s: @[u8], p: u64, out: @mutable ResumeInfo)
+    requires p <= s.length
+    terminates? {
+        let k: SpanRes = parse_json_string(s, p);
+        let cpos: u64 = skip_ws(s, k.next);
+        transition k.ok && cpos < s.length {
+            true -> check_colon(s, k.start, k.end, cpos, out),
+            false -> done()
+        }
+    }
+    machine check_colon(s: @[u8], ks: u64, ke: u64, cpos: u64, out: @mutable ResumeInfo)
+    requires ks <= ke && ke <= s.length && cpos < s.length
+    terminates? {
+        transition s[cpos] == 58 {
+            true -> dispatch_key(s, ks, ke, skip_ws(s, cpos + 1), out),
+            false -> done()
+        }
+    }
+    machine dispatch_key(s: @[u8], ks: u64, ke: u64, vpos: u64, out: @mutable ResumeInfo)
+    requires ks <= ke && ke <= s.length && vpos <= s.length
+    terminates? {
+        transition |an|::slices_eq(@s[ks..ke], "cycles") {
+            true -> scan_cycles_arr(s, vpos, out),
+            false -> skip_and_next(s, vpos, out)
+        }
+    }
+    machine skip_and_next(s: @[u8], vpos: u64, out: @mutable ResumeInfo)
+    requires vpos <= s.length
+    terminates? {
+        let vr: PosRes = skip_json_value(s, vpos, 0);
+        let nxt: u64 = skip_ws(s, vr.next);
+        transition vr.ok && nxt < s.length {
+            true -> after_top(s, nxt, out),
+            false -> done()
+        }
+    }
+    machine after_top(s: @[u8], nxt: u64, out: @mutable ResumeInfo)
+    requires nxt < s.length
+    terminates? {
+        transition s[nxt] == 44 {
+            true -> pair(s, nxt + 1, out),
+            false -> done()
+        }
+    }
+    machine scan_cycles_arr(s: @[u8], vpos: u64, out: @mutable ResumeInfo)
+    requires vpos <= s.length
+    terminates? {
+        transition vpos < s.length {
+            true -> match s[vpos] == 91 {
+                true -> arr_start(s, skip_ws(s, vpos + 1), out),
+                false -> done()
+            },
+            false -> done()
+        }
+    }
+    machine arr_start(s: @[u8], p: u64, out: @mutable ResumeInfo)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 93 {
+                true -> finish_ok(out),
+                false -> elem(s, p, out)
+            },
+            false -> done()
+        }
+    }
+    machine elem(s: @[u8], p: u64, out: @mutable ResumeInfo)
+    requires p <= s.length
+    terminates? {
+        let er: PosRes = scan_cycle_tok(s, p, out);
+        let nxt: u64 = skip_ws(s, er.next);
+        transition er.ok && nxt < s.length {
+            true -> after_elem(s, nxt, out),
+            false -> done()
+        }
+    }
+    machine after_elem(s: @[u8], nxt: u64, out: @mutable ResumeInfo)
+    requires nxt < s.length
+    terminates? {
+        out.cycles = |an|::sat_add_u64(out.cycles, 1);
+        transition s[nxt] == 44 {
+            true -> elem(s, nxt + 1, out),
+            false -> match s[nxt] == 93 {
+                true -> finish_ok(out),
+                false -> done()
+            }
+        }
+    }
+    machine scan_cycle_tok(s: @[u8], pos: u64, out: @mutable ResumeInfo) -> PosRes
+    requires pos <= s.length
+    ensures result.next >= pos && result.next <= s.length
+    terminates? {
+        let p: u64 = skip_ws(s, pos);
+        transition p < s.length {
+            true -> match s[p] == 123 {
+                true -> c_start(s, pos, skip_ws(s, p + 1), out),
+                false -> PosRes { ok: false, next: pos }
+            },
+            false -> PosRes { ok: false, next: pos }
+        }
+    }
+    machine c_start(s: @[u8], orig: u64, p: u64, out: @mutable ResumeInfo) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 125 {
+                true -> PosRes { ok: true, next: p + 1 },
+                false -> c_pair(s, orig, p, out)
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine c_pair(s: @[u8], orig: u64, p: u64, out: @mutable ResumeInfo) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let k: SpanRes = parse_json_string(s, p);
+        let cpos: u64 = skip_ws(s, k.next);
+        transition k.ok && cpos < s.length {
+            true -> c_colon(s, orig, k.start, k.end, cpos, out),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine c_colon(s: @[u8], orig: u64, ks: u64, ke: u64, cpos: u64, out: @mutable ResumeInfo) -> PosRes
+    requires orig <= cpos && ks <= ke && ke <= s.length && cpos < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition s[cpos] == 58 {
+            true -> c_val(s, orig, ks, ke, skip_ws(s, cpos + 1), out),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine c_val(s: @[u8], orig: u64, ks: u64, ke: u64, vpos: u64, out: @mutable ResumeInfo) -> PosRes
+    requires orig <= vpos && ks <= ke && ke <= s.length && vpos <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition |an|::slices_eq(@s[ks..ke], "token") {
+            true -> c_tok(s, orig, vpos, out),
+            false -> c_skip(s, orig, vpos, out)
+        }
+    }
+    machine c_tok(s: @[u8], orig: u64, vpos: u64, out: @mutable ResumeInfo) -> PosRes
+    requires orig <= vpos && vpos <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let sr: SpanRes = parse_json_string(s, vpos);
+        transition sr.ok {
+            true -> c_store_tok(s, orig, sr.start, sr.end, sr.next, out),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine c_store_tok(s: @[u8], orig: u64, ts: u64, te: u64, after: u64, out: @mutable ResumeInfo) -> PosRes
+    requires orig <= after && ts <= te && te <= s.length && after <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        copy_tok(out, @s[ts..te]);
+        c_after(s, orig, skip_ws(s, after), out)
+    }
+    machine c_skip(s: @[u8], orig: u64, vpos: u64, out: @mutable ResumeInfo) -> PosRes
+    requires orig <= vpos && vpos <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let vr: PosRes = skip_json_value(s, vpos, 0);
+        transition vr.ok {
+            true -> c_after(s, orig, skip_ws(s, vr.next), out),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine c_after(s: @[u8], orig: u64, nxt: u64, out: @mutable ResumeInfo) -> PosRes
+    requires orig <= nxt && nxt <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition nxt < s.length {
+            true -> match s[nxt] == 44 {
+                true -> c_pair(s, orig, nxt + 1, out),
+                false -> match s[nxt] == 125 {
+                    true -> PosRes { ok: true, next: nxt + 1 },
+                    false -> PosRes { ok: false, next: orig }
+                }
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine finish_ok(out: @mutable ResumeInfo) {
+        out.ok = true;
+    }
+    machine done() {}
+}
+
+public machine run_resume_file(path: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+terminates? {
+    mutable jb: JsonBuf;
+    let st: u8 = blocks? read_json_file(path, @mutable jb);
+    transition st == 1 {
+        true -> emit_empty(),
+        false -> parse_it(st, @jb)
+    }
+    machine emit_empty() -> bool
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write("{\"cycles_before\":0,\"last_token\":\"\"}\n");
+        true
+    }
+    machine parse_it(st: u8, jb: @JsonBuf) -> bool
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition st == 0 {
+            true -> do_parse(jb),
+            false -> fail_err("desktop-soak: failed reading soak-boot JSON\n")
+        }
+    }
+    machine do_parse(jb: @JsonBuf) -> bool
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        mutable ri: ResumeInfo;
+        let ln: u64 = |an|::clamp_u64(jb.len, JSON_CAP);
+        parse_resume_json(@jb.bytes[0..ln], @mutable ri);
+        transition ri.ok {
+            true -> emit_ri(@ri),
+            false -> fail_err("desktop-soak: invalid soak-boot JSON\n")
+        }
+    }
+    machine emit_ri(ri: @ResumeInfo) -> bool
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let tl: u64 = |an|::clamp_u64(ri.tok_len, STR_CAP);
+        |console|::Console::write("{\"cycles_before\":");
+        |an|::write_u64_stdout(ri.cycles);
+        |console|::Console::write(",\"last_token\":");
+        |an|::write_json_str_stdout(@ri.tok[0..tl]);
+        |console|::Console::write("}\n");
+        true
+    }
+    machine fail_err(msg: @[u8]) -> bool
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write(msg);
+        false
+    }
+}
+
+// ---------- `report` formatter ----------
+
+machine write_opt_u64(o: @OptU64)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    transition o.some {
+        true -> |an|::write_u64_stdout(o.val),
+        false -> |console|::Console::write("None")
+    }
+}
+
+machine write_spaces(n: u64)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    transition n > 0 {
+        true -> step(n),
+        false -> done()
+    }
+    machine step(n: u64)
+    requires n > 0
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write(" ");
+        write_spaces(n - 1);
+    }
+    machine done() {}
+}
+
+// Format u64 right-aligned to minimum width 3 (matching `f"{c['cycle']:3}"`).
+machine write_u64_w3(v: u64)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    mutable buf: [u8; 24];
+    let n: u64 = |an|::fmt_u64(v, @mutable buf[..]);
+    let cn: u64 = |an|::clamp_u64(n, 24);
+    let pad: u64 = match cn < 3 { true -> (3 - cn), false -> 0 };
+    write_spaces(pad);
+    |console|::Console::write(@buf[0..cn]);
+}
+
+// Format centiseconds as `X.YY`, optionally right-aligned to width `min_w`.
+machine write_cs(cs: u64, min_w: u64)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    let whole: u64 = cs / 100;
+    let frac: u64 = cs % 100;
+    mutable wbuf: [u8; 24];
+    let wn: u64 = |an|::clamp_u64(|an|::fmt_u64(whole, @mutable wbuf[..]), 24);
+    let total_len: u64 = wn + 3; // whole + '.' + 2 digits
+    let pad: u64 = match total_len < min_w { true -> (min_w - total_len), false -> 0 };
+    write_spaces(pad);
+    |console|::Console::write(@wbuf[0..wn]);
+    mutable fbuf: [u8; 3];
+    fbuf[0] = 46;
+    fbuf[1] = (48 + (frac / 10)) as u8;
+    fbuf[2] = (48 + (frac % 10)) as u8;
+    |console|::Console::write(@fbuf[0..3]);
+}
+
+machine avg2_cs(a: u64, b: u64) -> u64 reaches none {
+    let sum: u64 = |an|::sat_add_u64(a, b);
+    let q: u64 = sum / 2;
+    let rem: u64 = sum % 2;
+    // Half-to-even rounding on .xx5 midpoints
+    transition rem == 1 && (q % 2) == 1 {
+        true -> |an|::sat_add_u64(q, 1),
+        false -> q
+    }
+}
+
+machine basename_start(path: @[u8]) -> u64
+ensures result <= path.length
+reaches none terminates? {
+    scan(path, 0, 0)
+    machine scan(s: @[u8], i: u64, last: u64) -> u64
+    requires i <= s.length && last <= s.length
+    ensures result <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i, last),
+            false -> last
+        }
+    }
+    machine step(s: @[u8], i: u64, last: u64) -> u64
+    requires i < s.length && last <= s.length
+    ensures result <= s.length
+    terminates? {
+        let b: u8 = s[i];
+        transition b == 47 || b == 92 {
+            true -> scan(s, i + 1, i + 1),
+            false -> scan(s, i + 1, last)
+        }
+    }
+}
+
+machine parse_kv_map_to_text(s: @[u8], pos: u64, dst: @mutable TextBuf, py_dict: bool) -> PosRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    tb_reset(dst);
+    let p: u64 = skip_ws(s, pos);
+    let nl: |an|::LitRes = |an|::consume_lit(s, p, "null");
+    transition nl.ok {
+        true -> PosRes { ok: true, next: nl.next },
+        false -> check_open(s, pos, p, dst, py_dict)
+    }
+    machine check_open(s: @[u8], orig: u64, p: u64, dst: @mutable TextBuf, py_dict: bool) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 123 {
+                true -> start(s, orig, skip_ws(s, p + 1), dst, py_dict, false),
+                false -> PosRes { ok: false, next: orig }
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine start(s: @[u8], orig: u64, p: u64, dst: @mutable TextBuf, py_dict: bool, any: bool) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 125 {
+                true -> finish_close(dst, py_dict, any, p + 1),
+                false -> pair(s, orig, p, dst, py_dict, any)
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine finish_close(dst: @mutable TextBuf, py_dict: bool, any: bool, next_p: u64) -> PosRes
+    ensures result.next == next_p
+    terminates? {
+        transition py_dict && any {
+            true -> close_brace(dst, next_p),
+            false -> PosRes { ok: true, next: next_p }
+        }
+    }
+    machine close_brace(dst: @mutable TextBuf, next_p: u64) -> PosRes
+    ensures result.next == next_p
+    terminates? {
+        tb_push(dst, "}");
+        PosRes { ok: true, next: next_p }
+    }
+    machine pair(s: @[u8], orig: u64, p: u64, dst: @mutable TextBuf, py_dict: bool, any: bool) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let k: SpanRes = parse_json_string(s, p);
+        let cpos: u64 = skip_ws(s, k.next);
+        transition k.ok && cpos < s.length {
+            true -> check_col(s, orig, k.start, k.end, cpos, dst, py_dict, any),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine check_col(s: @[u8], orig: u64, ks: u64, ke: u64, cpos: u64, dst: @mutable TextBuf, py_dict: bool, any: bool) -> PosRes
+    requires orig <= cpos && ks <= ke && ke <= s.length && cpos < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition s[cpos] == 58 {
+            true -> read_val(s, orig, ks, ke, skip_ws(s, cpos + 1), dst, py_dict, any),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine read_val(s: @[u8], orig: u64, ks: u64, ke: u64, vpos: u64, dst: @mutable TextBuf, py_dict: bool, any: bool) -> PosRes
+    requires orig <= vpos && ks <= ke && ke <= s.length && vpos <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let vr: PosRes = skip_json_value(s, vpos, 0);
+        transition vr.ok {
+            true -> emit_kv(s, orig, ks, ke, vpos, vr.next, dst, py_dict, any),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine emit_kv(s: @[u8], orig: u64, ks: u64, ke: u64, vs: u64, ve: u64, dst: @mutable TextBuf, py_dict: bool, any: bool) -> PosRes
+    requires orig <= ve && ks <= ke && ke <= s.length && vs <= ve && ve <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition py_dict {
+            true -> fmt_py(s, orig, ks, ke, vs, ve, dst, any),
+            false -> fmt_space(s, orig, ks, ke, vs, ve, dst, any)
+        }
+    }
+    machine fmt_py(s: @[u8], orig: u64, ks: u64, ke: u64, vs: u64, ve: u64, dst: @mutable TextBuf, any: bool) -> PosRes
+    requires orig <= ve && ks <= ke && ke <= s.length && vs <= ve && ve <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        prefix_py(dst, any);
+        tb_push(dst, "'");
+        tb_push(dst, @s[ks..ke]);
+        tb_push(dst, "': ");
+        tb_push(dst, @s[vs..ve]);
+        after_pair(s, orig, skip_ws(s, ve), dst, true)
+    }
+    machine prefix_py(dst: @mutable TextBuf, any: bool) terminates? {
+        transition any {
+            true -> sep_py(dst),
+            false -> open_py(dst)
+        }
+    }
+    machine sep_py(dst: @mutable TextBuf) terminates? { tb_push(dst, ", "); }
+    machine open_py(dst: @mutable TextBuf) terminates? { tb_push(dst, "{"); }
+    machine fmt_space(s: @[u8], orig: u64, ks: u64, ke: u64, vs: u64, ve: u64, dst: @mutable TextBuf, any: bool) -> PosRes
+    requires orig <= ve && ks <= ke && ke <= s.length && vs <= ve && ve <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        prefix_sp(dst, any);
+        tb_push(dst, @s[ks..ke]);
+        tb_push(dst, " ");
+        tb_push(dst, @s[vs..ve]);
+        after_pair(s, orig, skip_ws(s, ve), dst, false)
+    }
+    machine prefix_sp(dst: @mutable TextBuf, any: bool) terminates? {
+        transition any {
+            true -> sep_sp(dst),
+            false -> noop()
+        }
+    }
+    machine sep_sp(dst: @mutable TextBuf) terminates? { tb_push(dst, " "); }
+    machine noop() {}
+    machine after_pair(s: @[u8], orig: u64, nxt: u64, dst: @mutable TextBuf, py_dict: bool) -> PosRes
+    requires orig <= nxt && nxt <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition nxt < s.length {
+            true -> match s[nxt] == 44 {
+                true -> pair(s, orig, nxt + 1, dst, py_dict, true),
+                false -> match s[nxt] == 125 {
+                    true -> finish_close(dst, py_dict, true, nxt + 1),
+                    false -> PosRes { ok: false, next: orig }
+                }
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+}
+
+machine parse_account_obj(s: @[u8], pos: u64, c: @mutable CycleInfo) -> PosRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let nl: |an|::LitRes = |an|::consume_lit(s, p, "null");
+    transition nl.ok {
+        true -> PosRes { ok: true, next: nl.next },
+        false -> check_open(s, pos, p, c)
+    }
+    machine check_open(s: @[u8], orig: u64, p: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 123 {
+                true -> start(s, orig, skip_ws(s, p + 1), c),
+                false -> PosRes { ok: false, next: orig }
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine start(s: @[u8], orig: u64, p: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 125 {
+                true -> PosRes { ok: true, next: p + 1 },
+                false -> pair(s, orig, p, c)
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine pair(s: @[u8], orig: u64, p: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let k: SpanRes = parse_json_string(s, p);
+        let cpos: u64 = skip_ws(s, k.next);
+        transition k.ok && cpos < s.length {
+            true -> check_col(s, orig, k.start, k.end, cpos, c),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine check_col(s: @[u8], orig: u64, ks: u64, ke: u64, cpos: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= cpos && ks <= ke && ke <= s.length && cpos < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition s[cpos] == 58 {
+            true -> val(s, orig, ks, ke, skip_ws(s, cpos + 1), c),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine classify(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "private_pages") {
+            true -> 1,
+            false -> match |an|::slices_eq(kn, "reader_pages") {
+                true -> 2,
+                false -> match |an|::slices_eq(kn, "frames") {
+                    true -> 3,
+                    false -> match |an|::slices_eq(kn, "free_slots") {
+                        true -> 4,
+                        false -> 0
+                    }
+                }
+            }
+        }
+    }
+    machine val(s: @[u8], orig: u64, ks: u64, ke: u64, vpos: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vpos && ks <= ke && ke <= s.length && vpos <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let tag: u8 = classify(@s[ks..ke]);
+        transition tag {
+            1 -> set_priv(s, orig, vpos, c),
+            2 -> set_rdr(s, orig, vpos, c),
+            3 -> set_fr(s, orig, vpos, c),
+            4 -> set_free(s, orig, vpos, c),
+            _ -> skip_it(s, orig, vpos, c)
+        }
+    }
+    machine set_priv(s: @[u8], orig: u64, vpos: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vpos && vpos <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: OptU64Res = parse_json_opt_u64(s, vpos);
+        c.acc_priv = OptU64 { some: r.some, val: r.val };
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine set_rdr(s: @[u8], orig: u64, vpos: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vpos && vpos <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: OptU64Res = parse_json_opt_u64(s, vpos);
+        c.acc_rdr = OptU64 { some: r.some, val: r.val };
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine set_fr(s: @[u8], orig: u64, vpos: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vpos && vpos <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: OptU64Res = parse_json_opt_u64(s, vpos);
+        c.acc_frames = OptU64 { some: r.some, val: r.val };
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine set_free(s: @[u8], orig: u64, vpos: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vpos && vpos <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: OptU64Res = parse_json_opt_u64(s, vpos);
+        c.acc_free = OptU64 { some: r.some, val: r.val };
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine skip_it(s: @[u8], orig: u64, vpos: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vpos && vpos <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let vr: PosRes = skip_json_value(s, vpos, 0);
+        transition vr.ok { true -> after(s, orig, skip_ws(s, vr.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine after(s: @[u8], orig: u64, nxt: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= nxt && nxt <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition nxt < s.length {
+            true -> match s[nxt] == 44 {
+                true -> pair(s, orig, nxt + 1, c),
+                false -> match s[nxt] == 125 {
+                    true -> PosRes { ok: true, next: nxt + 1 },
+                    false -> PosRes { ok: false, next: orig }
+                }
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+}
+
+machine parse_shell_low(s: @[u8], pos: u64, c: @mutable CycleInfo) -> PosRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    let nl: |an|::LitRes = |an|::consume_lit(s, p, "null");
+    transition nl.ok {
+        true -> PosRes { ok: true, next: nl.next },
+        false -> open_arr(s, pos, p, c)
+    }
+    machine open_arr(s: @[u8], orig: u64, p: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 91 {
+                true -> read4(s, orig, p + 1, c),
+                false -> PosRes { ok: false, next: orig }
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine read4(s: @[u8], orig: u64, p: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let n0: |an|::NumRes = |an|::parse_u64_at(s, skip_ws(s, p));
+        let c1: |an|::LitRes = |an|::consume_lit(s, skip_ws(s, n0.next), ",");
+        let n1: |an|::NumRes = |an|::parse_u64_at(s, skip_ws(s, c1.next));
+        let c2: |an|::LitRes = |an|::consume_lit(s, skip_ws(s, n1.next), ",");
+        let n2: |an|::NumRes = |an|::parse_u64_at(s, skip_ws(s, c2.next));
+        let c3: |an|::LitRes = |an|::consume_lit(s, skip_ws(s, n2.next), ",");
+        let n3: |an|::NumRes = |an|::parse_u64_at(s, skip_ws(s, c3.next));
+        let cl: |an|::LitRes = |an|::consume_lit(s, skip_ws(s, n3.next), "]");
+        transition n0.ok && c1.ok && n1.ok && c2.ok && n2.ok && c3.ok && n3.ok && cl.ok {
+            true -> commit(c, n0.value, n1.value, n2.value, n3.value, cl.next),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine commit(c: @mutable CycleInfo, v0: u64, v1: u64, v2: u64, v3: u64, nx: u64) -> PosRes
+    ensures result.next == nx {
+        c.has_shell_low = true;
+        c.sh0 = v0;
+        c.sh1 = v1;
+        c.sh2 = v2;
+        c.sh3 = v3;
+        PosRes { ok: true, next: nx }
+    }
+}
+
+machine reset_cycle(c: @mutable CycleInfo) reaches none {
+    c.cycle = 0;
+    c.seconds_cs = 0;
+    c.heap_live_end = OptU64 { some: false, val: 0 };
+    c.heap_peak = OptU64 { some: false, val: 0 };
+    c.heap_capacity = OptU64 { some: false, val: 0 };
+    c.provider_requests = 0;
+    c.collection_passes = 0;
+    c.windows = 0;
+    c.acc_priv = OptU64 { some: false, val: 0 };
+    c.acc_rdr = OptU64 { some: false, val: 0 };
+    c.acc_frames = OptU64 { some: false, val: 0 };
+    c.acc_free = OptU64 { some: false, val: 0 };
+    c.provider_pages_low = OptU64 { some: false, val: 0 };
+    c.provider_frames_low = OptU64 { some: false, val: 0 };
+    c.has_shell_low = false;
+    c.sh0 = 0;
+    c.sh1 = 0;
+    c.sh2 = 0;
+    c.sh3 = 0;
+    tb_reset(@mutable c.failures);
+    tb_reset(@mutable c.phases);
+    tb_reset(@mutable c.edit_steps);
+}
+
+machine parse_cycle_obj(s: @[u8], pos: u64, c: @mutable CycleInfo) -> PosRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    reset_cycle(c);
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> match s[p] == 123 {
+            true -> start(s, pos, skip_ws(s, p + 1), c),
+            false -> PosRes { ok: false, next: pos }
+        },
+        false -> PosRes { ok: false, next: pos }
+    }
+    machine start(s: @[u8], orig: u64, p: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 125 {
+                true -> PosRes { ok: true, next: p + 1 },
+                false -> pair(s, orig, p, c)
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine pair(s: @[u8], orig: u64, p: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let k: SpanRes = parse_json_string(s, p);
+        let cpos: u64 = skip_ws(s, k.next);
+        transition k.ok && cpos < s.length {
+            true -> col(s, orig, k.start, k.end, cpos, c),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine classify(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "cycle") { true -> 1, false -> c2(kn) }
+    }
+    machine c2(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "seconds") { true -> 2, false -> c3(kn) }
+    }
+    machine c3(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "heap_live_end") { true -> 3, false -> c4(kn) }
+    }
+    machine c4(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "heap_peak") { true -> 4, false -> c5(kn) }
+    }
+    machine c5(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "heap_capacity") { true -> 5, false -> c6(kn) }
+    }
+    machine c6(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "provider_requests") { true -> 6, false -> c7(kn) }
+    }
+    machine c7(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "collection_passes") { true -> 7, false -> c8(kn) }
+    }
+    machine c8(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "windows") { true -> 8, false -> c9(kn) }
+    }
+    machine c9(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "account") { true -> 9, false -> c10(kn) }
+    }
+    machine c10(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "provider_pages_low") { true -> 10, false -> c11(kn) }
+    }
+    machine c11(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "provider_frames_low") { true -> 11, false -> c12(kn) }
+    }
+    machine c12(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "shell_low") { true -> 12, false -> c13(kn) }
+    }
+    machine c13(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "failures") { true -> 13, false -> c14(kn) }
+    }
+    machine c14(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "phases") { true -> 14, false -> c15(kn) }
+    }
+    machine c15(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "edit_steps") { true -> 15, false -> 0 }
+    }
+    machine col(s: @[u8], orig: u64, ks: u64, ke: u64, cpos: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= cpos && ks <= ke && ke <= s.length && cpos < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition s[cpos] == 58 {
+            true -> dispatch(s, orig, classify(@s[ks..ke]), skip_ws(s, cpos + 1), c),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine dispatch(s: @[u8], orig: u64, tag: u8, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition tag {
+            1 -> f_cycle(s, orig, vp, c),
+            2 -> f_sec(s, orig, vp, c),
+            3 -> f_hle(s, orig, vp, c),
+            4 -> f_hp(s, orig, vp, c),
+            5 -> f_hc(s, orig, vp, c),
+            6 -> f_pr(s, orig, vp, c),
+            7 -> f_cp(s, orig, vp, c),
+            8 -> f_win(s, orig, vp, c),
+            9 -> f_acc(s, orig, vp, c),
+            10 -> f_ppl(s, orig, vp, c),
+            11 -> f_pfl(s, orig, vp, c),
+            12 -> f_shl(s, orig, vp, c),
+            13 -> f_fail(s, orig, vp, c),
+            14 -> f_ph(s, orig, vp, c),
+            15 -> f_es(s, orig, vp, c),
+            _ -> f_skip(s, orig, vp, c)
+        }
+    }
+    machine f_cycle(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: |an|::NumRes = |an|::parse_u64_at(s, vp);
+        c.cycle = r.value;
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_sec(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: |an|::NumRes = parse_centiseconds(s, vp);
+        c.seconds_cs = r.value;
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_hle(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: OptU64Res = parse_json_opt_u64(s, vp);
+        c.heap_live_end = OptU64 { some: r.some, val: r.val };
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_hp(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: OptU64Res = parse_json_opt_u64(s, vp);
+        c.heap_peak = OptU64 { some: r.some, val: r.val };
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_hc(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: OptU64Res = parse_json_opt_u64(s, vp);
+        c.heap_capacity = OptU64 { some: r.some, val: r.val };
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_pr(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: |an|::NumRes = |an|::parse_u64_at(s, vp);
+        c.provider_requests = r.value;
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_cp(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: |an|::NumRes = |an|::parse_u64_at(s, vp);
+        c.collection_passes = r.value;
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_win(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: |an|::NumRes = |an|::parse_u64_at(s, vp);
+        c.windows = r.value;
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_acc(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: PosRes = parse_account_obj(s, vp, c);
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_ppl(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: OptU64Res = parse_json_opt_u64(s, vp);
+        c.provider_pages_low = OptU64 { some: r.some, val: r.val };
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_pfl(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: OptU64Res = parse_json_opt_u64(s, vp);
+        c.provider_frames_low = OptU64 { some: r.some, val: r.val };
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_shl(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: PosRes = parse_shell_low(s, vp, c);
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_fail(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: PosRes = parse_kv_map_to_text(s, vp, @mutable c.failures, true);
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_ph(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: PosRes = parse_kv_map_to_text(s, vp, @mutable c.phases, false);
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_es(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let r: PosRes = parse_kv_map_to_text(s, vp, @mutable c.edit_steps, false);
+        transition r.ok { true -> after(s, orig, skip_ws(s, r.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine f_skip(s: @[u8], orig: u64, vp: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= vp && vp <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let vr: PosRes = skip_json_value(s, vp, 0);
+        transition vr.ok { true -> after(s, orig, skip_ws(s, vr.next), c), false -> PosRes { ok: false, next: orig } }
+    }
+    machine after(s: @[u8], orig: u64, nxt: u64, c: @mutable CycleInfo) -> PosRes
+    requires orig <= nxt && nxt <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition nxt < s.length {
+            true -> match s[nxt] == 44 {
+                true -> pair(s, orig, nxt + 1, c),
+                false -> match s[nxt] == 125 {
+                    true -> PosRes { ok: true, next: nxt + 1 },
+                    false -> PosRes { ok: false, next: orig }
+                }
+            },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+}
+
+machine emit_cycle_line(c: @CycleInfo)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    |console|::Console::write("  cycle ");
+    write_u64_w3(c.cycle);
+    |console|::Console::write(" ");
+    write_cs(c.seconds_cs, 7);
+    |console|::Console::write("s heap live ");
+    write_opt_u64(@c.heap_live_end);
+    |console|::Console::write(" peak ");
+    write_opt_u64(@c.heap_peak);
+    |console|::Console::write(" / ");
+    write_opt_u64(@c.heap_capacity);
+    |console|::Console::write(" requests ");
+    |an|::write_u64_stdout(c.provider_requests);
+    |console|::Console::write(" collections ");
+    |an|::write_u64_stdout(c.collection_passes);
+    |console|::Console::write(" (windows up to ");
+    |an|::write_u64_stdout(c.windows);
+    |console|::Console::write(") root after teardown: pages ");
+    write_opt_u64(@c.acc_priv);
+    |console|::Console::write("/");
+    write_opt_u64(@c.acc_rdr);
+    |console|::Console::write(" frames ");
+    write_opt_u64(@c.acc_frames);
+    |console|::Console::write(" free slots ");
+    write_opt_u64(@c.acc_free);
+    |console|::Console::write("; provider floor pages ");
+    write_opt_u64(@c.provider_pages_low);
+    |console|::Console::write(" frames ");
+    write_opt_u64(@c.provider_frames_low);
+    |console|::Console::write("; shell floor ");
+    emit_shell_floor(c);
+    |console|::Console::write("; failures ");
+    emit_failures_text(@c.failures);
+    |console|::Console::write("; ");
+    let pl: u64 = |an|::clamp_u64(c.phases.len, FMT_CAP);
+    |console|::Console::write(@c.phases.bytes[0..pl]);
+    |console|::Console::write("\n");
+    let el: u64 = |an|::clamp_u64(c.edit_steps.len, FMT_CAP);
+    transition el > 0 {
+        true -> emit_edit_steps(@c.edit_steps.bytes[0..el]),
+        false -> done()
+    }
+
+    machine emit_shell_floor(c: @CycleInfo)
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition c.has_shell_low {
+            true -> emit_list(c),
+            false -> |console|::Console::write("None")
+        }
+    }
+    machine emit_list(c: @CycleInfo)
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("[");
+        |an|::write_u64_stdout(c.sh0);
+        |console|::Console::write(", ");
+        |an|::write_u64_stdout(c.sh1);
+        |console|::Console::write(", ");
+        |an|::write_u64_stdout(c.sh2);
+        |console|::Console::write(", ");
+        |an|::write_u64_stdout(c.sh3);
+        |console|::Console::write("]");
+    }
+    machine emit_failures_text(fb: @TextBuf)
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let fl: u64 = |an|::clamp_u64(fb.len, FMT_CAP);
+        transition fl > 0 {
+            true -> |console|::Console::write(@fb.bytes[0..fl]),
+            false -> |console|::Console::write("none")
+        }
+    }
+    machine emit_edit_steps(s: @[u8])
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write("    edit steps: ");
+        |console|::Console::write(s);
+        |console|::Console::write("\n");
+    }
+    machine done() {}
+}
+
+machine parse_report_header(s: @[u8]) -> ReportHeader
+ensures result.cycles_pos <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, 0);
+    transition p < s.length {
+        true -> match s[p] == 123 {
+            true -> walk(s, skip_ws(s, p + 1), 0, false, false, 0),
+            false -> bad()
+        },
+        false -> bad()
+    }
+    machine bad() -> ReportHeader
+    ensures result.cycles_pos == 0 {
+        ReportHeader { ok: false, nested_depth: 0, reboot: false, has_cycles: false, cycles_pos: 0 }
+    }
+    machine walk(s: @[u8], p: u64, nd: u64, rb: bool, hc: bool, cp: u64) -> ReportHeader
+    requires p <= s.length && cp <= s.length
+    ensures result.cycles_pos <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 125 {
+                true -> ReportHeader { ok: hc, nested_depth: nd, reboot: rb, has_cycles: hc, cycles_pos: cp },
+                false -> pair(s, p, nd, rb, hc, cp)
+            },
+            false -> bad()
+        }
+    }
+    machine pair(s: @[u8], p: u64, nd: u64, rb: bool, hc: bool, cp: u64) -> ReportHeader
+    requires p <= s.length && cp <= s.length
+    ensures result.cycles_pos <= s.length
+    terminates? {
+        let k: SpanRes = parse_json_string(s, p);
+        let cpos: u64 = skip_ws(s, k.next);
+        transition k.ok && cpos < s.length {
+            true -> col(s, k.start, k.end, cpos, nd, rb, hc, cp),
+            false -> bad()
+        }
+    }
+    machine classify(kn: @[u8]) -> u8 terminates? {
+        transition |an|::slices_eq(kn, "nested_depth") {
+            true -> 1,
+            false -> match |an|::slices_eq(kn, "reboot") {
+                true -> 2,
+                false -> match |an|::slices_eq(kn, "cycles") {
+                    true -> 3,
+                    false -> 0
+                }
+            }
+        }
+    }
+    machine col(s: @[u8], ks: u64, ke: u64, cpos: u64, nd: u64, rb: bool, hc: bool, cp: u64) -> ReportHeader
+    requires ks <= ke && ke <= s.length && cpos < s.length && cp <= s.length
+    ensures result.cycles_pos <= s.length
+    terminates? {
+        transition s[cpos] == 58 {
+            true -> dispatch(s, classify(@s[ks..ke]), skip_ws(s, cpos + 1), nd, rb, hc, cp),
+            false -> bad()
+        }
+    }
+    machine dispatch(s: @[u8], tag: u8, vp: u64, nd: u64, rb: bool, hc: bool, cp: u64) -> ReportHeader
+    requires vp <= s.length && cp <= s.length
+    ensures result.cycles_pos <= s.length
+    terminates? {
+        transition tag {
+            1 -> read_nd(s, vp, rb, hc, cp),
+            2 -> read_rb(s, vp, nd, hc, cp),
+            3 -> read_cyc(s, vp, nd, rb),
+            _ -> skip_other(s, vp, nd, rb, hc, cp)
+        }
+    }
+    machine read_nd(s: @[u8], vp: u64, rb: bool, hc: bool, cp: u64) -> ReportHeader
+    requires vp <= s.length && cp <= s.length
+    ensures result.cycles_pos <= s.length
+    terminates? {
+        let r: |an|::NumRes = |an|::parse_u64_at(s, vp);
+        transition r.ok {
+            true -> after(s, skip_ws(s, r.next), r.value, rb, hc, cp),
+            false -> bad()
+        }
+    }
+    machine read_rb(s: @[u8], vp: u64, nd: u64, hc: bool, cp: u64) -> ReportHeader
+    requires vp <= s.length && cp <= s.length
+    ensures result.cycles_pos <= s.length
+    terminates? {
+        let r: BoolRes = parse_json_bool(s, vp);
+        transition r.ok {
+            true -> after(s, skip_ws(s, r.next), nd, r.val, hc, cp),
+            false -> bad()
+        }
+    }
+    machine read_cyc(s: @[u8], vp: u64, nd: u64, rb: bool) -> ReportHeader
+    requires vp <= s.length
+    ensures result.cycles_pos <= s.length
+    terminates? {
+        let vr: PosRes = skip_json_value(s, vp, 0);
+        transition vr.ok {
+            true -> after(s, skip_ws(s, vr.next), nd, rb, true, vp),
+            false -> bad()
+        }
+    }
+    machine skip_other(s: @[u8], vp: u64, nd: u64, rb: bool, hc: bool, cp: u64) -> ReportHeader
+    requires vp <= s.length && cp <= s.length
+    ensures result.cycles_pos <= s.length
+    terminates? {
+        let vr: PosRes = skip_json_value(s, vp, 0);
+        transition vr.ok {
+            true -> after(s, skip_ws(s, vr.next), nd, rb, hc, cp),
+            false -> bad()
+        }
+    }
+    machine after(s: @[u8], nxt: u64, nd: u64, rb: bool, hc: bool, cp: u64) -> ReportHeader
+    requires nxt <= s.length && cp <= s.length
+    ensures result.cycles_pos <= s.length
+    terminates? {
+        transition nxt < s.length {
+            true -> match s[nxt] == 44 {
+                true -> pair(s, nxt + 1, nd, rb, hc, cp),
+                false -> match s[nxt] == 125 {
+                    true -> ReportHeader { ok: hc, nested_depth: nd, reboot: rb, has_cycles: hc, cycles_pos: cp },
+                    false -> bad()
+                }
+            },
+            false -> bad()
+        }
+    }
+}
+
+public machine emit_report_from_bytes(name: @[u8], s: @[u8]) -> bool
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    let hdr: ReportHeader = parse_report_header(s);
+    transition hdr.ok && hdr.cycles_pos < s.length {
+        true -> run_body(name, s, hdr),
+        false -> fail_bad(name)
+    }
+    machine fail_bad(name: @[u8]) -> bool
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("desktop-soak: invalid soak report JSON: ");
+        |stderr|::ErrorConsole::write(name);
+        |stderr|::ErrorConsole::write("\n");
+        false
+    }
+    machine run_body(name: @[u8], s: @[u8], hdr: ReportHeader) -> bool
+    requires hdr.cycles_pos < s.length
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition s[hdr.cycles_pos] == 91 {
+            true -> do_emit(name, s, hdr),
+            false -> fail_bad(name)
+        }
+    }
+    machine do_emit(name: @[u8], s: @[u8], hdr: ReportHeader) -> bool
+    requires hdr.cycles_pos < s.length
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        |console|::Console::write(name);
+        |console|::Console::write(": depth ");
+        |an|::write_u64_stdout(hdr.nested_depth);
+        |console|::Console::write(match hdr.reboot { true -> ", cold boot\n", false -> ", fresh boot\n" });
+        mutable c: CycleInfo;
+        mutable tr: TrendState;
+        tr.count = 0;
+        tr.first0 = 0;
+        tr.first1 = 0;
+        tr.prev = 0;
+        tr.last = 0;
+        let ok: bool = walk_cycles(s, skip_ws(s, hdr.cycles_pos + 1), @mutable c, @mutable tr);
+        transition ok {
+            true -> maybe_trend(@tr),
+            false -> false
+        }
+    }
+    machine walk_cycles(s: @[u8], p: u64, c: @mutable CycleInfo, tr: @mutable TrendState) -> bool
+    requires p <= s.length
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 93 {
+                true -> true,
+                false -> one_cycle(s, p, c, tr)
+            },
+            false -> false
+        }
+    }
+    machine one_cycle(s: @[u8], p: u64, c: @mutable CycleInfo, tr: @mutable TrendState) -> bool
+    requires p <= s.length
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let r: PosRes = parse_cycle_obj(s, p, c);
+        let nxt: u64 = skip_ws(s, r.next);
+        transition r.ok && nxt < s.length {
+            true -> emit_and_next(s, nxt, c, tr),
+            false -> false
+        }
+    }
+    machine emit_and_next(s: @[u8], nxt: u64, c: @mutable CycleInfo, tr: @mutable TrendState) -> bool
+    requires nxt < s.length
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        emit_cycle_line(c);
+        record_trend(tr, c.seconds_cs);
+        transition s[nxt] == 44 {
+            true -> walk_cycles(s, skip_ws(s, nxt + 1), c, tr),
+            false -> (s[nxt] == 93)
+        }
+    }
+    machine record_trend(tr: @mutable TrendState, sec_cs: u64) {
+        let idx: u64 = tr.count;
+        transition idx == 0 {
+            true -> set0(tr, sec_cs),
+            false -> check1(tr, idx, sec_cs)
+        }
+    }
+    machine set0(tr: @mutable TrendState, sec_cs: u64) {
+        tr.first0 = sec_cs;
+        tr.prev = sec_cs;
+        tr.last = sec_cs;
+        tr.count = 1;
+    }
+    machine check1(tr: @mutable TrendState, idx: u64, sec_cs: u64) {
+        transition idx == 1 {
+            true -> set1(tr, sec_cs),
+            false -> setn(tr, sec_cs)
+        }
+    }
+    machine set1(tr: @mutable TrendState, sec_cs: u64) {
+        tr.first1 = sec_cs;
+        tr.prev = tr.last;
+        tr.last = sec_cs;
+        tr.count = 2;
+    }
+    machine setn(tr: @mutable TrendState, sec_cs: u64) {
+        tr.prev = tr.last;
+        tr.last = sec_cs;
+        tr.count = |an|::sat_add_u64(tr.count, 1);
+    }
+    machine maybe_trend(tr: @TrendState) -> bool
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition tr.count >= 4 {
+            true -> emit_trend(tr),
+            false -> true
+        }
+    }
+    machine emit_trend(tr: @TrendState) -> bool
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let first: u64 = avg2_cs(tr.first0, tr.first1);
+        let last: u64 = avg2_cs(tr.prev, tr.last);
+        |console|::Console::write("  first two cycles ");
+        write_cs(first, 0);
+        |console|::Console::write("s, last two ");
+        write_cs(last, 0);
+        |console|::Console::write("s (host upper bounds, not a trend proof)\n");
+        true
+    }
+}
+
+public machine run_report_file(path: @[u8], missing_ok: bool) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+terminates? {
+    mutable jb: JsonBuf;
+    let st: u8 = blocks? read_json_file(path, @mutable jb);
+    transition st == 1 && missing_ok {
+        true -> true,
+        false -> check_ok(path, st, @jb)
+    }
+    machine check_ok(path: @[u8], st: u8, jb: @JsonBuf) -> bool
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition st == 0 {
+            true -> emit_it(path, jb),
+            false -> fail_open(path)
+        }
+    }
+    machine emit_it(path: @[u8], jb: @JsonBuf) -> bool
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let bs: u64 = basename_start(path);
+        let ln: u64 = |an|::clamp_u64(jb.len, JSON_CAP);
+        emit_report_from_bytes(@path[bs..path.length], @jb.bytes[0..ln])
+    }
+    machine fail_open(path: @[u8]) -> bool
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("desktop-soak: cannot read ");
+        |stderr|::ErrorConsole::write(path);
+        |stderr|::ErrorConsole::write("\n");
+        false
+    }
+}
+
+public machine run_report_dir(dir: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+terminates? {
+    blocks? step(dir, 1)
+    machine step(dir: @[u8], n: u64) -> bool
+    requires n >= 1 && n <= 10
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+    terminates? {
+        transition n <= 9 {
+            true -> blocks? try_one(dir, n),
+            false -> true
+        }
+    }
+    machine try_one(dir: @[u8], n: u64) -> bool
+    requires n >= 1 && n <= 9
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+    terminates? {
+        mutable pb: TextBuf;
+        tb_reset(@mutable pb);
+        tb_push(@mutable pb, dir);
+        tb_push(@mutable pb, "/soak-boot-");
+        mutable d: [u8; 1];
+        d[0] = (48 + n) as u8;
+        tb_push(@mutable pb, @d[0..1]);
+        tb_push(@mutable pb, ".json");
+        let pl: u64 = |an|::clamp_u64(pb.len, FMT_CAP);
+        let ok: bool = blocks? run_report_file(@pb.bytes[0..pl], true);
+        transition ok {
+            true -> blocks? step(dir, n + 1),
+            false -> false
+        }
+    }
+}
+
+// ---------- Self-tests for resume & report ----------
+
+public machine run_report_self_tests() -> bool reaches none terminates? {
+    // 1. Cold boot resume (matches desktop_soak_test.py::test_cold_boot_continues_the_fresh_boot_numbering)
+    mutable ri: ResumeInfo;
+    parse_resume_json("{\"nested_depth\": 2, \"reboot\": false, \"cycles\": [{\"cycle\": 1, \"token\": \"c1\"}, {\"cycle\": 2, \"token\": \"c2\"}, {\"cycle\": 3, \"token\": \"c3\"}]}", @mutable ri);
+    let tl1: u64 = |an|::clamp_u64(ri.tok_len, STR_CAP);
+    let t1: bool = ri.ok && ri.cycles == 3 && |an|::slices_eq(@ri.tok[0..tl1], "c3");
+
+    // 2. Empty cycles array
+    parse_resume_json("{\"nested_depth\": 1, \"reboot\": false, \"cycles\": []}", @mutable ri);
+    let t2: bool = ri.ok && ri.cycles == 0 && ri.tok_len == 0;
+
+    // 3. Negative: malformed JSON rejected
+    parse_resume_json("{not valid", @mutable ri);
+    let t3: bool = !ri.ok;
+
+    // 4. Parse cycle object + centiseconds + avg2_cs
+    mutable cy: CycleInfo;
+    let cr: PosRes = parse_cycle_obj(
+        "{\"cycle\": 2, \"seconds\": 12.34, \"heap_live_end\": 66720, \"heap_peak\": 70000, \"heap_capacity\": 229376, \"provider_requests\": 14, \"collection_passes\": 3, \"windows\": 5, \"account\": {\"slot\": 1, \"private_pages\": 24, \"reader_pages\": 64, \"frames\": 420, \"free_slots\": 26}, \"provider_pages_low\": 256, \"provider_frames_low\": 532, \"shell_low\": [12, 40, 300, 26], \"failures\": {}, \"phases\": {\"enter-1\": 1.5, \"save\": 0.25}, \"edit_steps\": {\"launch\": 0.4}}",
+        0,
+        @mutable cy
+    );
+    let ph_len: u64 = |an|::clamp_u64(cy.phases.len, FMT_CAP);
+    let es_len: u64 = |an|::clamp_u64(cy.edit_steps.len, FMT_CAP);
+    let t4: bool = cr.ok
+        && cy.cycle == 2
+        && cy.seconds_cs == 1234
+        && cy.heap_live_end.some && cy.heap_live_end.val == 66720
+        && cy.windows == 5
+        && cy.acc_priv.some && cy.acc_priv.val == 24
+        && cy.has_shell_low && cy.sh0 == 12 && cy.sh3 == 26
+        && cy.failures.len == 0
+        && |an|::slices_eq(@cy.phases.bytes[0..ph_len], "enter-1 1.5 save 0.25")
+        && |an|::slices_eq(@cy.edit_steps.bytes[0..es_len], "launch 0.4")
+        && avg2_cs(1000, 1200) == 1100
+        && avg2_cs(1000, 1001) == 1000;
+
+    t1 && t2 && t3 && t4
+}

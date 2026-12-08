@@ -3,12 +3,17 @@ repeatedly, watching that memory returns, saves stay exact and providers live.
 
 Run through desktop_test.py --soak CYCLES [--nested-depth D]. Boot one runs
 every cycle on a fresh lab; boot two reopens the saved tree cold and runs two
-more. Cycle times are host upper bounds; the heap samples come from the storage
-provider's own allocator reports and exclude its stack and sealed reader pages.
+more. Serial-log parsing, resume bookkeeping, and soak report formatting are
+implemented in pure Omega at `tools/boot-harness-rs/desktop-soak/build.omg`.
 """
 import json
-import re
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import time
+
+import elf_trim
 from nested_desktop_test import Nested
 
 # Serial markers that mean the session did not stay healthy on its own.
@@ -25,32 +30,81 @@ FAILURES = (
 HEAP_HEADROOM = 32 * 1024
 COLD_CYCLES = 2
 
+_REPO = Path(__file__).resolve().parents[2]
+_SOAK_BUILD = Path(__file__).resolve().parent / 'desktop-soak' / 'build.omg'
+
+
+def _omega_env():
+    env = os.environ.copy()
+    if 'OMEGA_LIBRARY_ROOT' not in env:
+        repo = Path(os.environ.get('OMEGA_REPO', _REPO.parent / 'Omega'))
+        lib = repo / 'source' / 'library'
+        if lib.is_dir():
+            env['OMEGA_LIBRARY_ROOT'] = str(lib.resolve())
+    return env
+
+
+def _run_soak_tool(mount_dir, args):
+    result = subprocess.run(
+        [
+            elf_trim._find_compiler(),
+            'run',
+            '--psi-work-budget',
+            '100000000',
+            '--run-directories-readonly',
+            f'{Path(mount_dir).resolve()}::/in',
+            str(_SOAK_BUILD),
+            '--',
+            *args,
+        ],
+        cwd=_REPO,
+        env=_omega_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f'desktop-soak {args[0]} failed')
+    lines = [line for line in result.stdout.splitlines() if line != 'Psi exit 0']
+    return ('\n'.join(lines) + '\n') if lines else ''
+
+
+def _analyze_file(path, offset=0):
+    target = Path(path).resolve()
+    raw = _run_soak_tool(target.parent, ['analyze', f'/in/{target.name}', str(int(offset))])
+    return json.loads(raw)
+
+
+def _analyze_text(log):
+    with tempfile.TemporaryDirectory() as directory:
+        sample = Path(directory) / 'delta.log'
+        sample.write_text(log, encoding='utf-8')
+        return _analyze_file(sample, 0)
+
 
 def reclaimed(log):
     """Each matrix's account after it reclaimed a child: pages and frames still
     charged and launch slots free. The cycle's last sample is the root's teardown.
     The Rust host traces it in decimal; the Omega matrix reports it in hex."""
-    samples = re.findall(r'STORAGE_TRACE matrix-reclaimed (\d+) (\d+) (\d+) (\d+) (\d+)'
-                         r'|Cathedral matrix: reclaimed ([0-7]) ([0-9a-f]{4}) ([0-9a-f]{4}) ([0-9a-f]{4}) ([0-9a-f]{4})', log)
-    def account(values, base):
-        slot, private, reader, frames, slots = (int(value, base) for value in values)
-        return dict(slot=slot, private_pages=private, reader_pages=reader, frames=frames, free_slots=slots)
-    return [account(sample[:5], 10) if sample[0] else account(sample[5:], 16) for sample in samples]
+    return _analyze_text(log)['accounts']
 
 
 def shell_accounts(log):
     """The shell's own account, sampled about once a second while it idles."""
-    return [dict(private_pages=int(p), reader_pages=int(r), frames=int(f), free_slots=int(s))
-            for p, r, f, s in re.findall(r'STORAGE_TRACE shell-account (\d+) (\d+) (\d+) (\d+)', log)]
+    return _analyze_text(log)['shell']
 
 
 def heap_reports(log):
     """The provider's reports: its allocator, and the private pages and frames
     the kernel charges it, which include reply pages their readers still hold."""
-    return [dict(phase=phase, live=int(live), peak=int(peak), failures=int(failures), capacity=int(capacity),
-                 pages=int(pages), frames=int(frames))
-            for phase, live, peak, failures, capacity, pages, frames in re.findall(
-                r'Cathedral objects heap: (\w+) live=(\d+) peak=(\d+) largest=\d+ failures=(\d+) capacity=(\d+) pages=(\d+) frames=(\d+)', log)]
+    return _analyze_text(log)['heaps']
+
+
+def _resume_info(output):
+    out_dir = Path(output).resolve()
+    raw = _run_soak_tool(out_dir, ['resume', '/in/soak-boot-1.json'])
+    return json.loads(raw)
 
 
 def exercise(output, click, key, scan, width, height, reboot, cycles, pointer_stress=False, nested_depth=2, collection_pressure=False):
@@ -60,9 +114,12 @@ def exercise(output, click, key, scan, width, height, reboot, cycles, pointer_st
     progress_path = output / f'soak-progress-boot-{2 if reboot else 1}.json'
     records = []
     # The cold boot continues the fresh boot's numbering and expects its last save.
-    done, saved = (cycles_before(output), last_token(output)) if reboot else (0, '')
     if reboot:
+        info = _resume_info(output)
+        done, saved = info['cycles_before'], info['last_token']
         cycles = COLD_CYCLES
+    else:
+        done, saved = 0, ''
     for cycle in range(1, cycles + 1):
         offset = serial.stat().st_size
         started = time.monotonic()
@@ -124,23 +181,21 @@ def exercise(output, click, key, scan, width, height, reboot, cycles, pointer_st
         phase('close-app', close_app)
         phase('teardown', teardown)
         elapsed = round(time.monotonic() - started, 2)
-        with serial.open('rb') as stream:
-            stream.seek(offset)
-            log = stream.read().decode(errors='replace')
-        heaps = heap_reports(log)
-        accounts = reclaimed(log)
-        shell = shell_accounts(log)
-        failures = {marker: log.count(marker) for marker in FAILURES if marker in log}
+        parsed = _analyze_file(serial, offset)
+        heaps = parsed['heaps']
+        accounts = parsed['accounts']
+        shell = parsed['shell']
+        failures = parsed['failures']
         record = dict(cycle=cycle, token=token, seconds=elapsed, phases=phases, edit_steps=edit_steps,
-                      windows=max((int(w) for w in re.findall(r'STORAGE_TRACE collect-pass \d+ \d+ \d+ \d+ (\d+) \d+', log)), default=0),
+                      windows=parsed['windows'],
                       heap_live_end=heaps[-1]['live'] if heaps else None,
                       heap_peak=max((h['peak'] for h in heaps), default=None),
                       heap_capacity=heaps[-1]['capacity'] if heaps else None,
                       provider_pages_low=min((h['pages'] for h in heaps), default=None),
                       provider_frames_low=min((h['frames'] for h in heaps), default=None),
                       shell_low=None if not shell else (min(a['private_pages'] for a in shell), min(a['reader_pages'] for a in shell), min(a['frames'] for a in shell), max(a['free_slots'] for a in shell)),
-                      provider_requests=log.count('STORAGE_TRACE provider-begin'),
-                      collection_passes=log.count('STORAGE_TRACE collect-pass'),
+                      provider_requests=parsed['provider_requests'],
+                      collection_passes=parsed['collection_passes'],
                       account=accounts[-1] if accounts else None,
                       accounts=accounts,
                       failures=failures)
@@ -179,45 +234,17 @@ def exercise(output, click, key, scan, width, height, reboot, cycles, pointer_st
 
 def cycles_before(output):
     """Cycles the fresh boot completed, so the cold boot continues their numbering."""
-    first = output / 'soak-boot-1.json'
-    if not first.exists():
-        return 0
-    return len(json.loads(first.read_text())['cycles'])
+    return _resume_info(output)['cycles_before']
 
 
 def last_token(output):
     """The text the fresh boot saved last, which the cold boot must find."""
-    first = output / 'soak-boot-1.json'
-    if not first.exists():
-        return ''
-    cycles = json.loads(first.read_text())['cycles']
-    return cycles[-1]['token'] if cycles else ''
+    return _resume_info(output)['last_token']
 
 
 def report(output):
-    for path in sorted(output.glob('soak-boot-*.json')):
-        data = json.loads(path.read_text())
-        print(f"{path.name}: depth {data['nested_depth']}, {'cold' if data['reboot'] else 'fresh'} boot")
-        for c in data['cycles']:
-            phases = ' '.join(f"{name} {seconds}" for name, seconds in c.get('phases', {}).items())
-            account = c.get('account') or {}
-            print(f"  cycle {c['cycle']:3} {c['seconds']:7.2f}s heap live {c['heap_live_end']} peak {c['heap_peak']} / {c['heap_capacity']} "
-                  f"requests {c['provider_requests']} collections {c['collection_passes']} (windows up to {c.get('windows', 0)}) "
-                  f"root after teardown: pages {account.get('private_pages')}/{account.get('reader_pages')} frames {account.get('frames')} free slots {account.get('free_slots')}; "
-                  f"provider floor pages {c.get('provider_pages_low')} frames {c.get('provider_frames_low')}; "
-                  f"shell floor {c.get('shell_low')}; "
-                  f"failures {c['failures'] or 'none'}; {phases}")
-            if c.get('edit_steps'):
-                print('    edit steps: ' + ' '.join(f"{name} {seconds}" for name, seconds in c['edit_steps'].items()))
-        times = [c['seconds'] for c in data['cycles']]
-        if len(times) >= 4:
-            first, last = sum(times[:2]) / 2, sum(times[-2:]) / 2
-            print(f"  first two cycles {first:.2f}s, last two {last:.2f}s (host upper bounds, not a trend proof)")
-
-
-if __name__ == '__main__':
-    import argparse
-    from pathlib import Path
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('artifact_directory', type=Path)
-    report(parser.parse_args().artifact_directory)
+    out_dir = Path(output).resolve()
+    files = sorted(out_dir.glob('soak-boot-*.json'))
+    if not files:
+        return
+    print(_run_soak_tool(out_dir, ['report', *(f'/in/{f.name}' for f in files)]), end='')
