@@ -46,8 +46,8 @@ if already overdue, its immediate timeout contributes no blocked-wait sample.
 
 ```powershell
 python tools/boot-harness-rs/run.py --smoke --release --timeout 180
-python tools/boot-harness-rs/timing_report.py build/boot-harness-rs/smoke/serial.log --verify-waits
-python tools/boot-harness-rs/timing_report_test.py
+omega run --psi-work-budget 100000000 tools/boot-harness-rs/timing-report/build.omg -- build/boot-harness-rs/smoke/serial.log --verify-waits
+omega run --psi-work-budget 100000000 tools/boot-harness-rs/timing-report/build.omg -- --self-test
 ```
 
 The report separates each periodic workload and displays wait/selection spans

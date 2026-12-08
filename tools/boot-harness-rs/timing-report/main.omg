@@ -1,0 +1,373 @@
+// CLI entrypoint for `tools/boot-harness-rs/timing-report`.
+//
+// Usage:
+//   timing-report --self-test
+//   timing-report <serial-log> [--all] [--verify-waits] [--verify-waits-only]
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/stderr.omg as stderr;
+
+use report.omg as rep;
+use text_io.omg as tio;
+
+const MAX_ARGS: u64 = 8;
+const MAX_ARG_LEN: u64 = 512;
+
+data Token [copy] {
+    bytes: [u8; 512];
+    len: u64;
+}
+
+data Argv {
+    items: [Token; 8];
+    count: u64;
+}
+
+data CliOpts [copy] {
+    ok: bool;
+    self_test: bool;
+    include_all: bool;
+    verify_waits: bool;
+    verify_waits_only: bool;
+    has_log: bool;
+    log: Token;
+}
+
+machine tokenize_argv(raw: @[u8], out: @mutable Argv)
+reaches none
+terminates? {
+    out.count = 0;
+    skip_ws(raw, 0, out);
+
+    machine is_ws(c: u8) -> bool {
+        c == 32 || c == 9 || c == 10 || c == 13 || c == 0
+    }
+
+    machine skip_ws(raw: @[u8], pos: u64, out: @mutable Argv)
+    requires pos <= raw.length
+    terminates? {
+        transition pos < raw.length {
+            true -> chk_ws(raw, pos, out),
+            false -> {}
+        }
+    }
+
+    machine chk_ws(raw: @[u8], pos: u64, out: @mutable Argv)
+    requires pos < raw.length
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_ws(raw, pos + 1, out),
+            false -> start_tok(raw, pos, out)
+        }
+    }
+
+    machine start_tok(raw: @[u8], pos: u64, out: @mutable Argv)
+    requires pos < raw.length
+    terminates? {
+        let slot: u64 = out.count;
+        transition slot < MAX_ARGS {
+            true -> read_tok(raw, pos, slot, false, 0, out),
+            false -> {}
+        }
+    }
+
+    machine read_tok(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, out: @mutable Argv)
+    requires pos <= raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        transition pos < raw.length {
+            true -> step_tok(raw, pos, slot, in_q, tlen, out),
+            false -> finish_tok(raw, pos, slot, tlen, out)
+        }
+    }
+
+    machine step_tok(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, out: @mutable Argv)
+    requires pos < raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        let c: u8 = raw[pos];
+        transition {
+            !in_q && is_ws(c) -> finish_tok(raw, pos, slot, tlen, out),
+            c == 34 -> read_tok(raw, pos + 1, slot, !in_q, tlen, out),
+            _ -> put_ch(raw, pos, slot, in_q, tlen, c, out)
+        }
+    }
+
+    machine put_ch(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, c: u8, out: @mutable Argv)
+    requires pos < raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        transition tlen < MAX_ARG_LEN {
+            true -> store_ch(raw, pos, slot, in_q, tlen, c, out),
+            false -> read_tok(raw, pos + 1, slot, in_q, tlen, out)
+        }
+    }
+
+    machine store_ch(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, c: u8, out: @mutable Argv)
+    requires pos < raw.length && slot < MAX_ARGS && tlen < MAX_ARG_LEN
+    terminates? {
+        out.items[slot].bytes[tlen] = c;
+        read_tok(raw, pos + 1, slot, in_q, tlen + 1, out);
+    }
+
+    machine finish_tok(raw: @[u8], pos: u64, slot: u64, tlen: u64, out: @mutable Argv)
+    requires pos <= raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        out.items[slot].len = tlen;
+        out.count = slot + 1;
+        skip_ws(raw, pos, out);
+    }
+}
+
+machine parse_opts(argv: @Argv) -> CliOpts
+reaches none
+terminates? {
+    mutable opts: CliOpts;
+    opts.ok = true;
+    let cnt: u64 = |tio|::clamp_u64(argv.count, MAX_ARGS);
+    loop(argv, 1, cnt, @mutable opts);
+    finalize(@mutable opts);
+    opts
+
+    machine loop(argv: @Argv, i: u64, cnt: u64, opts: @mutable CliOpts)
+    requires cnt <= MAX_ARGS
+    terminates? {
+        let ok: bool = opts.ok;
+        transition ok && i < cnt {
+            true -> step(argv, i, cnt, opts),
+            false -> {}
+        }
+    }
+
+    machine step(argv: @Argv, i: u64, cnt: u64, opts: @mutable CliOpts)
+    requires i < cnt && cnt <= MAX_ARGS
+    terminates? {
+        let tok: Token = argv.items[i];
+        let tl: u64 = |tio|::clamp_u64(tok.len, MAX_ARG_LEN);
+        let s: @[u8] = @tok.bytes[0..tl];
+        apply_arg(s, tok, opts);
+        loop(argv, i + 1, cnt, opts);
+    }
+
+    machine apply_arg(s: @[u8], tok: Token, opts: @mutable CliOpts)
+    terminates? {
+        transition {
+            |tio|::slice_eq(s, "--self-test") -> set_st(opts),
+            |tio|::slice_eq(s, "--all") -> set_all(opts),
+            |tio|::slice_eq(s, "--verify-waits") -> set_vw(opts),
+            |tio|::slice_eq(s, "--verify-waits-only") -> set_vwo(opts),
+            s.length > 0 && s[0] == 45 -> bad(opts),
+            !opts.has_log -> set_log(tok, opts),
+            _ -> bad(opts)
+        }
+    }
+
+    machine set_st(opts: @mutable CliOpts) { opts.self_test = true; }
+    machine set_all(opts: @mutable CliOpts) { opts.include_all = true; }
+    machine set_vw(opts: @mutable CliOpts) { opts.verify_waits = true; }
+    machine set_vwo(opts: @mutable CliOpts) { opts.verify_waits_only = true; }
+    machine set_log(tok: Token, opts: @mutable CliOpts) { opts.has_log = true; opts.log = tok; }
+    machine bad(opts: @mutable CliOpts) { opts.ok = false; }
+
+    machine finalize(opts: @mutable CliOpts) {
+        let ok: bool = opts.ok;
+        let st: bool = opts.self_test;
+        let hl: bool = opts.has_log;
+        let flags: bool = opts.include_all || opts.verify_waits || opts.verify_waits_only;
+        transition !ok || (st && (hl || flags)) || (!st && !hl) {
+            true -> bad(opts),
+            false -> {}
+        }
+    }
+}
+
+machine run_log(opts: CliOpts) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let plen: u64 = |tio|::clamp_u64(opts.log.len, MAX_ARG_LEN);
+    mutable raw: |tio|::FileBuf;
+    let ok: bool = blocks? |tio|::read_file_into(@opts.log.bytes[0..plen], @mutable raw);
+    let rlen: u64 = |tio|::clamp_u64(raw.len, |tio|::FILE_CAP);
+    transition ok {
+        true -> decode_and_run(@raw.bytes[0..rlen], opts),
+        false -> fail_open(@opts.log.bytes[0..plen])
+    }
+
+    machine fail_open(p: @[u8]) -> i32
+    reaches |proc_auth|::StandardError
+    terminates? {
+        |stderr|::ErrorConsole::write("failed to read log: ");
+        |stderr|::ErrorConsole::write(p);
+        |stderr|::ErrorConsole::write("\n");
+        1
+    }
+
+    machine decode_and_run(raw: @[u8], opts: CliOpts) -> i32
+    requires raw.length <= |tio|::FILE_CAP
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        mutable text: |tio|::FileBuf;
+        |tio|::decode_log_bytes(raw, @mutable text);
+        let tlen: u64 = |tio|::clamp_u64(text.len, |tio|::FILE_CAP);
+        transition opts.verify_waits_only {
+            true -> run_verify_only(@text.bytes[0..tlen]),
+            false -> run_full(@text.bytes[0..tlen], opts.include_all, opts.verify_waits)
+        }
+    }
+
+    machine run_verify_only(text: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let vr: |rep|::VerifyResult = |rep|::verify_periodic_waits(text);
+        transition vr.ok {
+            true -> emit_count(vr.verified),
+            false -> emit_verify_err(vr.err_code)
+        }
+    }
+
+    machine emit_count(n: u64) -> i32
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        mutable out: |tio|::OutBuf;
+        |tio|::out_u64(@mutable out, n);
+        |tio|::out_byte(@mutable out, 10);
+        let len: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+        |console|::Console::write(@out.bytes[0..len]);
+        0
+    }
+
+    machine emit_verify_err(code: u64) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write(|rep|::verify_err_text(code));
+        |stderr|::ErrorConsole::write("\n");
+        1
+    }
+
+    machine run_full(text: @[u8], include_all: bool, verify_waits: bool) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition verify_waits {
+            true -> verify_then_report(text, include_all),
+            false -> report_only(text, include_all)
+        }
+    }
+
+    machine verify_then_report(text: @[u8], include_all: bool) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let vr: |rep|::VerifyResult = |rep|::verify_periodic_waits(text);
+        transition vr.ok {
+            true -> emit_pass_and_report(text, include_all, vr.verified),
+            false -> emit_verify_err(vr.err_code)
+        }
+    }
+
+    machine emit_pass_and_report(text: @[u8], include_all: bool, verified: u64) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        mutable out: |tio|::OutBuf;
+        |tio|::out_slice(@mutable out, "PASS: wait/selection counts agree in ");
+        |tio|::out_u64(@mutable out, verified);
+        |tio|::out_slice(@mutable out, " periodic cases\n");
+        let len: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+        |console|::Console::write(@out.bytes[0..len]);
+        report_only(text, include_all)
+    }
+
+    machine report_only(text: @[u8], include_all: bool) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        mutable st: |rep|::SummaryState;
+        |rep|::summarize_all(text, include_all, @mutable st);
+        transition st.phase_case_count == 0 {
+            true -> fail_empty(),
+            false -> emit_report(@st)
+        }
+    }
+
+    machine fail_empty() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("no matching observations; use the smoke serial log (or --all)\n");
+        2
+    }
+
+    machine emit_report(st: @|rep|::SummaryState) -> i32
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        mutable out: |tio|::OutBuf;
+        |rep|::format_report(st, @mutable out);
+        let len: u64 = |tio|::clamp_u64(out.len, |tio|::OUT_CAP);
+        |console|::Console::write(@out.bytes[0..len]);
+        0
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |tio|::clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
+    mutable argv: Argv;
+    tokenize_argv(@raw[0..n], @mutable argv);
+    let opts: CliOpts = parse_opts(@argv);
+    let code: i32 = blocks? dispatch(opts);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(opts: CliOpts) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition {
+            !opts.ok -> usage(),
+            opts.self_test -> do_self_test(),
+            _ -> blocks? run_log(opts)
+        }
+    }
+
+    machine do_self_test() -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition |rep|::self_test() {
+            true -> ok_st(),
+            false -> bad_st()
+        }
+    }
+
+    machine ok_st() -> i32
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("self-test ok");
+        0
+    }
+
+    machine bad_st() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("self-test failed");
+        1
+    }
+
+    machine usage() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: timing-report [--self-test | <serial-log> [--all] [--verify-waits] [--verify-waits-only]]");
+        2
+    }
+}
