@@ -1,0 +1,1038 @@
+// Check real pane corners in 32-bit bottom-up BI_RGB BMP snapshots against
+// the analytic rounded-corner fill/stroke composite (`omega run`).
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const BAND_CAP: u64 = 524288;
+const CHUNK_CAP: u64 = 16384;
+const TOK_CAP: u64 = 256;
+
+data Token [copy] {
+    bytes: [u8; 256];
+    len: u64;
+}
+
+data BmpHeader [copy] {
+    ok: bool;
+    offset: u64;
+    width: u64;
+    height: u64;
+}
+
+data Rgb [copy] {
+    b: i64;
+    g: i64;
+    r: i64;
+}
+
+data CheckRes [copy] {
+    ok: bool;
+    io_err: bool;
+    bad_contrast: bool;
+    max_err: i64;
+}
+
+data Scratch {
+    chunk: [u8; 16384];
+    band: [u8; 524288];
+}
+
+machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        _ -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            _ -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine copy_bytes(dst: @mutable [u8], off: u64, src: @[u8]) -> bool
+requires off <= dst.length
+reaches none
+terminates? {
+    transition src.length <= dst.length - off {
+        true -> walk(dst, off, src, 0),
+        _ -> false
+    }
+    machine walk(dst: @mutable [u8], off: u64, src: @[u8], i: u64) -> bool
+    requires off <= dst.length && src.length <= dst.length - off && i <= src.length
+    terminates? {
+        transition i < src.length {
+            true -> step(dst, off, src, i),
+            _ -> true
+        }
+    }
+    machine step(dst: @mutable [u8], off: u64, src: @[u8], i: u64) -> bool
+    requires off <= dst.length && src.length <= dst.length - off && i < src.length
+    terminates? {
+        dst[off + i] = src[i];
+        walk(dst, off, src, i + 1)
+    }
+}
+
+machine join_guest_path(dir: @[u8], name: @[u8], dst: @mutable Token) -> bool
+reaches none
+terminates? {
+    dst.len = 0;
+    transition dir.length > 0 && dir.length < 180 && name.length > 0 && name.length <= 64 {
+        true -> build(dir, name, dst),
+        _ -> false
+    }
+    machine build(dir: @[u8], name: @[u8], dst: @mutable Token) -> bool
+    requires dir.length > 0 && dir.length < 180 && name.length > 0 && name.length <= 64
+    terminates? {
+        let need_lead: bool = dir[0] != 47;
+        let off0: u64 = match need_lead { true -> 1, _ -> 0 };
+        match need_lead { true -> { dst.bytes[0] = 47; }, _ -> {} };
+        let ok1: bool = copy_bytes(@mutable dst.bytes[..], off0, dir);
+        let after_dir: u64 = off0 + dir.length;
+        let has_sl: bool = dir[dir.length - 1] == 47;
+        let sep_off: u64 = match has_sl { true -> after_dir, _ -> after_dir + 1 };
+        match has_sl { true -> {}, _ -> { dst.bytes[after_dir] = 47; } };
+        let ok2: bool = copy_bytes(@mutable dst.bytes[..], sep_off, name);
+        dst.len = sep_off + name.length;
+        (ok1 && ok2)
+    }
+}
+
+machine u16_le(buf: @[u8], off: u64) -> u16
+requires off <= 50 && buf.length >= 54
+reaches none {
+    (buf[off] as u16) | ((buf[off + 1] as u16) << 8)
+}
+
+machine u32_le(buf: @[u8], off: u64) -> u32
+requires off <= 50 && buf.length >= 54
+reaches none {
+    (buf[off] as u32)
+        | ((buf[off + 1] as u32) << 8)
+        | ((buf[off + 2] as u32) << 16)
+        | ((buf[off + 3] as u32) << 24)
+}
+
+machine i32_le(buf: @[u8], off: u64) -> i32
+requires off <= 50 && buf.length >= 54
+reaches none {
+    let raw: u32 = u32_le(buf, off);
+    transition raw <= 2147483647 {
+        true -> (raw as i32),
+        _ -> -1
+    }
+}
+
+machine parse_bmp_header(hdr: @[u8], file_len: u64) -> BmpHeader
+requires hdr.length >= 54
+reaches none {
+    let magic: bool = hdr[0] == 66 && hdr[1] == 77;
+    let offset: u64 = u32_le(hdr, 10) as u64;
+    let w_i: i32 = i32_le(hdr, 18);
+    let h_i: i32 = i32_le(hdr, 22);
+    let planes: u16 = u16_le(hdr, 26);
+    let bits: u16 = u16_le(hdr, 28);
+    let comp: u32 = u32_le(hdr, 30);
+    transition magic && w_i > 0 && w_i <= 4096 && h_i > 0 && h_i <= 4096 && planes == 1 && bits == 32 && comp == 0 && offset >= 54 && offset <= 65536 {
+        true -> finish(offset, w_i as u64, h_i as u64, file_len),
+        _ -> (BmpHeader { ok: false, offset: 0, width: 0, height: 0 })
+    }
+    machine finish(offset: u64, w: u64, h: u64, file_len: u64) -> BmpHeader
+    requires w <= 4096 && h <= 4096 && offset <= 65536
+    reaches none {
+        let want: u64 = offset + w * h * 4;
+        transition file_len == want {
+            true -> (BmpHeader { ok: true, offset: offset, width: w, height: h }),
+            _ -> (BmpHeader { ok: false, offset: 0, width: 0, height: 0 })
+        }
+    }
+}
+
+// Match Python `coverage(distance) = max(0, min(16, 8 - distance)) * 100 // 16`.
+machine coverage(distance: i64) -> i64
+requires distance >= -100000 && distance <= 100000
+ensures result >= 0 && result <= 100
+reaches none {
+    let raw: i64 = 8 - distance;
+    let lo: i64 = match raw < 0 { true -> 0, _ -> raw };
+    let clamped: i64 = match lo > 16 { true -> 16, _ -> lo };
+    (clamped * 100) / 16
+}
+
+// Match Python `corner_distance(horizontal, vertical, radius)`.
+machine corner_distance(h_in: i64, v_in: i64, radius: i64) -> i64
+requires h_in >= 0 && h_in <= 1000 && v_in >= 0 && v_in <= 1000 && radius >= 1 && radius <= 100
+reaches none {
+    let h2: i64 = 2 * h_in - 1;
+    let h: i64 = match h2 > 0 { true -> h2, _ -> 0 };
+    let v2: i64 = 2 * v_in - 1;
+    let v: i64 = match v2 > 0 { true -> v2, _ -> 0 };
+    let larger: i64 = match h >= v { true -> h, _ -> v };
+    let smaller: i64 = match h < v { true -> h, _ -> v };
+    let s1: i64 = larger * 8 + smaller + smaller / 2;
+    let s2: i64 = larger * 7 + smaller * 4;
+    let s3: i64 = larger * 6 + smaller * 5 + (larger + smaller) / 4;
+    let m12: i64 = match s1 >= s2 { true -> s1, _ -> s2 };
+    let seed: i64 = match m12 >= s3 { true -> m12, _ -> s3 };
+    let sq: i64 = (h * h + v * v) * 64;
+    transition seed > 0 {
+        true -> (((seed + sq / seed) / 2) - radius * 16),
+        _ -> (0 - radius * 16)
+    }
+}
+
+machine abs_diff(a: i64, b: i64) -> i64
+requires a >= 0 && a <= 255 && b >= 0 && b <= 255
+reaches none {
+    transition a >= b {
+        true -> (a - b),
+        _ -> (b - a)
+    }
+}
+
+machine max3(a: i64, b: i64, c: i64) -> i64
+reaches none {
+    let m: i64 = match a >= b { true -> a, _ -> b };
+    match m >= c { true -> m, _ -> c }
+}
+
+// Blend `(bg * (100 - outer) + border * (outer - inner) + surf * inner) // 100`.
+machine blend_ch(bg: i64, border: i64, surf: i64, outer: i64, inner: i64) -> i64
+requires bg >= 0 && bg <= 255 && border >= 0 && border <= 255 && surf >= 0 && surf <= 255 && outer >= 0 && outer <= 100 && inner >= 0 && inner <= 100
+reaches none {
+    let num: i64 = bg * (100 - outer) + border * (outer - inner) + surf * inner;
+    transition num >= 0 {
+        true -> (num / 100),
+        _ -> 0
+    }
+}
+
+// Read pixel `(col, row_from_top)` from the captured bottom-up band spanning
+// `[band_y0 .. band_y0 + band_rows)`.
+machine band_pixel(band: @[u8; 524288], width: u64, height: u64, band_y0: u64, band_rows: u64, col: u64, row_top: u64) -> Rgb
+requires width > 0 && width <= 4096 && height > 0 && height <= 4096 && band_rows <= 32
+ensures result.b >= 0 && result.b <= 255 && result.g >= 0 && result.g <= 255 && result.r >= 0 && result.r <= 255
+reaches none {
+    transition col < width && row_top < height {
+        true -> compute_idx(band, width, height, band_y0, band_rows, col, row_top),
+        _ -> (Rgb { b: 0, g: 0, r: 0 })
+    }
+    machine compute_idx(band: @[u8; 524288], width: u64, height: u64, band_y0: u64, band_rows: u64, col: u64, row_top: u64) -> Rgb
+    requires width > 0 && width <= 4096 && height > 0 && height <= 4096 && band_rows <= 32 && col < width && row_top < height
+    ensures result.b >= 0 && result.b <= 255 && result.g >= 0 && result.g <= 255 && result.r >= 0 && result.r <= 255
+    reaches none {
+        let bm_y: u64 = (height - 1) - row_top;
+        transition bm_y >= band_y0 && bm_y - band_y0 < band_rows && bm_y - band_y0 < 32 {
+            true -> load(band, width, bm_y - band_y0, col),
+            _ -> (Rgb { b: 0, g: 0, r: 0 })
+        }
+    }
+    machine load(band: @[u8; 524288], width: u64, rel_y: u64, col: u64) -> Rgb
+    requires width <= 4096 && rel_y < 32 && col < width
+    ensures result.b >= 0 && result.b <= 255 && result.g >= 0 && result.g <= 255 && result.r >= 0 && result.r <= 255
+    reaches none {
+        let off: u64 = (rel_y * width + col) * 4;
+        transition off <= 524285 {
+            true -> do_load(band, off),
+            _ -> (Rgb { b: 0, g: 0, r: 0 })
+        }
+    }
+    machine do_load(band: @[u8; 524288], off: u64) -> Rgb
+    requires off <= 524285
+    ensures result.b >= 0 && result.b <= 255 && result.g >= 0 && result.g <= 255 && result.r >= 0 && result.r <= 255
+    reaches none {
+        Rgb { b: band[off] as i64, g: band[off + 1] as i64, r: band[off + 2] as i64 }
+    }
+}
+
+machine verify_band(
+    band: @[u8; 524288],
+    width: u64,
+    height: u64,
+    band_y0: u64,
+    band_rows: u64,
+    left: u64,
+    top: u64,
+    right: u64,
+    radius: u64
+) -> CheckRes
+requires width > 0 && width <= 4096 && height > 0 && height <= 4096 && band_rows <= 32
+      && left >= 2 && left < right && right <= width
+      && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29 && top + radius < height
+      && left + radius + 25 < width
+reaches none
+terminates? {
+    let outside: Rgb = band_pixel(band, width, height, band_y0, band_rows, left - 2, top - 2);
+    let fill: Rgb = band_pixel(band, width, height, band_y0, band_rows, left + radius + 4, top + 4);
+    let stroke: Rgb = band_pixel(band, width, height, band_y0, band_rows, left + radius + 25, top);
+    let contrast: i64 = max3(abs_diff(outside.b, stroke.b), abs_diff(outside.g, stroke.g), abs_diff(outside.r, stroke.r));
+    transition contrast > 8 {
+        true -> scan_rows(band, width, height, band_y0, band_rows, left, top, right, radius, outside, fill, stroke, 0, 0),
+        _ -> (CheckRes { ok: false, io_err: false, bad_contrast: true, max_err: 0 })
+    }
+
+    machine scan_rows(
+        band: @[u8; 524288],
+        width: u64,
+        height: u64,
+        band_y0: u64,
+        band_rows: u64,
+        left: u64,
+        top: u64,
+        right: u64,
+        radius: u64,
+        outside: Rgb,
+        fill: Rgb,
+        stroke: Rgb,
+        v: u64,
+        cur_max: i64
+    ) -> CheckRes
+    requires width > 0 && width <= 4096 && height > 0 && height <= 4096 && band_rows <= 32
+          && left >= 2 && left < right && right <= width
+          && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29 && top + radius < height && v <= radius
+    terminates? {
+        transition v < radius {
+            true -> scan_cols(band, width, height, band_y0, band_rows, left, top, right, radius, outside, fill, stroke, v, 0, cur_max),
+            _ -> (CheckRes { ok: cur_max <= 3, io_err: false, bad_contrast: false, max_err: cur_max })
+        }
+    }
+
+    machine scan_cols(
+        band: @[u8; 524288],
+        width: u64,
+        height: u64,
+        band_y0: u64,
+        band_rows: u64,
+        left: u64,
+        top: u64,
+        right: u64,
+        radius: u64,
+        outside: Rgb,
+        fill: Rgb,
+        stroke: Rgb,
+        v: u64,
+        h: u64,
+        cur_max: i64
+    ) -> CheckRes
+    requires width > 0 && width <= 4096 && height > 0 && height <= 4096 && band_rows <= 32
+          && left >= 2 && left < right && right <= width
+          && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29 && top + radius < height && v < radius && h <= radius
+    terminates? {
+        transition h < radius {
+            true -> step_px(band, width, height, band_y0, band_rows, left, top, right, radius, outside, fill, stroke, v, h, cur_max),
+            _ -> scan_rows(band, width, height, band_y0, band_rows, left, top, right, radius, outside, fill, stroke, v + 1, cur_max)
+        }
+    }
+
+    machine step_px(
+        band: @[u8; 524288],
+        width: u64,
+        height: u64,
+        band_y0: u64,
+        band_rows: u64,
+        left: u64,
+        top: u64,
+        right: u64,
+        radius: u64,
+        outside: Rgb,
+        fill: Rgb,
+        stroke: Rgb,
+        v: u64,
+        h: u64,
+        cur_max: i64
+    ) -> CheckRes
+    requires width > 0 && width <= 4096 && height > 0 && height <= 4096 && band_rows <= 32
+          && left >= 2 && left < right && right <= width
+          && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29 && top + radius < height && v < radius && h < radius
+    terminates? {
+        let dist: i64 = corner_distance((radius - h) as i64, (radius - v) as i64, radius as i64);
+        let d_clamped: i64 = match dist < -10000 { true -> -10000, _ -> match dist > 10000 { true -> 10000, _ -> dist } };
+        let outer: i64 = coverage(d_clamped);
+        let inner: i64 = coverage(d_clamped + 16);
+        let ob: i64 = match outside.b >= 0 && outside.b <= 255 { true -> outside.b, _ -> 0 };
+        let og: i64 = match outside.g >= 0 && outside.g <= 255 { true -> outside.g, _ -> 0 };
+        let or_: i64 = match outside.r >= 0 && outside.r <= 255 { true -> outside.r, _ -> 0 };
+        let sb: i64 = match stroke.b >= 0 && stroke.b <= 255 { true -> stroke.b, _ -> 0 };
+        let sg: i64 = match stroke.g >= 0 && stroke.g <= 255 { true -> stroke.g, _ -> 0 };
+        let sr: i64 = match stroke.r >= 0 && stroke.r <= 255 { true -> stroke.r, _ -> 0 };
+        let fb: i64 = match fill.b >= 0 && fill.b <= 255 { true -> fill.b, _ -> 0 };
+        let fg: i64 = match fill.g >= 0 && fill.g <= 255 { true -> fill.g, _ -> 0 };
+        let fr: i64 = match fill.r >= 0 && fill.r <= 255 { true -> fill.r, _ -> 0 };
+        let eb: i64 = blend_ch(ob, sb, fb, outer, inner);
+        let eg: i64 = blend_ch(og, sg, fg, outer, inner);
+        let er: i64 = blend_ch(or_, sr, fr, outer, inner);
+        let p_l: Rgb = band_pixel(band, width, height, band_y0, band_rows, left + h, top + v);
+        let r_col: u64 = match right - 1 >= h { true -> (right - 1) - h, _ -> 0 };
+        let p_r: Rgb = band_pixel(band, width, height, band_y0, band_rows, r_col, top + v);
+        let el: i64 = px_err(p_l, eb, eg, er);
+        let er_: i64 = px_err(p_r, eb, eg, er);
+        let next_m: i64 = max3(cur_max, el, er_);
+        scan_cols(band, width, height, band_y0, band_rows, left, top, right, radius, outside, fill, stroke, v, h + 1, next_m)
+    }
+
+    machine px_err(p: Rgb, eb: i64, eg: i64, er: i64) -> i64
+    reaches none {
+        let pb: i64 = match p.b >= 0 && p.b <= 255 { true -> p.b, _ -> 0 };
+        let pg: i64 = match p.g >= 0 && p.g <= 255 { true -> p.g, _ -> 0 };
+        let pr: i64 = match p.r >= 0 && p.r <= 255 { true -> p.r, _ -> 0 };
+        let tb: i64 = match eb >= 0 && eb <= 255 { true -> eb, _ -> 0 };
+        let tg: i64 = match eg >= 0 && eg <= 255 { true -> eg, _ -> 0 };
+        let tr: i64 = match er >= 0 && er <= 255 { true -> er, _ -> 0 };
+        max3(abs_diff(pb, tb), abs_diff(pg, tg), abs_diff(pr, tr))
+    }
+}
+
+// Stream a 32-bit bottom-up BMP and capture only the `[band_start..band_end)` byte range.
+machine check_bmp_file(guest_path: @[u8], left: u64, top: u64, right: u64, radius: u64, sc: @mutable Scratch) -> CheckRes
+requires left >= 2 && left < right && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(guest_path) {
+        true -> blocks? open_and_check(guest_path, left, top, right, radius, sc),
+        _ -> (CheckRes { ok: false, io_err: true, bad_contrast: false, max_err: 0 })
+    }
+
+    machine open_and_check(p: @[u8], left: u64, top: u64, right: u64, radius: u64, sc: @mutable Scratch) -> CheckRes
+    requires |byte_obs|::no_nul(p) && left >= 2 && left < right && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> blocks? check_meta(p, meta.length, left, top, right, radius, sc),
+            _ -> (CheckRes { ok: false, io_err: true, bad_contrast: false, max_err: 0 })
+        }
+    }
+
+    machine check_meta(p: @[u8], flen_i: i64, left: u64, top: u64, right: u64, radius: u64, sc: @mutable Scratch) -> CheckRes
+    requires |byte_obs|::no_nul(p) && left >= 2 && left < right && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition flen_i >= 54 && (flen_i as u64) <= 134217728 {
+            true -> blocks? do_open(p, flen_i as u64, left, top, right, radius, sc),
+            _ -> (CheckRes { ok: false, io_err: true, bad_contrast: false, max_err: 0 })
+        }
+    }
+
+    machine do_open(p: @[u8], flen: u64, left: u64, top: u64, right: u64, radius: u64, sc: @mutable Scratch) -> CheckRes
+    requires |byte_obs|::no_nul(p) && flen >= 54 && flen <= 134217728 && left >= 2 && left < right && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let op: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition op {
+            |fs|::OpenResult::Ok { file } -> blocks? read_hdr(file, flen, left, top, right, radius, sc),
+            _ -> (CheckRes { ok: false, io_err: true, bad_contrast: false, max_err: 0 })
+        }
+    }
+
+    machine read_hdr(file: |fs|::File, flen: u64, left: u64, top: u64, right: u64, radius: u64, sc: @mutable Scratch) -> CheckRes
+    requires flen >= 54 && flen <= 134217728 && left >= 2 && left < right && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable sc.chunk[0..54], 54);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> match count == 54 {
+                true -> blocks? on_hdr(file, flen, left, top, right, radius, sc),
+                _ -> blocks? close_err(file)
+            },
+            _ -> blocks? close_err(file)
+        }
+    }
+
+    machine on_hdr(file: |fs|::File, flen: u64, left: u64, top: u64, right: u64, radius: u64, sc: @mutable Scratch) -> CheckRes
+    requires flen >= 54 && flen <= 134217728 && left >= 2 && left < right && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let bh: BmpHeader = parse_bmp_header(@sc.chunk[0..54], flen);
+        let geom_ok: bool = bh.ok && bh.width > 0 && bh.width <= 4096 && bh.height > 0 && bh.height <= 4096
+            && top <= 4096 && left <= 4096 && right <= bh.width && top + radius < bh.height && left + radius + 25 < bh.width
+            && bh.offset >= 54 && bh.offset <= 65536;
+        transition geom_ok {
+            true -> blocks? stream_band(file, flen, bh, left, top, right, radius, sc),
+            _ -> blocks? close_err(file)
+        }
+    }
+
+    machine stream_band(file: |fs|::File, flen: u64, bh: BmpHeader, left: u64, top: u64, right: u64, radius: u64, sc: @mutable Scratch) -> CheckRes
+    requires flen >= 54 && flen <= 134217728 && bh.width > 0 && bh.width <= 4096 && bh.height > 0 && bh.height <= 4096
+          && bh.offset >= 54 && bh.offset <= 65536
+          && left >= 2 && left < right && right <= bh.width
+          && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29 && top + radius < bh.height && left + radius + 25 < bh.width
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let band_y0: u64 = bh.height - (top + radius);
+        let band_rows: u64 = radius + 2;
+        let row_bytes: u64 = bh.width * 4;
+        let band_start: u64 = bh.offset + band_y0 * row_bytes;
+        let band_len: u64 = band_rows * row_bytes;
+        let band_end: u64 = band_start + band_len;
+        transition band_rows <= 32 && band_len <= BAND_CAP && band_end <= flen {
+            true -> blocks? pump(file, 54, band_start, band_end, bh, band_y0, band_rows, left, top, right, radius, sc),
+            _ -> blocks? close_err(file)
+        }
+    }
+
+    machine pump(
+        file: |fs|::File,
+        pos: u64,
+        band_start: u64,
+        band_end: u64,
+        bh: BmpHeader,
+        band_y0: u64,
+        band_rows: u64,
+        left: u64,
+        top: u64,
+        right: u64,
+        radius: u64,
+        sc: @mutable Scratch
+    ) -> CheckRes
+    requires pos <= band_end && band_start <= band_end && band_end - band_start <= BAND_CAP
+          && bh.width > 0 && bh.width <= 4096 && bh.height > 0 && bh.height <= 4096 && band_rows <= 32
+          && left >= 2 && left < right && right <= bh.width
+          && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29 && top + radius < bh.height && left + radius + 25 < bh.width
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition pos < band_end {
+            true -> blocks? read_more(file, pos, band_start, band_end, bh, band_y0, band_rows, left, top, right, radius, sc),
+            _ -> blocks? close_and_verify(file, bh, band_y0, band_rows, left, top, right, radius, sc)
+        }
+    }
+
+    machine read_more(
+        file: |fs|::File,
+        pos: u64,
+        band_start: u64,
+        band_end: u64,
+        bh: BmpHeader,
+        band_y0: u64,
+        band_rows: u64,
+        left: u64,
+        top: u64,
+        right: u64,
+        radius: u64,
+        sc: @mutable Scratch
+    ) -> CheckRes
+    requires pos < band_end && band_start <= band_end && band_end - band_start <= BAND_CAP
+          && bh.width > 0 && bh.width <= 4096 && bh.height > 0 && bh.height <= 4096 && band_rows <= 32
+          && left >= 2 && left < right && right <= bh.width
+          && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29 && top + radius < bh.height && left + radius + 25 < bh.width
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rem: u64 = band_end - pos;
+        let want: u64 = match rem > CHUNK_CAP { true -> CHUNK_CAP, _ -> rem };
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable sc.chunk[0..want], want);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> match count > 0 && count <= want {
+                true -> blocks? copy_and_next(file, pos, count, band_start, band_end, bh, band_y0, band_rows, left, top, right, radius, sc),
+                _ -> blocks? close_err(file)
+            },
+            _ -> blocks? close_err(file)
+        }
+    }
+
+    machine copy_and_next(
+        file: |fs|::File,
+        pos: u64,
+        count: u64,
+        band_start: u64,
+        band_end: u64,
+        bh: BmpHeader,
+        band_y0: u64,
+        band_rows: u64,
+        left: u64,
+        top: u64,
+        right: u64,
+        radius: u64,
+        sc: @mutable Scratch
+    ) -> CheckRes
+    requires pos < band_end && count > 0 && count <= CHUNK_CAP && count <= band_end - pos
+          && band_start <= band_end && band_end - band_start <= BAND_CAP
+          && bh.width > 0 && bh.width <= 4096 && bh.height > 0 && bh.height <= 4096 && band_rows <= 32
+          && left >= 2 && left < right && right <= bh.width
+          && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29 && top + radius < bh.height && left + radius + 25 < bh.width
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let chunk_end: u64 = pos + count;
+        let ov_s: u64 = match pos > band_start { true -> pos, _ -> band_start };
+        let ov_e: u64 = match chunk_end < band_end { true -> chunk_end, _ -> band_end };
+        match ov_s < ov_e {
+            true -> copy_overlap(ov_s - pos, ov_s - band_start, ov_e - ov_s, sc),
+            _ -> {}
+        };
+        blocks? pump(file, chunk_end, band_start, band_end, bh, band_y0, band_rows, left, top, right, radius, sc)
+    }
+
+    machine copy_overlap(src_off: u64, dst_off: u64, len: u64, sc: @mutable Scratch)
+    reaches none
+    terminates? {
+        transition src_off <= CHUNK_CAP && len <= CHUNK_CAP - src_off && dst_off <= BAND_CAP && len <= BAND_CAP - dst_off {
+            true -> walk(src_off, dst_off, len, 0, sc),
+            _ -> {}
+        }
+        machine walk(src_off: u64, dst_off: u64, len: u64, i: u64, sc: @mutable Scratch)
+        requires src_off <= CHUNK_CAP && len <= CHUNK_CAP - src_off && dst_off <= BAND_CAP && len <= BAND_CAP - dst_off && i <= len
+        terminates? {
+            transition i < len {
+                true -> step(src_off, dst_off, len, i, sc),
+                _ -> {}
+            }
+        }
+        machine step(src_off: u64, dst_off: u64, len: u64, i: u64, sc: @mutable Scratch)
+        requires src_off <= CHUNK_CAP && len <= CHUNK_CAP - src_off && dst_off <= BAND_CAP && len <= BAND_CAP - dst_off && i < len
+        terminates? {
+            sc.band[dst_off + i] = sc.chunk[src_off + i];
+            walk(src_off, dst_off, len, i + 1, sc)
+        }
+    }
+
+    machine close_and_verify(
+        file: |fs|::File,
+        bh: BmpHeader,
+        band_y0: u64,
+        band_rows: u64,
+        left: u64,
+        top: u64,
+        right: u64,
+        radius: u64,
+        sc: @mutable Scratch
+    ) -> CheckRes
+    requires bh.width > 0 && bh.width <= 4096 && bh.height > 0 && bh.height <= 4096 && band_rows <= 32
+          && left >= 2 && left < right && right <= bh.width
+          && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29 && top + radius < bh.height && left + radius + 25 < bh.width
+    blocks?
+    terminates? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        verify_band(@sc.band, bh.width, bh.height, band_y0, band_rows, left, top, right, radius)
+    }
+
+    machine close_err(file: |fs|::File) -> CheckRes blocks? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        CheckRes { ok: false, io_err: true, bad_contrast: false, max_err: 0 }
+    }
+}
+
+machine write_i64_dec(v: i64)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    let u: u64 = match v >= 0 { true -> v as u64, _ -> 0 };
+    mutable buf: [u8; 24];
+    let n: u64 = fmt_u64(u, @mutable buf[..]);
+    match n <= 24 { true -> |console|::Console::write(@buf[0..n]), _ -> {} };
+
+    machine fmt_u64(v: u64, dst: @mutable [u8]) -> u64
+    requires dst.length >= 24
+    ensures result <= 24
+    terminates? {
+        transition v == 0 {
+            true -> zero(dst),
+            _ -> nz(v, dst)
+        }
+        machine zero(dst: @mutable [u8]) -> u64 requires dst.length >= 24 ensures result <= 24 reaches none {
+            dst[0] = 48;
+            1
+        }
+        machine nz(v: u64, dst: @mutable [u8]) -> u64 requires dst.length >= 24 ensures result <= 24 terminates? {
+            mutable rev: [u8; 24];
+            let count: u64 = fill(v, @mutable rev[..], 0);
+            rev_copy(@rev[..], count, dst, 0);
+            count
+        }
+        machine fill(v: u64, rev: @mutable [u8], i: u64) -> u64 requires rev.length >= 24 && i <= 20 ensures result <= 20 terminates? {
+            transition v > 0 && i < 20 {
+                true -> step(v, rev, i),
+                _ -> i
+            }
+            machine step(v: u64, rev: @mutable [u8], i: u64) -> u64 requires rev.length >= 24 && i < 20 ensures result <= 20 terminates? {
+                rev[i] = 48 + ((v % 10) as u8);
+                fill(v / 10, rev, i + 1)
+            }
+        }
+        machine rev_copy(rev: @[u8], count: u64, dst: @mutable [u8], i: u64) requires rev.length >= 24 && dst.length >= 24 && count <= 20 && i <= count terminates? {
+            transition i < count {
+                true -> step(rev, count, dst, i),
+                _ -> {}
+            }
+            machine step(rev: @[u8], count: u64, dst: @mutable [u8], i: u64) requires rev.length >= 24 && dst.length >= 24 && count <= 20 && i < count terminates? {
+                dst[i] = rev[count - 1 - i];
+                rev_copy(rev, count, dst, i + 1)
+            }
+        }
+    }
+}
+
+machine run_self_tests(sc: @mutable Scratch) -> bool
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    // Synthesize a 64x32 band with left=10, top=4, right=54, radius=8.
+    let w: u64 = 64;
+    let h: u64 = 32;
+    let left: u64 = 10;
+    let top: u64 = 4;
+    let right: u64 = 54;
+    let radius: u64 = 8;
+    let band_y0: u64 = h - (top + radius); // 20
+    let band_rows: u64 = radius + 2;       // 10
+    paint_synth(@mutable sc.band, w, h, band_y0, band_rows, left, top, right, radius);
+    let pos: CheckRes = verify_band(@sc.band, w, h, band_y0, band_rows, left, top, right, radius);
+    // Corrupt one corner pixel by +20 for negative twin.
+    let bad_row: u64 = (h - 1) - top - band_y0;
+    let bad_off: u64 = (bad_row * w + left) * 4;
+    match bad_off < BAND_CAP { true -> { sc.band[bad_off] = 240; }, _ -> {} };
+    let neg: CheckRes = verify_band(@sc.band, w, h, band_y0, band_rows, left, top, right, radius);
+    transition pos.ok && pos.max_err == 0 && !neg.ok && neg.max_err > 3 {
+        true -> ok(),
+        _ -> fail()
+    }
+
+    machine ok() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("PASS: check-outline-snapshots self-tests");
+        true
+    }
+    machine fail() -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("FAIL: check-outline-snapshots self-tests");
+        false
+    }
+
+    machine put_px(band: @mutable [u8; 524288], w: u64, h: u64, band_y0: u64, band_rows: u64, col: u64, row_top: u64, b: u8, g: u8, r: u8)
+    requires w <= 64 && h <= 32 && band_rows <= 16 && col < w && row_top < h
+    reaches none {
+        let bm_y: u64 = (h - 1) - row_top;
+        transition bm_y >= band_y0 && bm_y - band_y0 < band_rows && bm_y - band_y0 < 16 {
+            true -> do_put(band, w, bm_y - band_y0, col, b, g, r),
+            _ -> {}
+        }
+        machine do_put(band: @mutable [u8; 524288], w: u64, ry: u64, col: u64, b: u8, g: u8, r: u8)
+        requires w <= 64 && ry < 16 && col < w
+        reaches none {
+            let off: u64 = (ry * w + col) * 4;
+            transition off <= 524284 {
+                true -> write3(band, off, b, g, r),
+                _ -> {}
+            }
+        }
+        machine write3(band: @mutable [u8; 524288], off: u64, b: u8, g: u8, r: u8)
+        requires off <= 524284
+        reaches none {
+            band[off] = b;
+            band[off + 1] = g;
+            band[off + 2] = r;
+            band[off + 3] = 255;
+        }
+    }
+
+    machine paint_synth(band: @mutable [u8; 524288], w: u64, h: u64, band_y0: u64, band_rows: u64, left: u64, top: u64, right: u64, radius: u64)
+    requires w == 64 && h == 32 && band_rows == 10 && left == 10 && top == 4 && right == 54 && radius == 8
+    terminates? {
+        // Outside (20, 30, 40), Stroke (180, 190, 200), Fill (60, 70, 80).
+        put_px(band, w, h, band_y0, band_rows, left - 2, top - 2, 20, 30, 40);
+        put_px(band, w, h, band_y0, band_rows, left + radius + 4, top + 4, 60, 70, 80);
+        put_px(band, w, h, band_y0, band_rows, left + radius + 25, top, 180, 190, 200);
+        paint_rows(band, w, h, band_y0, band_rows, left, top, right, radius, 0)
+    }
+
+    machine paint_rows(band: @mutable [u8; 524288], w: u64, h: u64, band_y0: u64, band_rows: u64, left: u64, top: u64, right: u64, radius: u64, v: u64)
+    requires w == 64 && h == 32 && band_rows == 10 && left == 10 && top == 4 && right == 54 && radius == 8 && v <= 8
+    terminates? {
+        transition v < 8 {
+            true -> paint_cols(band, w, h, band_y0, band_rows, left, top, right, radius, v, 0),
+            _ -> {}
+        }
+    }
+
+    machine paint_cols(band: @mutable [u8; 524288], w: u64, h: u64, band_y0: u64, band_rows: u64, left: u64, top: u64, right: u64, radius: u64, v: u64, hh: u64)
+    requires w == 64 && h == 32 && band_rows == 10 && left == 10 && top == 4 && right == 54 && radius == 8 && v < 8 && hh <= 8
+    terminates? {
+        transition hh < 8 {
+            true -> step_p(band, w, h, band_y0, band_rows, left, top, right, radius, v, hh),
+            _ -> paint_rows(band, w, h, band_y0, band_rows, left, top, right, radius, v + 1)
+        }
+    }
+
+    machine step_p(band: @mutable [u8; 524288], w: u64, h: u64, band_y0: u64, band_rows: u64, left: u64, top: u64, right: u64, radius: u64, v: u64, hh: u64)
+    requires w == 64 && h == 32 && band_rows == 10 && left == 10 && top == 4 && right == 54 && radius == 8 && v < 8 && hh < 8
+    terminates? {
+        let d: i64 = corner_distance((8 - hh) as i64, (8 - v) as i64, 8);
+        let dc: i64 = match d < -10000 { true -> -10000, _ -> match d > 10000 { true -> 10000, _ -> d } };
+        let outer: i64 = coverage(dc);
+        let inner: i64 = coverage(dc + 16);
+        let eb: i64 = blend_ch(20, 180, 60, outer, inner);
+        let eg: i64 = blend_ch(30, 190, 70, outer, inner);
+        let er: i64 = blend_ch(40, 200, 80, outer, inner);
+        let ub: u8 = match eb >= 0 && eb <= 255 { true -> eb as u8, _ -> 0 };
+        let ug: u8 = match eg >= 0 && eg <= 255 { true -> eg as u8, _ -> 0 };
+        let ur: u8 = match er >= 0 && er <= 255 { true -> er as u8, _ -> 0 };
+        put_px(band, w, h, band_y0, band_rows, left + hh, top + v, ub, ug, ur);
+        put_px(band, w, h, band_y0, band_rows, (right - 1) - hh, top + v, ub, ug, ur);
+        paint_cols(band, w, h, band_y0, band_rows, left, top, right, radius, v, hh + 1)
+    }
+}
+
+machine read_first_arg(dst: @mutable Token) -> bool
+reaches |proc_auth|::ProcessArguments
+terminates? {
+    dst.len = 0;
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    skip_prog(@raw[..], n, 0, dst)
+
+    machine is_ws(c: u8) -> bool reaches none { c == 32 || c == 9 || c == 10 || c == 13 }
+
+    machine skip_prog(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> chk0(raw, n, pos, dst),
+            _ -> false
+        }
+    }
+    machine chk0(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_prog(raw, n, pos + 1, dst),
+            _ -> eat_prog(raw, n, pos, dst)
+        }
+    }
+    machine eat_prog(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> chk1(raw, n, pos, dst),
+            _ -> false
+        }
+    }
+    machine chk1(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_arg(raw, n, pos + 1, dst),
+            _ -> eat_prog(raw, n, pos + 1, dst)
+        }
+    }
+    machine skip_arg(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> chk2(raw, n, pos, dst),
+            _ -> false
+        }
+    }
+    machine chk2(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_arg(raw, n, pos + 1, dst),
+            _ -> take_arg(raw, n, pos, dst)
+        }
+    }
+    machine scan_end(raw: @[u8], n: u64, pos: u64) -> u64
+    requires n <= raw.length && pos <= n
+    ensures result >= pos && result <= n
+    terminates? {
+        transition pos < n {
+            true -> chk(raw, n, pos),
+            _ -> pos
+        }
+        machine chk(raw: @[u8], n: u64, pos: u64) -> u64
+        requires n <= raw.length && pos < n
+        ensures result >= pos && result <= n
+        terminates? {
+            transition is_ws(raw[pos]) {
+                true -> pos,
+                _ -> scan_end(raw, n, pos + 1)
+            }
+        }
+    }
+    machine take_arg(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos < n
+    terminates? {
+        let end: u64 = scan_end(raw, n, pos);
+        let tok: @[u8] = @raw[pos..end];
+        transition tok.length > 0 && tok.length <= TOK_CAP {
+            true -> copy_tok(tok, dst),
+            _ -> false
+        }
+    }
+    machine copy_tok(tok: @[u8], dst: @mutable Token) -> bool
+    requires tok.length <= TOK_CAP
+    terminates? {
+        let ok: bool = copy_bytes(@mutable dst.bytes[..], 0, tok);
+        dst.len = tok.length;
+        ok
+    }
+}
+
+public machine main()
+blocks?
+terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |proc_exit|::ProcessExit
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable arg: Token;
+    let has_arg: bool = read_first_arg(@mutable arg);
+    mutable sc: Scratch;
+    let alen: u64 = arg.len;
+    let ok: bool = match has_arg && alen <= TOK_CAP {
+        true -> blocks? dispatch(@arg.bytes[0..alen], @mutable sc),
+        _ -> usage()
+    };
+    let code: i32 = match ok { true -> 0, _ -> 1 };
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine usage() -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: check-outline-snapshots [--self-test | <bmp-dir>]");
+        false
+    }
+
+    machine dispatch(arg_s: @[u8], sc: @mutable Scratch) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition bytes_eq(arg_s, "--self-test") {
+            true -> run_self_tests(sc),
+            _ -> blocks? check_gallery(arg_s, sc)
+        }
+    }
+
+    machine check_one(dir: @[u8], name: @[u8], left: u64, top: u64, right: u64, radius: u64, sc: @mutable Scratch) -> bool
+    requires left >= 2 && left < right && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable gp: Token;
+        let ok_p: bool = join_guest_path(dir, name, @mutable gp);
+        let plen: u64 = gp.len;
+        transition ok_p && plen <= TOK_CAP {
+            true -> blocks? run_one(@gp.bytes[0..plen], name, left, top, right, radius, sc),
+            _ -> fail_io(name)
+        }
+    }
+
+    machine fail_io(name: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("error: failed to read/parse BMP ");
+        |stderr|::ErrorConsole::write_line(name);
+        false
+    }
+
+    machine run_one(gp: @[u8], name: @[u8], left: u64, top: u64, right: u64, radius: u64, sc: @mutable Scratch) -> bool
+    requires left >= 2 && left < right && top >= 2 && top <= 4096 && left <= 4096 && radius >= 1 && radius <= 29
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let res: CheckRes = blocks? check_bmp_file(gp, left, top, right, radius, sc);
+        transition res.io_err {
+            true -> fail_io(name),
+            _ -> report_res(name, res)
+        }
+    }
+
+    machine report_res(name: @[u8], res: CheckRes) -> bool
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition res.bad_contrast {
+            true -> fail_contrast(name),
+            _ -> emit_err(name, res)
+        }
+        machine fail_contrast(name: @[u8]) -> bool reaches |proc_auth|::StandardError {
+            |stderr|::ErrorConsole::write("error: insufficient outside/stroke contrast in ");
+            |stderr|::ErrorConsole::write_line(name);
+            false
+        }
+        machine emit_err(name: @[u8], res: CheckRes) -> bool
+        reaches |proc_auth|::StandardOutput
+        terminates? {
+            |console|::Console::write(name);
+            |console|::Console::write(": maximum corner-channel error ");
+            write_i64_dec(res.max_err);
+            |console|::Console::write_line("; allowed 3");
+            res.ok
+        }
+    }
+
+    machine check_gallery(dir: @[u8], sc: @mutable Scratch) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let a: bool = blocks? check_one(dir, "panel_d_0_fast_20.bmp", 699, 205, 1117, 11, sc);
+        let b: bool = blocks? check_one(dir, "panel_d_0_slow_20.bmp", 699, 205, 1117, 11, sc);
+        let c: bool = blocks? check_one(dir, "panel_4_0_fast_20.bmp", 1864, 469, 2978, 26, sc);
+        let d: bool = blocks? check_one(dir, "panel_4_0_slow_20.bmp", 1864, 469, 2978, 26, sc);
+        (a && b && c && d)
+    }
+}

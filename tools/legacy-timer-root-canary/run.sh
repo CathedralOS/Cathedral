@@ -9,7 +9,7 @@ if [[ -z "$OMEGA_BIN" || ! -x "$OMEGA_BIN" ]]; then
 fi
 mkdir -p "$CANARY_ROOT/build"
 "$OMEGA_BIN" inspect-terminal --machine timer_entry --target uefi_x86_64 "$CANARY_ROOT/main.omg" > "$CANARY_ROOT/build/terminal.txt"
-python3 "$CANARY_ROOT/check-terminal.py" "$CANARY_ROOT/build/terminal.txt"
+"$OMEGA_BIN" run --psi-work-budget 100000000 "$CANARY_ROOT/check-terminal/build.omg" -- "$CANARY_ROOT/build/terminal.txt" < /dev/null
 for control in missing_ack double_ack; do
     log="$CANARY_ROOT/build/$control.txt"
     if "$OMEGA_BIN" --check --target uefi_x86_64 "$CANARY_ROOT/invalid/$control/main.omg" > "$log" 2>&1; then

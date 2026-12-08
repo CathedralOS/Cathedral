@@ -1,0 +1,1101 @@
+// Check only the handler closure reachable from the selected `timer_entry`
+// inspection entry in an `omega inspect-terminal` dump (`omega run`).
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const FILE_CAP: u64 = 524288;
+const MAX_MACHINES: u64 = 1024;
+const MAX_PENDING: u64 = 64;
+const TOK_CAP: u64 = 256;
+
+const ERR_NONE: u8 = 0;
+const ERR_MISSING_ENTRY: u8 = 1;
+const ERR_RECURSION: u8 = 2;
+const ERR_MISSING_MACHINE: u8 = 3;
+const ERR_SERVICE_RESULT: u8 = 4;
+const ERR_LINEAR_PARAM: u8 = 5;
+const ERR_PARAM_TYPE: u8 = 6;
+const ERR_TRANSFER: u8 = 7;
+const ERR_UNEXPECTED_OP: u8 = 8;
+const ERR_CONTROL_FLOW: u8 = 9;
+const ERR_CLOSURE_SIZE: u8 = 10;
+const ERR_PIC_CONST: u8 = 11;
+const ERR_PIC_WRITE: u8 = 12;
+
+data Token [copy] {
+    bytes: [u8; 256];
+    len: u64;
+}
+
+data ReadRes [copy] {
+    ok: bool;
+    len: u64;
+}
+
+data UintRes [copy] {
+    ok: bool;
+    val: u64;
+    next: u64;
+}
+
+data State {
+    m_ids: [u64; 1024];
+    m_starts: [u64; 1024];
+    m_ends: [u64; 1024];
+    m_count: u64;
+    pending: [u64; 64];
+    pending_len: u64;
+    visited: [u64; 64];
+    visited_len: u64;
+    const_count: u64;
+    const_ok_count: u64;
+    reg_count: u64;
+    port_write_count: u64;
+}
+
+machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        _ -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            _ -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine starts_at(hay: @[u8], pos: u64, needle: @[u8]) -> bool
+requires pos <= hay.length
+reaches none
+terminates? {
+    transition needle.length <= hay.length - pos {
+        true -> walk(hay, pos, needle, 0),
+        _ -> false
+    }
+    machine walk(hay: @[u8], pos: u64, needle: @[u8], i: u64) -> bool
+    requires pos <= hay.length && needle.length <= hay.length - pos && i <= needle.length
+    terminates? {
+        transition i < needle.length {
+            true -> step(hay, pos, needle, i),
+            _ -> true
+        }
+    }
+    machine step(hay: @[u8], pos: u64, needle: @[u8], i: u64) -> bool
+    requires pos <= hay.length && needle.length <= hay.length - pos && i < needle.length
+    terminates? {
+        transition hay[pos + i] == needle[i] {
+            true -> walk(hay, pos, needle, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine contains_sub(hay: @[u8], needle: @[u8]) -> bool
+reaches none
+terminates? {
+    walk(hay, 0, needle)
+    machine walk(hay: @[u8], i: u64, needle: @[u8]) -> bool
+    requires i <= hay.length
+    terminates? {
+        transition needle.length <= hay.length - i {
+            true -> chk(hay, i, needle),
+            _ -> false
+        }
+    }
+    machine chk(hay: @[u8], i: u64, needle: @[u8]) -> bool
+    requires i <= hay.length && needle.length <= hay.length - i
+    terminates? {
+        transition starts_at(hay, i, needle) {
+            true -> true,
+            _ -> next_i(hay, i, needle)
+        }
+    }
+    machine next_i(hay: @[u8], i: u64, needle: @[u8]) -> bool
+    requires i <= hay.length
+    terminates? {
+        transition i < hay.length {
+            true -> walk(hay, i + 1, needle),
+            _ -> false
+        }
+    }
+}
+
+data FindRes [copy] {
+    found: bool;
+    pos: u64;
+}
+
+machine find_sub(hay: @[u8], needle: @[u8]) -> FindRes
+ensures !result.found || result.pos <= hay.length
+reaches none
+terminates? {
+    walk(hay, 0, needle)
+    machine walk(hay: @[u8], i: u64, needle: @[u8]) -> FindRes
+    requires i <= hay.length
+    ensures !result.found || result.pos <= hay.length
+    terminates? {
+        transition needle.length <= hay.length - i {
+            true -> chk(hay, i, needle),
+            _ -> (FindRes { found: false, pos: 0 })
+        }
+    }
+    machine chk(hay: @[u8], i: u64, needle: @[u8]) -> FindRes
+    requires i <= hay.length && needle.length <= hay.length - i
+    ensures !result.found || result.pos <= hay.length
+    terminates? {
+        transition starts_at(hay, i, needle) {
+            true -> (FindRes { found: true, pos: i }),
+            _ -> next_i(hay, i, needle)
+        }
+    }
+    machine next_i(hay: @[u8], i: u64, needle: @[u8]) -> FindRes
+    requires i <= hay.length
+    ensures !result.found || result.pos <= hay.length
+    terminates? {
+        transition i < hay.length {
+            true -> walk(hay, i + 1, needle),
+            _ -> (FindRes { found: false, pos: 0 })
+        }
+    }
+}
+
+machine parse_uint(s: @[u8], pos: u64) -> UintRes
+requires pos <= s.length
+ensures result.next <= s.length
+reaches none
+terminates? {
+    walk(s, pos, 0, false)
+    machine walk(s: @[u8], i: u64, acc: u64, any: bool) -> UintRes
+    requires i <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i, acc, any),
+            _ -> (UintRes { ok: any, val: acc, next: i })
+        }
+    }
+    machine step(s: @[u8], i: u64, acc: u64, any: bool) -> UintRes
+    requires i < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition c >= 48 && c <= 57 && acc <= 1000000000 {
+            true -> walk(s, i + 1, acc * 10 + ((c - 48) as u64), true),
+            _ -> (UintRes { ok: any, val: acc, next: i })
+        }
+    }
+}
+
+machine find_nl(s: @[u8], pos: u64) -> u64
+requires pos <= s.length
+ensures result >= pos && result <= s.length
+reaches none
+terminates? {
+    transition pos < s.length {
+        true -> chk(s, pos),
+        _ -> pos
+    }
+    machine chk(s: @[u8], pos: u64) -> u64
+    requires pos < s.length
+    ensures result >= pos && result <= s.length
+    terminates? {
+        transition s[pos] == 10 {
+            true -> pos,
+            _ -> find_nl(s, pos + 1)
+        }
+    }
+}
+
+machine trim_cr(s: @[u8], start: u64, end: u64) -> u64
+requires start <= end && end <= s.length
+ensures result >= start && result <= end
+reaches none {
+    transition end > start {
+        true -> chk(s, start, end),
+        _ -> end
+    }
+    machine chk(s: @[u8], start: u64, end: u64) -> u64
+    requires start < end && end <= s.length
+    ensures result >= start && result <= end
+    reaches none {
+        transition s[end - 1] == 13 {
+            true -> (end - 1),
+            _ -> end
+        }
+    }
+}
+
+// Match `terminal selected_machine=timer_entry entry=Some(Machine(MachineId(<N>)))`.
+machine parse_entry_line(line: @[u8]) -> UintRes
+reaches none
+terminates? {
+    let pfx: @[u8] = "terminal selected_machine=timer_entry entry=Some(Machine(MachineId(";
+    let sfx: @[u8] = ")))";
+    transition starts_at(line, 0, pfx) && pfx.length <= line.length {
+        true -> parse_id(line, pfx.length, sfx),
+        _ -> (UintRes { ok: false, val: 0, next: 0 })
+    }
+    machine parse_id(line: @[u8], pos: u64, sfx: @[u8]) -> UintRes
+    requires pos <= line.length
+    terminates? {
+        let u: UintRes = parse_uint(line, pos);
+        transition u.ok && u.next <= line.length && bytes_eq(@line[u.next..line.length], sfx) {
+            true -> (UintRes { ok: true, val: u.val, next: line.length }),
+            _ -> (UintRes { ok: false, val: 0, next: 0 })
+        }
+    }
+}
+
+// Match `machine id=machine:<N> `.
+machine parse_machine_hdr(line: @[u8]) -> UintRes
+reaches none
+terminates? {
+    let pfx: @[u8] = "machine id=machine:";
+    transition starts_at(line, 0, pfx) && pfx.length <= line.length {
+        true -> parse_id(line, pfx.length),
+        _ -> (UintRes { ok: false, val: 0, next: 0 })
+    }
+    machine parse_id(line: @[u8], pos: u64) -> UintRes
+    requires pos <= line.length
+    terminates? {
+        let u: UintRes = parse_uint(line, pos);
+        transition u.ok && u.next < line.length && line[u.next] == 32 {
+            true -> (UintRes { ok: true, val: u.val, next: u.next }),
+            _ -> (UintRes { ok: false, val: 0, next: 0 })
+        }
+    }
+}
+
+// Check `result=unit services=[` and trailing `services=[service:<digits>:toolchain::PortIo]`.
+machine header_service_ok(line: @[u8]) -> bool
+reaches none
+terminates? {
+    let has_ru: bool = contains_sub(line, "result=unit services=[");
+    let hit: FindRes = find_sub(line, "services=[service:");
+    transition has_ru && hit.found && hit.pos <= line.length && 18 <= line.length - hit.pos {
+        true -> check_tail(line, hit.pos + 18),
+        _ -> false
+    }
+    machine check_tail(line: @[u8], pos: u64) -> bool
+    requires pos <= line.length
+    terminates? {
+        let u: UintRes = parse_uint(line, pos);
+        transition u.ok && u.next <= line.length {
+            true -> bytes_eq(@line[u.next..line.length], ":toolchain::PortIo]"),
+            _ -> false
+        }
+    }
+}
+
+// Match `CallUnit callee=machine:<N> `.
+machine parse_call_unit(kind: @[u8]) -> UintRes
+reaches none
+terminates? {
+    let pfx: @[u8] = "CallUnit callee=machine:";
+    transition starts_at(kind, 0, pfx) && pfx.length <= kind.length {
+        true -> parse_id(kind, pfx.length),
+        _ -> (UintRes { ok: false, val: 0, next: 0 })
+    }
+    machine parse_id(kind: @[u8], pos: u64) -> UintRes
+    requires pos <= kind.length
+    terminates? {
+        let u: UintRes = parse_uint(kind, pos);
+        transition u.ok && u.next < kind.length && kind[u.next] == 32 {
+            true -> (UintRes { ok: true, val: u.val, next: u.next }),
+            _ -> (UintRes { ok: false, val: 0, next: 0 })
+        }
+    }
+}
+
+machine index_machines(text: @[u8], st: @mutable State)
+reaches none
+terminates? {
+    st.m_count = 0;
+    walk(text, 0, st)
+
+    machine walk(text: @[u8], pos: u64, st: @mutable State)
+    requires pos <= text.length
+    terminates? {
+        transition pos < text.length {
+            true -> step(text, pos, st),
+            _ -> finish_last(text.length, st)
+        }
+    }
+
+    machine finish_last(end_pos: u64, st: @mutable State)
+    reaches none {
+        let c: u64 = st.m_count;
+        transition c > 0 && c <= MAX_MACHINES {
+            true -> set_end(c - 1, end_pos, st),
+            _ -> {}
+        }
+        machine set_end(idx: u64, end_pos: u64, st: @mutable State)
+        requires idx < MAX_MACHINES
+        reaches none {
+            st.m_ends[idx] = end_pos;
+        }
+    }
+
+    machine step(text: @[u8], pos: u64, st: @mutable State)
+    requires pos < text.length
+    terminates? {
+        let nl: u64 = find_nl(text, pos);
+        let le: u64 = trim_cr(text, pos, nl);
+        let mh: UintRes = parse_machine_hdr(@text[pos..le]);
+        match mh.ok {
+            true -> open_machine(mh.val, pos, st),
+            _ -> {}
+        };
+        let next: u64 = match nl < text.length { true -> nl + 1, _ -> text.length };
+        walk(text, next, st)
+    }
+
+    machine open_machine(id: u64, pos: u64, st: @mutable State)
+    reaches none {
+        finish_last(pos, st);
+        let c: u64 = st.m_count;
+        transition c < MAX_MACHINES {
+            true -> add(c, id, pos, st),
+            _ -> {}
+        }
+        machine add(c: u64, id: u64, pos: u64, st: @mutable State)
+        requires c < MAX_MACHINES
+        reaches none {
+            st.m_ids[c] = id;
+            st.m_starts[c] = pos;
+            st.m_ends[c] = pos;
+            st.m_count = c + 1;
+        }
+    }
+}
+
+machine check_dump(text: @[u8], st: @mutable State) -> u8
+reaches none
+terminates? {
+    st.pending_len = 0;
+    st.visited_len = 0;
+    st.const_count = 0;
+    st.const_ok_count = 0;
+    st.reg_count = 0;
+    st.port_write_count = 0;
+    transition text.length == 0 {
+        true -> ERR_MISSING_ENTRY,
+        _ -> parse_first(text, st)
+    }
+
+    machine parse_first(text: @[u8], st: @mutable State) -> u8
+    requires text.length > 0
+    terminates? {
+        let nl: u64 = find_nl(text, 0);
+        let le: u64 = trim_cr(text, 0, nl);
+        let ent: UintRes = parse_entry_line(@text[0..le]);
+        transition ent.ok {
+            true -> run_dfs(text, ent.val, st),
+            _ -> ERR_MISSING_ENTRY
+        }
+    }
+
+    machine run_dfs(text: @[u8], entry_id: u64, st: @mutable State) -> u8
+    terminates? {
+        index_machines(text, st);
+        st.pending[0] = entry_id;
+        st.pending_len = 1;
+        let err: u8 = dfs_loop(text, st);
+        transition err == ERR_NONE {
+            true -> check_totals(st),
+            _ -> err
+        }
+    }
+
+    machine check_totals(st: @State) -> u8
+    reaches none {
+        transition st.visited_len != 3 {
+            true -> ERR_CLOSURE_SIZE,
+            _ -> check_consts(st)
+        }
+        machine check_consts(st: @State) -> u8 reaches none {
+            transition st.const_count != 2 || st.const_ok_count != 2 {
+                true -> ERR_PIC_CONST,
+                _ -> check_writes(st)
+            }
+        }
+        machine check_writes(st: @State) -> u8 reaches none {
+            transition st.reg_count != 1 || st.port_write_count != 1 {
+                true -> ERR_PIC_WRITE,
+                _ -> ERR_NONE
+            }
+        }
+    }
+
+    machine has_visited(id: u64, i: u64, st: @State) -> bool
+    terminates? {
+        transition i < st.visited_len && i < MAX_PENDING {
+            true -> chk(id, i, st),
+            _ -> false
+        }
+        machine chk(id: u64, i: u64, st: @State) -> bool
+        requires i < MAX_PENDING
+        terminates? {
+            transition st.visited[i] == id {
+                true -> true,
+                _ -> has_visited(id, i + 1, st)
+            }
+        }
+    }
+
+    machine find_machine(id: u64, i: u64, st: @State) -> u64
+    ensures result <= MAX_MACHINES
+    terminates? {
+        transition i < st.m_count && i < MAX_MACHINES {
+            true -> chk(id, i, st),
+            _ -> MAX_MACHINES
+        }
+        machine chk(id: u64, i: u64, st: @State) -> u64
+        requires i < MAX_MACHINES
+        ensures result <= MAX_MACHINES
+        terminates? {
+            transition st.m_ids[i] == id {
+                true -> i,
+                _ -> find_machine(id, i + 1, st)
+            }
+        }
+    }
+
+    machine push_pending(id: u64, st: @mutable State)
+    reaches none {
+        let p: u64 = st.pending_len;
+        transition p < MAX_PENDING {
+            true -> put(p, id, st),
+            _ -> {}
+        }
+        machine put(p: u64, id: u64, st: @mutable State)
+        requires p < MAX_PENDING
+        reaches none {
+            st.pending[p] = id;
+            st.pending_len = p + 1;
+        }
+    }
+
+    machine dfs_loop(text: @[u8], st: @mutable State) -> u8
+    terminates? {
+        let p: u64 = st.pending_len;
+        transition p > 0 && p <= MAX_PENDING {
+            true -> step_dfs(text, p - 1, st),
+            _ -> ERR_NONE
+        }
+        machine step_dfs(text: @[u8], top_idx: u64, st: @mutable State) -> u8
+        requires top_idx < MAX_PENDING
+        terminates? {
+            let err: u8 = pop_and_visit(text, top_idx, st);
+            transition err == ERR_NONE {
+                true -> dfs_loop(text, st),
+                _ -> err
+            }
+        }
+    }
+
+    machine pop_and_visit(text: @[u8], top_idx: u64, st: @mutable State) -> u8
+    requires top_idx < MAX_PENDING
+    terminates? {
+        let id: u64 = st.pending[top_idx];
+        st.pending_len = top_idx;
+        transition has_visited(id, 0, st) {
+            true -> ERR_RECURSION,
+            _ -> mark_and_inspect(text, id, st)
+        }
+    }
+
+    machine mark_and_inspect(text: @[u8], id: u64, st: @mutable State) -> u8
+    terminates? {
+        let vc: u64 = st.visited_len;
+        transition vc < MAX_PENDING {
+            true -> do_visit(text, id, vc, st),
+            _ -> ERR_CLOSURE_SIZE
+        }
+        machine do_visit(text: @[u8], id: u64, vc: u64, st: @mutable State) -> u8
+        requires vc < MAX_PENDING
+        terminates? {
+            st.visited[vc] = id;
+            st.visited_len = vc + 1;
+            let mi: u64 = find_machine(id, 0, st);
+            transition mi < MAX_MACHINES {
+                true -> inspect_machine(text, mi, st),
+                _ -> ERR_MISSING_MACHINE
+            }
+        }
+    }
+
+    machine inspect_machine(text: @[u8], mi: u64, st: @mutable State) -> u8
+    requires mi < MAX_MACHINES
+    terminates? {
+        let bs: u64 = st.m_starts[mi];
+        let be: u64 = st.m_ends[mi];
+        transition bs < be && be <= text.length {
+            true -> check_body(@text[bs..be], st),
+            _ -> ERR_MISSING_MACHINE
+        }
+    }
+
+    machine check_body(body: @[u8], st: @mutable State) -> u8
+    requires body.length > 0
+    terminates? {
+        let nl0: u64 = find_nl(body, 0);
+        let le0: u64 = trim_cr(body, 0, nl0);
+        transition header_service_ok(@body[0..le0]) {
+            true -> scan_lines(body, match nl0 < body.length { true -> nl0 + 1, _ -> body.length }, 0, st),
+            _ -> ERR_SERVICE_RESULT
+        }
+    }
+
+    machine scan_lines(body: @[u8], pos: u64, param_count: u64, st: @mutable State) -> u8
+    requires pos <= body.length
+    terminates? {
+        transition pos < body.length {
+            true -> step_line(body, pos, param_count, st),
+            _ -> match param_count == 1 { true -> ERR_NONE, _ -> ERR_LINEAR_PARAM }
+        }
+    }
+
+    machine step_line(body: @[u8], pos: u64, param_count: u64, st: @mutable State) -> u8
+    requires pos < body.length
+    terminates? {
+        let nl: u64 = find_nl(body, pos);
+        let le: u64 = trim_cr(body, pos, nl);
+        let next: u64 = match nl < body.length { true -> nl + 1, _ -> body.length };
+        let res: u8 = judge_line(@body[pos..le], st);
+        transition res == 255 {
+            true -> scan_lines(body, next, match param_count < 1000 { true -> param_count + 1, _ -> param_count }, st),
+            _ -> cont_or_err(res, body, next, param_count, st)
+        }
+        machine cont_or_err(res: u8, body: @[u8], next: u64, param_count: u64, st: @mutable State) -> u8
+        requires next <= body.length
+        terminates? {
+            transition res == ERR_NONE {
+                true -> scan_lines(body, next, param_count, st),
+                _ -> res
+            }
+        }
+    }
+
+    // Returns 255 for a valid linear InterruptAcknowledgement parameter,
+    // ERR_NONE for any other valid line, or an ERR_* code on violation.
+    machine judge_line(line: @[u8], st: @mutable State) -> u8
+    terminates? {
+        transition starts_at(line, 0, "parameter ") {
+            true -> check_param(line),
+            _ -> check_op_or_term(line, st)
+        }
+    }
+
+    machine check_param(line: @[u8]) -> u8
+    terminates? {
+        transition !contains_sub(line, "multiplicity=Linear") {
+            true -> ERR_LINEAR_PARAM,
+            _ -> match contains_sub(line, "InterruptAcknowledgement") { true -> 255, _ -> ERR_PARAM_TYPE }
+        }
+    }
+
+    machine check_op_or_term(line: @[u8], st: @mutable State) -> u8
+    terminates? {
+        transition starts_at(line, 0, "operation ") {
+            true -> check_op(line, st),
+            _ -> check_term(line)
+        }
+    }
+
+    machine check_op(line: @[u8], st: @mutable State) -> u8
+    terminates? {
+        let hit: FindRes = find_sub(line, " kind=");
+        transition hit.found && hit.pos <= line.length && 6 <= line.length - hit.pos {
+            true -> judge_kind(@line[hit.pos + 6..line.length], st),
+            _ -> ERR_UNEXPECTED_OP
+        }
+    }
+
+    machine judge_kind(kind: @[u8], st: @mutable State) -> u8
+    terminates? {
+        let cu: UintRes = parse_call_unit(kind);
+        transition cu.ok {
+            true -> handle_call(kind, cu.val, st),
+            _ -> handle_noncall(kind, st)
+        }
+    }
+
+    machine handle_call(kind: @[u8], callee: u64, st: @mutable State) -> u8
+    terminates? {
+        transition contains_sub(kind, "transfers=[claim:1->argument:0]") {
+            true -> do_push(callee, st),
+            _ -> ERR_TRANSFER
+        }
+        machine do_push(callee: u64, st: @mutable State) -> u8 reaches none {
+            push_pending(callee, st);
+            ERR_NONE
+        }
+    }
+
+    machine handle_noncall(kind: @[u8], st: @mutable State) -> u8
+    terminates? {
+        transition starts_at(kind, 0, "IntegerConstant ") {
+            true -> rec_const(kind, st),
+            _ -> chk_reg(kind, st)
+        }
+        machine rec_const(kind: @[u8], st: @mutable State) -> u8 terminates? {
+            st.const_count = match st.const_count < 10000 { true -> st.const_count + 1, _ -> st.const_count };
+            match bytes_eq(kind, "IntegerConstant { value: Unsigned(32) }") && st.const_ok_count < 10000 {
+                true -> { st.const_ok_count = st.const_ok_count + 1; },
+                _ -> {}
+            };
+            ERR_NONE
+        }
+        machine chk_reg(kind: @[u8], st: @mutable State) -> u8 terminates? {
+            transition starts_at(kind, 0, "RegisterAccess ") {
+                true -> rec_reg(kind, st),
+                _ -> ERR_UNEXPECTED_OP
+            }
+        }
+        machine rec_reg(kind: @[u8], st: @mutable State) -> u8 terminates? {
+            st.reg_count = match st.reg_count < 10000 { true -> st.reg_count + 1, _ -> st.reg_count };
+            match contains_sub(kind, "event: PortWrite {") && st.port_write_count < 10000 {
+                true -> { st.port_write_count = st.port_write_count + 1; },
+                _ -> {}
+            };
+            ERR_NONE
+        }
+    }
+
+    machine check_term(line: @[u8]) -> u8
+    terminates? {
+        transition starts_at(line, 0, "terminator ") {
+            true -> match contains_sub(line, "kind=Jump ") || contains_sub(line, "kind=ReturnUnit ") { true -> ERR_NONE, _ -> ERR_CONTROL_FLOW },
+            _ -> ERR_NONE
+        }
+    }
+}
+
+machine copy_bytes(dst: @mutable [u8], off: u64, src: @[u8]) -> bool
+requires off <= dst.length
+reaches none
+terminates? {
+    transition src.length <= dst.length - off {
+        true -> walk(dst, off, src, 0),
+        _ -> false
+    }
+    machine walk(dst: @mutable [u8], off: u64, src: @[u8], i: u64) -> bool
+    requires off <= dst.length && src.length <= dst.length - off && i <= src.length
+    terminates? {
+        transition i < src.length {
+            true -> step(dst, off, src, i),
+            _ -> true
+        }
+    }
+    machine step(dst: @mutable [u8], off: u64, src: @[u8], i: u64) -> bool
+    requires off <= dst.length && src.length <= dst.length - off && i < src.length
+    terminates? {
+        dst[off + i] = src[i];
+        walk(dst, off, src, i + 1)
+    }
+}
+
+machine make_guest_path(raw: @[u8], dst: @mutable Token) -> bool
+reaches none
+terminates? {
+    dst.len = 0;
+    transition raw.length > 0 && raw.length < TOK_CAP {
+        true -> chk(raw, dst),
+        _ -> false
+    }
+    machine chk(raw: @[u8], dst: @mutable Token) -> bool
+    requires raw.length > 0 && raw.length < TOK_CAP
+    terminates? {
+        transition raw[0] == 47 {
+            true -> copy_direct(raw, dst),
+            _ -> copy_prefixed(raw, dst)
+        }
+    }
+    machine copy_direct(raw: @[u8], dst: @mutable Token) -> bool
+    requires raw.length > 0 && raw.length < TOK_CAP
+    terminates? {
+        let ok: bool = copy_bytes(@mutable dst.bytes[..], 0, raw);
+        dst.len = raw.length;
+        ok
+    }
+    machine copy_prefixed(raw: @[u8], dst: @mutable Token) -> bool
+    requires raw.length > 0 && raw.length < TOK_CAP
+    terminates? {
+        dst.bytes[0] = 47;
+        let ok: bool = copy_bytes(@mutable dst.bytes[..], 1, raw);
+        dst.len = raw.length + 1;
+        ok
+    }
+}
+
+machine read_file_all(path: @[u8], buf: @mutable [u8; 524288]) -> ReadRes
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, buf),
+        _ -> (ReadRes { ok: false, len: 0 })
+    }
+    machine do_open(p: @[u8], buf: @mutable [u8; 524288]) -> ReadRes
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> blocks? check_size(p, meta.length, buf),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+    machine check_size(p: @[u8], flen_i: i64, buf: @mutable [u8; 524288]) -> ReadRes
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition flen_i >= 0 && (flen_i as u64) <= FILE_CAP {
+            true -> blocks? open_and_read(p, flen_i as u64, buf),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+    machine open_and_read(p: @[u8], flen: u64, buf: @mutable [u8; 524288]) -> ReadRes
+    requires |byte_obs|::no_nul(p) && flen <= FILE_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let op: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition op {
+            |fs|::OpenResult::Ok { file } -> blocks? read_loop(file, buf, 0, flen),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+    machine read_loop(file: |fs|::File, buf: @mutable [u8; 524288], got: u64, want: u64) -> ReadRes
+    requires want <= FILE_CAP && got <= want
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition got < want {
+            true -> blocks? read_chunk(file, buf, got, want),
+            _ -> blocks? close_ok(file, got)
+        }
+    }
+    machine read_chunk(file: |fs|::File, buf: @mutable [u8; 524288], got: u64, want: u64) -> ReadRes
+    requires want <= FILE_CAP && got < want
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rem: u64 = want - got;
+        let chunk: u64 = match rem > 16384 { true -> 16384, _ -> rem };
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable buf[got..got + chunk], chunk);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> blocks? close_ok(file, got),
+                _ -> match count <= rem {
+                    true -> blocks? read_loop(file, buf, got + count, want),
+                    _ -> blocks? close_fail(file)
+                }
+            },
+            _ -> blocks? close_fail(file)
+        }
+    }
+    machine close_ok(file: |fs|::File, got: u64) -> ReadRes blocks? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        ReadRes { ok: true, len: got }
+    }
+    machine close_fail(file: |fs|::File) -> ReadRes blocks? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        ReadRes { ok: false, len: 0 }
+    }
+}
+
+machine read_first_arg(dst: @mutable Token) -> bool
+reaches |proc_auth|::ProcessArguments
+terminates? {
+    dst.len = 0;
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    skip_prog(@raw[..], n, 0, dst)
+
+    machine is_ws(c: u8) -> bool reaches none { c == 32 || c == 9 || c == 10 || c == 13 }
+
+    machine skip_prog(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> chk0(raw, n, pos, dst),
+            _ -> false
+        }
+    }
+    machine chk0(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_prog(raw, n, pos + 1, dst),
+            _ -> eat_prog(raw, n, pos, dst)
+        }
+    }
+    machine eat_prog(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> chk1(raw, n, pos, dst),
+            _ -> false
+        }
+    }
+    machine chk1(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_arg(raw, n, pos + 1, dst),
+            _ -> eat_prog(raw, n, pos + 1, dst)
+        }
+    }
+    machine skip_arg(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos <= n
+    terminates? {
+        transition pos < n {
+            true -> chk2(raw, n, pos, dst),
+            _ -> false
+        }
+    }
+    machine chk2(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos < n
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_arg(raw, n, pos + 1, dst),
+            _ -> take_arg(raw, n, pos, dst)
+        }
+    }
+    machine scan_end(raw: @[u8], n: u64, pos: u64) -> u64
+    requires n <= raw.length && pos <= n
+    ensures result >= pos && result <= n
+    terminates? {
+        transition pos < n {
+            true -> chk(raw, n, pos),
+            _ -> pos
+        }
+        machine chk(raw: @[u8], n: u64, pos: u64) -> u64
+        requires n <= raw.length && pos < n
+        ensures result >= pos && result <= n
+        terminates? {
+            transition is_ws(raw[pos]) {
+                true -> pos,
+                _ -> scan_end(raw, n, pos + 1)
+            }
+        }
+    }
+    machine take_arg(raw: @[u8], n: u64, pos: u64, dst: @mutable Token) -> bool
+    requires n <= raw.length && pos < n
+    terminates? {
+        let end: u64 = scan_end(raw, n, pos);
+        let tok: @[u8] = @raw[pos..end];
+        transition tok.length > 0 && tok.length <= TOK_CAP {
+            true -> copy_tok(tok, dst),
+            _ -> false
+        }
+    }
+    machine copy_tok(tok: @[u8], dst: @mutable Token) -> bool
+    requires tok.length <= TOK_CAP
+    terminates? {
+        let ok: bool = copy_bytes(@mutable dst.bytes[..], 0, tok);
+        dst.len = tok.length;
+        ok
+    }
+}
+
+machine run_self_tests(st: @mutable State) -> bool
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    let pos: @[u8] =
+        "terminal selected_machine=timer_entry entry=Some(Machine(MachineId(1)))\nmachine id=machine:1 result=unit services=[service:0:toolchain::PortIo]\nparameter p0 multiplicity=Linear type=InterruptAcknowledgement\noperation op0 kind=CallUnit callee=machine:2 transfers=[claim:1->argument:0]\nterminator t0 kind=ReturnUnit \nmachine id=machine:2 result=unit services=[service:0:toolchain::PortIo]\nparameter p0 multiplicity=Linear type=InterruptAcknowledgement\noperation op0 kind=CallUnit callee=machine:3 transfers=[claim:1->argument:0]\nterminator t0 kind=ReturnUnit \nmachine id=machine:3 result=unit services=[service:0:toolchain::PortIo]\nparameter p0 multiplicity=Linear type=InterruptAcknowledgement\noperation op0 kind=IntegerConstant { value: Unsigned(32) }\noperation op1 kind=IntegerConstant { value: Unsigned(32) }\noperation op2 kind=RegisterAccess { event: PortWrite { port: 32 } }\nterminator t0 kind=ReturnUnit \n";
+    let neg_bad_const: @[u8] =
+        "terminal selected_machine=timer_entry entry=Some(Machine(MachineId(1)))\nmachine id=machine:1 result=unit services=[service:0:toolchain::PortIo]\nparameter p0 multiplicity=Linear type=InterruptAcknowledgement\noperation op0 kind=CallUnit callee=machine:2 transfers=[claim:1->argument:0]\nterminator t0 kind=ReturnUnit \nmachine id=machine:2 result=unit services=[service:0:toolchain::PortIo]\nparameter p0 multiplicity=Linear type=InterruptAcknowledgement\noperation op0 kind=CallUnit callee=machine:3 transfers=[claim:1->argument:0]\nterminator t0 kind=ReturnUnit \nmachine id=machine:3 result=unit services=[service:0:toolchain::PortIo]\nparameter p0 multiplicity=Linear type=InterruptAcknowledgement\noperation op0 kind=IntegerConstant { value: Unsigned(33) }\noperation op1 kind=IntegerConstant { value: Unsigned(32) }\noperation op2 kind=RegisterAccess { event: PortWrite { port: 32 } }\nterminator t0 kind=ReturnUnit \n";
+    let r1: u8 = check_dump(pos, st);
+    let r2: u8 = check_dump(neg_bad_const, st);
+    transition r1 == ERR_NONE && r2 == ERR_PIC_CONST {
+        true -> ok(),
+        _ -> bad()
+    }
+    machine ok() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("PASS: check-terminal self-tests");
+        true
+    }
+    machine bad() -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("FAIL: check-terminal self-tests");
+        false
+    }
+}
+
+machine report_err(err: u8) -> bool
+reaches |proc_auth|::StandardError {
+    transition err == ERR_MISSING_ENTRY { true -> e("error: missing selected timer entry"), _ -> e2(err) }
+    machine e(msg: @[u8]) -> bool reaches |proc_auth|::StandardError { |stderr|::ErrorConsole::write_line(msg); false }
+    machine e2(err: u8) -> bool reaches |proc_auth|::StandardError {
+        transition err == ERR_RECURSION { true -> e("error: timer closure contains recursion or repeated calls"), _ -> e3(err) }
+    }
+    machine e3(err: u8) -> bool reaches |proc_auth|::StandardError {
+        transition err == ERR_MISSING_MACHINE { true -> e("error: missing machine in timer closure"), _ -> e4(err) }
+    }
+    machine e4(err: u8) -> bool reaches |proc_auth|::StandardError {
+        transition err == ERR_SERVICE_RESULT { true -> e("error: timer handler gained another service or result"), _ -> e5(err) }
+    }
+    machine e5(err: u8) -> bool reaches |proc_auth|::StandardError {
+        transition err == ERR_LINEAR_PARAM { true -> e("error: acknowledgement must remain linear"), _ -> e6(err) }
+    }
+    machine e6(err: u8) -> bool reaches |proc_auth|::StandardError {
+        transition err == ERR_PARAM_TYPE { true -> e("error: unexpected handler argument"), _ -> e7(err) }
+    }
+    machine e7(err: u8) -> bool reaches |proc_auth|::StandardError {
+        transition err == ERR_TRANSFER { true -> e("error: call lost the acknowledgement"), _ -> e8(err) }
+    }
+    machine e8(err: u8) -> bool reaches |proc_auth|::StandardError {
+        transition err == ERR_UNEXPECTED_OP { true -> e("error: unexpected handler work"), _ -> e9(err) }
+    }
+    machine e9(err: u8) -> bool reaches |proc_auth|::StandardError {
+        transition err == ERR_CONTROL_FLOW { true -> e("error: unexpected handler control flow"), _ -> e10(err) }
+    }
+    machine e10(err: u8) -> bool reaches |proc_auth|::StandardError {
+        transition err == ERR_CLOSURE_SIZE { true -> e("error: expected caller, timer handler, and PIC completion"), _ -> e11(err) }
+    }
+    machine e11(err: u8) -> bool reaches |proc_auth|::StandardError {
+        transition err == ERR_PIC_CONST { true -> e("error: PIC command must be port 0x20, value 0x20"), _ -> e("error: expected exactly one PIC port write") }
+    }
+}
+
+public machine main()
+blocks?
+terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |proc_exit|::ProcessExit
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable arg: Token;
+    let has_arg: bool = read_first_arg(@mutable arg);
+    mutable st: State;
+    let alen: u64 = arg.len;
+    let ok: bool = match has_arg && alen <= TOK_CAP {
+        true -> blocks? dispatch(@arg.bytes[0..alen], @mutable st),
+        _ -> usage()
+    };
+    let code: i32 = match ok { true -> 0, _ -> 1 };
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine usage() -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: check-terminal [--self-test | <terminal.txt>]");
+        false
+    }
+
+    machine dispatch(arg_s: @[u8], st: @mutable State) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition bytes_eq(arg_s, "--self-test") {
+            true -> run_self_tests(st),
+            _ -> blocks? run_file(arg_s, st)
+        }
+    }
+
+    machine run_file(arg_s: @[u8], st: @mutable State) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable gp: Token;
+        let gok: bool = make_guest_path(arg_s, @mutable gp);
+        let glen: u64 = gp.len;
+        transition gok && glen <= TOK_CAP {
+            true -> blocks? read_and_check(@gp.bytes[0..glen], st),
+            _ -> fail_io()
+        }
+    }
+
+    machine fail_io() -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("error: failed to read terminal dump");
+        false
+    }
+
+    machine read_and_check(gp: @[u8], st: @mutable State) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable fbuf: [u8; 524288];
+        let rr: ReadRes = blocks? read_file_all(gp, @mutable fbuf);
+        transition rr.ok && rr.len <= FILE_CAP {
+            true -> finish(check_dump(@fbuf[0..rr.len], st)),
+            _ -> fail_io()
+        }
+    }
+
+    machine finish(err: u8) -> bool
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
+        transition err == ERR_NONE {
+            true -> pass(),
+            _ -> report_err(err)
+        }
+    }
+
+    machine pass() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("Timer closure transfers one linear acknowledgement and writes one PIC EOI");
+        true
+    }
+}
