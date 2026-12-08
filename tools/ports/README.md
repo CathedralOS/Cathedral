@@ -38,8 +38,8 @@ The header fixture exercises Cathedral's `EfiTableHeader` mapping (with renamed 
 Use type/member names like `EfiTableHeader.crc32.offset`, sorted JSON keys, and a trailing newline. Always specify endianness and pointer width; never compare mismatched targets.
 
 ```sh
-python3 tools/ports/vectors.py tools/ports/fixtures/uefi-header.vectors.json
-python3 tools/ports/vectors.py expected.json --observed omega-observed.json
+omega run --psi-work-budget 100000000 --run-directories-readonly tools/ports/fixtures::/in tools/ports/vectors/build.omg -- /in/uefi-header.vectors.json
+omega run --psi-work-budget 100000000 --run-directories-readonly .::/in tools/ports/vectors/build.omg -- /in/expected.json --observed /in/omega-observed.json
 ```
 
 The first command validates expectations and prints **Omega comparison NOT RUN**. The second requires identical target, names, kinds, and values; observed files must set provenance `omega-inspection` with full `compiler_revision` SHA and `artifact_sha256` from real compiler inspection (never copy expectations into observed output).
