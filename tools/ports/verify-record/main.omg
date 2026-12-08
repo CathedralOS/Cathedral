@@ -1169,6 +1169,300 @@ terminates? {
     }
 }
 
+machine count_substr(hay: @[u8], needle: @[u8]) -> u64
+reaches none
+terminates? {
+    transition needle.length == 0 || needle.length > hay.length {
+        true -> 0,
+        _ -> walk(hay, needle, 0, hay.length - needle.length, 0)
+    }
+    machine walk(hay: @[u8], needle: @[u8], i: u64, lim: u64, acc: u64) -> u64
+    requires needle.length > 0 && needle.length <= hay.length && lim == hay.length - needle.length
+    terminates? {
+        transition i <= lim {
+            true -> chk(hay, needle, i, lim, acc),
+            _ -> acc
+        }
+    }
+    machine chk(hay: @[u8], needle: @[u8], i: u64, lim: u64, acc: u64) -> u64
+    requires needle.length > 0 && needle.length <= hay.length && lim == hay.length - needle.length && i <= lim
+    terminates? {
+        let hit: bool = slice_eq(@hay[i..i + needle.length], needle);
+        let nacc: u64 = match hit && acc < 1000000 { true -> acc + 1, _ -> acc };
+        transition hit {
+            true -> walk(hay, needle, i + needle.length, lim, nacc),
+            _ -> walk(hay, needle, i + 1, lim, nacc)
+        }
+    }
+}
+
+machine count_json_array_objs(buf: @[u8], key: @[u8]) -> i64
+reaches none
+terminates? {
+    let after: u64 = find_json_key(buf, key);
+    transition after < buf.length {
+        true -> open_arr(buf, skip_ws(buf, after)),
+        _ -> -1
+    }
+    machine open_arr(buf: @[u8], pos: u64) -> i64
+    requires pos <= buf.length
+    terminates? {
+        transition pos < buf.length && buf[pos] == 91 {
+            true -> scan(buf, pos + 1, 1, 0, false, false),
+            _ -> -1
+        }
+    }
+    machine scan(buf: @[u8], i: u64, depth: u64, count: u64, in_str: bool, esc: bool) -> i64
+    requires i <= buf.length && depth >= 1 && depth <= 64 && count <= 10000
+    terminates? {
+        transition i < buf.length {
+            true -> step(buf, i, depth, count, in_str, esc),
+            _ -> -1
+        }
+    }
+    machine step(buf: @[u8], i: u64, depth: u64, count: u64, in_str: bool, esc: bool) -> i64
+    requires i < buf.length && depth >= 1 && depth <= 64 && count <= 10000
+    terminates? {
+        let c: u8 = buf[i];
+        transition in_str {
+            true -> step_str(buf, i, depth, count, esc, c),
+            _ -> step_code(buf, i, depth, count, c)
+        }
+    }
+    machine step_str(buf: @[u8], i: u64, depth: u64, count: u64, esc: bool, c: u8) -> i64
+    requires i < buf.length && depth >= 1 && depth <= 64 && count <= 10000
+    terminates? {
+        transition esc {
+            true -> scan(buf, i + 1, depth, count, true, false),
+            _ -> match c == 92 {
+                true -> scan(buf, i + 1, depth, count, true, true),
+                _ -> match c == 34 {
+                    true -> scan(buf, i + 1, depth, count, false, false),
+                    _ -> scan(buf, i + 1, depth, count, true, false)
+                }
+            }
+        }
+    }
+    machine step_code(buf: @[u8], i: u64, depth: u64, count: u64, c: u8) -> i64
+    requires i < buf.length && depth >= 1 && depth <= 64 && count <= 10000
+    terminates? {
+        transition c == 34 {
+            true -> scan(buf, i + 1, depth, count, true, false),
+            _ -> step_braces(buf, i, depth, count, c)
+        }
+    }
+    machine step_braces(buf: @[u8], i: u64, depth: u64, count: u64, c: u8) -> i64
+    requires i < buf.length && depth >= 1 && depth <= 64 && count <= 10000
+    terminates? {
+        transition c == 123 {
+            true -> open_brace(buf, i, depth, count),
+            _ -> check_open_sq(buf, i, depth, count, c)
+        }
+    }
+    machine open_brace(buf: @[u8], i: u64, depth: u64, count: u64) -> i64
+    requires i < buf.length && depth >= 1 && depth <= 64 && count <= 10000
+    terminates? {
+        let ncnt: u64 = match depth == 1 && count < 10000 { true -> count + 1, _ -> count };
+        transition depth < 64 {
+            true -> scan(buf, i + 1, depth + 1, ncnt, false, false),
+            _ -> -1
+        }
+    }
+    machine check_open_sq(buf: @[u8], i: u64, depth: u64, count: u64, c: u8) -> i64
+    requires i < buf.length && depth >= 1 && depth <= 64 && count <= 10000
+    terminates? {
+        transition c == 91 {
+            true -> match depth < 64 {
+                true -> scan(buf, i + 1, depth + 1, count, false, false),
+                _ -> -1
+            },
+            _ -> check_close(buf, i, depth, count, c)
+        }
+    }
+    machine check_close(buf: @[u8], i: u64, depth: u64, count: u64, c: u8) -> i64
+    requires i < buf.length && depth >= 1 && depth <= 64 && count <= 10000
+    terminates? {
+        transition c == 125 || c == 93 {
+            true -> match depth == 1 {
+                true -> match c == 93 { true -> (count as i64), _ -> -1 },
+                _ -> scan(buf, i + 1, depth - 1, count, false, false)
+            },
+            _ -> scan(buf, i + 1, depth, count, false, false)
+        }
+    }
+}
+
+machine verify_acpi_byte_comparison(sc: @mutable VerifyScratch, root: @[u8]) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let ok1: bool = blocks? check_main_rec(sc, root);
+    let ok2: bool = match ok1 { true -> blocks? check_const_rec(sc, root), _ -> false };
+    let ok3: bool = match ok2 { true -> blocks? check_ref_rec(sc, root), _ -> false };
+    transition ok3 {
+        true -> pass(),
+        _ -> 1
+    }
+
+    machine pass() -> i32 reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("PASS retained81checked pairs,4const pairs,62public Rust calls and source hashes");
+        0
+    }
+
+    machine load_rec(sc: @mutable VerifyScratch, root: @[u8], rel: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let plen: u64 = join_path(@mutable sc.path_buf, root, rel);
+        transition plen > 0 && plen <= PATH_CAP {
+            true -> blocks? do_rd(sc, plen, rel),
+            _ -> fail_m("path too long: ", rel)
+        }
+    }
+
+    machine do_rd(sc: @mutable VerifyScratch, plen: u64, rel: @[u8]) -> bool
+    requires plen <= PATH_CAP
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let n: i64 = blocks? read_json_file(@sc.path_buf[0..plen], @mutable sc.json);
+        transition n > 0 && (n as u64) <= JSON_CAP {
+            true -> set_len(sc, n as u64),
+            _ -> fail_m("failed to read record: ", rel)
+        }
+    }
+
+    machine set_len(sc: @mutable VerifyScratch, ln: u64) -> bool {
+        sc.json_len = ln;
+        true
+    }
+
+    machine fail_m(prefix: @[u8], detail: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write(prefix);
+        |stderr|::ErrorConsole::write_line(detail);
+        false
+    }
+
+    machine check_main_rec(sc: @mutable VerifyScratch, root: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok_rd: bool = blocks? load_rec(sc, root, "tools/ports/acpi/interpreter/byte-comparison/verification.json");
+        transition ok_rd {
+            true -> blocks? chk_main_body(sc, root),
+            _ -> false
+        }
+    }
+
+    machine chk_main_body(sc: @mutable VerifyScratch, root: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let hcnt: i64 = blocks? verify_sha_map(sc, root, "source_sha256");
+        let jlen: u64 = match sc.json_len <= JSON_CAP { true -> sc.json_len, _ -> JSON_CAP };
+        let sc_v: JsonVal = find_json_u64(@sc.json[0..jlen], "scenario_count");
+        let cc_v: JsonVal = find_json_u64(@sc.json[0..jlen], "control_count");
+        let out_after: u64 = find_json_key(@sc.json[0..jlen], "output");
+        let out_sp: StrSpan = match out_after < jlen {
+            true -> read_json_string(@sc.json[0..jlen], skip_ws(@sc.json[0..jlen], out_after)),
+            _ -> StrSpan { ok: false, start: 0, end: 0, next: 0 }
+        };
+        let pass_cnt: u64 = match out_sp.ok && out_sp.start <= out_sp.end && out_sp.end <= jlen {
+            true -> count_substr(@sc.json[out_sp.start..out_sp.end], "PASS Suite::"),
+            _ -> 0
+        };
+        transition hcnt > 0 && sc_v.found && sc_v.value == 81 && cc_v.found && cc_v.value == 81 && pass_cnt == 162 {
+            true -> true,
+            _ -> fail_m("verification.json check failed", "")
+        }
+    }
+
+    machine check_const_rec(sc: @mutable VerifyScratch, root: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok_rd: bool = blocks? load_rec(sc, root, "tools/ports/acpi/interpreter/byte-comparison/const-verification.json");
+        transition ok_rd {
+            true -> blocks? chk_const_body(sc, root),
+            _ -> false
+        }
+    }
+
+    machine chk_const_body(sc: @mutable VerifyScratch, root: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let hcnt: i64 = blocks? verify_sha_map(sc, root, "source_sha256");
+        let jlen: u64 = match sc.json_len <= JSON_CAP { true -> sc.json_len, _ -> JSON_CAP };
+        let runs: i64 = count_json_array_objs(@sc.json[0..jlen], "runs");
+        transition hcnt > 0 && runs == 8 {
+            true -> true,
+            _ -> fail_m("const-verification.json check failed", "")
+        }
+    }
+
+    machine check_ref_rec(sc: @mutable VerifyScratch, root: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok_rd: bool = blocks? load_rec(sc, root, "tools/ports/acpi/interpreter/byte-comparison/reference-verification.json");
+        transition ok_rd {
+            true -> blocks? chk_ref_body(sc, root),
+            _ -> false
+        }
+    }
+
+    machine chk_ref_body(sc: @mutable VerifyScratch, root: @[u8]) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let hcnt: i64 = blocks? verify_sha_map(sc, root, "source_sha256");
+        let jlen: u64 = match sc.json_len <= JSON_CAP { true -> sc.json_len, _ -> JSON_CAP };
+        let calls: JsonVal = find_json_u64(@sc.json[0..jlen], "actual_public_calls");
+        transition hcnt > 0 && calls.found && calls.value == 62 {
+            true -> true,
+            _ -> fail_m("reference-verification.json check failed", "")
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Self-test (NIST SHA-256 vectors + multi-block + JSON extractor)
 // ---------------------------------------------------------------------------
@@ -1202,11 +1496,13 @@ terminates? {
         "abd",
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
-    let sample_json: @[u8] = "{\"omega_fixtures\": 55, \"body_controls\": 9}";
+    let sample_json: @[u8] = "{\"omega_fixtures\": 55, \"body_controls\": 9, \"runs\": [{\"a\": 1}, {\"b\": \"}\"}, {\"c\": [1,2]}]}";
     let fv: JsonVal = find_json_u64(sample_json, "omega_fixtures");
     let cv: JsonVal = find_json_u64(sample_json, "body_controls");
     let mv: JsonVal = find_json_u64(sample_json, "missing_key");
-    let ok_json: bool = fv.found && fv.value == 55 && cv.found && cv.value == 9 && !mv.found;
+    let ok_json: bool = fv.found && fv.value == 55 && cv.found && cv.value == 9 && !mv.found
+        && count_json_array_objs(sample_json, "runs") == 3
+        && count_substr("PASS Suite::a PASS Suite::b", "PASS Suite::") == 2;
     transition ok_empty && ok_abc && ok_two_block && ok_neg && ok_json {
         true -> pass(),
         _ -> fail()
@@ -1326,7 +1622,7 @@ terminates? {
     terminates? {
         transition args.count == 2 {
             true -> blocks? dispatch_one(args.items[1], sc),
-            _ -> blocks? check_generic(args, sc)
+            _ -> blocks? check_two(args, sc)
         }
     }
     machine dispatch_one(tok: Token, sc: @mutable VerifyScratch) -> i32
@@ -1358,6 +1654,37 @@ terminates? {
                 sc, ".", "tools/ports/x86_64-encrypted-translation/verification.json", 55, 9,
                 "Verified tested encrypted translation source/fixture hashes;330 observations,55 fixtures,9 controls."
             ),
+            slice_eq(arg, "acpi-byte-comparison") -> blocks? verify_acpi_byte_comparison(sc, "."),
+            _ -> usage()
+        }
+    }
+    machine check_two(args: @ArgList, sc: @mutable VerifyScratch) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition args.count == 3 {
+            true -> blocks? dispatch_two(args.items[1], args.items[2], sc),
+            _ -> blocks? check_generic(args, sc)
+        }
+    }
+    machine dispatch_two(t1: Token, t2: Token, sc: @mutable VerifyScratch) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let l1: u64 = match t1.len <= TOK_CAP { true -> t1.len, _ -> TOK_CAP };
+        let l2: u64 = match t2.len <= TOK_CAP { true -> t2.len, _ -> TOK_CAP };
+        transition slice_eq(@t1.bytes[0..l1], "acpi-byte-comparison") {
+            true -> blocks? verify_acpi_byte_comparison(sc, @t2.bytes[0..l2]),
             _ -> usage()
         }
     }
@@ -1401,7 +1728,7 @@ terminates? {
     machine usage() -> i32
     reaches |proc_auth|::StandardError {
         |stderr|::ErrorConsole::write_line(
-            "usage: verify_record (--self-test | <profile> | <root> <record.json> <fixtures> <controls>)"
+            "usage: verify_record (--self-test | <profile> | acpi-byte-comparison [<root>] | <root> <record.json> <fixtures> <controls>)"
         );
         2
     }
