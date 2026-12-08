@@ -9,7 +9,7 @@ From the Cathedral root:
 ```sh
 python3 tools/ports/inventory.py check --checkout reference_code/rust-osdev/uefi-rs source/contracts/uefi/raw/network-inventory.json
 python3 tools/ports/uefi-network/measure.py
-python3 tools/ports/uefi-network/check_transcription.py
+omega run --psi-work-budget 1000000000 --run-directories-readonly .::/repo tools/ports/uefi-transcription/build.omg -- network --root /repo
 python3 tools/ports/uefi-network/check.py --omega ../Omega/target/release/omega
 ../Omega/target/release/omega --check tools/ports/uefi-network/layouts.omg
 ```
@@ -26,9 +26,10 @@ then compiles an assertion for every numeric value/GUID byte under
 local-path dependency ensures the correct source; the probe checks the git pin
 before compilation. Measurements are upstream evidence, not Omega output.
 
-`check_transcription.py` checks every raw field/order/type, retained union/tail
-mapping, scalar/GUID constant, C-profile geometry and authored plan against the
-independent vectors. It does not infer Omega's native layout.
+`tools/ports/uefi-transcription/build.omg` (`network` mode) checks every raw
+field/order/type, retained union/tail mapping, scalar/GUID constant, C-profile
+geometry and authored plan against the independent vectors. It does not infer
+Omega's native layout.
 
 `check.py` executes the actual Omega helper/test bodies through constant
 semantic evaluation. The positive fixture requires the evaluated result to be
@@ -59,7 +60,7 @@ python3 tools/ports/uefi-network/generate.py
 python3 tools/ports/uefi-network/measure.py --write
 python3 tools/ports/uefi-network/generate_layouts.py
 python3 tools/ports/uefi-network/map_inventory.py
-python3 tools/ports/uefi-network/check_transcription.py
+omega run --psi-work-budget 1000000000 --run-directories-readonly .::/repo tools/ports/uefi-transcription/build.omg -- network --root /repo
 ```
 
 `generate.py` is a restricted lexical extractor for this pin, not a general

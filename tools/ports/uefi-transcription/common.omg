@@ -1,0 +1,2358 @@
+// Shared primitives for pure-Omega UEFI transcription checking:
+// file buffer loading, string pool, FNV-1a vector table, JSON scanning,
+// GUID hex encoding, Omega `public data` / `public const` / `FixedLayout`
+// parsing, and iterative C/packed/union geometry verification.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+public const BUF_CAP: u64 = 147456;
+public const POOL_CAP: u64 = 65536;
+public const MAX_VECS: u64 = 1536;
+public const VHT_CAP: u64 = 2048;
+public const VHT_MASK: u64 = 2047;
+public const MAX_RECS: u64 = 256;
+public const MAX_FIELDS: u64 = 512;
+public const PATH_CAP: u64 = 512;
+public const KEY_CAP: u64 = 160;
+
+public data FileBuf {
+    bytes: [u8; 147456];
+    len: u64;
+}
+
+public data StrPool {
+    bytes: [u8; 65536];
+    len: u64;
+    overflow: bool;
+}
+
+public data Span [copy] {
+    start: u64;
+    len: u64;
+}
+
+public data VecEntry {
+    ks: u64;
+    ke: u64;
+    is_bytes: bool;
+    int_val: u64;
+    vs: u64;
+    ve: u64;
+}
+
+public data VecTable {
+    raw: FileBuf;
+    entries: [VecEntry; 1536];
+    count: u64;
+    ht: [u64; 2048];
+}
+
+public data FieldInfo {
+    name: Span;
+    typ: Span;
+    orig: Span; // original Rust field name (same as name for console)
+}
+
+public data RecInfo {
+    module: Span;
+    name: Span;
+    field_start: u64;
+    field_count: u64;
+    packed: bool;
+    is_union: bool;
+    union_storage: bool;
+    in_schema: bool;
+    plan_checked: bool;
+    resolved: bool;
+    size: u64;
+    align: u64;
+    pre_pad_pos: u64;
+}
+
+public data RecTable {
+    pool: StrPool;
+    recs: [RecInfo; 256];
+    rec_count: u64;
+    fields: [FieldInfo; 512];
+    field_count: u64;
+}
+
+public data KeyBuf {
+    bytes: [u8; 160];
+    len: u64;
+}
+
+public data PathBuf {
+    bytes: [u8; 512];
+    len: u64;
+    overflow: bool;
+}
+
+public data LitRes {
+    ok: bool;
+    next: u64;
+}
+
+public data NumRes {
+    ok: bool;
+    value: u64;
+    next: u64;
+}
+
+public data SpanRes {
+    ok: bool;
+    start: u64;
+    end: u64;
+    next: u64;
+}
+
+public data PosRes {
+    ok: bool;
+    next: u64;
+}
+
+public data GeomRes {
+    ok: bool;
+    size: u64;
+    align: u64;
+}
+
+public data GuidHex {
+    ok: bool;
+    bytes: [u8; 32];
+}
+
+data EvalRes {
+    status: u8; // 0 = deferred, 1 = ok, 2 = mismatch error
+    size: u64;
+    align: u64;
+    pre_pad: u64;
+}
+
+// ---------- Basic helpers ----------
+
+public machine clamp_u64(v: u64, lim: u64) -> u64
+ensures result <= v && result <= lim
+reaches none {
+    transition v <= lim { true -> v, false -> lim }
+}
+
+public machine sat_add_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a <= 18446744073709551615 - b {
+        true -> (a + b),
+        false -> 18446744073709551615
+    }
+}
+
+public machine is_ws(b: u8) -> bool reaches none {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+public machine is_word_byte(b: u8) -> bool reaches none {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+public machine slices_eq(a: @[u8], b: @[u8]) -> bool reaches none terminates? {
+    transition a.length == b.length {
+        true -> step(a, b, 0),
+        false -> false
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i <= a.length
+    terminates? {
+        transition i < a.length {
+            true -> match a[i] == b[i] {
+                true -> step(a, b, i + 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine consume_lit(s: @[u8], pos: u64, lit: @[u8]) -> LitRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    transition lit.length <= s.length - pos {
+        true -> step(s, pos, lit, 0),
+        false -> LitRes { ok: false, next: pos }
+    }
+    machine step(s: @[u8], pos: u64, lit: @[u8], i: u64) -> LitRes
+    requires pos <= s.length && lit.length <= s.length - pos && i <= lit.length
+    ensures result.next >= pos && result.next <= s.length
+    terminates? {
+        transition i < lit.length {
+            true -> match s[pos + i] == lit[i] {
+                true -> step(s, pos, lit, i + 1),
+                false -> LitRes { ok: false, next: pos }
+            },
+            false -> LitRes { ok: true, next: pos + lit.length }
+        }
+    }
+}
+
+public machine contains_lit(hay: @[u8], needle: @[u8]) -> bool reaches none terminates? {
+    transition needle.length == 0 {
+        true -> true,
+        false -> scan(hay, 0, needle)
+    }
+    machine scan(s: @[u8], pos: u64, nd: @[u8]) -> bool
+    requires pos <= s.length && nd.length > 0
+    terminates? {
+        transition pos < s.length && nd.length <= s.length - pos {
+            true -> try_at(s, pos, nd),
+            false -> false
+        }
+    }
+    machine try_at(s: @[u8], pos: u64, nd: @[u8]) -> bool
+    requires pos < s.length && nd.length <= s.length - pos && nd.length > 0
+    terminates? {
+        let r: LitRes = consume_lit(s, pos, nd);
+        transition r.ok {
+            true -> true,
+            false -> scan(s, pos + 1, nd)
+        }
+    }
+}
+
+public machine skip_ws(s: @[u8], pos: u64) -> u64
+requires pos <= s.length
+ensures result >= pos && result <= s.length
+reaches none terminates? {
+    transition pos < s.length {
+        true -> match is_ws(s[pos]) {
+            true -> skip_ws(s, pos + 1),
+            false -> pos
+        },
+        false -> pos
+    }
+}
+
+public machine parse_u64_at(s: @[u8], pos: u64) -> NumRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    step(s, pos, pos, 0, false)
+    machine step(s: @[u8], orig: u64, p: u64, acc: u64, any: bool) -> NumRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> digit(s, orig, p, acc, any, s[p]),
+            false -> NumRes { ok: any, value: acc, next: p }
+        }
+    }
+    machine digit(s: @[u8], orig: u64, p: u64, acc: u64, any: bool, b: u8) -> NumRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b >= 48 && b <= 57 {
+            true -> mul10(s, orig, p, acc, (b - 48) as u64),
+            false -> NumRes { ok: any, value: acc, next: p }
+        }
+    }
+    machine mul10(s: @[u8], orig: u64, p: u64, acc: u64, d: u64) -> NumRes
+    requires orig <= p && p < s.length && d <= 9
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition acc <= 1844674407370955161 {
+            true -> add_d(s, orig, p, acc * 10, d),
+            false -> NumRes { ok: false, value: 0, next: orig }
+        }
+    }
+    machine add_d(s: @[u8], orig: u64, p: u64, sc: u64, d: u64) -> NumRes
+    requires orig <= p && p < s.length && d <= 9
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition sc <= 18446744073709551615 - d {
+            true -> step(s, orig, p + 1, sc + d, true),
+            false -> NumRes { ok: false, value: 0, next: orig }
+        }
+    }
+}
+
+public machine parse_hex_at(s: @[u8], pos: u64) -> NumRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    step(s, pos, pos, 0, false)
+    machine hex_v(b: u8) -> u64 {
+        transition b >= 48 && b <= 57 {
+            true -> ((b - 48) as u64),
+            false -> match b >= 97 && b <= 102 {
+                true -> ((b - 87) as u64),
+                false -> 16
+            }
+        }
+    }
+    machine step(s: @[u8], orig: u64, p: u64, acc: u64, any: bool) -> NumRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> digit(s, orig, p, acc, any, hex_v(s[p])),
+            false -> NumRes { ok: any, value: acc, next: p }
+        }
+    }
+    machine digit(s: @[u8], orig: u64, p: u64, acc: u64, any: bool, d: u64) -> NumRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition d < 16 {
+            true -> shift_in(s, orig, p, acc, d),
+            false -> NumRes { ok: any, value: acc, next: p }
+        }
+    }
+    machine shift_in(s: @[u8], orig: u64, p: u64, acc: u64, d: u64) -> NumRes
+    requires orig <= p && p < s.length && d < 16
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition acc <= 1152921504606846975 {
+            true -> step(s, orig, p + 1, (acc << 4) | d, true),
+            false -> NumRes { ok: false, value: 0, next: orig }
+        }
+    }
+}
+
+public machine parse_word_at(s: @[u8], pos: u64) -> SpanRes
+requires pos <= s.length
+ensures result.start == pos && result.end >= pos && result.end <= s.length && result.next == result.end
+reaches none terminates? {
+    step(s, pos, pos)
+    machine step(s: @[u8], orig: u64, p: u64) -> SpanRes
+    requires orig <= p && p <= s.length
+    ensures result.start == orig && result.end >= orig && result.end <= s.length && result.next == result.end
+    terminates? {
+        transition p < s.length {
+            true -> match is_word_byte(s[p]) {
+                true -> step(s, orig, p + 1),
+                false -> SpanRes { ok: p > orig, start: orig, end: p, next: p }
+            },
+            false -> SpanRes { ok: p > orig, start: orig, end: p, next: p }
+        }
+    }
+}
+
+public machine fmt_u64(v: u64, out: @mutable [u8]) -> u64
+requires out.length >= 24
+ensures result <= 24
+reaches none terminates? {
+    transition v == 0 {
+        true -> zero(out),
+        false -> rev(v, out)
+    }
+    machine zero(out: @mutable [u8]) -> u64
+    requires out.length >= 24
+    ensures result <= 24 {
+        out[0] = 48;
+        1
+    }
+    machine rev(val: u64, out: @mutable [u8]) -> u64
+    requires out.length >= 24
+    ensures result <= 24
+    terminates? {
+        mutable tmp: [u8; 24];
+        let cnt: u64 = digits(val, @mutable tmp[..], 0);
+        copy_rev(@tmp[..], out, cnt, 0);
+        cnt
+    }
+    machine digits(val: u64, tmp: @mutable [u8], i: u64) -> u64
+    requires tmp.length >= 24 && i <= 24
+    ensures result <= 24
+    terminates? {
+        transition val > 0 && i < 24 {
+            true -> step_d(val, tmp, i),
+            false -> i
+        }
+    }
+    machine step_d(val: u64, tmp: @mutable [u8], i: u64) -> u64
+    requires tmp.length >= 24 && i < 24
+    ensures result <= 24
+    terminates? {
+        tmp[i] = (48 + (val % 10)) as u8;
+        digits(val / 10, tmp, i + 1)
+    }
+    machine copy_rev(tmp: @[u8], out: @mutable [u8], cnt: u64, i: u64)
+    requires tmp.length >= 24 && out.length >= 24 && cnt <= 24 && i <= cnt
+    terminates? {
+        transition i < cnt {
+            true -> step_c(tmp, out, cnt, i),
+            false -> done()
+        }
+    }
+    machine step_c(tmp: @[u8], out: @mutable [u8], cnt: u64, i: u64)
+    requires tmp.length >= 24 && out.length >= 24 && cnt <= 24 && i < cnt
+    terminates? {
+        out[i] = tmp[cnt - 1 - i];
+        copy_rev(tmp, out, cnt, i + 1);
+    }
+    machine done() {}
+}
+
+public machine write_u64_stdout(v: u64)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    mutable buf: [u8; 24];
+    let n: u64 = clamp_u64(fmt_u64(v, @mutable buf[..]), 24);
+    |console|::Console::write(@buf[0..n]);
+}
+
+public machine fail_stderr(msg: @[u8]) -> bool
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write("uefi-transcription: ");
+    |stderr|::ErrorConsole::write(msg);
+    |stderr|::ErrorConsole::write("\n");
+    false
+}
+
+public machine fail_stderr2(msg: @[u8], detail: @[u8]) -> bool
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write("uefi-transcription: ");
+    |stderr|::ErrorConsole::write(msg);
+    |stderr|::ErrorConsole::write(": ");
+    |stderr|::ErrorConsole::write(detail);
+    |stderr|::ErrorConsole::write("\n");
+    false
+}
+
+// ---------- Path & Key builders ----------
+
+public machine pb_reset(p: @mutable PathBuf) reaches none {
+    p.len = 0;
+    p.overflow = false;
+}
+
+public machine pb_push(p: @mutable PathBuf, s: @[u8]) reaches none terminates? {
+    step(p, s, 0);
+    machine step(p: @mutable PathBuf, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> one(p, s, i),
+            false -> done()
+        }
+    }
+    machine one(p: @mutable PathBuf, s: @[u8], i: u64)
+    requires i < s.length
+    terminates? {
+        let cur: u64 = p.len;
+        transition cur < PATH_CAP {
+            true -> store(p, cur, s, i),
+            false -> ov(p)
+        }
+    }
+    machine store(p: @mutable PathBuf, cur: u64, s: @[u8], i: u64)
+    requires cur < PATH_CAP && i < s.length
+    terminates? {
+        p.bytes[cur] = s[i];
+        p.len = cur + 1;
+        step(p, s, i + 1);
+    }
+    machine ov(p: @mutable PathBuf) { p.overflow = true; }
+    machine done() {}
+}
+
+public machine join_path(out: @mutable PathBuf, root: @[u8], rel: @[u8]) -> bool reaches none terminates? {
+    pb_reset(out);
+    transition root.length == 0 {
+        true -> only(out, rel),
+        false -> joined(out, root, rel)
+    }
+    machine only(out: @mutable PathBuf, rel: @[u8]) -> bool terminates? {
+        pb_push(out, rel);
+        !out.overflow
+    }
+    machine joined(out: @mutable PathBuf, root: @[u8], rel: @[u8]) -> bool
+    requires root.length > 0
+    terminates? {
+        pb_push(out, root);
+        let last: u8 = root[root.length - 1];
+        transition last != 47 && last != 92 {
+            true -> with_sep(out, rel),
+            false -> only(out, rel)
+        }
+    }
+    machine with_sep(out: @mutable PathBuf, rel: @[u8]) -> bool terminates? {
+        pb_push(out, "/");
+        pb_push(out, rel);
+        !out.overflow
+    }
+}
+
+public machine kb_reset(k: @mutable KeyBuf) reaches none { k.len = 0; }
+
+public machine kb_push(k: @mutable KeyBuf, s: @[u8]) reaches none terminates? {
+    step(k, s, 0);
+    machine step(k: @mutable KeyBuf, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> one(k, s, i),
+            false -> done()
+        }
+    }
+    machine one(k: @mutable KeyBuf, s: @[u8], i: u64)
+    requires i < s.length
+    terminates? {
+        let cur: u64 = k.len;
+        transition cur < KEY_CAP {
+            true -> store(k, cur, s, i),
+            false -> done()
+        }
+    }
+    machine store(k: @mutable KeyBuf, cur: u64, s: @[u8], i: u64)
+    requires cur < KEY_CAP && i < s.length
+    terminates? {
+        k.bytes[cur] = s[i];
+        k.len = cur + 1;
+        step(k, s, i + 1);
+    }
+    machine done() {}
+}
+
+// ---------- String pool ----------
+
+public machine pool_reset(p: @mutable StrPool) reaches none {
+    p.len = 0;
+    p.overflow = false;
+}
+
+public machine pool_intern(p: @mutable StrPool, s: @[u8]) -> Span reaches none terminates? {
+    let start: u64 = p.len;
+    transition start <= POOL_CAP && s.length <= POOL_CAP - start {
+        true -> copy_all(p, start, s, 0),
+        false -> ov(p)
+    }
+    machine copy_all(p: @mutable StrPool, start: u64, s: @[u8], i: u64) -> Span
+    requires start <= POOL_CAP && s.length <= POOL_CAP - start && i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> one(p, start, s, i),
+            false -> finish(p, start, s.length)
+        }
+    }
+    machine one(p: @mutable StrPool, start: u64, s: @[u8], i: u64) -> Span
+    requires start <= POOL_CAP && s.length <= POOL_CAP - start && i < s.length
+    terminates? {
+        p.bytes[start + i] = s[i];
+        copy_all(p, start, s, i + 1)
+    }
+    machine finish(p: @mutable StrPool, start: u64, ln: u64) -> Span
+    requires start <= POOL_CAP && ln <= POOL_CAP - start {
+        p.len = start + ln;
+        Span { start: start, len: ln }
+    }
+    machine ov(p: @mutable StrPool) -> Span {
+        p.overflow = true;
+        Span { start: 0, len: 0 }
+    }
+}
+
+public machine pool_eq(p: @StrPool, sp: @Span, target: @[u8]) -> bool reaches none terminates? {
+    let st: u64 = clamp_u64(sp.start, POOL_CAP);
+    let ln: u64 = clamp_u64(sp.len, POOL_CAP - st);
+    slices_eq(@p.bytes[st..st + ln], target)
+}
+
+public machine pool_spans_eq(p: @StrPool, a: @Span, b: @Span) -> bool reaches none terminates? {
+    let as_: u64 = clamp_u64(a.start, POOL_CAP);
+    let al: u64 = clamp_u64(a.len, POOL_CAP - as_);
+    let bs: u64 = clamp_u64(b.start, POOL_CAP);
+    let bl: u64 = clamp_u64(b.len, POOL_CAP - bs);
+    slices_eq(@p.bytes[as_..as_ + al], @p.bytes[bs..bs + bl])
+}
+
+public machine kb_push_span(k: @mutable KeyBuf, p: @StrPool, sp: @Span) reaches none terminates? {
+    let st: u64 = clamp_u64(sp.start, POOL_CAP);
+    let ln: u64 = clamp_u64(sp.len, POOL_CAP - st);
+    kb_push(k, @p.bytes[st..st + ln]);
+}
+
+// ---------- File loader ----------
+
+public machine read_file_buf(path: @[u8], out: @mutable FileBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardError
+terminates? {
+    out.len = 0;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, out),
+        false -> fail_stderr2("invalid path", path)
+    }
+    machine open_it(path: @[u8], out: @mutable FileBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardError
+    terminates? {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> blocks? read_all(file, out, path),
+            |fs|::OpenResult::Error { .. } -> fail_stderr2("cannot open", path)
+        }
+    }
+    machine read_all(file: |fs|::File, out: @mutable FileBuf, path: @[u8]) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardError
+    terminates? {
+        let ok: bool = blocks? loop_rd(@file, out, 0);
+        _ = blocks? |fs|::Filesystem::close(file);
+        transition ok {
+            true -> true,
+            false -> fail_stderr2("read failed or file too large", path)
+        }
+    }
+    machine loop_rd(file: @|fs|::File, out: @mutable FileBuf, pos: u64) -> bool
+    requires pos <= BUF_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition pos < BUF_CAP {
+            true -> blocks? rd_chunk(file, out, pos),
+            false -> blocks? check_eof(file, out)
+        }
+    }
+    machine rd_chunk(file: @|fs|::File, out: @mutable FileBuf, pos: u64) -> bool
+    requires pos < BUF_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let rem: u64 = BUF_CAP - pos;
+        let want: u64 = match rem > 8192 { true -> 8192, false -> rem };
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..pos + want], want);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> blocks? adv(file, out, pos, count, want),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine adv(file: @|fs|::File, out: @mutable FileBuf, pos: u64, count: u64, want: u64) -> bool
+    requires pos < BUF_CAP && want <= BUF_CAP - pos
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let cn: u64 = clamp_u64(count, want);
+        transition cn == 0 {
+            true -> done_ok(out, pos),
+            false -> blocks? loop_rd(file, out, pos + cn)
+        }
+    }
+    machine check_eof(file: @|fs|::File, out: @mutable FileBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable extra: [u8; 1];
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable extra[0..1], 1);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> done_ok(out, BUF_CAP),
+                false -> false
+            },
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine done_ok(out: @mutable FileBuf, n: u64) -> bool {
+        out.len = n;
+        true
+    }
+}
+
+// ---------- JSON primitives ----------
+
+public machine parse_json_string(s: @[u8], pos: u64) -> SpanRes
+requires pos <= s.length
+ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> check_q(s, pos, p),
+        false -> SpanRes { ok: false, start: 0, end: 0, next: pos }
+    }
+    machine check_q(s: @[u8], orig: u64, p: u64) -> SpanRes
+    requires orig <= p && p < s.length
+    ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= orig && result.next <= s.length
+    terminates? {
+        transition s[p] == 34 {
+            true -> walk(s, orig, p + 1, p + 1),
+            false -> SpanRes { ok: false, start: 0, end: 0, next: orig }
+        }
+    }
+    machine walk(s: @[u8], orig: u64, start: u64, i: u64) -> SpanRes
+    requires orig <= start && start <= i && i <= s.length
+    ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= orig && result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(s, orig, start, i, s[i]),
+            false -> SpanRes { ok: false, start: 0, end: 0, next: orig }
+        }
+    }
+    machine step(s: @[u8], orig: u64, start: u64, i: u64, b: u8) -> SpanRes
+    requires orig <= start && start <= i && i < s.length
+    ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 34 {
+            true -> SpanRes { ok: true, start: start, end: i, next: i + 1 },
+            false -> check_esc(s, orig, start, i, b)
+        }
+    }
+    machine check_esc(s: @[u8], orig: u64, start: u64, i: u64, b: u8) -> SpanRes
+    requires orig <= start && start <= i && i < s.length
+    ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 92 {
+            true -> esc_skip(s, orig, start, i),
+            false -> walk(s, orig, start, i + 1)
+        }
+    }
+    machine esc_skip(s: @[u8], orig: u64, start: u64, i: u64) -> SpanRes
+    requires orig <= start && start <= i && i < s.length
+    ensures result.start <= s.length && result.end <= s.length && result.start <= result.end && result.next >= orig && result.next <= s.length
+    terminates? {
+        transition i + 1 < s.length {
+            true -> walk(s, orig, start, i + 2),
+            false -> SpanRes { ok: false, start: 0, end: 0, next: orig }
+        }
+    }
+}
+
+public machine skip_json_value(s: @[u8], pos: u64) -> PosRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(s, pos);
+    transition p < s.length {
+        true -> dispatch(s, pos, p, s[p]),
+        false -> PosRes { ok: false, next: pos }
+    }
+    machine dispatch(s: @[u8], orig: u64, p: u64, b: u8) -> PosRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 34 {
+            true -> skip_str(s, orig, p),
+            false -> check_nest(s, orig, p, b)
+        }
+    }
+    machine skip_str(s: @[u8], orig: u64, p: u64) -> PosRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let sr: SpanRes = parse_json_string(s, p);
+        PosRes { ok: sr.ok, next: sr.next }
+    }
+    machine check_nest(s: @[u8], orig: u64, p: u64, b: u8) -> PosRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 123 || b == 91 {
+            true -> skip_bal(s, orig, p + 1, 1),
+            false -> skip_prim(s, orig, p)
+        }
+    }
+    machine skip_bal(s: @[u8], orig: u64, p: u64, d: u64) -> PosRes
+    requires orig <= p && p <= s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> bal_step(s, orig, p, d, s[p]),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine bal_step(s: @[u8], orig: u64, p: u64, d: u64, b: u8) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 34 {
+            true -> bal_str(s, orig, p, d),
+            false -> bal_open(s, orig, p, d, b)
+        }
+    }
+    machine bal_str(s: @[u8], orig: u64, p: u64, d: u64) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let sr: SpanRes = parse_json_string(s, p);
+        transition sr.ok {
+            true -> skip_bal(s, orig, sr.next, d),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine bal_open(s: @[u8], orig: u64, p: u64, d: u64, b: u8) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 123 || b == 91 {
+            true -> bal_push(s, orig, p, d),
+            false -> bal_close(s, orig, p, d, b)
+        }
+    }
+    machine bal_push(s: @[u8], orig: u64, p: u64, d: u64) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition d < 1024 {
+            true -> skip_bal(s, orig, p + 1, d + 1),
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine bal_close(s: @[u8], orig: u64, p: u64, d: u64, b: u8) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b == 125 || b == 93 {
+            true -> bal_pop(s, orig, p, d),
+            false -> skip_bal(s, orig, p + 1, d)
+        }
+    }
+    machine bal_pop(s: @[u8], orig: u64, p: u64, d: u64) -> PosRes
+    requires orig <= p && p < s.length && d >= 1 && d <= 1024
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition d == 1 {
+            true -> PosRes { ok: true, next: p + 1 },
+            false -> skip_bal(s, orig, p + 1, d - 1)
+        }
+    }
+    machine skip_prim(s: @[u8], orig: u64, p: u64) -> PosRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        let q: u64 = walk_prim(s, p);
+        transition q > p {
+            true -> PosRes { ok: true, next: q },
+            false -> PosRes { ok: false, next: orig }
+        }
+    }
+    machine walk_prim(s: @[u8], p: u64) -> u64
+    requires p <= s.length
+    ensures result >= p && result <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> check_p(s, p, s[p]),
+            false -> p
+        }
+    }
+    machine check_p(s: @[u8], p: u64, b: u8) -> u64
+    requires p < s.length
+    ensures result >= p && result <= s.length
+    terminates? {
+        let stop: bool = is_ws(b) || b == 44 || b == 125 || b == 93 || b == 58;
+        transition stop {
+            true -> p,
+            false -> walk_prim(s, p + 1)
+        }
+    }
+}
+
+// ---------- Vector table loader & O(1) FNV-1a lookup ----------
+
+machine fnv1a_hash(s: @[u8]) -> u64 reaches none terminates? {
+    step(s, 0, 2166136261)
+    machine step(s: @[u8], i: u64, h: u64) -> u64
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i + 1, mix(h ^ (s[i] as u64))),
+            false -> h
+        }
+    }
+    machine mix(x: u64) -> u64 {
+        ((x & 4294967295) * 16777619) & 4294967295
+    }
+}
+
+machine clear_vec_ht(vt: @mutable VecTable, i: u64)
+requires i <= VHT_CAP
+reaches none terminates? {
+    transition i < VHT_CAP {
+        true -> set_z(vt, i),
+        false -> done()
+    }
+    machine set_z(vt: @mutable VecTable, i: u64)
+    requires i < VHT_CAP
+    terminates? {
+        vt.ht[i] = 0;
+        clear_vec_ht(vt, i + 1);
+    }
+    machine done() {}
+}
+
+public machine load_vectors_from_buf(vt: @mutable VecTable) -> bool reaches none terminates? {
+    vt.count = 0;
+    clear_vec_ht(vt, 0);
+    let ln: u64 = clamp_u64(vt.raw.len, BUF_CAP);
+    parse_top(vt, ln)
+
+    machine parse_top(vt: @mutable VecTable, ln: u64) -> bool
+    requires ln <= BUF_CAP
+    terminates? {
+        let p: u64 = skip_ws(@vt.raw.bytes[0..ln], 0);
+        transition p < ln {
+            true -> parse_top_open(vt, ln, p),
+            false -> false
+        }
+    }
+    machine parse_top_open(vt: @mutable VecTable, ln: u64, p: u64) -> bool
+    requires ln <= BUF_CAP && p < ln
+    terminates? {
+        let is_open: bool = vt.raw.bytes[p] == 123;
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], p + 1);
+        transition is_open {
+            true -> top_pair(vt, ln, nx),
+            false -> false
+        }
+    }
+    machine top_pair(vt: @mutable VecTable, ln: u64, p: u64) -> bool
+    requires ln <= BUF_CAP && p <= ln
+    terminates? {
+        transition p < ln {
+            true -> match vt.raw.bytes[p] == 125 {
+                true -> false,
+                false -> top_kv(vt, ln, p)
+            },
+            false -> false
+        }
+    }
+    machine top_kv(vt: @mutable VecTable, ln: u64, p: u64) -> bool
+    requires ln <= BUF_CAP && p < ln
+    terminates? {
+        let k: SpanRes = parse_json_string(@vt.raw.bytes[0..ln], p);
+        let cpos: u64 = skip_ws(@vt.raw.bytes[0..ln], k.next);
+        transition k.ok && cpos < ln {
+            true -> top_col(vt, ln, k.start, k.end, cpos),
+            false -> false
+        }
+    }
+    machine top_col(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, cpos: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && cpos < ln
+    terminates? {
+        let is_m: bool = slices_eq(@vt.raw.bytes[ks..ke], "measurements");
+        let is_col: bool = vt.raw.bytes[cpos] == 58;
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], cpos + 1);
+        transition is_col {
+            true -> top_val(vt, ln, is_m, nx),
+            false -> false
+        }
+    }
+    machine top_val(vt: @mutable VecTable, ln: u64, is_m: bool, vp: u64) -> bool
+    requires ln <= BUF_CAP && vp <= ln
+    terminates? {
+        transition is_m {
+            true -> parse_meas(vt, ln, vp),
+            false -> skip_top_val(vt, ln, vp)
+        }
+    }
+    machine skip_top_val(vt: @mutable VecTable, ln: u64, vp: u64) -> bool
+    requires ln <= BUF_CAP && vp <= ln
+    terminates? {
+        let vr: PosRes = skip_json_value(@vt.raw.bytes[0..ln], vp);
+        let nxt: u64 = skip_ws(@vt.raw.bytes[0..ln], vr.next);
+        transition vr.ok && nxt < ln {
+            true -> skip_top_comma(vt, ln, nxt),
+            false -> false
+        }
+    }
+    machine skip_top_comma(vt: @mutable VecTable, ln: u64, nxt: u64) -> bool
+    requires ln <= BUF_CAP && nxt < ln
+    terminates? {
+        let is_cm: bool = vt.raw.bytes[nxt] == 44;
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], nxt + 1);
+        transition is_cm {
+            true -> top_pair(vt, ln, nx),
+            false -> false
+        }
+    }
+    machine parse_meas(vt: @mutable VecTable, ln: u64, vp: u64) -> bool
+    requires ln <= BUF_CAP && vp <= ln
+    terminates? {
+        transition vp < ln {
+            true -> parse_meas_open(vt, ln, vp),
+            false -> false
+        }
+    }
+    machine parse_meas_open(vt: @mutable VecTable, ln: u64, vp: u64) -> bool
+    requires ln <= BUF_CAP && vp < ln
+    terminates? {
+        let is_open: bool = vt.raw.bytes[vp] == 123;
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], vp + 1);
+        transition is_open {
+            true -> m_pair(vt, ln, nx),
+            false -> false
+        }
+    }
+    machine m_pair(vt: @mutable VecTable, ln: u64, p: u64) -> bool
+    requires ln <= BUF_CAP && p <= ln
+    terminates? {
+        transition p < ln {
+            true -> match vt.raw.bytes[p] == 125 {
+                true -> (vt.count > 0),
+                false -> m_kv(vt, ln, p)
+            },
+            false -> false
+        }
+    }
+    machine m_kv(vt: @mutable VecTable, ln: u64, p: u64) -> bool
+    requires ln <= BUF_CAP && p < ln
+    terminates? {
+        let k: SpanRes = parse_json_string(@vt.raw.bytes[0..ln], p);
+        let cpos: u64 = skip_ws(@vt.raw.bytes[0..ln], k.next);
+        transition k.ok && cpos < ln {
+            true -> m_col(vt, ln, k.start, k.end, cpos),
+            false -> false
+        }
+    }
+    machine m_col(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, cpos: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && cpos < ln
+    terminates? {
+        let is_col: bool = vt.raw.bytes[cpos] == 58;
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], cpos + 1);
+        transition is_col {
+            true -> m_obj(vt, ln, ks, ke, nx),
+            false -> false
+        }
+    }
+    machine m_obj(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, vp: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && vp <= ln
+    terminates? {
+        transition vp < ln {
+            true -> m_obj_open(vt, ln, ks, ke, vp),
+            false -> false
+        }
+    }
+    machine m_obj_open(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, vp: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && vp < ln
+    terminates? {
+        let is_open: bool = vt.raw.bytes[vp] == 123;
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], vp + 1);
+        transition is_open {
+            true -> m_fields(vt, ln, ks, ke, nx, false, 0, 0, 0),
+            false -> false
+        }
+    }
+    machine m_fields(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, p: u64, is_b: bool, iv: u64, vs: u64, ve: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && p <= ln && vs <= ve && ve <= ln
+    terminates? {
+        let fk: SpanRes = parse_json_string(@vt.raw.bytes[0..ln], p);
+        let cpos: u64 = skip_ws(@vt.raw.bytes[0..ln], fk.next);
+        transition fk.ok && cpos < ln {
+            true -> m_fcol(vt, ln, ks, ke, fk.start, fk.end, cpos, is_b, iv, vs, ve),
+            false -> false
+        }
+    }
+    machine m_fcol(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, fks: u64, fke: u64, cpos: u64, is_b: bool, iv: u64, vs: u64, ve: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && fks <= fke && fke <= ln && cpos < ln && vs <= ve && ve <= ln
+    terminates? {
+        let is_val: bool = slices_eq(@vt.raw.bytes[fks..fke], "value");
+        let is_col: bool = vt.raw.bytes[cpos] == 58;
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], cpos + 1);
+        transition is_col {
+            true -> m_fval(vt, ln, ks, ke, is_val, nx, is_b, iv, vs, ve),
+            false -> false
+        }
+    }
+    machine m_fval(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, is_val: bool, vp: u64, is_b: bool, iv: u64, vs: u64, ve: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && vp <= ln && vs <= ve && ve <= ln
+    terminates? {
+        transition is_val && vp < ln {
+            true -> m_read_val(vt, ln, ks, ke, vp),
+            false -> m_skip_val(vt, ln, ks, ke, vp, is_b, iv, vs, ve)
+        }
+    }
+    machine m_read_val(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, vp: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && vp < ln
+    terminates? {
+        transition vt.raw.bytes[vp] == 34 {
+            true -> m_read_str(vt, ln, ks, ke, vp),
+            false -> m_read_num(vt, ln, ks, ke, vp)
+        }
+    }
+    machine m_read_str(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, vp: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && vp < ln
+    terminates? {
+        let sr: SpanRes = parse_json_string(@vt.raw.bytes[0..ln], vp);
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], sr.next);
+        transition sr.ok {
+            true -> m_fafter(vt, ln, ks, ke, nx, true, 0, sr.start, sr.end),
+            false -> false
+        }
+    }
+    machine m_read_num(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, vp: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && vp < ln
+    terminates? {
+        let nr: NumRes = parse_u64_at(@vt.raw.bytes[0..ln], vp);
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], nr.next);
+        transition nr.ok {
+            true -> m_fafter(vt, ln, ks, ke, nx, false, nr.value, 0, 0),
+            false -> false
+        }
+    }
+    machine m_skip_val(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, vp: u64, is_b: bool, iv: u64, vs: u64, ve: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && vp <= ln && vs <= ve && ve <= ln
+    terminates? {
+        let vr: PosRes = skip_json_value(@vt.raw.bytes[0..ln], vp);
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], vr.next);
+        transition vr.ok {
+            true -> m_fafter(vt, ln, ks, ke, nx, is_b, iv, vs, ve),
+            false -> false
+        }
+    }
+    machine m_fafter(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, nxt: u64, is_b: bool, iv: u64, vs: u64, ve: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && nxt <= ln && vs <= ve && ve <= ln
+    terminates? {
+        transition nxt < ln {
+            true -> m_fafter_ch(vt, ln, ks, ke, nxt, is_b, iv, vs, ve),
+            false -> false
+        }
+    }
+    machine m_fafter_ch(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, nxt: u64, is_b: bool, iv: u64, vs: u64, ve: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && nxt < ln && vs <= ve && ve <= ln
+    terminates? {
+        let ch: u8 = vt.raw.bytes[nxt];
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], nxt + 1);
+        transition ch == 44 {
+            true -> m_fields(vt, ln, ks, ke, nx, is_b, iv, vs, ve),
+            false -> match ch == 125 {
+                true -> m_insert(vt, ln, ks, ke, is_b, iv, vs, ve, nx),
+                false -> false
+            }
+        }
+    }
+    machine m_insert(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, is_b: bool, iv: u64, vs: u64, ve: u64, after_obj: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && vs <= ve && ve <= ln && after_obj <= ln
+    terminates? {
+        let idx: u64 = vt.count;
+        let hslot: u64 = fnv1a_hash(@vt.raw.bytes[ks..ke]) & VHT_MASK;
+        transition idx < MAX_VECS {
+            true -> m_probe(vt, ln, ks, ke, is_b, iv, vs, ve, after_obj, idx, hslot, 0),
+            false -> false
+        }
+    }
+    machine m_probe(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, is_b: bool, iv: u64, vs: u64, ve: u64, after_obj: u64, idx: u64, slot: u64, tries: u64) -> bool
+    requires ln <= BUF_CAP && ks <= ke && ke <= ln && vs <= ve && ve <= ln && after_obj <= ln && idx < MAX_VECS && slot < VHT_CAP && tries <= VHT_CAP
+    terminates? {
+        transition tries < VHT_CAP {
+            true -> match vt.ht[slot] == 0 {
+                true -> m_store(vt, ln, ks, ke, is_b, iv, vs, ve, after_obj, idx, slot),
+                false -> m_probe(vt, ln, ks, ke, is_b, iv, vs, ve, after_obj, idx, (slot + 1) & VHT_MASK, tries + 1)
+            },
+            false -> false
+        }
+    }
+    machine m_store(vt: @mutable VecTable, ln: u64, ks: u64, ke: u64, is_b: bool, iv: u64, vs: u64, ve: u64, after_obj: u64, idx: u64, slot: u64) -> bool
+    requires ln <= BUF_CAP && after_obj <= ln && idx < MAX_VECS && slot < VHT_CAP
+    terminates? {
+        vt.entries[idx] = VecEntry { ks: ks, ke: ke, is_bytes: is_b, int_val: iv, vs: vs, ve: ve };
+        vt.ht[slot] = idx + 1;
+        vt.count = idx + 1;
+        transition after_obj < ln {
+            true -> m_store_after(vt, ln, after_obj),
+            false -> false
+        }
+    }
+    machine m_store_after(vt: @mutable VecTable, ln: u64, after_obj: u64) -> bool
+    requires ln <= BUF_CAP && after_obj < ln
+    terminates? {
+        let ch: u8 = vt.raw.bytes[after_obj];
+        let nx: u64 = skip_ws(@vt.raw.bytes[0..ln], after_obj + 1);
+        transition ch == 44 {
+            true -> m_pair(vt, ln, nx),
+            false -> (ch == 125)
+        }
+    }
+}
+
+public machine vec_lookup(vt: @VecTable, key: @[u8]) -> u64
+ensures result <= MAX_VECS
+reaches none terminates? {
+    let ln: u64 = clamp_u64(vt.raw.len, BUF_CAP);
+    let h: u64 = fnv1a_hash(key) & VHT_MASK;
+    probe(vt, ln, key, h, 0)
+    machine probe(vt: @VecTable, ln: u64, key: @[u8], slot: u64, tries: u64) -> u64
+    requires ln <= BUF_CAP && slot < VHT_CAP && tries <= VHT_CAP
+    ensures result <= MAX_VECS
+    terminates? {
+        transition tries < VHT_CAP {
+            true -> check_slot(vt, ln, key, slot, tries),
+            false -> MAX_VECS
+        }
+    }
+    machine check_slot(vt: @VecTable, ln: u64, key: @[u8], slot: u64, tries: u64) -> u64
+    requires ln <= BUF_CAP && slot < VHT_CAP && tries < VHT_CAP
+    ensures result <= MAX_VECS
+    terminates? {
+        let cur: u64 = vt.ht[slot];
+        transition cur == 0 {
+            true -> MAX_VECS,
+            false -> check_idx(vt, ln, key, slot, tries, cur - 1)
+        }
+    }
+    machine check_idx(vt: @VecTable, ln: u64, key: @[u8], slot: u64, tries: u64, idx: u64) -> u64
+    requires ln <= BUF_CAP && slot < VHT_CAP && tries < VHT_CAP
+    ensures result <= MAX_VECS
+    terminates? {
+        transition idx < MAX_VECS {
+            true -> cmp_key(vt, ln, key, slot, tries, idx),
+            false -> MAX_VECS
+        }
+    }
+    machine cmp_key(vt: @VecTable, ln: u64, key: @[u8], slot: u64, tries: u64, idx: u64) -> u64
+    requires ln <= BUF_CAP && slot < VHT_CAP && tries < VHT_CAP && idx < MAX_VECS
+    ensures result <= MAX_VECS
+    terminates? {
+        let ks: u64 = clamp_u64(vt.entries[idx].ks, ln);
+        let ke: u64 = clamp_u64(vt.entries[idx].ke, ln);
+        let eq: bool = match ks <= ke {
+            true -> slices_eq(@vt.raw.bytes[ks..ke], key),
+            false -> false
+        };
+        transition eq {
+            true -> idx,
+            false -> probe(vt, ln, key, (slot + 1) & VHT_MASK, tries + 1)
+        }
+    }
+}
+
+public machine vec_bytes_eq(vt: @VecTable, idx: u64, target: @[u8]) -> bool
+requires idx < MAX_VECS
+reaches none terminates? {
+    let ln: u64 = clamp_u64(vt.raw.len, BUF_CAP);
+    let vs: u64 = clamp_u64(vt.entries[idx].vs, ln);
+    let ve: u64 = clamp_u64(vt.entries[idx].ve, ln);
+    transition vt.entries[idx].is_bytes && vs <= ve {
+        true -> slices_eq(@vt.raw.bytes[vs..ve], target),
+        false -> false
+    }
+}
+
+// ---------- GUID 11-hex-literal encoder ----------
+
+machine hex_char(n: u64) -> u8 reaches none {
+    let d: u64 = n & 15;
+    transition d < 10 {
+        true -> ((48 + d) as u8),
+        false -> ((87 + d) as u8)
+    }
+}
+
+machine put_hex_byte(out: @mutable [u8; 32], pos: u64, b: u64)
+requires pos <= 30
+reaches none {
+    out[pos] = hex_char((b >> 4) & 15);
+    out[pos + 1] = hex_char(b & 15);
+}
+
+// Parse exactly 11 `0x<hex>` literals from a GUID initializer expression and encode
+// as 32-char lowercase hex matching little-endian (u32, u16, u16, u8*8).
+public machine encode_guid_expr(expr: @[u8]) -> GuidHex reaches none terminates? {
+    mutable vals: [u64; 11];
+    let cnt: u64 = scan(expr, 0, @mutable vals, 0);
+    transition cnt == 11 {
+        true -> encode(@vals),
+        false -> bad()
+    }
+    machine bad() -> GuidHex {
+        mutable z: [u8; 32];
+        GuidHex { ok: false, bytes: z }
+    }
+    machine scan(s: @[u8], pos: u64, vals: @mutable [u64; 11], cnt: u64) -> u64
+    requires pos <= s.length && cnt <= 12
+    terminates? {
+        transition pos < s.length && cnt < 12 {
+            true -> try_hex(s, pos, vals, cnt),
+            false -> cnt
+        }
+    }
+    machine try_hex(s: @[u8], pos: u64, vals: @mutable [u64; 11], cnt: u64) -> u64
+    requires pos < s.length && cnt < 12
+    terminates? {
+        let p0: LitRes = consume_lit(s, pos, "0x");
+        transition p0.ok {
+            true -> read_h(s, pos, p0.next, vals, cnt),
+            false -> scan(s, pos + 1, vals, cnt)
+        }
+    }
+    machine read_h(s: @[u8], pos: u64, p: u64, vals: @mutable [u64; 11], cnt: u64) -> u64
+    requires pos < s.length && p <= s.length && cnt < 12
+    terminates? {
+        let hr: NumRes = parse_hex_at(s, p);
+        transition hr.ok {
+            true -> store_h(s, hr.next, hr.value, vals, cnt),
+            false -> scan(s, pos + 1, vals, cnt)
+        }
+    }
+    machine store_h(s: @[u8], nx: u64, v: u64, vals: @mutable [u64; 11], cnt: u64) -> u64
+    requires nx <= s.length && cnt < 12
+    terminates? {
+        transition cnt < 11 {
+            true -> put_and_next(s, nx, v, vals, cnt),
+            false -> 12
+        }
+    }
+    machine put_and_next(s: @[u8], nx: u64, v: u64, vals: @mutable [u64; 11], cnt: u64) -> u64
+    requires nx <= s.length && cnt < 11
+    terminates? {
+        vals[cnt] = v;
+        scan(s, nx, vals, cnt + 1)
+    }
+    machine encode(v: @[u64; 11]) -> GuidHex {
+        mutable out: [u8; 32];
+        // u32 LE
+        put_hex_byte(@mutable out, 0, v[0] & 255);
+        put_hex_byte(@mutable out, 2, (v[0] >> 8) & 255);
+        put_hex_byte(@mutable out, 4, (v[0] >> 16) & 255);
+        put_hex_byte(@mutable out, 6, (v[0] >> 24) & 255);
+        // u16 LE
+        put_hex_byte(@mutable out, 8, v[1] & 255);
+        put_hex_byte(@mutable out, 10, (v[1] >> 8) & 255);
+        // u16 LE
+        put_hex_byte(@mutable out, 12, v[2] & 255);
+        put_hex_byte(@mutable out, 14, (v[2] >> 8) & 255);
+        // 8 bytes
+        put_hex_byte(@mutable out, 16, v[3] & 255);
+        put_hex_byte(@mutable out, 18, v[4] & 255);
+        put_hex_byte(@mutable out, 20, v[5] & 255);
+        put_hex_byte(@mutable out, 22, v[6] & 255);
+        put_hex_byte(@mutable out, 24, v[7] & 255);
+        put_hex_byte(@mutable out, 26, v[8] & 255);
+        put_hex_byte(@mutable out, 28, v[9] & 255);
+        put_hex_byte(@mutable out, 30, v[10] & 255);
+        GuidHex { ok: true, bytes: out }
+    }
+}
+
+// ---------- RecTable operations ----------
+
+public machine recs_reset(rt: @mutable RecTable) reaches none {
+    pool_reset(@mutable rt.pool);
+    rt.rec_count = 0;
+    rt.field_count = 0;
+}
+
+public machine find_rec(rt: @RecTable, mod_name: @[u8], rec_name: @[u8]) -> u64
+ensures result <= MAX_RECS
+reaches none terminates? {
+    let cnt: u64 = clamp_u64(rt.rec_count, MAX_RECS);
+    step(rt, cnt, 0, mod_name, rec_name)
+    machine step(rt: @RecTable, cnt: u64, i: u64, m: @[u8], n: @[u8]) -> u64
+    requires cnt <= MAX_RECS && i <= cnt
+    ensures result <= MAX_RECS
+    terminates? {
+        transition i < cnt {
+            true -> check(rt, cnt, i, m, n),
+            false -> MAX_RECS
+        }
+    }
+    machine check(rt: @RecTable, cnt: u64, i: u64, m: @[u8], n: @[u8]) -> u64
+    requires cnt <= MAX_RECS && i < cnt
+    ensures result <= MAX_RECS
+    terminates? {
+        let ok: bool = pool_eq(@rt.pool, @rt.recs[i].module, m) && pool_eq(@rt.pool, @rt.recs[i].name, n);
+        transition ok {
+            true -> i,
+            false -> step(rt, cnt, i + 1, m, n)
+        }
+    }
+}
+
+public machine find_rec_by_name(rt: @RecTable, rec_name: @[u8]) -> u64
+ensures result <= MAX_RECS
+reaches none terminates? {
+    let cnt: u64 = clamp_u64(rt.rec_count, MAX_RECS);
+    step(rt, cnt, 0, rec_name)
+    machine step(rt: @RecTable, cnt: u64, i: u64, n: @[u8]) -> u64
+    requires cnt <= MAX_RECS && i <= cnt
+    ensures result <= MAX_RECS
+    terminates? {
+        transition i < cnt {
+            true -> match pool_eq(@rt.pool, @rt.recs[i].name, n) {
+                true -> i,
+                false -> step(rt, cnt, i + 1, n)
+            },
+            false -> MAX_RECS
+        }
+    }
+}
+
+// Parse all `public data <Name> [copy] { ... }` declarations from an `.omg` source
+// file and append them to `rt`.
+public machine parse_omg_records(src: @[u8], mod_name: @[u8], rt: @mutable RecTable) -> bool reaches none terminates? {
+    scan(src, 0, mod_name, rt)
+
+    machine scan(s: @[u8], pos: u64, m: @[u8], rt: @mutable RecTable) -> bool
+    requires pos <= s.length
+    terminates? {
+        transition pos < s.length {
+            true -> try_data(s, pos, m, rt),
+            false -> !rt.pool.overflow
+        }
+    }
+    machine try_data(s: @[u8], pos: u64, m: @[u8], rt: @mutable RecTable) -> bool
+    requires pos < s.length
+    terminates? {
+        let p0: LitRes = consume_lit(s, pos, "public data ");
+        transition p0.ok {
+            true -> parse_hdr(s, pos, p0.next, m, rt),
+            false -> scan(s, pos + 1, m, rt)
+        }
+    }
+    machine parse_hdr(s: @[u8], pos: u64, p: u64, m: @[u8], rt: @mutable RecTable) -> bool
+    requires pos < s.length && p <= s.length
+    terminates? {
+        let w: SpanRes = parse_word_at(s, p);
+        let p1: LitRes = consume_lit(s, w.next, " [copy] {");
+        transition w.ok && p1.ok {
+            true -> add_rec(s, p1.next, m, @s[w.start..w.end], rt),
+            false -> scan(s, pos + 1, m, rt)
+        }
+    }
+    machine add_rec(s: @[u8], body_start: u64, m: @[u8], rname: @[u8], rt: @mutable RecTable) -> bool
+    requires body_start <= s.length
+    terminates? {
+        let ridx: u64 = rt.rec_count;
+        transition ridx < MAX_RECS {
+            true -> init_rec(s, body_start, m, rname, rt, ridx),
+            false -> false
+        }
+    }
+    machine init_rec(s: @[u8], body_start: u64, m: @[u8], rname: @[u8], rt: @mutable RecTable, ridx: u64) -> bool
+    requires body_start <= s.length && ridx < MAX_RECS
+    terminates? {
+        let msp: Span = pool_intern(@mutable rt.pool, m);
+        let nsp: Span = pool_intern(@mutable rt.pool, rname);
+        let fstart: u64 = rt.field_count;
+        rt.recs[ridx] = RecInfo {
+            module: msp,
+            name: nsp,
+            field_start: fstart,
+            field_count: 0,
+            packed: false,
+            is_union: false,
+            union_storage: false,
+            in_schema: false,
+            plan_checked: false,
+            resolved: false,
+            size: 0,
+            align: 1,
+            pre_pad_pos: 0
+        };
+        rt.rec_count = ridx + 1;
+        parse_fields(s, body_start, m, rt, ridx)
+    }
+    machine skip_comment(s: @[u8], p: u64) -> u64
+    requires p <= s.length
+    ensures result >= p && result <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == 10 {
+                true -> (p + 1),
+                false -> skip_comment(s, p + 1)
+            },
+            false -> p
+        }
+    }
+    machine parse_fields(s: @[u8], p: u64, m: @[u8], rt: @mutable RecTable, ridx: u64) -> bool
+    requires p <= s.length && ridx < MAX_RECS
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> check_body_char(s, q, m, rt, ridx, s[q]),
+            false -> false
+        }
+    }
+    machine check_body_char(s: @[u8], q: u64, m: @[u8], rt: @mutable RecTable, ridx: u64, b: u8) -> bool
+    requires q < s.length && ridx < MAX_RECS
+    terminates? {
+        transition b == 125 {
+            true -> scan(s, q + 1, m, rt),
+            false -> check_cmt(s, q, m, rt, ridx)
+        }
+    }
+    machine check_cmt(s: @[u8], q: u64, m: @[u8], rt: @mutable RecTable, ridx: u64) -> bool
+    requires q < s.length && ridx < MAX_RECS
+    terminates? {
+        let cm: LitRes = consume_lit(s, q, "//");
+        transition cm.ok {
+            true -> parse_fields(s, skip_comment(s, cm.next), m, rt, ridx),
+            false -> parse_one_field(s, q, m, rt, ridx)
+        }
+    }
+    machine parse_one_field(s: @[u8], q: u64, m: @[u8], rt: @mutable RecTable, ridx: u64) -> bool
+    requires q < s.length && ridx < MAX_RECS
+    terminates? {
+        let fw: SpanRes = parse_word_at(s, q);
+        let cpos: u64 = skip_ws(s, fw.next);
+        transition fw.ok && cpos < s.length {
+            true -> check_fcol(s, fw.start, fw.end, cpos, m, rt, ridx),
+            false -> false
+        }
+    }
+    machine check_fcol(s: @[u8], fs_: u64, fe: u64, cpos: u64, m: @[u8], rt: @mutable RecTable, ridx: u64) -> bool
+    requires fs_ <= fe && fe <= s.length && cpos < s.length && ridx < MAX_RECS
+    terminates? {
+        transition s[cpos] == 58 {
+            true -> find_type_end(s, fs_, fe, skip_ws(s, cpos + 1), m, rt, ridx),
+            false -> false
+        }
+    }
+    // Scan type until `;` at bracket depth 0 (so `[u8; 4]` stays intact!).
+    machine scan_type_end(s: @[u8], p: u64, bdepth: u64) -> u64
+    requires p <= s.length
+    ensures result >= p && result <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> step_t(s, p, bdepth, s[p]),
+            false -> p
+        }
+    }
+    machine step_t(s: @[u8], p: u64, bd: u64, b: u8) -> u64
+    requires p < s.length
+    ensures result >= p && result <= s.length
+    terminates? {
+        transition b == 59 && bd == 0 {
+            true -> p,
+            false -> match b == 91 {
+                true -> scan_type_end(s, p + 1, sat_add_u64(bd, 1)),
+                false -> match b == 93 && bd > 0 {
+                    true -> scan_type_end(s, p + 1, bd - 1),
+                    false -> scan_type_end(s, p + 1, bd)
+                }
+            }
+        }
+    }
+    machine trim_end_ws(s: @[u8], st: u64, en: u64) -> u64
+    requires st <= en && en <= s.length
+    ensures result >= st && result <= en
+    terminates? {
+        transition en > st {
+            true -> match is_ws(s[en - 1]) {
+                true -> trim_end_ws(s, st, en - 1),
+                false -> en
+            },
+            false -> en
+        }
+    }
+    machine find_type_end(s: @[u8], fs_: u64, fe: u64, ts: u64, m: @[u8], rt: @mutable RecTable, ridx: u64) -> bool
+    requires fs_ <= fe && fe <= s.length && ts <= s.length && ridx < MAX_RECS
+    terminates? {
+        let semi: u64 = scan_type_end(s, ts, 0);
+        transition semi < s.length {
+            true -> store_field(s, fs_, fe, ts, trim_end_ws(s, ts, semi), semi + 1, m, rt, ridx),
+            false -> false
+        }
+    }
+    machine store_field(s: @[u8], fs_: u64, fe: u64, ts: u64, te: u64, after: u64, m: @[u8], rt: @mutable RecTable, ridx: u64) -> bool
+    requires fs_ <= fe && fe <= s.length && ts <= te && te <= s.length && after <= s.length && ridx < MAX_RECS
+    terminates? {
+        let fidx: u64 = rt.field_count;
+        transition fidx < MAX_FIELDS {
+            true -> push_f(s, fs_, fe, ts, te, after, m, rt, ridx, fidx),
+            false -> false
+        }
+    }
+    machine push_f(s: @[u8], fs_: u64, fe: u64, ts: u64, te: u64, after: u64, m: @[u8], rt: @mutable RecTable, ridx: u64, fidx: u64) -> bool
+    requires fs_ <= fe && fe <= s.length && ts <= te && te <= s.length && after <= s.length && ridx < MAX_RECS && fidx < MAX_FIELDS
+    terminates? {
+        let fsp: Span = pool_intern(@mutable rt.pool, @s[fs_..fe]);
+        let tsp: Span = pool_intern(@mutable rt.pool, @s[ts..te]);
+        rt.fields[fidx] = FieldInfo { name: fsp, typ: tsp, orig: fsp };
+        rt.field_count = fidx + 1;
+        rt.recs[ridx].field_count = sat_add_u64(rt.recs[ridx].field_count, 1);
+        parse_fields(s, after, m, rt, ridx)
+    }
+}
+
+// ---------- Layout plan verifier (matches modern `public <Name>X64Layout satisfies |layout|::FixedLayout<...>`) ----------
+
+public machine verify_layouts_buf(
+    plans: @[u8],
+    rt: @mutable RecTable,
+    vt: @VecTable,
+    use_mod_prefix: bool
+) -> bool
+reaches |proc_auth|::StandardError
+terminates? {
+    scan(plans, 0, rt, vt, use_mod_prefix)
+
+    machine scan(s: @[u8], pos: u64, rt: @mutable RecTable, vt: @VecTable, use_mp: bool) -> bool
+    requires pos <= s.length
+    reaches |proc_auth|::StandardError
+    terminates? {
+        transition pos < s.length {
+            true -> try_plan(s, pos, rt, vt, use_mp),
+            false -> true
+        }
+    }
+    machine try_plan(s: @[u8], pos: u64, rt: @mutable RecTable, vt: @VecTable, use_mp: bool) -> bool
+    requires pos < s.length
+    reaches |proc_auth|::StandardError
+    terminates? {
+        let p0: LitRes = consume_lit(s, pos, "public ");
+        transition p0.ok {
+            true -> read_name(s, pos, p0.next, rt, vt, use_mp),
+            false -> scan(s, pos + 1, rt, vt, use_mp)
+        }
+    }
+    machine read_name(s: @[u8], pos: u64, p: u64, rt: @mutable RecTable, vt: @VecTable, use_mp: bool) -> bool
+    requires pos < s.length && p <= s.length
+    reaches |proc_auth|::StandardError
+    terminates? {
+        let w: SpanRes = parse_word_at(s, p);
+        let p1: LitRes = consume_lit(s, w.next, " satisfies |layout|::FixedLayout<");
+        transition w.ok && p1.ok && w.end >= 9 && w.start <= w.end - 9 {
+            true -> check_suffix(s, pos, w.start, w.end, p1.next, rt, vt, use_mp),
+            false -> scan(s, pos + 1, rt, vt, use_mp)
+        }
+    }
+    machine check_suffix(s: @[u8], pos: u64, ns: u64, ne: u64, after_lt: u64, rt: @mutable RecTable, vt: @VecTable, use_mp: bool) -> bool
+    requires pos < s.length && ne >= 9 && ns <= ne - 9 && ne <= s.length && after_lt <= s.length
+    reaches |proc_auth|::StandardError
+    terminates? {
+        let is_x64: bool = slices_eq(@s[ne - 9..ne], "X64Layout");
+        transition is_x64 {
+            true -> find_rec_for_plan(s, ns, ne - 9, after_lt, rt, vt, use_mp),
+            false -> scan(s, pos + 1, rt, vt, use_mp)
+        }
+    }
+    machine find_rec_for_plan(s: @[u8], ns: u64, ne: u64, p: u64, rt: @mutable RecTable, vt: @VecTable, use_mp: bool) -> bool
+    requires ns <= ne && ne <= s.length && p <= s.length
+    reaches |proc_auth|::StandardError
+    terminates? {
+        let ridx: u64 = find_rec_by_name(rt, @s[ns..ne]);
+        let end_b: u64 = find_plan_end(s, p);
+        transition ridx < MAX_RECS && end_b <= s.length {
+            true -> check_one_plan(s, p, end_b, ridx, rt, vt, use_mp),
+            false -> fail_stderr2("layout plan for unknown record", @s[ns..ne])
+        }
+    }
+    machine find_plan_end(s: @[u8], p: u64) -> u64
+    requires p <= s.length
+    ensures result >= p && result <= s.length
+    terminates? {
+        let r: LitRes = consume_lit(s, p, "\n}");
+        transition r.ok {
+            true -> r.next,
+            false -> match p < s.length {
+                true -> find_plan_end(s, p + 1),
+                false -> p
+            }
+        }
+    }
+    machine check_one_plan(s: @[u8], bs: u64, be: u64, ridx: u64, rt: @mutable RecTable, vt: @VecTable, use_mp: bool) -> bool
+    requires bs <= be && be <= s.length && ridx < MAX_RECS
+    reaches |proc_auth|::StandardError
+    terminates? {
+        let body: @[u8] = @s[bs..be];
+        let ok: bool = verify_plan_body(body, ridx, rt, vt, use_mp);
+        transition ok {
+            true -> mark_and_next(s, be, ridx, rt, vt, use_mp),
+            false -> fail_stderr("layout plan offsets/size/align mismatch")
+        }
+    }
+    machine mark_and_next(s: @[u8], next_pos: u64, ridx: u64, rt: @mutable RecTable, vt: @VecTable, use_mp: bool) -> bool
+    requires next_pos <= s.length && ridx < MAX_RECS
+    reaches |proc_auth|::StandardError
+    terminates? {
+        rt.recs[ridx].plan_checked = true;
+        scan(s, next_pos, rt, vt, use_mp)
+    }
+}
+
+machine verify_plan_body(body: @[u8], ridx: u64, rt: @RecTable, vt: @VecTable, use_mp: bool) -> bool
+requires ridx < MAX_RECS
+reaches none terminates? {
+    let fstart: u64 = clamp_u64(rt.recs[ridx].field_start, MAX_FIELDS);
+    let fcnt: u64 = clamp_u64(rt.recs[ridx].field_count, MAX_FIELDS - fstart);
+    let found: u64 = scan_entries(body, 0, ridx, fstart, fcnt, 0, rt, vt, use_mp);
+    transition found == fcnt {
+        true -> check_summary(body, ridx, fcnt, rt, vt, use_mp),
+        false -> false
+    }
+
+    machine scan_entries(b: @[u8], pos: u64, ridx: u64, fs: u64, fc: u64, seen: u64, rt: @RecTable, vt: @VecTable, use_mp: bool) -> u64
+    requires pos <= b.length && ridx < MAX_RECS && fs <= MAX_FIELDS && fc <= MAX_FIELDS - fs && seen <= MAX_FIELDS
+    terminates? {
+        transition pos < b.length {
+            true -> try_entry(b, pos, ridx, fs, fc, seen, rt, vt, use_mp),
+            false -> seen
+        }
+    }
+    machine try_entry(b: @[u8], pos: u64, ridx: u64, fs: u64, fc: u64, seen: u64, rt: @RecTable, vt: @VecTable, use_mp: bool) -> u64
+    requires pos < b.length && ridx < MAX_RECS && fs <= MAX_FIELDS && fc <= MAX_FIELDS - fs && seen <= MAX_FIELDS
+    terminates? {
+        let p0: LitRes = consume_lit(b, pos, "entries[");
+        transition p0.ok {
+            true -> parse_entry(b, pos, p0.next, ridx, fs, fc, seen, rt, vt, use_mp),
+            false -> scan_entries(b, pos + 1, ridx, fs, fc, seen, rt, vt, use_mp)
+        }
+    }
+    machine parse_entry(b: @[u8], pos: u64, p: u64, ridx: u64, fs: u64, fc: u64, seen: u64, rt: @RecTable, vt: @VecTable, use_mp: bool) -> u64
+    requires pos < b.length && p <= b.length && ridx < MAX_RECS && fs <= MAX_FIELDS && fc <= MAX_FIELDS - fs && seen <= MAX_FIELDS
+    terminates? {
+        let n1: NumRes = parse_u64_at(b, p);
+        let l1: LitRes = consume_lit(b, n1.next, "] = |layout|::FieldEntry { key: schema.fields[");
+        let n2: NumRes = parse_u64_at(b, l1.next);
+        let l2: LitRes = consume_lit(b, n2.next, "].key, representation: |layout|::FieldPlan::At { offset: ");
+        let n3: NumRes = parse_u64_at(b, l2.next);
+        let l3: LitRes = consume_lit(b, n3.next, " }");
+        transition n1.ok && l1.ok && n2.ok && l2.ok && n3.ok && l3.ok {
+            true -> verify_one_entry(b, l3.next, ridx, fs, fc, seen, n1.value, n2.value, n3.value, rt, vt, use_mp),
+            false -> scan_entries(b, pos + 1, ridx, fs, fc, seen, rt, vt, use_mp)
+        }
+    }
+    machine verify_one_entry(b: @[u8], nx: u64, ridx: u64, fs: u64, fc: u64, seen: u64, i1: u64, i2: u64, off: u64, rt: @RecTable, vt: @VecTable, use_mp: bool) -> u64
+    requires nx <= b.length && ridx < MAX_RECS && fs <= MAX_FIELDS && fc <= MAX_FIELDS - fs && seen <= MAX_FIELDS
+    terminates? {
+        transition seen < fc && seen < MAX_FIELDS && i1 == seen && i2 == seen {
+            true -> cmp_off(b, nx, ridx, fs, fc, seen, off, rt, vt, use_mp),
+            false -> MAX_FIELDS
+        }
+    }
+    machine cmp_off(b: @[u8], nx: u64, ridx: u64, fs: u64, fc: u64, seen: u64, off: u64, rt: @RecTable, vt: @VecTable, use_mp: bool) -> u64
+    requires nx <= b.length && ridx < MAX_RECS && fs <= MAX_FIELDS && fc <= MAX_FIELDS - fs && seen < fc && seen < MAX_FIELDS
+    terminates? {
+        mutable kb: KeyBuf;
+        kb_reset(@mutable kb);
+        build_field_key(@mutable kb, ridx, fs + seen, rt, use_mp);
+        let kl: u64 = clamp_u64(kb.len, KEY_CAP);
+        let vidx: u64 = vec_lookup(vt, @kb.bytes[0..kl]);
+        let exp: u64 = match vidx < MAX_VECS { true -> vt.entries[vidx].int_val, false -> 0 };
+        transition off == exp {
+            true -> scan_entries(b, nx, ridx, fs, fc, seen + 1, rt, vt, use_mp),
+            false -> MAX_FIELDS
+        }
+    }
+    machine build_field_key(kb: @mutable KeyBuf, ridx: u64, fidx: u64, rt: @RecTable, use_mp: bool)
+    requires ridx < MAX_RECS && fidx < MAX_FIELDS
+    terminates? {
+        transition use_mp {
+            true -> with_mp(kb, ridx, fidx, rt),
+            false -> no_mp(kb, ridx, fidx, rt)
+        }
+    }
+    machine with_mp(kb: @mutable KeyBuf, ridx: u64, fidx: u64, rt: @RecTable)
+    requires ridx < MAX_RECS && fidx < MAX_FIELDS
+    terminates? {
+        kb_push_span(kb, @rt.pool, @rt.recs[ridx].module);
+        kb_push(kb, "::");
+        no_mp(kb, ridx, fidx, rt);
+    }
+    machine no_mp(kb: @mutable KeyBuf, ridx: u64, fidx: u64, rt: @RecTable)
+    requires ridx < MAX_RECS && fidx < MAX_FIELDS
+    terminates? {
+        kb_push_span(kb, @rt.pool, @rt.recs[ridx].name);
+        kb_push(kb, ".");
+        kb_push_span(kb, @rt.pool, @rt.fields[fidx].orig);
+        kb_push(kb, ".offset");
+    }
+    machine find_kv_u64(b: @[u8], pos: u64, pat: @[u8]) -> NumRes
+    requires pos <= b.length
+    ensures result.next >= pos && result.next <= b.length
+    terminates? {
+        transition pos < b.length {
+            true -> try_kv(b, pos, pat),
+            false -> NumRes { ok: false, value: 0, next: pos }
+        }
+    }
+    machine try_kv(b: @[u8], pos: u64, pat: @[u8]) -> NumRes
+    requires pos < b.length
+    ensures result.next >= pos && result.next <= b.length
+    terminates? {
+        let lr: LitRes = consume_lit(b, pos, pat);
+        transition lr.ok {
+            true -> parse_u64_at(b, lr.next),
+            false -> find_kv_u64(b, pos + 1, pat)
+        }
+    }
+    machine check_summary(b: @[u8], ridx: u64, fc: u64, rt: @RecTable, vt: @VecTable, use_mp: bool) -> bool
+    requires ridx < MAX_RECS
+    terminates? {
+        let ec: NumRes = find_kv_u64(b, 0, "entry_count: ");
+        let sf: NumRes = find_kv_u64(b, 0, "size_fixed: ");
+        let al: NumRes = find_kv_u64(b, 0, "align: ");
+        mutable ksz: KeyBuf;
+        mutable kal: KeyBuf;
+        kb_reset(@mutable ksz);
+        kb_reset(@mutable kal);
+        build_rec_key(@mutable ksz, ridx, ".size", rt, use_mp);
+        build_rec_key(@mutable kal, ridx, ".alignment", rt, use_mp);
+        let sz_l: u64 = clamp_u64(ksz.len, KEY_CAP);
+        let al_l: u64 = clamp_u64(kal.len, KEY_CAP);
+        let isz: u64 = vec_lookup(vt, @ksz.bytes[0..sz_l]);
+        let ial: u64 = vec_lookup(vt, @kal.bytes[0..al_l]);
+        let ok_sz: bool = match isz < MAX_VECS { true -> (sf.ok && sf.value == vt.entries[isz].int_val), false -> false };
+        let ok_al: bool = match ial < MAX_VECS { true -> (al.ok && al.value == vt.entries[ial].int_val), false -> false };
+        ec.ok && ec.value == fc && ok_sz && ok_al
+    }
+    machine build_rec_key(kb: @mutable KeyBuf, ridx: u64, suf: @[u8], rt: @RecTable, use_mp: bool)
+    requires ridx < MAX_RECS
+    terminates? {
+        transition use_mp {
+            true -> rk_mp(kb, ridx, suf, rt),
+            false -> rk_no(kb, ridx, suf, rt)
+        }
+    }
+    machine rk_mp(kb: @mutable KeyBuf, ridx: u64, suf: @[u8], rt: @RecTable)
+    requires ridx < MAX_RECS
+    terminates? {
+        kb_push_span(kb, @rt.pool, @rt.recs[ridx].module);
+        kb_push(kb, "::");
+        rk_no(kb, ridx, suf, rt);
+    }
+    machine rk_no(kb: @mutable KeyBuf, ridx: u64, suf: @[u8], rt: @RecTable)
+    requires ridx < MAX_RECS
+    terminates? {
+        kb_push_span(kb, @rt.pool, @rt.recs[ridx].name);
+        kb_push(kb, suf);
+    }
+}
+
+// ---------- Iterative C/packed/union geometry solver ----------
+
+// Evaluate size & alignment of a type string `typ` (no recursion: unwraps up to 2 array levels!).
+machine type_geometry(rt: @RecTable, cur_mod: @[u8], typ: @[u8], rust_mode: bool) -> GeomRes reaches none terminates? {
+    transition typ.length >= 2 {
+        true -> check_arr(rt, cur_mod, typ, rust_mode),
+        false -> scalar_or_rec(rt, cur_mod, typ, rust_mode)
+    }
+    machine check_arr(rt: @RecTable, cur_mod: @[u8], typ: @[u8], rust_mode: bool) -> GeomRes
+    requires typ.length >= 2
+    terminates? {
+        transition typ[0] == 91 && typ[typ.length - 1] == 93 {
+            true -> split_arr(rt, cur_mod, @typ[1..typ.length - 1], rust_mode),
+            false -> scalar_or_rec(rt, cur_mod, typ, rust_mode)
+        }
+    }
+    // Find last `;` at top level of inner array spec `elem; count`.
+    machine find_last_semi(s: @[u8], i: u64, found: u64) -> u64
+    requires i <= s.length && found <= s.length
+    ensures result <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> match s[i] == 59 {
+                true -> find_last_semi(s, i + 1, i),
+                false -> find_last_semi(s, i + 1, found)
+            },
+            false -> found
+        }
+    }
+    machine trim_end(s: @[u8], st: u64, en: u64) -> u64
+    requires st <= en && en <= s.length
+    ensures result >= st && result <= en
+    terminates? {
+        transition en > st {
+            true -> match is_ws(s[en - 1]) {
+                true -> trim_end(s, st, en - 1),
+                false -> en
+            },
+            false -> en
+        }
+    }
+    machine split_arr(rt: @RecTable, cur_mod: @[u8], inner: @[u8], rust_mode: bool) -> GeomRes terminates? {
+        let semi: u64 = find_last_semi(inner, 0, inner.length);
+        transition semi < inner.length {
+            true -> parse_arr_parts(rt, cur_mod, inner, semi, rust_mode),
+            false -> GeomRes { ok: false, size: 0, align: 1 }
+        }
+    }
+    machine parse_arr_parts(rt: @RecTable, cur_mod: @[u8], inner: @[u8], semi: u64, rust_mode: bool) -> GeomRes
+    requires semi < inner.length
+    terminates? {
+        let es: u64 = clamp_u64(skip_ws(inner, 0), semi);
+        let ee: u64 = trim_end(inner, es, semi);
+        let cs: u64 = skip_ws(inner, semi + 1);
+        let nr: NumRes = parse_u64_at(inner, cs);
+        let inner_g: GeomRes = scalar_or_arr1(rt, cur_mod, @inner[es..ee], rust_mode);
+        transition nr.ok && inner_g.ok && inner_g.size <= 1048576 && nr.value <= 1048576 {
+            true -> GeomRes { ok: true, size: inner_g.size * nr.value, align: inner_g.align },
+            false -> GeomRes { ok: false, size: 0, align: 1 }
+        }
+    }
+    // Handles 2D arrays like `[[u8; 4]; 2]` without recursion.
+    machine scalar_or_arr1(rt: @RecTable, cur_mod: @[u8], typ: @[u8], rust_mode: bool) -> GeomRes terminates? {
+        transition typ.length >= 2 {
+            true -> chk_a1(rt, cur_mod, typ, rust_mode),
+            false -> scalar_or_rec(rt, cur_mod, typ, rust_mode)
+        }
+    }
+    machine chk_a1(rt: @RecTable, cur_mod: @[u8], typ: @[u8], rust_mode: bool) -> GeomRes
+    requires typ.length >= 2
+    terminates? {
+        transition typ[0] == 91 && typ[typ.length - 1] == 93 {
+            true -> split_a1(rt, cur_mod, @typ[1..typ.length - 1], rust_mode),
+            false -> scalar_or_rec(rt, cur_mod, typ, rust_mode)
+        }
+    }
+    machine split_a1(rt: @RecTable, cur_mod: @[u8], inner: @[u8], rust_mode: bool) -> GeomRes terminates? {
+        let semi: u64 = find_last_semi(inner, 0, inner.length);
+        transition semi < inner.length {
+            true -> parts_a1(rt, cur_mod, inner, semi, rust_mode),
+            false -> GeomRes { ok: false, size: 0, align: 1 }
+        }
+    }
+    machine parts_a1(rt: @RecTable, cur_mod: @[u8], inner: @[u8], semi: u64, rust_mode: bool) -> GeomRes
+    requires semi < inner.length
+    terminates? {
+        let es: u64 = clamp_u64(skip_ws(inner, 0), semi);
+        let ee: u64 = trim_end(inner, es, semi);
+        let cs: u64 = skip_ws(inner, semi + 1);
+        let nr: NumRes = parse_u64_at(inner, cs);
+        let g: GeomRes = scalar_or_rec(rt, cur_mod, @inner[es..ee], rust_mode);
+        transition nr.ok && g.ok && g.size <= 1048576 && nr.value <= 1048576 {
+            true -> GeomRes { ok: true, size: g.size * nr.value, align: g.align },
+            false -> GeomRes { ok: false, size: 0, align: 1 }
+        }
+    }
+    machine scalar_or_rec(rt: @RecTable, cur_mod: @[u8], typ: @[u8], rust_mode: bool) -> GeomRes terminates? {
+        let is_ptr: bool = rust_mode && (contains_lit(typ, "*") || contains_lit(typ, "fn(") || contains_lit(typ, "fn ("));
+        let is_8: bool = is_ptr
+            || slices_eq(typ, "address") || slices_eq(typ, "u64") || slices_eq(typ, "i64")
+            || (rust_mode && (slices_eq(typ, "usize") || slices_eq(typ, "Event") || slices_eq(typ, "Handle") || slices_eq(typ, "Status")));
+        let is_4: bool = slices_eq(typ, "u32") || slices_eq(typ, "i32");
+        let is_2: bool = slices_eq(typ, "u16") || slices_eq(typ, "i16") || (rust_mode && slices_eq(typ, "Char16"));
+        let is_1: bool = slices_eq(typ, "u8") || slices_eq(typ, "i8") || (rust_mode && (slices_eq(typ, "Boolean") || slices_eq(typ, "Char8")));
+        transition is_8 {
+            true -> GeomRes { ok: true, size: 8, align: 8 },
+            false -> match is_4 {
+                true -> GeomRes { ok: true, size: 4, align: 4 },
+                false -> match is_2 {
+                    true -> GeomRes { ok: true, size: 2, align: 2 },
+                    false -> match is_1 {
+                        true -> GeomRes { ok: true, size: 1, align: 1 },
+                        false -> special_or_lookup(rt, cur_mod, typ)
+                    }
+                }
+            }
+        }
+    }
+    machine special_or_lookup(rt: @RecTable, cur_mod: @[u8], typ: @[u8]) -> GeomRes terminates? {
+        transition slices_eq(typ, "|scalars|::Guid") {
+            true -> GeomRes { ok: true, size: 16, align: 4 },
+            false -> match slices_eq(typ, "|console|::GraphicsOutputBltPixel") {
+                true -> GeomRes { ok: true, size: 4, align: 1 },
+                false -> lookup_rec_type(rt, cur_mod, typ)
+            }
+        }
+    }
+    machine lookup_rec_type(rt: @RecTable, cur_mod: @[u8], typ: @[u8]) -> GeomRes terminates? {
+        transition typ.length > 0 {
+            true -> match typ[0] == 124 {
+                true -> cross_mod(rt, typ),
+                false -> same_mod(rt, cur_mod, typ)
+            },
+            false -> GeomRes { ok: false, size: 0, align: 1 }
+        }
+    }
+    machine cross_mod(rt: @RecTable, typ: @[u8]) -> GeomRes
+    requires typ.length > 0
+    terminates? {
+        let bar: u64 = find_bar(typ, 1);
+        transition typ.length >= 3 && bar >= 1 && bar <= typ.length - 3 {
+            true -> same_mod(rt, @typ[1..bar], @typ[bar + 3..typ.length]),
+            false -> GeomRes { ok: false, size: 0, align: 1 }
+        }
+    }
+    machine find_bar(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result >= i && result <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> match s[i] == 124 {
+                true -> i,
+                false -> find_bar(s, i + 1)
+            },
+            false -> i
+        }
+    }
+    machine same_mod(rt: @RecTable, m: @[u8], n: @[u8]) -> GeomRes terminates? {
+        let ridx: u64 = find_rec(rt, m, n);
+        transition ridx < MAX_RECS {
+            true -> check_res(rt, ridx),
+            false -> GeomRes { ok: false, size: 0, align: 1 }
+        }
+    }
+    machine check_res(rt: @RecTable, ridx: u64) -> GeomRes
+    requires ridx < MAX_RECS {
+        let is_res: bool = rt.recs[ridx].resolved;
+        transition is_res {
+            true -> GeomRes { ok: true, size: rt.recs[ridx].size, align: rt.recs[ridx].align },
+            false -> GeomRes { ok: false, size: 0, align: 1 }
+        }
+    }
+}
+
+machine align_up(pos: u64, align: u64) -> u64
+requires align > 0 && align <= 65536
+reaches none {
+    let rem: u64 = pos % align;
+    transition rem == 0 {
+        true -> pos,
+        false -> sat_add_u64(pos, align - rem)
+    }
+}
+
+// Compute and verify C/packed/union geometry for every record in `rt` against `vt`.
+public machine solve_and_verify_geometry(
+    rt: @mutable RecTable,
+    vt: @VecTable,
+    use_mod_prefix: bool,
+    rust_mode: bool
+) -> bool
+reaches |proc_auth|::StandardError
+terminates? {
+    pass_loop(rt, vt, use_mod_prefix, rust_mode, 0)
+
+    machine pass_loop(rt: @mutable RecTable, vt: @VecTable, use_mp: bool, rm: bool, pass: u64) -> bool
+    requires pass <= 16
+    reaches |proc_auth|::StandardError
+    terminates? {
+        let cnt: u64 = clamp_u64(rt.rec_count, MAX_RECS);
+        let unres: u64 = count_unresolved(rt, cnt, 0, 0);
+        transition unres == 0 {
+            true -> true,
+            false -> match pass < 16 {
+                true -> run_pass(rt, vt, use_mp, rm, pass, cnt, 0),
+                false -> fail_stderr("unresolved record geometry cycle")
+            }
+        }
+    }
+    machine count_unresolved(rt: @RecTable, cnt: u64, i: u64, acc: u64) -> u64
+    requires cnt <= MAX_RECS && i <= cnt
+    terminates? {
+        transition i < cnt {
+            true -> count_unresolved(rt, cnt, i + 1, match rt.recs[i].resolved { true -> acc, false -> sat_add_u64(acc, 1) }),
+            false -> acc
+        }
+    }
+    machine run_pass(rt: @mutable RecTable, vt: @VecTable, use_mp: bool, rm: bool, pass: u64, cnt: u64, i: u64) -> bool
+    requires pass < 16 && cnt <= MAX_RECS && i <= cnt
+    reaches |proc_auth|::StandardError
+    terminates? {
+        transition i < cnt {
+            true -> try_rec(rt, vt, use_mp, rm, pass, cnt, i),
+            false -> pass_loop(rt, vt, use_mp, rm, pass + 1)
+        }
+    }
+    machine try_rec(rt: @mutable RecTable, vt: @VecTable, use_mp: bool, rm: bool, pass: u64, cnt: u64, i: u64) -> bool
+    requires pass < 16 && cnt <= MAX_RECS && i < cnt
+    reaches |proc_auth|::StandardError
+    terminates? {
+        let is_res: bool = rt.recs[i].resolved;
+        transition is_res {
+            true -> run_pass(rt, vt, use_mp, rm, pass, cnt, i + 1),
+            false -> eval_rec(rt, vt, use_mp, rm, pass, cnt, i)
+        }
+    }
+    machine eval_rec(rt: @mutable RecTable, vt: @VecTable, use_mp: bool, rm: bool, pass: u64, cnt: u64, i: u64) -> bool
+    requires pass < 16 && cnt <= MAX_RECS && i < cnt
+    reaches |proc_auth|::StandardError
+    terminates? {
+        let er: EvalRes = eval_one_rec(rt, vt, i, use_mp, rm);
+        transition er.status == 2 {
+            true -> fail_stderr("C-profile geometry mismatch against vectors"),
+            false -> maybe_store(rt, vt, use_mp, rm, pass, cnt, i, er)
+        }
+    }
+    machine maybe_store(rt: @mutable RecTable, vt: @VecTable, use_mp: bool, rm: bool, pass: u64, cnt: u64, i: u64, er: EvalRes) -> bool
+    requires pass < 16 && cnt <= MAX_RECS && i < cnt
+    reaches |proc_auth|::StandardError
+    terminates? {
+        transition er.status == 1 {
+            true -> store_and_next(rt, vt, use_mp, rm, pass, cnt, i, er),
+            false -> run_pass(rt, vt, use_mp, rm, pass, cnt, i + 1)
+        }
+    }
+    machine store_and_next(rt: @mutable RecTable, vt: @VecTable, use_mp: bool, rm: bool, pass: u64, cnt: u64, i: u64, er: EvalRes) -> bool
+    requires pass < 16 && cnt <= MAX_RECS && i < cnt
+    reaches |proc_auth|::StandardError
+    terminates? {
+        rt.recs[i].resolved = true;
+        rt.recs[i].size = er.size;
+        rt.recs[i].align = er.align;
+        rt.recs[i].pre_pad_pos = er.pre_pad;
+        run_pass(rt, vt, use_mp, rm, pass, cnt, i + 1)
+    }
+    machine eval_one_rec(rt: @RecTable, vt: @VecTable, ridx: u64, use_mp: bool, rm: bool) -> EvalRes
+    requires ridx < MAX_RECS
+    terminates? {
+        let fs: u64 = clamp_u64(rt.recs[ridx].field_start, MAX_FIELDS);
+        let fc: u64 = clamp_u64(rt.recs[ridx].field_count, MAX_FIELDS - fs);
+        walk_f(rt, vt, ridx, fs, fc, 0, 0, 1, use_mp, rm)
+    }
+    machine walk_f(rt: @RecTable, vt: @VecTable, ridx: u64, fs: u64, fc: u64, fi: u64, pos: u64, max_a: u64, use_mp: bool, rm: bool) -> EvalRes
+    requires ridx < MAX_RECS && fs <= MAX_FIELDS && fc <= MAX_FIELDS - fs && fi <= fc && max_a >= 1 && max_a <= 65536
+    terminates? {
+        transition fi < fc {
+            true -> one_f(rt, vt, ridx, fs, fc, fi, pos, max_a, use_mp, rm),
+            false -> finish_rec(rt, vt, ridx, pos, max_a, use_mp)
+        }
+    }
+    machine one_f(rt: @RecTable, vt: @VecTable, ridx: u64, fs: u64, fc: u64, fi: u64, pos: u64, max_a: u64, use_mp: bool, rm: bool) -> EvalRes
+    requires ridx < MAX_RECS && fs <= MAX_FIELDS && fc <= MAX_FIELDS - fs && fi < fc && max_a >= 1 && max_a <= 65536
+    terminates? {
+        let ms: u64 = clamp_u64(rt.recs[ridx].module.start, POOL_CAP);
+        let ml: u64 = clamp_u64(rt.recs[ridx].module.len, POOL_CAP - ms);
+        let ts: u64 = clamp_u64(rt.fields[fs + fi].typ.start, POOL_CAP);
+        let tl: u64 = clamp_u64(rt.fields[fs + fi].typ.len, POOL_CAP - ts);
+        let g: GeomRes = type_geometry(rt, @rt.pool.bytes[ms..ms + ml], @rt.pool.bytes[ts..ts + tl], rm);
+        transition g.ok && g.align >= 1 && g.align <= 65536 {
+            true -> apply_f(rt, vt, ridx, fs, fc, fi, pos, max_a, g.size, g.align, use_mp, rm),
+            false -> EvalRes { status: 0, size: 0, align: 1, pre_pad: 0 }
+        }
+    }
+    machine apply_f(rt: @RecTable, vt: @VecTable, ridx: u64, fs: u64, fc: u64, fi: u64, pos: u64, max_a: u64, fsz: u64, fal: u64, use_mp: bool, rm: bool) -> EvalRes
+    requires ridx < MAX_RECS && fs <= MAX_FIELDS && fc <= MAX_FIELDS - fs && fi < fc && max_a >= 1 && max_a <= 65536 && fal >= 1 && fal <= 65536
+    terminates? {
+        let eff_a: u64 = match rt.recs[ridx].packed { true -> 1, false -> fal };
+        let next_ma: u64 = match eff_a > max_a { true -> eff_a, false -> max_a };
+        let is_u: bool = rt.recs[ridx].is_union;
+        let off: u64 = match is_u { true -> 0, false -> align_up(pos, eff_a) };
+        let next_pos: u64 = match is_u {
+            true -> match fsz > pos { true -> fsz, false -> pos },
+            false -> sat_add_u64(off, fsz)
+        };
+        mutable kb: KeyBuf;
+        kb_reset(@mutable kb);
+        build_fk(@mutable kb, ridx, fs + fi, rt, use_mp);
+        let kl: u64 = clamp_u64(kb.len, KEY_CAP);
+        let vidx: u64 = vec_lookup(vt, @kb.bytes[0..kl]);
+        let off_ok: bool = match vidx < MAX_VECS { true -> (vt.entries[vidx].int_val == off), false -> true };
+        transition off_ok {
+            true -> walk_f(rt, vt, ridx, fs, fc, fi + 1, next_pos, next_ma, use_mp, rm),
+            false -> EvalRes { status: 2, size: 0, align: 1, pre_pad: 0 }
+        }
+    }
+    machine build_fk(kb: @mutable KeyBuf, ridx: u64, fidx: u64, rt: @RecTable, use_mp: bool)
+    requires ridx < MAX_RECS && fidx < MAX_FIELDS
+    terminates? {
+        transition use_mp { true -> fk_mp(kb, ridx, fidx, rt), false -> fk_no(kb, ridx, fidx, rt) }
+    }
+    machine fk_mp(kb: @mutable KeyBuf, ridx: u64, fidx: u64, rt: @RecTable)
+    requires ridx < MAX_RECS && fidx < MAX_FIELDS
+    terminates? {
+        kb_push_span(kb, @rt.pool, @rt.recs[ridx].module);
+        kb_push(kb, "::");
+        fk_no(kb, ridx, fidx, rt);
+    }
+    machine fk_no(kb: @mutable KeyBuf, ridx: u64, fidx: u64, rt: @RecTable)
+    requires ridx < MAX_RECS && fidx < MAX_FIELDS
+    terminates? {
+        kb_push_span(kb, @rt.pool, @rt.recs[ridx].name);
+        kb_push(kb, ".");
+        kb_push_span(kb, @rt.pool, @rt.fields[fidx].orig);
+        kb_push(kb, ".offset");
+    }
+    machine build_rk(kb: @mutable KeyBuf, ridx: u64, suf: @[u8], rt: @RecTable, use_mp: bool)
+    requires ridx < MAX_RECS
+    terminates? {
+        transition use_mp { true -> rk_mp(kb, ridx, suf, rt), false -> rk_no(kb, ridx, suf, rt) }
+    }
+    machine rk_mp(kb: @mutable KeyBuf, ridx: u64, suf: @[u8], rt: @RecTable)
+    requires ridx < MAX_RECS
+    terminates? {
+        kb_push_span(kb, @rt.pool, @rt.recs[ridx].module);
+        kb_push(kb, "::");
+        rk_no(kb, ridx, suf, rt);
+    }
+    machine rk_no(kb: @mutable KeyBuf, ridx: u64, suf: @[u8], rt: @RecTable)
+    requires ridx < MAX_RECS
+    terminates? {
+        kb_push_span(kb, @rt.pool, @rt.recs[ridx].name);
+        kb_push(kb, suf);
+    }
+    machine finish_rec(rt: @RecTable, vt: @VecTable, ridx: u64, pos: u64, max_a: u64, use_mp: bool) -> EvalRes
+    requires ridx < MAX_RECS && max_a >= 1 && max_a <= 65536
+    terminates? {
+        mutable ksz: KeyBuf;
+        mutable kal: KeyBuf;
+        kb_reset(@mutable ksz);
+        kb_reset(@mutable kal);
+        build_rk(@mutable ksz, ridx, ".size", rt, use_mp);
+        build_rk(@mutable kal, ridx, ".alignment", rt, use_mp);
+        let sz_l: u64 = clamp_u64(ksz.len, KEY_CAP);
+        let al_l: u64 = clamp_u64(kal.len, KEY_CAP);
+        let isz: u64 = vec_lookup(vt, @ksz.bytes[0..sz_l]);
+        let ial: u64 = vec_lookup(vt, @kal.bytes[0..al_l]);
+        transition isz < MAX_VECS && ial < MAX_VECS {
+            true -> check_final(rt, vt, ridx, pos, max_a, vt.entries[isz].int_val, vt.entries[ial].int_val),
+            false -> EvalRes { status: 2, size: 0, align: 1, pre_pad: 0 }
+        }
+    }
+    machine check_final(rt: @RecTable, vt: @VecTable, ridx: u64, pos: u64, max_a: u64, exp_sz: u64, exp_al: u64) -> EvalRes
+    requires ridx < MAX_RECS && max_a >= 1 && max_a <= 65536 {
+        let fin_a: u64 = match rt.recs[ridx].union_storage && exp_al >= 1 && exp_al <= 65536 {
+            true -> exp_al,
+            false -> max_a
+        };
+        let fin_sz: u64 = align_up(pos, fin_a);
+        transition fin_sz == exp_sz && fin_a == exp_al {
+            true -> EvalRes { status: 1, size: fin_sz, align: fin_a, pre_pad: pos },
+            false -> EvalRes { status: 2, size: 0, align: 1, pre_pad: 0 }
+        }
+    }
+}
+
+// ---------- Constant verifier for `public const NAME: ... = EXPR;` ----------
+
+public machine verify_module_consts(src: @[u8], mod_name: @[u8], vt: @VecTable, allow_alias: bool) -> NumRes
+// Returns ok=true and value=count of verified constants.
+reaches none terminates? {
+    scan(src, 0, mod_name, vt, allow_alias, 0)
+
+    machine scan(s: @[u8], pos: u64, m: @[u8], vt: @VecTable, allow_alias: bool, cnt: u64) -> NumRes
+    requires pos <= s.length
+    terminates? {
+        transition pos < s.length {
+            true -> try_c(s, pos, m, vt, allow_alias, cnt),
+            false -> NumRes { ok: true, value: cnt, next: pos }
+        }
+    }
+    machine try_c(s: @[u8], pos: u64, m: @[u8], vt: @VecTable, allow_alias: bool, cnt: u64) -> NumRes
+    requires pos < s.length
+    terminates? {
+        let p0: LitRes = consume_lit(s, pos, "public const ");
+        transition p0.ok {
+            true -> parse_c(s, pos, p0.next, m, vt, allow_alias, cnt),
+            false -> scan(s, pos + 1, m, vt, allow_alias, cnt)
+        }
+    }
+    machine find_char(s: @[u8], p: u64, ch: u8) -> u64
+    requires p <= s.length
+    ensures result >= p && result <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> match s[p] == ch {
+                true -> p,
+                false -> find_char(s, p + 1, ch)
+            },
+            false -> p
+        }
+    }
+    machine parse_c(s: @[u8], pos: u64, p: u64, m: @[u8], vt: @VecTable, allow_alias: bool, cnt: u64) -> NumRes
+    requires pos < s.length && p <= s.length
+    terminates? {
+        let w: SpanRes = parse_word_at(s, p);
+        let eqp: u64 = find_char(s, w.next, 61);
+        let semi: u64 = find_char(s, eqp, 59);
+        transition w.ok && eqp < semi && semi < s.length {
+            true -> check_c(s, w.start, w.end, clamp_u64(skip_ws(s, eqp + 1), semi), semi, m, vt, allow_alias, cnt),
+            false -> scan(s, pos + 1, m, vt, allow_alias, cnt)
+        }
+    }
+    machine check_c(s: @[u8], ns: u64, ne: u64, es: u64, ee: u64, m: @[u8], vt: @VecTable, allow_alias: bool, cnt: u64) -> NumRes
+    requires ns <= ne && ne <= s.length && es <= ee && ee < s.length
+    terminates? {
+        mutable kb: KeyBuf;
+        kb_reset(@mutable kb);
+        kb_push(@mutable kb, m);
+        kb_push(@mutable kb, "::");
+        kb_push(@mutable kb, @s[ns..ne]);
+        let kl: u64 = clamp_u64(kb.len, KEY_CAP);
+        let vidx: u64 = vec_lookup(vt, @kb.bytes[0..kl]);
+        transition vidx < MAX_VECS {
+            true -> verify_expr(s, es, ee, m, vt, vidx, allow_alias, cnt),
+            false -> NumRes { ok: false, value: cnt, next: 0 }
+        }
+    }
+    machine find_raw_val(expr: @[u8], pos: u64) -> NumRes
+    requires pos <= expr.length
+    terminates? {
+        transition pos < expr.length {
+            true -> try_r(expr, pos),
+            false -> parse_u64_at(expr, 0)
+        }
+    }
+    machine try_r(expr: @[u8], pos: u64) -> NumRes
+    requires pos < expr.length
+    terminates? {
+        let lr: LitRes = consume_lit(expr, pos, "raw:");
+        transition lr.ok {
+            true -> parse_u64_at(expr, skip_ws(expr, lr.next)),
+            false -> find_raw_val(expr, pos + 1)
+        }
+    }
+    machine verify_expr(s: @[u8], es: u64, ee: u64, m: @[u8], vt: @VecTable, vidx: u64, allow_alias: bool, cnt: u64) -> NumRes
+    requires es <= ee && ee < s.length && vidx < MAX_VECS
+    terminates? {
+        let is_b: bool = vt.entries[vidx].is_bytes;
+        transition is_b {
+            true -> check_bytes_expr(s, es, ee, m, vt, vidx, allow_alias, cnt),
+            false -> check_int_expr(s, es, ee, m, vt, vidx, allow_alias, cnt)
+        }
+    }
+    machine check_int_expr(s: @[u8], es: u64, ee: u64, m: @[u8], vt: @VecTable, vidx: u64, allow_alias: bool, cnt: u64) -> NumRes
+    requires es <= ee && ee < s.length && vidx < MAX_VECS
+    terminates? {
+        let nr: NumRes = find_raw_val(@s[es..ee], 0);
+        transition nr.ok && nr.value == vt.entries[vidx].int_val {
+            true -> scan(s, ee + 1, m, vt, allow_alias, sat_add_u64(cnt, 1)),
+            false -> NumRes { ok: false, value: cnt, next: 0 }
+        }
+    }
+    machine check_bytes_expr(s: @[u8], es: u64, ee: u64, m: @[u8], vt: @VecTable, vidx: u64, allow_alias: bool, cnt: u64) -> NumRes
+    requires es <= ee && ee < s.length && vidx < MAX_VECS
+    terminates? {
+        let gh: GuidHex = encode_guid_expr(@s[es..ee]);
+        transition gh.ok {
+            true -> match vec_bytes_eq(vt, vidx, @gh.bytes[0..32]) {
+                true -> scan(s, ee + 1, m, vt, allow_alias, sat_add_u64(cnt, 1)),
+                false -> NumRes { ok: false, value: cnt, next: 0 }
+            },
+            false -> check_alias(s, es, ee, m, vt, vidx, allow_alias, cnt)
+        }
+    }
+    machine check_alias(s: @[u8], es: u64, ee: u64, m: @[u8], vt: @VecTable, vidx: u64, allow_alias: bool, cnt: u64) -> NumRes
+    requires es <= ee && ee < s.length && vidx < MAX_VECS
+    terminates? {
+        transition allow_alias {
+            true -> lookup_alias(s, es, ee, m, vt, vidx, cnt),
+            false -> NumRes { ok: false, value: cnt, next: 0 }
+        }
+    }
+    machine lookup_alias(s: @[u8], es: u64, ee: u64, m: @[u8], vt: @VecTable, vidx: u64, cnt: u64) -> NumRes
+    requires es <= ee && ee < s.length && vidx < MAX_VECS
+    terminates? {
+        mutable kb: KeyBuf;
+        kb_reset(@mutable kb);
+        kb_push(@mutable kb, m);
+        kb_push(@mutable kb, "::");
+        kb_push(@mutable kb, @s[es..ee]);
+        let kl: u64 = clamp_u64(kb.len, KEY_CAP);
+        let aidx: u64 = vec_lookup(vt, @kb.bytes[0..kl]);
+        transition aidx < MAX_VECS {
+            true -> cmp_alias(s, ee, m, vt, vidx, aidx, cnt),
+            false -> NumRes { ok: false, value: cnt, next: 0 }
+        }
+    }
+    machine cmp_alias(s: @[u8], ee: u64, m: @[u8], vt: @VecTable, vidx: u64, aidx: u64, cnt: u64) -> NumRes
+    requires ee < s.length && vidx < MAX_VECS && aidx < MAX_VECS
+    terminates? {
+        let ln: u64 = clamp_u64(vt.raw.len, BUF_CAP);
+        let as_: u64 = clamp_u64(vt.entries[aidx].vs, ln);
+        let ae: u64 = clamp_u64(vt.entries[aidx].ve, ln);
+        let eq: bool = match as_ <= ae {
+            true -> vec_bytes_eq(vt, vidx, @vt.raw.bytes[as_..ae]),
+            false -> false
+        };
+        transition eq {
+            true -> scan(s, ee + 1, m, vt, true, sat_add_u64(cnt, 1)),
+            false -> NumRes { ok: false, value: cnt, next: 0 }
+        }
+    }
+}

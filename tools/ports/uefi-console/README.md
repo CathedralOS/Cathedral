@@ -7,7 +7,7 @@ fixture executes the pure helpers. Run from the Cathedral root:
 ```sh
 python3 tools/ports/inventory.py check source/contracts/uefi/raw/console-inventory.json --checkout reference_code/rust-osdev/uefi-rs
 python3 tools/ports/uefi-console/measure.py
-python3 tools/ports/uefi-console/check_transcription.py
+omega run --psi-work-budget 1000000000 --run-directories-readonly .::/repo tools/ports/uefi-transcription/build.omg -- console --root /repo
 python3 tools/ports/vectors.py source/contracts/uefi/raw/console.vectors.json
 cargo test --manifest-path tools/ports/uefi-console/Cargo.toml
 ```
@@ -18,9 +18,9 @@ cargo test --manifest-path tools/ports/uefi-console/Cargo.toml
 for UEFI x64. A host success alone cannot satisfy the target check. The checked-in
 vector file must match; `--write` changes it only after both steps pass.
 
-`check_transcription.py` independently calculates the required C/packed geometry
-from the Omega fields, compares every field/size/alignment and constant to the
-Rust-target vectors, and checks complete field mappings in `schema.json`.
+`tools/ports/uefi-transcription/build.omg` (`console` mode) independently calculates
+the required C/packed geometry from the Omega fields, compares every field/size/alignment
+and constant to the Rust-target vectors, and checks complete field mappings in `schema.json`.
 It also checks all 114 authored policies against the same vectors. It does
 not claim plain data has that home layout; selected consumers encounter the
 compiler limits recorded in console.PORT.md.
