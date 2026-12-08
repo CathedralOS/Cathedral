@@ -49,7 +49,7 @@ The current method/rollback parser const pairs and method-frame const pair also
 passed; `const-verification.json` retains their separate stage and source hashes.
 
 The field dependency record is `../aml/fields/checked-verification.json`; run
-`python3 tools/ports/acpi/aml/fields/verify_interpreted.py` to check it. Historical
+`omega run --psi-work-budget 100000000 tools/ports/verify-record/build.omg -- acpi-fields-interpreted` to check it. Historical
 parser/field const records retain their original source hashes and point to the
 current regressions separately. The compiler executable hash is
 `2ac9ce5859896c4689ed54ac55f79dd211050a530fe03e3d475cc543b9b523c4`; the checked

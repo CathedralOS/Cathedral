@@ -1464,6 +1464,111 @@ terminates? {
 }
 
 // ---------------------------------------------------------------------------
+// ACPI AML fields interpreted-regression verifier
+// (replaces tools/ports/acpi/aml/fields/verify_interpreted.py)
+// ---------------------------------------------------------------------------
+
+machine find_json_str_eq(buf: @[u8], key: @[u8], expected: @[u8]) -> bool
+reaches none
+terminates? {
+    let after: u64 = find_json_key(buf, key);
+    transition after < buf.length {
+        true -> check_sp(buf, read_json_string(buf, skip_ws(buf, after)), expected),
+        _ -> false
+    }
+    machine check_sp(buf: @[u8], sp: StrSpan, expected: @[u8]) -> bool
+    terminates? {
+        transition sp.ok && sp.start <= sp.end && sp.end <= buf.length {
+            true -> slice_eq(@buf[sp.start..sp.end], expected),
+            _ -> false
+        }
+    }
+}
+
+machine verify_acpi_fields_interpreted(sc: @mutable VerifyScratch, root: @[u8]) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let plen: u64 = join_path(@mutable sc.path_buf, root, "tools/ports/acpi/aml/fields/checked-verification.json");
+    transition plen > 0 && plen <= PATH_CAP {
+        true -> blocks? load_and_check(sc, root, plen),
+        _ -> fail_fields("invalid path for checked-verification.json")
+    }
+
+    machine fail_fields(msg: @[u8]) -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(msg);
+        1
+    }
+
+    machine load_and_check(sc: @mutable VerifyScratch, root: @[u8], plen: u64) -> i32
+    requires plen <= PATH_CAP
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let n: i64 = blocks? read_json_file(@sc.path_buf[0..plen], @mutable sc.json);
+        transition n > 0 && (n as u64) <= JSON_CAP {
+            true -> blocks? check_body(sc, root, n as u64),
+            _ -> fail_fields("failed to read tools/ports/acpi/aml/fields/checked-verification.json")
+        }
+    }
+
+    machine check_body(sc: @mutable VerifyScratch, root: @[u8], jlen: u64) -> i32
+    requires jlen <= JSON_CAP
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        sc.json_len = jlen;
+        let hcnt: i64 = blocks? verify_sha_map(sc, root, "source_sha256");
+        let ok_fmt: bool = find_json_str_eq(@sc.json[0..jlen], "format", "cathedral-acpi-fields-checked-v1");
+        let ok_run: bool = find_json_str_eq(@sc.json[0..jlen], "runner_sha256", "e6d0aee6b4dddbbf34a60cffbe8f158643cc5c4d100f9e20f0481f75f52890be");
+        let ok_rev: bool = find_json_str_eq(@sc.json[0..jlen], "omega_revision", "eaa7993a23623cd8fabf45350340479c5c9c7879");
+        let sc_v: JsonVal = find_json_u64(@sc.json[0..jlen], "scenario_count");
+        let cc_v: JsonVal = find_json_u64(@sc.json[0..jlen], "control_count");
+        let sl_v: JsonVal = find_json_u64(@sc.json[0..jlen], "evaluator_step_limit");
+        let out_after: u64 = find_json_key(@sc.json[0..jlen], "output");
+        let out_sp: StrSpan = match out_after < jlen {
+            true -> read_json_string(@sc.json[0..jlen], skip_ws(@sc.json[0..jlen], out_after)),
+            _ -> StrSpan { ok: false, start: 0, end: 0, next: 0 }
+        };
+        let ok_out: bool = match out_sp.ok && out_sp.start <= out_sp.end && out_sp.end <= jlen {
+            true -> count_substr(@sc.json[out_sp.start..out_sp.end], "PASS FieldSuite::") == 36
+                && count_substr(@sc.json[out_sp.start..out_sp.end], "_positive expected=0 observed=0 error=None ") == 18
+                && count_substr(@sc.json[out_sp.start..out_sp.end], "_control expected=1 observed=1 error=None ") == 18
+                && count_substr(@sc.json[out_sp.start..out_sp.end], "\\nFAIL ") == 0,
+            _ -> false
+        };
+        transition hcnt > 0 && ok_fmt && ok_run && ok_rev
+            && sc_v.found && sc_v.value == 18
+            && cc_v.found && cc_v.value == 18
+            && sl_v.found && sl_v.value == 10000000
+            && ok_out {
+            true -> ok_fields(),
+            _ -> fail_fields("checked-verification.json check failed")
+        }
+    }
+
+    machine ok_fields() -> i32 reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("Current field closure and 18 unchanged assertion/mutation pairs verified; native/hardware not run.");
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Self-test (NIST SHA-256 vectors + multi-block + JSON extractor)
 // ---------------------------------------------------------------------------
 
@@ -1496,11 +1601,13 @@ terminates? {
         "abd",
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
-    let sample_json: @[u8] = "{\"omega_fixtures\": 55, \"body_controls\": 9, \"runs\": [{\"a\": 1}, {\"b\": \"}\"}, {\"c\": [1,2]}]}";
+    let sample_json: @[u8] = "{\"format\": \"cathedral-acpi-fields-checked-v1\", \"omega_fixtures\": 55, \"body_controls\": 9, \"runs\": [{\"a\": 1}, {\"b\": \"}\"}, {\"c\": [1,2]}]}";
     let fv: JsonVal = find_json_u64(sample_json, "omega_fixtures");
     let cv: JsonVal = find_json_u64(sample_json, "body_controls");
     let mv: JsonVal = find_json_u64(sample_json, "missing_key");
     let ok_json: bool = fv.found && fv.value == 55 && cv.found && cv.value == 9 && !mv.found
+        && find_json_str_eq(sample_json, "format", "cathedral-acpi-fields-checked-v1")
+        && !find_json_str_eq(sample_json, "format", "wrong")
         && count_json_array_objs(sample_json, "runs") == 3
         && count_substr("PASS Suite::a PASS Suite::b", "PASS Suite::") == 2;
     transition ok_empty && ok_abc && ok_two_block && ok_neg && ok_json {
@@ -1655,6 +1762,7 @@ terminates? {
                 "Verified tested encrypted translation source/fixture hashes;330 observations,55 fixtures,9 controls."
             ),
             slice_eq(arg, "acpi-byte-comparison") -> blocks? verify_acpi_byte_comparison(sc, "."),
+            slice_eq(arg, "acpi-fields-interpreted") -> blocks? verify_acpi_fields_interpreted(sc, "."),
             _ -> usage()
         }
     }
@@ -1683,8 +1791,9 @@ terminates? {
     terminates? {
         let l1: u64 = match t1.len <= TOK_CAP { true -> t1.len, _ -> TOK_CAP };
         let l2: u64 = match t2.len <= TOK_CAP { true -> t2.len, _ -> TOK_CAP };
-        transition slice_eq(@t1.bytes[0..l1], "acpi-byte-comparison") {
-            true -> blocks? verify_acpi_byte_comparison(sc, @t2.bytes[0..l2]),
+        transition {
+            slice_eq(@t1.bytes[0..l1], "acpi-byte-comparison") -> blocks? verify_acpi_byte_comparison(sc, @t2.bytes[0..l2]),
+            slice_eq(@t1.bytes[0..l1], "acpi-fields-interpreted") -> blocks? verify_acpi_fields_interpreted(sc, @t2.bytes[0..l2]),
             _ -> usage()
         }
     }
@@ -1728,7 +1837,7 @@ terminates? {
     machine usage() -> i32
     reaches |proc_auth|::StandardError {
         |stderr|::ErrorConsole::write_line(
-            "usage: verify_record (--self-test | <profile> | acpi-byte-comparison [<root>] | <root> <record.json> <fixtures> <controls>)"
+            "usage: verify_record (--self-test | <profile> | acpi-byte-comparison [<root>] | acpi-fields-interpreted [<root>] | <root> <record.json> <fixtures> <controls>)"
         );
         2
     }
