@@ -1,0 +1,1137 @@
+// Pure-Omega replacement for `tools/ports/x86_64-interrupts/generate_fixtures.py`.
+//
+// Reads `tools/ports/x86_64-interrupts/schema.json` and emits/verifies
+// `tools/ports/x86_64-interrupts/cases.omg`.
+
+use text_io.omg as tio;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg as console;
+use {system}/stderr.omg as stderr;
+
+data Span [copy] {
+    start: u64;
+    len: u64;
+}
+
+data FlagItem [copy] {
+    name: Span;
+    val: Span;
+}
+
+data FieldItem [copy] {
+    name: Span;
+    ty: Span;
+    offset: u64;
+}
+
+data RecordItem [copy] {
+    name: Span;
+    size: u64;
+    fields: [FieldItem; 16];
+    field_count: u64;
+}
+
+data IntSchema {
+    flags: [FlagItem; 32];
+    flag_count: u64;
+    records: [RecordItem; 4];
+    record_count: u64;
+    vectors: [u64; 32];
+    vector_count: u64;
+}
+
+machine is_ws(c: u8) -> bool reaches none {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+machine is_digit(c: u8) -> bool reaches none {
+    c >= 48 && c <= 57
+}
+
+machine skip_ws(buf: @[u8], i: u64, n: u64) -> u64
+requires i <= n && n == buf.length
+ensures result <= n
+reaches none
+terminates? {
+    transition i < n {
+        true -> step(buf, i, n),
+        false -> i
+    }
+    machine step(buf: @[u8], i: u64, n: u64) -> u64
+    requires i < n && n == buf.length
+    ensures result <= n
+    terminates? {
+        transition is_ws(buf[i]) {
+            true -> skip_ws(buf, i + 1, n),
+            false -> i
+        }
+    }
+}
+
+machine find_byte(buf: @[u8], i: u64, n: u64, target: u8) -> u64
+requires i <= n && n == buf.length
+ensures result <= n
+reaches none
+terminates? {
+    transition i < n {
+        true -> step(buf, i, n, target),
+        false -> n
+    }
+    machine step(buf: @[u8], i: u64, n: u64, target: u8) -> u64
+    requires i < n && n == buf.length
+    ensures result <= n
+    terminates? {
+        transition buf[i] == target {
+            true -> i,
+            false -> find_byte(buf, i + 1, n, target)
+        }
+    }
+}
+
+machine scan_digits(buf: @[u8], i: u64, n: u64) -> u64
+requires i <= n && n == buf.length
+ensures result <= n
+reaches none
+terminates? {
+    transition i < n {
+        true -> step(buf, i, n),
+        false -> i
+    }
+    machine step(buf: @[u8], i: u64, n: u64) -> u64
+    requires i < n && n == buf.length
+    ensures result <= n
+    terminates? {
+        transition is_digit(buf[i]) {
+            true -> scan_digits(buf, i + 1, n),
+            false -> i
+        }
+    }
+}
+
+machine parse_u64_slice(s: @[u8]) -> u64 reaches none terminates? {
+    walk(s, 0, 0)
+    machine walk(s: @[u8], i: u64, acc: u64) -> u64
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i, acc),
+            false -> acc
+        }
+    }
+    machine step(s: @[u8], i: u64, acc: u64) -> u64
+    requires i < s.length
+    terminates? {
+        let c: u8 = s[i];
+        let d: u64 = match c >= 48 && c <= 57 { true -> ((c - 48) as u64), false -> 0u64 };
+        walk(s, i + 1, (acc *% 10) +% d)
+    }
+}
+
+machine parse_schema(json: @[u8], sc: @mutable IntSchema) -> bool reaches none terminates? {
+    sc.flag_count = 0;
+    sc.record_count = 0;
+    sc.vector_count = 0;
+    let n: u64 = json.length;
+    let ff: |tio|::FindResult = |tio|::find_substr(json, "\"flags\":", 0);
+    let rf: |tio|::FindResult = |tio|::find_substr(json, "\"records\":", 0);
+    let vf: |tio|::FindResult = |tio|::find_substr(json, "\"exception_vectors\":", 0);
+    transition ff.found && rf.found && vf.found && rf.pos >= 8 && ff.pos <= rf.pos - 8 && vf.pos >= 10 && rf.pos <= vf.pos - 10 && n >= 20 && vf.pos <= n - 20 {
+        true -> parse_all(json, ff.pos + 8, rf.pos, rf.pos + 10, vf.pos, vf.pos + 20, n, sc),
+        false -> false
+    }
+    machine parse_all(json: @[u8], fs: u64, fe: u64, rs: u64, re: u64, vs: u64, n: u64, sc: @mutable IntSchema) -> bool
+    requires fs <= fe && fe <= rs && rs <= re && re <= vs && vs <= n && n == json.length
+    terminates? {
+        let ok_f: bool = parse_flags(json, fs, fe, n, sc);
+        let br: u64 = find_byte(json, rs, n, 123);
+        let ok_r: bool = match ok_f && br < re {
+            true -> parse_records(json, br + 1, re, n, sc),
+            false -> false
+        };
+        transition ok_r {
+            true -> parse_vectors(json, vs, n, sc),
+            false -> false
+        }
+    }
+    machine parse_flags(json: @[u8], pos: u64, limit: u64, n: u64, sc: @mutable IntSchema) -> bool
+    requires pos <= n && limit <= n && n == json.length
+    terminates? {
+        let nf: |tio|::FindResult = |tio|::find_substr(json, "\"name\":", pos);
+        transition nf.found && nf.pos < limit && n >= 7 && nf.pos <= n - 7 {
+            true -> read_flag(json, nf.pos + 7, limit, n, sc),
+            false -> true
+        }
+    }
+    machine read_flag(json: @[u8], after_name: u64, limit: u64, n: u64, sc: @mutable IntSchema) -> bool
+    requires after_name <= n && limit <= n && n == json.length
+    terminates? {
+        let q1: u64 = find_byte(json, after_name, n, 34);
+        transition q1 < limit && q1 + 1 < n {
+            true -> read_fname(json, q1 + 1, limit, n, sc),
+            false -> false
+        }
+    }
+    machine read_fname(json: @[u8], ns: u64, limit: u64, n: u64, sc: @mutable IntSchema) -> bool
+    requires ns <= n && limit <= n && n == json.length
+    terminates? {
+        let q2: u64 = find_byte(json, ns, n, 34);
+        let vf: |tio|::FindResult = |tio|::find_substr(json, "\"value\":", q2);
+        transition q2 < limit && q2 >= ns && vf.found && vf.pos < limit && n >= 8 && vf.pos <= n - 8 {
+            true -> read_fval(json, ns, q2 - ns, vf.pos + 8, limit, n, sc),
+            false -> false
+        }
+    }
+    machine read_fval(json: @[u8], ns: u64, nl: u64, after_v: u64, limit: u64, n: u64, sc: @mutable IntSchema) -> bool
+    requires after_v <= n && limit <= n && n == json.length
+    terminates? {
+        let vs: u64 = skip_ws(json, after_v, n);
+        let ve: u64 = scan_digits(json, vs, n);
+        let idx: u64 = sc.flag_count;
+        transition ve > vs && ve <= limit && idx < 32 {
+            true -> store_flag(json, ns, nl, vs, ve - vs, ve, limit, n, sc, idx),
+            false -> false
+        }
+    }
+    machine store_flag(json: @[u8], ns: u64, nl: u64, vs: u64, vl: u64, next_p: u64, limit: u64, n: u64, sc: @mutable IntSchema, idx: u64) -> bool
+    requires next_p <= n && limit <= n && n == json.length && idx < 32
+    terminates? {
+        sc.flags[idx] = FlagItem { name: Span { start: ns, len: nl }, val: Span { start: vs, len: vl } };
+        sc.flag_count = idx + 1;
+        parse_flags(json, next_p, limit, n, sc)
+    }
+    machine parse_vectors(json: @[u8], pos: u64, n: u64, sc: @mutable IntSchema) -> bool
+    requires pos <= n && n == json.length
+    terminates? {
+        let vf: |tio|::FindResult = |tio|::find_substr(json, "\"value\":", pos);
+        transition vf.found && n >= 8 && vf.pos <= n - 8 {
+            true -> read_vec(json, vf.pos + 8, n, sc),
+            false -> (sc.vector_count == 23)
+        }
+    }
+    machine read_vec(json: @[u8], after_v: u64, n: u64, sc: @mutable IntSchema) -> bool
+    requires after_v <= n && n == json.length
+    terminates? {
+        let vs: u64 = skip_ws(json, after_v, n);
+        let ve: u64 = scan_digits(json, vs, n);
+        let idx: u64 = sc.vector_count;
+        transition ve > vs && ve <= n && idx < 32 {
+            true -> store_vec(json, parse_u64_slice(@json[vs..ve]), ve, n, sc, idx),
+            false -> false
+        }
+    }
+    machine store_vec(json: @[u8], v: u64, next_p: u64, n: u64, sc: @mutable IntSchema, idx: u64) -> bool
+    requires next_p <= n && n == json.length && idx < 32
+    terminates? {
+        sc.vectors[idx] = v;
+        sc.vector_count = idx + 1;
+        parse_vectors(json, next_p, n, sc)
+    }
+    machine parse_records(json: @[u8], pos: u64, limit: u64, n: u64, sc: @mutable IntSchema) -> bool
+    requires pos <= n && limit <= n && n == json.length
+    terminates? {
+        let p: u64 = skip_ws(json, pos, n);
+        transition p < limit {
+            true -> check_rc(json, p, limit, n, sc),
+            false -> false
+        }
+    }
+    machine check_rc(json: @[u8], p: u64, limit: u64, n: u64, sc: @mutable IntSchema) -> bool
+    requires p < limit && limit <= n && n == json.length
+    terminates? {
+        let ch: u8 = json[p];
+        transition ch == 125 {
+            true -> true,
+            false -> check_rc_comma(json, p, limit, n, sc, ch)
+        }
+    }
+    machine check_rc_comma(json: @[u8], p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ch: u8) -> bool
+    requires p < limit && limit <= n && n == json.length
+    terminates? {
+        transition ch == 44 {
+            true -> parse_records(json, p + 1, limit, n, sc),
+            false -> read_rname(json, p, limit, n, sc, ch)
+        }
+    }
+    machine read_rname(json: @[u8], p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ch: u8) -> bool
+    requires p < limit && limit <= n && n == json.length
+    terminates? {
+        transition ch == 34 {
+            true -> read_rbody(json, p + 1, limit, n, sc),
+            false -> false
+        }
+    }
+    machine read_rbody(json: @[u8], ns: u64, limit: u64, n: u64, sc: @mutable IntSchema) -> bool
+    requires ns <= n && limit <= n && n == json.length
+    terminates? {
+        let ne: u64 = find_byte(json, ns, n, 34);
+        let sf: |tio|::FindResult = |tio|::find_substr(json, "\"size\":", ne);
+        let ff: |tio|::FindResult = |tio|::find_substr(json, "\"fields\":", ne);
+        let ridx: u64 = sc.record_count;
+        transition ne < limit && ne >= ns && sf.found && ff.found && sf.pos < limit && ff.pos < limit && n >= 9 && sf.pos <= n - 7 && ff.pos <= n - 9 && ridx < 4 {
+            true -> read_rsz(json, ns, ne - ns, sf.pos + 7, ff.pos + 9, limit, n, sc, ridx),
+            false -> false
+        }
+    }
+    machine read_rsz(json: @[u8], ns: u64, nl: u64, after_sz: u64, after_fl: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> bool
+    requires after_sz <= n && after_fl <= n && limit <= n && n == json.length && ridx < 4
+    terminates? {
+        let szs: u64 = skip_ws(json, after_sz, n);
+        let sze: u64 = scan_digits(json, szs, n);
+        let lb: u64 = find_byte(json, after_fl, n, 91);
+        transition sze > szs && sze <= limit && lb < limit {
+            true -> init_r(json, ns, nl, parse_u64_slice(@json[szs..sze]), lb + 1, limit, n, sc, ridx),
+            false -> false
+        }
+    }
+    machine init_r(json: @[u8], ns: u64, nl: u64, sz: u64, fpos: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> bool
+    requires fpos <= n && limit <= n && n == json.length && ridx < 4
+    terminates? {
+        sc.records[ridx].name = Span { start: ns, len: nl };
+        sc.records[ridx].size = sz;
+        sc.records[ridx].field_count = 0;
+        let after_arr: u64 = parse_fields(json, fpos, limit, n, sc, ridx);
+        let close_rec: u64 = find_byte(json, after_arr, n, 125);
+        transition after_arr < limit && close_rec < limit {
+            true -> fin_r(json, close_rec + 1, limit, n, sc, ridx),
+            false -> false
+        }
+    }
+    machine fin_r(json: @[u8], next_p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> bool
+    requires next_p <= n && limit <= n && n == json.length && ridx < 4
+    terminates? {
+        sc.record_count = ridx + 1;
+        parse_records(json, next_p, limit, n, sc)
+    }
+    machine parse_fields(json: @[u8], pos: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> u64
+    requires pos <= n && limit <= n && n == json.length && ridx < 4
+    ensures result <= n
+    terminates? {
+        let p: u64 = skip_ws(json, pos, n);
+        transition p < limit {
+            true -> chk_fc(json, p, limit, n, sc, ridx),
+            false -> n
+        }
+    }
+    machine chk_fc(json: @[u8], p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> u64
+    requires p < limit && limit <= n && n == json.length && ridx < 4
+    ensures result <= n
+    terminates? {
+        let ch: u8 = json[p];
+        transition ch == 93 {
+            true -> (p + 1),
+            false -> chk_fcomma(json, p, limit, n, sc, ridx, ch)
+        }
+    }
+    machine chk_fcomma(json: @[u8], p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64, ch: u8) -> u64
+    requires p < limit && limit <= n && n == json.length && ridx < 4
+    ensures result <= n
+    terminates? {
+        transition ch == 44 {
+            true -> parse_fields(json, p + 1, limit, n, sc, ridx),
+            false -> rd_f(json, p, limit, n, sc, ridx, ch)
+        }
+    }
+    machine rd_f(json: @[u8], p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64, ch: u8) -> u64
+    requires p < limit && limit <= n && n == json.length && ridx < 4
+    ensures result <= n
+    terminates? {
+        transition ch == 91 {
+            true -> rd_fn(json, p + 1, limit, n, sc, ridx),
+            false -> n
+        }
+    }
+    machine rd_fn(json: @[u8], p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> u64
+    requires p <= n && limit <= n && n == json.length && ridx < 4
+    ensures result <= n
+    terminates? {
+        let q1: u64 = find_byte(json, p, n, 34);
+        transition q1 < limit {
+            true -> rd_fn2(json, q1 + 1, limit, n, sc, ridx),
+            false -> n
+        }
+    }
+    machine rd_fn2(json: @[u8], ns: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> u64
+    requires ns <= n && limit <= n && n == json.length && ridx < 4
+    ensures result <= n
+    terminates? {
+        let ne: u64 = find_byte(json, ns, n, 34);
+        transition ne < limit && ne >= ns {
+            true -> rd_ft(json, ns, ne - ns, ne + 1, limit, n, sc, ridx),
+            false -> n
+        }
+    }
+    machine rd_ft(json: @[u8], ns: u64, nl: u64, p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> u64
+    requires p <= n && limit <= n && n == json.length && ridx < 4
+    ensures result <= n
+    terminates? {
+        let q1: u64 = find_byte(json, p, n, 34);
+        transition q1 < limit {
+            true -> rd_ft2(json, ns, nl, q1 + 1, limit, n, sc, ridx),
+            false -> n
+        }
+    }
+    machine rd_ft2(json: @[u8], ns: u64, nl: u64, ts: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> u64
+    requires ts <= n && limit <= n && n == json.length && ridx < 4
+    ensures result <= n
+    terminates? {
+        let te: u64 = find_byte(json, ts, n, 34);
+        transition te < limit && te >= ts {
+            true -> rd_fo(json, ns, nl, ts, te - ts, te + 1, limit, n, sc, ridx),
+            false -> n
+        }
+    }
+    machine rd_fo(json: @[u8], ns: u64, nl: u64, ts: u64, tl: u64, p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> u64
+    requires p <= n && limit <= n && n == json.length && ridx < 4
+    ensures result <= n
+    terminates? {
+        let cm: u64 = find_byte(json, p, n, 44);
+        transition cm < limit {
+            true -> rd_fo2(json, ns, nl, ts, tl, cm + 1, limit, n, sc, ridx),
+            false -> n
+        }
+    }
+    machine rd_fo2(json: @[u8], ns: u64, nl: u64, ts: u64, tl: u64, p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64) -> u64
+    requires p <= n && limit <= n && n == json.length && ridx < 4
+    ensures result <= n
+    terminates? {
+        let os: u64 = skip_ws(json, p, n);
+        let oe: u64 = scan_digits(json, os, n);
+        let rb: u64 = find_byte(json, oe, n, 93);
+        let fidx: u64 = sc.records[ridx].field_count;
+        transition oe > os && oe <= limit && rb < limit && fidx < 16 {
+            true -> st_f(json, ns, nl, ts, tl, parse_u64_slice(@json[os..oe]), rb + 1, limit, n, sc, ridx, fidx),
+            false -> n
+        }
+    }
+    machine st_f(json: @[u8], ns: u64, nl: u64, ts: u64, tl: u64, off: u64, next_p: u64, limit: u64, n: u64, sc: @mutable IntSchema, ridx: u64, fidx: u64) -> u64
+    requires next_p <= n && limit <= n && n == json.length && ridx < 4 && fidx < 16
+    ensures result <= n
+    terminates? {
+        sc.records[ridx].fields[fidx] = FieldItem {
+            name: Span { start: ns, len: nl },
+            ty: Span { start: ts, len: tl },
+            offset: off
+        };
+        sc.records[ridx].field_count = fidx + 1;
+        parse_fields(json, next_p, limit, n, sc, ridx)
+    }
+}
+
+machine existing_vec_name(i: u64) -> @[u8] requires i < 23 reaches none {
+    transition i {
+        0 -> "X86_EXCEPTION_DIVIDE_ERROR",
+        1 -> "X86_EXCEPTION_DEBUG",
+        2 -> "X86_EXCEPTION_NON_MASKABLE_INTERRUPT",
+        3 -> "X86_EXCEPTION_BREAKPOINT",
+        4 -> "X86_EXCEPTION_OVERFLOW",
+        5 -> "X86_EXCEPTION_BOUND_RANGE_EXCEEDED",
+        6 -> "X86_EXCEPTION_INVALID_OPCODE",
+        7 -> "X86_EXCEPTION_DEVICE_NOT_AVAILABLE",
+        8 -> "X86_EXCEPTION_DOUBLE_FAULT",
+        9 -> "X86_EXCEPTION_INVALID_TSS",
+        10 -> "X86_EXCEPTION_SEGMENT_NOT_PRESENT",
+        11 -> "X86_EXCEPTION_STACK_SEGMENT_FAULT",
+        12 -> "X86_EXCEPTION_GENERAL_PROTECTION",
+        13 -> "X86_EXCEPTION_PAGE_FAULT",
+        14 -> "X86_EXCEPTION_X87_FLOATING_POINT",
+        15 -> "X86_EXCEPTION_ALIGNMENT_CHECK",
+        16 -> "X86_EXCEPTION_MACHINE_CHECK",
+        17 -> "X86_EXCEPTION_SIMD_FLOATING_POINT",
+        18 -> "X86_EXCEPTION_VIRTUALIZATION",
+        19 -> "X86_EXCEPTION_CONTROL_PROTECTION",
+        20 -> "AMD_EXCEPTION_HYPERVISOR_INJECTION",
+        21 -> "AMD_EXCEPTION_VMM_COMMUNICATION",
+        _ -> "AMD_EXCEPTION_SECURITY"
+    }
+}
+
+machine vec_is_known(sc: @IntSchema, v: u64) -> bool reaches none terminates? {
+    let vc: u64 = match sc.vector_count <= 32 { true -> sc.vector_count, false -> 32u64 };
+    scan(sc, v, 0, vc)
+    machine scan(sc: @IntSchema, v: u64, i: u64, n: u64) -> bool
+    requires i <= n && n <= 32
+    terminates? {
+        transition i < n {
+            true -> chk(sc, v, i, n),
+            false -> false
+        }
+    }
+    machine chk(sc: @IntSchema, v: u64, i: u64, n: u64) -> bool
+    requires i < n && n <= 32
+    terminates? {
+        transition sc.vectors[i] == v {
+            true -> true,
+            false -> scan(sc, v, i + 1, n)
+        }
+    }
+}
+
+machine vec_kind(v: u64) -> u64 reaches none {
+    transition v == 15 || v == 31 || (v >= 22 && v <= 27) {
+        true -> 1u64,
+        false -> chk_err(v)
+    }
+    machine chk_err(v: u64) -> u64 {
+        transition v == 8 || (v >= 10 && v <= 14) || v == 17 || v == 21 || v == 29 || v == 30 {
+            true -> 2u64,
+            false -> match v == 18 { true -> 3u64, false -> 0u64 }
+        }
+    }
+}
+
+machine render_cases(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf) reaches none terminates? {
+    |tio|::reset(out);
+    |tio|::push_slice(out, "// SPDX-License-Identifier: MIT OR Apache-2.0\n// Independent literal expectations; actual imported helper bodies are evaluated.\nuse {x86_values}/interrupts.omg;\nuse {x86_values}/interrupt_bytes.omg;\nuse {facts}/x86_interrupts.omg;\nuse {facts}/x86_registers.omg;\nuse {facts}/x86_exception_vectors.omg;\n");
+
+    let fc: u64 = match sc.flag_count <= 32 { true -> sc.flag_count, false -> 32u64 };
+    let total_flags: u64 = fc + 6;
+    emit_flag_groups(json, sc, out, 0, fc, total_flags);
+    emit_summary(out, "flag_cases", (total_flags + 7) / 8);
+
+    |tio|::push_slice(out, "machine stack_is(value: |interrupts|::StackIndex, expected: u8) -> bool {\n transition value { |interrupts|::StackIndex::Dedicated { index } -> (index == expected) _ -> (false) }\n}\nmachine option_case(index: u8 [0..=6], dpl: u8 [0..=3], present: bool, disable: bool, expected: u16) -> bool {\n let minimal: |x86_interrupts|::EntryOptions = |interrupts|::options_minimal();\n let selected: |x86_interrupts|::EntryOptions = |interrupts|::options_set_selector(minimal, |x86_registers|::SegmentSelector { raw: 43981 });\n let stack: |x86_interrupts|::EntryOptions = |interrupts|::options_set_stack_index(selected, index);\n let privilege: |x86_interrupts|::EntryOptions = |interrupts|::options_set_privilege(stack, dpl);\n let visibility: |x86_interrupts|::EntryOptions = |interrupts|::options_set_present(privilege, present);\n let result: |x86_interrupts|::EntryOptions = |interrupts|::options_disable_interrupts(visibility, disable);\n result.selector.raw == 43981 && result.bits == expected && |interrupts|::options_present(result) == present &&\n |interrupts|::options_privilege(result) == dpl && stack_is(|interrupts|::options_stack_index(result), index)\n}\n");
+    emit_option_groups(out, 0);
+    emit_summary(out, "option_cases", 15);
+
+    |tio|::push_slice(out, "machine index_code(value: |interrupts|::IdtIndexKind) -> u8 {\n transition value { |interrupts|::IdtIndexKind::Available -> (0) |interrupts|::IdtIndexKind::Reserved -> (1) |interrupts|::IdtIndexKind::ErrorCode -> (2) |interrupts|::IdtIndexKind::Diverging -> (3) }\n}\nmachine vector_check_is(value: |interrupts|::ExceptionVectorCheck, expected: u8, valid: bool) -> bool {\n transition value { |interrupts|::ExceptionVectorCheck::Known { value } -> (value == expected && valid) |interrupts|::ExceptionVectorCheck::Invalid { value } -> (value == expected && !valid) }\n}\n");
+    emit_vector_groups(sc, out, 0);
+    emit_summary(out, "vector_cases", 35);
+
+    let rc: u64 = match sc.record_count <= 4 { true -> sc.record_count, false -> 4u64 };
+    emit_records(json, sc, out, 0, rc);
+    |tio|::push_slice(out, "machine frame_default() -> bool {\n let value: |x86_interrupts|::RawInterruptStackFrame = |interrupts|::frame_new(4096, |x86_registers|::SegmentSelector { raw: 8 }, |x86_registers|::RFlags { raw: 512 }, 8192, |x86_registers|::SegmentSelector { raw: 16 });\n value.instruction_pointer == 4096 && value.code_segment.raw == 8 && value.cpu_flags.raw == 512 && value.stack_pointer == 8192 && value.stack_segment.raw == 16 && value.reserved_1[0] == 0 && value.reserved_1[1] == 0 && value.reserved_1[2] == 0 && value.reserved_1[3] == 0 && value.reserved_1[4] == 0 && value.reserved_1[5] == 0 && value.reserved_2[0] == 0 && value.reserved_2[1] == 0 && value.reserved_2[2] == 0 && value.reserved_2[3] == 0 && value.reserved_2[4] == 0 && value.reserved_2[5] == 0 }\n");
+    |tio|::push_slice(out, "pub machine record_byte_cases() -> bool { ");
+    emit_rec_calls(json, sc, out, 0, rc);
+    |tio|::push_slice(out, "frame_default() }\n");
+
+    machine sep_inline(out: @mutable |tio|::TextBuf, yes: bool) terminates? {
+        transition yes {
+            true -> |tio|::push_slice(out, " && "),
+            false -> {}
+        }
+    }
+    machine sep_nl_and(out: @mutable |tio|::TextBuf, yes: bool) terminates? {
+        transition yes {
+            true -> |tio|::push_slice(out, " &&\n"),
+            false -> {}
+        }
+    }
+    machine emit_csep(out: @mutable |tio|::TextBuf, yes: bool) terminates? {
+        transition yes {
+            true -> |tio|::push_slice(out, ", "),
+            false -> {}
+        }
+    }
+    machine emit_summary(out: @mutable |tio|::TextBuf, label: @[u8], gcount: u64) terminates? {
+        |tio|::push_slice(out, "pub machine ");
+        |tio|::push_slice(out, label);
+        |tio|::push_slice(out, "() -> bool { ");
+        loop_s(out, label, 0, gcount);
+        |tio|::push_slice(out, " }\n");
+    }
+    machine loop_s(out: @mutable |tio|::TextBuf, label: @[u8], i: u64, n: u64)
+    requires i <= n
+    terminates? {
+        transition i < n {
+            true -> step_s(out, label, i, n),
+            false -> {}
+        }
+    }
+    machine step_s(out: @mutable |tio|::TextBuf, label: @[u8], i: u64, n: u64)
+    requires i < n
+    terminates? {
+        sep_inline(out, i > 0);
+        |tio|::push_slice(out, label);
+        |tio|::push_byte(out, 95);
+        |tio|::push_u64(out, i);
+        |tio|::push_slice(out, "()");
+        loop_s(out, label, i + 1, n)
+    }
+    machine emit_flag_groups(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf, start: u64, fc: u64, total: u64)
+    requires start <= total && fc <= 32 && total == fc + 6
+    terminates? {
+        transition start < total {
+            true -> step_fg(json, sc, out, start, fc, total),
+            false -> {}
+        }
+    }
+    machine step_fg(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf, start: u64, fc: u64, total: u64)
+    requires start < total && fc <= 32 && total == fc + 6
+    terminates? {
+        let rem: u64 = total - start;
+        let end: u64 = match rem > 8 { true -> (start + 8), false -> total };
+        |tio|::push_slice(out, "machine flag_cases_");
+        |tio|::push_u64(out, start / 8);
+        |tio|::push_slice(out, "() -> bool { ");
+        emit_flag_range(json, sc, out, start, start, end, fc);
+        |tio|::push_slice(out, " }\n");
+        emit_flag_groups(json, sc, out, end, fc, total)
+    }
+    machine emit_flag_range(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf, first: u64, i: u64, end: u64, fc: u64)
+    requires first <= i && i <= end && fc <= 32 && end <= fc + 6
+    terminates? {
+        transition i < end {
+            true -> step_fr(json, sc, out, first, i, end, fc),
+            false -> {}
+        }
+    }
+    machine step_fr(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf, first: u64, i: u64, end: u64, fc: u64)
+    requires first <= i && i < end && fc <= 32 && end <= fc + 6
+    terminates? {
+        sep_nl_and(out, i > first);
+        emit_one_flag_item(json, sc, out, i, fc);
+        emit_flag_range(json, sc, out, first, i + 1, end, fc)
+    }
+    machine emit_one_flag_item(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf, i: u64, fc: u64)
+    requires fc <= 32
+    terminates? {
+        transition i < fc {
+            true -> emit_schema_flag(json, sc, out, i),
+            false -> emit_extra_flag(out, i - fc)
+        }
+    }
+    machine emit_schema_flag(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf, i: u64)
+    requires i < 32
+    terminates? {
+        let f: FlagItem = sc.flags[i];
+        let ns: u64 = f.name.start;
+        let nl: u64 = f.name.len;
+        let vs: u64 = f.val.start;
+        let vl: u64 = f.val.len;
+        transition ns <= json.length && nl <= json.length - ns && vs <= json.length && vl <= json.length - vs {
+            true -> do_sf(out, @json[ns..(ns + nl)], @json[vs..(vs + vl)]),
+            false -> {}
+        }
+    }
+    machine do_sf(out: @mutable |tio|::TextBuf, name: @[u8], val: @[u8]) terminates? {
+        |tio|::push_slice(out, "|x86_interrupts|::PAGE_FAULT_");
+        |tio|::push_slice(out, name);
+        |tio|::push_slice(out, ".raw == ");
+        |tio|::push_slice(out, val);
+    }
+    machine emit_extra_flag(out: @mutable |tio|::TextBuf, k: u64) terminates? {
+        transition k {
+            0 -> |tio|::push_slice(out, "|x86_interrupts|::PAGE_FAULT_KNOWN_BITS == 2147516671"),
+            1 -> |tio|::push_slice(out, "|interrupts|::page_fault_known(2147516671)"),
+            2 -> |tio|::push_slice(out, "!|interrupts|::page_fault_known(256)"),
+            3 -> |tio|::push_slice(out, "|interrupts|::page_fault_truncate(0xffffffffffffffff).raw == 2147516671"),
+            4 -> |tio|::push_slice(out, "|interrupts|::page_fault_contains(|x86_interrupts|::PageFaultErrorCode { raw: 3 }, |x86_interrupts|::PageFaultErrorCode { raw: 1 })"),
+            _ -> |tio|::push_slice(out, "!|interrupts|::page_fault_contains(|x86_interrupts|::PageFaultErrorCode { raw: 1 }, |x86_interrupts|::PageFaultErrorCode { raw: 2 })")
+        }
+    }
+    machine emit_option_groups(out: @mutable |tio|::TextBuf, start: u64)
+    requires start <= 113
+    terminates? {
+        transition start < 113 {
+            true -> step_og(out, start),
+            false -> {}
+        }
+    }
+    machine step_og(out: @mutable |tio|::TextBuf, start: u64)
+    requires start < 113
+    terminates? {
+        let rem: u64 = 113 - start;
+        let end: u64 = match rem > 8 { true -> (start + 8), false -> 113u64 };
+        |tio|::push_slice(out, "machine option_cases_");
+        |tio|::push_u64(out, start / 8);
+        |tio|::push_slice(out, "() -> bool { ");
+        emit_opt_range(out, start, start, end);
+        |tio|::push_slice(out, " }\n");
+        emit_option_groups(out, end)
+    }
+    machine emit_opt_range(out: @mutable |tio|::TextBuf, first: u64, i: u64, end: u64)
+    requires first <= i && i <= end && end <= 113
+    terminates? {
+        transition i < end {
+            true -> step_or(out, first, i, end),
+            false -> {}
+        }
+    }
+    machine step_or(out: @mutable |tio|::TextBuf, first: u64, i: u64, end: u64)
+    requires first <= i && i < end && end <= 113
+    terminates? {
+        sep_nl_and(out, i > first);
+        emit_opt_item(out, i);
+        emit_opt_range(out, first, i + 1, end)
+    }
+    machine emit_opt_item(out: @mutable |tio|::TextBuf, i: u64)
+    requires i < 113
+    terminates? {
+        transition i == 0 {
+            true -> |tio|::push_slice(out, "|interrupts|::options_stack_index(|interrupts|::options_minimal()) in |interrupts|::StackIndex::Current"),
+            false -> emit_one_opt(out, i - 1)
+        }
+    }
+    machine emit_one_opt(out: @mutable |tio|::TextBuf, k: u64)
+    requires k < 112
+    terminates? {
+        let index: u64 = k / 16;
+        let dpl: u64 = (k / 4) % 4;
+        let present: bool = ((k / 2) % 2) == 1;
+        let disable: bool = (k % 2) == 1;
+        let pbit: u64 = match present { true -> 0x8000u64, false -> 0u64 };
+        let dbit: u64 = match disable { true -> 0u64, false -> 0x100u64 };
+        let expected: u64 = 0xe00u64 | (index + 1) | (dpl <<% 13) | pbit | dbit;
+        |tio|::push_slice(out, "option_case(");
+        |tio|::push_u64(out, index);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, dpl);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_bool(out, present);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_bool(out, disable);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_u64(out, expected);
+        |tio|::push_byte(out, 41);
+    }
+    machine emit_vector_groups(sc: @IntSchema, out: @mutable |tio|::TextBuf, start: u64)
+    requires start <= 279
+    terminates? {
+        transition start < 279 {
+            true -> step_vg(sc, out, start),
+            false -> {}
+        }
+    }
+    machine step_vg(sc: @IntSchema, out: @mutable |tio|::TextBuf, start: u64)
+    requires start < 279
+    terminates? {
+        let rem: u64 = 279 - start;
+        let end: u64 = match rem > 8 { true -> (start + 8), false -> 279u64 };
+        |tio|::push_slice(out, "machine vector_cases_");
+        |tio|::push_u64(out, start / 8);
+        |tio|::push_slice(out, "() -> bool { ");
+        emit_vec_range(sc, out, start, start, end);
+        |tio|::push_slice(out, " }\n");
+        emit_vector_groups(sc, out, end)
+    }
+    machine emit_vec_range(sc: @IntSchema, out: @mutable |tio|::TextBuf, first: u64, i: u64, end: u64)
+    requires first <= i && i <= end && end <= 279
+    terminates? {
+        transition i < end {
+            true -> step_vr(sc, out, first, i, end),
+            false -> {}
+        }
+    }
+    machine step_vr(sc: @IntSchema, out: @mutable |tio|::TextBuf, first: u64, i: u64, end: u64)
+    requires first <= i && i < end && end <= 279
+    terminates? {
+        sep_nl_and(out, i > first);
+        emit_vec_item(sc, out, i);
+        emit_vec_range(sc, out, first, i + 1, end)
+    }
+    machine emit_vec_item(sc: @IntSchema, out: @mutable |tio|::TextBuf, i: u64)
+    requires i < 279
+    terminates? {
+        transition i < 256 {
+            true -> emit_vec_256(sc, out, i),
+            false -> emit_existing_vec(sc, out, i - 256)
+        }
+    }
+    machine emit_vec_256(sc: @IntSchema, out: @mutable |tio|::TextBuf, v: u64)
+    requires v < 256
+    terminates? {
+        let valid: bool = vec_is_known(sc, v);
+        let kind: u64 = vec_kind(v);
+        |tio|::push_slice(out, "(|interrupts|::exception_vector_known(");
+        |tio|::push_u64(out, v);
+        |tio|::push_slice(out, ") == ");
+        |tio|::push_bool(out, valid);
+        |tio|::push_slice(out, " && vector_check_is(|interrupts|::exception_vector_check(");
+        |tio|::push_u64(out, v);
+        |tio|::push_slice(out, "), ");
+        |tio|::push_u64(out, v);
+        |tio|::push_slice(out, ", ");
+        |tio|::push_bool(out, valid);
+        |tio|::push_slice(out, ") && index_code(|interrupts|::idt_index_kind(");
+        |tio|::push_u64(out, v);
+        |tio|::push_slice(out, ")) == ");
+        |tio|::push_u64(out, kind);
+        |tio|::push_byte(out, 41);
+    }
+    machine emit_existing_vec(sc: @IntSchema, out: @mutable |tio|::TextBuf, idx: u64)
+    requires idx < 23
+    terminates? {
+        |tio|::push_slice(out, "|x86_exception_vectors|::");
+        |tio|::push_slice(out, existing_vec_name(idx));
+        |tio|::push_slice(out, " == ");
+        |tio|::push_u64(out, sc.vectors[idx]);
+    }
+    machine emit_records(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf, ridx: u64, total: u64)
+    requires ridx <= total && total <= 4
+    terminates? {
+        transition ridx < total {
+            true -> step_rec(json, sc, out, ridx, total),
+            false -> {}
+        }
+    }
+    machine step_rec(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf, ridx: u64, total: u64)
+    requires ridx < total && total <= 4
+    terminates? {
+        let rec: RecordItem = sc.records[ridx];
+        emit_one_rec(json, @rec, out);
+        emit_records(json, sc, out, ridx + 1, total)
+    }
+    machine emit_one_rec(json: @[u8], rec: @RecordItem, out: @mutable |tio|::TextBuf)
+    terminates? {
+        let rns: u64 = rec.name.start;
+        let rnl: u64 = rec.name.len;
+        let rsz: u64 = rec.size;
+        let fc: u64 = match rec.field_count <= 16 { true -> rec.field_count, false -> 16u64 };
+        transition rns <= json.length && rnl <= json.length - rns && rsz <= 64 {
+            true -> do_rec(json, rec, @json[rns..(rns + rnl)], rsz, fc, out),
+            false -> {}
+        }
+    }
+    machine do_rec(json: @[u8], rec: @RecordItem, rname: @[u8], rsz: u64, fc: u64, out: @mutable |tio|::TextBuf)
+    requires rsz <= 64 && fc <= 16
+    terminates? {
+        mutable expected: [u8; 64];
+        |tio|::push_slice(out, "machine bytes_");
+        |tio|::push_slice(out, rname);
+        |tio|::push_slice(out, "() -> bool {\nlet value: |x86_interrupts|::");
+        |tio|::push_slice(out, rname);
+        |tio|::push_slice(out, " = |x86_interrupts|::");
+        |tio|::push_slice(out, rname);
+        |tio|::push_slice(out, " { ");
+        emit_finits(json, rec, 0, fc, @mutable expected, out);
+        |tio|::push_slice(out, " };\nlet encoded: [u8; ");
+        |tio|::push_u64(out, rsz);
+        |tio|::push_slice(out, "] = |interrupt_bytes|::encode_");
+        |tio|::push_slice(out, rname);
+        |tio|::push_slice(out, "(&value);\nlet golden: [u8; ");
+        |tio|::push_u64(out, rsz);
+        |tio|::push_slice(out, "] = [");
+        emit_gbytes(@expected, 0, rsz, out);
+        |tio|::push_slice(out, "];\nlet decoded: |x86_interrupts|::");
+        |tio|::push_slice(out, rname);
+        |tio|::push_slice(out, " = |interrupt_bytes|::decode_");
+        |tio|::push_slice(out, rname);
+        |tio|::push_slice(out, "(&golden);\n");
+        emit_echecks(@expected, 0, rsz, out);
+        emit_dchecks(json, rec, 0, fc, out);
+        |tio|::push_slice(out, "\n}\n");
+    }
+    machine emit_finits(json: @[u8], rec: @RecordItem, fi: u64, fc: u64, exp: @mutable [u8; 64], out: @mutable |tio|::TextBuf)
+    requires fi <= fc && fc <= 16
+    terminates? {
+        transition fi < fc {
+            true -> step_fi(json, rec, fi, fc, exp, out),
+            false -> {}
+        }
+    }
+    machine step_fi(json: @[u8], rec: @RecordItem, fi: u64, fc: u64, exp: @mutable [u8; 64], out: @mutable |tio|::TextBuf)
+    requires fi < fc && fc <= 16
+    terminates? {
+        emit_csep(out, fi > 0);
+        let f: FieldItem = rec.fields[fi];
+        let fs: u64 = f.name.start;
+        let fl: u64 = f.name.len;
+        let ts: u64 = f.ty.start;
+        let tl: u64 = f.ty.len;
+        emit_one_fi(json, fs, fl, ts, tl, f.offset, exp, out);
+        emit_finits(json, rec, fi + 1, fc, exp, out)
+    }
+    machine emit_one_fi(json: @[u8], fs: u64, fl: u64, ts: u64, tl: u64, off: u64, exp: @mutable [u8; 64], out: @mutable |tio|::TextBuf)
+    terminates? {
+        transition fs <= json.length && fl <= json.length - fs && ts <= json.length && tl <= json.length - ts {
+            true -> do_fi(@json[fs..(fs + fl)], @json[ts..(ts + tl)], off, exp, out),
+            false -> {}
+        }
+    }
+    machine do_fi(fname: @[u8], ty: @[u8], off: u64, exp: @mutable [u8; 64], out: @mutable |tio|::TextBuf)
+    terminates? {
+        |tio|::push_slice(out, fname);
+        |tio|::push_slice(out, ": ");
+        transition ty.length >= 1 && ty[0] == 91 {
+            true -> emit_bytes6(off, exp, out),
+            false -> emit_scalar_or_wrap(ty, off, exp, out)
+        }
+    }
+    machine emit_bytes6(off: u64, exp: @mutable [u8; 64], out: @mutable |tio|::TextBuf)
+    terminates? {
+        |tio|::push_byte(out, 91);
+        loop_b6(0, off, exp, out);
+        |tio|::push_byte(out, 93);
+    }
+    machine loop_b6(k: u64, off: u64, exp: @mutable [u8; 64], out: @mutable |tio|::TextBuf)
+    requires k <= 6
+    terminates? {
+        transition k < 6 {
+            true -> step_b6(k, off, exp, out),
+            false -> {}
+        }
+    }
+    machine step_b6(k: u64, off: u64, exp: @mutable [u8; 64], out: @mutable |tio|::TextBuf)
+    requires k < 6
+    terminates? {
+        emit_csep(out, k > 0);
+        let b: u64 = (off +% 1 +% k) & 255u64;
+        |tio|::push_u64(out, b);
+        put_b64(exp, off +% k, b as u8);
+        loop_b6(k + 1, off, exp, out)
+    }
+    machine emit_scalar_or_wrap(ty: @[u8], off: u64, exp: @mutable [u8; 64], out: @mutable |tio|::TextBuf)
+    terminates? {
+        let is_seg: bool = |tio|::slice_eq(ty, "SegmentSelector");
+        let is_rf: bool = |tio|::slice_eq(ty, "RFlags");
+        let w: u64 = match is_seg {
+            true -> 2u64,
+            false -> match is_rf {
+                true -> 8u64,
+                false -> match ty.length >= 2 { true -> (parse_u64_slice(@ty[1u64..ty.length]) / 8), false -> 0u64 }
+            }
+        };
+        let cw: u64 = match w <= 8 { true -> w, false -> 8u64 };
+        let v: u64 = build_seq_le(off, 0, cw, 0);
+        store_le64(exp, off, v, cw);
+        transition is_seg || is_rf {
+            true -> emit_wrap(ty, v, out),
+            false -> |tio|::push_u64(out, v)
+        }
+    }
+    machine emit_wrap(ty: @[u8], v: u64, out: @mutable |tio|::TextBuf) terminates? {
+        |tio|::push_slice(out, "|x86_registers|::");
+        |tio|::push_slice(out, ty);
+        |tio|::push_slice(out, " { raw: ");
+        |tio|::push_u64(out, v);
+        |tio|::push_slice(out, " }");
+    }
+    machine build_seq_le(off: u64, k: u64, w: u64, acc: u64) -> u64
+    requires k <= w && w <= 8
+    terminates? {
+        transition k < w {
+            true -> step_seq(off, k, w, acc),
+            false -> acc
+        }
+    }
+    machine step_seq(off: u64, k: u64, w: u64, acc: u64) -> u64
+    requires k < w && w <= 8
+    terminates? {
+        let b: u64 = (off +% 1 +% k) & 255u64;
+        build_seq_le(off, k + 1, w, acc | (b <<% (k * 8)))
+    }
+    machine store_le64(exp: @mutable [u8; 64], base: u64, v: u64, w: u64)
+    requires w <= 8
+    terminates? {
+        loop_st(exp, base, v, 0, w)
+    }
+    machine loop_st(exp: @mutable [u8; 64], base: u64, v: u64, k: u64, w: u64)
+    requires k <= w && w <= 8
+    terminates? {
+        transition k < w {
+            true -> step_st(exp, base, v, k, w),
+            false -> {}
+        }
+    }
+    machine step_st(exp: @mutable [u8; 64], base: u64, v: u64, k: u64, w: u64)
+    requires k < w && w <= 8
+    terminates? {
+        put_b64(exp, base +% k, ((v >> (k * 8)) & 255u64) as u8);
+        loop_st(exp, base, v, k + 1, w)
+    }
+    machine put_b64(exp: @mutable [u8; 64], pos: u64, b: u8) {
+        transition pos < 64 {
+            true -> do_p(exp, pos, b),
+            false -> {}
+        }
+    }
+    machine do_p(exp: @mutable [u8; 64], pos: u64, b: u8) requires pos < 64 {
+        exp[pos] = b;
+    }
+    machine emit_gbytes(exp: @[u8; 64], i: u64, n: u64, out: @mutable |tio|::TextBuf)
+    requires i <= n && n <= 64
+    terminates? {
+        transition i < n {
+            true -> step_gb(exp, i, n, out),
+            false -> {}
+        }
+    }
+    machine step_gb(exp: @[u8; 64], i: u64, n: u64, out: @mutable |tio|::TextBuf)
+    requires i < n && n <= 64
+    terminates? {
+        emit_csep(out, i > 0);
+        |tio|::push_u64(out, exp[i] as u64);
+        emit_gbytes(exp, i + 1, n, out)
+    }
+    machine emit_echecks(exp: @[u8; 64], i: u64, n: u64, out: @mutable |tio|::TextBuf)
+    requires i <= n && n <= 64
+    terminates? {
+        transition i < n {
+            true -> step_ec(exp, i, n, out),
+            false -> {}
+        }
+    }
+    machine step_ec(exp: @[u8; 64], i: u64, n: u64, out: @mutable |tio|::TextBuf)
+    requires i < n && n <= 64
+    terminates? {
+        sep_nl_and(out, i > 0);
+        |tio|::push_slice(out, "encoded[");
+        |tio|::push_u64(out, i);
+        |tio|::push_slice(out, "] == ");
+        |tio|::push_u64(out, exp[i] as u64);
+        emit_echecks(exp, i + 1, n, out)
+    }
+    machine emit_dchecks(json: @[u8], rec: @RecordItem, fi: u64, fc: u64, out: @mutable |tio|::TextBuf)
+    requires fi <= fc && fc <= 16
+    terminates? {
+        transition fi < fc {
+            true -> step_dc(json, rec, fi, fc, out),
+            false -> {}
+        }
+    }
+    machine step_dc(json: @[u8], rec: @RecordItem, fi: u64, fc: u64, out: @mutable |tio|::TextBuf)
+    requires fi < fc && fc <= 16
+    terminates? {
+        let f: FieldItem = rec.fields[fi];
+        let fs: u64 = f.name.start;
+        let fl: u64 = f.name.len;
+        let ts: u64 = f.ty.start;
+        let tl: u64 = f.ty.len;
+        emit_one_dc(json, fs, fl, ts, tl, out);
+        emit_dchecks(json, rec, fi + 1, fc, out)
+    }
+    machine emit_one_dc(json: @[u8], fs: u64, fl: u64, ts: u64, tl: u64, out: @mutable |tio|::TextBuf)
+    terminates? {
+        transition fs <= json.length && fl <= json.length - fs && ts <= json.length && tl <= json.length - ts {
+            true -> do_dc(@json[fs..(fs + fl)], @json[ts..(ts + tl)], out),
+            false -> {}
+        }
+    }
+    machine do_dc(fname: @[u8], ty: @[u8], out: @mutable |tio|::TextBuf)
+    terminates? {
+        transition ty.length >= 1 && ty[0] == 91 {
+            true -> loop_b6c(fname, 0, out),
+            false -> emit_scalar_dc(fname, ty, out)
+        }
+    }
+    machine loop_b6c(fname: @[u8], k: u64, out: @mutable |tio|::TextBuf)
+    requires k <= 6
+    terminates? {
+        transition k < 6 {
+            true -> step_b6c(fname, k, out),
+            false -> {}
+        }
+    }
+    machine step_b6c(fname: @[u8], k: u64, out: @mutable |tio|::TextBuf)
+    requires k < 6
+    terminates? {
+        |tio|::push_slice(out, " &&\ndecoded.");
+        |tio|::push_slice(out, fname);
+        |tio|::push_byte(out, 91);
+        |tio|::push_u64(out, k);
+        |tio|::push_slice(out, "] == value.");
+        |tio|::push_slice(out, fname);
+        |tio|::push_byte(out, 91);
+        |tio|::push_u64(out, k);
+        |tio|::push_byte(out, 93);
+        loop_b6c(fname, k + 1, out)
+    }
+    machine emit_scalar_dc(fname: @[u8], ty: @[u8], out: @mutable |tio|::TextBuf) terminates? {
+        let is_wrap: bool = |tio|::slice_eq(ty, "SegmentSelector") || |tio|::slice_eq(ty, "RFlags");
+        |tio|::push_slice(out, " &&\ndecoded.");
+        |tio|::push_slice(out, fname);
+        maybe_raw(out, is_wrap);
+        |tio|::push_slice(out, " == value.");
+        |tio|::push_slice(out, fname);
+        maybe_raw(out, is_wrap);
+    }
+    machine maybe_raw(out: @mutable |tio|::TextBuf, yes: bool) terminates? {
+        transition yes {
+            true -> |tio|::push_slice(out, ".raw"),
+            false -> {}
+        }
+    }
+    machine emit_rec_calls(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf, ridx: u64, total: u64)
+    requires ridx <= total && total <= 4
+    terminates? {
+        transition ridx < total {
+            true -> step_rc(json, sc, out, ridx, total),
+            false -> {}
+        }
+    }
+    machine step_rc(json: @[u8], sc: @IntSchema, out: @mutable |tio|::TextBuf, ridx: u64, total: u64)
+    requires ridx < total && total <= 4
+    terminates? {
+        let rec: RecordItem = sc.records[ridx];
+        let rns: u64 = rec.name.start;
+        let rnl: u64 = rec.name.len;
+        emit_one_rc(json, rns, rnl, out);
+        emit_rec_calls(json, sc, out, ridx + 1, total)
+    }
+    machine emit_one_rc(json: @[u8], rns: u64, rnl: u64, out: @mutable |tio|::TextBuf) terminates? {
+        transition rns <= json.length && rnl <= json.length - rns {
+            true -> do_rc(@json[rns..(rns + rnl)], out),
+            false -> {}
+        }
+    }
+    machine do_rc(rname: @[u8], out: @mutable |tio|::TextBuf) terminates? {
+        |tio|::push_slice(out, "bytes_");
+        |tio|::push_slice(out, rname);
+        |tio|::push_slice(out, "() && ");
+    }
+}
+
+public machine run(
+    out: @mutable |tio|::TextBuf,
+    aux: @mutable |tio|::TextBuf,
+    scratch: @mutable |tio|::TextBuf,
+    check_only: bool
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let ok_s: bool = blocks? |tio|::read_file_into(
+        "tools/ports/x86_64-interrupts/schema.json",
+        aux
+    );
+    let slen: u64 = aux.len;
+    mutable sc: IntSchema;
+    let ok_p: bool = match ok_s && slen <= |tio|::BUF_CAP {
+        true -> parse_schema(@aux.bytes[0u64..slen], @mutable sc),
+        false -> false
+    };
+    transition ok_p && slen <= |tio|::BUF_CAP {
+        true -> blocks? emit_it(@aux.bytes[0u64..slen], @sc, out, scratch, check_only),
+        false -> report_err("failed to parse tools/ports/x86_64-interrupts/schema.json")
+    }
+    machine emit_it(
+        json: @[u8],
+        sc: @IntSchema,
+        out: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        render_cases(json, sc, out);
+        let ok: bool = blocks? |tio|::write_or_check(
+            "tools/ports/x86_64-interrupts/cases.omg",
+            out,
+            scratch,
+            check_only
+        );
+        transition ok {
+            true -> report(),
+            false -> false
+        }
+    }
+    machine report() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("112option combinations,256vector/index checks,23existing identity constants,full4/40byte record codecs");
+        true
+    }
+    machine report_err(msg: @[u8]) -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(msg);
+        false
+    }
+}
