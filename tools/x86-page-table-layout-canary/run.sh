@@ -22,7 +22,7 @@ run_omega() {
   fi
 }
 
-python3 "$CANARY_ROOT/check-schema.py"
+run_omega run --psi-work-budget 100000000 "$CANARY_ROOT/check-schema/build.omg" < /dev/null
 run_omega packages update --project "$CANARY_ROOT"
 run_omega --check "$CANARY_ROOT/build.omg"
 

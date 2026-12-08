@@ -13,7 +13,7 @@ def main():
  run('cargo','+nightly-2026-09-04','test','--quiet','--manifest-path',ROOT/'reference_code/rust-osdev/x86_64/Cargo.toml','--no-default-features','--features','step_trait','--lib','structures::paging::page_table::tests')
  if args.host_only:return
  compiler=args.omega.resolve();print('Omega SHA-256:',hashlib.sha256(compiler.read_bytes()).hexdigest(),flush=True)
- run(sys.executable,ROOT/'tools/x86-page-table-layout-canary/check-schema.py')
+ run(compiler,'run','--psi-work-budget','100000000',ROOT/'tools/x86-page-table-layout-canary/check-schema/build.omg')
  source=(HERE/'main.omg').read_text();prefix=source[:source.index('machine case_0(')]
  cases=json.loads((HERE/'cases.json').read_text())
  build=(HERE/'build.omg').read_text().replace('../../../source/platform/libraries/x86_64',str(ROOT/'source/platform/libraries/x86_64')).replace('../../../source/platform/drivers/facts',str(ROOT/'source/platform/drivers/facts'))
