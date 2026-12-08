@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import struct
 import sys
 import tempfile
 
@@ -29,52 +28,102 @@ def run(command, **options):
     return subprocess.run(command, check=True, **options)
 
 
+_VERIFY_BMP_BUILD = Path(__file__).resolve().parent / "verify-bmp" / "build.omg"
+
+
+def _find_omega_compiler():
+    for var in ("OMEGA_BIN", "OMEGA_USER_BIN"):
+        raw = os.environ.get(var)
+        if raw and Path(raw).is_file():
+            return str(Path(raw).resolve())
+    installed = shutil.which("omega")
+    if installed:
+        return installed
+    repo = Path(os.environ.get("OMEGA_REPO", ROOT.parent / "Omega"))
+    exe = "omega.exe" if os.name == "nt" else "omega"
+    for candidate in (repo / "target/release" / exe, repo / "target/debug" / exe):
+        if candidate.is_file():
+            return str(candidate.resolve())
+    raise RuntimeError("No Omega compiler found to run tools/omega-ui/verify-bmp; set OMEGA_BIN or OMEGA_REPO.")
+
+
+def _omega_env():
+    env = os.environ.copy()
+    if "OMEGA_LIBRARY_ROOT" not in env:
+        repo = Path(os.environ.get("OMEGA_REPO", ROOT.parent / "Omega"))
+        lib = repo / "source" / "library"
+        if lib.is_dir():
+            env["OMEGA_LIBRARY_ROOT"] = str(lib.resolve())
+    return env
+
+
+def _run_verify_bmp(mount_dir, args):
+    result = subprocess.run(
+        [
+            _find_omega_compiler(),
+            "run",
+            "--psi-work-budget",
+            "100000000",
+            "--run-directories-readonly",
+            f"{Path(mount_dir).resolve()}::/in",
+            str(_VERIFY_BMP_BUILD),
+            "--",
+            *args,
+        ],
+        cwd=ROOT,
+        env=_omega_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(detail or f"verify-bmp {args[0]} failed")
+    lines = [line for line in result.stdout.splitlines() if line != "Psi exit 0"]
+    return "\n".join(lines)
+
+
 def verify_reference_execution(output):
-    lines = set(output.splitlines())
-    if not {"native exit 0", "interp exit: 0"} <= lines or any(
-            line.startswith("interp: DECLINED") for line in lines):
-        raise ValueError("Library verification requires successful native and Terminal reference execution")
-
-
-def bitmap_rgb(path):
-    data = path.read_bytes()
-    if len(data) < 54 or data[:2] != b"BM":
-        raise ValueError(f"Invalid BMP header: {path}")
-    offset = struct.unpack_from("<I", data, 10)[0]
-    width, height = struct.unpack_from("<ii", data, 18)
-    planes, bits = struct.unpack_from("<HH", data, 26)
-    compression = struct.unpack_from("<I", data, 30)[0]
-    if width <= 0 or height <= 0 or (planes, bits, compression) != (1, 32, 0):
-        raise ValueError(f"Expected bottom-up 32-bit BI_RGB: {path}")
-    if offset < 54 or len(data) != offset + width * height * 4:
-        raise ValueError(f"Invalid BMP pixel extent: {path}")
-    pixels = data[offset:]
-    # BI_RGB does not define the fourth byte as alpha; compare visible channels.
-    return (width, height), (pixels[0::4], pixels[1::4], pixels[2::4])
+    with tempfile.TemporaryDirectory() as directory:
+        log = Path(directory) / "run.log"
+        log.write_text(output, encoding="utf-8")
+        _run_verify_bmp(directory, ["ref-exec", "/in/run.log"])
 
 
 def verify_bitmap_pair(direct, reference, size):
-    direct_size, direct_rgb = bitmap_rgb(direct)
-    reference_size, reference_rgb = bitmap_rgb(reference)
-    if direct_size != size or reference_size != size or direct_rgb != reference_rgb:
-        raise ValueError(f"Partial/full repaint mismatch: {direct.name} / {reference.name}")
+    d = Path(direct).resolve()
+    r = Path(reference).resolve()
+    w, h = size
+    if d.parent == r.parent:
+        _run_verify_bmp(d.parent, ["pair", f"/in/{d.name}", f"/in/{r.name}", str(int(w)), str(int(h))])
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            shutil.copyfile(d, tmp / "direct.bmp")
+            shutil.copyfile(r, tmp / "reference.bmp")
+            _run_verify_bmp(tmp, ["pair", "/in/direct.bmp", "/in/reference.bmp", str(int(w)), str(int(h))])
 
 
 def verify_overlay_background(background, overlay, rectangle):
-    size, original = bitmap_rgb(background)
-    overlay_size, painted = bitmap_rgb(overlay)
+    bg = Path(background).resolve()
+    ov = Path(overlay).resolve()
     left, top, right, bottom = rectangle
-    width, height = size
-    if overlay_size != size or not (0 <= left < right <= width and 0 <= top < bottom <= height):
-        raise ValueError("Invalid overlay comparison geometry")
-    for y in range(height):
-        start = (height - 1 - y) * width
-        spans = ((0, width),) if y < top or y >= bottom else ((0, left), (right, width))
-        for x0, x1 in spans:
-            for before, after in zip(original, painted):
-                if before[start + x0:start + x1] != after[start + x0:start + x1]:
-                    raise ValueError("Overlay changed background outside its bounds")
-    return size
+    if bg.parent == ov.parent:
+        out = _run_verify_bmp(
+            bg.parent,
+            ["overlay", f"/in/{bg.name}", f"/in/{ov.name}", str(int(left)), str(int(top)), str(int(right)), str(int(bottom))],
+        )
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            shutil.copyfile(bg, tmp / "background.bmp")
+            shutil.copyfile(ov, tmp / "overlay.bmp")
+            out = _run_verify_bmp(
+                tmp,
+                ["overlay", "/in/background.bmp", "/in/overlay.bmp", str(int(left)), str(int(top)), str(int(right)), str(int(bottom))],
+            )
+    parts = out.strip().split()
+    return int(parts[0]), int(parts[1])
 
 
 def snapshot_pairs():
@@ -102,16 +151,10 @@ def snapshot_pairs():
 
 
 def verify_snapshots(directory):
-    pairs = snapshot_pairs()
-    for direct, reference, size in pairs:
-        verify_bitmap_pair(directory / direct, directory / reference, size)
-    print(f"PASS: {len(pairs)} partial/full RGB comparisons at default and 4K sizes", flush=True)
-    size = verify_overlay_background(directory / "snapshot_palette_background.bmp",
-                                     directory / "snapshot_palette.bmp", (579, 154, 1210, 605))
-    if size != (1440, 945):
-        raise ValueError("Unexpected launcher comparison size")
-    print("PASS: launcher preserves background labels outside its bounds", flush=True)
-    return len(pairs)
+    out = _run_verify_bmp(directory, ["snapshots", "/in"])
+    if out:
+        print(out, flush=True)
+    return len(snapshot_pairs())
 
 
 def main():
