@@ -72,7 +72,9 @@ python3 tools/ports/inventory.py check --checkout reference_code/rust-osdev/acpi
 python3 tools/ports/acpi/topology_check.py --omega /tmp/cathedral-omega-eaa7993/release/omega
 ```
 
-The 77 original topology scenarios use the same semantic-evaluation mechanism
+`omega run --psi-work-budget 100000000 tools/ports/acpi/gen-fixtures/build.omg -- topology --check`
+verifies the 77 original synthetic topology scenarios (`topology-cases.json` and `topology_main.omg`).
+`topology_check.py` runs that check and uses the same semantic-evaluation mechanism
 and three body-mutating controls. Current verification stages are stated in each
 PORT report. Native execution, firmware mapping and hardware integration are
 not inferred from any of these commands.

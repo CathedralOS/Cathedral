@@ -8,7 +8,7 @@ from fixed_model import HERE,ROOT
 def main():
  p=argparse.ArgumentParser(description=__doc__);p.add_argument('--omega',type=Path,default=Path('/tmp/cathedral-omega-eaa7993/release/omega'));p.add_argument('--match',default='');args=p.parse_args();compiler=args.omega.resolve()
  print('Omega binary SHA-256:',hashlib.sha256(compiler.read_bytes()).hexdigest(),flush=True)
- subprocess.run(['python3',str(HERE/'topology_fixtures.py'),'--check'],check=True,cwd=ROOT)
+ subprocess.run([str(compiler),'run','--psi-work-budget','100000000',str(HERE/'gen-fixtures/build.omg'),'--','topology','--check'],check=True,cwd=ROOT,stdin=subprocess.DEVNULL)
  subprocess.run([str(compiler),'--check',str(HERE/'topology_main.omg')],check=True,cwd=ROOT)
  rows=fixtures.cases();selected=[r for r in rows if args.match in r['name']]
  if not selected:raise SystemExit('No matching cases')

@@ -83,6 +83,18 @@ data CaseMeta [copy] {
     is_rsdp_extended: bool;
 }
 
+const LINE_CAP: u64 = 1024;
+
+data SmallBuf {
+    bytes: [u8; 128];
+    len: u64;
+}
+
+data LineBuf {
+    bytes: [u8; 1024];
+    len: u64;
+}
+
 data Scratch {
     jbuf: OutBuf;
     obuf: OutBuf;
@@ -92,6 +104,11 @@ data Scratch {
     base: BytesBuf;
     cur: BytesBuf;
     case_count: u64;
+    tname: SmallBuf;
+    tline: LineBuf;
+    thelper: LineBuf;
+    t_body_n: u64;
+    t_chk_n: u64;
 }
 
 // ---------------------------------------------------------------------------
@@ -1399,6 +1416,952 @@ terminates? {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Topology fixture generator helpers (77 original ACPI topology cases)
+// ---------------------------------------------------------------------------
+
+machine sb_reset(b: @mutable SmallBuf) reaches none { b.len = 0; }
+
+machine sb_push_byte(b: @mutable SmallBuf, c: u8) reaches none {
+    let cur: u64 = b.len;
+    transition cur < TOK_CAP {
+        true -> put(b, cur, c),
+        false -> {}
+    }
+    machine put(b: @mutable SmallBuf, cur: u64, c: u8) requires cur < TOK_CAP {
+        b.bytes[cur] = c;
+        b.len = cur + 1;
+    }
+}
+
+machine sb_push(b: @mutable SmallBuf, s: @[u8]) reaches none terminates? {
+    let cur: u64 = b.len;
+    let n: u64 = s.length;
+    transition cur <= TOK_CAP && n <= TOK_CAP - cur {
+        true -> step(b, s, cur, 0, n),
+        false -> {}
+    }
+    machine step(b: @mutable SmallBuf, s: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= TOK_CAP && i <= n && n <= s.length && n <= TOK_CAP - dst
+    terminates? {
+        transition i < n {
+            true -> one(b, s, dst, i, n),
+            false -> fin(b, dst + n)
+        }
+    }
+    machine one(b: @mutable SmallBuf, s: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= TOK_CAP && i < n && n <= s.length && n <= TOK_CAP - dst
+    terminates? {
+        b.bytes[dst + i] = s[i];
+        step(b, s, dst, i + 1, n);
+    }
+    machine fin(b: @mutable SmallBuf, nl: u64) { b.len = nl; }
+}
+
+machine sb_push_u64(b: @mutable SmallBuf, v: u64) reaches none terminates? {
+    mutable d: [u8; 24];
+    let n: u64 = fmt(@mutable d, v);
+    emit(b, @d, n);
+    machine fmt(d: @mutable [u8; 24], val: u64) -> u64 ensures result <= 24 terminates? {
+        transition val == 0 { true -> zero(d), false -> dig(d, val, 0) }
+    }
+    machine zero(d: @mutable [u8; 24]) -> u64 ensures result <= 24 { d[0] = 48u8; 1 }
+    machine dig(d: @mutable [u8; 24], val: u64, n: u64) -> u64
+    requires n <= 24 ensures result <= 24 terminates? {
+        transition val > 0 && n < 24 { true -> put(d, val, n), false -> n }
+    }
+    machine put(d: @mutable [u8; 24], val: u64, n: u64) -> u64
+    requires n < 24 ensures result <= 24 terminates? {
+        d[n] = (48u64 + (val % 10u64)) as u8;
+        dig(d, val / 10u64, n + 1)
+    }
+    machine emit(b: @mutable SmallBuf, d: @[u8; 24], n: u64)
+    requires n <= 24 terminates? {
+        transition n > 0 { true -> step(b, d, n - 1), false -> {} }
+    }
+    machine step(b: @mutable SmallBuf, d: @[u8; 24], idx: u64)
+    requires idx < 24 terminates? {
+        sb_push_byte(b, d[idx]);
+        emit(b, d, idx);
+    }
+}
+
+machine sb_push_py_bool(b: @mutable SmallBuf, v: bool) reaches none terminates? {
+    match v {
+        true -> { sb_push(b, "True"); },
+        false -> { sb_push(b, "False"); }
+    };
+}
+
+machine lb_reset(b: @mutable LineBuf) reaches none { b.len = 0; }
+
+machine lb_push_byte(b: @mutable LineBuf, c: u8) reaches none {
+    let cur: u64 = b.len;
+    transition cur < LINE_CAP {
+        true -> put(b, cur, c),
+        false -> {}
+    }
+    machine put(b: @mutable LineBuf, cur: u64, c: u8) requires cur < LINE_CAP {
+        b.bytes[cur] = c;
+        b.len = cur + 1;
+    }
+}
+
+machine lb_push(b: @mutable LineBuf, s: @[u8]) reaches none terminates? {
+    let cur: u64 = b.len;
+    let n: u64 = s.length;
+    transition cur <= LINE_CAP && n <= LINE_CAP - cur {
+        true -> step(b, s, cur, 0, n),
+        false -> {}
+    }
+    machine step(b: @mutable LineBuf, s: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= LINE_CAP && i <= n && n <= s.length && n <= LINE_CAP - dst
+    terminates? {
+        transition i < n {
+            true -> one(b, s, dst, i, n),
+            false -> fin(b, dst + n)
+        }
+    }
+    machine one(b: @mutable LineBuf, s: @[u8], dst: u64, i: u64, n: u64)
+    requires dst <= LINE_CAP && i < n && n <= s.length && n <= LINE_CAP - dst
+    terminates? {
+        b.bytes[dst + i] = s[i];
+        step(b, s, dst, i + 1, n);
+    }
+    machine fin(b: @mutable LineBuf, nl: u64) { b.len = nl; }
+}
+
+machine lb_push_sb(b: @mutable LineBuf, s: @SmallBuf) reaches none terminates? {
+    let n: u64 = clamp_u64(s.len, TOK_CAP);
+    lb_push(b, @s.bytes[0..n]);
+}
+
+machine lb_push_u64(b: @mutable LineBuf, v: u64) reaches none terminates? {
+    mutable d: [u8; 24];
+    let n: u64 = fmt(@mutable d, v);
+    emit(b, @d, n);
+    machine fmt(d: @mutable [u8; 24], val: u64) -> u64 ensures result <= 24 terminates? {
+        transition val == 0 { true -> zero(d), false -> dig(d, val, 0) }
+    }
+    machine zero(d: @mutable [u8; 24]) -> u64 ensures result <= 24 { d[0] = 48u8; 1 }
+    machine dig(d: @mutable [u8; 24], val: u64, n: u64) -> u64
+    requires n <= 24 ensures result <= 24 terminates? {
+        transition val > 0 && n < 24 { true -> put(d, val, n), false -> n }
+    }
+    machine put(d: @mutable [u8; 24], val: u64, n: u64) -> u64
+    requires n < 24 ensures result <= 24 terminates? {
+        d[n] = (48u64 + (val % 10u64)) as u8;
+        dig(d, val / 10u64, n + 1)
+    }
+    machine emit(b: @mutable LineBuf, d: @[u8; 24], n: u64)
+    requires n <= 24 terminates? {
+        transition n > 0 { true -> step(b, d, n - 1), false -> {} }
+    }
+    machine step(b: @mutable LineBuf, d: @[u8; 24], idx: u64)
+    requires idx < 24 terminates? {
+        lb_push_byte(b, d[idx]);
+        emit(b, d, idx);
+    }
+}
+
+machine lb_push_bool(b: @mutable LineBuf, v: bool) reaches none terminates? {
+    match v {
+        true -> { lb_push(b, "true"); },
+        false -> { lb_push(b, "false"); }
+    };
+}
+
+machine ob_push_json_escaped(b: @mutable OutBuf, s: @[u8]) reaches none terminates? {
+    step(b, s, 0)
+    machine step(b: @mutable OutBuf, s: @[u8], i: u64)
+    requires i <= s.length terminates? {
+        transition i < s.length {
+            true -> one(b, s, i),
+            false -> {}
+        }
+    }
+    machine one(b: @mutable OutBuf, s: @[u8], i: u64)
+    requires i < s.length terminates? {
+        let c: u8 = s[i];
+        match c {
+            10u8 -> { ob_push(b, "\\n"); },
+            34u8 -> { ob_push(b, "\\\""); },
+            92u8 -> { ob_push(b, "\\\\"); },
+            _ -> { ob_push_byte(b, c); }
+        };
+        step(b, s, i + 1);
+    }
+}
+
+machine topo_begin(sc: @mutable Scratch, has_helper: bool) reaches none terminates? {
+    let nlen: u64 = clamp_u64(sc.tname.len, TOK_CAP);
+    match sc.case_count > 0 {
+        true -> { ob_push(@mutable sc.jbuf, ",\n"); },
+        false -> {}
+    };
+    ob_push(@mutable sc.jbuf, "    {\n      \"name\": \"");
+    ob_push(@mutable sc.jbuf, @sc.tname.bytes[0..nlen]);
+    ob_push(@mutable sc.jbuf, "\",\n      \"body\": [\n");
+
+    match has_helper {
+        true -> {
+            let hlen: u64 = clamp_u64(sc.thelper.len, LINE_CAP);
+            ob_push(@mutable sc.obuf, @sc.thelper.bytes[0..hlen]);
+            ob_push(@mutable sc.obuf, "\n");
+        },
+        false -> {}
+    };
+    ob_push(@mutable sc.obuf, "machine test_");
+    ob_push(@mutable sc.obuf, @sc.tname.bytes[0..nlen]);
+    ob_push(@mutable sc.obuf, "() -> bool {\n    let mut input: [u8; 4096];\n");
+    emit_nonzero_inputs(@mutable sc.obuf, @sc.cur);
+    sc.t_body_n = 0;
+    sc.t_chk_n = 0;
+}
+
+machine topo_body_line(sc: @mutable Scratch, line: @[u8]) reaches none terminates? {
+    match sc.t_body_n > 0 {
+        true -> { ob_push(@mutable sc.jbuf, ",\n"); },
+        false -> {}
+    };
+    ob_push(@mutable sc.jbuf, "        \"");
+    ob_push_json_escaped(@mutable sc.jbuf, line);
+    ob_push(@mutable sc.jbuf, "\"");
+    ob_push(@mutable sc.obuf, "    ");
+    ob_push(@mutable sc.obuf, line);
+    ob_push(@mutable sc.obuf, "\n");
+    sc.t_body_n = sc.t_body_n +% 1;
+}
+
+machine topo_body_flush(sc: @mutable Scratch) reaches none terminates? {
+    let n: u64 = clamp_u64(sc.tline.len, LINE_CAP);
+    match sc.t_body_n > 0 {
+        true -> { ob_push(@mutable sc.jbuf, ",\n"); },
+        false -> {}
+    };
+    ob_push(@mutable sc.jbuf, "        \"");
+    ob_push_json_escaped(@mutable sc.jbuf, @sc.tline.bytes[0..n]);
+    ob_push(@mutable sc.jbuf, "\"");
+    ob_push(@mutable sc.obuf, "    ");
+    ob_push(@mutable sc.obuf, @sc.tline.bytes[0..n]);
+    ob_push(@mutable sc.obuf, "\n");
+    sc.t_body_n = sc.t_body_n +% 1;
+}
+
+machine topo_to_checks(sc: @mutable Scratch) reaches none terminates? {
+    ob_push(@mutable sc.jbuf, "\n      ],\n      \"checks\": [\n");
+}
+
+machine topo_check_line(sc: @mutable Scratch, line: @[u8]) reaches none terminates? {
+    match sc.t_chk_n > 0 {
+        true -> {
+            ob_push(@mutable sc.jbuf, ",\n");
+            ob_push(@mutable sc.obuf, " &&\n");
+        },
+        false -> {}
+    };
+    ob_push(@mutable sc.jbuf, "        \"");
+    ob_push_json_escaped(@mutable sc.jbuf, line);
+    ob_push(@mutable sc.jbuf, "\"");
+    ob_push(@mutable sc.obuf, "    ");
+    ob_push(@mutable sc.obuf, line);
+    sc.t_chk_n = sc.t_chk_n +% 1;
+}
+
+machine topo_check_flush(sc: @mutable Scratch) reaches none terminates? {
+    let n: u64 = clamp_u64(sc.tline.len, LINE_CAP);
+    match sc.t_chk_n > 0 {
+        true -> {
+            ob_push(@mutable sc.jbuf, ",\n");
+            ob_push(@mutable sc.obuf, " &&\n");
+        },
+        false -> {}
+    };
+    ob_push(@mutable sc.jbuf, "        \"");
+    ob_push_json_escaped(@mutable sc.jbuf, @sc.tline.bytes[0..n]);
+    ob_push(@mutable sc.jbuf, "\"");
+    ob_push(@mutable sc.obuf, "    ");
+    ob_push(@mutable sc.obuf, @sc.tline.bytes[0..n]);
+    sc.t_chk_n = sc.t_chk_n +% 1;
+}
+
+machine topo_end(sc: @mutable Scratch, has_helper: bool) reaches none terminates? {
+    ob_push(@mutable sc.jbuf, "\n      ],\n      \"bytes\": \"");
+    ob_push_hex(@mutable sc.jbuf, @sc.cur);
+    ob_push(@mutable sc.jbuf, "\",\n      \"helper\": ");
+    match has_helper {
+        true -> {
+            let hlen: u64 = clamp_u64(sc.thelper.len, LINE_CAP);
+            ob_push(@mutable sc.jbuf, "\"");
+            ob_push_json_escaped(@mutable sc.jbuf, @sc.thelper.bytes[0..hlen]);
+            ob_push(@mutable sc.jbuf, "\"");
+        },
+        false -> {
+            ob_push(@mutable sc.jbuf, "null");
+        }
+    };
+    ob_push(@mutable sc.jbuf, "\n    }");
+    ob_push(@mutable sc.obuf, "\n}\n");
+    sc.case_count = sc.case_count +% 1;
+}
+
+// ---------------------------------------------------------------------------
+// 77 Topology cases (exact match with tools/ports/acpi/topology_fixtures.py)
+// ---------------------------------------------------------------------------
+
+machine emit_topo_cpu_one(sc: @mutable Scratch, flags: u64, known: bool, boot: u64) reaches none terminates? {
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "cpu_");
+    sb_push_u64(@mutable sc.tname, flags);
+    sb_push(@mutable sc.tname, "_");
+    sb_push_py_bool(@mutable sc.tname, known);
+    sb_push(@mutable sc.tname, "_");
+    sb_push_u64(@mutable sc.tname, boot);
+    topo_begin(sc, false);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "let value: |topology|::Processor = |topology|::processor(4294967295, 42, ");
+    lb_push_u64(@mutable sc.tline, flags);
+    lb_push(@mutable sc.tline, ", true, |topology|::ObservedBootApic { known: ");
+    lb_push_bool(@mutable sc.tline, known);
+    lb_push(@mutable sc.tline, ", id: ");
+    lb_push_u64(@mutable sc.tline, boot);
+    lb_push(@mutable sc.tline, " });");
+    topo_body_flush(sc);
+
+    topo_to_checks(sc);
+    topo_check_line(sc, "value.processor_uid == 4294967295");
+    topo_check_line(sc, "value.local_apic_id == 42");
+    topo_check_line(sc, "value.x2apic");
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "value.enabled == ");
+    lb_push_bool(@mutable sc.tline, (flags & 1u64) != 0);
+    topo_check_flush(sc);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "value.online_capable == ");
+    lb_push_bool(@mutable sc.tline, (flags & 2u64) != 0);
+    topo_check_flush(sc);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "value.boot_identity_known == ");
+    lb_push_bool(@mutable sc.tline, known);
+    topo_check_flush(sc);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "value.is_boot_processor == ");
+    lb_push_bool(@mutable sc.tline, known && boot == 42);
+    topo_check_flush(sc);
+
+    topo_end(sc, false);
+}
+
+machine emit_topo_cpu_group(sc: @mutable Scratch, flags: u64) reaches none terminates? {
+    emit_topo_cpu_one(sc, flags, false, 42);
+    emit_topo_cpu_one(sc, flags, true, 42);
+    emit_topo_cpu_one(sc, flags, true, 43);
+}
+
+machine emit_topo_fact_case(
+    sc: @mutable Scratch,
+    variant: @[u8],
+    field: @[u8],
+    value: @[u8],
+    res_var: @[u8],
+    payload: @[u8],
+    expect: @[u8]
+) reaches none terminates? {
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "fact_");
+    sb_push(@mutable sc.tname, variant);
+
+    lb_reset(@mutable sc.thelper);
+    lb_push(@mutable sc.thelper, "machine check_fact_");
+    lb_push(@mutable sc.thelper, variant);
+    lb_push(@mutable sc.thelper, "(fact: |topology|::TopologyFact) -> bool { transition fact { |topology|::TopologyFact::");
+    lb_push(@mutable sc.thelper, res_var);
+    lb_push(@mutable sc.thelper, " { ");
+    lb_push(@mutable sc.thelper, payload);
+    lb_push(@mutable sc.thelper, " } -> (");
+    lb_push(@mutable sc.thelper, expect);
+    lb_push(@mutable sc.thelper, ") _ -> (false) } }");
+
+    topo_begin(sc, true);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "let result: |topology|::TopologyStep = |topology|::topology_fact(|madt|::MadtEntry::");
+    lb_push(@mutable sc.tline, variant);
+    lb_push(@mutable sc.tline, " { decoded_");
+    lb_push(@mutable sc.tline, field);
+    lb_push(@mutable sc.tline, ": |fixed_types|::");
+    lb_push(@mutable sc.tline, value);
+    lb_push(@mutable sc.tline, " }, |topology|::ObservedBootApic { known: true, id: 42 });");
+    topo_body_flush(sc);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "let fields: bool = check_fact_");
+    lb_push(@mutable sc.tline, variant);
+    lb_push(@mutable sc.tline, "(result.fact);");
+    topo_body_flush(sc);
+
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 0");
+    topo_check_line(sc, "fields");
+    topo_end(sc, true);
+}
+
+machine emit_topo_iso_flags(sc: @mutable Scratch, flags: u64, err: u64) reaches none terminates? {
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "iso_flags_");
+    sb_push_u64(@mutable sc.tname, flags);
+    topo_begin(sc, false);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "let result: |topology|::TopologyStep = |topology|::topology_fact(|madt|::MadtEntry::InterruptSourceOverride { decoded_interrupt_source_override_entry: |fixed_types|::InterruptSourceOverrideEntry { flags: ");
+    lb_push_u64(@mutable sc.tline, flags);
+    lb_push(@mutable sc.tline, " } }, |topology|::ObservedBootApic {});");
+    topo_body_flush(sc);
+
+    topo_to_checks(sc);
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "result.error == ");
+    lb_push_u64(@mutable sc.tline, err);
+    topo_check_flush(sc);
+    topo_end(sc, false);
+}
+
+machine emit_topo_nmi_one(sc: @mutable Scratch, x2: bool, uid: u64, line: u64) reaches none terminates? {
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "nmi_");
+    sb_push_py_bool(@mutable sc.tname, x2);
+    sb_push(@mutable sc.tname, "_");
+    sb_push_u64(@mutable sc.tname, uid);
+    sb_push(@mutable sc.tname, "_");
+    sb_push_u64(@mutable sc.tname, line);
+
+    let ok_line: bool = line < 2;
+    match ok_line {
+        true -> {
+            lb_reset(@mutable sc.thelper);
+            lb_push(@mutable sc.thelper, "machine check_");
+            lb_push_sb(@mutable sc.thelper, @sc.tname);
+            lb_push(@mutable sc.thelper, "(fact: |topology|::TopologyFact) -> bool { transition fact { |topology|::TopologyFact::LocalNmi { local_nmi } -> inspect(local_nmi.processor, local_nmi.line) _ -> (false) } state inspect(processor: |topology|::NmiProcessor, line: |topology|::LocalInterruptLine) -> bool { let result: bool = check_target_");
+            lb_push_sb(@mutable sc.thelper, @sc.tname);
+            lb_push(@mutable sc.thelper, "(|topology|::processor, line); result } }\nmachine check_target_");
+            lb_push_sb(@mutable sc.thelper, @sc.tname);
+            lb_push(@mutable sc.thelper, "(processor: |topology|::NmiProcessor, line: |topology|::LocalInterruptLine) -> bool { let correct_line: bool = line_");
+            lb_push_sb(@mutable sc.thelper, @sc.tname);
+            lb_push(@mutable sc.thelper, "(line); transition |topology|::processor { ");
+            match uid == 42 {
+                true -> { lb_push(@mutable sc.thelper, "|topology|::NmiProcessor::ProcessorUid { uid } -> (uid == 42 && correct_line)"); },
+                false -> { lb_push(@mutable sc.thelper, "|topology|::NmiProcessor::All -> (correct_line)"); }
+            };
+            lb_push(@mutable sc.thelper, " _ -> (false) } }\nmachine line_");
+            lb_push_sb(@mutable sc.thelper, @sc.tname);
+            lb_push(@mutable sc.thelper, "(line: |topology|::LocalInterruptLine) -> bool { transition line { |topology|::LocalInterruptLine::");
+            match line == 0 {
+                true -> { lb_push(@mutable sc.thelper, "Lint0"); },
+                false -> { lb_push(@mutable sc.thelper, "Lint1"); }
+            };
+            lb_push(@mutable sc.thelper, " -> (true) _ -> (false) } }");
+        },
+        false -> {}
+    };
+
+    topo_begin(sc, ok_line);
+
+    lb_reset(@mutable sc.tline);
+    match x2 {
+        true -> {
+            lb_push(@mutable sc.tline, "let result: |topology|::TopologyStep = |topology|::topology_fact(|madt|::MadtEntry::X2ApicNmi { decoded_x2_apic_nmi_entry: |fixed_types|::X2ApicNmiEntry { processor_uid: ");
+        },
+        false -> {
+            lb_push(@mutable sc.tline, "let result: |topology|::TopologyStep = |topology|::topology_fact(|madt|::MadtEntry::LocalApicNmi { decoded_local_apic_nmi_entry: |fixed_types|::LocalApicNmiEntry { processor_id: ");
+        }
+    };
+    lb_push_u64(@mutable sc.tline, uid);
+    lb_push(@mutable sc.tline, ", nmi_line: ");
+    lb_push_u64(@mutable sc.tline, line);
+    lb_push(@mutable sc.tline, ", flags: 15 } }, |topology|::ObservedBootApic {});");
+    topo_body_flush(sc);
+
+    match ok_line {
+        true -> {
+            lb_reset(@mutable sc.tline);
+            lb_push(@mutable sc.tline, "let fields: bool = check_");
+            lb_push_sb(@mutable sc.tline, @sc.tname);
+            lb_push(@mutable sc.tline, "(result.fact);");
+            topo_body_flush(sc);
+        },
+        false -> {}
+    };
+
+    topo_to_checks(sc);
+    match ok_line {
+        true -> {
+            topo_check_line(sc, "result.error == 0");
+            topo_check_line(sc, "fields");
+        },
+        false -> {
+            topo_check_line(sc, "result.error == 33");
+        }
+    };
+    topo_end(sc, ok_line);
+}
+
+machine emit_topo_nmi_group(sc: @mutable Scratch, x2: bool, uid: u64) reaches none terminates? {
+    emit_topo_nmi_one(sc, x2, uid, 0);
+    emit_topo_nmi_one(sc, x2, uid, 1);
+    emit_topo_nmi_one(sc, x2, uid, 2);
+}
+
+machine emit_topo_pm_timer(sc: @mutable Scratch, flags: u64) reaches none terminates? {
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "pm_timer_");
+    sb_push_u64(@mutable sc.tname, flags);
+    topo_begin(sc, false);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "let result: |timers|::PmTimerResult = |timers|::pm_timer(|fixed_types|::Fadt { flags: ");
+    lb_push_u64(@mutable sc.tline, flags);
+    lb_push(@mutable sc.tline, ", pm_timer_length: 4, pm_timer_block: 4660 });");
+    topo_body_flush(sc);
+
+    let reduced: bool = (flags & 1048576u64) != 0;
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 0");
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "result.present == ");
+    lb_push_bool(@mutable sc.tline, !reduced);
+    topo_check_flush(sc);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "result.hardware_reduced == ");
+    lb_push_bool(@mutable sc.tline, reduced);
+    topo_check_flush(sc);
+
+    match !reduced {
+        true -> {
+            topo_check_line(sc, "result.value.base.address == 4660");
+            match (flags & 256u64) != 0 {
+                true -> { topo_check_line(sc, "result.value.counter_bits == 32"); },
+                false -> { topo_check_line(sc, "result.value.counter_bits == 24"); }
+            };
+        },
+        false -> {}
+    };
+    topo_end(sc, false);
+}
+
+machine emit_topo_ecam(sc: @mutable Scratch, bus: u64, dev: u64, func: u64)
+requires bus <= 255 && dev <= 255 && func <= 255
+reaches none terminates? {
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "ecam_");
+    sb_push_u64(@mutable sc.tname, bus);
+    sb_push(@mutable sc.tname, "_");
+    sb_push_u64(@mutable sc.tname, dev);
+    sb_push(@mutable sc.tname, "_");
+    sb_push_u64(@mutable sc.tname, func);
+    topo_begin(sc, false);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "let result: |pci_regions|::PciAddressResult = |pci_regions|::physical_address(|pci_regions|::PciConfigRegion { base_address: 2147483648, segment: 4660, first_bus: 0, last_bus: 255 }, 4660, ");
+    lb_push_u64(@mutable sc.tline, bus);
+    lb_push(@mutable sc.tline, ", ");
+    lb_push_u64(@mutable sc.tline, dev);
+    lb_push(@mutable sc.tline, ", ");
+    lb_push_u64(@mutable sc.tline, func);
+    lb_push(@mutable sc.tline, ");");
+    topo_body_flush(sc);
+
+    let err: u64 = match dev > 31 {
+        true -> 34u64,
+        false -> match func > 7 { true -> 35u64, false -> 0u64 }
+    };
+    topo_to_checks(sc);
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "result.error == ");
+    lb_push_u64(@mutable sc.tline, err);
+    topo_check_flush(sc);
+
+    match err == 0 {
+        true -> {
+            topo_check_line(sc, "result.found");
+            let addr: u64 = 0x80000000u64 + (bus << 20u64) + (dev << 15u64) + (func << 12u64);
+            lb_reset(@mutable sc.tline);
+            lb_push(@mutable sc.tline, "result.address == ");
+            lb_push_u64(@mutable sc.tline, addr);
+            topo_check_flush(sc);
+        },
+        false -> {}
+    };
+    topo_end(sc, false);
+}
+
+machine emit_topo_ecam_overflow(sc: @mutable Scratch, base: u64, bus: u64, err: u64, addr: u64) reaches none terminates? {
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "ecam_overflow_");
+    sb_push_u64(@mutable sc.tname, base);
+    sb_push(@mutable sc.tname, "_");
+    sb_push_u64(@mutable sc.tname, bus);
+    topo_begin(sc, false);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "let result: |pci_regions|::PciAddressResult = |pci_regions|::physical_address(|pci_regions|::PciConfigRegion { base_address: ");
+    lb_push_u64(@mutable sc.tline, base);
+    lb_push(@mutable sc.tline, ", last_bus: 255 }, 0, ");
+    lb_push_u64(@mutable sc.tline, bus);
+    lb_push(@mutable sc.tline, ", 0, 0);");
+    topo_body_flush(sc);
+
+    topo_to_checks(sc);
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "result.error == ");
+    lb_push_u64(@mutable sc.tline, err);
+    topo_check_flush(sc);
+    match err == 0 {
+        true -> {
+            lb_reset(@mutable sc.tline);
+            lb_push(@mutable sc.tline, "result.address == ");
+            lb_push_u64(@mutable sc.tline, addr);
+            topo_check_flush(sc);
+        },
+        false -> {}
+    };
+    topo_end(sc, false);
+}
+
+machine emit_topo_ecam_no_region(sc: @mutable Scratch, seg: u64, bus: u64) reaches none terminates? {
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "ecam_no_region_");
+    sb_push_u64(@mutable sc.tname, seg);
+    sb_push(@mutable sc.tname, "_");
+    sb_push_u64(@mutable sc.tname, bus);
+    topo_begin(sc, false);
+
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "let result: |pci_regions|::PciAddressResult = |pci_regions|::physical_address(|pci_regions|::PciConfigRegion { first_bus: 128, last_bus: 200 }, ");
+    lb_push_u64(@mutable sc.tline, seg);
+    lb_push(@mutable sc.tline, ", ");
+    lb_push_u64(@mutable sc.tline, bus);
+    lb_push(@mutable sc.tline, ", 0, 0);");
+    topo_body_flush(sc);
+
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 0");
+    topo_check_line(sc, "!result.found");
+    topo_end(sc, false);
+}
+
+machine emit_topo_regions_count(sc: @mutable Scratch, count: u64, err: u64) reaches none terminates? {
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "regions_count_");
+    sb_push_u64(@mutable sc.tname, count);
+    topo_begin(sc, false);
+
+    topo_body_line(sc, "let mut regions: [|pci_regions|::PciConfigRegion; 253];");
+    topo_body_line(sc, "regions[0] = |pci_regions|::PciConfigRegion { base_address: 2147483648, last_bus: 255 };");
+    topo_body_line(sc, "regions[1] = |pci_regions|::PciConfigRegion { base_address: 4294967296, first_bus: 128, last_bus: 255 };");
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "let result: |pci_regions|::PciAddressResult = |pci_regions|::find_address(&regions, ");
+    lb_push_u64(@mutable sc.tline, count);
+    lb_push(@mutable sc.tline, ", 0, 128, 0, 0);");
+    topo_body_flush(sc);
+
+    topo_to_checks(sc);
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "result.error == ");
+    lb_push_u64(@mutable sc.tline, err);
+    topo_check_flush(sc);
+    match count {
+        0u64 -> { topo_check_line(sc, "!result.found"); },
+        1u64 -> {
+            topo_check_line(sc, "result.address == 2281701376");
+            topo_check_line(sc, "result.found");
+        },
+        _ -> {}
+    };
+    topo_end(sc, false);
+}
+
+machine emit_topo_header_case(sc: @mutable Scratch, flags: u64) reaches none terminates? {
+    build_sdt_header(@mutable sc.cur, "APIC", 44, 6u8);
+    bb_put_u32le(@mutable sc.cur, 36, 0xfee00000u64);
+    bb_put_u32le(@mutable sc.cur, 40, flags);
+    bb_fix(@mutable sc.cur, 9, 44);
+
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "topology_header_");
+    sb_push_u64(@mutable sc.tname, flags);
+    topo_begin(sc, false);
+
+    topo_body_line(sc, "let result: |topology|::TopologyHeader = |topology|::topology_header(&input, 44);");
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 0");
+    topo_check_line(sc, "result.initial_local_apic_address == 4276092928");
+    topo_check_line(sc, "result.revision == 6");
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "result.also_has_legacy_pics == ");
+    lb_push_bool(@mutable sc.tline, (flags & 1u64) != 0);
+    topo_check_flush(sc);
+    topo_end(sc, false);
+}
+
+machine emit_topo_empty_invalid(sc: @mutable Scratch, dev: u64, func: u64, err: u64) reaches none terminates? {
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "empty_region_invalid_");
+    sb_push_u64(@mutable sc.tname, dev);
+    sb_push(@mutable sc.tname, "_");
+    sb_push_u64(@mutable sc.tname, func);
+    topo_begin(sc, false);
+
+    topo_body_line(sc, "let mut regions: [|pci_regions|::PciConfigRegion; 253];");
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "let result: |pci_regions|::PciAddressResult = |pci_regions|::find_address(&regions, 0, 0, 0, ");
+    lb_push_u64(@mutable sc.tline, dev);
+    lb_push(@mutable sc.tline, ", ");
+    lb_push_u64(@mutable sc.tline, func);
+    lb_push(@mutable sc.tline, ");");
+    topo_body_flush(sc);
+
+    topo_to_checks(sc);
+    lb_reset(@mutable sc.tline);
+    lb_push(@mutable sc.tline, "result.error == ");
+    lb_push_u64(@mutable sc.tline, err);
+    topo_check_flush(sc);
+    topo_end(sc, false);
+}
+
+machine generate_all_topology_fixtures(sc: @mutable Scratch) reaches none terminates? {
+    ob_reset(@mutable sc.jbuf);
+    ob_reset(@mutable sc.obuf);
+    sc.case_count = 0;
+
+    ob_push(@mutable sc.jbuf, "{\n  \"format\": \"cathedral-acpi-topology-cases-v1\",\n  \"provenance\": \"Original synthetic initialized bytes and pure descriptions; no firmware capture.\",\n  \"cases\": [\n");
+    ob_push(@mutable sc.obuf, "// SPDX-License-Identifier: MIT OR Apache-2.0\n// Original inert topology semantic fixtures.\nuse {acpi}/topology.omg;\nuse {acpi}/madt.omg;\nuse {acpi}/fixed_types.omg;\nuse {acpi}/timers.omg;\nuse {acpi}/gas.omg;\nuse {acpi}/pci_regions.omg;\n");
+
+    // 1. CPU flags x boot (15)
+    emit_topo_cpu_group(sc, 0);
+    emit_topo_cpu_group(sc, 1);
+    emit_topo_cpu_group(sc, 2);
+    emit_topo_cpu_group(sc, 3);
+    emit_topo_cpu_group(sc, 4294967295u64);
+
+    // 2. Fact variants (12)
+    emit_topo_fact_case(sc, "LocalApic", "local_apic_entry", "LocalApicEntry { processor_id: 3, apic_id: 42, flags: 3 }", "Cpu", "cpu", "cpu.processor_uid == 3 && cpu.local_apic_id == 42 && !cpu.x2apic && cpu.enabled && cpu.online_capable && cpu.is_boot_processor");
+    emit_topo_fact_case(sc, "LocalX2Apic", "local_x2_apic_entry", "LocalX2ApicEntry { processor_uid: 4294967295, x2apic_id: 42, flags: 1 }", "Cpu", "cpu", "cpu.processor_uid == 4294967295 && cpu.x2apic && cpu.enabled && !cpu.online_capable && cpu.is_boot_processor");
+    emit_topo_fact_case(sc, "IoApic", "io_apic_entry", "IoApicEntry { io_apic_id: 255, io_apic_address: 4294967295, global_system_interrupt_base: 0x12345678 }", "IoController", "controller", "controller.id == 255 && controller.address == 4294967295 && controller.global_system_interrupt_base == 0x12345678");
+    emit_topo_fact_case(sc, "InterruptSourceOverride", "interrupt_source_override_entry", "InterruptSourceOverrideEntry { bus: 0, irq: 255, global_system_interrupt: 4294967295, flags: 15 }", "Override", "interrupt_override", "interrupt_override.isa_source == 255 && interrupt_override.global_system_interrupt == 4294967295");
+    emit_topo_fact_case(sc, "NmiSource", "nmi_source_entry", "NmiSourceEntry { global_system_interrupt: 4294967295, flags: 15 }", "GlobalNmi", "global_nmi", "global_nmi.global_system_interrupt == 4294967295");
+    emit_topo_fact_case(sc, "LocalApicAddressOverride", "local_apic_address_override_entry", "LocalApicAddressOverrideEntry { local_apic_address: 18446744073709551615 }", "LocalApicAddress", "local_apic_address", "local_apic_address == 18446744073709551615");
+    emit_topo_fact_case(sc, "MultiprocessorWakeup", "multiprocessor_wakeup_entry", "MultiprocessorWakeupEntry { mailbox_address: 18446744073709551615, mailbox_version: 65535 }", "WakeMailbox", "mailbox_address, mailbox_version", "mailbox_address == 18446744073709551615 && mailbox_version == 65535");
+    emit_topo_fact_case(sc, "Gicc", "gicc_entry", "GiccEntry { processor_uid: 42, mpidr: 18446744073709551615 }", "GicCpu", "gic_cpu", "gic_cpu.processor_uid == 42 && gic_cpu.mpidr == 18446744073709551615");
+    emit_topo_fact_case(sc, "Gicd", "gicd_entry", "GicdEntry { gic_id: 42, physical_base_address: 18446744073709551615 }", "GicDistributor", "gic_distributor", "gic_distributor.gic_id == 42 && gic_distributor.physical_base_address == 18446744073709551615");
+    emit_topo_fact_case(sc, "GicMsiFrame", "gic_msi_frame_entry", "GicMsiFrameEntry { frame_id: 42, physical_base_address: 18446744073709551615 }", "GicMsi", "gic_msi", "gic_msi.frame_id == 42 && gic_msi.physical_base_address == 18446744073709551615");
+    emit_topo_fact_case(sc, "GicRedistributor", "gic_redistributor_entry", "GicRedistributorEntry { discovery_range_base_address: 18446744073709551615, discovery_range_length: 4294967295 }", "GicRedistributor", "gic_redistributor", "gic_redistributor.discovery_range_base_address == 18446744073709551615 && gic_redistributor.discovery_range_length == 4294967295");
+    emit_topo_fact_case(sc, "GicInterruptTranslationService", "gic_interrupt_translation_service_entry", "GicInterruptTranslationServiceEntry { id: 42, physical_base_address: 18446744073709551615 }", "GicTranslation", "gic_translation", "gic_translation.id == 42 && gic_translation.physical_base_address == 18446744073709551615");
+
+    // 3. ISO flags & bus (4)
+    emit_topo_iso_flags(sc, 2, 15);
+    emit_topo_iso_flags(sc, 8, 16);
+    emit_topo_iso_flags(sc, 15, 0);
+
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "iso_bus");
+    topo_begin(sc, false);
+    topo_body_line(sc, "let result: |topology|::TopologyStep = |topology|::topology_fact(|madt|::MadtEntry::InterruptSourceOverride { decoded_interrupt_source_override_entry: |fixed_types|::InterruptSourceOverrideEntry { bus: 1 } }, |topology|::ObservedBootApic {});");
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 32");
+    topo_end(sc, false);
+
+    // 4. NMI cases (12)
+    emit_topo_nmi_group(sc, false, 42);
+    emit_topo_nmi_group(sc, false, 255);
+    emit_topo_nmi_group(sc, true, 42);
+    emit_topo_nmi_group(sc, true, 4294967295u64);
+
+    // 5. Byte pipeline cases (3)
+    build_sdt_header(@mutable sc.cur, "APIC", 60, 1u8);
+    sc.cur.bytes[45] = 8u8; sc.cur.bytes[46] = 3u8; sc.cur.bytes[47] = 41u8; sc.cur.bytes[48] = 1u8;
+    sc.cur.bytes[53] = 8u8; sc.cur.bytes[54] = 4u8; sc.cur.bytes[55] = 42u8; sc.cur.bytes[56] = 1u8;
+    bb_fix(@mutable sc.cur, 9, 60);
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "ordered_cpu_pipeline");
+    lb_reset(@mutable sc.thelper);
+    lb_push(@mutable sc.thelper, "machine pipeline_cpu(fact: |topology|::TopologyFact, expected: u32, boot: bool) -> bool { transition fact { |topology|::TopologyFact::Cpu { cpu } -> (cpu.local_apic_id == expected && cpu.is_boot_processor == boot) _ -> (false) } }");
+    topo_begin(sc, true);
+    topo_body_line(sc, "let first: |topology|::TopologyStep = |topology|::topology_next(&input, 60, 44, |topology|::ObservedBootApic { known: true, id: 42 });");
+    topo_body_line(sc, "let second: |topology|::TopologyStep = |topology|::topology_next(&input, 60, first.next_offset, |topology|::ObservedBootApic { known: true, id: 42 });");
+    topo_body_line(sc, "let end: |topology|::TopologyStep = |topology|::topology_next(&input, 60, second.next_offset, |topology|::ObservedBootApic {});");
+    topo_body_line(sc, "let a: bool = pipeline_cpu(first.fact, 41, false);");
+    topo_body_line(sc, "let b: bool = pipeline_cpu(second.fact, 42, true);");
+    topo_to_checks(sc);
+    topo_check_line(sc, "first.error == 0");
+    topo_check_line(sc, "second.error == 0");
+    topo_check_line(sc, "first.source_offset == 44");
+    topo_check_line(sc, "second.source_offset == 52");
+    topo_check_line(sc, "end.done");
+    topo_check_line(sc, "a");
+    topo_check_line(sc, "b");
+    topo_end(sc, true);
+
+    build_sdt_header(@mutable sc.cur, "APIC", 46, 1u8);
+    sc.cur.bytes[44] = 128u8;
+    bb_fix(@mutable sc.cur, 9, 46);
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "topology_malformed");
+    topo_begin(sc, false);
+    topo_body_line(sc, "let result: |topology|::TopologyStep = |topology|::topology_next(&input, 46, 44, |topology|::ObservedBootApic {});");
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 14");
+    topo_end(sc, false);
+
+    build_sdt_header(@mutable sc.cur, "APIC", 46, 1u8);
+    sc.cur.bytes[44] = 128u8;
+    sc.cur.bytes[45] = 2u8;
+    bb_fix(@mutable sc.cur, 9, 46);
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "topology_unknown");
+    lb_reset(@mutable sc.thelper);
+    lb_push(@mutable sc.thelper, "machine unknown_kept(fact: |topology|::TopologyFact) -> bool { transition fact { |topology|::TopologyFact::Other { other_entry } -> inspect(other_entry) _ -> (false) } state inspect(entry: |madt|::MadtEntry) -> bool { let result: bool = raw_unknown(entry); result } }\nmachine raw_unknown(entry: |madt|::MadtEntry) -> bool { transition entry { |madt|::MadtEntry::Unknown { header } -> (header.entry_type == 128 && header.length == 2) _ -> (false) } }");
+    topo_begin(sc, true);
+    topo_body_line(sc, "let result: |topology|::TopologyStep = |topology|::topology_next(&input, 46, 44, |topology|::ObservedBootApic {});");
+    topo_body_line(sc, "let kept: bool = unknown_kept(result.fact);");
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 0");
+    topo_check_line(sc, "result.next_offset == 46");
+    topo_check_line(sc, "kept");
+    topo_end(sc, true);
+
+    // 6. PM timer cases (7)
+    emit_topo_pm_timer(sc, 0);
+    emit_topo_pm_timer(sc, 256);
+    emit_topo_pm_timer(sc, 1048576);
+    emit_topo_pm_timer(sc, 1048832);
+
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "pm_absent");
+    topo_begin(sc, false);
+    topo_body_line(sc, "let result: |timers|::PmTimerResult = |timers|::pm_timer(|fixed_types|::Fadt {});");
+    topo_to_checks(sc);
+    topo_check_line(sc, "!result.present");
+    topo_check_line(sc, "result.error == 0");
+    topo_end(sc, false);
+
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "pm_reduced_invalid_ignored");
+    topo_begin(sc, false);
+    topo_body_line(sc, "let result: |timers|::PmTimerResult = |timers|::pm_timer(|fixed_types|::Fadt { flags: 1048576, pm_timer_length: 4, x_pm_timer_block: |gas|::OptionalRawGas { present: true, value: |gas|::RawGenericAddress { address_space: 12, address: 1234 } } });");
+    topo_to_checks(sc);
+    topo_check_line(sc, "!result.present");
+    topo_check_line(sc, "result.error == 0");
+    topo_check_line(sc, "result.hardware_reduced");
+    topo_end(sc, false);
+
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "pm_invalid_gas");
+    topo_begin(sc, false);
+    topo_body_line(sc, "let result: |timers|::PmTimerResult = |timers|::pm_timer(|fixed_types|::Fadt { pm_timer_length: 4, x_pm_timer_block: |gas|::OptionalRawGas { present: true, value: |gas|::RawGenericAddress { address_space: 12, address: 1234 } } });");
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 11");
+    topo_end(sc, false);
+
+    // 7. ECAM cases (12)
+    emit_topo_ecam(sc, 0, 0, 0);
+    emit_topo_ecam(sc, 128, 0, 0);
+    emit_topo_ecam(sc, 255, 31, 7);
+    emit_topo_ecam(sc, 1, 32, 0);
+    emit_topo_ecam(sc, 1, 0, 8);
+
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "ecam_nonzero_first");
+    topo_begin(sc, false);
+    topo_body_line(sc, "let result: |pci_regions|::PciAddressResult = |pci_regions|::physical_address(|pci_regions|::PciConfigRegion { base_address: 2147483648, segment: 4660, first_bus: 128, last_bus: 255 }, 4660, 128, 0, 0);");
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 0");
+    topo_check_line(sc, "result.address == 2281701376");
+    topo_check_line(sc, "result.found");
+    topo_end(sc, false);
+
+    emit_topo_ecam_overflow(sc, 18446744073709551615u64, 0, 0, 18446744073709551615u64);
+    emit_topo_ecam_overflow(sc, 18446744073709551615u64, 1, 36, 0);
+    emit_topo_ecam_overflow(sc, 18446744073708503039u64, 1, 0, 18446744073709551615u64);
+
+    emit_topo_ecam_no_region(sc, 1, 128);
+    emit_topo_ecam_no_region(sc, 0, 127);
+    emit_topo_ecam_no_region(sc, 0, 201);
+
+    // 8. PCI regions cases (6)
+    emit_topo_regions_count(sc, 0, 0);
+    emit_topo_regions_count(sc, 1, 0);
+    emit_topo_regions_count(sc, 2, 37);
+    emit_topo_regions_count(sc, 254, 1);
+
+    sc.cur.len = 0;
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "regions_disjoint");
+    topo_begin(sc, false);
+    topo_body_line(sc, "let mut regions: [|pci_regions|::PciConfigRegion; 253];");
+    topo_body_line(sc, "regions[0] = |pci_regions|::PciConfigRegion { base_address: 2147483648, last_bus: 127 };");
+    topo_body_line(sc, "regions[1] = |pci_regions|::PciConfigRegion { base_address: 4294967296, first_bus: 128, last_bus: 255 };");
+    topo_body_line(sc, "let result: |pci_regions|::PciAddressResult = |pci_regions|::find_address(&regions, 2, 0, 128, 0, 0);");
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 0");
+    topo_check_line(sc, "result.address == 4429185024");
+    topo_check_line(sc, "result.found");
+    topo_end(sc, false);
+
+    build_sdt_header(@mutable sc.cur, "MCFG", 60, 1u8);
+    bb_put_u64le(@mutable sc.cur, 44, 0x80000000u64);
+    sc.cur.bytes[52] = 0x34u8;
+    sc.cur.bytes[53] = 0x12u8;
+    sc.cur.bytes[54] = 128u8;
+    sc.cur.bytes[55] = 255u8;
+    bb_fix(@mutable sc.cur, 9, 60);
+    sb_reset(@mutable sc.tname);
+    sb_push(@mutable sc.tname, "region_bytes");
+    topo_begin(sc, false);
+    topo_body_line(sc, "let result: |pci_regions|::PciRegionResult = |pci_regions|::pci_region(&input, 60, false, 0);");
+    topo_to_checks(sc);
+    topo_check_line(sc, "result.error == 0");
+    topo_check_line(sc, "result.value.base_address == 2147483648");
+    topo_check_line(sc, "result.value.segment == 4660");
+    topo_check_line(sc, "result.value.first_bus == 128");
+    topo_check_line(sc, "result.value.last_bus == 255");
+    topo_end(sc, false);
+
+    // 9. Topology header cases (4)
+    emit_topo_header_case(sc, 0);
+    emit_topo_header_case(sc, 1);
+    emit_topo_header_case(sc, 2);
+    emit_topo_header_case(sc, 3);
+
+    // 10. Empty region invalid cases (2)
+    emit_topo_empty_invalid(sc, 32, 0, 34);
+    emit_topo_empty_invalid(sc, 0, 8, 35);
+
+    ob_push(@mutable sc.jbuf, "\n  ]\n}\n");
+    ob_push(@mutable sc.obuf, "data Main {}\nmachine Main::main(&mut self) {}\n");
+}
+
 machine run_header(sc: @mutable Scratch, check_only: bool) -> i32
 blocks?
 reaches |proc_auth|::StandardOutput
@@ -1427,18 +2390,49 @@ terminates? {
     }
 }
 
+machine run_topology(sc: @mutable Scratch, check_only: bool) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    generate_all_topology_fixtures(sc);
+    let ok1: bool = blocks? emit_or_check("tools/ports/acpi/topology-cases.json", @sc.jbuf, @mutable sc.rbuf, check_only);
+    let ok2: bool = match ok1 {
+        true -> blocks? emit_or_check("tools/ports/acpi/topology_main.omg", @sc.obuf, @mutable sc.rbuf, check_only),
+        false -> false
+    };
+    transition ok2 {
+        true -> ok_msg(check_only),
+        false -> 1
+    }
+    machine ok_msg(check_only: bool) -> i32 reaches |proc_auth|::StandardOutput {
+        match check_only {
+            true -> { |console|::Console::write_line("77 topology cases verified"); },
+            false -> { |console|::Console::write_line("77 topology cases generated"); }
+        };
+        0
+    }
+}
+
 machine run_self_test(sc: @mutable Scratch) -> i32
 reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
 terminates? {
     generate_all_header_fixtures(sc);
-    let ok: bool = sc.case_count == 65 && !sc.jbuf.overflow && !sc.obuf.overflow
+    let ok_hdr: bool = sc.case_count == 65 && !sc.jbuf.overflow && !sc.obuf.overflow
         && sc.jbuf.len > 40000 && sc.obuf.len > 50000;
-    transition ok {
+    generate_all_topology_fixtures(sc);
+    let ok_topo: bool = sc.case_count == 77 && !sc.jbuf.overflow && !sc.obuf.overflow
+        && sc.jbuf.len > 45000 && sc.obuf.len > 45000;
+    transition ok_hdr && ok_topo {
         true -> pass(),
         false -> fail()
     }
     machine pass() -> i32 reaches |proc_auth|::StandardOutput {
-        |console|::Console::write_line("PASS: cathedral_ports_acpi_gen_fixtures self-tests (65 header cases)");
+        |console|::Console::write_line("PASS: cathedral_ports_acpi_gen_fixtures self-tests (65 header + 77 topology cases)");
         0
     }
     machine fail() -> i32 reaches |proc_auth|::StandardError {
@@ -1561,9 +2555,11 @@ terminates? {
         let l1: u64 = clamp_u64(t1.len, TOK_CAP);
         let is_st: bool = slice_eq(@t1.bytes[0..l1], "--self-test");
         let is_hdr: bool = slice_eq(@t1.bytes[0..l1], "header");
+        let is_topo: bool = slice_eq(@t1.bytes[0..l1], "topology");
         transition {
             is_st -> run_self_test(sc),
             is_hdr -> blocks? run_header(sc, false),
+            is_topo -> blocks? run_topology(sc, false),
             _ -> usage()
         }
     }
@@ -1578,14 +2574,17 @@ terminates? {
     terminates? {
         let l1: u64 = clamp_u64(t1.len, TOK_CAP);
         let l2: u64 = clamp_u64(t2.len, TOK_CAP);
-        let ok: bool = slice_eq(@t1.bytes[0..l1], "header") && slice_eq(@t2.bytes[0..l2], "--check");
-        transition ok {
-            true -> blocks? run_header(sc, true),
-            false -> usage()
+        let is_chk: bool = slice_eq(@t2.bytes[0..l2], "--check");
+        let is_hdr: bool = is_chk && slice_eq(@t1.bytes[0..l1], "header");
+        let is_topo: bool = is_chk && slice_eq(@t1.bytes[0..l1], "topology");
+        transition {
+            is_hdr -> blocks? run_header(sc, true),
+            is_topo -> blocks? run_topology(sc, true),
+            _ -> usage()
         }
     }
     machine usage() -> i32 reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: acpi-gen-fixtures (--self-test | header [--check])");
+        |stderr|::ErrorConsole::write_line("usage: acpi-gen-fixtures (--self-test | header [--check] | topology [--check])");
         2
     }
 }
