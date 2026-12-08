@@ -1,0 +1,1244 @@
+// Streaming serial-log analyzer for desktop soak cycles.
+// Ports `reclaimed`, `shell_accounts`, `heap_reports`, failure-marker counts,
+// `windows`, `provider_requests`, and `collection_passes` from `desktop_soak.py`.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+public const PHASE_CAP: u64 = 32;
+public const MAX_HEAPS: u64 = 256;
+public const MAX_ACCOUNTS: u64 = 256;
+public const MAX_SHELL: u64 = 512;
+const CHUNK_CAP: u64 = 8192;
+const LINE_CAP: u64 = 1024;
+
+public data HeapSample {
+    phase: [u8; 32];
+    phase_len: u64;
+    live: u64;
+    peak: u64;
+    failures: u64;
+    capacity: u64;
+    pages: u64;
+    frames: u64;
+}
+
+public data ReclaimSample {
+    slot: u64;
+    private_pages: u64;
+    reader_pages: u64;
+    frames: u64;
+    free_slots: u64;
+}
+
+public data ShellSample {
+    private_pages: u64;
+    reader_pages: u64;
+    frames: u64;
+    free_slots: u64;
+}
+
+public data AnalyzeState {
+    heaps: [HeapSample; 256];
+    heap_count: u64;
+    accounts: [ReclaimSample; 256];
+    account_count: u64;
+    shell: [ShellSample; 512];
+    shell_count: u64;
+    windows: u64;
+    provider_requests: u64;
+    collection_passes: u64;
+    fail_counts: [u64; 6];
+    overflow: bool;
+}
+
+data LineBuf {
+    bytes: [u8; 1024];
+    len: u64;
+}
+
+data ScanBuf {
+    chunk: [u8; 8192];
+    line: LineBuf;
+}
+
+public data LitRes {
+    ok: bool;
+    next: u64;
+}
+
+public data NumRes {
+    ok: bool;
+    value: u64;
+    next: u64;
+}
+
+public data WordRes {
+    ok: bool;
+    start: u64;
+    len: u64;
+    next: u64;
+}
+
+// ---------- Shared numeric / slice / stdout helpers ----------
+
+public machine clamp_u64(v: u64, lim: u64) -> u64
+ensures result <= v && result <= lim
+reaches none {
+    transition v <= lim { true -> v, false -> lim }
+}
+
+public machine sat_add_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a <= 18446744073709551615 - b {
+        true -> (a + b),
+        false -> 18446744073709551615
+    }
+}
+
+public machine slices_eq(a: @[u8], b: @[u8]) -> bool reaches none terminates? {
+    transition a.length == b.length {
+        true -> step(a, b, 0),
+        false -> false
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i <= a.length
+    terminates? {
+        transition i < a.length {
+            true -> match a[i] == b[i] {
+                true -> step(a, b, i + 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine is_word_byte(b: u8) -> bool reaches none {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+public machine consume_lit(s: @[u8], pos: u64, lit: @[u8]) -> LitRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    transition lit.length <= s.length - pos {
+        true -> step(s, pos, lit, 0),
+        false -> LitRes { ok: false, next: pos }
+    }
+    machine step(s: @[u8], pos: u64, lit: @[u8], i: u64) -> LitRes
+    requires pos <= s.length && lit.length <= s.length - pos && i <= lit.length
+    ensures result.next >= pos && result.next <= s.length
+    terminates? {
+        transition i < lit.length {
+            true -> match s[pos + i] == lit[i] {
+                true -> step(s, pos, lit, i + 1),
+                false -> LitRes { ok: false, next: pos }
+            },
+            false -> LitRes { ok: true, next: pos + lit.length }
+        }
+    }
+}
+
+public machine parse_u64_at(s: @[u8], pos: u64) -> NumRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    step(s, pos, pos, 0, false)
+    machine step(s: @[u8], orig: u64, p: u64, acc: u64, any: bool) -> NumRes
+    requires orig <= p && p <= s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> digit(s, orig, p, acc, any, s[p]),
+            false -> NumRes { ok: any, value: acc, next: p }
+        }
+    }
+    machine digit(s: @[u8], orig: u64, p: u64, acc: u64, any: bool, b: u8) -> NumRes
+    requires orig <= p && p < s.length
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition b >= 48 && b <= 57 {
+            true -> check_mul(s, orig, p, acc, (b - 48) as u64),
+            false -> NumRes { ok: any, value: acc, next: p }
+        }
+    }
+    machine check_mul(s: @[u8], orig: u64, p: u64, acc: u64, d: u64) -> NumRes
+    requires orig <= p && p < s.length && d <= 9
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition acc <= 1844674407370955161 {
+            true -> check_add(s, orig, p, acc * 10, d),
+            false -> NumRes { ok: false, value: 0, next: orig }
+        }
+    }
+    machine check_add(s: @[u8], orig: u64, p: u64, scaled: u64, d: u64) -> NumRes
+    requires orig <= p && p < s.length && d <= 9
+    ensures result.next >= orig && result.next <= s.length
+    terminates? {
+        transition scaled <= 18446744073709551615 - d {
+            true -> step(s, orig, p + 1, scaled + d, true),
+            false -> NumRes { ok: false, value: 0, next: orig }
+        }
+    }
+}
+
+public machine parse_u64_exact(s: @[u8]) -> NumRes reaches none terminates? {
+    let r: NumRes = parse_u64_at(s, 0);
+    transition r.ok && r.next == s.length {
+        true -> r,
+        false -> NumRes { ok: false, value: 0, next: 0 }
+    }
+}
+
+machine parse_word_at(s: @[u8], pos: u64) -> WordRes
+requires pos <= s.length
+ensures result.start == pos && result.next >= pos && result.next <= s.length && result.len == result.next - pos
+reaches none terminates? {
+    step(s, pos, pos)
+    machine step(s: @[u8], orig: u64, p: u64) -> WordRes
+    requires orig <= p && p <= s.length
+    ensures result.start == orig && result.next >= orig && result.next <= s.length && result.len == result.next - orig
+    terminates? {
+        transition p < s.length {
+            true -> match is_word_byte(s[p]) {
+                true -> step(s, orig, p + 1),
+                false -> WordRes { ok: p > orig, start: orig, len: p - orig, next: p }
+            },
+            false -> WordRes { ok: p > orig, start: orig, len: p - orig, next: p }
+        }
+    }
+}
+
+machine hex_lower_val(b: u8) -> u64 reaches none {
+    transition b >= 48 && b <= 57 {
+        true -> ((b - 48) as u64),
+        false -> lower(b)
+    }
+    machine lower(b: u8) -> u64 {
+        transition b >= 97 && b <= 102 {
+            true -> ((b - 87) as u64),
+            false -> 16
+        }
+    }
+}
+
+machine parse_hex4_at(s: @[u8], pos: u64) -> NumRes
+requires pos <= s.length
+ensures result.next >= pos && result.next <= s.length
+reaches none terminates? {
+    transition s.length >= 4 && pos <= s.length - 4 {
+        true -> read4(s, pos),
+        false -> NumRes { ok: false, value: 0, next: pos }
+    }
+    machine read4(s: @[u8], pos: u64) -> NumRes
+    requires s.length >= 4 && pos <= s.length - 4
+    ensures result.next >= pos && result.next <= s.length {
+        let d0: u64 = hex_lower_val(s[pos]);
+        let d1: u64 = hex_lower_val(s[pos + 1]);
+        let d2: u64 = hex_lower_val(s[pos + 2]);
+        let d3: u64 = hex_lower_val(s[pos + 3]);
+        transition d0 < 16 && d1 < 16 && d2 < 16 && d3 < 16 {
+            true -> NumRes { ok: true, value: (d0 << 12) | (d1 << 8) | (d2 << 4) | d3, next: pos + 4 },
+            false -> NumRes { ok: false, value: 0, next: pos }
+        }
+    }
+}
+
+public machine fmt_u64(v: u64, out: @mutable [u8]) -> u64
+requires out.length >= 24
+ensures result <= 24
+reaches none terminates? {
+    transition v == 0 {
+        true -> zero(out),
+        false -> rev(v, out)
+    }
+    machine zero(out: @mutable [u8]) -> u64
+    requires out.length >= 24
+    ensures result <= 24 {
+        out[0] = 48;
+        1
+    }
+    machine rev(val: u64, out: @mutable [u8]) -> u64
+    requires out.length >= 24
+    ensures result <= 24
+    terminates? {
+        mutable tmp: [u8; 24];
+        let cnt: u64 = digits(val, @mutable tmp[..], 0);
+        copy_rev(@tmp[..], out, cnt, 0);
+        cnt
+    }
+    machine digits(val: u64, tmp: @mutable [u8], i: u64) -> u64
+    requires tmp.length >= 24 && i <= 24
+    ensures result <= 24
+    terminates? {
+        transition val > 0 && i < 24 {
+            true -> step_d(val, tmp, i),
+            false -> i
+        }
+    }
+    machine step_d(val: u64, tmp: @mutable [u8], i: u64) -> u64
+    requires tmp.length >= 24 && i < 24
+    ensures result <= 24
+    terminates? {
+        tmp[i] = (48 + (val % 10)) as u8;
+        digits(val / 10, tmp, i + 1)
+    }
+    machine copy_rev(tmp: @[u8], out: @mutable [u8], cnt: u64, i: u64)
+    requires tmp.length >= 24 && out.length >= 24 && cnt <= 24 && i <= cnt
+    terminates? {
+        transition i < cnt {
+            true -> step_c(tmp, out, cnt, i),
+            false -> done()
+        }
+    }
+    machine step_c(tmp: @[u8], out: @mutable [u8], cnt: u64, i: u64)
+    requires tmp.length >= 24 && out.length >= 24 && cnt <= 24 && i < cnt
+    terminates? {
+        out[i] = tmp[cnt - 1 - i];
+        copy_rev(tmp, out, cnt, i + 1);
+    }
+    machine done() {}
+}
+
+public machine write_u64_stdout(v: u64)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    mutable buf: [u8; 24];
+    let n: u64 = fmt_u64(v, @mutable buf[..]);
+    let cn: u64 = clamp_u64(n, 24);
+    |console|::Console::write(@buf[0..cn]);
+}
+
+public machine write_json_str_stdout(s: @[u8])
+reaches |proc_auth|::StandardOutput
+terminates? {
+    |console|::Console::write("\"");
+    step(s, 0);
+    |console|::Console::write("\"");
+    machine step(s: @[u8], i: u64)
+    requires i <= s.length
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition i < s.length {
+            true -> one(s, i),
+            false -> done()
+        }
+    }
+    machine one(s: @[u8], i: u64)
+    requires i < s.length
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let b: u8 = s[i];
+        transition b == 34 {
+            true -> esc(s, i, "\\\""),
+            false -> check_bs(s, i, b)
+        }
+    }
+    machine check_bs(s: @[u8], i: u64, b: u8)
+    requires i < s.length
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition b == 92 {
+            true -> esc(s, i, "\\\\"),
+            false -> raw_byte(s, i)
+        }
+    }
+    machine esc(s: @[u8], i: u64, rep: @[u8])
+    requires i < s.length
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write(rep);
+        step(s, i + 1);
+    }
+    machine raw_byte(s: @[u8], i: u64)
+    requires i < s.length
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write(@s[i..i + 1]);
+        step(s, i + 1);
+    }
+    machine done() {}
+}
+
+// ---------- State mutators ----------
+
+machine reset_state(st: @mutable AnalyzeState) reaches none {
+    st.heap_count = 0;
+    st.account_count = 0;
+    st.shell_count = 0;
+    st.windows = 0;
+    st.provider_requests = 0;
+    st.collection_passes = 0;
+    st.fail_counts[0] = 0;
+    st.fail_counts[1] = 0;
+    st.fail_counts[2] = 0;
+    st.fail_counts[3] = 0;
+    st.fail_counts[4] = 0;
+    st.fail_counts[5] = 0;
+    st.overflow = false;
+}
+
+machine push_heap(
+    st: @mutable AnalyzeState,
+    phase: @[u8],
+    live: u64,
+    peak: u64,
+    failures: u64,
+    capacity: u64,
+    pages: u64,
+    frames: u64
+) reaches none terminates? {
+    let idx: u64 = st.heap_count;
+    transition idx < MAX_HEAPS && phase.length <= PHASE_CAP {
+        true -> store(st, idx, phase, live, peak, failures, capacity, pages, frames),
+        false -> mark_ov(st)
+    }
+    machine store(
+        st: @mutable AnalyzeState, idx: u64, phase: @[u8],
+        live: u64, peak: u64, failures: u64, capacity: u64, pages: u64, frames: u64
+    )
+    requires idx < MAX_HEAPS && phase.length <= PHASE_CAP
+    terminates? {
+        copy_phase(st, idx, phase, 0);
+        st.heaps[idx].phase_len = phase.length;
+        st.heaps[idx].live = live;
+        st.heaps[idx].peak = peak;
+        st.heaps[idx].failures = failures;
+        st.heaps[idx].capacity = capacity;
+        st.heaps[idx].pages = pages;
+        st.heaps[idx].frames = frames;
+        st.heap_count = idx + 1;
+    }
+    machine copy_phase(st: @mutable AnalyzeState, idx: u64, phase: @[u8], i: u64)
+    requires idx < MAX_HEAPS && phase.length <= PHASE_CAP && i <= phase.length
+    terminates? {
+        transition i < phase.length {
+            true -> one(st, idx, phase, i),
+            false -> done()
+        }
+    }
+    machine one(st: @mutable AnalyzeState, idx: u64, phase: @[u8], i: u64)
+    requires idx < MAX_HEAPS && phase.length <= PHASE_CAP && i < phase.length
+    terminates? {
+        st.heaps[idx].phase[i] = phase[i];
+        copy_phase(st, idx, phase, i + 1);
+    }
+    machine mark_ov(st: @mutable AnalyzeState) { st.overflow = true; }
+    machine done() {}
+}
+
+machine push_reclaim(
+    st: @mutable AnalyzeState,
+    slot: u64,
+    priv_p: u64,
+    rdr_p: u64,
+    frames: u64,
+    free_s: u64
+) reaches none {
+    let idx: u64 = st.account_count;
+    transition idx < MAX_ACCOUNTS {
+        true -> store(st, idx, slot, priv_p, rdr_p, frames, free_s),
+        false -> mark_ov(st)
+    }
+    machine store(st: @mutable AnalyzeState, idx: u64, slot: u64, priv_p: u64, rdr_p: u64, frames: u64, free_s: u64)
+    requires idx < MAX_ACCOUNTS {
+        st.accounts[idx] = ReclaimSample {
+            slot: slot,
+            private_pages: priv_p,
+            reader_pages: rdr_p,
+            frames: frames,
+            free_slots: free_s
+        };
+        st.account_count = idx + 1;
+    }
+    machine mark_ov(st: @mutable AnalyzeState) { st.overflow = true; }
+}
+
+machine push_shell(
+    st: @mutable AnalyzeState,
+    priv_p: u64,
+    rdr_p: u64,
+    frames: u64,
+    free_s: u64
+) reaches none {
+    let idx: u64 = st.shell_count;
+    transition idx < MAX_SHELL {
+        true -> store(st, idx, priv_p, rdr_p, frames, free_s),
+        false -> mark_ov(st)
+    }
+    machine store(st: @mutable AnalyzeState, idx: u64, priv_p: u64, rdr_p: u64, frames: u64, free_s: u64)
+    requires idx < MAX_SHELL {
+        st.shell[idx] = ShellSample {
+            private_pages: priv_p,
+            reader_pages: rdr_p,
+            frames: frames,
+            free_slots: free_s
+        };
+        st.shell_count = idx + 1;
+    }
+    machine mark_ov(st: @mutable AnalyzeState) { st.overflow = true; }
+}
+
+// ---------- Line-level pattern scanners ----------
+
+machine count_non_overlapping(line: @[u8], needle: @[u8]) -> u64
+requires needle.length > 0
+reaches none terminates? {
+    scan(line, 0, needle, 0)
+    machine scan(s: @[u8], pos: u64, needle: @[u8], acc: u64) -> u64
+    requires needle.length > 0 && pos <= s.length
+    terminates? {
+        transition pos < s.length {
+            true -> try_at(s, pos, needle, acc),
+            false -> acc
+        }
+    }
+    machine try_at(s: @[u8], pos: u64, needle: @[u8], acc: u64) -> u64
+    requires needle.length > 0 && pos < s.length
+    terminates? {
+        let r: LitRes = consume_lit(s, pos, needle);
+        transition r.ok {
+            true -> scan(s, r.next, needle, sat_add_u64(acc, 1)),
+            false -> scan(s, pos + 1, needle, acc)
+        }
+    }
+}
+
+// Scan `Cathedral objects heap: (\w+) live=(\d+) peak=(\d+) largest=\d+ failures=(\d+) capacity=(\d+) pages=(\d+) frames=(\d+)`
+machine scan_heaps_line(line: @[u8], st: @mutable AnalyzeState) reaches none terminates? {
+    scan(line, 0, st);
+    machine scan(s: @[u8], pos: u64, st: @mutable AnalyzeState)
+    requires pos <= s.length
+    terminates? {
+        transition pos < s.length {
+            true -> try_at(s, pos, st),
+            false -> done()
+        }
+    }
+    machine try_at(s: @[u8], pos: u64, st: @mutable AnalyzeState)
+    requires pos < s.length
+    terminates? {
+        let p0: LitRes = consume_lit(s, pos, "Cathedral objects heap: ");
+        transition p0.ok {
+            true -> parse_phase(s, pos, p0.next, st),
+            false -> scan(s, pos + 1, st)
+        }
+    }
+    machine parse_phase(s: @[u8], pos: u64, p: u64, st: @mutable AnalyzeState)
+    requires pos < s.length && p <= s.length
+    terminates? {
+        let w: WordRes = parse_word_at(s, p);
+        transition w.ok {
+            true -> parse_live(s, pos, w.start, w.next, st),
+            false -> scan(s, pos + 1, st)
+        }
+    }
+    machine parse_live(s: @[u8], pos: u64, ps: u64, pe: u64, st: @mutable AnalyzeState)
+    requires pos < s.length && ps <= pe && pe <= s.length
+    terminates? {
+        let l1: LitRes = consume_lit(s, pe, " live=");
+        let n1: NumRes = parse_u64_at(s, l1.next);
+        let l2: LitRes = consume_lit(s, n1.next, " peak=");
+        let n2: NumRes = parse_u64_at(s, l2.next);
+        let l3: LitRes = consume_lit(s, n2.next, " largest=");
+        let n3: NumRes = parse_u64_at(s, l3.next);
+        transition l1.ok && n1.ok && l2.ok && n2.ok && l3.ok && n3.ok {
+            true -> parse_tail(s, pos, ps, pe, n1.value, n2.value, n3.next, st),
+            false -> scan(s, pos + 1, st)
+        }
+    }
+    machine parse_tail(s: @[u8], pos: u64, ps: u64, pe: u64, live: u64, peak: u64, p: u64, st: @mutable AnalyzeState)
+    requires pos < s.length && ps <= pe && pe <= s.length && p <= s.length
+    terminates? {
+        let l4: LitRes = consume_lit(s, p, " failures=");
+        let n4: NumRes = parse_u64_at(s, l4.next);
+        let l5: LitRes = consume_lit(s, n4.next, " capacity=");
+        let n5: NumRes = parse_u64_at(s, l5.next);
+        let l6: LitRes = consume_lit(s, n5.next, " pages=");
+        let n6: NumRes = parse_u64_at(s, l6.next);
+        let l7: LitRes = consume_lit(s, n6.next, " frames=");
+        let n7: NumRes = parse_u64_at(s, l7.next);
+        transition l4.ok && n4.ok && l5.ok && n5.ok && l6.ok && n6.ok && l7.ok && n7.ok {
+            true -> commit(s, n7.next, ps, pe, live, peak, n4.value, n5.value, n6.value, n7.value, st),
+            false -> scan(s, pos + 1, st)
+        }
+    }
+    machine commit(
+        s: @[u8], next_pos: u64, ps: u64, pe: u64,
+        live: u64, peak: u64, fails: u64, cap: u64, pages: u64, frames: u64,
+        st: @mutable AnalyzeState
+    )
+    requires next_pos <= s.length && ps <= pe && pe <= s.length
+    terminates? {
+        push_heap(st, @s[ps..pe], live, peak, fails, cap, pages, frames);
+        scan(s, next_pos, st);
+    }
+    machine done() {}
+}
+
+// Scan both decimal `STORAGE_TRACE matrix-reclaimed d d d d d` and hex `Cathedral matrix: reclaimed [0-7] h4 h4 h4 h4`
+machine scan_reclaimed_line(line: @[u8], st: @mutable AnalyzeState) reaches none terminates? {
+    scan(line, 0, st);
+    machine scan(s: @[u8], pos: u64, st: @mutable AnalyzeState)
+    requires pos <= s.length
+    terminates? {
+        transition pos < s.length {
+            true -> try_dec(s, pos, st),
+            false -> done()
+        }
+    }
+    machine try_dec(s: @[u8], pos: u64, st: @mutable AnalyzeState)
+    requires pos < s.length
+    terminates? {
+        let p0: LitRes = consume_lit(s, pos, "STORAGE_TRACE matrix-reclaimed ");
+        transition p0.ok {
+            true -> parse_dec(s, pos, p0.next, st),
+            false -> try_hex(s, pos, st)
+        }
+    }
+    machine parse_dec(s: @[u8], pos: u64, p: u64, st: @mutable AnalyzeState)
+    requires pos < s.length && p <= s.length
+    terminates? {
+        let n1: NumRes = parse_u64_at(s, p);
+        let s1: LitRes = consume_lit(s, n1.next, " ");
+        let n2: NumRes = parse_u64_at(s, s1.next);
+        let s2: LitRes = consume_lit(s, n2.next, " ");
+        let n3: NumRes = parse_u64_at(s, s2.next);
+        let s3: LitRes = consume_lit(s, n3.next, " ");
+        let n4: NumRes = parse_u64_at(s, s3.next);
+        let s4: LitRes = consume_lit(s, n4.next, " ");
+        let n5: NumRes = parse_u64_at(s, s4.next);
+        transition n1.ok && s1.ok && n2.ok && s2.ok && n3.ok && s3.ok && n4.ok && s4.ok && n5.ok {
+            true -> commit(s, n5.next, n1.value, n2.value, n3.value, n4.value, n5.value, st),
+            false -> try_hex(s, pos, st)
+        }
+    }
+    machine try_hex(s: @[u8], pos: u64, st: @mutable AnalyzeState)
+    requires pos < s.length
+    terminates? {
+        let p0: LitRes = consume_lit(s, pos, "Cathedral matrix: reclaimed ");
+        transition p0.ok && p0.next < s.length {
+            true -> parse_hex(s, pos, p0.next, st),
+            false -> scan(s, pos + 1, st)
+        }
+    }
+    machine parse_hex(s: @[u8], pos: u64, p: u64, st: @mutable AnalyzeState)
+    requires pos < s.length && p < s.length
+    terminates? {
+        let sb: u8 = s[p];
+        let slot_ok: bool = sb >= 48 && sb <= 55; // '0'..'7'
+        let slot_v: u64 = match slot_ok { true -> ((sb - 48) as u64), false -> 0 };
+        let s1: LitRes = consume_lit(s, p + 1, " ");
+        let h2: NumRes = parse_hex4_at(s, s1.next);
+        let s2: LitRes = consume_lit(s, h2.next, " ");
+        let h3: NumRes = parse_hex4_at(s, s2.next);
+        let s3: LitRes = consume_lit(s, h3.next, " ");
+        let h4: NumRes = parse_hex4_at(s, s3.next);
+        let s4: LitRes = consume_lit(s, h4.next, " ");
+        let h5: NumRes = parse_hex4_at(s, s4.next);
+        transition slot_ok && s1.ok && h2.ok && s2.ok && h3.ok && s3.ok && h4.ok && s4.ok && h5.ok {
+            true -> commit(s, h5.next, slot_v, h2.value, h3.value, h4.value, h5.value, st),
+            false -> scan(s, pos + 1, st)
+        }
+    }
+    machine commit(s: @[u8], next_pos: u64, v1: u64, v2: u64, v3: u64, v4: u64, v5: u64, st: @mutable AnalyzeState)
+    requires next_pos <= s.length
+    terminates? {
+        push_reclaim(st, v1, v2, v3, v4, v5);
+        scan(s, next_pos, st);
+    }
+    machine done() {}
+}
+
+// Scan `STORAGE_TRACE shell-account d d d d`
+machine scan_shell_line(line: @[u8], st: @mutable AnalyzeState) reaches none terminates? {
+    scan(line, 0, st);
+    machine scan(s: @[u8], pos: u64, st: @mutable AnalyzeState)
+    requires pos <= s.length
+    terminates? {
+        transition pos < s.length {
+            true -> try_at(s, pos, st),
+            false -> done()
+        }
+    }
+    machine try_at(s: @[u8], pos: u64, st: @mutable AnalyzeState)
+    requires pos < s.length
+    terminates? {
+        let p0: LitRes = consume_lit(s, pos, "STORAGE_TRACE shell-account ");
+        transition p0.ok {
+            true -> parse_nums(s, pos, p0.next, st),
+            false -> scan(s, pos + 1, st)
+        }
+    }
+    machine parse_nums(s: @[u8], pos: u64, p: u64, st: @mutable AnalyzeState)
+    requires pos < s.length && p <= s.length
+    terminates? {
+        let n1: NumRes = parse_u64_at(s, p);
+        let s1: LitRes = consume_lit(s, n1.next, " ");
+        let n2: NumRes = parse_u64_at(s, s1.next);
+        let s2: LitRes = consume_lit(s, n2.next, " ");
+        let n3: NumRes = parse_u64_at(s, s2.next);
+        let s3: LitRes = consume_lit(s, n3.next, " ");
+        let n4: NumRes = parse_u64_at(s, s3.next);
+        transition n1.ok && s1.ok && n2.ok && s2.ok && n3.ok && s3.ok && n4.ok {
+            true -> commit(s, n4.next, n1.value, n2.value, n3.value, n4.value, st),
+            false -> scan(s, pos + 1, st)
+        }
+    }
+    machine commit(s: @[u8], next_pos: u64, v1: u64, v2: u64, v3: u64, v4: u64, st: @mutable AnalyzeState)
+    requires next_pos <= s.length
+    terminates? {
+        push_shell(st, v1, v2, v3, v4);
+        scan(s, next_pos, st);
+    }
+    machine done() {}
+}
+
+// Scan `STORAGE_TRACE collect-pass \d+ \d+ \d+ \d+ (\d+) \d+` for max windows
+machine scan_windows_line(line: @[u8], st: @mutable AnalyzeState) reaches none terminates? {
+    scan(line, 0, st);
+    machine scan(s: @[u8], pos: u64, st: @mutable AnalyzeState)
+    requires pos <= s.length
+    terminates? {
+        transition pos < s.length {
+            true -> try_at(s, pos, st),
+            false -> done()
+        }
+    }
+    machine try_at(s: @[u8], pos: u64, st: @mutable AnalyzeState)
+    requires pos < s.length
+    terminates? {
+        let p0: LitRes = consume_lit(s, pos, "STORAGE_TRACE collect-pass ");
+        transition p0.ok {
+            true -> parse_nums(s, pos, p0.next, st),
+            false -> scan(s, pos + 1, st)
+        }
+    }
+    machine parse_nums(s: @[u8], pos: u64, p: u64, st: @mutable AnalyzeState)
+    requires pos < s.length && p <= s.length
+    terminates? {
+        let n1: NumRes = parse_u64_at(s, p);
+        let s1: LitRes = consume_lit(s, n1.next, " ");
+        let n2: NumRes = parse_u64_at(s, s1.next);
+        let s2: LitRes = consume_lit(s, n2.next, " ");
+        let n3: NumRes = parse_u64_at(s, s2.next);
+        let s3: LitRes = consume_lit(s, n3.next, " ");
+        let n4: NumRes = parse_u64_at(s, s3.next);
+        let s4: LitRes = consume_lit(s, n4.next, " ");
+        let n5: NumRes = parse_u64_at(s, s4.next);
+        let s5: LitRes = consume_lit(s, n5.next, " ");
+        let n6: NumRes = parse_u64_at(s, s5.next);
+        transition n1.ok && s1.ok && n2.ok && s2.ok && n3.ok && s3.ok && n4.ok && s4.ok && n5.ok && s5.ok && n6.ok {
+            true -> commit(s, n6.next, n5.value, st),
+            false -> scan(s, pos + 1, st)
+        }
+    }
+    machine commit(s: @[u8], next_pos: u64, win: u64, st: @mutable AnalyzeState)
+    requires next_pos <= s.length
+    terminates? {
+        transition win > st.windows {
+            true -> set_max(s, next_pos, win, st),
+            false -> scan(s, next_pos, st)
+        }
+    }
+    machine set_max(s: @[u8], next_pos: u64, win: u64, st: @mutable AnalyzeState)
+    requires next_pos <= s.length
+    terminates? {
+        st.windows = win;
+        scan(s, next_pos, st);
+    }
+    machine done() {}
+}
+
+public machine feed_line(line: @[u8], st: @mutable AnalyzeState) reaches none terminates? {
+    scan_heaps_line(line, st);
+    scan_reclaimed_line(line, st);
+    scan_shell_line(line, st);
+    scan_windows_line(line, st);
+    st.provider_requests = sat_add_u64(st.provider_requests, count_non_overlapping(line, "STORAGE_TRACE provider-begin"));
+    st.collection_passes = sat_add_u64(st.collection_passes, count_non_overlapping(line, "STORAGE_TRACE collect-pass"));
+    st.fail_counts[0] = sat_add_u64(st.fail_counts[0], count_non_overlapping(line, "Cathedral desktop: storage replacement starting"));
+    st.fail_counts[1] = sat_add_u64(st.fail_counts[1], count_non_overlapping(line, "storage offline"));
+    st.fail_counts[2] = sat_add_u64(st.fail_counts[2], count_non_overlapping(line, "stalled storage cancelled"));
+    st.fail_counts[3] = sat_add_u64(st.fail_counts[3], count_non_overlapping(line, "matrix-service-exit"));
+    st.fail_counts[4] = sat_add_u64(st.fail_counts[4], count_non_overlapping(line, "STORAGE_TRACE collect-workspace-exhausted"));
+    st.fail_counts[5] = sat_add_u64(st.fail_counts[5], count_non_overlapping(line, "STORAGE_TRACE bulk-reply-refused"));
+}
+
+// ---------- Streaming file reader with byte-offset skipping ----------
+
+machine line_reset(lb: @mutable LineBuf) reaches none {
+    lb.len = 0;
+}
+
+machine line_push(lb: @mutable LineBuf, b: u8) reaches none {
+    let cur: u64 = lb.len;
+    transition cur < LINE_CAP {
+        true -> store(lb, cur, b),
+        false -> done()
+    }
+    machine store(lb: @mutable LineBuf, cur: u64, b: u8)
+    requires cur < LINE_CAP {
+        lb.bytes[cur] = b;
+        lb.len = cur + 1;
+    }
+    machine done() {}
+}
+
+machine trimmed_len(lb: @LineBuf) -> u64
+ensures result <= LINE_CAP
+reaches none {
+    let n: u64 = clamp_u64(lb.len, LINE_CAP);
+    transition n > 0 {
+        true -> chk(lb, n),
+        false -> 0
+    }
+    machine chk(lb: @LineBuf, n: u64) -> u64
+    requires n > 0 && n <= LINE_CAP
+    ensures result <= LINE_CAP {
+        transition lb.bytes[n - 1] == 13 {
+            true -> (n - 1),
+            false -> n
+        }
+    }
+}
+
+public machine analyze_file(path: @[u8], offset: u64, st: @mutable AnalyzeState) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardError
+terminates? {
+    reset_state(st);
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, offset, st),
+        false -> false
+    }
+    machine open_it(path: @[u8], offset: u64, st: @mutable AnalyzeState) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardError
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_file(file, offset, st),
+            |fs|::OpenResult::Error { .. } -> fail_open(path)
+        }
+    }
+    machine fail_open(path: @[u8]) -> bool
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("desktop-soak: cannot open ");
+        |stderr|::ErrorConsole::write(path);
+        |stderr|::ErrorConsole::write("\n");
+        false
+    }
+    machine read_file(file: |fs|::File, offset: u64, st: @mutable AnalyzeState) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardError
+    terminates? {
+        mutable sb: ScanBuf;
+        line_reset(@mutable sb.line);
+        let ok: bool = blocks? loop_chunks(@file, offset, @mutable sb, st);
+        _ = blocks? |fs|::Filesystem::close(file);
+        transition ok && !st.overflow {
+            true -> true,
+            false -> fail_ov(st.overflow)
+        }
+    }
+    machine fail_ov(ov: bool) -> bool
+    reaches |proc_auth|::StandardError {
+        transition ov {
+            true -> report_ov(),
+            false -> false
+        }
+    }
+    machine report_ov() -> bool
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("desktop-soak: sample buffer capacity exceeded\n");
+        false
+    }
+    machine loop_chunks(file: @|fs|::File, skip_rem: u64, sb: @mutable ScanBuf, st: @mutable AnalyzeState) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let want: u64 = match skip_rem > 0 && skip_rem < CHUNK_CAP {
+            true -> skip_rem,
+            false -> CHUNK_CAP
+        };
+        let cw: u64 = clamp_u64(want, CHUNK_CAP);
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable sb.chunk[0..cw], cw);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> blocks? got_chunk(file, skip_rem, count, sb, st),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine got_chunk(file: @|fs|::File, skip_rem: u64, count: u64, sb: @mutable ScanBuf, st: @mutable AnalyzeState) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let cn: u64 = clamp_u64(count, CHUNK_CAP);
+        transition cn == 0 {
+            true -> flush_eof(@sb.line, st),
+            false -> blocks? handle_chunk(file, skip_rem, cn, sb, st)
+        }
+    }
+    machine handle_chunk(file: @|fs|::File, skip_rem: u64, cn: u64, sb: @mutable ScanBuf, st: @mutable AnalyzeState) -> bool
+    requires cn <= CHUNK_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition skip_rem > 0 {
+            true -> blocks? do_skip(file, skip_rem, cn, sb, st),
+            false -> blocks? do_feed(file, cn, sb, st)
+        }
+    }
+    machine do_skip(file: @|fs|::File, skip_rem: u64, cn: u64, sb: @mutable ScanBuf, st: @mutable AnalyzeState) -> bool
+    requires cn <= CHUNK_CAP && skip_rem > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let next_skip: u64 = match cn < skip_rem { true -> (skip_rem - cn), false -> 0 };
+        blocks? loop_chunks(file, next_skip, sb, st)
+    }
+    machine do_feed(file: @|fs|::File, cn: u64, sb: @mutable ScanBuf, st: @mutable AnalyzeState) -> bool
+    requires cn <= CHUNK_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        feed_chunk(cn, 0, sb, st);
+        blocks? loop_chunks(file, 0, sb, st)
+    }
+    machine feed_chunk(cn: u64, i: u64, sb: @mutable ScanBuf, st: @mutable AnalyzeState)
+    requires cn <= CHUNK_CAP && i <= cn
+    terminates? {
+        transition i < cn {
+            true -> one_byte(cn, i, sb, st),
+            false -> done()
+        }
+    }
+    machine one_byte(cn: u64, i: u64, sb: @mutable ScanBuf, st: @mutable AnalyzeState)
+    requires cn <= CHUNK_CAP && i < cn
+    terminates? {
+        let b: u8 = sb.chunk[i];
+        transition b == 10 {
+            true -> end_line(cn, i, sb, st),
+            false -> push_next(cn, i, b, sb, st)
+        }
+    }
+    machine push_next(cn: u64, i: u64, b: u8, sb: @mutable ScanBuf, st: @mutable AnalyzeState)
+    requires cn <= CHUNK_CAP && i < cn
+    terminates? {
+        line_push(@mutable sb.line, b);
+        feed_chunk(cn, i + 1, sb, st);
+    }
+    machine end_line(cn: u64, i: u64, sb: @mutable ScanBuf, st: @mutable AnalyzeState)
+    requires cn <= CHUNK_CAP && i < cn
+    terminates? {
+        let n: u64 = trimmed_len(@sb.line);
+        feed_line(@sb.line.bytes[0..n], st);
+        line_reset(@mutable sb.line);
+        feed_chunk(cn, i + 1, sb, st);
+    }
+    machine flush_eof(lb: @LineBuf, st: @mutable AnalyzeState) -> bool terminates? {
+        let n: u64 = trimmed_len(lb);
+        transition n > 0 {
+            true -> finish_last(lb, n, st),
+            false -> true
+        }
+    }
+    machine finish_last(lb: @LineBuf, n: u64, st: @mutable AnalyzeState) -> bool
+    requires n <= LINE_CAP
+    terminates? {
+        feed_line(@lb.bytes[0..n], st);
+        true
+    }
+    machine done() {}
+}
+
+// ---------- JSON output for `analyze` ----------
+
+public machine emit_analyze_json(st: @AnalyzeState)
+reaches |proc_auth|::StandardOutput
+terminates? {
+    |console|::Console::write("{\"heaps\":[");
+    emit_heaps(st, clamp_u64(st.heap_count, MAX_HEAPS), 0);
+    |console|::Console::write("],\"accounts\":[");
+    emit_accounts(st, clamp_u64(st.account_count, MAX_ACCOUNTS), 0);
+    |console|::Console::write("],\"shell\":[");
+    emit_shell(st, clamp_u64(st.shell_count, MAX_SHELL), 0);
+    |console|::Console::write("],\"windows\":");
+    write_u64_stdout(st.windows);
+    |console|::Console::write(",\"provider_requests\":");
+    write_u64_stdout(st.provider_requests);
+    |console|::Console::write(",\"collection_passes\":");
+    write_u64_stdout(st.collection_passes);
+    |console|::Console::write(",\"failures\":{");
+    emit_failures(st);
+    |console|::Console::write("}}\n");
+
+    machine emit_heaps(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_HEAPS && i <= cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition i < cnt {
+            true -> one_heap(st, cnt, i),
+            false -> done()
+        }
+    }
+    machine one_heap(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_HEAPS && i < cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition i > 0 {
+            true -> comma_h(st, cnt, i),
+            false -> body_h(st, cnt, i)
+        }
+    }
+    machine comma_h(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_HEAPS && i < cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write(",");
+        body_h(st, cnt, i);
+    }
+    machine body_h(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_HEAPS && i < cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("{\"phase\":");
+        emit_heap_phase(@st.heaps[i]);
+        |console|::Console::write(",\"live\":");
+        write_u64_stdout(st.heaps[i].live);
+        |console|::Console::write(",\"peak\":");
+        write_u64_stdout(st.heaps[i].peak);
+        |console|::Console::write(",\"failures\":");
+        write_u64_stdout(st.heaps[i].failures);
+        |console|::Console::write(",\"capacity\":");
+        write_u64_stdout(st.heaps[i].capacity);
+        |console|::Console::write(",\"pages\":");
+        write_u64_stdout(st.heaps[i].pages);
+        |console|::Console::write(",\"frames\":");
+        write_u64_stdout(st.heaps[i].frames);
+        |console|::Console::write("}");
+        emit_heaps(st, cnt, i + 1);
+    }
+    machine emit_heap_phase(h: @HeapSample)
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let pl: u64 = clamp_u64(h.phase_len, PHASE_CAP);
+        write_json_str_stdout(@h.phase[0..pl]);
+    }
+    machine emit_accounts(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_ACCOUNTS && i <= cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition i < cnt {
+            true -> one_acc(st, cnt, i),
+            false -> done()
+        }
+    }
+    machine one_acc(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_ACCOUNTS && i < cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition i > 0 {
+            true -> comma_a(st, cnt, i),
+            false -> body_a(st, cnt, i)
+        }
+    }
+    machine comma_a(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_ACCOUNTS && i < cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write(",");
+        body_a(st, cnt, i);
+    }
+    machine body_a(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_ACCOUNTS && i < cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("{\"slot\":");
+        write_u64_stdout(st.accounts[i].slot);
+        |console|::Console::write(",\"private_pages\":");
+        write_u64_stdout(st.accounts[i].private_pages);
+        |console|::Console::write(",\"reader_pages\":");
+        write_u64_stdout(st.accounts[i].reader_pages);
+        |console|::Console::write(",\"frames\":");
+        write_u64_stdout(st.accounts[i].frames);
+        |console|::Console::write(",\"free_slots\":");
+        write_u64_stdout(st.accounts[i].free_slots);
+        |console|::Console::write("}");
+        emit_accounts(st, cnt, i + 1);
+    }
+    machine emit_shell(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_SHELL && i <= cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition i < cnt {
+            true -> one_sh(st, cnt, i),
+            false -> done()
+        }
+    }
+    machine one_sh(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_SHELL && i < cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition i > 0 {
+            true -> comma_s(st, cnt, i),
+            false -> body_s(st, cnt, i)
+        }
+    }
+    machine comma_s(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_SHELL && i < cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write(",");
+        body_s(st, cnt, i);
+    }
+    machine body_s(st: @AnalyzeState, cnt: u64, i: u64)
+    requires cnt <= MAX_SHELL && i < cnt
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("{\"private_pages\":");
+        write_u64_stdout(st.shell[i].private_pages);
+        |console|::Console::write(",\"reader_pages\":");
+        write_u64_stdout(st.shell[i].reader_pages);
+        |console|::Console::write(",\"frames\":");
+        write_u64_stdout(st.shell[i].frames);
+        |console|::Console::write(",\"free_slots\":");
+        write_u64_stdout(st.shell[i].free_slots);
+        |console|::Console::write("}");
+        emit_shell(st, cnt, i + 1);
+    }
+    machine emit_failures(st: @AnalyzeState)
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let f0: bool = maybe_fail(st.fail_counts[0], "Cathedral desktop: storage replacement starting", false);
+        let f1: bool = maybe_fail(st.fail_counts[1], "storage offline", f0);
+        let f2: bool = maybe_fail(st.fail_counts[2], "stalled storage cancelled", f1);
+        let f3: bool = maybe_fail(st.fail_counts[3], "matrix-service-exit", f2);
+        let f4: bool = maybe_fail(st.fail_counts[4], "STORAGE_TRACE collect-workspace-exhausted", f3);
+        _ = maybe_fail(st.fail_counts[5], "STORAGE_TRACE bulk-reply-refused", f4);
+    }
+    machine maybe_fail(cnt: u64, label: @[u8], any_prev: bool) -> bool
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition cnt > 0 {
+            true -> emit_one_fail(cnt, label, any_prev),
+            false -> any_prev
+        }
+    }
+    machine emit_one_fail(cnt: u64, label: @[u8], any_prev: bool) -> bool
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition any_prev {
+            true -> sep_and_fail(cnt, label),
+            false -> body_fail(cnt, label)
+        }
+    }
+    machine sep_and_fail(cnt: u64, label: @[u8]) -> bool
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write(",");
+        body_fail(cnt, label)
+    }
+    machine body_fail(cnt: u64, label: @[u8]) -> bool
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        write_json_str_stdout(label);
+        |console|::Console::write(":");
+        write_u64_stdout(cnt);
+        true
+    }
+    machine done() {}
+}
+
+// ---------- Self-tests for analyzer ----------
+
+public machine run_analyze_self_tests() -> bool reaches none terminates? {
+    mutable st: AnalyzeState;
+    // 1. Heap reports (matches desktop_soak_test.py::test_heap_reports_keep_phase_live_peak_failures_and_capacity)
+    reset_state(@mutable st);
+    feed_line("Cathedral Rust lab: Cathedral objects heap: recovered live=66720 peak=66796 largest=9432 failures=0 capacity=229376 pages=256 frames=532", @mutable st);
+    feed_line("noise", @mutable st);
+    feed_line("Cathedral objects heap: committed live=134408 peak=160332 largest=9432 failures=1 capacity=229376 pages=276 frames=552", @mutable st);
+    feed_line("Cathedral objects heap: prepared live=1 peak=2 largest=3 failures=0 capacity=4", @mutable st);
+    let t1: bool = st.heap_count == 2
+        && heap_phase_eq(@st.heaps[0], "recovered")
+        && st.heaps[0].live == 66720 && st.heaps[0].pages == 256 && st.heaps[0].frames == 532
+        && heap_phase_eq(@st.heaps[1], "committed")
+        && st.heaps[1].live == 134408 && st.heaps[1].peak == 160332
+        && st.heaps[1].failures == 1 && st.heaps[1].capacity == 229376
+        && st.heaps[1].pages == 276 && st.heaps[1].frames == 552;
+
+    // 2. Reclaimed decimal + hex + negative hex (matches test_reclamation_samples_keep_slot_pages_frames_and_free_slots + hex)
+    reset_state(@mutable st);
+    feed_line("Cathedral Rust lab: STORAGE_TRACE matrix-reclaimed 3 40 96 612 20", @mutable st);
+    feed_line("Cathedral Rust lab: STORAGE_TRACE matrix-budget 1024 4096 40 96", @mutable st);
+    feed_line("Cathedral Rust lab: STORAGE_TRACE matrix-reclaimed 1 24 64 420 26", @mutable st);
+    feed_line("Cathedral matrix: reclaimed 2 0028 0060 0264 0014", @mutable st);
+    feed_line("Cathedral matrix: reclaimed 8 0028 0060 0264 0014", @mutable st); // negative: slot > 7
+    feed_line("Cathedral matrix: reclaimed 2 002A 0060 0264 0014", @mutable st); // negative: uppercase hex
+    let t2: bool = st.account_count == 3
+        && st.accounts[0].slot == 3 && st.accounts[0].private_pages == 40 && st.accounts[0].reader_pages == 96
+        && st.accounts[0].frames == 612 && st.accounts[0].free_slots == 20
+        && st.accounts[1].slot == 1 && st.accounts[1].private_pages == 24 && st.accounts[1].reader_pages == 64
+        && st.accounts[1].frames == 420 && st.accounts[1].free_slots == 26
+        && st.accounts[2].slot == 2 && st.accounts[2].private_pages == 40 && st.accounts[2].reader_pages == 96
+        && st.accounts[2].frames == 612 && st.accounts[2].free_slots == 20;
+
+    // 3. Shell accounts + collect-pass windows + provider-begin + failure markers
+    reset_state(@mutable st);
+    feed_line("Cathedral Rust lab: STORAGE_TRACE shell-account 12 40 300 26", @mutable st);
+    feed_line("STORAGE_TRACE shell-account 12 41 301 25", @mutable st);
+    feed_line("STORAGE_TRACE provider-begin 1 STORAGE_TRACE provider-begin 2", @mutable st);
+    feed_line("STORAGE_TRACE collect-pass 1 2 3 4 7 9", @mutable st);
+    feed_line("STORAGE_TRACE collect-pass 1 2 3 4 3 9", @mutable st);
+    feed_line("warn: storage offline then storage offline", @mutable st);
+    let t3: bool = st.shell_count == 2
+        && st.shell[0].private_pages == 12 && st.shell[0].reader_pages == 40
+        && st.shell[0].frames == 300 && st.shell[0].free_slots == 26
+        && st.shell[1].private_pages == 12 && st.shell[1].reader_pages == 41
+        && st.shell[1].frames == 301 && st.shell[1].free_slots == 25
+        && st.provider_requests == 2
+        && st.collection_passes == 2
+        && st.windows == 7
+        && st.fail_counts[1] == 2 && st.fail_counts[0] == 0;
+
+    t1 && t2 && t3
+
+    machine heap_phase_eq(h: @HeapSample, lit: @[u8]) -> bool terminates? {
+        let pl: u64 = clamp_u64(h.phase_len, PHASE_CAP);
+        slices_eq(@h.phase[0..pl], lit)
+    }
+}
