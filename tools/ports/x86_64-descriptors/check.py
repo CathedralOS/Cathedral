@@ -6,7 +6,8 @@ HERE=Path(__file__).resolve().parent;ROOT=HERE.parents[2]
 def run(*args):subprocess.run([str(a) for a in args],cwd=ROOT,check=True)
 def main():
  parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--omega',type=Path,default=ROOT.parent/'Omega/target/release/omega');parser.add_argument('--host-only',action='store_true');args=parser.parse_args()
- for f in ('generate.py','generate_inventory.py','generate_reference_tests.py','generate_fixtures.py'):run(sys.executable,HERE/f,'--check')
+ for f in ('generate.py','generate_inventory.py','generate_reference_tests.py'):run(sys.executable,HERE/f,'--check')
+ run(args.omega.resolve(),'run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-arch-gen/build.omg','--','descriptors-fixtures','--check')
  run(sys.executable,ROOT/'tools/ports/inventory.py','check',ROOT/'source/platform/drivers/facts/x86_descriptors-inventory.json','--checkout',ROOT/'reference_code/rust-osdev/x86_64','--require-transcribed')
  run(sys.executable,HERE/'measure.py');run(sys.executable,ROOT/'tools/ports/vectors.py',ROOT/'source/platform/drivers/facts/x86_descriptors.vectors.json')
  run('cargo','test','--quiet','--locked','--manifest-path',HERE/'Cargo.toml')

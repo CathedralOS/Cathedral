@@ -17,7 +17,7 @@ No native ABI or CPU execution is claimed.
 `generate.py` emits facts, requested policies, schema and full byte codecs;
 `generate_inventory.py` emits the bounded source map;
 `generate_reference_tests.py` extracts the actual pinned TSS encoder and bitmap
-comparisons with numeric/byte observation inputs; `generate_fixtures.py` emits
+comparisons with numeric/byte observation inputs; `omega run --psi-work-budget 100000000 tools/ports/x86_64-arch-gen/build.omg -- descriptors-fixtures` emits
 independent literal expectations. All four accept read-only `--check`.
 `measure.py` executes pinned values and compares committed vectors; `--write`
 updates expected vectors after review.
