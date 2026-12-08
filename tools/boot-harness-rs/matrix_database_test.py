@@ -15,7 +15,6 @@ import disk_image
 import pointer_test
 import run as harness
 import database_image
-import storage_timing
 import notes_test
 import volume_cli
 
@@ -134,7 +133,7 @@ def run(args):
         for name in ('serial.log', 'qemu.log', 'display.png'):
             shutil.copyfile(output / name, output / f'boot-{boot}-{name}')
         if args.recovery or args.notes:
-            storage_timing.summarize(output, (output / 'serial.log').read_text(encoding='utf-8', errors='replace'), boot)
+            harness.summarize_storage_timing(output, boot)
         if args.recovery and boot == 1:
             serial = (output / 'serial.log').read_text(encoding='utf-8', errors='replace').replace('Cathedral Rust lab: ', '')
             assert 'live stall watchdog restored grants' in serial
@@ -159,7 +158,7 @@ def run(args):
             out = volume_cli.verify_colors(snapshot, 4096, database_image.VOLUME_BYTES, 2, 2)
         (output / f'host-{boot}.txt').write_text(out, encoding='utf-8')
         print(out, end='')
-    sources = [profile, Path(__file__), HERE / 'notes_test.py', HERE / 'storage_timing.py', HERE / 'database_image.py', HERE / 'volume_cli.py', ROOT / 'source-rs/Cargo.lock',
+    sources = [profile, Path(__file__), HERE / 'notes_test.py', *(HERE / 'desktop-timing').glob('*.omg'), HERE / 'database_image.py', HERE / 'volume_cli.py', ROOT / 'source-rs/Cargo.lock',
                *(ROOT / 'tools/volume-cli').glob('*.omg'),
                *(ROOT / 'source/distribution/applications/notes').rglob('*.omg'),
                *(ROOT / 'source/distribution/desktop/lab').rglob('*.omg'),

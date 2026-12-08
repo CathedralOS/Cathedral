@@ -119,14 +119,14 @@ Physical-memory checks run under `--admission-test` (nested exhaustion, sibling 
 
 ## Ordinary desktop timings
 
-`python tools/boot-harness-rs/desktop_test.py --trace-storage --trace-input` times login, launches, typing, switching, and saves across two boots on a disposable disk. Summarize with `python tools/boot-harness-rs/desktop_timing.py <artifact-directory>`; `boot-N-latency.json` pairs host timings with storage/compositor samples, and `boot-N-boot-timing.json` splits QEMU-to-QMP from QMP-to-ready (excluding build/install).
+`python tools/boot-harness-rs/desktop_test.py --trace-storage --trace-input` times login, launches, typing, switching, and saves across two boots on a disposable disk. Summarize with `omega run --psi-work-budget 100000000 tools/boot-harness-rs/desktop-timing/build.omg -- report <artifact-directory>`; `boot-N-latency.json` pairs host timings with storage/compositor samples, and `boot-N-boot-timing.json` splits QEMU-to-QMP from QMP-to-ready (excluding build/install).
 
 Recursive timings:
 
 ```powershell
 python tools/boot-harness-rs/desktop_test.py --latency --trace-storage --trace-input
 python tools/boot-harness-rs/desktop_test.py --nested-desktop --nested-depth 4 --pointer-stress --trace-storage --timeout 300
-python tools/boot-harness-rs/desktop_timing.py build/boot-harness-rs/desktop/ARTIFACT_DIRECTORY
+omega run --psi-work-budget 100000000 tools/boot-harness-rs/desktop-timing/build.omg -- report build/boot-harness-rs/desktop/ARTIFACT_DIRECTORY
 ```
 
 The [latency workload](desktop_latency.py) times picker, user creation/entry, Notes launch, pointer, typing, save, and close across three nested levels (four with `--nested-depth 4`) plus cold boot on a disposable disk; compare operation counts alongside wall times.

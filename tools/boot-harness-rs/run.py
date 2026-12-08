@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import capture
 import disk_image
 import database_image
@@ -166,6 +167,107 @@ def capture_artifact(source, directory):
     if not lines:
         raise RuntimeError(f"unexpected artifact-capture output: {result.stdout!r}")
     return (out_dir / lines[-1]).resolve()
+
+
+def _desktop_timing_build():
+    return Path(__file__).resolve().parent / "desktop-timing" / "build.omg"
+
+
+def summarize_storage_timing(output, boot):
+    out_dir = Path(output).resolve()
+    result = subprocess.run(
+        [
+            elf_trim._find_compiler(),
+            "run",
+            "--psi-work-budget",
+            "100000000",
+            "--run-directories-readwrite",
+            f"{out_dir}::/out",
+            str(_desktop_timing_build()),
+            "--",
+            "summarize",
+            "/out/serial.log",
+            "/out",
+            str(int(boot)),
+        ],
+        cwd=REPO,
+        env=_omega_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.stdout:
+        for line in result.stdout.splitlines():
+            if line != "Psi exit 0":
+                print(line, flush=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f"{out_dir}: desktop-timing summarize failed")
+
+
+def extract_desktop_samples(serial_bytes):
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp).resolve()
+        (tmp_dir / "delta.log").write_bytes(serial_bytes)
+        result = subprocess.run(
+            [
+                elf_trim._find_compiler(),
+                "run",
+                "--psi-work-budget",
+                "100000000",
+                "--run-directories-readonly",
+                f"{tmp_dir}::/in",
+                str(_desktop_timing_build()),
+                "--",
+                "extract",
+                "/in/delta.log",
+            ],
+            cwd=REPO,
+            env=_omega_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or "desktop-timing extract failed")
+    payload = "\n".join(line for line in result.stdout.splitlines() if line != "Psi exit 0").strip()
+    return json.loads(payload)
+
+
+def report_desktop_timing(output):
+    out_dir = Path(output).resolve()
+    files = sorted(out_dir.glob("boot-*-latency.json"))
+    if not files:
+        return
+    result = subprocess.run(
+        [
+            elf_trim._find_compiler(),
+            "run",
+            "--psi-work-budget",
+            "100000000",
+            "--run-directories-readonly",
+            f"{out_dir}::/out",
+            str(_desktop_timing_build()),
+            "--",
+            "report",
+            *[f"/out/{p.name}" for p in files],
+        ],
+        cwd=REPO,
+        env=_omega_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.stdout:
+        for line in result.stdout.splitlines():
+            if line != "Psi exit 0":
+                print(line, flush=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f"{out_dir}: desktop-timing report failed")
+
+
 # The kernel contract's per-task caps: private pages fund frames; reader pages
 # pin other tasks' objects, and a matrix hub needs several objects' worth.
 PAGE_LIMITS = (("private_pages", 1024), ("shared_pages", 16384))

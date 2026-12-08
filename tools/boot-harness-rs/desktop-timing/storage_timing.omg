@@ -1,0 +1,2201 @@
+// Pure-Omega port of `tools/boot-harness-rs/storage_timing.py`.
+// Implements streaming `provider_samples` (JSON array emitter) and `summarize`
+// (trace validation + timing/ata/retirements CSV writer).
+
+use text_io.omg as io;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+
+const MAX_PENDING: u64 = 256;
+
+public data ProviderSlot [copy] {
+    active: bool;
+    v0: u64;
+    v1: u64;
+    v2: u64;
+    v3: u64;
+    has_io: bool;
+    read_sectors: u64;
+    written_sectors: u64;
+    flushes: u64;
+    wait_ticks: u64;
+    polls: u64;
+}
+
+public data ProviderState {
+    slots: [ProviderSlot; 3];
+    emitted: u64;
+}
+
+public data PendingEntry [copy] {
+    active: bool;
+    label_id: u8;
+    scope: u64;
+    opcode: u64;
+    ticks: u64;
+    cpu: u64;
+}
+
+public data SummarizeState {
+    pending: [PendingEntry; 256];
+    spans_count: u64;
+    io_count: u64;
+    ret_count: u64;
+    saw_root_service: bool;
+    saw_nested_service: bool;
+    saw_provider_request: bool;
+    saw_commit: bool;
+    saw_flush_gt_0: bool;
+    failed: bool;
+    err_code: u8;
+}
+
+data TraceMatch {
+    ok: bool;
+    label_start: u64;
+    label_end: u64;
+    count: u64;
+    vals: [u64; 8];
+}
+
+data PairInfo [copy] {
+    is_end: bool;
+    begin_id: u8;
+    stage_id: u8;
+    cross_process: bool;
+}
+
+data PopRes [copy] {
+    found: bool;
+    ticks: u64;
+    cpu: u64;
+}
+
+machine is_word_or_dash(b: u8) -> bool reaches none {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45
+}
+
+machine is_non_ws(b: u8) -> bool reaches none {
+    b != 32 && b != 9 && b != 10 && b != 13 && b != 11 && b != 12
+}
+
+// Parse trailing `[\d ]+` (all digits or ASCII spaces, at least 1 byte) into m.vals[0..8].
+// If >8 integers appear, m.count is set to 9. If any non-digit/non-space appears, m.ok=false.
+machine parse_trailing_nums(s: @[u8], start: u64, m: @mutable TraceMatch) -> bool
+requires start <= s.length
+reaches none terminates? {
+    m.ok = false;
+    m.count = 0;
+    transition start < s.length {
+        true -> walk(s, start, 0, m),
+        false -> false
+    }
+    machine walk(s: @[u8], pos: u64, count: u64, m: @mutable TraceMatch) -> bool
+    requires pos <= s.length
+    terminates? {
+        transition pos < s.length {
+            true -> step(s, pos, count, m),
+            false -> done(count, m)
+        }
+    }
+    machine done(count: u64, m: @mutable TraceMatch) -> bool {
+        m.ok = true;
+        m.count = count;
+        true
+    }
+    machine step(s: @[u8], pos: u64, count: u64, m: @mutable TraceMatch) -> bool
+    requires pos < s.length
+    terminates? {
+        let b: u8 = s[pos];
+        transition b == 32 {
+            true -> walk(s, pos + 1, count, m),
+            false -> parse_one(s, pos, count, m)
+        }
+    }
+    machine parse_one(s: @[u8], pos: u64, count: u64, m: @mutable TraceMatch) -> bool
+    requires pos < s.length
+    terminates? {
+        let r: |io|::U64Res = |io|::parse_u64_at(s, pos);
+        transition r.ok {
+            true -> after_num(s, r.next, r.val, count, m),
+            false -> false
+        }
+    }
+    machine after_num(s: @[u8], next_pos: u64, val: u64, count: u64, m: @mutable TraceMatch) -> bool
+    requires next_pos <= s.length
+    terminates? {
+        let sep_ok: bool = check_sep(s, next_pos);
+        transition sep_ok {
+            true -> store_and_next(s, next_pos, val, count, m),
+            false -> false
+        }
+    }
+    machine check_sep(s: @[u8], pos: u64) -> bool
+    requires pos <= s.length {
+        transition pos < s.length {
+            true -> (s[pos] == 32),
+            false -> true
+        }
+    }
+    machine store_and_next(s: @[u8], next_pos: u64, val: u64, count: u64, m: @mutable TraceMatch) -> bool
+    requires next_pos <= s.length
+    terminates? {
+        transition count < 8 {
+            true -> put(s, next_pos, val, count, m),
+            false -> walk(s, next_pos, 9, m)
+        }
+    }
+    machine put(s: @[u8], next_pos: u64, val: u64, count: u64, m: @mutable TraceMatch) -> bool
+    requires next_pos <= s.length && count < 8
+    terminates? {
+        m.vals[count] = val;
+        walk(s, next_pos, count + 1, m)
+    }
+}
+
+// Match `STORAGE_TRACE (<label>) ([0-9 ]+)$` in a cleaned line (without trailing \r\n).
+// If `word_only` is true, label must match `[\w-]+`; otherwise `\S+`.
+machine match_storage_trace(line: @[u8], word_only: bool, m: @mutable TraceMatch) -> bool
+reaches none terminates? {
+    m.ok = false;
+    m.label_start = 0;
+    m.label_end = 0;
+    m.count = 0;
+    search(line, 0, word_only, m)
+    machine search(line: @[u8], pos: u64, word_only: bool, m: @mutable TraceMatch) -> bool
+    requires pos <= line.length
+    terminates? {
+        let f: |io|::FindRes = |io|::find_from(line, pos, "STORAGE_TRACE ");
+        transition f.found {
+            true -> try_at(line, f.pos, word_only, m),
+            false -> false
+        }
+    }
+    machine try_at(line: @[u8], hit: u64, word_only: bool, m: @mutable TraceMatch) -> bool
+    requires hit <= line.length
+    terminates? {
+        transition line.length - hit > 14 {
+            true -> scan_label(line, hit, hit + 14, hit + 14, word_only, m),
+            false -> false
+        }
+    }
+    machine scan_label(line: @[u8], hit: u64, ls: u64, cur: u64, word_only: bool, m: @mutable TraceMatch) -> bool
+    requires hit < ls && ls <= cur && cur <= line.length
+    terminates? {
+        transition cur < line.length {
+            true -> step_label(line, hit, ls, cur, word_only, m),
+            false -> retry_next(line, hit, word_only, m)
+        }
+    }
+    machine step_label(line: @[u8], hit: u64, ls: u64, cur: u64, word_only: bool, m: @mutable TraceMatch) -> bool
+    requires hit < ls && ls <= cur && cur < line.length
+    terminates? {
+        let b: u8 = line[cur];
+        let valid: bool = match word_only {
+            true -> is_word_or_dash(b),
+            false -> is_non_ws(b)
+        };
+        transition valid {
+            true -> scan_label(line, hit, ls, cur + 1, word_only, m),
+            false -> check_space(line, hit, ls, cur, word_only, m)
+        }
+    }
+    machine check_space(line: @[u8], hit: u64, ls: u64, le: u64, word_only: bool, m: @mutable TraceMatch) -> bool
+    requires hit < ls && ls <= le && le < line.length
+    terminates? {
+        transition le > ls && line[le] == 32 {
+            true -> try_nums(line, hit, ls, le, word_only, m),
+            false -> retry_next(line, hit, word_only, m)
+        }
+    }
+    machine try_nums(line: @[u8], hit: u64, ls: u64, le: u64, word_only: bool, m: @mutable TraceMatch) -> bool
+    requires hit < ls && ls < le && le < line.length
+    terminates? {
+        let ok: bool = parse_trailing_nums(line, le + 1, m);
+        transition ok {
+            true -> finish_match(ls, le, m),
+            false -> retry_next(line, hit, word_only, m)
+        }
+    }
+    machine finish_match(ls: u64, le: u64, m: @mutable TraceMatch) -> bool {
+        m.ok = true;
+        m.label_start = ls;
+        m.label_end = le;
+        true
+    }
+    machine retry_next(line: @[u8], hit: u64, word_only: bool, m: @mutable TraceMatch) -> bool
+    requires hit <= line.length
+    terminates? {
+        transition hit < line.length {
+            true -> search(line, hit + 1, word_only, m),
+            false -> false
+        }
+    }
+}
+
+machine emit_provider_json(
+    out: @mutable |io|::OutBuf,
+    emitted: u64,
+    phase: u64,
+    p: ProviderSlot,
+    gt: u64,
+    cu: u64
+) reaches none terminates? {
+    emit_comma(out, emitted);
+    |io|::out_slice(out, "{\"phase\": \"");
+    emit_phase_name(out, phase);
+    |io|::out_slice(out, "\", \"subject\": ");
+    |io|::out_u64(out, p.v0);
+    |io|::out_slice(out, ", \"operation\": ");
+    |io|::out_u64(out, p.v1);
+    |io|::out_slice(out, ", \"guest_ticks\": ");
+    |io|::out_u64(out, gt);
+    |io|::out_slice(out, ", \"cpu_us\": ");
+    |io|::out_u64(out, cu);
+    emit_io_extra(out, p);
+    |io|::out_byte(out, 125)
+    machine emit_comma(out: @mutable |io|::OutBuf, emitted: u64) terminates? {
+        transition emitted > 0 {
+            true -> |io|::out_slice(out, ", "),
+            false -> {}
+        }
+    }
+    machine emit_phase_name(out: @mutable |io|::OutBuf, phase: u64) terminates? {
+        transition phase == 0 {
+            true -> |io|::out_slice(out, "provider"),
+            false -> emit_other(out, phase)
+        }
+    }
+    machine emit_other(out: @mutable |io|::OutBuf, phase: u64) terminates? {
+        transition phase == 1 {
+            true -> |io|::out_slice(out, "collection"),
+            false -> |io|::out_slice(out, "commit")
+        }
+    }
+    machine emit_io_extra(out: @mutable |io|::OutBuf, p: ProviderSlot) terminates? {
+        transition p.has_io {
+            true -> write_extra(out, p),
+            false -> {}
+        }
+    }
+    machine write_extra(out: @mutable |io|::OutBuf, p: ProviderSlot) terminates? {
+        |io|::out_slice(out, ", \"read_sectors\": ");
+        |io|::out_u64(out, p.read_sectors);
+        |io|::out_slice(out, ", \"written_sectors\": ");
+        |io|::out_u64(out, p.written_sectors);
+        |io|::out_slice(out, ", \"flushes\": ");
+        |io|::out_u64(out, p.flushes);
+        |io|::out_slice(out, ", \"wait_ticks\": ");
+        |io|::out_u64(out, p.wait_ticks);
+        |io|::out_slice(out, ", \"polls\": ");
+        |io|::out_u64(out, p.polls)
+    }
+}
+
+public machine provider_feed_line(
+    st: @mutable ProviderState,
+    raw_line: @[u8],
+    clean: @mutable |io|::LineBuf,
+    out: @mutable |io|::OutBuf
+) reaches none terminates? {
+    |io|::strip_lab_prefix(raw_line, clean);
+    let clen: u64 = |io|::clamp_u64(clean.len, |io|::LINE_CAP);
+    mutable m: TraceMatch;
+    let matched: bool = match_storage_trace(@clean.bytes[0..clen], false, @mutable m);
+    transition matched && m.label_start <= m.label_end && m.label_end <= clen {
+        true -> dispatch(st, @clean.bytes[0..clen], m.label_start, m.label_end, @m, out),
+        false -> {}
+    }
+    machine dispatch(
+        st: @mutable ProviderState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        m: @TraceMatch,
+        out: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        let begin_slot: u64 = match_begin(line, ls, le);
+        transition begin_slot < 3 {
+            true -> on_begin(st, begin_slot, m),
+            false -> check_ata(st, line, ls, le, m, out)
+        }
+    }
+    machine match_begin(line: @[u8], ls: u64, le: u64) -> u64
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition |io|::slice_range_eq(line, ls, le, "provider-begin") {
+            true -> 0,
+            false -> check_b1(line, ls, le)
+        }
+    }
+    machine check_b1(line: @[u8], ls: u64, le: u64) -> u64
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition |io|::slice_range_eq(line, ls, le, "collect-begin") {
+            true -> 1,
+            false -> check_b2(line, ls, le)
+        }
+    }
+    machine check_b2(line: @[u8], ls: u64, le: u64) -> u64
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition |io|::slice_range_eq(line, ls, le, "commit-begin") {
+            true -> 2,
+            false -> 3
+        }
+    }
+    machine on_begin(st: @mutable ProviderState, slot: u64, m: @TraceMatch)
+    requires slot < 3 {
+        transition m.count == 4 || m.count == 5 {
+            true -> set_slot(st, slot, m),
+            false -> {}
+        }
+    }
+    machine set_slot(st: @mutable ProviderState, slot: u64, m: @TraceMatch)
+    requires slot < 3 {
+        st.slots[slot] = ProviderSlot {
+            active: true,
+            v0: m.vals[0],
+            v1: m.vals[1],
+            v2: m.vals[2],
+            v3: m.vals[3],
+            has_io: false,
+            read_sectors: 0,
+            written_sectors: 0,
+            flushes: 0,
+            wait_ticks: 0,
+            polls: 0
+        };
+    }
+    machine check_ata(
+        st: @mutable ProviderState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        m: @TraceMatch,
+        out: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition |io|::slice_range_eq(line, ls, le, "ata-io") {
+            true -> on_ata(st, m),
+            false -> check_end(st, line, ls, le, m, out)
+        }
+    }
+    machine on_ata(st: @mutable ProviderState, m: @TraceMatch) {
+        let p: ProviderSlot = st.slots[0];
+        transition m.count == 7 && p.active && m.vals[0] == p.v0 && m.vals[1] == p.v1 {
+            true -> update_io(st, m),
+            false -> {}
+        }
+    }
+    machine update_io(st: @mutable ProviderState, m: @TraceMatch) {
+        st.slots[0].has_io = true;
+        st.slots[0].read_sectors = m.vals[2];
+        st.slots[0].written_sectors = m.vals[3];
+        st.slots[0].flushes = m.vals[4];
+        st.slots[0].wait_ticks = m.vals[5];
+        st.slots[0].polls = m.vals[6];
+    }
+    machine check_end(
+        st: @mutable ProviderState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        m: @TraceMatch,
+        out: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        let end_slot: u64 = match_end(line, ls, le);
+        transition end_slot < 3 && (m.count == 4 || m.count == 5) {
+            true -> on_end(st, end_slot, m, out),
+            false -> {}
+        }
+    }
+    machine match_end(line: @[u8], ls: u64, le: u64) -> u64
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition |io|::slice_range_eq(line, ls, le, "provider-end") {
+            true -> 0,
+            false -> check_e1(line, ls, le)
+        }
+    }
+    machine check_e1(line: @[u8], ls: u64, le: u64) -> u64
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition |io|::slice_range_eq(line, ls, le, "publish-begin") {
+            true -> 1,
+            false -> check_e2(line, ls, le)
+        }
+    }
+    machine check_e2(line: @[u8], ls: u64, le: u64) -> u64
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition |io|::slice_range_eq(line, ls, le, "committed") {
+            true -> 2,
+            false -> 3
+        }
+    }
+    machine on_end(st: @mutable ProviderState, slot: u64, m: @TraceMatch, out: @mutable |io|::OutBuf)
+    requires slot < 3
+    terminates? {
+        let p: ProviderSlot = st.slots[slot];
+        transition p.active {
+            true -> finish_slot(st, slot, p, m, out),
+            false -> {}
+        }
+    }
+    machine finish_slot(st: @mutable ProviderState, slot: u64, p: ProviderSlot, m: @TraceMatch, out: @mutable |io|::OutBuf)
+    requires slot < 3
+    terminates? {
+        st.slots[slot].active = false;
+        transition m.vals[0] == p.v0 && m.vals[1] == p.v1 && m.vals[2] >= p.v2 && m.vals[3] >= p.v3 {
+            true -> emit_one(st, slot, p, m.vals[2] - p.v2, m.vals[3] - p.v3, out),
+            false -> {}
+        }
+    }
+    machine emit_one(st: @mutable ProviderState, slot: u64, p: ProviderSlot, gt: u64, cu: u64, out: @mutable |io|::OutBuf)
+    requires slot < 3
+    terminates? {
+        emit_provider_json(out, st.emitted, slot, p, gt, cu);
+        st.emitted = |io|::sat_add_u64(st.emitted, 1);
+    }
+}
+
+// Run provider_samples over an in-memory buffer into out (as JSON array `[...]`).
+public machine provider_samples_mem(raw: @[u8], out: @mutable |io|::OutBuf) reaches none terminates? {
+    mutable st: ProviderState;
+    mutable clean: |io|::LineBuf;
+    |io|::out_byte(out, 91);
+    walk_lines(raw, 0, @mutable st, @mutable clean, out);
+    |io|::out_byte(out, 93)
+    machine walk_lines(
+        raw: @[u8],
+        pos: u64,
+        st: @mutable ProviderState,
+        clean: @mutable |io|::LineBuf,
+        out: @mutable |io|::OutBuf
+    )
+    requires pos <= raw.length
+    terminates? {
+        transition pos < raw.length {
+            true -> next_line(raw, pos, st, clean, out),
+            false -> {}
+        }
+    }
+    machine next_line(
+        raw: @[u8],
+        start: u64,
+        st: @mutable ProviderState,
+        clean: @mutable |io|::LineBuf,
+        out: @mutable |io|::OutBuf
+    )
+    requires start < raw.length
+    terminates? {
+        let eol: u64 = find_eol(raw, start);
+        provider_feed_line(st, @raw[start..eol], clean, out);
+        let nxt: u64 = skip_eol(raw, eol);
+        walk_lines(raw, nxt, st, clean, out)
+    }
+    machine find_eol(raw: @[u8], i: u64) -> u64
+    requires i <= raw.length
+    ensures result >= i && result <= raw.length
+    terminates? {
+        transition i < raw.length {
+            true -> check_eol(raw, i),
+            false -> i
+        }
+    }
+    machine check_eol(raw: @[u8], i: u64) -> u64
+    requires i < raw.length
+    ensures result >= i && result <= raw.length
+    terminates? {
+        let b: u8 = raw[i];
+        transition b == 10 || b == 13 {
+            true -> i,
+            false -> find_eol(raw, i + 1)
+        }
+    }
+    machine skip_eol(raw: @[u8], eol: u64) -> u64
+    requires eol <= raw.length
+    ensures result <= raw.length {
+        transition eol < raw.length {
+            true -> skip_pair(raw, eol),
+            false -> eol
+        }
+    }
+    machine skip_pair(raw: @[u8], eol: u64) -> u64
+    requires eol < raw.length
+    ensures result <= raw.length {
+        let b: u8 = raw[eol];
+        transition b == 13 {
+            true -> check_lf(raw, eol + 1),
+            false -> (eol + 1)
+        }
+    }
+    machine check_lf(raw: @[u8], pos: u64) -> u64
+    requires pos <= raw.length
+    ensures result <= raw.length {
+        transition pos < raw.length {
+            true -> match raw[pos] == 10 { true -> (pos + 1), false -> pos },
+            false -> pos
+        }
+    }
+}
+
+// Stream provider_samples from a file directly to stdout (emitting `[...]`).
+public machine provider_samples_stream_stdout(path: @[u8], out: @mutable |io|::OutBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
+terminates? {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, out),
+        false -> false
+    }
+    machine open_it(p: @[u8], out: @mutable |io|::OutBuf) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
+    terminates? {
+        let open_res: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition open_res {
+            |fs|::OpenResult::Ok { file } -> blocks? run_open(file, out),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine run_open(file: |fs|::File, out: @mutable |io|::OutBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        mutable st: ProviderState;
+        mutable line: |io|::LineBuf;
+        mutable clean: |io|::LineBuf;
+        mutable chunk: [u8; 16384];
+        |io|::out_byte(out, 91);
+        let ok: bool = blocks? read_loop(@file, @mutable chunk, @mutable line, @mutable clean, @mutable st, out);
+        finish_tail(@mutable line, @mutable clean, @mutable st, out);
+        |io|::out_byte(out, 93);
+        |io|::flush_stdout(out);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok
+    }
+    machine finish_tail(
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable ProviderState,
+        out: @mutable |io|::OutBuf
+    ) terminates? {
+        let n: u64 = |io|::clamp_u64(line.len, |io|::LINE_CAP);
+        transition n > 0 {
+            true -> provider_feed_line(st, @line.bytes[0..n], clean, out),
+            false -> {}
+        }
+    }
+    machine read_loop(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable ProviderState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable chunk[0..16384], 16384);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? on_chunk(file, chunk, count, line, clean, st, out),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine on_chunk(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        got: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable ProviderState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        let n: u64 = |io|::clamp_u64(got, 16384);
+        transition n == 0 {
+            true -> true,
+            false -> blocks? consume_chunk(file, chunk, n, 0, line, clean, st, out)
+        }
+    }
+    machine consume_chunk(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable ProviderState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i <= n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        transition i < n {
+            true -> blocks? step_byte(file, chunk, n, i, line, clean, st, out),
+            false -> blocks? read_loop(file, chunk, line, clean, st, out)
+        }
+    }
+    machine step_byte(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable ProviderState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        let b: u8 = chunk[i];
+        transition b == 10 || b == 13 {
+            true -> blocks? flush_line(file, chunk, n, i, line, clean, st, out),
+            false -> blocks? push_and_next(file, chunk, n, i, b, line, clean, st, out)
+        }
+    }
+    machine push_and_next(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        b: u8,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable ProviderState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        |io|::push_line_byte(line, b);
+        blocks? consume_chunk(file, chunk, n, i + 1, line, clean, st, out)
+    }
+    machine flush_line(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable ProviderState,
+        out: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |proc_auth|::StandardOutput
+    terminates? {
+        let ln: u64 = |io|::clamp_u64(line.len, |io|::LINE_CAP);
+        maybe_feed(line, ln, clean, st, out);
+        line.len = 0;
+        line.overflow = false;
+        |io|::flush_stdout_if_high(out);
+        blocks? consume_chunk(file, chunk, n, i + 1, line, clean, st, out)
+    }
+    machine maybe_feed(
+        line: @mutable |io|::LineBuf,
+        ln: u64,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable ProviderState,
+        out: @mutable |io|::OutBuf
+    )
+    requires ln <= |io|::LINE_CAP
+    terminates? {
+        transition ln > 0 {
+            true -> provider_feed_line(st, @line.bytes[0..ln], clean, out),
+            false -> {}
+        }
+    }
+}
+
+// ---------- summarize() helpers ----------
+
+// Label classification for ignored / special labels in summarize():
+//   0 = normal pair/span label (requires len in 4..5)
+//   1 = ignore unconditionally
+//   2 = ignore, assert len == 5
+//   3 = ignore, assert len == 2
+//   4 = ignore, assert len == 1
+//   5 = ignore, assert len == 6
+//   6 = storage-retire (assert len == 5, append to retirements)
+//   7 = ata-io (assert len == 7, append to io)
+machine classify_summarize_label(s: @[u8], ls: u64, le: u64) -> u8
+requires ls <= le && le <= s.length
+reaches none terminates? {
+    transition |io|::slice_range_eq(s, ls, le, "note-loaded")
+        || |io|::slice_range_eq(s, ls, le, "note-saved")
+        || |io|::slice_range_eq(s, ls, le, "note-budget")
+        || |io|::slice_range_eq(s, ls, le, "matrix-budget")
+        || |io|::slice_range_eq(s, ls, le, "surface-create-refused")
+        || |io|::slice_range_eq(s, ls, le, "surface-replay-failed")
+        || |io|::slice_range_eq(s, ls, le, "shell-account")
+        || |io|::slice_range_eq(s, ls, le, "ipc-roundtrip")
+        || |io|::slice_range_eq(s, ls, le, "omega-host-error") {
+        true -> 1,
+        false -> c2(s, ls, le)
+    }
+    machine c2(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "funding-shortfall")
+            || |io|::slice_range_eq(s, ls, le, "funding-granted")
+            || |io|::slice_range_eq(s, ls, le, "funding-policy-refused")
+            || |io|::slice_range_eq(s, ls, le, "matrix-reclaimed")
+            || |io|::slice_range_eq(s, ls, le, "matrix-reserve-refused")
+            || |io|::slice_range_eq(s, ls, le, "matrix-start-refused") {
+            true -> 2,
+            false -> c3(s, ls, le)
+        }
+    }
+    machine c3(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "funding-surface-refused") {
+            true -> 3,
+            false -> c4(s, ls, le)
+        }
+    }
+    machine c4(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "funding-transfer-refused")
+            || |io|::slice_range_eq(s, ls, le, "funding-local-slots-refused")
+            || |io|::slice_range_eq(s, ls, le, "storage-restart-failed")
+            || |io|::slice_range_eq(s, ls, le, "collect-workspace-exhausted") {
+            true -> 4,
+            false -> c5(s, ls, le)
+        }
+    }
+    machine c5(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "split-admission-refused")
+            || |io|::slice_range_eq(s, ls, le, "matrix-local-capacity")
+            || |io|::slice_range_eq(s, ls, le, "collect-pass")
+            || |io|::slice_range_eq(s, ls, le, "bulk-reply-refused") {
+            true -> 5,
+            false -> c6(s, ls, le)
+        }
+    }
+    machine c6(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "storage-retire") {
+            true -> 6,
+            false -> c7(s, ls, le)
+        }
+    }
+    machine c7(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "ata-io") {
+            true -> 7,
+            false -> 0
+        }
+    }
+}
+
+machine begin_label_id(s: @[u8], ls: u64, le: u64) -> u8
+requires ls <= le && le <= s.length
+reaches none terminates? {
+    transition |io|::slice_range_eq(s, ls, le, "note-save-begin") { true -> 1, false -> b2(s, ls, le) }
+    machine b2(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "root-receive") { true -> 2, false -> b3(s, ls, le) }
+    }
+    machine b3(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "nested-receive") { true -> 3, false -> b4(s, ls, le) }
+    }
+    machine b4(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "root-send") { true -> 4, false -> b5(s, ls, le) }
+    }
+    machine b5(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "app-send") { true -> 5, false -> b6(s, ls, le) }
+    }
+    machine b6(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "omega-send") { true -> 6, false -> b7(s, ls, le) }
+    }
+    machine b7(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "root-admit") { true -> 7, false -> b8(s, ls, le) }
+    }
+    machine b8(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "nested-admit") { true -> 8, false -> b9(s, ls, le) }
+    }
+    machine b9(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "provider-begin") { true -> 9, false -> b10(s, ls, le) }
+    }
+    machine b10(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "collect-begin") { true -> 10, false -> b11(s, ls, le) }
+    }
+    machine b11(s: @[u8], ls: u64, le: u64) -> u8 requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "commit-begin") { true -> 11, false -> 0 }
+    }
+}
+
+machine lookup_pair(s: @[u8], ls: u64, le: u64) -> PairInfo
+requires ls <= le && le <= s.length
+reaches none terminates? {
+    transition |io|::slice_range_eq(s, ls, le, "note-save-end") {
+        true -> PairInfo { is_end: true, begin_id: 1, stage_id: 1, cross_process: false },
+        false -> p2(s, ls, le)
+    }
+    machine p2(s: @[u8], ls: u64, le: u64) -> PairInfo requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "root-admit") {
+            true -> PairInfo { is_end: true, begin_id: 2, stage_id: 2, cross_process: false },
+            false -> p3(s, ls, le)
+        }
+    }
+    machine p3(s: @[u8], ls: u64, le: u64) -> PairInfo requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "nested-admit") {
+            true -> PairInfo { is_end: true, begin_id: 3, stage_id: 3, cross_process: false },
+            false -> p4(s, ls, le)
+        }
+    }
+    machine p4(s: @[u8], ls: u64, le: u64) -> PairInfo requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "provider-begin") {
+            true -> PairInfo { is_end: true, begin_id: 4, stage_id: 4, cross_process: true },
+            false -> p5(s, ls, le)
+        }
+    }
+    machine p5(s: @[u8], ls: u64, le: u64) -> PairInfo requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "app-reply") {
+            true -> PairInfo { is_end: true, begin_id: 5, stage_id: 5, cross_process: false },
+            false -> p6(s, ls, le)
+        }
+    }
+    machine p6(s: @[u8], ls: u64, le: u64) -> PairInfo requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "omega-reply") {
+            true -> PairInfo { is_end: true, begin_id: 6, stage_id: 5, cross_process: false },
+            false -> p7(s, ls, le)
+        }
+    }
+    machine p7(s: @[u8], ls: u64, le: u64) -> PairInfo requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "root-reply") {
+            true -> PairInfo { is_end: true, begin_id: 7, stage_id: 6, cross_process: false },
+            false -> p8(s, ls, le)
+        }
+    }
+    machine p8(s: @[u8], ls: u64, le: u64) -> PairInfo requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "nested-reply") {
+            true -> PairInfo { is_end: true, begin_id: 8, stage_id: 7, cross_process: false },
+            false -> p9(s, ls, le)
+        }
+    }
+    machine p9(s: @[u8], ls: u64, le: u64) -> PairInfo requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "provider-end") {
+            true -> PairInfo { is_end: true, begin_id: 9, stage_id: 8, cross_process: false },
+            false -> p10(s, ls, le)
+        }
+    }
+    machine p10(s: @[u8], ls: u64, le: u64) -> PairInfo requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "publish-begin") {
+            true -> PairInfo { is_end: true, begin_id: 10, stage_id: 9, cross_process: false },
+            false -> p11(s, ls, le)
+        }
+    }
+    machine p11(s: @[u8], ls: u64, le: u64) -> PairInfo requires ls <= le && le <= s.length terminates? {
+        transition |io|::slice_range_eq(s, ls, le, "committed") {
+            true -> PairInfo { is_end: true, begin_id: 11, stage_id: 10, cross_process: false },
+            false -> PairInfo { is_end: false, begin_id: 0, stage_id: 0, cross_process: false }
+        }
+    }
+}
+
+machine emit_stage_name(out: @mutable |io|::OutBuf, stage_id: u8) reaches none terminates? {
+    transition stage_id == 1 { true -> |io|::out_slice(out, "note save"), false -> s2(out, stage_id) }
+    machine s2(out: @mutable |io|::OutBuf, id: u8) terminates? {
+        transition id == 2 { true -> |io|::out_slice(out, "root dispatch"), false -> s3(out, id) }
+    }
+    machine s3(out: @mutable |io|::OutBuf, id: u8) terminates? {
+        transition id == 3 { true -> |io|::out_slice(out, "nested dispatch"), false -> s4(out, id) }
+    }
+    machine s4(out: @mutable |io|::OutBuf, id: u8) terminates? {
+        transition id == 4 { true -> |io|::out_slice(out, "provider queue"), false -> s5(out, id) }
+    }
+    machine s5(out: @mutable |io|::OutBuf, id: u8) terminates? {
+        transition id == 5 { true -> |io|::out_slice(out, "app roundtrip"), false -> s6(out, id) }
+    }
+    machine s6(out: @mutable |io|::OutBuf, id: u8) terminates? {
+        transition id == 6 { true -> |io|::out_slice(out, "root service"), false -> s7(out, id) }
+    }
+    machine s7(out: @mutable |io|::OutBuf, id: u8) terminates? {
+        transition id == 7 { true -> |io|::out_slice(out, "nested service"), false -> s8(out, id) }
+    }
+    machine s8(out: @mutable |io|::OutBuf, id: u8) terminates? {
+        transition id == 8 { true -> |io|::out_slice(out, "provider request"), false -> s9(out, id) }
+    }
+    machine s9(out: @mutable |io|::OutBuf, id: u8) terminates? {
+        transition id == 9 { true -> |io|::out_slice(out, "collection"), false -> |io|::out_slice(out, "commit") }
+    }
+}
+
+machine pending_pop(st: @mutable SummarizeState, lid: u8, scope: u64, opcode: u64) -> PopRes
+reaches none terminates? {
+    walk(st, lid, scope, opcode, 0)
+    machine walk(st: @mutable SummarizeState, lid: u8, scope: u64, opcode: u64, i: u64) -> PopRes
+    requires i <= MAX_PENDING
+    terminates? {
+        transition i < MAX_PENDING {
+            true -> check(st, lid, scope, opcode, i),
+            false -> PopRes { found: false, ticks: 0, cpu: 0 }
+        }
+    }
+    machine check(st: @mutable SummarizeState, lid: u8, scope: u64, opcode: u64, i: u64) -> PopRes
+    requires i < MAX_PENDING
+    terminates? {
+        let e: PendingEntry = st.pending[i];
+        transition e.active && e.label_id == lid && e.scope == scope && e.opcode == opcode {
+            true -> take_it(st, i, e.ticks, e.cpu),
+            false -> walk(st, lid, scope, opcode, i + 1)
+        }
+    }
+    machine take_it(st: @mutable SummarizeState, i: u64, ticks: u64, cpu: u64) -> PopRes
+    requires i < MAX_PENDING {
+        st.pending[i].active = false;
+        PopRes { found: true, ticks: ticks, cpu: cpu }
+    }
+}
+
+machine pending_put(st: @mutable SummarizeState, lid: u8, scope: u64, opcode: u64, ticks: u64, cpu: u64)
+reaches none terminates? {
+    find_existing(st, lid, scope, opcode, ticks, cpu, 0, MAX_PENDING)
+    machine find_existing(
+        st: @mutable SummarizeState,
+        lid: u8,
+        scope: u64,
+        opcode: u64,
+        ticks: u64,
+        cpu: u64,
+        i: u64,
+        first_free: u64
+    )
+    requires i <= MAX_PENDING && first_free <= MAX_PENDING
+    terminates? {
+        transition i < MAX_PENDING {
+            true -> check(st, lid, scope, opcode, ticks, cpu, i, first_free),
+            false -> insert_free(st, lid, scope, opcode, ticks, cpu, first_free)
+        }
+    }
+    machine check(
+        st: @mutable SummarizeState,
+        lid: u8,
+        scope: u64,
+        opcode: u64,
+        ticks: u64,
+        cpu: u64,
+        i: u64,
+        first_free: u64
+    )
+    requires i < MAX_PENDING && first_free <= MAX_PENDING
+    terminates? {
+        let e: PendingEntry = st.pending[i];
+        transition e.active && e.label_id == lid && e.scope == scope && e.opcode == opcode {
+            true -> overwrite(st, i, lid, scope, opcode, ticks, cpu),
+            false -> step_next(st, lid, scope, opcode, ticks, cpu, i, first_free, e.active)
+        }
+    }
+    machine step_next(
+        st: @mutable SummarizeState,
+        lid: u8,
+        scope: u64,
+        opcode: u64,
+        ticks: u64,
+        cpu: u64,
+        i: u64,
+        first_free: u64,
+        active: bool
+    )
+    requires i < MAX_PENDING && first_free <= MAX_PENDING
+    terminates? {
+        let nf: u64 = match !active && first_free == MAX_PENDING {
+            true -> i,
+            false -> first_free
+        };
+        find_existing(st, lid, scope, opcode, ticks, cpu, i + 1, nf)
+    }
+    machine insert_free(
+        st: @mutable SummarizeState,
+        lid: u8,
+        scope: u64,
+        opcode: u64,
+        ticks: u64,
+        cpu: u64,
+        slot: u64
+    )
+    requires slot <= MAX_PENDING {
+        transition slot < MAX_PENDING {
+            true -> overwrite(st, slot, lid, scope, opcode, ticks, cpu),
+            false -> mark_overflow(st)
+        }
+    }
+    machine overwrite(st: @mutable SummarizeState, i: u64, lid: u8, scope: u64, opcode: u64, ticks: u64, cpu: u64)
+    requires i < MAX_PENDING {
+        st.pending[i] = PendingEntry {
+            active: true,
+            label_id: lid,
+            scope: scope,
+            opcode: opcode,
+            ticks: ticks,
+            cpu: cpu
+        };
+    }
+    machine mark_overflow(st: @mutable SummarizeState) {
+        st.failed = true;
+        st.err_code = 9;
+    }
+}
+
+machine emit_csv_span(
+    out: @mutable |io|::OutBuf,
+    stage_id: u8,
+    scope: u64,
+    opcode: u64,
+    start_tick: u64,
+    elapsed_ticks: u64,
+    cross_process: bool,
+    cpu_delta: u64
+) reaches none terminates? {
+    emit_stage_name(out, stage_id);
+    |io|::out_byte(out, 44);
+    |io|::out_u64(out, scope);
+    |io|::out_byte(out, 44);
+    |io|::out_u64(out, opcode);
+    |io|::out_byte(out, 44);
+    |io|::out_u64(out, start_tick);
+    |io|::out_byte(out, 44);
+    |io|::out_u64(out, elapsed_ticks);
+    |io|::out_byte(out, 44);
+    emit_cpu(out, cross_process, cpu_delta);
+    |io|::out_slice(out, "\r\n")
+    machine emit_cpu(out: @mutable |io|::OutBuf, cross_process: bool, cpu_delta: u64) terminates? {
+        transition cross_process {
+            true -> {},
+            false -> |io|::out_u64(out, cpu_delta)
+        }
+    }
+}
+
+machine emit_csv_nums(out: @mutable |io|::OutBuf, m: @TraceMatch, count: u64)
+requires count <= 8
+reaches none terminates? {
+    walk(out, m, 0, count);
+    |io|::out_slice(out, "\r\n")
+    machine walk(out: @mutable |io|::OutBuf, m: @TraceMatch, i: u64, count: u64)
+    requires i <= count && count <= 8
+    terminates? {
+        transition i < count {
+            true -> step(out, m, i, count),
+            false -> {}
+        }
+    }
+    machine step(out: @mutable |io|::OutBuf, m: @TraceMatch, i: u64, count: u64)
+    requires i < count && count <= 8
+    terminates? {
+        maybe_comma(out, i);
+        |io|::out_u64(out, m.vals[i]);
+        walk(out, m, i + 1, count)
+    }
+    machine maybe_comma(out: @mutable |io|::OutBuf, i: u64) {
+        transition i > 0 {
+            true -> |io|::out_byte(out, 44),
+            false -> {}
+        }
+    }
+}
+
+// Feed one newline-terminated line into summarize state.
+// If `emit_csv` is true, appends rows to b_timing / b_ata / b_ret.
+public machine summarize_feed_line(
+    st: @mutable SummarizeState,
+    raw_line: @[u8],
+    clean: @mutable |io|::LineBuf,
+    emit_csv: bool,
+    b_timing: @mutable |io|::OutBuf,
+    b_ata: @mutable |io|::OutBuf,
+    b_ret: @mutable |io|::OutBuf
+) reaches none terminates? {
+    transition st.failed {
+        true -> {},
+        false -> process(st, raw_line, clean, emit_csv, b_timing, b_ata, b_ret)
+    }
+    machine process(
+        st: @mutable SummarizeState,
+        raw_line: @[u8],
+        clean: @mutable |io|::LineBuf,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf,
+        b_ret: @mutable |io|::OutBuf
+    ) terminates? {
+        |io|::strip_lab_prefix(raw_line, clean);
+        let clen: u64 = |io|::clamp_u64(clean.len, |io|::LINE_CAP);
+        mutable m: TraceMatch;
+        let matched: bool = match_storage_trace(@clean.bytes[0..clen], true, @mutable m);
+        transition matched && m.label_start <= m.label_end && m.label_end <= clen {
+            true -> handle(st, @clean.bytes[0..clen], m.label_start, m.label_end, @m, emit_csv, b_timing, b_ata, b_ret),
+            false -> {}
+        }
+    }
+    machine handle(
+        st: @mutable SummarizeState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        m: @TraceMatch,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf,
+        b_ret: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        let cls: u8 = classify_summarize_label(line, ls, le);
+        transition cls == 1 {
+            true -> {},
+            false -> check_cls2(st, line, ls, le, cls, m, emit_csv, b_timing, b_ata, b_ret)
+        }
+    }
+    machine fail(st: @mutable SummarizeState, code: u8) {
+        st.failed = true;
+        st.err_code = code;
+    }
+    machine check_cls2(
+        st: @mutable SummarizeState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        cls: u8,
+        m: @TraceMatch,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf,
+        b_ret: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition cls == 2 {
+            true -> check_len(st, m.count, 5, 2),
+            false -> check_cls3(st, line, ls, le, cls, m, emit_csv, b_timing, b_ata, b_ret)
+        }
+    }
+    machine check_cls3(
+        st: @mutable SummarizeState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        cls: u8,
+        m: @TraceMatch,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf,
+        b_ret: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition cls == 3 {
+            true -> check_len(st, m.count, 2, 3),
+            false -> check_cls4(st, line, ls, le, cls, m, emit_csv, b_timing, b_ata, b_ret)
+        }
+    }
+    machine check_cls4(
+        st: @mutable SummarizeState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        cls: u8,
+        m: @TraceMatch,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf,
+        b_ret: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition cls == 4 {
+            true -> check_len(st, m.count, 1, 4),
+            false -> check_cls5(st, line, ls, le, cls, m, emit_csv, b_timing, b_ata, b_ret)
+        }
+    }
+    machine check_cls5(
+        st: @mutable SummarizeState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        cls: u8,
+        m: @TraceMatch,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf,
+        b_ret: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition cls == 5 {
+            true -> check_len(st, m.count, 6, 5),
+            false -> check_cls6(st, line, ls, le, cls, m, emit_csv, b_timing, b_ata, b_ret)
+        }
+    }
+    machine check_cls6(
+        st: @mutable SummarizeState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        cls: u8,
+        m: @TraceMatch,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf,
+        b_ret: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition cls == 6 {
+            true -> on_retire(st, m, emit_csv, b_ret),
+            false -> check_cls7(st, line, ls, le, cls, m, emit_csv, b_timing, b_ata)
+        }
+    }
+    machine check_cls7(
+        st: @mutable SummarizeState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        cls: u8,
+        m: @TraceMatch,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition cls == 7 {
+            true -> on_ata(st, m, emit_csv, b_ata),
+            false -> on_span(st, line, ls, le, m, emit_csv, b_timing)
+        }
+    }
+    machine check_len(st: @mutable SummarizeState, count: u64, want: u64, code: u8) {
+        transition count == want {
+            true -> {},
+            false -> fail(st, code)
+        }
+    }
+    machine on_retire(st: @mutable SummarizeState, m: @TraceMatch, emit_csv: bool, b_ret: @mutable |io|::OutBuf)
+    terminates? {
+        transition m.count == 5 {
+            true -> record_retire(st, m, emit_csv, b_ret),
+            false -> fail(st, 6)
+        }
+    }
+    machine record_retire(st: @mutable SummarizeState, m: @TraceMatch, emit_csv: bool, b_ret: @mutable |io|::OutBuf)
+    terminates? {
+        st.ret_count = |io|::sat_add_u64(st.ret_count, 1);
+        transition emit_csv {
+            true -> emit_csv_nums(b_ret, m, 5),
+            false -> {}
+        }
+    }
+    machine on_ata(st: @mutable SummarizeState, m: @TraceMatch, emit_csv: bool, b_ata: @mutable |io|::OutBuf)
+    terminates? {
+        transition m.count == 7 {
+            true -> record_ata(st, m, emit_csv, b_ata),
+            false -> fail(st, 7)
+        }
+    }
+    machine record_ata(st: @mutable SummarizeState, m: @TraceMatch, emit_csv: bool, b_ata: @mutable |io|::OutBuf)
+    terminates? {
+        st.io_count = |io|::sat_add_u64(st.io_count, 1);
+        maybe_mark_flush(st, m.vals[4]);
+        maybe_emit_ata(m, emit_csv, b_ata)
+    }
+    machine maybe_mark_flush(st: @mutable SummarizeState, flushes: u64) {
+        transition flushes > 0 {
+            true -> mark_flush(st),
+            false -> {}
+        }
+    }
+    machine mark_flush(st: @mutable SummarizeState) {
+        st.saw_flush_gt_0 = true;
+    }
+    machine maybe_emit_ata(m: @TraceMatch, emit_csv: bool, b_ata: @mutable |io|::OutBuf) terminates? {
+        transition emit_csv {
+            true -> emit_csv_nums(b_ata, m, 7),
+            false -> {}
+        }
+    }
+    machine on_span(
+        st: @mutable SummarizeState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        m: @TraceMatch,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        transition m.count == 4 || m.count == 5 {
+            true -> process_span(st, line, ls, le, m, emit_csv, b_timing),
+            false -> fail(st, 8)
+        }
+    }
+    machine process_span(
+        st: @mutable SummarizeState,
+        line: @[u8],
+        ls: u64,
+        le: u64,
+        m: @TraceMatch,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf
+    )
+    requires ls <= le && le <= line.length
+    terminates? {
+        let scope: u64 = m.vals[0];
+        let opcode: u64 = m.vals[1];
+        let ticks: u64 = m.vals[2];
+        let cpu: u64 = m.vals[3];
+        let pair: PairInfo = lookup_pair(line, ls, le);
+        maybe_close_pair(st, pair, scope, opcode, ticks, cpu, emit_csv, b_timing);
+        let bid: u8 = begin_label_id(line, ls, le);
+        maybe_store_begin(st, bid, scope, opcode, ticks, cpu)
+    }
+    machine maybe_close_pair(
+        st: @mutable SummarizeState,
+        pair: PairInfo,
+        scope: u64,
+        opcode: u64,
+        ticks: u64,
+        cpu: u64,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf
+    ) terminates? {
+        transition pair.is_end {
+            true -> close_pair(st, pair, scope, opcode, ticks, cpu, emit_csv, b_timing),
+            false -> {}
+        }
+    }
+    machine close_pair(
+        st: @mutable SummarizeState,
+        pair: PairInfo,
+        scope: u64,
+        opcode: u64,
+        ticks: u64,
+        cpu: u64,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf
+    ) terminates? {
+        let prev: PopRes = pending_pop(st, pair.begin_id, scope, opcode);
+        transition prev.found && (pair.cross_process || cpu >= prev.cpu) && ticks >= prev.ticks {
+            true -> record_span(st, pair, scope, opcode, prev.ticks, ticks - prev.ticks, prev.cpu, cpu, emit_csv, b_timing),
+            false -> {}
+        }
+    }
+    machine record_span(
+        st: @mutable SummarizeState,
+        pair: PairInfo,
+        scope: u64,
+        opcode: u64,
+        start_tick: u64,
+        elapsed_ticks: u64,
+        prev_cpu: u64,
+        cpu: u64,
+        emit_csv: bool,
+        b_timing: @mutable |io|::OutBuf
+    ) terminates? {
+        st.spans_count = |io|::sat_add_u64(st.spans_count, 1);
+        mark_stage_flags(st, pair.stage_id);
+        let cpu_delta: u64 = match !pair.cross_process && cpu >= prev_cpu {
+            true -> (cpu - prev_cpu),
+            false -> 0
+        };
+        transition emit_csv {
+            true -> emit_csv_span(b_timing, pair.stage_id, scope, opcode, start_tick, elapsed_ticks, pair.cross_process, cpu_delta),
+            false -> {}
+        }
+    }
+    machine mark_stage_flags(st: @mutable SummarizeState, stage_id: u8) {
+        transition stage_id == 6 {
+            true -> set_root(st),
+            false -> f7(st, stage_id)
+        }
+    }
+    machine set_root(st: @mutable SummarizeState) { st.saw_root_service = true; }
+    machine f7(st: @mutable SummarizeState, id: u8) {
+        transition id == 7 { true -> set_nested(st), false -> f8(st, id) }
+    }
+    machine set_nested(st: @mutable SummarizeState) { st.saw_nested_service = true; }
+    machine f8(st: @mutable SummarizeState, id: u8) {
+        transition id == 8 { true -> set_prov(st), false -> f10(st, id) }
+    }
+    machine set_prov(st: @mutable SummarizeState) { st.saw_provider_request = true; }
+    machine f10(st: @mutable SummarizeState, id: u8) {
+        transition id == 10 { true -> set_commit(st), false -> {} }
+    }
+    machine set_commit(st: @mutable SummarizeState) { st.saw_commit = true; }
+    machine maybe_store_begin(st: @mutable SummarizeState, bid: u8, scope: u64, opcode: u64, ticks: u64, cpu: u64)
+    terminates? {
+        transition bid > 0 {
+            true -> pending_put(st, bid, scope, opcode, ticks, cpu),
+            false -> {}
+        }
+    }
+}
+
+public data SumResult [copy] {
+    ok: bool;
+    err_code: u8;
+    spans: u64;
+    io_samples: u64;
+    retirements: u64;
+}
+
+// Validate and emit CSVs in memory (used by --self-test).
+public machine summarize_mem(
+    raw: @[u8],
+    boot: u64,
+    b_timing: @mutable |io|::OutBuf,
+    b_ata: @mutable |io|::OutBuf,
+    b_ret: @mutable |io|::OutBuf
+) -> SumResult reaches none terminates? {
+    mutable st: SummarizeState;
+    mutable clean: |io|::LineBuf;
+    |io|::out_reset(b_timing);
+    |io|::out_reset(b_ata);
+    |io|::out_reset(b_ret);
+    |io|::out_slice(b_timing, "stage,local_scope,opcode,start_tick,elapsed_ticks,account_cpu_us\r\n");
+    |io|::out_slice(b_ata, "root,opcode,reads,writes,flushes,wait_ticks,polls\r\n");
+    |io|::out_slice(b_ret, "upstream,opcode,deadline,tick,error\r\n");
+    walk_lines(raw, 0, @mutable st, @mutable clean, b_timing, b_ata, b_ret);
+    finalize(@st, boot)
+    machine walk_lines(
+        raw: @[u8],
+        pos: u64,
+        st: @mutable SummarizeState,
+        clean: @mutable |io|::LineBuf,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf,
+        b_ret: @mutable |io|::OutBuf
+    )
+    requires pos <= raw.length
+    terminates? {
+        transition pos < raw.length {
+            true -> next_line(raw, pos, st, clean, b_timing, b_ata, b_ret),
+            false -> {}
+        }
+    }
+    machine next_line(
+        raw: @[u8],
+        start: u64,
+        st: @mutable SummarizeState,
+        clean: @mutable |io|::LineBuf,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf,
+        b_ret: @mutable |io|::OutBuf
+    )
+    requires start < raw.length
+    terminates? {
+        let lf: u64 = find_lf(raw, start);
+        transition lf < raw.length {
+            true -> handle_nl(raw, start, lf, st, clean, b_timing, b_ata, b_ret),
+            false -> {}
+        }
+    }
+    machine handle_nl(
+        raw: @[u8],
+        start: u64,
+        lf: u64,
+        st: @mutable SummarizeState,
+        clean: @mutable |io|::LineBuf,
+        b_timing: @mutable |io|::OutBuf,
+        b_ata: @mutable |io|::OutBuf,
+        b_ret: @mutable |io|::OutBuf
+    )
+    requires start <= lf && lf < raw.length
+    terminates? {
+        let line_end: u64 = strip_cr(raw, start, lf);
+        summarize_feed_line(st, @raw[start..line_end], clean, true, b_timing, b_ata, b_ret);
+        walk_lines(raw, lf + 1, st, clean, b_timing, b_ata, b_ret)
+    }
+    machine find_lf(raw: @[u8], i: u64) -> u64
+    requires i <= raw.length
+    ensures result >= i && result <= raw.length
+    terminates? {
+        transition i < raw.length {
+            true -> check_lf(raw, i),
+            false -> i
+        }
+    }
+    machine check_lf(raw: @[u8], i: u64) -> u64
+    requires i < raw.length
+    ensures result >= i && result <= raw.length
+    terminates? {
+        transition raw[i] == 10 {
+            true -> i,
+            false -> find_lf(raw, i + 1)
+        }
+    }
+    machine strip_cr(raw: @[u8], start: u64, lf: u64) -> u64
+    requires start <= lf && lf <= raw.length
+    ensures result >= start && result <= lf {
+        transition lf > start {
+            true -> check_cr(raw, lf - 1, lf),
+            false -> lf
+        }
+    }
+    machine check_cr(raw: @[u8], prev: u64, lf: u64) -> u64
+    requires prev < lf && lf <= raw.length
+    ensures result >= prev && result <= lf {
+        transition raw[prev] == 13 {
+            true -> prev,
+            false -> lf
+        }
+    }
+    machine finalize(st: @SummarizeState, boot: u64) -> SumResult {
+        transition st.failed {
+            true -> SumResult { ok: false, err_code: st.err_code, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count },
+            false -> check_post(st, boot)
+        }
+    }
+    machine check_post(st: @SummarizeState, boot: u64) -> SumResult {
+        transition !(st.saw_root_service && st.saw_nested_service) {
+            true -> SumResult { ok: false, err_code: 10, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count },
+            false -> check_boot1_io(st, boot)
+        }
+    }
+    machine check_boot1_io(st: @SummarizeState, boot: u64) -> SumResult {
+        transition st.io_count > 0 && boot == 1 && !st.saw_flush_gt_0 {
+            true -> SumResult { ok: false, err_code: 11, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count },
+            false -> check_boot1_commit(st, boot)
+        }
+    }
+    machine check_boot1_commit(st: @SummarizeState, boot: u64) -> SumResult {
+        transition st.saw_provider_request && boot == 1 && !st.saw_commit {
+            true -> SumResult { ok: false, err_code: 12, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count },
+            false -> SumResult { ok: true, err_code: 0, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count }
+        }
+    }
+}
+
+// Streaming file summarize: validates in pass 1, then streams all 3 CSVs in pass 2, then checks boot==1 postconditions.
+public machine summarize_files(
+    serial_path: @[u8],
+    out_dir: @[u8],
+    boot: u64
+) -> SumResult
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable st: SummarizeState;
+    let ok1: bool = blocks? run_pass_validate(serial_path, @mutable st);
+    transition !ok1 {
+        true -> SumResult { ok: false, err_code: 20, spans: 0, io_samples: 0, retirements: 0 },
+        false -> blocks? after_pass1(@st, serial_path, out_dir, boot)
+    }
+    machine after_pass1(
+        st: @SummarizeState,
+        serial_path: @[u8],
+        out_dir: @[u8],
+        boot: u64
+    ) -> SumResult
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition st.failed {
+            true -> SumResult { ok: false, err_code: st.err_code, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count },
+            false -> blocks? check_services(st, serial_path, out_dir, boot)
+        }
+    }
+    machine check_services(
+        st: @SummarizeState,
+        serial_path: @[u8],
+        out_dir: @[u8],
+        boot: u64
+    ) -> SumResult
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition !(st.saw_root_service && st.saw_nested_service) {
+            true -> SumResult { ok: false, err_code: 10, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count },
+            false -> blocks? write_all_csvs(st, serial_path, out_dir, boot)
+        }
+    }
+    machine write_all_csvs(
+        st: @SummarizeState,
+        serial_path: @[u8],
+        out_dir: @[u8],
+        boot: u64
+    ) -> SumResult
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable p_timing: |io|::PathBuf;
+        mutable p_ata: |io|::PathBuf;
+        mutable p_ret: |io|::PathBuf;
+        |io|::path_join_sep(@mutable p_timing, out_dir);
+        |io|::path_push_slice(@mutable p_timing, "timing-");
+        |io|::path_push_u64(@mutable p_timing, boot);
+        |io|::path_push_slice(@mutable p_timing, ".csv");
+
+        |io|::path_join_sep(@mutable p_ata, out_dir);
+        |io|::path_push_slice(@mutable p_ata, "ata-");
+        |io|::path_push_u64(@mutable p_ata, boot);
+        |io|::path_push_slice(@mutable p_ata, ".csv");
+
+        |io|::path_join_sep(@mutable p_ret, out_dir);
+        |io|::path_push_slice(@mutable p_ret, "retirements-");
+        |io|::path_push_u64(@mutable p_ret, boot);
+        |io|::path_push_slice(@mutable p_ret, ".csv");
+
+        transition p_timing.overflow || p_ata.overflow || p_ret.overflow {
+            true -> SumResult { ok: false, err_code: 21, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count },
+            false -> blocks? open_and_emit(st, serial_path, @p_timing, @p_ata, @p_ret, boot)
+        }
+    }
+    machine open_and_emit(
+        st: @SummarizeState,
+        serial_path: @[u8],
+        p_timing: @|io|::PathBuf,
+        p_ata: @|io|::PathBuf,
+        p_ret: @|io|::PathBuf,
+        boot: u64
+    ) -> SumResult
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let lt: u64 = |io|::clamp_u64(p_timing.len, |io|::PATH_CAP);
+        let la: u64 = |io|::clamp_u64(p_ata.len, |io|::PATH_CAP);
+        let lr: u64 = |io|::clamp_u64(p_ret.len, |io|::PATH_CAP);
+        let ok2: bool = blocks? run_pass_emit(
+            serial_path,
+            @p_timing.bytes[0..lt],
+            @p_ata.bytes[0..la],
+            @p_ret.bytes[0..lr]
+        );
+        transition !ok2 {
+            true -> SumResult { ok: false, err_code: 22, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count },
+            false -> check_boot1_io(st, boot)
+        }
+    }
+    machine check_boot1_io(st: @SummarizeState, boot: u64) -> SumResult {
+        transition st.io_count > 0 && boot == 1 && !st.saw_flush_gt_0 {
+            true -> SumResult { ok: false, err_code: 11, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count },
+            false -> check_boot1_commit(st, boot)
+        }
+    }
+    machine check_boot1_commit(st: @SummarizeState, boot: u64) -> SumResult {
+        transition st.saw_provider_request && boot == 1 && !st.saw_commit {
+            true -> SumResult { ok: false, err_code: 12, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count },
+            false -> SumResult { ok: true, err_code: 0, spans: st.spans_count, io_samples: st.io_count, retirements: st.ret_count }
+        }
+    }
+
+    machine run_pass_validate(serial_path: @[u8], st: @mutable SummarizeState) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition serial_path.length > 0 && |byte_obs|::no_nul(serial_path) {
+            true -> blocks? open_val(serial_path, st),
+            false -> false
+        }
+    }
+    machine open_val(serial_path: @[u8], st: @mutable SummarizeState) -> bool
+    requires |byte_obs|::no_nul(serial_path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let open_res: |fs|::OpenResult = blocks? |fs|::Filesystem::open(serial_path as + |paths|::Path);
+        transition open_res {
+            |fs|::OpenResult::Ok { file } -> blocks? scan_validate(file, st),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine scan_validate(file: |fs|::File, st: @mutable SummarizeState) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable chunk: [u8; 16384];
+        mutable line: |io|::LineBuf;
+        mutable clean: |io|::LineBuf;
+        mutable dummy: |io|::OutBuf;
+        mutable dummy2: |io|::OutBuf;
+        mutable dummy3: |io|::OutBuf;
+        let ok: bool = blocks? vloop(@file, @mutable chunk, @mutable line, @mutable clean, st, @mutable dummy, @mutable dummy2, @mutable dummy3);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok
+    }
+    machine vloop(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        b1: @mutable |io|::OutBuf,
+        b2: @mutable |io|::OutBuf,
+        b3: @mutable |io|::OutBuf
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable chunk[0..16384], 16384);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? vchunk(file, chunk, count, line, clean, st, b1, b2, b3),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine vchunk(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        got: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        b1: @mutable |io|::OutBuf,
+        b2: @mutable |io|::OutBuf,
+        b3: @mutable |io|::OutBuf
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let n: u64 = |io|::clamp_u64(got, 16384);
+        transition n == 0 {
+            true -> true,
+            false -> blocks? vwalk(file, chunk, n, 0, line, clean, st, b1, b2, b3)
+        }
+    }
+    machine vwalk(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        b1: @mutable |io|::OutBuf,
+        b2: @mutable |io|::OutBuf,
+        b3: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i <= n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition i < n {
+            true -> blocks? vstep(file, chunk, n, i, line, clean, st, b1, b2, b3),
+            false -> blocks? vloop(file, chunk, line, clean, st, b1, b2, b3)
+        }
+    }
+    machine vstep(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        b1: @mutable |io|::OutBuf,
+        b2: @mutable |io|::OutBuf,
+        b3: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let b: u8 = chunk[i];
+        transition b == 10 {
+            true -> blocks? vfeed(file, chunk, n, i, line, clean, st, b1, b2, b3),
+            false -> blocks? vpush(file, chunk, n, i, b, line, clean, st, b1, b2, b3)
+        }
+    }
+    machine vpush(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        b: u8,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        b1: @mutable |io|::OutBuf,
+        b2: @mutable |io|::OutBuf,
+        b3: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        |io|::push_line_byte(line, b);
+        blocks? vwalk(file, chunk, n, i + 1, line, clean, st, b1, b2, b3)
+    }
+    machine vfeed(
+        file: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        b1: @mutable |io|::OutBuf,
+        b2: @mutable |io|::OutBuf,
+        b3: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let raw_len: u64 = |io|::clamp_u64(line.len, |io|::LINE_CAP);
+        let trim_len: u64 = drop_trailing_cr(@line.bytes[0..raw_len]);
+        summarize_feed_line(st, @line.bytes[0..trim_len], clean, false, b1, b2, b3);
+        line.len = 0;
+        line.overflow = false;
+        blocks? vwalk(file, chunk, n, i + 1, line, clean, st, b1, b2, b3)
+    }
+    machine drop_trailing_cr(s: @[u8]) -> u64
+    ensures result <= s.length {
+        transition s.length > 0 {
+            true -> check_last_cr(s, s.length - 1),
+            false -> 0
+        }
+    }
+    machine check_last_cr(s: @[u8], last: u64) -> u64
+    requires last < s.length
+    ensures result <= s.length {
+        transition s[last] == 13 {
+            true -> last,
+            false -> s.length
+        }
+    }
+
+    machine run_pass_emit(
+        serial_path: @[u8],
+        p_timing: @[u8],
+        p_ata: @[u8],
+        p_ret: @[u8]
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition serial_path.length > 0 && |byte_obs|::no_nul(serial_path)
+            && p_timing.length > 0 && |byte_obs|::no_nul(p_timing)
+            && p_ata.length > 0 && |byte_obs|::no_nul(p_ata)
+            && p_ret.length > 0 && |byte_obs|::no_nul(p_ret) {
+            true -> blocks? open_in(serial_path, p_timing, p_ata, p_ret),
+            false -> false
+        }
+    }
+    machine open_in(serial_path: @[u8], p_timing: @[u8], p_ata: @[u8], p_ret: @[u8]) -> bool
+    requires |byte_obs|::no_nul(serial_path) && |byte_obs|::no_nul(p_timing) && |byte_obs|::no_nul(p_ata) && |byte_obs|::no_nul(p_ret)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let f_in_res: |fs|::OpenResult = blocks? |fs|::Filesystem::open(serial_path as + |paths|::Path);
+        transition f_in_res {
+            |fs|::OpenResult::Ok { file } -> blocks? open_t(file, p_timing, p_ata, p_ret),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine open_t(f_in: |fs|::File, p_timing: @[u8], p_ata: @[u8], p_ret: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p_timing) && |byte_obs|::no_nul(p_ata) && |byte_obs|::no_nul(p_ret)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let r: |fs|::OpenResult = blocks? |fs|::Filesystem::create(p_timing as + |paths|::Path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> blocks? open_a(f_in, file, p_ata, p_ret),
+            |fs|::OpenResult::Error { .. } -> blocks? close1(f_in)
+        }
+    }
+    machine close1(f1: |fs|::File) -> bool
+    blocks?
+    reaches none {
+        _ = blocks? |fs|::Filesystem::close(f1);
+        false
+    }
+    machine open_a(f_in: |fs|::File, f_t: |fs|::File, p_ata: @[u8], p_ret: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p_ata) && |byte_obs|::no_nul(p_ret)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let r: |fs|::OpenResult = blocks? |fs|::Filesystem::create(p_ata as + |paths|::Path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> blocks? open_r(f_in, f_t, file, p_ret),
+            |fs|::OpenResult::Error { .. } -> blocks? close2(f_in, f_t)
+        }
+    }
+    machine close2(f1: |fs|::File, f2: |fs|::File) -> bool
+    blocks?
+    reaches none {
+        _ = blocks? |fs|::Filesystem::close(f2);
+        _ = blocks? |fs|::Filesystem::close(f1);
+        false
+    }
+    machine open_r(f_in: |fs|::File, f_t: |fs|::File, f_a: |fs|::File, p_ret: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p_ret)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let r: |fs|::OpenResult = blocks? |fs|::Filesystem::create(p_ret as + |paths|::Path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> blocks? emit_stream(f_in, f_t, f_a, file),
+            |fs|::OpenResult::Error { .. } -> blocks? close3(f_in, f_t, f_a)
+        }
+    }
+    machine close3(f1: |fs|::File, f2: |fs|::File, f3: |fs|::File) -> bool
+    blocks?
+    reaches none {
+        _ = blocks? |fs|::Filesystem::close(f3);
+        _ = blocks? |fs|::Filesystem::close(f2);
+        _ = blocks? |fs|::Filesystem::close(f1);
+        false
+    }
+    machine emit_stream(
+        f_in: |fs|::File,
+        f_t: |fs|::File,
+        f_a: |fs|::File,
+        f_r: |fs|::File
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        mutable st: SummarizeState;
+        mutable chunk: [u8; 16384];
+        mutable line: |io|::LineBuf;
+        mutable clean: |io|::LineBuf;
+        mutable bt: |io|::OutBuf;
+        mutable ba: |io|::OutBuf;
+        mutable br: |io|::OutBuf;
+        |io|::out_slice(@mutable bt, "stage,local_scope,opcode,start_tick,elapsed_ticks,account_cpu_us\r\n");
+        |io|::out_slice(@mutable ba, "root,opcode,reads,writes,flushes,wait_ticks,polls\r\n");
+        |io|::out_slice(@mutable br, "upstream,opcode,deadline,tick,error\r\n");
+        let ok_loop: bool = blocks? eloop(
+            @f_in, @f_t, @f_a, @f_r,
+            @mutable chunk, @mutable line, @mutable clean, @mutable st,
+            @mutable bt, @mutable ba, @mutable br
+        );
+        let ok_ft: bool = blocks? |io|::flush_file(@f_t, @mutable bt);
+        let ok_fa: bool = blocks? |io|::flush_file(@f_a, @mutable ba);
+        let ok_fr: bool = blocks? |io|::flush_file(@f_r, @mutable br);
+        _ = blocks? |fs|::Filesystem::close(f_r);
+        _ = blocks? |fs|::Filesystem::close(f_a);
+        _ = blocks? |fs|::Filesystem::close(f_t);
+        _ = blocks? |fs|::Filesystem::close(f_in);
+        ok_loop && ok_ft && ok_fa && ok_fr && !bt.overflow && !ba.overflow && !br.overflow
+    }
+    machine eloop(
+        f_in: @|fs|::File,
+        f_t: @|fs|::File,
+        f_a: @|fs|::File,
+        f_r: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        bt: @mutable |io|::OutBuf,
+        ba: @mutable |io|::OutBuf,
+        br: @mutable |io|::OutBuf
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(f_in, @mutable chunk[0..16384], 16384);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? echunk(f_in, f_t, f_a, f_r, chunk, count, line, clean, st, bt, ba, br),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine echunk(
+        f_in: @|fs|::File,
+        f_t: @|fs|::File,
+        f_a: @|fs|::File,
+        f_r: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        got: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        bt: @mutable |io|::OutBuf,
+        ba: @mutable |io|::OutBuf,
+        br: @mutable |io|::OutBuf
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let n: u64 = |io|::clamp_u64(got, 16384);
+        transition n == 0 {
+            true -> true,
+            false -> blocks? ewalk(f_in, f_t, f_a, f_r, chunk, n, 0, line, clean, st, bt, ba, br)
+        }
+    }
+    machine ewalk(
+        f_in: @|fs|::File,
+        f_t: @|fs|::File,
+        f_a: @|fs|::File,
+        f_r: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        bt: @mutable |io|::OutBuf,
+        ba: @mutable |io|::OutBuf,
+        br: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i <= n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition i < n {
+            true -> blocks? estep(f_in, f_t, f_a, f_r, chunk, n, i, line, clean, st, bt, ba, br),
+            false -> blocks? eloop(f_in, f_t, f_a, f_r, chunk, line, clean, st, bt, ba, br)
+        }
+    }
+    machine estep(
+        f_in: @|fs|::File,
+        f_t: @|fs|::File,
+        f_a: @|fs|::File,
+        f_r: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        bt: @mutable |io|::OutBuf,
+        ba: @mutable |io|::OutBuf,
+        br: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let b: u8 = chunk[i];
+        transition b == 10 {
+            true -> blocks? efeed(f_in, f_t, f_a, f_r, chunk, n, i, line, clean, st, bt, ba, br),
+            false -> blocks? epush(f_in, f_t, f_a, f_r, chunk, n, i, b, line, clean, st, bt, ba, br)
+        }
+    }
+    machine epush(
+        f_in: @|fs|::File,
+        f_t: @|fs|::File,
+        f_a: @|fs|::File,
+        f_r: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        b: u8,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        bt: @mutable |io|::OutBuf,
+        ba: @mutable |io|::OutBuf,
+        br: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        |io|::push_line_byte(line, b);
+        blocks? ewalk(f_in, f_t, f_a, f_r, chunk, n, i + 1, line, clean, st, bt, ba, br)
+    }
+    machine efeed(
+        f_in: @|fs|::File,
+        f_t: @|fs|::File,
+        f_a: @|fs|::File,
+        f_r: @|fs|::File,
+        chunk: @mutable [u8; 16384],
+        n: u64,
+        i: u64,
+        line: @mutable |io|::LineBuf,
+        clean: @mutable |io|::LineBuf,
+        st: @mutable SummarizeState,
+        bt: @mutable |io|::OutBuf,
+        ba: @mutable |io|::OutBuf,
+        br: @mutable |io|::OutBuf
+    ) -> bool
+    requires n <= 16384 && i < n
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let raw_len: u64 = |io|::clamp_u64(line.len, |io|::LINE_CAP);
+        let trim_len: u64 = drop_trailing_cr(@line.bytes[0..raw_len]);
+        summarize_feed_line(st, @line.bytes[0..trim_len], clean, true, bt, ba, br);
+        line.len = 0;
+        line.overflow = false;
+        let ok_flush: bool = blocks? flush_high_all(f_t, bt, f_a, ba, f_r, br);
+        transition ok_flush {
+            true -> blocks? ewalk(f_in, f_t, f_a, f_r, chunk, n, i + 1, line, clean, st, bt, ba, br),
+            false -> false
+        }
+    }
+    machine flush_high_all(
+        f_t: @|fs|::File,
+        bt: @mutable |io|::OutBuf,
+        f_a: @|fs|::File,
+        ba: @mutable |io|::OutBuf,
+        f_r: @|fs|::File,
+        br: @mutable |io|::OutBuf
+    ) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let ok1: bool = blocks? maybe_flush(f_t, bt);
+        let ok2: bool = blocks? maybe_flush(f_a, ba);
+        let ok3: bool = blocks? maybe_flush(f_r, br);
+        ok1 && ok2 && ok3
+    }
+    machine maybe_flush(f: @|fs|::File, b: @mutable |io|::OutBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition b.len >= 49152 {
+            true -> blocks? |io|::flush_file(f, b),
+            false -> true
+        }
+    }
+}
