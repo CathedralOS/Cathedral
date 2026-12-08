@@ -1,0 +1,1286 @@
+// Pure-Omega replacement for `tools/ports/x86_64-mapping-routes/generate.py`.
+//
+// Deterministically models all 208 complete-route scenarios and emits:
+//   - tools/ports/x86_64-mapping-routes/cases.json
+//   - tools/ports/x86_64-mapping-routes/main.omg
+//   - tools/ports/x86_64-mapping-routes/src/main.rs (via probe.rs.in)
+
+use text_io.omg as tio;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg as console;
+
+const ADDR_MASK: u64 = 4503599627366400; // 0x000ffffffffff000
+const NOT_ADDR_MASK: u64 = 18442240474082185215; // ~0x000ffffffffff000
+const MAX_U64: u64 = 18446744073709551615;
+const PAGE_ADDR: u64 = 18446623141389139968; // 0xffff920340000000
+const FRAME_ADDR: u64 = 3221225472; // 0xc0000000
+
+// op: 0=map, 1=unmap, 2=update, 3=translate, 4=parent
+// where: 0=leaf, 1=child, 2=parent
+// kind: 0=Ready, 1=ParentNotMapped, 2=PageNotMapped, 3=ParentHugePage,
+//       4=HugeParent, 5=InvalidFrameAddress, 6=AlreadyMapped,
+//       7=InvalidHugeInput, 8=AllocationFailed, 9=MissingPresent
+
+data RouteCase [copy] {
+    size: u64;
+    op: u64;
+    words: [u64; 4];
+    frames: [u64; 3];
+    flags: u64;
+    parent: u64;
+    level: u64;
+    page: u64;
+    frame: u64;
+    // label encoding:
+    // 0=ordinary, 1=parent-{a}-{b}, 2=leaf-{a}, 3=new-tables-{a},
+    // 4=new-parent-flags-{a}, 5=new-suffix-{a}-{b}, 6=leaf-huge-flag,
+    // 7=all-leaf-flags, 8=parent-clear-{a}, 9=parent-unused-{a}
+    label_kind: u64;
+    label_a: u64;
+    label_b: u64;
+}
+
+data ModelOut [copy] {
+    words: [u64; 4];
+    write: u64;
+    zero: u64;
+    calls: u64;
+    visited: u64;
+    kind: u64;
+    whr: u64;
+    payload: u64;
+}
+
+machine size_to_leaf(size: u64) -> u64
+ensures result >= 1 && result <= 3
+reaches none {
+    transition size == 1073741824 {
+        true -> 1,
+        false -> check_2m(size)
+    }
+    machine check_2m(size: u64) -> u64 ensures result >= 2 && result <= 3 {
+        transition size == 2097152 {
+            true -> 2,
+            false -> 3
+        }
+    }
+}
+
+machine kind_to_code(kind: u64) -> u64 reaches none {
+    transition kind == 0 {
+        true -> 0,
+        false -> k1(kind)
+    }
+    machine k1(kind: u64) -> u64 {
+        transition kind == 1 || kind == 2 {
+            true -> 1,
+            false -> k2(kind)
+        }
+    }
+    machine k2(kind: u64) -> u64 {
+        transition kind == 3 || kind == 4 {
+            true -> 2,
+            false -> k3(kind)
+        }
+    }
+    machine k3(kind: u64) -> u64 {
+        transition kind == 5 {
+            true -> 3,
+            false -> k4(kind)
+        }
+    }
+    machine k4(kind: u64) -> u64 {
+        transition kind == 6 {
+            true -> 4,
+            false -> k5(kind)
+        }
+    }
+    machine k5(kind: u64) -> u64 {
+        transition kind == 7 {
+            true -> 5,
+            false -> k6(kind)
+        }
+    }
+    machine k6(kind: u64) -> u64 {
+        transition kind == 8 {
+            true -> 6,
+            false -> 7
+        }
+    }
+}
+
+machine run_model(r: @RouteCase) -> ModelOut reaches none terminates? {
+    let leaf: u64 = size_to_leaf(r.size);
+    let target: u64 = match r.op == 4 {
+        true -> calc_parent_target(r.level),
+        false -> leaf
+    };
+    let init: ModelOut = ModelOut {
+        words: r.words,
+        write: 0,
+        zero: 0,
+        calls: 0,
+        visited: 0,
+        kind: 0,
+        whr: 0,
+        payload: 0
+    };
+    transition r.op == 4 && target >= leaf {
+        true -> ModelOut {
+            words: r.words,
+            write: 0,
+            zero: 0,
+            calls: 0,
+            visited: 0,
+            kind: 3,
+            whr: 2,
+            payload: 0
+        },
+        false -> walk(r, target, 0, init)
+    }
+
+    machine calc_parent_target(level: u64) -> u64 ensures result <= 3 {
+        let clamped: u64 = |tio|::clamp_u64(level, 4);
+        transition clamped >= 1 {
+            true -> (4 - clamped),
+            false -> 3
+        }
+    }
+
+    machine walk(r: @RouteCase, target: u64, idx: u64, st: ModelOut) -> ModelOut
+    requires target <= 3 && idx <= target && st.calls <= 3
+    terminates? {
+        transition idx < target {
+            true -> step_parent(r, target, idx, st),
+            false -> finish_leaf(r, target, st)
+        }
+    }
+
+    machine step_parent(r: @RouteCase, target: u64, idx: u64, st: ModelOut) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        transition r.op == 0 {
+            true -> map_parent(r, target, idx, st),
+            false -> other_parent(r, target, idx, st)
+        }
+    }
+
+    machine other_parent(r: @RouteCase, target: u64, idx: u64, st: ModelOut) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        let word: u64 = st.words[idx];
+        let vis: u64 = idx + 1;
+        transition (word & 1) == 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 1, whr: 2, payload: 0 },
+            false -> check_other_huge(r, target, idx, st, word, vis)
+        }
+    }
+    machine check_other_huge(r: @RouteCase, target: u64, idx: u64, st: ModelOut, word: u64, vis: u64) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        transition (word & 128) != 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 3, whr: 2, payload: 0 },
+            false -> walk(r, target, idx + 1, ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: st.kind, whr: 2, payload: st.payload })
+        }
+    }
+
+    machine map_parent(r: @RouteCase, target: u64, idx: u64, st: ModelOut) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        let word: u64 = st.words[idx];
+        let vis: u64 = idx + 1;
+        transition word == 0 {
+            true -> map_alloc(r, target, idx, st, vis),
+            false -> map_existing(r, target, idx, st, word, vis)
+        }
+    }
+
+    machine map_alloc(r: @RouteCase, target: u64, idx: u64, st: ModelOut, vis: u64) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        transition st.calls < 3 {
+            true -> do_alloc(r, target, idx, st, vis),
+            false -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 8, whr: 1, payload: 0 }
+        }
+    }
+
+    machine do_alloc(r: @RouteCase, target: u64, idx: u64, st: ModelOut, vis: u64) -> ModelOut
+    requires target <= 3 && idx < target && st.calls < 3
+    terminates? {
+        let supplied: u64 = r.frames[st.calls];
+        let nc: u64 = st.calls + 1;
+        transition supplied == 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: nc, visited: vis, kind: 8, whr: 1, payload: 0 },
+            false -> check_alloc_huge(r, target, idx, st, vis, supplied, nc)
+        }
+    }
+
+    machine check_alloc_huge(r: @RouteCase, target: u64, idx: u64, st: ModelOut, vis: u64, supplied: u64, nc: u64) -> ModelOut
+    requires target <= 3 && idx < target && nc <= 3
+    terminates? {
+        transition (r.parent & 128) != 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: nc, visited: vis, kind: 7, whr: 1, payload: 0 },
+            false -> apply_alloc(r, target, idx, st, vis, supplied | r.parent, nc)
+        }
+    }
+
+    machine apply_alloc(r: @RouteCase, target: u64, idx: u64, st: ModelOut, vis: u64, new_w: u64, nc: u64) -> ModelOut
+    requires target <= 3 && idx < target && nc <= 3
+    terminates? {
+        mutable ws: [u64; 4] = st.words;
+        ws[idx] = new_w;
+        let nw: u64 = st.write | (1u64 << idx);
+        let st2: ModelOut = ModelOut { words: ws, write: nw, zero: st.zero, calls: nc, visited: vis, kind: st.kind, whr: 1, payload: st.payload };
+        map_post_word(r, target, idx, st2, new_w, true)
+    }
+
+    machine map_existing(r: @RouteCase, target: u64, idx: u64, st: ModelOut, word: u64, vis: u64) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        let need_or: bool = r.parent != 0 && ((word & NOT_ADDR_MASK) & r.parent) != r.parent;
+        transition need_or {
+            true -> apply_or(r, target, idx, st, vis, word | r.parent),
+            false -> map_post_word(r, target, idx, ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: st.kind, whr: 1, payload: st.payload }, word, false)
+        }
+    }
+
+    machine apply_or(r: @RouteCase, target: u64, idx: u64, st: ModelOut, vis: u64, new_w: u64) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        mutable ws: [u64; 4] = st.words;
+        ws[idx] = new_w;
+        let nw: u64 = st.write | (1u64 << idx);
+        let st2: ModelOut = ModelOut { words: ws, write: nw, zero: st.zero, calls: st.calls, visited: vis, kind: st.kind, whr: 1, payload: st.payload };
+        map_post_word(r, target, idx, st2, new_w, false)
+    }
+
+    machine map_post_word(r: @RouteCase, target: u64, idx: u64, st: ModelOut, word: u64, created: bool) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        transition (word & 1) == 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: st.visited, kind: 9, whr: 1, payload: 0 },
+            false -> check_map_huge(r, target, idx, st, word, created)
+        }
+    }
+
+    machine check_map_huge(r: @RouteCase, target: u64, idx: u64, st: ModelOut, word: u64, created: bool) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        transition (word & 128) != 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: st.visited, kind: 4, whr: 1, payload: 0 },
+            false -> maybe_zero(r, target, idx, st, created)
+        }
+    }
+
+    machine maybe_zero(r: @RouteCase, target: u64, idx: u64, st: ModelOut, created: bool) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        transition created {
+            true -> do_zero(r, target, idx, st),
+            false -> walk(r, target, idx + 1, st)
+        }
+    }
+
+    machine do_zero(r: @RouteCase, target: u64, idx: u64, st: ModelOut) -> ModelOut
+    requires target <= 3 && idx < target && st.calls <= 3
+    terminates? {
+        mutable ws: [u64; 4] = st.words;
+        ws[idx + 1] = 0;
+        let nz: u64 = st.zero | (1u64 << (idx + 1));
+        walk(r, target, idx + 1, ModelOut { words: ws, write: st.write, zero: nz, calls: st.calls, visited: st.visited, kind: st.kind, whr: 1, payload: st.payload })
+    }
+
+    machine finish_leaf(r: @RouteCase, target: u64, st: ModelOut) -> ModelOut
+    requires target <= 3
+    terminates? {
+        let vis: u64 = target + 1;
+        let word: u64 = st.words[target];
+        let payload: u64 = word & ADDR_MASK;
+        transition r.op == 0 {
+            true -> leaf_map(r, target, st, vis, word),
+            false -> leaf_nonmap(r, target, st, vis, word, payload)
+        }
+    }
+
+    machine leaf_map(r: @RouteCase, target: u64, st: ModelOut, vis: u64, word: u64) -> ModelOut
+    requires target <= 3 {
+        transition word != 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 6, whr: 0, payload: r.frame },
+            false -> leaf_map_check_huge(r, target, st, vis)
+        }
+    }
+
+    machine leaf_map_check_huge(r: @RouteCase, target: u64, st: ModelOut, vis: u64) -> ModelOut
+    requires target <= 3 {
+        transition r.size == 4096 && (r.flags & 128) != 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 7, whr: 0, payload: r.frame },
+            false -> leaf_map_write(r, target, st, vis)
+        }
+    }
+
+    machine leaf_map_write(r: @RouteCase, target: u64, st: ModelOut, vis: u64) -> ModelOut
+    requires target <= 3 {
+        let hbit: u64 = match r.size != 4096 { true -> 128, false -> 0 };
+        mutable ws: [u64; 4] = st.words;
+        ws[target] = r.frame | r.flags | hbit;
+        let nw: u64 = st.write | (1u64 << target);
+        ModelOut { words: ws, write: nw, zero: st.zero, calls: st.calls, visited: vis, kind: 0, whr: 0, payload: r.frame }
+    }
+
+    machine leaf_nonmap(r: @RouteCase, target: u64, st: ModelOut, vis: u64, word: u64, payload: u64) -> ModelOut
+    requires target <= 3 {
+        transition r.op == 1 {
+            true -> leaf_unmap(r, target, st, vis, word, payload),
+            false -> leaf_tr_or_upd(r, target, st, vis, word, payload)
+        }
+    }
+
+    machine leaf_unmap(r: @RouteCase, target: u64, st: ModelOut, vis: u64, word: u64, payload: u64) -> ModelOut
+    requires target <= 3 {
+        transition (word & 1) == 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 2, whr: 0, payload: payload },
+            false -> leaf_unmap_huge(r, target, st, vis, word, payload)
+        }
+    }
+
+    machine leaf_unmap_huge(r: @RouteCase, target: u64, st: ModelOut, vis: u64, word: u64, payload: u64) -> ModelOut
+    requires target <= 3 {
+        let is_huge_w: bool = (word & 128) != 0;
+        let want_huge: bool = r.size != 4096;
+        transition is_huge_w != want_huge {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 3, whr: 0, payload: payload },
+            false -> leaf_unmap_align(r, target, st, vis, payload)
+        }
+    }
+
+    machine leaf_unmap_align(r: @RouteCase, target: u64, st: ModelOut, vis: u64, payload: u64) -> ModelOut
+    requires target <= 3 {
+        let bad_align: bool = match r.size > 0 {
+            true -> (payload % r.size) != 0,
+            false -> true
+        };
+        transition bad_align {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 5, whr: 0, payload: payload },
+            false -> leaf_unmap_clear(target, st, vis, payload)
+        }
+    }
+
+    machine leaf_unmap_clear(target: u64, st: ModelOut, vis: u64, payload: u64) -> ModelOut
+    requires target <= 3 {
+        mutable ws: [u64; 4] = st.words;
+        ws[target] = 0;
+        let nw: u64 = st.write | (1u64 << target);
+        ModelOut { words: ws, write: nw, zero: st.zero, calls: st.calls, visited: vis, kind: 0, whr: 0, payload: payload }
+    }
+
+    machine leaf_tr_or_upd(r: @RouteCase, target: u64, st: ModelOut, vis: u64, word: u64, payload: u64) -> ModelOut
+    requires target <= 3 {
+        transition r.op == 3 {
+            true -> leaf_translate(r, st, vis, word, payload),
+            false -> leaf_upd_parent(r, target, st, vis, word, payload)
+        }
+    }
+
+    machine leaf_translate(r: @RouteCase, st: ModelOut, vis: u64, word: u64, payload: u64) -> ModelOut {
+        transition word == 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 2, whr: 0, payload: payload },
+            false -> leaf_tr_align(r, st, vis, payload)
+        }
+    }
+
+    machine leaf_tr_align(r: @RouteCase, st: ModelOut, vis: u64, payload: u64) -> ModelOut {
+        let bad: bool = match r.size > 0 {
+            true -> (payload % r.size) != 0,
+            false -> true
+        };
+        transition bad {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 5, whr: 0, payload: payload },
+            false -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 0, whr: 0, payload: payload }
+        }
+    }
+
+    machine leaf_upd_parent(r: @RouteCase, target: u64, st: ModelOut, vis: u64, word: u64, payload: u64) -> ModelOut
+    requires target <= 3 {
+        transition word == 0 {
+            true -> ModelOut { words: st.words, write: st.write, zero: st.zero, calls: st.calls, visited: vis, kind: 2, whr: 0, payload: payload },
+            false -> leaf_upd_write(r, target, st, vis, payload)
+        }
+    }
+
+    machine leaf_upd_write(r: @RouteCase, target: u64, st: ModelOut, vis: u64, payload: u64) -> ModelOut
+    requires target <= 3 {
+        let hbit: u64 = match r.size != 4096 && r.op == 2 { true -> 128, false -> 0 };
+        mutable ws: [u64; 4] = st.words;
+        ws[target] = payload | r.flags | hbit;
+        let nw: u64 = st.write | (1u64 << target);
+        ModelOut { words: ws, write: nw, zero: st.zero, calls: st.calls, visited: vis, kind: 0, whr: 0, payload: payload }
+    }
+}
+
+machine push_op(out: @mutable |tio|::TextBuf, op: u64) reaches none terminates? {
+    transition op == 0 {
+        true -> |tio|::push_slice(out, "map"),
+        false -> o1(out, op)
+    }
+    machine o1(out: @mutable |tio|::TextBuf, op: u64) terminates? {
+        transition op == 1 {
+            true -> |tio|::push_slice(out, "unmap"),
+            false -> o2(out, op)
+        }
+    }
+    machine o2(out: @mutable |tio|::TextBuf, op: u64) terminates? {
+        transition op == 2 {
+            true -> |tio|::push_slice(out, "update"),
+            false -> o3(out, op)
+        }
+    }
+    machine o3(out: @mutable |tio|::TextBuf, op: u64) terminates? {
+        transition op == 3 {
+            true -> |tio|::push_slice(out, "translate"),
+            false -> |tio|::push_slice(out, "parent")
+        }
+    }
+}
+
+machine push_kind(out: @mutable |tio|::TextBuf, kind: u64) reaches none terminates? {
+    transition kind == 0 {
+        true -> |tio|::push_slice(out, "Ready"),
+        false -> k1(out, kind)
+    }
+    machine k1(out: @mutable |tio|::TextBuf, kind: u64) terminates? {
+        transition kind == 1 {
+            true -> |tio|::push_slice(out, "ParentNotMapped"),
+            false -> k2(out, kind)
+        }
+    }
+    machine k2(out: @mutable |tio|::TextBuf, kind: u64) terminates? {
+        transition kind == 2 {
+            true -> |tio|::push_slice(out, "PageNotMapped"),
+            false -> k3(out, kind)
+        }
+    }
+    machine k3(out: @mutable |tio|::TextBuf, kind: u64) terminates? {
+        transition kind == 3 {
+            true -> |tio|::push_slice(out, "ParentHugePage"),
+            false -> k4(out, kind)
+        }
+    }
+    machine k4(out: @mutable |tio|::TextBuf, kind: u64) terminates? {
+        transition kind == 4 {
+            true -> |tio|::push_slice(out, "HugeParent"),
+            false -> k5(out, kind)
+        }
+    }
+    machine k5(out: @mutable |tio|::TextBuf, kind: u64) terminates? {
+        transition kind == 5 {
+            true -> |tio|::push_slice(out, "InvalidFrameAddress"),
+            false -> k6(out, kind)
+        }
+    }
+    machine k6(out: @mutable |tio|::TextBuf, kind: u64) terminates? {
+        transition kind == 6 {
+            true -> |tio|::push_slice(out, "AlreadyMapped"),
+            false -> k7(out, kind)
+        }
+    }
+    machine k7(out: @mutable |tio|::TextBuf, kind: u64) terminates? {
+        transition kind == 7 {
+            true -> |tio|::push_slice(out, "InvalidHugeInput"),
+            false -> k8(out, kind)
+        }
+    }
+    machine k8(out: @mutable |tio|::TextBuf, kind: u64) terminates? {
+        transition kind == 8 {
+            true -> |tio|::push_slice(out, "AllocationFailed"),
+            false -> |tio|::push_slice(out, "MissingPresent")
+        }
+    }
+}
+
+machine push_where(out: @mutable |tio|::TextBuf, whr: u64) reaches none terminates? {
+    transition whr == 0 {
+        true -> |tio|::push_slice(out, "leaf"),
+        false -> w1(out, whr)
+    }
+    machine w1(out: @mutable |tio|::TextBuf, whr: u64) terminates? {
+        transition whr == 1 {
+            true -> |tio|::push_slice(out, "child"),
+            false -> |tio|::push_slice(out, "parent")
+        }
+    }
+}
+
+machine push_label(out: @mutable |tio|::TextBuf, r: @RouteCase) reaches none terminates? {
+    transition r.label_kind == 0 {
+        true -> |tio|::push_slice(out, "ordinary"),
+        false -> l1(out, r)
+    }
+    machine l1(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.label_kind == 1 {
+            true -> emit_p(out, r.label_a, r.label_b),
+            false -> l2(out, r)
+        }
+    }
+    machine emit_p(out: @mutable |tio|::TextBuf, a: u64, b: u64) terminates? {
+        |tio|::push_slice(out, "parent-");
+        |tio|::push_u64(out, a);
+        |tio|::push_byte(out, 45);
+        |tio|::push_u64(out, b)
+    }
+    machine l2(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.label_kind == 2 {
+            true -> emit_leaf(out, r.label_a),
+            false -> l3(out, r)
+        }
+    }
+    machine emit_leaf(out: @mutable |tio|::TextBuf, a: u64) terminates? {
+        |tio|::push_slice(out, "leaf-");
+        |tio|::push_u64(out, a)
+    }
+    machine l3(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.label_kind == 3 {
+            true -> emit_nt(out, r.label_a),
+            false -> l4(out, r)
+        }
+    }
+    machine emit_nt(out: @mutable |tio|::TextBuf, a: u64) terminates? {
+        |tio|::push_slice(out, "new-tables-");
+        |tio|::push_u64(out, a)
+    }
+    machine l4(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.label_kind == 4 {
+            true -> emit_npf(out, r.label_a),
+            false -> l5(out, r)
+        }
+    }
+    machine emit_npf(out: @mutable |tio|::TextBuf, a: u64) terminates? {
+        |tio|::push_slice(out, "new-parent-flags-");
+        |tio|::push_u64(out, a)
+    }
+    machine l5(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.label_kind == 5 {
+            true -> emit_ns(out, r.label_a, r.label_b),
+            false -> l6(out, r)
+        }
+    }
+    machine emit_ns(out: @mutable |tio|::TextBuf, a: u64, b: u64) terminates? {
+        |tio|::push_slice(out, "new-suffix-");
+        |tio|::push_u64(out, a);
+        |tio|::push_byte(out, 45);
+        |tio|::push_u64(out, b)
+    }
+    machine l6(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.label_kind == 6 {
+            true -> |tio|::push_slice(out, "leaf-huge-flag"),
+            false -> l7(out, r)
+        }
+    }
+    machine l7(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.label_kind == 7 {
+            true -> |tio|::push_slice(out, "all-leaf-flags"),
+            false -> l8(out, r)
+        }
+    }
+    machine l8(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.label_kind == 8 {
+            true -> emit_pc(out, r.label_a),
+            false -> emit_pu(out, r.label_a)
+        }
+    }
+    machine emit_pc(out: @mutable |tio|::TextBuf, a: u64) terminates? {
+        |tio|::push_slice(out, "parent-clear-");
+        |tio|::push_u64(out, a)
+    }
+    machine emit_pu(out: @mutable |tio|::TextBuf, a: u64) terminates? {
+        |tio|::push_slice(out, "parent-unused-");
+        |tio|::push_u64(out, a)
+    }
+}
+
+machine push_arr4(out: @mutable |tio|::TextBuf, a: @[u64; 4]) reaches none terminates? {
+    |tio|::push_byte(out, 91);
+    |tio|::push_u64(out, a[0]);
+    |tio|::push_byte(out, 44);
+    |tio|::push_u64(out, a[1]);
+    |tio|::push_byte(out, 44);
+    |tio|::push_u64(out, a[2]);
+    |tio|::push_byte(out, 44);
+    |tio|::push_u64(out, a[3]);
+    |tio|::push_byte(out, 93)
+}
+
+machine push_arr3(out: @mutable |tio|::TextBuf, a: @[u64; 3]) reaches none terminates? {
+    |tio|::push_byte(out, 91);
+    |tio|::push_u64(out, a[0]);
+    |tio|::push_byte(out, 44);
+    |tio|::push_u64(out, a[1]);
+    |tio|::push_byte(out, 44);
+    |tio|::push_u64(out, a[2]);
+    |tio|::push_byte(out, 93)
+}
+
+machine emit_case(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, r: @RouteCase) -> u64
+reaches none
+terminates? {
+    let e: ModelOut = run_model(r);
+    dispatch(out, mode, idx, r, @e);
+    |tio|::clamp_u64(idx, 10000) + 1
+
+    machine dispatch(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, r: @RouteCase, e: @ModelOut) terminates? {
+        transition mode == 0 {
+            true -> emit_json(out, idx, r, e),
+            false -> check_omg(out, mode, idx, r, e)
+        }
+    }
+    machine check_omg(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, r: @RouteCase, e: @ModelOut) terminates? {
+        transition mode == 1 {
+            true -> emit_omg(out, idx, r, e),
+            false -> emit_rust(out, idx, r, e)
+        }
+    }
+
+    machine emit_json(out: @mutable |tio|::TextBuf, idx: u64, r: @RouteCase, e: @ModelOut) terminates? {
+        |tio|::push_if(out, idx > 0, ",\n");
+        |tio|::push_slice(out, "  {\n    \"size\": ");
+        |tio|::push_u64(out, r.size);
+        |tio|::push_slice(out, ",\n    \"op\": \"");
+        push_op(out, r.op);
+        |tio|::push_slice(out, "\",\n    \"words\": [\n      ");
+        |tio|::push_u64(out, r.words[0]);
+        |tio|::push_slice(out, ",\n      ");
+        |tio|::push_u64(out, r.words[1]);
+        |tio|::push_slice(out, ",\n      ");
+        |tio|::push_u64(out, r.words[2]);
+        |tio|::push_slice(out, ",\n      ");
+        |tio|::push_u64(out, r.words[3]);
+        |tio|::push_slice(out, "\n    ],\n    \"frames\": [\n      ");
+        |tio|::push_u64(out, r.frames[0]);
+        |tio|::push_slice(out, ",\n      ");
+        |tio|::push_u64(out, r.frames[1]);
+        |tio|::push_slice(out, ",\n      ");
+        |tio|::push_u64(out, r.frames[2]);
+        |tio|::push_slice(out, "\n    ],\n    \"flags\": ");
+        |tio|::push_u64(out, r.flags);
+        |tio|::push_slice(out, ",\n    \"parent\": ");
+        |tio|::push_u64(out, r.parent);
+        |tio|::push_slice(out, ",\n    \"level\": ");
+        |tio|::push_u64(out, r.level);
+        |tio|::push_slice(out, ",\n    \"page\": ");
+        |tio|::push_u64(out, r.page);
+        |tio|::push_slice(out, ",\n    \"frame\": ");
+        |tio|::push_u64(out, r.frame);
+        |tio|::push_slice(out, ",\n    \"label\": \"");
+        push_label(out, r);
+        |tio|::push_slice(out, "\",\n    \"expected\": {\n      \"words\": [\n        ");
+        |tio|::push_u64(out, e.words[0]);
+        |tio|::push_slice(out, ",\n        ");
+        |tio|::push_u64(out, e.words[1]);
+        |tio|::push_slice(out, ",\n        ");
+        |tio|::push_u64(out, e.words[2]);
+        |tio|::push_slice(out, ",\n        ");
+        |tio|::push_u64(out, e.words[3]);
+        |tio|::push_slice(out, "\n      ],\n      \"write\": ");
+        |tio|::push_u64(out, e.write);
+        |tio|::push_slice(out, ",\n      \"zero\": ");
+        |tio|::push_u64(out, e.zero);
+        |tio|::push_slice(out, ",\n      \"calls\": ");
+        |tio|::push_u64(out, e.calls);
+        |tio|::push_slice(out, ",\n      \"visited\": ");
+        |tio|::push_u64(out, e.visited);
+        |tio|::push_slice(out, ",\n      \"kind\": \"");
+        push_kind(out, e.kind);
+        |tio|::push_slice(out, "\",\n      \"where\": \"");
+        push_where(out, e.whr);
+        |tio|::push_slice(out, "\",\n      \"payload\": ");
+        |tio|::push_u64(out, e.payload);
+        |tio|::push_slice(out, "\n    }\n  }")
+    }
+
+    machine push_supply(out: @mutable |tio|::TextBuf, v: u64) terminates? {
+        transition v == 0 {
+            true -> |tio|::push_slice(out, "|mapping_plans|::FrameSupply::Unavailable"),
+            false -> sup_val(out, v)
+        }
+    }
+    machine sup_val(out: @mutable |tio|::TextBuf, v: u64) terminates? {
+        |tio|::push_slice(out, "|mapping_plans|::FrameSupply::Supplied { address:");
+        |tio|::push_u64(out, v);
+        |tio|::push_slice(out, " }")
+    }
+
+    machine push_req(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.op == 0 {
+            true -> req_map(out, r),
+            false -> r1(out, r)
+        }
+    }
+    machine req_map(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        |tio|::push_slice(out, "|mapping_routes|::Request::Map { frame:");
+        |tio|::push_u64(out, r.frame);
+        |tio|::push_slice(out, ",flags:");
+        |tio|::push_u64(out, r.flags);
+        |tio|::push_slice(out, ",parent_flags:");
+        |tio|::push_u64(out, r.parent);
+        |tio|::push_slice(out, " }")
+    }
+    machine r1(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.op == 1 {
+            true -> |tio|::push_slice(out, "|mapping_routes|::Request::Unmap"),
+            false -> r2(out, r)
+        }
+    }
+    machine r2(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.op == 2 {
+            true -> req_upd(out, r),
+            false -> r3(out, r)
+        }
+    }
+    machine req_upd(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        |tio|::push_slice(out, "|mapping_routes|::Request::Update { new_flags:");
+        |tio|::push_u64(out, r.flags);
+        |tio|::push_slice(out, " }")
+    }
+    machine r3(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        transition r.op == 3 {
+            true -> |tio|::push_slice(out, "|mapping_routes|::Request::Translate"),
+            false -> req_par(out, r)
+        }
+    }
+    machine req_par(out: @mutable |tio|::TextBuf, r: @RouteCase) terminates? {
+        |tio|::push_slice(out, "|mapping_routes|::Request::SetParent { level:");
+        |tio|::push_u64(out, r.level);
+        |tio|::push_slice(out, ",table_flags:");
+        |tio|::push_u64(out, r.flags);
+        |tio|::push_slice(out, " }")
+    }
+
+    machine emit_omg(out: @mutable |tio|::TextBuf, idx: u64, r: @RouteCase, e: @ModelOut) terminates? {
+        |tio|::push_if(out, idx > 0, "\n");
+        |tio|::push_slice(out, "machine route_");
+        |tio|::push_u64(out, idx);
+        |tio|::push_slice(out, "()->i32 { let path:|mapping_routes|::CapturedPath=|mapping_routes|::CapturedPath { table_ids:[16384,4096,8192,12288],words:");
+        push_arr4(out, @r.words);
+        |tio|::push_slice(out, " }; let allocations:|mapping_routes|::AllocationInputs=|mapping_routes|::AllocationInputs { frames:[");
+        push_supply(out, r.frames[0]);
+        |tio|::push_byte(out, 44);
+        push_supply(out, r.frames[1]);
+        |tio|::push_byte(out, 44);
+        push_supply(out, r.frames[2]);
+        |tio|::push_slice(out, "] }; let value:|mapping_routes|::RoutePlan=|mapping_routes|::plan(&path,&allocations,");
+        |tio|::push_u64(out, r.page);
+        |tio|::push_byte(out, 44);
+        |tio|::push_u64(out, r.size);
+        |tio|::push_byte(out, 44);
+        push_req(out, r);
+        |tio|::push_slice(out, ");\nlet common:bool=value.edits.words[0] == ");
+        |tio|::push_u64(out, e.words[0]);
+        |tio|::push_slice(out, " && value.edits.words[1] == ");
+        |tio|::push_u64(out, e.words[1]);
+        |tio|::push_slice(out, " && value.edits.words[2] == ");
+        |tio|::push_u64(out, e.words[2]);
+        |tio|::push_slice(out, " && value.edits.words[3] == ");
+        |tio|::push_u64(out, e.words[3]);
+        |tio|::push_slice(out, " && value.edits.write_mask == ");
+        |tio|::push_u64(out, e.write);
+        |tio|::push_slice(out, " && value.edits.zero_mask == ");
+        |tio|::push_u64(out, e.zero);
+        |tio|::push_slice(out, " && value.edits.allocation_calls == ");
+        |tio|::push_u64(out, e.calls);
+        |tio|::push_slice(out, " && value.edits.visited == ");
+        |tio|::push_u64(out, e.visited);
+        |tio|::push_slice(out, " && value.edits.indices[0] == ");
+        |tio|::push_u64(out, (r.page >> 39) & 511);
+        |tio|::push_slice(out, " && value.edits.indices[1] == ");
+        |tio|::push_u64(out, (r.page >> 30) & 511);
+        |tio|::push_slice(out, " && value.edits.indices[2] == ");
+        |tio|::push_u64(out, (r.page >> 21) & 511);
+        |tio|::push_slice(out, " && value.edits.indices[3] == ");
+        |tio|::push_u64(out, (r.page >> 12) & 511);
+        |tio|::push_slice(out, " && value.edits.table_ids[0] == 16384 && value.edits.table_ids[1] == 4096 && value.edits.table_ids[2] == 8192 && value.edits.table_ids[3] == 12288;\n");
+        emit_omg_tail(out, e);
+        |tio|::push_slice(out, " }")
+    }
+
+    machine emit_omg_tail(out: @mutable |tio|::TextBuf, e: @ModelOut) terminates? {
+        transition e.whr == 2 {
+            true -> omg_parent(out, e),
+            false -> omg_child_or_leaf(out, e)
+        }
+    }
+    machine omg_parent(out: @mutable |tio|::TextBuf, e: @ModelOut) terminates? {
+        |tio|::push_slice(out, "transition common && value.outcome in |mapping_routes|::Outcome::");
+        push_kind(out, e.kind);
+        |tio|::push_slice(out, " { true -> (0) _ -> (1) }")
+    }
+    machine omg_child_or_leaf(out: @mutable |tio|::TextBuf, e: @ModelOut) terminates? {
+        let is_child: bool = e.whr == 1;
+        |tio|::push_slice(out, "transition value.outcome { |mapping_routes|::Outcome::");
+        push_case_tag(out, is_child);
+        |tio|::push_slice(out, " { ");
+        push_field_tag(out, is_child);
+        |tio|::push_slice(out, " } -> inspect(common,");
+        push_field_tag(out, is_child);
+        |tio|::push_slice(out, ") _ -> (1) } state inspect(common:bool,result:");
+        push_typ_tag(out, is_child);
+        |tio|::push_slice(out, ")->i32 { ");
+        emit_inspect_body(out, e, is_child)
+    }
+    machine push_case_tag(out: @mutable |tio|::TextBuf, is_child: bool) terminates? {
+        transition is_child {
+            true -> |tio|::push_slice(out, "ChildFailure"),
+            false -> |tio|::push_slice(out, "Leaf")
+        }
+    }
+    machine push_field_tag(out: @mutable |tio|::TextBuf, is_child: bool) terminates? {
+        transition is_child {
+            true -> |tio|::push_slice(out, "child"),
+            false -> |tio|::push_slice(out, "leaf")
+        }
+    }
+    machine push_typ_tag(out: @mutable |tio|::TextBuf, is_child: bool) terminates? {
+        transition is_child {
+            true -> |tio|::push_slice(out, "|mapping_plans|::ChildPlan"),
+            false -> |tio|::push_slice(out, "|mapping_plans|::LeafPlan")
+        }
+    }
+    machine emit_inspect_body(out: @mutable |tio|::TextBuf, e: @ModelOut, is_child: bool) terminates? {
+        let has_pay: bool = e.kind == 0 || e.kind == 5 || e.kind == 6;
+        transition has_pay {
+            true -> emit_with_pay(out, e, is_child),
+            false -> emit_no_pay(out, e, is_child)
+        }
+    }
+    machine emit_with_pay(out: @mutable |tio|::TextBuf, e: @ModelOut, is_child: bool) terminates? {
+        |tio|::push_slice(out, "transition result { ");
+        push_typ_tag(out, is_child);
+        |tio|::push_slice(out, "::");
+        push_kind(out, e.kind);
+        |tio|::push_slice(out, " { ");
+        push_pay_name(out, e.kind);
+        |tio|::push_slice(out, " } -> payload(common,");
+        push_pay_name(out, e.kind);
+        |tio|::push_slice(out, ") _ -> (1) } } state payload(common:bool,number:u64)->i32 { transition common && number == ");
+        |tio|::push_u64(out, e.payload);
+        |tio|::push_slice(out, " { true -> (0) _ -> (1) } }")
+    }
+    machine push_pay_name(out: @mutable |tio|::TextBuf, kind: u64) terminates? {
+        transition kind == 0 {
+            true -> |tio|::push_slice(out, "frame"),
+            false -> pn2(out, kind)
+        }
+    }
+    machine pn2(out: @mutable |tio|::TextBuf, kind: u64) terminates? {
+        transition kind == 5 {
+            true -> |tio|::push_slice(out, "address"),
+            false -> |tio|::push_slice(out, "requested_frame")
+        }
+    }
+    machine emit_no_pay(out: @mutable |tio|::TextBuf, e: @ModelOut, is_child: bool) terminates? {
+        |tio|::push_slice(out, "transition common && result in ");
+        push_typ_tag(out, is_child);
+        |tio|::push_slice(out, "::");
+        push_kind(out, e.kind);
+        |tio|::push_slice(out, " { true -> (0) _ -> (1) } }")
+    }
+
+    machine emit_rust(out: @mutable |tio|::TextBuf, idx: u64, r: @RouteCase, e: @ModelOut) terminates? {
+        |tio|::push_if(out, idx > 0, "\n");
+        let pay: u64 = match e.whr == 0 && (e.kind == 0 || e.kind == 5 || e.kind == 6) {
+            true -> e.payload,
+            false -> 0
+        };
+        |tio|::push_slice(out, "assert_eq!(observe::<");
+        push_size_ty(out, r.size);
+        |tio|::push_slice(out, ">(\"");
+        push_op(out, r.op);
+        |tio|::push_slice(out, "\",");
+        |tio|::push_u64(out, r.level);
+        |tio|::push_byte(out, 44);
+        |tio|::push_u64(out, r.page);
+        |tio|::push_byte(out, 44);
+        push_arr4(out, @r.words);
+        |tio|::push_byte(out, 44);
+        push_arr3(out, @r.frames);
+        |tio|::push_byte(out, 44);
+        |tio|::push_u64(out, r.frame);
+        |tio|::push_byte(out, 44);
+        |tio|::push_u64(out, r.flags);
+        |tio|::push_byte(out, 44);
+        |tio|::push_u64(out, r.parent);
+        |tio|::push_slice(out, "),Observation{kind:");
+        |tio|::push_u64(out, kind_to_code(e.kind));
+        |tio|::push_slice(out, ",payload:");
+        |tio|::push_u64(out, pay);
+        |tio|::push_slice(out, ",words:");
+        push_arr4(out, @e.words);
+        |tio|::push_slice(out, ",calls:");
+        |tio|::push_u64(out, e.calls);
+        |tio|::push_slice(out, ",zero:");
+        |tio|::push_u64(out, e.zero);
+        |tio|::push_slice(out, "},\"case ");
+        |tio|::push_u64(out, idx);
+        |tio|::push_slice(out, ": ");
+        push_label(out, r);
+        |tio|::push_slice(out, "\");")
+    }
+    machine push_size_ty(out: @mutable |tio|::TextBuf, size: u64) terminates? {
+        transition size == 4096 {
+            true -> |tio|::push_slice(out, "Size4KiB"),
+            false -> st2(out, size)
+        }
+    }
+    machine st2(out: @mutable |tio|::TextBuf, size: u64) terminates? {
+        transition size == 2097152 {
+            true -> |tio|::push_slice(out, "Size2MiB"),
+            false -> |tio|::push_slice(out, "Size1GiB")
+        }
+    }
+}
+
+machine default_words(size: u64, op: u64) -> [u64; 4] reaches none {
+    let leaf: u64 = size_to_leaf(size);
+    let hbit: u64 = match size != 4096 { true -> 128, false -> 0 };
+    let leaf_w: u64 = match op == 0 { true -> 0, false -> (2147483649 | hbit) };
+    mutable ws: [u64; 4] = [4097, 8193, 12289, 0];
+    ws[leaf] = leaf_w;
+    ws
+}
+
+machine emit_size_group(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64) -> u64
+reaches none
+terminates? {
+    let leaf: u64 = size_to_leaf(size);
+    let i1: u64 = ops_loop(out, mode, idx, size, leaf, 0);
+    let i2: u64 = avail_loop(out, mode, i1, size, leaf, 0);
+    let i3: u64 = pflags_cases(out, mode, i2, size);
+    let i4: u64 = suffix_depth_loop(out, mode, i3, size, leaf, 1);
+
+    // leaf-huge-flag
+    let lhf: RouteCase = RouteCase {
+        size: size, op: 0, words: default_words(size, 0), frames: [0, 0, 0],
+        flags: 128, parent: 3, level: 4, page: PAGE_ADDR, frame: FRAME_ADDR,
+        label_kind: 6, label_a: 0, label_b: 0
+    };
+    let i5: u64 = emit_case(out, mode, i4, @lhf);
+
+    // all-leaf-flags
+    let alf: RouteCase = RouteCase {
+        size: size, op: 2, words: default_words(size, 2), frames: [0, 0, 0],
+        flags: MAX_U64, parent: 3, level: 4, page: PAGE_ADDR, frame: FRAME_ADDR,
+        label_kind: 7, label_a: 0, label_b: 0
+    };
+    let i6: u64 = emit_case(out, mode, i5, @alf);
+
+    // levels 2, 3, 4
+    level_loop(out, mode, i6, size, 2)
+
+    machine ops_loop(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, op_i: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && op_i <= 4
+    terminates? {
+        transition op_i < 4 {
+            true -> op_step(out, mode, idx, size, leaf, op_i),
+            false -> idx
+        }
+    }
+    machine op_step(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, op_i: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && op_i < 4
+    terminates? {
+        // Order: map(0), unmap(1), update(2), translate(3)
+        let ord: RouteCase = RouteCase {
+            size: size, op: op_i, words: default_words(size, op_i), frames: [0, 0, 0],
+            flags: 3, parent: 3, level: 4, page: PAGE_ADDR, frame: FRAME_ADDR,
+            label_kind: 0, label_a: 0, label_b: 0
+        };
+        let n1: u64 = emit_case(out, mode, idx, @ord);
+        let n2: u64 = depth_loop(out, mode, n1, size, leaf, op_i, 0);
+        let n3: u64 = leaf_words(out, mode, n2, size, leaf, op_i);
+        ops_loop(out, mode, n3, size, leaf, op_i + 1)
+    }
+
+    machine depth_loop(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, op_i: u64, d: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && d <= leaf
+    terminates? {
+        transition d < leaf {
+            true -> depth_step(out, mode, idx, size, leaf, op_i, d),
+            false -> idx
+        }
+    }
+    machine depth_step(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, op_i: u64, d: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && d < leaf
+    terminates? {
+        let base_inv: u64 = 4096 * (d + 1);
+        let n1: u64 = emit_inv(out, mode, idx, size, leaf, op_i, d, 0);
+        let n2: u64 = emit_inv(out, mode, n1, size, leaf, op_i, d, 128);
+        let n3: u64 = emit_inv(out, mode, n2, size, leaf, op_i, d, base_inv);
+        let n4: u64 = emit_inv(out, mode, n3, size, leaf, op_i, d, base_inv | 129);
+        depth_loop(out, mode, n4, size, leaf, op_i, d + 1)
+    }
+    machine emit_inv(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, op_i: u64, d: u64, inv: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && d < leaf
+    terminates? {
+        mutable ws: [u64; 4] = [4097, 8193, 12289, 0];
+        ws[leaf] = match op_i == 0 { true -> 0, false -> 2147483777 }; // 0x80000081
+        ws[d] = inv;
+        let rc: RouteCase = RouteCase {
+            size: size, op: op_i, words: ws, frames: [0, 0, 0],
+            flags: 3, parent: 3, level: 4, page: PAGE_ADDR, frame: FRAME_ADDR,
+            label_kind: 1, label_a: d, label_b: inv
+        };
+        emit_case(out, mode, idx, @rc)
+    }
+
+    machine leaf_words(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, op_i: u64) -> u64
+    requires leaf >= 1 && leaf <= 3
+    terminates? {
+        let n1: u64 = emit_lw(out, mode, idx, size, leaf, op_i, 0);
+        let n2: u64 = emit_lw(out, mode, n1, size, leaf, op_i, 512);
+        let n3: u64 = emit_lw(out, mode, n2, size, leaf, op_i, 2147487745); // 0x80001001
+        emit_lw(out, mode, n3, size, leaf, op_i, 2147487873) // 0x80001081
+    }
+    machine emit_lw(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, op_i: u64, w: u64) -> u64
+    requires leaf >= 1 && leaf <= 3
+    terminates? {
+        mutable ws: [u64; 4] = [4097, 8193, 12289, 0];
+        ws[leaf] = w;
+        let rc: RouteCase = RouteCase {
+            size: size, op: op_i, words: ws, frames: [0, 0, 0],
+            flags: 3, parent: 3, level: 4, page: PAGE_ADDR, frame: FRAME_ADDR,
+            label_kind: 2, label_a: w, label_b: 0
+        };
+        emit_case(out, mode, idx, @rc)
+    }
+
+    machine avail_loop(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, av: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && av <= leaf + 1
+    terminates? {
+        transition av <= leaf {
+            true -> avail_step(out, mode, idx, size, leaf, av),
+            false -> idx
+        }
+    }
+    machine avail_step(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, av: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && av <= leaf
+    terminates? {
+        let f0: u64 = match 0 < av { true -> 4096, false -> 0 };
+        let f1: u64 = match 1 < av { true -> 8192, false -> 0 };
+        let f2: u64 = match 2 < av { true -> 12288, false -> 0 };
+        let rc: RouteCase = RouteCase {
+            size: size, op: 0, words: [0, 8193, 12289, 512], frames: [f0, f1, f2],
+            flags: 3, parent: 3, level: 4, page: PAGE_ADDR, frame: FRAME_ADDR,
+            label_kind: 3, label_a: av, label_b: 0
+        };
+        let n1: u64 = emit_case(out, mode, idx, @rc);
+        avail_loop(out, mode, n1, size, leaf, av + 1)
+    }
+
+    machine pflags_cases(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64) -> u64 terminates? {
+        let n1: u64 = emit_pf(out, mode, idx, size, 0);
+        let n2: u64 = emit_pf(out, mode, n1, size, 128);
+        let n3: u64 = emit_pf(out, mode, n2, size, 129);
+        emit_pf(out, mode, n3, size, 7)
+    }
+    machine emit_pf(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, pf: u64) -> u64 terminates? {
+        let rc: RouteCase = RouteCase {
+            size: size, op: 0, words: [0, 8193, 12289, 512], frames: [4096, 8192, 12288],
+            flags: 3, parent: pf, level: 4, page: PAGE_ADDR, frame: FRAME_ADDR,
+            label_kind: 4, label_a: pf, label_b: 0
+        };
+        emit_case(out, mode, idx, @rc)
+    }
+
+    machine suffix_depth_loop(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, d: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && d >= 1 && d <= leaf
+    terminates? {
+        transition d < leaf {
+            true -> sfx_step(out, mode, idx, size, leaf, d),
+            false -> idx
+        }
+    }
+    machine sfx_step(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, d: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && d >= 1 && d < leaf
+    terminates? {
+        let n1: u64 = sfx_avail_loop(out, mode, idx, size, leaf, d, 0);
+        suffix_depth_loop(out, mode, n1, size, leaf, d + 1)
+    }
+    machine sfx_avail_loop(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, d: u64, av: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && d >= 1 && d < leaf && av <= leaf - d + 1
+    terminates? {
+        transition av <= leaf - d {
+            true -> sfx_avail_step(out, mode, idx, size, leaf, d, av),
+            false -> idx
+        }
+    }
+    machine sfx_avail_step(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, leaf: u64, d: u64, av: u64) -> u64
+    requires leaf >= 1 && leaf <= 3 && d >= 1 && d < leaf && av <= leaf - d
+    terminates? {
+        mutable ws: [u64; 4] = [4097, 8193, 12289, 512];
+        ws[d] = 0;
+        let f0: u64 = match 0 < av { true -> 4096 * (d + 1), false -> 0 };
+        let f1: u64 = match 1 < av { true -> 4096 * (d + 2), false -> 0 };
+        let f2: u64 = 0;
+        let rc: RouteCase = RouteCase {
+            size: size, op: 0, words: ws, frames: [f0, f1, f2],
+            flags: 3, parent: 3, level: 4, page: PAGE_ADDR, frame: FRAME_ADDR,
+            label_kind: 5, label_a: d, label_b: av
+        };
+        let n1: u64 = emit_case(out, mode, idx, @rc);
+        sfx_avail_loop(out, mode, n1, size, leaf, d, av + 1)
+    }
+
+    machine level_loop(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, lvl: u64) -> u64
+    requires lvl >= 2 && lvl <= 5
+    terminates? {
+        transition lvl <= 4 {
+            true -> level_step(out, mode, idx, size, lvl),
+            false -> idx
+        }
+    }
+    machine level_step(out: @mutable |tio|::TextBuf, mode: u64, idx: u64, size: u64, lvl: u64) -> u64
+    requires lvl >= 2 && lvl <= 4
+    terminates? {
+        let rc1: RouteCase = RouteCase {
+            size: size, op: 4, words: default_words(size, 4), frames: [0, 0, 0],
+            flags: 0, parent: 3, level: lvl, page: PAGE_ADDR, frame: FRAME_ADDR,
+            label_kind: 8, label_a: lvl, label_b: 0
+        };
+        let n1: u64 = emit_case(out, mode, idx, @rc1);
+        mutable ws: [u64; 4] = [4097, 8193, 12289, 0];
+        ws[4 - lvl] = 0;
+        let rc2: RouteCase = RouteCase {
+            size: size, op: 4, words: ws, frames: [0, 0, 0],
+            flags: 3, parent: 3, level: lvl, page: PAGE_ADDR, frame: FRAME_ADDR,
+            label_kind: 9, label_a: lvl, label_b: 0
+        };
+        let n2: u64 = emit_case(out, mode, n1, @rc2);
+        level_loop(out, mode, n2, size, lvl + 1)
+    }
+}
+
+machine generate_pass(out: @mutable |tio|::TextBuf, mode: u64) -> u64
+reaches none
+terminates? {
+    |tio|::reset(out);
+    write_header(out, mode);
+    let n1: u64 = emit_size_group(out, mode, 0, 1073741824);
+    let n2: u64 = emit_size_group(out, mode, n1, 2097152);
+    let n3: u64 = emit_size_group(out, mode, n2, 4096);
+    write_footer(out, mode);
+    n3
+
+    machine write_header(out: @mutable |tio|::TextBuf, mode: u64) terminates? {
+        transition mode == 0 {
+            true -> |tio|::push_slice(out, "[\n"),
+            false -> h1(out, mode)
+        }
+    }
+    machine h1(out: @mutable |tio|::TextBuf, mode: u64) terminates? {
+        transition mode == 1 {
+            true -> |tio|::push_slice(out, "// SPDX-License-Identifier: MIT OR Apache-2.0\nuse {x86}/mapping_routes.omg;\nuse {x86}/mapping_plans.omg;\n"),
+            false -> {}
+        }
+    }
+    machine write_footer(out: @mutable |tio|::TextBuf, mode: u64) terminates? {
+        transition mode == 0 {
+            true -> |tio|::push_slice(out, "\n]\n"),
+            false -> f1(out, mode)
+        }
+    }
+    machine f1(out: @mutable |tio|::TextBuf, mode: u64) terminates? {
+        transition mode == 1 {
+            true -> |tio|::push_slice(out, "\ndata Main{}\nmachine Main::main(&mut self){}\n"),
+            false -> {}
+        }
+    }
+}
+
+public machine run(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, aux: @mutable |tio|::TextBuf, check_only: bool) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let total: u64 = generate_pass(out, 0);
+    let ok0: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-mapping-routes/cases.json", out, scratch, check_only);
+    transition ok0 {
+        true -> blocks? step_omg(out, scratch, aux, check_only, total),
+        false -> false
+    }
+    machine step_omg(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, aux: @mutable |tio|::TextBuf, check_only: bool, total: u64) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        _ = generate_pass(out, 1);
+        let ok1: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-mapping-routes/main.omg", out, scratch, check_only);
+        transition ok1 {
+            true -> blocks? step_rust(out, scratch, aux, check_only, total),
+            false -> false
+        }
+    }
+    machine step_rust(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, aux: @mutable |tio|::TextBuf, check_only: bool, total: u64) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        _ = generate_pass(aux, 2);
+        let ok_tpl: bool = blocks? |tio|::read_file_into("tools/ports/x86_64-mapping-routes/probe.rs.in", scratch);
+        transition ok_tpl && !aux.overflow {
+            true -> blocks? render_rust(out, scratch, aux, check_only, total),
+            false -> false
+        }
+    }
+    machine render_rust(out: @mutable |tio|::TextBuf, tpl: @mutable |tio|::TextBuf, checks: @|tio|::TextBuf, check_only: bool, total: u64) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let tlen: u64 = |tio|::clamp_u64(tpl.len, |tio|::BUF_CAP);
+        let clen: u64 = |tio|::clamp_u64(checks.len, |tio|::BUF_CAP);
+        let ok_rep: bool = |tio|::replace_unique(@tpl.bytes[0u64..tlen], "// GENERATED_CHECKS", @checks.bytes[0u64..clen], out);
+        transition ok_rep {
+            true -> blocks? check_rust(out, tpl, check_only, total),
+            false -> false
+        }
+    }
+    machine check_rust(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool, total: u64) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok2: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-mapping-routes/src/main.rs", out, scratch, check_only);
+        transition ok2 {
+            true -> report_ok(out, total),
+            false -> false
+        }
+    }
+    machine report_ok(out: @mutable |tio|::TextBuf, total: u64) -> bool
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |tio|::reset(out);
+        |tio|::push_u64(out, total);
+        |tio|::push_slice(out, " complete-route cases");
+        let n: u64 = |tio|::clamp_u64(out.len, |tio|::BUF_CAP);
+        |console|::Console::write_line(@out.bytes[0u64..n]);
+        true
+    }
+}

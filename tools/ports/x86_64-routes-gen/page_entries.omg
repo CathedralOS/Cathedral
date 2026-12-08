@@ -1,0 +1,803 @@
+// Pure-Omega replacement for `tools/ports/x86_64-page-entries/generate.py`.
+//
+// Deterministically emits all 151 Omega PTE/index/level cases and 143 actual
+// pinned-Rust witnesses into:
+//   - tools/ports/x86_64-page-entries/cases.json
+//   - tools/ports/x86_64-page-entries/main.omg
+//   - tools/ports/x86_64-page-entries/src/main.rs
+
+use text_io.omg as tio;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg as console;
+
+const MAX_U64: u64 = 18446744073709551615;
+const ADDR_MASK: u64 = 4503599627366400; // 0x000ffffffffff000
+const NOT_ADDR_MASK: u64 = 18442240474082185215; // ~0x000ffffffffff000
+
+data EmitCtx [copy] {
+    // 0 = cases.json, 1 = main.omg, 2 = src/main.rs
+    mode: u64;
+    case_idx: u64;
+    rust_count: u64;
+}
+
+machine emit_row(out: @mutable |tio|::TextBuf, body: @|tio|::SmallBuf, rust: @|tio|::SmallBuf, has_rust: bool, ctx: EmitCtx) -> EmitCtx
+reaches none
+terminates? {
+    let blen: u64 = |tio|::clamp_u64(body.len, |tio|::SMALL_CAP);
+    let rlen: u64 = |tio|::clamp_u64(rust.len, |tio|::SMALL_CAP);
+    let next_idx: u64 = |tio|::clamp_u64(ctx.case_idx, 10000) + 1;
+    let next_rust: u64 = match has_rust {
+        true -> |tio|::clamp_u64(ctx.rust_count, 10000) + 1,
+        false -> ctx.rust_count
+    };
+    dispatch(out, @body.bytes[0u64..blen], @rust.bytes[0u64..rlen], has_rust, ctx);
+    EmitCtx { mode: ctx.mode, case_idx: next_idx, rust_count: next_rust }
+
+    machine dispatch(out: @mutable |tio|::TextBuf, bs: @[u8], rs: @[u8], has_rust: bool, ctx: EmitCtx) terminates? {
+        transition ctx.mode == 0 {
+            true -> emit_json(out, bs, rs, has_rust, ctx.case_idx),
+            false -> check_omg(out, bs, rs, has_rust, ctx)
+        }
+    }
+    machine check_omg(out: @mutable |tio|::TextBuf, bs: @[u8], rs: @[u8], has_rust: bool, ctx: EmitCtx) terminates? {
+        transition ctx.mode == 1 {
+            true -> emit_omg(out, bs, ctx.case_idx),
+            false -> emit_rust(out, rs, has_rust, ctx.rust_count)
+        }
+    }
+    machine emit_json(out: @mutable |tio|::TextBuf, bs: @[u8], rs: @[u8], has_rust: bool, idx: u64) terminates? {
+        |tio|::push_if(out, idx > 0, ",\n");
+        |tio|::push_slice(out, "  {\n    \"body\": ");
+        |tio|::push_json_str(out, bs);
+        |tio|::push_slice(out, ",\n    \"rust\": ");
+        emit_rust_val(out, rs, has_rust);
+        |tio|::push_slice(out, "\n  }")
+    }
+    machine emit_rust_val(out: @mutable |tio|::TextBuf, rs: @[u8], has_rust: bool) terminates? {
+        transition has_rust {
+            true -> |tio|::push_json_str(out, rs),
+            false -> |tio|::push_slice(out, "null")
+        }
+    }
+    machine emit_omg(out: @mutable |tio|::TextBuf, bs: @[u8], idx: u64) terminates? {
+        |tio|::push_if(out, idx > 0, "\n");
+        |tio|::push_slice(out, "machine case_");
+        |tio|::push_u64(out, idx);
+        |tio|::push_slice(out, "() -> i32 { ");
+        |tio|::push_slice(out, bs);
+        |tio|::push_slice(out, " }")
+    }
+    machine emit_rust(out: @mutable |tio|::TextBuf, rs: @[u8], has_rust: bool, ridx: u64) terminates? {
+        transition has_rust {
+            true -> write_r(out, rs, ridx),
+            false -> {}
+        }
+    }
+    machine write_r(out: @mutable |tio|::TextBuf, rs: @[u8], ridx: u64) terminates? {
+        |tio|::push_if(out, ridx > 0, "\n");
+        |tio|::push_byte(out, 123);
+        |tio|::push_slice(out, rs);
+        |tio|::push_byte(out, 125)
+    }
+}
+
+machine emit_word_case(out: @mutable |tio|::TextBuf, word: u64, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+reaches none
+terminates? {
+    let addr: u64 = word & ADDR_MASK;
+    let flags: u64 = word & NOT_ADDR_MASK;
+    let unused: bool = word == 0;
+    |tio|::sreset(body);
+    |tio|::sreset(rust);
+
+    |tio|::spush_slice(body, "let value: |x86_page_table_entry|::X86PageTableEntry = |page_entries|::decode(");
+    |tio|::spush_u64(body, word);
+    |tio|::spush_slice(body, ");\n    transition |page_entries|::encode(&value) == ");
+    |tio|::spush_u64(body, word);
+    |tio|::spush_slice(body, " && |page_entries|::is_unused(&value) == ");
+    |tio|::spush_bool(body, unused);
+    |tio|::spush_slice(body, " && |page_entries|::address(");
+    |tio|::spush_u64(body, word);
+    |tio|::spush_slice(body, ") == ");
+    |tio|::spush_u64(body, addr);
+    |tio|::spush_slice(body, " && |page_entries|::flags(");
+    |tio|::spush_u64(body, word);
+    |tio|::spush_slice(body, ") == ");
+    |tio|::spush_u64(body, flags);
+
+    |tio|::spush_slice(body, " && value.present == ");
+    |tio|::spush_bool(body, ((word >> 0) & 1) != 0);
+    |tio|::spush_slice(body, " && value.writable == ");
+    |tio|::spush_bool(body, ((word >> 1) & 1) != 0);
+    |tio|::spush_slice(body, " && value.user == ");
+    |tio|::spush_bool(body, ((word >> 2) & 1) != 0);
+    |tio|::spush_slice(body, " && value.write_through == ");
+    |tio|::spush_bool(body, ((word >> 3) & 1) != 0);
+    |tio|::spush_slice(body, " && value.cache_disable == ");
+    |tio|::spush_bool(body, ((word >> 4) & 1) != 0);
+    |tio|::spush_slice(body, " && value.accessed == ");
+    |tio|::spush_bool(body, ((word >> 5) & 1) != 0);
+    |tio|::spush_slice(body, " && value.dirty == ");
+    |tio|::spush_bool(body, ((word >> 6) & 1) != 0);
+    |tio|::spush_slice(body, " && value.page_size_or_pat == ");
+    |tio|::spush_bool(body, ((word >> 7) & 1) != 0);
+    |tio|::spush_slice(body, " && value.global == ");
+    |tio|::spush_bool(body, ((word >> 8) & 1) != 0);
+    |tio|::spush_slice(body, " && value.software_low == ");
+    |tio|::spush_u64(body, (word >> 9) & 7);
+    |tio|::spush_slice(body, " && value.frame_number == ");
+    |tio|::spush_u64(body, (word >> 12) & 1099511627775);
+    |tio|::spush_slice(body, " && value.software_high == ");
+    |tio|::spush_u64(body, (word >> 52) & 127);
+    |tio|::spush_slice(body, " && value.protection_key == ");
+    |tio|::spush_u64(body, (word >> 59) & 15);
+    |tio|::spush_slice(body, " && value.no_execute == ");
+    |tio|::spush_bool(body, ((word >> 63) & 1) != 0);
+    |tio|::spush_slice(body, " { true -> (0) _ -> (1) }");
+
+    |tio|::spush_slice(rust, "let mut e=PageTableEntry::new();e.set_addr(PhysAddr::new(");
+    |tio|::spush_u64(rust, addr);
+    |tio|::spush_slice(rust, "),PageTableFlags::from_bits_retain(");
+    |tio|::spush_u64(rust, flags);
+    |tio|::spush_slice(rust, "));assert_eq!(e.addr().as_u64(),");
+    |tio|::spush_u64(rust, addr);
+    |tio|::spush_slice(rust, ");assert_eq!(e.flags().bits(),");
+    |tio|::spush_u64(rust, flags);
+    |tio|::spush_slice(rust, ");assert_eq!(e.is_unused(),");
+    |tio|::spush_bool(rust, unused);
+    |tio|::spush_slice(rust, ");");
+
+    emit_row(out, body, rust, true, ctx)
+}
+
+machine emit_num_body(body: @mutable |tio|::SmallBuf, call: @[u8], has_exp: bool, exp: u64)
+reaches none
+terminates? {
+    |tio|::sreset(body);
+    |tio|::spush_slice(body, "let value: |addresses|::NumberResult = |page_entries|::");
+    |tio|::spush_slice(body, call);
+    |tio|::spush_slice(body, ";\n    transition ");
+    emit_check(body, has_exp, exp);
+    |tio|::spush_slice(body, " { true -> (0) _ -> (1) }")
+    machine emit_check(body: @mutable |tio|::SmallBuf, has_exp: bool, exp: u64) terminates? {
+        transition has_exp {
+            true -> eq_chk(body, exp),
+            false -> |tio|::spush_slice(body, "rejected(value)")
+        }
+    }
+    machine eq_chk(body: @mutable |tio|::SmallBuf, exp: u64) terminates? {
+        |tio|::spush_slice(body, "equal(value, ");
+        |tio|::spush_u64(body, exp);
+        |tio|::spush_byte(body, 41)
+    }
+}
+
+machine push_opt_u64(rust: @mutable |tio|::SmallBuf, has_exp: bool, exp: u64)
+reaches none
+terminates? {
+    transition has_exp {
+        true -> some_val(rust, exp),
+        false -> |tio|::spush_slice(rust, "None")
+    }
+    machine some_val(rust: @mutable |tio|::SmallBuf, exp: u64) terminates? {
+        |tio|::spush_slice(rust, "Some(");
+        |tio|::spush_u64(rust, exp);
+        |tio|::spush_byte(rust, 41)
+    }
+}
+
+machine emit_set_address(out: @mutable |tio|::TextBuf, base: u64, bits: u64, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, call: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+reaches none
+terminates? {
+    let valid: bool = base <= ADDR_MASK && (base % 4096) == 0;
+    let exp: u64 = base | bits;
+    |tio|::sreset(call);
+    |tio|::spush_slice(call, "set_address(");
+    |tio|::spush_u64(call, base);
+    |tio|::spush_slice(call, ", ");
+    |tio|::spush_u64(call, bits);
+    |tio|::spush_byte(call, 41);
+    let clen: u64 = |tio|::clamp_u64(call.len, |tio|::SMALL_CAP);
+    emit_num_body(body, @call.bytes[0u64..clen], valid, exp);
+
+    |tio|::sreset(rust);
+    |tio|::spush_slice(rust, "assert_eq!(caught(||{let mut e=PageTableEntry::new(); e.set_addr(PhysAddr::new(");
+    |tio|::spush_u64(rust, base);
+    |tio|::spush_slice(rust, "),PageTableFlags::from_bits_retain(");
+    |tio|::spush_u64(rust, bits);
+    |tio|::spush_slice(rust, ")); e.addr().as_u64()|e.flags().bits()}),");
+    push_opt_u64(rust, valid, exp);
+    |tio|::spush_slice(rust, ");");
+    emit_row(out, body, rust, true, ctx)
+}
+
+machine emit_frame_case(out: @mutable |tio|::TextBuf, word: u64, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+reaches none
+terminates? {
+    let addr: u64 = word & ADDR_MASK;
+    let flags: u64 = word & NOT_ADDR_MASK;
+    let present: bool = (word & 1) != 0;
+    let huge: bool = (word & 128) != 0;
+    |tio|::sreset(body);
+    |tio|::sreset(rust);
+
+    |tio|::spush_slice(body, "let result: |page_entries|::FrameResult = |page_entries|::frame(");
+    |tio|::spush_u64(body, word);
+    |tio|::spush_slice(body, "); ");
+    fill_body(body, present, huge, addr);
+
+    |tio|::spush_slice(rust, "let mut e=PageTableEntry::new();e.set_addr(PhysAddr::new(");
+    |tio|::spush_u64(rust, addr);
+    |tio|::spush_slice(rust, "),PageTableFlags::from_bits_retain(");
+    |tio|::spush_u64(rust, flags);
+    |tio|::spush_slice(rust, "));assert_eq!(e.frame().map(|p|p.start_address().as_u64()),");
+    fill_rust(rust, present, huge, addr);
+    |tio|::spush_slice(rust, ");");
+
+    emit_row(out, body, rust, true, ctx)
+
+    machine fill_body(body: @mutable |tio|::SmallBuf, present: bool, huge: bool, addr: u64) terminates? {
+        transition !present {
+            true -> |tio|::spush_slice(body, "transition result in |page_entries|::FrameResult::NotPresent { true -> (0) _ -> (1) }"),
+            false -> check_huge(body, huge, addr)
+        }
+    }
+    machine check_huge(body: @mutable |tio|::SmallBuf, huge: bool, addr: u64) terminates? {
+        transition huge {
+            true -> |tio|::spush_slice(body, "transition result in |page_entries|::FrameResult::HugeFrame { true -> (0) _ -> (1) }"),
+            false -> val_body(body, addr)
+        }
+    }
+    machine val_body(body: @mutable |tio|::SmallBuf, addr: u64) terminates? {
+        |tio|::spush_slice(body, "transition result { |page_entries|::FrameResult::Value { address } -> finish(address) _ -> (1) } state finish(address: u64) -> i32 { transition address == ");
+        |tio|::spush_u64(body, addr);
+        |tio|::spush_slice(body, " { true -> (0) _ -> (1) } }")
+    }
+    machine fill_rust(rust: @mutable |tio|::SmallBuf, present: bool, huge: bool, addr: u64) terminates? {
+        transition !present {
+            true -> |tio|::spush_slice(rust, "Err(FrameError::FrameNotPresent)"),
+            false -> r_huge(rust, huge, addr)
+        }
+    }
+    machine r_huge(rust: @mutable |tio|::SmallBuf, huge: bool, addr: u64) terminates? {
+        transition huge {
+            true -> |tio|::spush_slice(rust, "Err(FrameError::HugeFrame)"),
+            false -> r_ok(rust, addr)
+        }
+    }
+    machine r_ok(rust: @mutable |tio|::SmallBuf, addr: u64) terminates? {
+        |tio|::spush_slice(rust, "Ok(");
+        |tio|::spush_u64(rust, addr);
+        |tio|::spush_byte(rust, 41)
+    }
+}
+
+machine emit_set_frame(out: @mutable |tio|::TextBuf, base: u64, bits: u64, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, call: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+reaches none
+terminates? {
+    let valid: bool = (bits & 128) == 0;
+    let exp: u64 = base | bits;
+    |tio|::sreset(call);
+    |tio|::spush_slice(call, "set_frame(");
+    |tio|::spush_u64(call, base);
+    |tio|::spush_slice(call, ", ");
+    |tio|::spush_u64(call, bits);
+    |tio|::spush_byte(call, 41);
+    let clen: u64 = |tio|::clamp_u64(call.len, |tio|::SMALL_CAP);
+    emit_num_body(body, @call.bytes[0u64..clen], valid, exp);
+
+    |tio|::sreset(rust);
+    |tio|::spush_slice(rust, "assert_eq!(caught(||{let mut v=PageTableEntry::new();v.set_frame(PhysFrame::containing_address(PhysAddr::new(");
+    |tio|::spush_u64(rust, base);
+    |tio|::spush_slice(rust, ")),PageTableFlags::from_bits_retain(");
+    |tio|::spush_u64(rust, bits);
+    |tio|::spush_slice(rust, "));v.addr().as_u64()|v.flags().bits()}),");
+    push_opt_u64(rust, valid, exp);
+    |tio|::spush_slice(rust, ");");
+    emit_row(out, body, rust, true, ctx)
+}
+
+machine emit_set_flags(out: @mutable |tio|::TextBuf, word: u64, bits: u64, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+reaches none
+terminates? {
+    let addr: u64 = word & ADDR_MASK;
+    let flags: u64 = word & NOT_ADDR_MASK;
+    let exp: u64 = addr | bits;
+    |tio|::sreset(body);
+    |tio|::spush_slice(body, "transition |page_entries|::set_flags(");
+    |tio|::spush_u64(body, word);
+    |tio|::spush_slice(body, ", ");
+    |tio|::spush_u64(body, bits);
+    |tio|::spush_slice(body, ") == ");
+    |tio|::spush_u64(body, exp);
+    |tio|::spush_slice(body, " { true -> (0) _ -> (1) }");
+
+    |tio|::sreset(rust);
+    |tio|::spush_slice(rust, "let mut e=PageTableEntry::new();e.set_addr(PhysAddr::new(");
+    |tio|::spush_u64(rust, addr);
+    |tio|::spush_slice(rust, "),PageTableFlags::from_bits_retain(");
+    |tio|::spush_u64(rust, flags);
+    |tio|::spush_slice(rust, "));e.set_flags(PageTableFlags::from_bits_retain(");
+    |tio|::spush_u64(rust, bits);
+    |tio|::spush_slice(rust, "));assert_eq!(e.addr().as_u64()|e.flags().bits(),");
+    |tio|::spush_u64(rust, exp);
+    |tio|::spush_slice(rust, ");");
+    emit_row(out, body, rust, true, ctx)
+}
+
+machine emit_kind_pair(out: @mutable |tio|::TextBuf, is_index: bool, val: u64, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, call: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+reaches none
+terminates? {
+    let lim: u64 = match is_index { true -> 512, false -> 4096 };
+    let valid: bool = val < lim;
+    |tio|::sreset(call);
+    push_kind(call, is_index);
+    |tio|::spush_slice(call, "_checked(");
+    |tio|::spush_u64(call, val);
+    |tio|::spush_byte(call, 41);
+    let clen: u64 = |tio|::clamp_u64(call.len, |tio|::SMALL_CAP);
+    emit_num_body(body, @call.bytes[0u64..clen], valid, val);
+
+    |tio|::sreset(rust);
+    |tio|::spush_slice(rust, "assert_eq!(caught(||u64::from(");
+    push_ty(rust, is_index);
+    |tio|::spush_slice(rust, "::new(");
+    |tio|::spush_u64(rust, val);
+    |tio|::spush_slice(rust, "))),");
+    push_opt_u64(rust, valid, val);
+    |tio|::spush_slice(rust, ");");
+    let c1: EmitCtx = emit_row(out, body, rust, true, ctx);
+
+    let trunc: u64 = val % lim;
+    |tio|::sreset(body);
+    |tio|::spush_slice(body, "transition |page_entries|::");
+    push_kind(body, is_index);
+    |tio|::spush_slice(body, "_truncate(");
+    |tio|::spush_u64(body, val);
+    |tio|::spush_slice(body, ") == ");
+    |tio|::spush_u64(body, trunc);
+    |tio|::spush_slice(body, " { true -> (0) _ -> (1) }");
+
+    |tio|::sreset(rust);
+    |tio|::spush_slice(rust, "assert_eq!(u64::from(");
+    push_ty(rust, is_index);
+    |tio|::spush_slice(rust, "::new_truncate(");
+    |tio|::spush_u64(rust, val);
+    |tio|::spush_slice(rust, ")),");
+    |tio|::spush_u64(rust, trunc);
+    |tio|::spush_slice(rust, ");");
+    emit_row(out, body, rust, true, c1)
+
+    machine push_kind(b: @mutable |tio|::SmallBuf, is_index: bool) terminates? {
+        transition is_index {
+            true -> |tio|::spush_slice(b, "index"),
+            false -> |tio|::spush_slice(b, "offset")
+        }
+    }
+    machine push_ty(b: @mutable |tio|::SmallBuf, is_index: bool) terminates? {
+        transition is_index {
+            true -> |tio|::spush_slice(b, "PageTableIndex"),
+            false -> |tio|::spush_slice(b, "PageOffset")
+        }
+    }
+}
+
+machine emit_step_pair(out: @mutable |tio|::TextBuf, start: u64, count: u64, back: bool, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, call: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+requires start < 512
+reaches none
+terminates? {
+    let valid: bool = match back {
+        true -> count <= start,
+        false -> count < 512 && start < 512 - count
+    };
+    let val: u64 = match valid {
+        true -> compute_val(start, count, back),
+        false -> start
+    };
+
+    |tio|::sreset(call);
+    |tio|::spush_slice(call, "index_step(");
+    |tio|::spush_u64(call, start);
+    |tio|::spush_slice(call, ", ");
+    |tio|::spush_u64(call, count);
+    |tio|::spush_slice(call, ", ");
+    |tio|::spush_bool(call, back);
+    |tio|::spush_byte(call, 41);
+    let clen: u64 = |tio|::clamp_u64(call.len, |tio|::SMALL_CAP);
+    emit_num_body(body, @call.bytes[0u64..clen], valid, val);
+
+    |tio|::sreset(rust);
+    |tio|::spush_slice(rust, "assert_eq!(Step::");
+    push_dir(rust, back);
+    |tio|::spush_slice(rust, "_checked(PageTableIndex::new(");
+    |tio|::spush_u64(rust, start);
+    |tio|::spush_slice(rust, "),");
+    |tio|::spush_u64(rust, count);
+    |tio|::spush_slice(rust, ").map(u64::from),");
+    push_opt_u64(rust, valid, val);
+    |tio|::spush_slice(rust, ");");
+    let c1: EmitCtx = emit_row(out, body, rust, true, ctx);
+
+    // Anchor: index_overflowing(
+    |tio|::sreset(body);
+    |tio|::spush_slice(body, "let value: |addresses|::OverflowingStep = |page_entries|::index_overflowing(");
+    |tio|::spush_u64(body, start);
+    |tio|::spush_slice(body, ", ");
+    |tio|::spush_u64(body, count);
+    |tio|::spush_slice(body, ", ");
+    |tio|::spush_bool(body, back);
+    |tio|::spush_slice(body, "); transition value.value == ");
+    |tio|::spush_u64(body, val);
+    |tio|::spush_slice(body, " && value.overflow == ");
+    |tio|::spush_bool(body, !valid);
+    |tio|::spush_slice(body, " { true -> (0) _ -> (1) }");
+
+    |tio|::sreset(rust);
+    |tio|::spush_slice(rust, "let (v,o)=Step::");
+    push_dir(rust, back);
+    |tio|::spush_slice(rust, "_overflowing(PageTableIndex::new(");
+    |tio|::spush_u64(rust, start);
+    |tio|::spush_slice(rust, "),");
+    |tio|::spush_u64(rust, count);
+    |tio|::spush_slice(rust, ");assert_eq!((u64::from(v),o),(");
+    |tio|::spush_u64(rust, val);
+    |tio|::spush_byte(rust, 44);
+    |tio|::spush_bool(rust, !valid);
+    |tio|::spush_slice(rust, "));");
+    emit_row(out, body, rust, true, c1)
+
+    machine compute_val(start: u64, count: u64, back: bool) -> u64
+    requires start < 512 && ((back && count <= start) || (!back && count < 512 && start < 512 - count)) {
+        transition back {
+            true -> (start - count),
+            false -> (start + count)
+        }
+    }
+    machine push_dir(b: @mutable |tio|::SmallBuf, back: bool) terminates? {
+        transition back {
+            true -> |tio|::spush_slice(b, "backward"),
+            false -> |tio|::spush_slice(b, "forward")
+        }
+    }
+}
+
+machine emit_dist_case(out: @mutable |tio|::TextBuf, a: u64, b: u64, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, call: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+reaches none
+terminates? {
+    let valid: bool = b >= a;
+    let diff: u64 = match valid {
+        true -> b - a,
+        false -> 0
+    };
+    |tio|::sreset(call);
+    |tio|::spush_slice(call, "index_distance(");
+    |tio|::spush_u64(call, a);
+    |tio|::spush_slice(call, ", ");
+    |tio|::spush_u64(call, b);
+    |tio|::spush_byte(call, 41);
+    let clen: u64 = |tio|::clamp_u64(call.len, |tio|::SMALL_CAP);
+    emit_num_body(body, @call.bytes[0u64..clen], valid, diff);
+
+    |tio|::sreset(rust);
+    |tio|::spush_slice(rust, "assert_eq!(Step::steps_between(&PageTableIndex::new(");
+    |tio|::spush_u64(rust, a);
+    |tio|::spush_slice(rust, "),&PageTableIndex::new(");
+    |tio|::spush_u64(rust, b);
+    |tio|::spush_slice(rust, ")).1,");
+    push_opt_u64(rust, valid, diff);
+    |tio|::spush_slice(rust, ");");
+    emit_row(out, body, rust, true, ctx)
+}
+
+machine emit_level_cases(out: @mutable |tio|::TextBuf, level: u64, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, call: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+requires level >= 1 && level <= 4
+reaches none
+terminates? {
+    let c1: EmitCtx = emit_next(out, level, false, body, rust, call, ctx);
+    let c2: EmitCtx = emit_next(out, level, true, body, rust, call, c1);
+    let c3: EmitCtx = emit_align(out, level, false, body, rust, call, c2);
+    emit_align(out, level, true, body, rust, call, c3)
+
+    machine push_lvl(b: @mutable |tio|::SmallBuf, level: u64) terminates? {
+        transition level == 1 {
+            true -> |tio|::spush_slice(b, "One"),
+            false -> l2(b, level)
+        }
+    }
+    machine l2(b: @mutable |tio|::SmallBuf, level: u64) terminates? {
+        transition level == 2 {
+            true -> |tio|::spush_slice(b, "Two"),
+            false -> l3(b, level)
+        }
+    }
+    machine l3(b: @mutable |tio|::SmallBuf, level: u64) terminates? {
+        transition level == 3 {
+            true -> |tio|::spush_slice(b, "Three"),
+            false -> |tio|::spush_slice(b, "Four")
+        }
+    }
+    machine emit_next(out: @mutable |tio|::TextBuf, level: u64, higher: bool, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, call: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+    requires level >= 1 && level <= 4
+    terminates? {
+        let valid: bool = match higher {
+            true -> level < 4,
+            false -> level > 1
+        };
+        let nxt: u64 = match valid {
+            true -> calc_next(level, higher),
+            false -> 0
+        };
+        |tio|::sreset(call);
+        |tio|::spush_slice(call, "next_level(");
+        |tio|::spush_u64(call, level);
+        |tio|::spush_slice(call, ", ");
+        |tio|::spush_bool(call, higher);
+        |tio|::spush_byte(call, 41);
+        let clen: u64 = |tio|::clamp_u64(call.len, |tio|::SMALL_CAP);
+        emit_num_body(body, @call.bytes[0u64..clen], valid, nxt);
+
+        |tio|::sreset(rust);
+        |tio|::spush_slice(rust, "assert_eq!(PageTableLevel::");
+        push_lvl(rust, level);
+        |tio|::spush_slice(rust, ".next_");
+        push_hl(rust, higher);
+        |tio|::spush_slice(rust, "_level().map(|v|v as u64),");
+        push_opt_u64(rust, valid, nxt);
+        |tio|::spush_slice(rust, ");");
+        emit_row(out, body, rust, true, ctx)
+    }
+    machine calc_next(level: u64, higher: bool) -> u64
+    requires level >= 1 && level <= 4 && ((higher && level < 4) || (!higher && level > 1)) {
+        transition higher {
+            true -> (level + 1),
+            false -> (level - 1)
+        }
+    }
+    machine push_hl(b: @mutable |tio|::SmallBuf, higher: bool) terminates? {
+        transition higher {
+            true -> |tio|::spush_slice(b, "higher"),
+            false -> |tio|::spush_slice(b, "lower")
+        }
+    }
+    machine emit_align(out: @mutable |tio|::TextBuf, level: u64, whole: bool, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, call: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+    requires level >= 1 && level <= 4
+    terminates? {
+        let k: u64 = match whole {
+            true -> level,
+            false -> level - 1
+        };
+        let shift: u64 = 12 + 9 * k;
+        let exp: u64 = 1u64 << shift;
+        |tio|::sreset(call);
+        |tio|::spush_slice(call, "level_alignment(");
+        |tio|::spush_u64(call, level);
+        |tio|::spush_slice(call, ", ");
+        |tio|::spush_bool(call, whole);
+        |tio|::spush_byte(call, 41);
+        let clen: u64 = |tio|::clamp_u64(call.len, |tio|::SMALL_CAP);
+        emit_num_body(body, @call.bytes[0u64..clen], true, exp);
+
+        |tio|::sreset(rust);
+        |tio|::spush_slice(rust, "assert_eq!(PageTableLevel::");
+        push_lvl(rust, level);
+        |tio|::spush_byte(rust, 46);
+        push_te(rust, whole);
+        |tio|::spush_slice(rust, "_address_space_alignment(),");
+        |tio|::spush_u64(rust, exp);
+        |tio|::spush_slice(rust, ");");
+        emit_row(out, body, rust, true, ctx)
+    }
+    machine push_te(b: @mutable |tio|::SmallBuf, whole: bool) terminates? {
+        transition whole {
+            true -> |tio|::spush_slice(b, "table"),
+            false -> |tio|::spush_slice(b, "entry")
+        }
+    }
+}
+
+machine emit_rejected_only(out: @mutable |tio|::TextBuf, call_txt: @[u8], body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+reaches none
+terminates? {
+    emit_num_body(body, call_txt, false, 0);
+    |tio|::sreset(rust);
+    emit_row(out, body, rust, false, ctx)
+}
+
+machine generate_pass(out: @mutable |tio|::TextBuf, mode: u64) -> EmitCtx
+reaches none
+terminates? {
+    |tio|::reset(out);
+    write_header(out, mode);
+    mutable body: |tio|::SmallBuf;
+    mutable rust: |tio|::SmallBuf;
+    mutable call: |tio|::SmallBuf;
+
+    let c0: EmitCtx = EmitCtx { mode: mode, case_idx: 0, rust_count: 0 };
+    let c1: EmitCtx = emit_word_case(out, 0, @mutable body, @mutable rust, c0);
+    let c2: EmitCtx = emit_word_case(out, MAX_U64, @mutable body, @mutable rust, c1);
+    let c3: EmitCtx = emit_word_case(out, 12297829382473034410, @mutable body, @mutable rust, c2);
+    let c4: EmitCtx = emit_word_case(out, 6148914691236517205, @mutable body, @mutable rust, c3);
+    let c5: EmitCtx = bit_loop(out, 0, @mutable body, @mutable rust, c4);
+
+    // set_address cases
+    let c6: EmitCtx = emit_set_address(out, 0, 0, @mutable body, @mutable rust, @mutable call, c5);
+    let c7: EmitCtx = emit_set_address(out, 4096, 3, @mutable body, @mutable rust, @mutable call, c6);
+    let c8: EmitCtx = emit_set_address(out, ADDR_MASK, 9223372036854775935, @mutable body, @mutable rust, @mutable call, c7);
+    let c9: EmitCtx = emit_set_address(out, 4096, 8193, @mutable body, @mutable rust, @mutable call, c8);
+    let c10: EmitCtx = emit_set_address(out, 1, 3, @mutable body, @mutable rust, @mutable call, c9);
+    let c11: EmitCtx = emit_set_address(out, 4503599627370496, 1, @mutable body, @mutable rust, @mutable call, c10);
+
+    // frame cases
+    let c12: EmitCtx = emit_frame_case(out, 0, @mutable body, @mutable rust, c11);
+    let c13: EmitCtx = emit_frame_case(out, 128, @mutable body, @mutable rust, c12);
+    let c14: EmitCtx = emit_frame_case(out, 1, @mutable body, @mutable rust, c13);
+    let c15: EmitCtx = emit_frame_case(out, 129, @mutable body, @mutable rust, c14);
+    let c16: EmitCtx = emit_frame_case(out, 305418241, @mutable body, @mutable rust, c15);
+    let c17: EmitCtx = emit_frame_case(out, MAX_U64, @mutable body, @mutable rust, c16);
+
+    // set_frame cases
+    let c18: EmitCtx = emit_set_frame(out, 0, 0, @mutable body, @mutable rust, @mutable call, c17);
+    let c19: EmitCtx = emit_set_frame(out, 4096, 1, @mutable body, @mutable rust, @mutable call, c18);
+    let c20: EmitCtx = emit_set_frame(out, 4096, 129, @mutable body, @mutable rust, @mutable call, c19);
+    let c21: EmitCtx = emit_set_frame(out, 0, MAX_U64, @mutable body, @mutable rust, @mutable call, c20);
+    let c22: EmitCtx = emit_set_frame(out, ADDR_MASK, 9223372036854775809, @mutable body, @mutable rust, @mutable call, c21);
+
+    // set_flags cases
+    let c23: EmitCtx = emit_set_flags(out, MAX_U64, 0, @mutable body, @mutable rust, c22);
+    let c24: EmitCtx = emit_set_flags(out, 4097, 3, @mutable body, @mutable rust, c23);
+    let c25: EmitCtx = emit_set_flags(out, 4097, 8193, @mutable body, @mutable rust, c24);
+    let c26: EmitCtx = emit_set_flags(out, 0, MAX_U64, @mutable body, @mutable rust, c25);
+
+    // index & offset checked/truncate
+    let c27: EmitCtx = emit_kind_pair(out, true, 0, @mutable body, @mutable rust, @mutable call, c26);
+    let c28: EmitCtx = emit_kind_pair(out, true, 1, @mutable body, @mutable rust, @mutable call, c27);
+    let c29: EmitCtx = emit_kind_pair(out, true, 511, @mutable body, @mutable rust, @mutable call, c28);
+    let c30: EmitCtx = emit_kind_pair(out, true, 512, @mutable body, @mutable rust, @mutable call, c29);
+    let c31: EmitCtx = emit_kind_pair(out, true, 65535, @mutable body, @mutable rust, @mutable call, c30);
+    let c32: EmitCtx = emit_kind_pair(out, false, 0, @mutable body, @mutable rust, @mutable call, c31);
+    let c33: EmitCtx = emit_kind_pair(out, false, 1, @mutable body, @mutable rust, @mutable call, c32);
+    let c34: EmitCtx = emit_kind_pair(out, false, 4095, @mutable body, @mutable rust, @mutable call, c33);
+    let c35: EmitCtx = emit_kind_pair(out, false, 4096, @mutable body, @mutable rust, @mutable call, c34);
+    let c36: EmitCtx = emit_kind_pair(out, false, 65535, @mutable body, @mutable rust, @mutable call, c35);
+
+    // index_step & index_overflowing
+    let c37: EmitCtx = emit_step_pair(out, 0, 0, false, @mutable body, @mutable rust, @mutable call, c36);
+    let c38: EmitCtx = emit_step_pair(out, 0, 511, false, @mutable body, @mutable rust, @mutable call, c37);
+    let c39: EmitCtx = emit_step_pair(out, 511, 511, true, @mutable body, @mutable rust, @mutable call, c38);
+    let c40: EmitCtx = emit_step_pair(out, 511, 1, false, @mutable body, @mutable rust, @mutable call, c39);
+    let c41: EmitCtx = emit_step_pair(out, 0, 1, true, @mutable body, @mutable rust, @mutable call, c40);
+    let c42: EmitCtx = emit_step_pair(out, 511, MAX_U64, false, @mutable body, @mutable rust, @mutable call, c41);
+    let c43: EmitCtx = emit_step_pair(out, 511, MAX_U64, true, @mutable body, @mutable rust, @mutable call, c42);
+
+    // index_distance
+    let c44: EmitCtx = emit_dist_case(out, 0, 0, @mutable body, @mutable rust, @mutable call, c43);
+    let c45: EmitCtx = emit_dist_case(out, 0, 511, @mutable body, @mutable rust, @mutable call, c44);
+    let c46: EmitCtx = emit_dist_case(out, 511, 0, @mutable body, @mutable rust, @mutable call, c45);
+    let c47: EmitCtx = emit_dist_case(out, 511, 511, @mutable body, @mutable rust, @mutable call, c46);
+
+    // levels 1..=4
+    let c48: EmitCtx = emit_level_cases(out, 1, @mutable body, @mutable rust, @mutable call, c47);
+    let c49: EmitCtx = emit_level_cases(out, 2, @mutable body, @mutable rust, @mutable call, c48);
+    let c50: EmitCtx = emit_level_cases(out, 3, @mutable body, @mutable rust, @mutable call, c49);
+    let c51: EmitCtx = emit_level_cases(out, 4, @mutable body, @mutable rust, @mutable call, c50);
+
+    // 8 rejected-only calls
+    let c52: EmitCtx = emit_rejected_only(out, "index_checked(18446744073709551615)", @mutable body, @mutable rust, c51);
+    let c53: EmitCtx = emit_rejected_only(out, "offset_checked(18446744073709551615)", @mutable body, @mutable rust, c52);
+    let c54: EmitCtx = emit_rejected_only(out, "index_step(512, 0, false)", @mutable body, @mutable rust, c53);
+    let c55: EmitCtx = emit_rejected_only(out, "index_distance(512, 512)", @mutable body, @mutable rust, c54);
+    let c56: EmitCtx = emit_rejected_only(out, "next_level(0, true)", @mutable body, @mutable rust, c55);
+    let c57: EmitCtx = emit_rejected_only(out, "next_level(5, false)", @mutable body, @mutable rust, c56);
+    let c58: EmitCtx = emit_rejected_only(out, "level_alignment(0, false)", @mutable body, @mutable rust, c57);
+    let cf: EmitCtx = emit_rejected_only(out, "level_alignment(5, true)", @mutable body, @mutable rust, c58);
+
+    write_footer(out, mode, cf.rust_count);
+    cf
+
+    machine bit_loop(out: @mutable |tio|::TextBuf, bit: u64, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+    requires bit <= 64
+    terminates? {
+        transition bit < 64 {
+            true -> bit_step(out, bit, body, rust, ctx),
+            false -> ctx
+        }
+    }
+    machine bit_step(out: @mutable |tio|::TextBuf, bit: u64, body: @mutable |tio|::SmallBuf, rust: @mutable |tio|::SmallBuf, ctx: EmitCtx) -> EmitCtx
+    requires bit < 64
+    terminates? {
+        let next_ctx: EmitCtx = emit_word_case(out, 1u64 << bit, body, rust, ctx);
+        bit_loop(out, bit + 1, body, rust, next_ctx)
+    }
+    machine write_header(out: @mutable |tio|::TextBuf, mode: u64) terminates? {
+        transition mode == 0 {
+            true -> |tio|::push_slice(out, "[\n"),
+            false -> h_omg(out, mode)
+        }
+    }
+    machine h_omg(out: @mutable |tio|::TextBuf, mode: u64) terminates? {
+        transition mode == 1 {
+            true -> |tio|::push_slice(out, "// SPDX-License-Identifier: MIT OR Apache-2.0\nuse {x86}/page_entries.omg;\nuse {x86}/addresses.omg;\nuse {facts}/x86_page_table_entry.omg;\nmachine equal(result: |addresses|::NumberResult, expected: u64) -> bool { transition result { |addresses|::NumberResult::Value { value } -> (value == expected) _ -> (false) } }\nmachine rejected(result: |addresses|::NumberResult) -> bool { result in |addresses|::NumberResult::Rejected }\n"),
+            false -> |tio|::push_slice(out, "#![feature(step_trait)]\nuse core::iter::Step;\nuse x86_64::PhysAddr;\nuse x86_64::structures::paging::{PhysFrame,PageTableFlags,PageTableIndex,PageOffset};\nuse x86_64::structures::paging::page_table::{PageTableEntry,FrameError,PageTableLevel};\nfn caught(f: impl FnOnce()->u64+std::panic::UnwindSafe)->Option<u64>{std::panic::catch_unwind(f).ok()}\nfn main(){std::panic::set_hook(Box::new(|_|{}));\n")
+        }
+    }
+    machine write_footer(out: @mutable |tio|::TextBuf, mode: u64, rcount: u64) terminates? {
+        transition mode == 0 {
+            true -> |tio|::push_slice(out, "\n]\n"),
+            false -> f_omg(out, mode, rcount)
+        }
+    }
+    machine f_omg(out: @mutable |tio|::TextBuf, mode: u64, rcount: u64) terminates? {
+        transition mode == 1 {
+            true -> |tio|::push_slice(out, "\ndata Main {}\nmachine Main::main(&mut self) {}\n"),
+            false -> f_rust(out, rcount)
+        }
+    }
+    machine f_rust(out: @mutable |tio|::TextBuf, rcount: u64) terminates? {
+        |tio|::push_slice(out, "\nprintln!(\"");
+        |tio|::push_u64(out, rcount);
+        |tio|::push_slice(out, " actual pinned PTE/index/level witnesses passed\");\n}\n")
+    }
+}
+
+public machine run(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let c_json: EmitCtx = generate_pass(out, 0);
+    let ok0: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-page-entries/cases.json", out, scratch, check_only);
+    transition ok0 {
+        true -> blocks? step_omg(out, scratch, check_only, c_json.case_idx, c_json.rust_count),
+        false -> false
+    }
+    machine step_omg(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool, total: u64, rcount: u64) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        _ = generate_pass(out, 1);
+        let ok1: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-page-entries/main.omg", out, scratch, check_only);
+        transition ok1 {
+            true -> blocks? step_rust(out, scratch, check_only, total, rcount),
+            false -> false
+        }
+    }
+    machine step_rust(out: @mutable |tio|::TextBuf, scratch: @mutable |tio|::TextBuf, check_only: bool, total: u64, rcount: u64) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        _ = generate_pass(out, 2);
+        let ok2: bool = blocks? |tio|::write_or_check("tools/ports/x86_64-page-entries/src/main.rs", out, scratch, check_only);
+        transition ok2 {
+            true -> report_ok(out, total, rcount),
+            false -> false
+        }
+    }
+    machine report_ok(out: @mutable |tio|::TextBuf, total: u64, rcount: u64) -> bool
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |tio|::reset(out);
+        |tio|::push_u64(out, total);
+        |tio|::push_slice(out, " Omega cases; ");
+        |tio|::push_u64(out, rcount);
+        |tio|::push_slice(out, " actual Rust witnesses");
+        let n: u64 = |tio|::clamp_u64(out.len, |tio|::BUF_CAP);
+        |console|::Console::write_line(@out.bytes[0u64..n]);
+        true
+    }
+}

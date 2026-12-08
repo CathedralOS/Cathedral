@@ -10,7 +10,8 @@ def main():
  if a.route_batch is not None and (a.controls_only or not 0<=a.route_batch<len(f['routes'])):p.error('route-batch must select an existing positive batch')
  run(a.omega.resolve(),'run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-fixture-gen/build.omg','--','recursive-route-cases','--check')
  run(a.omega.resolve(),'run','--psi-work-budget','100000000',ROOT/'tools/ports/x86_64-arch-gen/build.omg','--','recursive-route-main','--check')
- for script in ['generate_reference.py','generate_fixtures.py','generate_inventory.py']:run(sys.executable,HERE/script,'--check')
+ run(a.omega.resolve(),'run','--psi-work-budget','500000000',ROOT/'tools/ports/x86_64-routes-gen/build.omg','--','recursive-routes','--check')
+ for script in ['generate_reference.py','generate_inventory.py']:run(sys.executable,HERE/script,'--check')
  actual=json.loads(subprocess.check_output(['cargo','run','--quiet','--locked','--manifest-path',str(HERE/'Cargo.toml')],cwd=ROOT,text=True));assert actual==json.loads((HERE/'observations.json').read_text()),'fresh adapted-body observations changed'
  print('PASS232 adapted source-body route observations and90 translation observations',flush=True)
  if a.host_only:return
