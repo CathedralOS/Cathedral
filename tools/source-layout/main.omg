@@ -12,10 +12,10 @@ use omega_scan.omg as omega_scan;
 use rules.omg as rules;
 use self_test.omg as self_test;
 use toml_scan.omg as toml;
-use {omega}/language/core/byte_observation/byte_observation.omg as byte_obs;
-use {omega}/language/core/filesystem_authority.omg as authority;
-use {omega}/language/core/process_authority.omg as process_auth;
-use {omega}/language/core/process_exit.omg as process;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/authority/filesystem_authority.omg as authority;
+use {omega}/language/core/authority/process_authority.omg as process_auth;
+use {omega}/language/core/process/process_exit.omg as process;
 use {system}/console.omg as console;
 use {system}/filesystem.omg as fs;
 use {system}/filesystem_host.omg as paths;
@@ -737,16 +737,15 @@ reaches |process_auth|::StandardError
           + |authority|::FilesystemMetadataQuery
           + |authority|::FilesystemNamespaceMutation {
         transition |byte_obs|::no_nul(full_dir) {
-            true -> blocks? enum_entries(root, rel_dir, full_dir, 0, st, file_buf, total),
+            true -> blocks? open_cur_dir(root, rel_dir, full_dir, st, file_buf, total),
             _ -> (CountRes { ok: false, count: 0 })
         }
     }
 
-    machine enum_entries(
+    machine open_cur_dir(
         root: @[u8],
         rel_dir: @[u8],
         full_dir: @[u8],
-        ordinal: u64,
         st: @mutable DirStack,
         file_buf: @mutable [u8; 65536],
         total: u64
@@ -761,22 +760,22 @@ reaches |process_auth|::StandardError
           + |authority|::FilesystemMetadataMutation
           + |authority|::FilesystemMetadataQuery
           + |authority|::FilesystemNamespaceMutation {
-        transition ordinal < 1000000 {
-            true -> blocks? read_nth(root, rel_dir, full_dir, ordinal, st, file_buf, total),
-            _ -> (CountRes { ok: false, count: 0 })
+        let opened: |fs|::OpenDirResult = blocks? |fs|::Filesystem::open_dir(full_dir as + |paths|::Path);
+        transition opened {
+            |fs|::OpenDirResult::Ok { directory } -> blocks? enum_entries(root, rel_dir, full_dir, move directory, st, file_buf, total),
+            |fs|::OpenDirResult::Error { kind } -> fail_enum(full_dir)
         }
     }
 
-    machine read_nth(
+    machine enum_entries(
         root: @[u8],
         rel_dir: @[u8],
         full_dir: @[u8],
-        ordinal: u64,
+        dir: |fs|::ReadDir,
         st: @mutable DirStack,
         file_buf: @mutable [u8; 65536],
         total: u64
     ) -> CountRes
-    requires |byte_obs|::no_nul(full_dir) && ordinal < 1000000
     blocks?
     terminates?
     reaches |process_auth|::StandardError
@@ -786,25 +785,44 @@ reaches |process_auth|::StandardError
           + |authority|::FilesystemMetadataMutation
           + |authority|::FilesystemMetadataQuery
           + |authority|::FilesystemNamespaceMutation {
-        let res: |fs|::DirEntryResult = blocks? |fs|::Filesystem::read_dir_nth(full_dir as + |paths|::Path, ordinal);
+        mutable d: |fs|::ReadDir = move dir;
+        let res: |fs|::DirEntryResult = blocks? |fs|::Filesystem::read_dir_next(@mutable d);
         transition res {
-            |fs|::DirEntryResult::End -> (CountRes { ok: true, count: total }),
-            |fs|::DirEntryResult::Ok { entry } -> blocks? handle_entry(root, rel_dir, full_dir, ordinal, entry, st, file_buf, total),
-            |fs|::DirEntryResult::Error { kind } -> fail_enum(full_dir)
+            |fs|::DirEntryResult::End -> blocks? close_ok(move d, total),
+            |fs|::DirEntryResult::Ok { entry } -> blocks? handle_entry(root, rel_dir, full_dir, move d, entry, st, file_buf, total),
+            |fs|::DirEntryResult::Error { kind } -> blocks? close_fail_enum(move d, full_dir)
         }
+    }
+
+    machine close_ok(dir: |fs|::ReadDir, total: u64) -> CountRes
+    blocks? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close_dir(move dir);
+        CountRes { ok: true, count: total }
+    }
+
+    machine close_fail_enum(dir: |fs|::ReadDir, full_dir: @[u8]) -> CountRes
+    blocks?
+    reaches |process_auth|::StandardError {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close_dir(move dir);
+        fail_enum(full_dir)
+    }
+
+    machine close_fail(dir: |fs|::ReadDir) -> CountRes
+    blocks? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close_dir(move dir);
+        CountRes { ok: false, count: 0 }
     }
 
     machine handle_entry(
         root: @[u8],
         rel_dir: @[u8],
         full_dir: @[u8],
-        ordinal: u64,
+        dir: |fs|::ReadDir,
         entry: |fs|::DirEntry,
         st: @mutable DirStack,
         file_buf: @mutable [u8; 65536],
         total: u64
     ) -> CountRes
-    requires |byte_obs|::no_nul(full_dir) && ordinal < 1000000
     blocks?
     terminates?
     reaches |process_auth|::StandardError
@@ -819,8 +837,8 @@ reaches |process_auth|::StandardError
             _ -> (CountRes { ok: true, count: total })
         };
         transition res.ok {
-            true -> blocks? enum_entries(root, rel_dir, full_dir, ordinal + 1, st, file_buf, res.count),
-            _ -> (CountRes { ok: false, count: 0 })
+            true -> blocks? enum_entries(root, rel_dir, full_dir, move dir, st, file_buf, res.count),
+            _ -> blocks? close_fail(move dir)
         }
     }
 
@@ -1925,11 +1943,20 @@ reaches |process_auth|::StandardOutput
       + |authority|::FilesystemMetadataQuery
       + |authority|::FilesystemNamespaceMutation {
     transition {
-        av.argc == 0 -> blocks? run_repo_check("."),
+        av.argc == 0 -> blocks? run_default_root(),
         av.argc == 1 && |cli|::arg_is(av, 0, "--self-test") -> run_tests(),
         av.argc == 2 && |cli|::arg_is(av, 0, "--root") -> blocks? run_with_root(av),
         av.argc == 3 && |cli|::arg_is(av, 0, "--check-edge") -> run_check_edge(av),
         _ -> usage_error()
+    }
+
+    machine run_default_root() -> i32
+    blocks? terminates?
+    reaches |process_auth|::StandardOutput + |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        transition blocks? path_is_dir("/source") {
+            true -> blocks? run_repo_check("/"),
+            _ -> blocks? run_repo_check(".")
+        }
     }
 
     machine run_tests() -> i32

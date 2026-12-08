@@ -22,7 +22,7 @@ their implementations. Maintain explicit navigation across executable/IPC seams.
 Use existing tests appropriate to changed behavior. Rust host policy tests run
 with `cargo test --locked` inside `source-rs/`; target-specific checks and QEMU
 commands are documented in [the Rust lab guide](source-rs/README.md). Run
-`python tools/source-layout/check.py` when moving packages or changing composition.
+`omega run --psi-work-budget 100000000 tools/source-layout/build.omg -- --root /` when moving packages or changing composition.
 
 Record unresolved owner-level semantic or trust choices in
 [OWNER_QUESTIONS.md](OWNER_QUESTIONS.md). Ordinary refactoring and documentation

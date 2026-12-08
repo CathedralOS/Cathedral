@@ -1,0 +1,727 @@
+// Check the canonical 14-field X86PageTableEntry schema and its 64-bit
+// packed FixedLayout policy (`omega run`).
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const FILE_CAP: u64 = 65536;
+
+data FileBuf {
+    bytes: [u8; 65536];
+}
+
+data ReadRes [copy] {
+    ok: bool;
+    len: u64;
+}
+
+data FindRes [copy] {
+    found: bool;
+    pos: u64;
+}
+
+data UintRes [copy] {
+    ok: bool;
+    val: u64;
+    next: u64;
+}
+
+machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        _ -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            _ -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine starts_at(hay: @[u8], pos: u64, needle: @[u8]) -> bool
+requires pos <= hay.length
+reaches none
+terminates? {
+    transition needle.length <= hay.length - pos {
+        true -> walk(hay, pos, needle, 0),
+        _ -> false
+    }
+    machine walk(hay: @[u8], pos: u64, needle: @[u8], i: u64) -> bool
+    requires pos <= hay.length && needle.length <= hay.length - pos && i <= needle.length
+    terminates? {
+        transition i < needle.length {
+            true -> step(hay, pos, needle, i),
+            _ -> true
+        }
+    }
+    machine step(hay: @[u8], pos: u64, needle: @[u8], i: u64) -> bool
+    requires pos <= hay.length && needle.length <= hay.length - pos && i < needle.length
+    terminates? {
+        transition hay[pos + i] == needle[i] {
+            true -> walk(hay, pos, needle, i + 1),
+            _ -> false
+        }
+    }
+}
+
+machine find_substr(hay: @[u8], from: u64, needle: @[u8]) -> FindRes
+requires from <= hay.length
+ensures !result.found || result.pos <= hay.length
+reaches none
+terminates? {
+    walk(hay, from, needle)
+    machine walk(hay: @[u8], i: u64, needle: @[u8]) -> FindRes
+    requires i <= hay.length
+    ensures !result.found || result.pos <= hay.length
+    terminates? {
+        transition needle.length <= hay.length - i {
+            true -> chk(hay, i, needle),
+            _ -> (FindRes { found: false, pos: 0 })
+        }
+    }
+    machine chk(hay: @[u8], i: u64, needle: @[u8]) -> FindRes
+    requires i <= hay.length && needle.length <= hay.length - i
+    ensures !result.found || result.pos <= hay.length
+    terminates? {
+        transition starts_at(hay, i, needle) {
+            true -> (FindRes { found: true, pos: i }),
+            _ -> next_i(hay, i, needle)
+        }
+    }
+    machine next_i(hay: @[u8], i: u64, needle: @[u8]) -> FindRes
+    requires i <= hay.length
+    ensures !result.found || result.pos <= hay.length
+    terminates? {
+        transition i < hay.length {
+            true -> walk(hay, i + 1, needle),
+            _ -> (FindRes { found: false, pos: 0 })
+        }
+    }
+}
+
+machine find_byte(hay: @[u8], from: u64, target: u8) -> FindRes
+requires from <= hay.length
+ensures !result.found || result.pos < hay.length
+reaches none
+terminates? {
+    walk(hay, from, target)
+    machine walk(hay: @[u8], i: u64, target: u8) -> FindRes
+    requires i <= hay.length
+    ensures !result.found || result.pos < hay.length
+    terminates? {
+        transition i < hay.length {
+            true -> chk(hay, i, target),
+            _ -> (FindRes { found: false, pos: 0 })
+        }
+    }
+    machine chk(hay: @[u8], i: u64, target: u8) -> FindRes
+    requires i < hay.length
+    ensures !result.found || result.pos < hay.length
+    terminates? {
+        transition hay[i] == target {
+            true -> (FindRes { found: true, pos: i }),
+            _ -> walk(hay, i + 1, target)
+        }
+    }
+}
+
+machine is_ws(c: u8) -> bool reaches none { c == 32 || c == 9 || c == 10 || c == 13 }
+
+machine is_ident(c: u8) -> bool reaches none {
+    ((c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95)
+}
+
+machine skip_ws(s: @[u8], i: u64) -> u64
+requires i <= s.length
+ensures result <= s.length && result >= i
+reaches none
+terminates? {
+    transition i < s.length {
+        true -> chk(s, i),
+        _ -> i
+    }
+    machine chk(s: @[u8], i: u64) -> u64
+    requires i < s.length
+    ensures result <= s.length && result >= i
+    terminates? {
+        transition is_ws(s[i]) {
+            true -> skip_ws(s, i + 1),
+            _ -> i
+        }
+    }
+}
+
+machine scan_ident(s: @[u8], i: u64) -> u64
+requires i <= s.length
+ensures result <= s.length && result >= i
+reaches none
+terminates? {
+    transition i < s.length {
+        true -> chk(s, i),
+        _ -> i
+    }
+    machine chk(s: @[u8], i: u64) -> u64
+    requires i < s.length
+    ensures result <= s.length && result >= i
+    terminates? {
+        transition is_ident(s[i]) {
+            true -> scan_ident(s, i + 1),
+            _ -> i
+        }
+    }
+}
+
+machine parse_uint(s: @[u8], i: u64) -> UintRes
+requires i <= s.length
+ensures result.next <= s.length
+reaches none
+terminates? {
+    walk(s, i, 0, false)
+    machine walk(s: @[u8], i: u64, acc: u64, any: bool) -> UintRes
+    requires i <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> chk(s, i, acc, any),
+            _ -> (UintRes { ok: any, val: acc, next: i })
+        }
+    }
+    machine chk(s: @[u8], i: u64, acc: u64, any: bool) -> UintRes
+    requires i < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition c >= 48 && c <= 57 && acc <= 1000000000 {
+            true -> walk(s, i + 1, acc * 10 + ((c - 48) as u64), true),
+            _ -> (UintRes { ok: any, val: acc, next: i })
+        }
+    }
+}
+
+machine expected_field_matches(idx: u64, name: @[u8], ty: @[u8]) -> bool
+reaches none
+terminates? {
+    transition idx == 0 { true -> (bytes_eq(name, "present") && bytes_eq(ty, "bool")), _ -> m1(idx, name, ty) }
+    machine m1(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 1 { true -> (bytes_eq(name, "writable") && bytes_eq(ty, "bool")), _ -> m2(idx, name, ty) }
+    }
+    machine m2(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 2 { true -> (bytes_eq(name, "user") && bytes_eq(ty, "bool")), _ -> m3(idx, name, ty) }
+    }
+    machine m3(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 3 { true -> (bytes_eq(name, "write_through") && bytes_eq(ty, "bool")), _ -> m4(idx, name, ty) }
+    }
+    machine m4(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 4 { true -> (bytes_eq(name, "cache_disable") && bytes_eq(ty, "bool")), _ -> m5(idx, name, ty) }
+    }
+    machine m5(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 5 { true -> (bytes_eq(name, "accessed") && bytes_eq(ty, "bool")), _ -> m6(idx, name, ty) }
+    }
+    machine m6(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 6 { true -> (bytes_eq(name, "dirty") && bytes_eq(ty, "bool")), _ -> m7(idx, name, ty) }
+    }
+    machine m7(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 7 { true -> (bytes_eq(name, "page_size_or_pat") && bytes_eq(ty, "bool")), _ -> m8(idx, name, ty) }
+    }
+    machine m8(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 8 { true -> (bytes_eq(name, "global") && bytes_eq(ty, "bool")), _ -> m9(idx, name, ty) }
+    }
+    machine m9(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 9 { true -> (bytes_eq(name, "software_low") && bytes_eq(ty, "u8")), _ -> m10(idx, name, ty) }
+    }
+    machine m10(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 10 { true -> (bytes_eq(name, "frame_number") && bytes_eq(ty, "u64")), _ -> m11(idx, name, ty) }
+    }
+    machine m11(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 11 { true -> (bytes_eq(name, "software_high") && bytes_eq(ty, "u8")), _ -> m12(idx, name, ty) }
+    }
+    machine m12(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 12 { true -> (bytes_eq(name, "protection_key") && bytes_eq(ty, "u8")), _ -> m13(idx, name, ty) }
+    }
+    machine m13(idx: u64, name: @[u8], ty: @[u8]) -> bool terminates? {
+        transition idx == 13 { true -> (bytes_eq(name, "no_execute") && bytes_eq(ty, "bool")), _ -> false }
+    }
+}
+
+machine verify_entry_schema(src: @[u8]) -> bool
+reaches none
+terminates? {
+    let hdr: FindRes = find_substr(src, 0, "public data X86PageTableEntry");
+    transition hdr.found {
+        true -> find_braces(src, hdr.pos),
+        _ -> false
+    }
+
+    machine find_braces(src: @[u8], pos: u64) -> bool
+    requires pos <= src.length
+    terminates? {
+        let lb: FindRes = find_byte(src, pos, 123);
+        transition lb.found {
+            true -> find_rb(src, lb.pos + 1),
+            _ -> false
+        }
+    }
+
+    machine find_rb(src: @[u8], body_start: u64) -> bool
+    requires body_start <= src.length
+    terminates? {
+        let rb: FindRes = find_byte(src, body_start, 125);
+        transition rb.found && rb.pos >= body_start {
+            true -> walk_fields(@src[body_start..rb.pos], 0, 0),
+            _ -> false
+        }
+    }
+
+    machine walk_fields(body: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= body.length
+    terminates? {
+        let p0: u64 = skip_ws(body, pos);
+        transition p0 < body.length {
+            true -> parse_field(body, p0, idx),
+            _ -> (idx == 14)
+        }
+    }
+
+    machine parse_field(body: @[u8], p0: u64, idx: u64) -> bool
+    requires p0 < body.length
+    terminates? {
+        let n1: u64 = scan_ident(body, p0);
+        transition n1 > p0 && n1 < body.length && body[n1] == 58 {
+            true -> parse_type(body, p0, n1, idx),
+            _ -> false
+        }
+    }
+
+    machine parse_type(body: @[u8], n0: u64, n1: u64, idx: u64) -> bool
+    requires n0 < n1 && n1 < body.length
+    terminates? {
+        let t0: u64 = skip_ws(body, n1 + 1);
+        let t1: u64 = scan_ident(body, t0);
+        transition t1 > t0 && t1 < body.length && body[t1] == 59 {
+            true -> chk_pair(body, n0, n1, t0, t1, idx),
+            _ -> false
+        }
+    }
+
+    machine chk_pair(body: @[u8], n0: u64, n1: u64, t0: u64, t1: u64, idx: u64) -> bool
+    requires n0 < n1 && n1 <= body.length && t0 < t1 && t1 < body.length
+    terminates? {
+        transition idx < 14 && expected_field_matches(idx, @body[n0..n1], @body[t0..t1]) {
+            true -> walk_fields(body, t1 + 1, idx + 1),
+            _ -> false
+        }
+    }
+}
+
+machine expected_lsb(idx: u64) -> u64 reaches none {
+    transition idx < 9 {
+        true -> idx,
+        _ -> hi(idx)
+    }
+    machine hi(idx: u64) -> u64 reaches none {
+        transition idx == 9 { true -> 9, _ -> h10(idx) }
+    }
+    machine h10(idx: u64) -> u64 reaches none {
+        transition idx == 10 { true -> 12, _ -> h11(idx) }
+    }
+    machine h11(idx: u64) -> u64 reaches none {
+        transition idx == 11 { true -> 52, _ -> h12(idx) }
+    }
+    machine h12(idx: u64) -> u64 reaches none {
+        transition idx == 12 { true -> 59, _ -> 63 }
+    }
+}
+
+machine expected_width(idx: u64) -> u64 reaches none {
+    transition idx < 9 {
+        true -> 1,
+        _ -> hi(idx)
+    }
+    machine hi(idx: u64) -> u64 reaches none {
+        transition idx == 9 { true -> 3, _ -> h10(idx) }
+    }
+    machine h10(idx: u64) -> u64 reaches none {
+        transition idx == 10 { true -> 40, _ -> h11(idx) }
+    }
+    machine h11(idx: u64) -> u64 reaches none {
+        transition idx == 11 { true -> 7, _ -> h12(idx) }
+    }
+    machine h12(idx: u64) -> u64 reaches none {
+        transition idx == 12 { true -> 4, _ -> 1 }
+    }
+}
+
+machine verify_policy(src: @[u8]) -> bool
+reaches none
+terminates? {
+    let rows_ok: bool = walk_rows(src, 0, 0);
+    let c1: bool = find_substr(src, 0, "entry_count: 14").found;
+    let c2: bool = find_substr(src, 0, "size_fixed: 8").found;
+    let c3: bool = find_substr(src, 0, "size_is_dynamic: false").found;
+    let c4: bool = find_substr(src, 0, "align: 8").found;
+    (rows_ok && c1 && c2 && c3 && c4)
+
+    machine expect_lit(s: @[u8], pos: u64, lit: @[u8]) -> FindRes
+    requires pos <= s.length
+    ensures !result.found || result.pos <= s.length
+    terminates? {
+        let p: u64 = skip_ws(s, pos);
+        transition starts_at(s, p, lit) && lit.length <= s.length - p {
+            true -> (FindRes { found: true, pos: p + lit.length }),
+            _ -> (FindRes { found: false, pos: 0 })
+        }
+    }
+
+    machine walk_rows(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length
+    terminates? {
+        let hit: FindRes = find_substr(s, pos, "key: schema.fields[");
+        transition hit.found {
+            true -> parse_row(s, hit.pos, idx),
+            _ -> (idx == 14)
+        }
+    }
+
+    machine parse_row(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length
+    terminates? {
+        let p0: FindRes = expect_lit(s, pos, "key: schema.fields[");
+        transition p0.found && idx < 14 {
+            true -> step1(s, p0.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step1(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let fi: UintRes = parse_uint(s, pos);
+        let p1: FindRes = expect_lit(s, fi.next, "].key,");
+        transition fi.ok && fi.val == idx && p1.found {
+            true -> step2(s, p1.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step2(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let p2: FindRes = expect_lit(s, pos, "representation: |layout|::FieldPlan::Bits {");
+        transition p2.found {
+            true -> step3(s, p2.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step3(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let p3: FindRes = expect_lit(s, pos, "container:");
+        transition p3.found {
+            true -> step4(s, p3.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step4(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let v_c: UintRes = parse_uint(s, skip_ws(s, pos));
+        let p4: FindRes = expect_lit(s, v_c.next, ",");
+        transition v_c.ok && v_c.val == 0 && p4.found {
+            true -> step5(s, p4.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step5(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let p5: FindRes = expect_lit(s, pos, "container_width:");
+        transition p5.found {
+            true -> step6(s, p5.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step6(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let v_cw: UintRes = parse_uint(s, skip_ws(s, pos));
+        let p6: FindRes = expect_lit(s, v_cw.next, ",");
+        transition v_cw.ok && v_cw.val == 64 && p6.found {
+            true -> step7(s, p6.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step7(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let p7: FindRes = expect_lit(s, pos, "destination_lsb:");
+        transition p7.found {
+            true -> step8(s, p7.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step8(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let v_dl: UintRes = parse_uint(s, skip_ws(s, pos));
+        let p8: FindRes = expect_lit(s, v_dl.next, ",");
+        transition v_dl.ok && v_dl.val == expected_lsb(idx) && p8.found {
+            true -> step9(s, p8.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step9(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let p9: FindRes = expect_lit(s, pos, "source_lsb:");
+        transition p9.found {
+            true -> step10(s, p9.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step10(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let v_sl: UintRes = parse_uint(s, skip_ws(s, pos));
+        let p10: FindRes = expect_lit(s, v_sl.next, ",");
+        transition v_sl.ok && v_sl.val == 0 && p10.found {
+            true -> step11(s, p10.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step11(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let p11: FindRes = expect_lit(s, pos, "width:");
+        transition p11.found {
+            true -> step12(s, p11.pos, idx),
+            _ -> false
+        }
+    }
+
+    machine step12(s: @[u8], pos: u64, idx: u64) -> bool
+    requires pos <= s.length && idx < 14
+    terminates? {
+        let v_w: UintRes = parse_uint(s, skip_ws(s, pos));
+        let p12: FindRes = expect_lit(s, v_w.next, ",");
+        transition v_w.ok && v_w.val == expected_width(idx) && p12.found {
+            true -> walk_rows(s, p12.pos, idx + 1),
+            _ -> false
+        }
+    }
+}
+
+machine read_file_all(path: @[u8], buf: @mutable [u8; 65536]) -> ReadRes
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, buf),
+        _ -> (ReadRes { ok: false, len: 0 })
+    }
+    machine do_open(p: @[u8], buf: @mutable [u8; 65536]) -> ReadRes
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(p as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> blocks? check_size(p, meta.length, buf),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+    machine check_size(p: @[u8], flen_i: i64, buf: @mutable [u8; 65536]) -> ReadRes
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition flen_i >= 0 && (flen_i as u64) <= FILE_CAP {
+            true -> blocks? open_and_read(p, flen_i as u64, buf),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+    machine open_and_read(p: @[u8], flen: u64, buf: @mutable [u8; 65536]) -> ReadRes
+    requires |byte_obs|::no_nul(p) && flen <= FILE_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let op: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition op {
+            |fs|::OpenResult::Ok { file } -> blocks? read_loop(file, buf, 0, flen),
+            _ -> (ReadRes { ok: false, len: 0 })
+        }
+    }
+    machine read_loop(file: |fs|::File, buf: @mutable [u8; 65536], got: u64, want: u64) -> ReadRes
+    requires want <= FILE_CAP && got <= want
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition got < want {
+            true -> blocks? read_chunk(file, buf, got, want),
+            _ -> blocks? close_ok(file, got)
+        }
+    }
+    machine read_chunk(file: |fs|::File, buf: @mutable [u8; 65536], got: u64, want: u64) -> ReadRes
+    requires want <= FILE_CAP && got < want
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rem: u64 = want - got;
+        let chunk: u64 = match rem > 16384 { true -> 16384, _ -> rem };
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable buf[got..got + chunk], chunk);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> blocks? close_ok(file, got),
+                _ -> match count <= rem {
+                    true -> blocks? read_loop(file, buf, got + count, want),
+                    _ -> blocks? close_fail(file)
+                }
+            },
+            _ -> blocks? close_fail(file)
+        }
+    }
+    machine close_ok(file: |fs|::File, got: u64) -> ReadRes blocks? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        ReadRes { ok: true, len: got }
+    }
+    machine close_fail(file: |fs|::File) -> ReadRes blocks? {
+        let _cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        ReadRes { ok: false, len: 0 }
+    }
+}
+
+machine run_self_tests() -> bool
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+terminates? {
+    let bad_entry: @[u8] = "public data X86PageTableEntry { present: bool; }";
+    let bad_pol: @[u8] = "entry_count: 14 size_fixed: 8 size_is_dynamic: false align: 8";
+    transition !verify_entry_schema(bad_entry) && !verify_policy(bad_pol) {
+        true -> ok(),
+        _ -> bad()
+    }
+    machine ok() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("PASS: x86-page-table check-schema self-tests");
+        true
+    }
+    machine bad() -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("FAIL: x86-page-table check-schema self-tests");
+        false
+    }
+}
+
+machine has_self_test_flag() -> bool
+reaches |proc_auth|::ProcessArguments
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    find_substr(@raw[0..n], 0, "--self-test").found
+}
+
+public machine main()
+blocks?
+terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |proc_exit|::ProcessExit
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let st_mode: bool = has_self_test_flag();
+    let ok: bool = match st_mode {
+        true -> run_self_tests(),
+        _ -> blocks? check_repo_files()
+    };
+    let code: i32 = match ok { true -> 0, _ -> 1 };
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine check_repo_files() -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable buf: FileBuf;
+        let r1: ReadRes = blocks? read_file_all("/source/platform/drivers/facts/x86_page_table_entry.omg", @mutable buf.bytes);
+        let ok1: bool = match r1.ok && r1.len <= FILE_CAP {
+            true -> verify_entry_schema(@buf.bytes[0..r1.len]),
+            _ -> false
+        };
+        let r2: ReadRes = blocks? read_file_all("/source/platform/drivers/facts/x86_page_table_layout.omg", @mutable buf.bytes);
+        let ok2: bool = match r2.ok && r2.len <= FILE_CAP {
+            true -> verify_policy(@buf.bytes[0..r2.len]),
+            _ -> false
+        };
+        transition ok1 && ok2 {
+            true -> pass(),
+            _ -> fail(ok1, ok2)
+        }
+    }
+
+    machine pass() -> bool reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("Canonical 14-field schema and all 64 requested bit positions agree.");
+        true
+    }
+
+    machine fail(ok1: bool, ok2: bool) -> bool reaches |proc_auth|::StandardError {
+        match !ok1 {
+            true -> |stderr|::ErrorConsole::write_line("FAIL: X86PageTableEntry schema mismatch"),
+            _ -> {}
+        };
+        match !ok2 {
+            true -> |stderr|::ErrorConsole::write_line("FAIL: X86PageTableEntryPolicy bit layout mismatch"),
+            _ -> {}
+        };
+        false
+    }
+}

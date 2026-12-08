@@ -202,7 +202,7 @@ foundation         -> no implementation packages
 - Omega's boot-to-core extent-provider edge is a boot wiring dependency, not
   license for userspace to import core.
 
-Run `python tools/source-layout/check.py` to check source roots, boot profiles,
+Run `omega run --psi-work-budget 100000000 tools/source-layout/build.omg -- --root /` to check source roots, boot profiles,
 Omega package paths, and Rust workspace edges. Passing it checks dependencies,
 not runtime isolation or capability safety.
 
