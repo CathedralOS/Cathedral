@@ -1,0 +1,787 @@
+// CLI entrypoint for `tools/boot-harness-rs/elf-limits`.
+//
+// Usage:
+//   elf-limits --self-test
+//   elf-limits [--geometry <address_space.rs>] <elf-path>
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+use elf_limits.omg as el;
+
+const GEOM_CAP: u64 = 65536;
+const CHUNK_CAP: u64 = 16384;
+const OUT_CAP: u64 = 4096;
+const MAX_ARGS: u64 = 8;
+const MAX_ARG_LEN: u64 = 512;
+
+data GeomBuf {
+    bytes: [u8; 65536];
+    len: u64;
+    overflow: bool;
+}
+
+data ChunkBuf {
+    bytes: [u8; 16384];
+}
+
+data OutBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+data Token [copy] {
+    bytes: [u8; 512];
+    len: u64;
+}
+
+data Argv {
+    items: [Token; 8];
+    count: u64;
+}
+
+machine out_push_byte(out: @mutable OutBuf, b: u8)
+reaches none {
+    let n: u64 = out.len;
+    transition n < OUT_CAP {
+        true -> store(out, n, b),
+        false -> {}
+    }
+    machine store(out: @mutable OutBuf, n: u64, b: u8)
+    requires n < OUT_CAP {
+        out.bytes[n] = b;
+        out.len = n + 1;
+    }
+}
+
+machine out_push_bytes(out: @mutable OutBuf, s: @[u8])
+reaches none
+terminates? {
+    loop(out, s, 0);
+    machine loop(out: @mutable OutBuf, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(out, s, i),
+            false -> {}
+        }
+    }
+    machine step(out: @mutable OutBuf, s: @[u8], i: u64)
+    requires i < s.length
+    terminates? {
+        out_push_byte(out, s[i]);
+        loop(out, s, i + 1);
+    }
+}
+
+machine out_push_u64(out: @mutable OutBuf, v: u64)
+reaches none
+terminates? {
+    mutable tmp: [u8; 24];
+    let n: u64 = fmt(v, @mutable tmp, 0);
+    emit_rev(out, @tmp[..], n);
+
+    machine fmt(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates? {
+        transition cur == 0 && idx > 0 {
+            true -> idx,
+            false -> put(cur, tmp, idx)
+        }
+    }
+
+    machine put(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates? {
+        transition idx < 24 {
+            true -> store(cur, tmp, idx),
+            false -> idx
+        }
+    }
+
+    machine store(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx < 24
+    ensures result <= 24
+    terminates? {
+        tmp[idx] = (48 + (cur % 10)) as u8;
+        fmt(cur / 10, tmp, idx + 1)
+    }
+
+    machine emit_rev(out: @mutable OutBuf, tmp: @[u8], n: u64)
+    requires n <= tmp.length
+    terminates? {
+        transition n > 0 {
+            true -> one(out, tmp, n - 1),
+            false -> {}
+        }
+    }
+
+    machine one(out: @mutable OutBuf, tmp: @[u8], idx: u64)
+    requires idx < tmp.length
+    terminates? {
+        out_push_byte(out, tmp[idx]);
+        emit_rev(out, tmp, idx);
+    }
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            false -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+machine write_stdout(data: @[u8])
+reaches |proc_auth|::StandardOutput {
+    |console|::Console::write(data);
+}
+
+machine write_stderr(data: @[u8])
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write(data);
+}
+
+machine tokenize_argv(raw: @[u8], out: @mutable Argv)
+reaches none
+terminates? {
+    out.count = 0;
+    skip_ws(raw, 0, out);
+
+    machine is_ws(c: u8) -> bool {
+        c == 32 || c == 9 || c == 10 || c == 13 || c == 0
+    }
+
+    machine skip_ws(raw: @[u8], pos: u64, out: @mutable Argv)
+    requires pos <= raw.length
+    terminates? {
+        transition pos < raw.length {
+            true -> chk_ws(raw, pos, out),
+            false -> {}
+        }
+    }
+
+    machine chk_ws(raw: @[u8], pos: u64, out: @mutable Argv)
+    requires pos < raw.length
+    terminates? {
+        transition is_ws(raw[pos]) {
+            true -> skip_ws(raw, pos + 1, out),
+            false -> start_tok(raw, pos, out)
+        }
+    }
+
+    machine start_tok(raw: @[u8], pos: u64, out: @mutable Argv)
+    requires pos < raw.length
+    terminates? {
+        let slot: u64 = out.count;
+        transition slot < MAX_ARGS {
+            true -> read_tok(raw, pos, slot, false, 0, out),
+            false -> {}
+        }
+    }
+
+    machine read_tok(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, out: @mutable Argv)
+    requires pos <= raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        transition pos < raw.length {
+            true -> step_tok(raw, pos, slot, in_q, tlen, out),
+            false -> finish_tok(raw, pos, slot, tlen, out)
+        }
+    }
+
+    machine step_tok(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, out: @mutable Argv)
+    requires pos < raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        let c: u8 = raw[pos];
+        transition {
+            !in_q && is_ws(c) -> finish_tok(raw, pos, slot, tlen, out),
+            c == 34 -> read_tok(raw, pos + 1, slot, !in_q, tlen, out),
+            _ -> put_ch(raw, pos, slot, in_q, tlen, c, out)
+        }
+    }
+
+    machine put_ch(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, c: u8, out: @mutable Argv)
+    requires pos < raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        transition tlen < MAX_ARG_LEN {
+            true -> store_ch(raw, pos, slot, in_q, tlen, c, out),
+            false -> read_tok(raw, pos + 1, slot, in_q, tlen, out)
+        }
+    }
+
+    machine store_ch(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, c: u8, out: @mutable Argv)
+    requires pos < raw.length && slot < MAX_ARGS && tlen < MAX_ARG_LEN
+    terminates? {
+        out.items[slot].bytes[tlen] = c;
+        read_tok(raw, pos + 1, slot, in_q, tlen + 1, out);
+    }
+
+    machine finish_tok(raw: @[u8], pos: u64, slot: u64, tlen: u64, out: @mutable Argv)
+    requires pos <= raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
+    terminates? {
+        out.items[slot].len = tlen;
+        out.count = slot + 1;
+        skip_ws(raw, pos, out);
+    }
+}
+
+machine read_geom_file(path: @[u8], dst: @mutable GeomBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    dst.len = 0;
+    dst.overflow = false;
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, dst),
+        false -> false
+    }
+
+    machine open_it(p: @[u8], dst: @mutable GeomBuf) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_all(file, dst),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine read_all(file: |fs|::File, dst: @mutable GeomBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let ok: bool = blocks? loop(file, dst);
+        _ = blocks? |fs|::Filesystem::close(file);
+        ok && !dst.overflow
+    }
+
+    machine loop(file: |fs|::File, dst: @mutable GeomBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let cur: u64 = dst.len;
+        transition cur < GEOM_CAP {
+            true -> blocks? chunk(file, dst, cur),
+            false -> blocks? check_eof(file)
+        }
+    }
+
+    machine chunk(file: |fs|::File, dst: @mutable GeomBuf, cur: u64) -> bool
+    requires cur < GEOM_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let rem: u64 = GEOM_CAP - cur;
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable dst.bytes[cur..GEOM_CAP], rem);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? after(file, dst, cur, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+
+    machine after(file: |fs|::File, dst: @mutable GeomBuf, cur: u64, count: u64) -> bool
+    requires cur < GEOM_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count == 0 {
+            true -> true,
+            false -> blocks? adv(file, dst, cur, count)
+        }
+    }
+
+    machine adv(file: |fs|::File, dst: @mutable GeomBuf, cur: u64, count: u64) -> bool
+    requires cur < GEOM_CAP && count > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count <= GEOM_CAP - cur {
+            true -> blocks? cont(file, dst, cur + count),
+            false -> false
+        }
+    }
+
+    machine cont(file: |fs|::File, dst: @mutable GeomBuf, nl: u64) -> bool
+    requires nl <= GEOM_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        dst.len = nl;
+        blocks? loop(file, dst)
+    }
+
+    machine check_eof(file: |fs|::File) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable probe: [u8; 1];
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable probe[0..1], 1);
+        transition res {
+            |fs|::IoResult::Ok { count } -> (count == 0),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+}
+
+data StreamFileResult [copy] {
+    opened: bool;
+    pages_res: |el|::PagesResult;
+}
+
+machine stream_elf_file(path: @[u8]) -> StreamFileResult
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path),
+        false -> (StreamFileResult { opened: false, pages_res: |el|::PagesResult { err: |el|::ELF_ERR_NOT_ELF64, pages: 0 } })
+    }
+
+    machine open_it(p: @[u8]) -> StreamFileResult
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_loop(file),
+            |fs|::OpenResult::Error { .. } -> (StreamFileResult { opened: false, pages_res: |el|::PagesResult { err: |el|::ELF_ERR_NOT_ELF64, pages: 0 } })
+        }
+    }
+
+    machine read_loop(file: |fs|::File) -> StreamFileResult
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable st: |el|::ElfStream = |el|::stream_init();
+        mutable buf: ChunkBuf;
+        let ok: bool = blocks? pump(file, @mutable st, @mutable buf);
+        _ = blocks? |fs|::Filesystem::close(file);
+        transition ok {
+            true -> (StreamFileResult { opened: true, pages_res: |el|::stream_finish(@st) }),
+            false -> (StreamFileResult { opened: false, pages_res: |el|::PagesResult { err: |el|::ELF_ERR_NOT_ELF64, pages: 0 } })
+        }
+    }
+
+    machine pump(file: |fs|::File, st: @mutable |el|::ElfStream, buf: @mutable ChunkBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable buf.bytes[0..CHUNK_CAP], CHUNK_CAP);
+        transition res {
+            |fs|::IoResult::Ok { count } -> blocks? after(file, st, buf, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+
+    machine after(file: |fs|::File, st: @mutable |el|::ElfStream, buf: @mutable ChunkBuf, count: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition {
+            count == 0 -> true,
+            count <= CHUNK_CAP -> blocks? feed_and_cont(file, st, buf, count),
+            _ -> false
+        }
+    }
+
+    machine feed_and_cont(file: |fs|::File, st: @mutable |el|::ElfStream, buf: @mutable ChunkBuf, count: u64) -> bool
+    requires count > 0 && count <= CHUNK_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        |el|::stream_feed(st, @buf.bytes[0..count]);
+        blocks? pump(file, st, buf)
+    }
+}
+
+machine basename_start(path: @[u8]) -> u64
+reaches none
+ensures result <= path.length
+terminates? {
+    walk(path, path.length)
+    machine walk(p: @[u8], i: u64) -> u64
+    requires i <= p.length
+    ensures result <= p.length
+    terminates? {
+        transition i > 0 {
+            true -> chk(p, i - 1),
+            false -> 0
+        }
+    }
+    machine chk(p: @[u8], prev: u64) -> u64
+    requires prev < p.length
+    ensures result <= p.length
+    terminates? {
+        let c: u8 = p[prev];
+        transition c == 47 || c == 92 {
+            true -> (prev + 1),
+            false -> walk(p, prev)
+        }
+    }
+}
+
+machine parse_err_text(code: u64) -> @[u8]
+reaches none {
+    transition code {
+        1 -> "expected a little-endian ELF64 image",
+        2 -> "invalid ELF program-header table",
+        3 -> "ELF has no loadable segments",
+        _ -> "ELF page count overflowed u64"
+    }
+}
+
+machine run_check(elf_path: @[u8], geom_path: @[u8]) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let sres: StreamFileResult = blocks? stream_elf_file(elf_path);
+    transition !sres.opened {
+        true -> fail_open(elf_path),
+        false -> blocks? check_parsed(elf_path, geom_path, sres.pages_res)
+    }
+
+    machine fail_open(p: @[u8]) -> i32
+    reaches |proc_auth|::StandardError
+    terminates? {
+        mutable out: OutBuf;
+        out_push_bytes(@mutable out, p);
+        out_push_bytes(@mutable out, ": failed to read ELF file\n");
+        let n: u64 = out.len;
+        transition n <= OUT_CAP {
+            true -> emit_err(@out.bytes[0..n]),
+            false -> 1
+        }
+    }
+
+    machine check_parsed(elf_path: @[u8], geom_path: @[u8], pr: |el|::PagesResult) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition pr.err == |el|::ELF_OK {
+            true -> blocks? read_limit(elf_path, geom_path, pr.pages),
+            false -> fail_parse(elf_path, pr.err)
+        }
+    }
+
+    machine fail_parse(p: @[u8], code: u64) -> i32
+    reaches |proc_auth|::StandardError
+    terminates? {
+        mutable out: OutBuf;
+        out_push_bytes(@mutable out, p);
+        out_push_bytes(@mutable out, ": ");
+        out_push_bytes(@mutable out, parse_err_text(code));
+        out_push_byte(@mutable out, 10);
+        let n: u64 = out.len;
+        transition n <= OUT_CAP {
+            true -> emit_err(@out.bytes[0..n]),
+            false -> 1
+        }
+    }
+
+    machine read_limit(elf_path: @[u8], geom_path: @[u8], pages: u64) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable geom: GeomBuf;
+        let ok: bool = blocks? read_geom_file(geom_path, @mutable geom);
+        let glen: u64 = geom.len;
+        transition ok && glen <= GEOM_CAP {
+            true -> check_limit(elf_path, geom_path, pages, |el|::parse_max_image_pages(@geom.bytes[0..glen])),
+            false -> fail_geom(geom_path)
+        }
+    }
+
+    machine fail_geom(gp: @[u8]) -> i32
+    reaches |proc_auth|::StandardError
+    terminates? {
+        mutable out: OutBuf;
+        out_push_bytes(@mutable out, "Cannot read kernel image-page limit from ");
+        out_push_bytes(@mutable out, gp);
+        out_push_byte(@mutable out, 10);
+        let n: u64 = out.len;
+        transition n <= OUT_CAP {
+            true -> emit_err(@out.bytes[0..n]),
+            false -> 1
+        }
+    }
+
+    machine check_limit(elf_path: @[u8], geom_path: @[u8], pages: u64, lr: |el|::LimitResult) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition !lr.ok {
+            true -> fail_geom(geom_path),
+            false -> compare_limit(elf_path, pages, lr.limit)
+        }
+    }
+
+    machine compare_limit(elf_path: @[u8], pages: u64, limit: u64) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition pages > limit {
+            true -> fail_over(elf_path, pages, limit),
+            false -> succeed(elf_path, pages, limit)
+        }
+    }
+
+    machine fail_over(elf_path: @[u8], pages: u64, limit: u64) -> i32
+    reaches |proc_auth|::StandardError
+    terminates? {
+        mutable out: OutBuf;
+        out_push_bytes(@mutable out, elf_path);
+        out_push_bytes(@mutable out, ": image needs ");
+        out_push_u64(@mutable out, pages);
+        out_push_bytes(@mutable out, " load pages, kernel limit is ");
+        out_push_u64(@mutable out, limit);
+        out_push_bytes(@mutable out, "; reduce the image before boot (PT_LOAD includes BSS)\n");
+        let n: u64 = out.len;
+        transition n <= OUT_CAP {
+            true -> emit_err(@out.bytes[0..n]),
+            false -> 1
+        }
+    }
+
+    machine succeed(elf_path: @[u8], pages: u64, limit: u64) -> i32
+    requires pages <= limit
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        let base_off: u64 = basename_start(elf_path);
+        mutable out: OutBuf;
+        out_push_bytes(@mutable out, "image ");
+        out_push_bytes(@mutable out, @elf_path[base_off..elf_path.length]);
+        out_push_bytes(@mutable out, ": ");
+        out_push_u64(@mutable out, pages);
+        out_push_byte(@mutable out, 47);
+        out_push_u64(@mutable out, limit);
+        out_push_bytes(@mutable out, " load pages (");
+        out_push_u64(@mutable out, limit - pages);
+        out_push_bytes(@mutable out, " free)\n");
+        let n: u64 = out.len;
+        transition n <= OUT_CAP {
+            true -> emit_ok(@out.bytes[0..n]),
+            false -> 0
+        }
+    }
+
+    machine emit_ok(s: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput {
+        write_stdout(s);
+        0
+    }
+
+    machine emit_err(s: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        write_stderr(s);
+        1
+    }
+}
+
+machine run_cli(argv: @Argv) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let default_geom: @[u8] = "source-rs/kernel/core/user_tasks/address_space/address_space.rs";
+    transition {
+        argv.count == 2 -> blocks? one_arg(argv.items[1], default_geom),
+        argv.count == 4 -> blocks? three_args(argv.items[1], argv.items[2], argv.items[3]),
+        _ -> usage()
+    }
+
+    machine one_arg(tok: Token, default_geom: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let n: u64 = tok.len;
+        transition n <= MAX_ARG_LEN {
+            true -> blocks? dispatch_one(@tok.bytes[0..n], default_geom),
+            false -> usage()
+        }
+    }
+
+    machine dispatch_one(arg: @[u8], default_geom: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition slice_eq(arg, "--self-test") {
+            true -> do_self_test(),
+            false -> blocks? run_check(arg, default_geom)
+        }
+    }
+
+    machine three_args(t1: Token, t2: Token, t3: Token) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let n1: u64 = t1.len;
+        let n2: u64 = t2.len;
+        let n3: u64 = t3.len;
+        transition n1 <= MAX_ARG_LEN && n2 <= MAX_ARG_LEN && n3 <= MAX_ARG_LEN {
+            true -> blocks? dispatch_three(@t1.bytes[0..n1], @t2.bytes[0..n2], @t3.bytes[0..n3]),
+            false -> usage()
+        }
+    }
+
+    machine dispatch_three(a1: @[u8], a2: @[u8], a3: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition {
+            slice_eq(a1, "--geometry") -> blocks? run_check(a3, a2),
+            slice_eq(a2, "--geometry") -> blocks? run_check(a1, a3),
+            _ -> usage()
+        }
+    }
+
+    machine do_self_test() -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition |el|::self_test() {
+            true -> ok_st(),
+            false -> bad_st()
+        }
+    }
+
+    machine ok_st() -> i32
+    reaches |proc_auth|::StandardOutput {
+        write_stdout("self-test ok\n");
+        0
+    }
+
+    machine bad_st() -> i32
+    reaches |proc_auth|::StandardError {
+        write_stderr("self-test failed\n");
+        1
+    }
+
+    machine usage() -> i32
+    reaches |proc_auth|::StandardError {
+        write_stderr("usage: elf-limits [--self-test | [--geometry <address_space.rs>] <elf-path>]\n");
+        2
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    let code: i32 = blocks? dispatch(@raw[..], n);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(raw: @[u8], n: u64) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition n <= raw.length {
+            true -> blocks? parse_and_run(@raw[0..n]),
+            false -> 2
+        }
+    }
+
+    machine parse_and_run(line: @[u8]) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable argv: Argv;
+        tokenize_argv(line, @mutable argv);
+        blocks? run_cli(@argv)
+    }
+}

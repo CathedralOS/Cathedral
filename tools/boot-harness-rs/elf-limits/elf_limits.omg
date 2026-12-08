@@ -1,0 +1,652 @@
+// Streaming ELF64 PT_LOAD page counter and MAX_IMAGE_PAGES source parser.
+// Replaces the pure logic and unit tests from `tools/boot-harness-rs/elf_limits.py`
+// and `tools/boot-harness-rs/elf_limits_test.py`.
+
+public const PAGE_BYTES: u64 = 4096;
+public const ELF_OK: u64 = 0;
+public const ELF_ERR_NOT_ELF64: u64 = 1;
+public const ELF_ERR_BAD_PHDRS: u64 = 2;
+public const ELF_ERR_NO_LOADS: u64 = 3;
+public const ELF_ERR_OVERFLOW: u64 = 4;
+
+const U64_MAX: u64 = 18446744073709551615;
+const MAX_DIV_10: u64 = 1844674407370955161;
+
+public data LimitResult [copy] {
+    ok: bool;
+    limit: u64;
+}
+
+public data PagesResult [copy] {
+    err: u64;
+    pages: u64;
+}
+
+public data ElfStream [copy] {
+    hdr: [u8; 64];
+    hdr_len: u64;
+    header_parsed: bool;
+    failed: bool;
+    err_code: u64;
+    phoff: u64;
+    phnum: u64;
+    table_end: u64;
+    phdr: [u8; 56];
+    phdr_fill: u64;
+    phdrs_seen: u64;
+    loads: u64;
+    pages: u64;
+    file_len: u64;
+}
+
+public machine read_u16_le(buf: @[u8], off: u64) -> u64
+reaches none
+requires off <= 65536 && off + 2 <= buf.length
+ensures result <= 65535 {
+    (buf[off] as u64) + (buf[off + 1] as u64) * 256
+}
+
+public machine read_u32_le(buf: @[u8], off: u64) -> u32
+reaches none
+requires off <= 65536 && off + 4 <= buf.length {
+    (buf[off] as u32)
+        | ((buf[off + 1] as u32) << 8)
+        | ((buf[off + 2] as u32) << 16)
+        | ((buf[off + 3] as u32) << 24)
+}
+
+public machine read_u64_le(buf: @[u8], off: u64) -> u64
+reaches none
+requires off <= 65536 && off + 8 <= buf.length {
+    (buf[off] as u64)
+        | ((buf[off + 1] as u64) << 8)
+        | ((buf[off + 2] as u64) << 16)
+        | ((buf[off + 3] as u64) << 24)
+        | ((buf[off + 4] as u64) << 32)
+        | ((buf[off + 5] as u64) << 40)
+        | ((buf[off + 6] as u64) << 48)
+        | ((buf[off + 7] as u64) << 56)
+}
+
+machine slice_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            false -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+// Parse `^pub const MAX_IMAGE_PAGES: usize = ([0-9_]+);$` from Rust source text.
+public machine parse_max_image_pages(src: @[u8]) -> LimitResult
+reaches none
+terminates? {
+    scan_lines(src, 0)
+
+    machine scan_lines(src: @[u8], pos: u64) -> LimitResult
+    requires pos <= src.length
+    terminates? {
+        transition pos < src.length {
+            true -> next_line(src, pos, find_nl(src, pos)),
+            false -> (LimitResult { ok: false, limit: 0 })
+        }
+    }
+
+    machine find_nl(src: @[u8], i: u64) -> u64
+    requires i <= src.length
+    ensures result <= src.length && result >= i
+    terminates? {
+        transition i < src.length {
+            true -> chk_nl(src, i),
+            false -> i
+        }
+    }
+
+    machine chk_nl(src: @[u8], i: u64) -> u64
+    requires i < src.length
+    ensures result <= src.length && result >= i
+    terminates? {
+        transition src[i] == 10 {
+            true -> i,
+            false -> find_nl(src, i + 1)
+        }
+    }
+
+    machine next_line(src: @[u8], start: u64, nl: u64) -> LimitResult
+    requires start <= nl && nl <= src.length
+    terminates? {
+        let end: u64 = trim_cr(src, start, nl);
+        let parsed: LimitResult = match_decl(@src[start..end]);
+        transition parsed.ok {
+            true -> parsed,
+            false -> advance(src, nl)
+        }
+    }
+
+    machine advance(src: @[u8], nl: u64) -> LimitResult
+    requires nl <= src.length
+    terminates? {
+        transition nl < src.length {
+            true -> scan_lines(src, nl + 1),
+            false -> (LimitResult { ok: false, limit: 0 })
+        }
+    }
+
+    machine trim_cr(src: @[u8], start: u64, nl: u64) -> u64
+    requires start <= nl && nl <= src.length
+    ensures result >= start && result <= nl {
+        transition nl > start {
+            true -> chk_cr(src, start, nl - 1),
+            false -> nl
+        }
+    }
+
+    machine chk_cr(src: @[u8], start: u64, last: u64) -> u64
+    requires start <= last && last < src.length
+    ensures result >= start && result <= last + 1 {
+        transition src[last] == 13 {
+            true -> last,
+            false -> (last + 1)
+        }
+    }
+
+    machine match_decl(line: @[u8]) -> LimitResult
+    terminates? {
+        let prefix: @[u8] = "pub const MAX_IMAGE_PAGES: usize = ";
+        // prefix length is 35, plus at least 1 digit + `;` => >= 37
+        transition line.length >= 37 {
+            true -> chk_prefix(line, prefix),
+            false -> (LimitResult { ok: false, limit: 0 })
+        }
+    }
+
+    machine chk_prefix(line: @[u8], prefix: @[u8]) -> LimitResult
+    requires line.length >= 37 && prefix.length == 35
+    terminates? {
+        let last: u64 = line.length - 1;
+        transition slice_eq(@line[0..35], prefix) && line[last] == 59 {
+            true -> parse_digits(@line[35..last], 0, 0, false),
+            false -> (LimitResult { ok: false, limit: 0 })
+        }
+    }
+
+    machine parse_digits(s: @[u8], i: u64, acc: u64, any_digit: bool) -> LimitResult
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step_digit(s, i, acc, any_digit),
+            false -> (LimitResult { ok: any_digit, limit: acc })
+        }
+    }
+
+    machine step_digit(s: @[u8], i: u64, acc: u64, any_digit: bool) -> LimitResult
+    requires i < s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition {
+            c == 95 -> parse_digits(s, i + 1, acc, any_digit),
+            c >= 48 && c <= 57 -> add_digit(s, i, acc, (c - 48) as u64),
+            _ -> (LimitResult { ok: false, limit: 0 })
+        }
+    }
+
+    machine add_digit(s: @[u8], i: u64, acc: u64, d: u64) -> LimitResult
+    requires i < s.length && d <= 9
+    terminates? {
+        transition acc < MAX_DIV_10 || (acc == MAX_DIV_10 && d <= 5) {
+            true -> parse_digits(s, i + 1, acc * 10 + d, true),
+            false -> (LimitResult { ok: false, limit: 0 })
+        }
+    }
+}
+
+public machine stream_init() -> ElfStream
+reaches none {
+    mutable st: ElfStream;
+    st
+}
+
+machine parse_header(st: @mutable ElfStream)
+reaches none {
+    let magic_ok: bool = st.hdr[0] == 127
+        && st.hdr[1] == 69
+        && st.hdr[2] == 76
+        && st.hdr[3] == 70
+        && st.hdr[4] == 2
+        && st.hdr[5] == 1;
+    transition magic_ok {
+        true -> read_fields(st),
+        false -> fail(st, ELF_ERR_NOT_ELF64)
+    }
+
+    machine read_fields(st: @mutable ElfStream) {
+        let phoff: u64 = read_u64_le(@st.hdr[..], 32);
+        let phentsize: u64 = read_u16_le(@st.hdr[..], 54);
+        let phnum: u64 = read_u16_le(@st.hdr[..], 56);
+        let table_bytes: u64 = phnum * 56;
+        transition phentsize == 56 && phnum > 0 && phoff <= U64_MAX - table_bytes {
+            true -> store(st, phoff, phnum, phoff + table_bytes),
+            false -> fail(st, ELF_ERR_BAD_PHDRS)
+        }
+    }
+
+    machine store(st: @mutable ElfStream, phoff: u64, phnum: u64, table_end: u64) {
+        st.phoff = phoff;
+        st.phnum = phnum;
+        st.table_end = table_end;
+        st.header_parsed = true;
+    }
+
+    machine fail(st: @mutable ElfStream, code: u64) {
+        st.failed = true;
+        st.err_code = code;
+    }
+}
+
+machine commit_phdr(st: @mutable ElfStream)
+reaches none {
+    let kind: u32 = read_u32_le(@st.phdr[..], 0);
+    let memsz: u64 = read_u64_le(@st.phdr[..], 40);
+    st.phdr_fill = 0;
+    let seen: u64 = st.phdrs_seen;
+    transition seen < U64_MAX {
+        true -> bump_seen(st, seen + 1, kind, memsz),
+        false -> fail_ovf(st)
+    }
+
+    machine bump_seen(st: @mutable ElfStream, next_seen: u64, kind: u32, memsz: u64) {
+        st.phdrs_seen = next_seen;
+        transition kind == 1 {
+            true -> charge_load(st, memsz),
+            false -> {}
+        }
+    }
+
+    machine charge_load(st: @mutable ElfStream, memsz: u64) {
+        let q: u64 = memsz / PAGE_BYTES;
+        let r: u64 = memsz % PAGE_BYTES;
+        let seg_pages: u64 = add_round(q, r);
+        let cur_loads: u64 = st.loads;
+        let cur_pages: u64 = st.pages;
+        transition cur_loads < U64_MAX && cur_pages <= U64_MAX - seg_pages {
+            true -> store_load(st, cur_loads + 1, cur_pages + seg_pages),
+            false -> fail_ovf(st)
+        }
+    }
+
+    machine add_round(q: u64, r: u64) -> u64
+    requires q <= U64_MAX - 1 {
+        transition r > 0 {
+            true -> (q + 1),
+            false -> q
+        }
+    }
+
+    machine store_load(st: @mutable ElfStream, nl: u64, np: u64) {
+        st.loads = nl;
+        st.pages = np;
+    }
+
+    machine fail_ovf(st: @mutable ElfStream) {
+        st.failed = true;
+        st.err_code = ELF_ERR_OVERFLOW;
+    }
+}
+
+// Feed an arbitrary chunk of an ELF64 file in O(1) for non-header, non-phdr bytes.
+public machine stream_feed(st: @mutable ElfStream, data: @[u8])
+reaches none
+terminates? {
+    let failed: bool = st.failed;
+    let chunk_start: u64 = st.file_len;
+    transition !failed && data.length <= U64_MAX - chunk_start {
+        true -> process(st, data, chunk_start, chunk_start + data.length),
+        false -> mark_ovf_if_needed(st, failed)
+    }
+
+    machine mark_ovf_if_needed(st: @mutable ElfStream, already_failed: bool) {
+        transition already_failed {
+            true -> {},
+            false -> set_ovf(st)
+        }
+    }
+
+    machine set_ovf(st: @mutable ElfStream) {
+        st.failed = true;
+        st.err_code = ELF_ERR_OVERFLOW;
+    }
+
+    machine process(st: @mutable ElfStream, data: @[u8], chunk_start: u64, chunk_end: u64)
+    requires chunk_start <= chunk_end && chunk_end - chunk_start == data.length
+    terminates? {
+        fill_hdr(st, data);
+        let parsed: bool = st.header_parsed;
+        let failed: bool = st.failed;
+        transition !failed && parsed {
+            true -> check_phdr_overlap(st, data, chunk_start, chunk_end),
+            false -> set_len(st, chunk_end)
+        }
+    }
+
+    machine fill_hdr(st: @mutable ElfStream, data: @[u8])
+    terminates? {
+        let cur: u64 = st.hdr_len;
+        transition cur < 64 && data.length > 0 {
+            true -> copy_hdr(st, data, cur, 0),
+            false -> {}
+        }
+    }
+
+    machine copy_hdr(st: @mutable ElfStream, data: @[u8], cur: u64, i: u64)
+    requires cur <= 64 && i <= data.length
+    terminates? {
+        transition cur < 64 && i < data.length {
+            true -> copy_hdr_step(st, data, cur, i),
+            false -> finish_hdr(st, cur)
+        }
+    }
+
+    machine copy_hdr_step(st: @mutable ElfStream, data: @[u8], cur: u64, i: u64)
+    requires cur < 64 && i < data.length
+    terminates? {
+        st.hdr[cur] = data[i];
+        copy_hdr(st, data, cur + 1, i + 1);
+    }
+
+    machine finish_hdr(st: @mutable ElfStream, nl: u64)
+    requires nl <= 64 {
+        st.hdr_len = nl;
+        let already: bool = st.header_parsed;
+        transition nl == 64 && !already {
+            true -> parse_header(st),
+            false -> {}
+        }
+    }
+
+    machine check_phdr_overlap(st: @mutable ElfStream, data: @[u8], chunk_start: u64, chunk_end: u64)
+    requires chunk_start <= chunk_end && chunk_end - chunk_start == data.length
+    terminates? {
+        let phoff: u64 = st.phoff;
+        let tend: u64 = st.table_end;
+        let lo: u64 = max_u64(chunk_start, phoff);
+        let hi: u64 = min_u64(chunk_end, tend);
+        transition lo < hi {
+            true -> feed_phdr_slice(st, data, lo - chunk_start, hi - chunk_start, chunk_end),
+            false -> set_len(st, chunk_end)
+        }
+    }
+
+    machine feed_phdr_slice(st: @mutable ElfStream, data: @[u8], pos: u64, end: u64, chunk_end: u64)
+    requires pos <= end && end <= data.length
+    terminates? {
+        let failed: bool = st.failed;
+        transition !failed && pos < end {
+            true -> feed_phdr_byte(st, data, pos, end, chunk_end),
+            false -> set_len(st, chunk_end)
+        }
+    }
+
+    machine feed_phdr_byte(st: @mutable ElfStream, data: @[u8], pos: u64, end: u64, chunk_end: u64)
+    requires pos < end && end <= data.length
+    terminates? {
+        let fill: u64 = st.phdr_fill;
+        transition fill < 56 {
+            true -> store_phdr_byte(st, data, pos, end, chunk_end, fill),
+            false -> set_len(st, chunk_end)
+        }
+    }
+
+    machine store_phdr_byte(st: @mutable ElfStream, data: @[u8], pos: u64, end: u64, chunk_end: u64, fill: u64)
+    requires pos < end && end <= data.length && fill < 56
+    terminates? {
+        st.phdr[fill] = data[pos];
+        let next_fill: u64 = fill + 1;
+        st.phdr_fill = next_fill;
+        transition next_fill == 56 {
+            true -> commit_and_cont(st, data, pos + 1, end, chunk_end),
+            false -> feed_phdr_slice(st, data, pos + 1, end, chunk_end)
+        }
+    }
+
+    machine commit_and_cont(st: @mutable ElfStream, data: @[u8], pos: u64, end: u64, chunk_end: u64)
+    requires pos <= end && end <= data.length
+    terminates? {
+        commit_phdr(st);
+        feed_phdr_slice(st, data, pos, end, chunk_end);
+    }
+
+    machine set_len(st: @mutable ElfStream, nl: u64) {
+        st.file_len = nl;
+    }
+
+    machine max_u64(a: u64, b: u64) -> u64
+    ensures result >= a && result >= b && (result == a || result == b) {
+        transition a >= b {
+            true -> a,
+            false -> b
+        }
+    }
+
+    machine min_u64(a: u64, b: u64) -> u64
+    ensures result <= a && result <= b && (result == a || result == b) {
+        transition a <= b {
+            true -> a,
+            false -> b
+        }
+    }
+}
+
+public machine stream_finish(st: @ElfStream) -> PagesResult
+reaches none {
+    transition {
+        st.failed -> (PagesResult { err: st.err_code, pages: 0 }),
+        st.hdr_len < 64 || !st.header_parsed -> (PagesResult { err: ELF_ERR_NOT_ELF64, pages: 0 }),
+        st.phdrs_seen != st.phnum || st.table_end > st.file_len -> (PagesResult { err: ELF_ERR_BAD_PHDRS, pages: 0 }),
+        st.loads == 0 -> (PagesResult { err: ELF_ERR_NO_LOADS, pages: 0 }),
+        _ -> (PagesResult { err: ELF_OK, pages: st.pages })
+    }
+}
+
+public machine load_pages_bytes(data: @[u8]) -> PagesResult
+reaches none
+terminates? {
+    mutable st: ElfStream = stream_init();
+    stream_feed(@mutable st, data);
+    stream_finish(@st)
+}
+
+// --- Self-test helpers (ports tools/boot-harness-rs/elf_limits_test.py) ---
+
+data SynthBuf {
+    bytes: [u8; 512];
+    len: u64;
+}
+
+machine write_u16_le(buf: @mutable [u8; 512], off: u64, val: u64)
+reaches none
+requires off <= 510 {
+    buf[off] = (val & 255) as u8;
+    buf[off + 1] = ((val >> 8) & 255) as u8;
+}
+
+machine write_u32_le(buf: @mutable [u8; 512], off: u64, val: u64)
+reaches none
+requires off <= 508 {
+    buf[off] = (val & 255) as u8;
+    buf[off + 1] = ((val >> 8) & 255) as u8;
+    buf[off + 2] = ((val >> 16) & 255) as u8;
+    buf[off + 3] = ((val >> 24) & 255) as u8;
+}
+
+machine write_u64_le(buf: @mutable [u8; 512], off: u64, val: u64)
+reaches none
+requires off <= 504 {
+    buf[off] = (val & 255) as u8;
+    buf[off + 1] = ((val >> 8) & 255) as u8;
+    buf[off + 2] = ((val >> 16) & 255) as u8;
+    buf[off + 3] = ((val >> 24) & 255) as u8;
+    buf[off + 4] = ((val >> 32) & 255) as u8;
+    buf[off + 5] = ((val >> 40) & 255) as u8;
+    buf[off + 6] = ((val >> 48) & 255) as u8;
+    buf[off + 7] = ((val >> 56) & 255) as u8;
+}
+
+machine init_elf_header(out: @mutable SynthBuf, phnum: u64)
+reaches none
+requires phnum <= 8 {
+    out.len = 64 + phnum * 56;
+    out.bytes[0] = 127;
+    out.bytes[1] = 69;
+    out.bytes[2] = 76;
+    out.bytes[3] = 70;
+    out.bytes[4] = 2;
+    out.bytes[5] = 1;
+    write_u64_le(@mutable out.bytes, 32, 64);
+    write_u16_le(@mutable out.bytes, 54, 56);
+    write_u16_le(@mutable out.bytes, 56, phnum);
+}
+
+machine put_phdr(out: @mutable SynthBuf, idx: u64, kind: u64, memsz: u64)
+reaches none
+requires idx < 8 {
+    let base: u64 = 64 + idx * 56;
+    write_u32_le(@mutable out.bytes, base, kind);
+    write_u32_le(@mutable out.bytes, base + 4, 4);
+    write_u64_le(@mutable out.bytes, base + 40, memsz);
+    write_u64_le(@mutable out.bytes, base + 48, 4096);
+}
+
+machine feed_chunked(data: @[u8], step: u64) -> PagesResult
+reaches none
+requires step > 0
+terminates? {
+    mutable st: ElfStream = stream_init();
+    loop(@mutable st, data, 0, step);
+    stream_finish(@st)
+
+    machine loop(st: @mutable ElfStream, data: @[u8], pos: u64, step: u64)
+    requires pos <= data.length && step > 0
+    terminates? {
+        transition pos < data.length {
+            true -> one(st, data, pos, step),
+            false -> {}
+        }
+    }
+
+    machine one(st: @mutable ElfStream, data: @[u8], pos: u64, step: u64)
+    requires pos < data.length && step > 0
+    terminates? {
+        let rem: u64 = data.length - pos;
+        let take: u64 = min_u64(rem, step);
+        stream_feed(st, @data[pos..(pos + take)]);
+        loop(st, data, pos + take, step);
+    }
+
+    machine min_u64(a: u64, b: u64) -> u64
+    ensures result <= a && result <= b {
+        transition a <= b {
+            true -> a,
+            false -> b
+        }
+    }
+}
+
+public machine self_test() -> bool
+reaches none
+terminates? {
+    let ok1: bool = test_separate_rounding_and_bss();
+    let ok2: bool = test_limit_parsing_and_boundary();
+    let ok3: bool = test_bad_or_truncated_headers();
+    ok1 && ok2 && ok3
+
+    // 1. test_separate_rounding_and_bss: [(1, 4097), (1, 1), (4, 999999)] -> 3
+    // Also verify awkward 13-byte chunk streaming produces the identical result.
+    machine test_separate_rounding_and_bss() -> bool
+    terminates? {
+        mutable img: SynthBuf;
+        init_elf_header(@mutable img, 3);
+        put_phdr(@mutable img, 0, 1, 4097);
+        put_phdr(@mutable img, 1, 1, 1);
+        put_phdr(@mutable img, 2, 4, 999999);
+        let len: u64 = img.len;
+        transition len <= 512 {
+            true -> check_res(@img.bytes[0..len]),
+            false -> false
+        }
+    }
+
+    machine check_res(slice: @[u8]) -> bool
+    terminates? {
+        let r1: PagesResult = load_pages_bytes(slice);
+        let r2: PagesResult = feed_chunked(slice, 13);
+        r1.err == ELF_OK && r1.pages == 3 && r2.err == ELF_OK && r2.pages == 3
+    }
+
+    // 2. test_limit_matches_kernel_source_and_rejects_the_extra_page
+    machine test_limit_parsing_and_boundary() -> bool
+    terminates? {
+        let l1: LimitResult = parse_max_image_pages("// comment\npub const MAX_IMAGE_PAGES: usize = 496;\nconst X: usize = 1;\n");
+        let l2: LimitResult = parse_max_image_pages("pub const MAX_IMAGE_PAGES: usize = 1_024;\r\n");
+        let l3: LimitResult = parse_max_image_pages("pub const OTHER: usize = 10;\n");
+        let l4: LimitResult = parse_max_image_pages("pub const MAX_IMAGE_PAGES: usize = ___;\n");
+        let parse_ok: bool = l1.ok && l1.limit == 496 && l2.ok && l2.limit == 1024 && !l3.ok && !l4.ok;
+
+        mutable exact: SynthBuf;
+        init_elf_header(@mutable exact, 2);
+        put_phdr(@mutable exact, 0, 1, 495 * 4096);
+        put_phdr(@mutable exact, 1, 1, 4096);
+        let r_exact: PagesResult = load_pages_bytes(@exact.bytes[0..176]);
+
+        mutable over: SynthBuf;
+        init_elf_header(@mutable over, 2);
+        put_phdr(@mutable over, 0, 1, 495 * 4096);
+        put_phdr(@mutable over, 1, 1, 4097);
+        let r_over: PagesResult = load_pages_bytes(@over.bytes[0..176]);
+
+        parse_ok
+            && r_exact.err == ELF_OK && r_exact.pages == 496
+            && r_over.err == ELF_OK && r_over.pages == 497
+    }
+
+    // 3. test_bad_or_truncated_header_never_reports_success
+    machine test_bad_or_truncated_headers() -> bool
+    terminates? {
+        let r_empty: PagesResult = load_pages_bytes("");
+
+        mutable valid: SynthBuf;
+        init_elf_header(@mutable valid, 1);
+        put_phdr(@mutable valid, 0, 1, 4096);
+        let r_63: PagesResult = load_pages_bytes(@valid.bytes[0..63]);
+        let r_trunc: PagesResult = load_pages_bytes(@valid.bytes[0..119]);
+
+        mutable no_load: SynthBuf;
+        init_elf_header(@mutable no_load, 1);
+        put_phdr(@mutable no_load, 0, 4, 4096);
+        let r_noload: PagesResult = load_pages_bytes(@no_load.bytes[0..120]);
+
+        valid.bytes[5] = 2;
+        let r_be: PagesResult = load_pages_bytes(@valid.bytes[0..120]);
+
+        r_empty.err == ELF_ERR_NOT_ELF64
+            && r_63.err == ELF_ERR_NOT_ELF64
+            && r_trunc.err == ELF_ERR_BAD_PHDRS
+            && r_noload.err == ELF_ERR_NO_LOADS
+            && r_be.err == ELF_ERR_NOT_ELF64
+    }
+}
