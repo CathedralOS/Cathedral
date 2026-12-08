@@ -2,7 +2,6 @@
 """Build and boot the Rust lab; --smoke checks a bounded, real QEMU boot."""
 
 import argparse
-import artifacts
 import json
 import os
 from pathlib import Path
@@ -133,6 +132,40 @@ def validate_resource_budgets(startup):
     if "channels" not in parsed or "cpu" not in parsed:
         raise ValueError(f"unexpected resource-budgets output: {result.stdout!r}")
     return parsed["channels"], parsed["cpu"]
+
+
+def capture_artifact(source, directory):
+    src = Path(source).resolve()
+    out_dir = Path(directory).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [
+            elf_trim._find_compiler(),
+            "run",
+            "--psi-work-budget",
+            "100000000",
+            "--run-directories-readonly",
+            f"{src.parent}::/in",
+            "--run-directories-readwrite",
+            f"{out_dir}::/out",
+            str(REPO / "tools/boot-harness-rs/artifact-capture/build.omg"),
+            "--",
+            f"/in/{src.name}",
+            "/out",
+        ],
+        cwd=REPO,
+        env=_omega_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f"{src}: artifact capture failed")
+    lines = [line for line in result.stdout.splitlines() if line and line != "Psi exit 0"]
+    if not lines:
+        raise RuntimeError(f"unexpected artifact-capture output: {result.stdout!r}")
+    return (out_dir / lines[-1]).resolve()
 # The kernel contract's per-task caps: private pages fund frames; reader pages
 # pin other tasks' objects, and a matrix hub needs several objects' worth.
 PAGE_LIMITS = (("private_pages", 1024), ("shared_pages", 16384))
@@ -511,7 +544,7 @@ def main():
             user_features.append("collection-pressure")
         user_elf = program_build.build(user, args.release, user_features)
         check_elf_limits(user_elf)
-        captured[name] = artifacts.capture(user_elf, BUILD / 'artifacts')
+        captured[name] = capture_artifact(user_elf, BUILD / 'artifacts')
         environment[f'CATHEDRAL_{name.upper()}_ELF'] = str(captured[name])
 
     seeded = []
