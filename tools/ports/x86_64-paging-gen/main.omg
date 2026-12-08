@@ -1,0 +1,299 @@
+// CLI entry point for pure-Omega x86_64 paging fixture generators.
+
+use text_io.omg as tio;
+use page_tables.omg as pt;
+use recursive_cleanup.omg as rc;
+use register_operands.omg as ro;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/stderr.omg as stderr;
+
+data Token [copy] {
+    bytes: [u8; 256];
+    len: u64;
+}
+
+data ArgList {
+    items: [Token; 8];
+    count: u64;
+}
+
+data ParsedCli [copy] {
+    // 0=page-tables, 1=recursive-cleanup, 2=register-operands, 3=all, 4=unset
+    mode: u64;
+    check_only: bool;
+    self_test: bool;
+    ok: bool;
+}
+
+machine tokenize_args(raw: @[u8], n: u64, out: @mutable ArgList)
+requires n <= raw.length
+reaches none
+terminates? {
+    out.count = 0;
+    walk(raw, n, 0, out)
+    machine walk(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i <= n && n <= raw.length
+    terminates? {
+        transition i < n {
+            true -> skip_sp(raw, n, i, out),
+            false -> {}
+        }
+    }
+    machine skip_sp(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i < n && n <= raw.length
+    terminates? {
+        let ch: u8 = raw[i];
+        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            true -> walk(raw, n, i + 1, out),
+            false -> start_tok(raw, n, i, out)
+        }
+    }
+    machine start_tok(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
+    requires i < n && n <= raw.length
+    terminates? {
+        let end: u64 = scan_end(raw, n, i);
+        let idx: u64 = out.count;
+        transition idx < 8 {
+            true -> store_tok(raw, n, i, end, idx, out),
+            false -> {}
+        }
+    }
+    machine scan_end(raw: @[u8], n: u64, i: u64) -> u64
+    requires i <= n && n <= raw.length
+    ensures result >= i && result <= n
+    terminates? {
+        transition i < n {
+            true -> check_delim(raw, n, i),
+            false -> i
+        }
+    }
+    machine check_delim(raw: @[u8], n: u64, i: u64) -> u64
+    requires i < n && n <= raw.length
+    ensures result >= i && result <= n
+    terminates? {
+        let ch: u8 = raw[i];
+        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            true -> i,
+            false -> scan_end(raw, n, i + 1)
+        }
+    }
+    machine store_tok(raw: @[u8], n: u64, s: u64, e: u64, idx: u64, out: @mutable ArgList)
+    requires s <= e && e <= n && n <= raw.length && idx < 8
+    terminates? {
+        mutable tok: Token;
+        tok.len = copy_tok(raw, s, e, 0, @mutable tok);
+        out.items[idx] = tok;
+        out.count = idx + 1;
+        walk(raw, n, e, out)
+    }
+    machine copy_tok(raw: @[u8], pos: u64, e: u64, k: u64, tok: @mutable Token) -> u64
+    requires pos <= e && e <= raw.length && k <= 256
+    ensures result <= 256
+    terminates? {
+        transition pos < e && k < 256 {
+            true -> put_one(raw, pos, e, k, tok),
+            false -> k
+        }
+    }
+    machine put_one(raw: @[u8], pos: u64, e: u64, k: u64, tok: @mutable Token) -> u64
+    requires pos < e && e <= raw.length && k < 256
+    ensures result <= 256
+    terminates? {
+        tok.bytes[k] = raw[pos];
+        copy_tok(raw, pos + 1, e, k + 1, tok)
+    }
+}
+
+machine parse_cli(args: @ArgList) -> ParsedCli reaches none terminates? {
+    let lim: u64 = |tio|::clamp_u64(args.count, 8);
+    step(args, 1, lim, ParsedCli { mode: 4, check_only: false, self_test: false, ok: true })
+    machine step(args: @ArgList, i: u64, lim: u64, cur: ParsedCli) -> ParsedCli
+    requires lim <= 8
+    terminates? {
+        transition i < lim {
+            true -> handle(args, i, lim, cur),
+            false -> cur
+        }
+    }
+    machine handle(args: @ArgList, i: u64, lim: u64, cur: ParsedCli) -> ParsedCli
+    requires i < lim && lim <= 8
+    terminates? {
+        let tok: Token = args.items[i];
+        let tlen: u64 = |tio|::clamp_u64(tok.len, 256);
+        let next: ParsedCli = apply_arg(@tok.bytes[0..tlen], cur);
+        step(args, i + 1, lim, next)
+    }
+    machine apply_arg(s: @[u8], cur: ParsedCli) -> ParsedCli terminates? {
+        transition |tio|::slice_eq(s, "--check") { true -> ParsedCli { mode: cur.mode, check_only: true, self_test: cur.self_test, ok: cur.ok }, false -> a1(s, cur) }
+    }
+    machine a1(s: @[u8], cur: ParsedCli) -> ParsedCli terminates? {
+        transition |tio|::slice_eq(s, "--self-test") { true -> ParsedCli { mode: cur.mode, check_only: cur.check_only, self_test: true, ok: cur.ok }, false -> a2(s, cur) }
+    }
+    machine a2(s: @[u8], cur: ParsedCli) -> ParsedCli terminates? {
+        transition |tio|::slice_eq(s, "page-tables") { true -> ParsedCli { mode: 0, check_only: cur.check_only, self_test: cur.self_test, ok: cur.ok }, false -> a3(s, cur) }
+    }
+    machine a3(s: @[u8], cur: ParsedCli) -> ParsedCli terminates? {
+        transition |tio|::slice_eq(s, "recursive-cleanup") { true -> ParsedCli { mode: 1, check_only: cur.check_only, self_test: cur.self_test, ok: cur.ok }, false -> a4(s, cur) }
+    }
+    machine a4(s: @[u8], cur: ParsedCli) -> ParsedCli terminates? {
+        transition |tio|::slice_eq(s, "register-operands") { true -> ParsedCli { mode: 2, check_only: cur.check_only, self_test: cur.self_test, ok: cur.ok }, false -> a5(s, cur) }
+    }
+    machine a5(s: @[u8], cur: ParsedCli) -> ParsedCli terminates? {
+        transition |tio|::slice_eq(s, "all") {
+            true -> ParsedCli { mode: 3, check_only: cur.check_only, self_test: cur.self_test, ok: cur.ok },
+            false -> ParsedCli { mode: cur.mode, check_only: cur.check_only, self_test: cur.self_test, ok: false }
+        }
+    }
+}
+
+machine dispatch(args: @ArgList) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let cli: ParsedCli = parse_cli(args);
+    transition !cli.ok || (!cli.self_test && cli.mode > 3) {
+        true -> usage(),
+        false -> blocks? run_valid(cli)
+    }
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: cathedral_x86_64_paging_gen (--self-test | page-tables | recursive-cleanup | register-operands | all) [--check]");
+        2
+    }
+    machine run_valid(cli: ParsedCli) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable out_buf: |tio|::TextBuf;
+        mutable aux_buf: |tio|::TextBuf;
+        mutable scratch_buf: |tio|::TextBuf;
+        transition cli.self_test {
+            true -> do_self(@mutable out_buf),
+            false -> blocks? do_mode(cli.mode, cli.check_only, @mutable out_buf, @mutable aux_buf, @mutable scratch_buf)
+        }
+    }
+    machine do_self(out_buf: @mutable |tio|::TextBuf) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let ok: bool = |pt|::self_test() && |rc|::self_test(out_buf) && |ro|::self_test(out_buf);
+        transition ok {
+            true -> ok_self(),
+            false -> fail_self()
+        }
+    }
+    machine ok_self() -> i32 reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("self-test ok");
+        0
+    }
+    machine fail_self() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("self-test failed");
+        1
+    }
+    machine do_mode(mode: u64, check_only: bool, out_buf: @mutable |tio|::TextBuf, aux_buf: @mutable |tio|::TextBuf, scratch_buf: @mutable |tio|::TextBuf) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition mode == 0 {
+            true -> to_rc(blocks? |pt|::run(out_buf, scratch_buf, check_only)),
+            false -> blocks? m1(mode, check_only, out_buf, aux_buf, scratch_buf)
+        }
+    }
+    machine m1(mode: u64, check_only: bool, out_buf: @mutable |tio|::TextBuf, aux_buf: @mutable |tio|::TextBuf, scratch_buf: @mutable |tio|::TextBuf) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition mode == 1 {
+            true -> to_rc(blocks? |rc|::run(out_buf, aux_buf, scratch_buf, check_only)),
+            false -> blocks? m2(mode, check_only, out_buf, aux_buf, scratch_buf)
+        }
+    }
+    machine m2(mode: u64, check_only: bool, out_buf: @mutable |tio|::TextBuf, aux_buf: @mutable |tio|::TextBuf, scratch_buf: @mutable |tio|::TextBuf) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition mode == 2 {
+            true -> to_rc(blocks? |ro|::run(out_buf, aux_buf, scratch_buf, check_only)),
+            false -> blocks? run_all(check_only, out_buf, aux_buf, scratch_buf)
+        }
+    }
+    machine run_all(check_only: bool, out_buf: @mutable |tio|::TextBuf, aux_buf: @mutable |tio|::TextBuf, scratch_buf: @mutable |tio|::TextBuf) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok1: bool = blocks? |pt|::run(out_buf, scratch_buf, check_only);
+        transition ok1 {
+            true -> blocks? run_all_2(check_only, out_buf, aux_buf, scratch_buf),
+            false -> 1
+        }
+    }
+    machine run_all_2(check_only: bool, out_buf: @mutable |tio|::TextBuf, aux_buf: @mutable |tio|::TextBuf, scratch_buf: @mutable |tio|::TextBuf) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok2: bool = blocks? |rc|::run(out_buf, aux_buf, scratch_buf, check_only);
+        transition ok2 {
+            true -> to_rc(blocks? |ro|::run(out_buf, aux_buf, scratch_buf, check_only)),
+            false -> 1
+        }
+    }
+    machine to_rc(ok: bool) -> i32 {
+        transition ok { true -> 0, false -> 1 }
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
+    mutable args: ArgList;
+    tokenize_args(@raw[..], n, @mutable args);
+    let code: i32 = blocks? dispatch(@args);
+    |proc_exit|::ProcessExit::exit_process(code);
+}

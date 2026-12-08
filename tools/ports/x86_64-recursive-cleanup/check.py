@@ -22,7 +22,8 @@ def source_hash():
 def main():
  parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--omega',type=Path,default=Path('/tmp/cathedral-omega-eaa7993/release/omega'));parser.add_argument('--case',action='append');parser.add_argument('--jobs',type=int,default=4);parser.add_argument('--positive-only',action='store_true');parser.add_argument('--host-only',action='store_true');args=parser.parse_args()
  subprocess.run([str(args.omega.resolve()),'run','--psi-work-budget','100000000',str(ROOT/'tools/ports/x86_64-cleanup-gen/build.omg'),'--','recursive-extras','--check'],cwd=ROOT,check=True)
- for script in ['generate.py','generate_reference.py','map_inventory.py']:
+ subprocess.run([str(args.omega.resolve()),'run','--psi-work-budget','100000000',str(ROOT/'tools/ports/x86_64-paging-gen/build.omg'),'--','recursive-cleanup','--check'],cwd=ROOT,check=True)
+ for script in ['generate_reference.py','map_inventory.py']:
   subprocess.run([sys.executable,str(HERE/script),'--check'],cwd=ROOT,check=True)
  subprocess.run([sys.executable,str(ROOT/'tools/ports/inventory.py'),'check',str(ROOT/'source/platform/libraries/x86_64/recursive-cleanup-inventory.json'),'--checkout',str(ROOT/'reference_code/rust-osdev/x86_64')],cwd=ROOT,check=True)
  subprocess.run(['cargo','+nightly-2026-09-04','run','--quiet','--locked','--manifest-path',str(HERE/'Cargo.toml')],cwd=ROOT,check=True)
