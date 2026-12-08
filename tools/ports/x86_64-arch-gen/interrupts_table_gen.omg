@@ -1,0 +1,225 @@
+// Pure-Omega generator and freshness checker replacing
+// `tools/ports/x86_64-interrupts/generate_table_fixture.py`.
+
+use text_io.omg as tio;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/stderr.omg as stderr;
+
+machine clamp_u64(v: u64, lim: u64) -> u64
+ensures result <= v && result <= lim
+reaches none {
+    transition v <= lim { true -> v, false -> lim }
+}
+
+// Replace all occurrences of `old` with `rep` when copying `src` into `dst`.
+machine push_replaced(src: @[u8], old: @[u8], rep: @[u8], dst: @mutable |tio|::TextBuf)
+requires old.length > 0
+reaches none
+terminates? {
+    walk(src, old, rep, 0, dst);
+    machine walk(src: @[u8], old: @[u8], rep: @[u8], pos: u64, dst: @mutable |tio|::TextBuf)
+    requires old.length > 0 && pos <= src.length
+    terminates? {
+        transition pos < src.length {
+            true -> step(src, old, rep, pos, dst),
+            false -> {}
+        }
+    }
+    machine step(src: @[u8], old: @[u8], rep: @[u8], pos: u64, dst: @mutable |tio|::TextBuf)
+    requires old.length > 0 && pos < src.length
+    terminates? {
+        transition old.length <= src.length - pos {
+            true -> try_hit(src, old, rep, pos, dst),
+            false -> emit_byte(src, old, rep, pos, dst)
+        }
+    }
+    machine try_hit(src: @[u8], old: @[u8], rep: @[u8], pos: u64, dst: @mutable |tio|::TextBuf)
+    requires old.length > 0 && pos < src.length && old.length <= src.length - pos
+    terminates? {
+        transition |tio|::slice_eq(@src[pos..pos + old.length], old) {
+            true -> emit_rep(src, old, rep, pos, dst),
+            false -> emit_byte(src, old, rep, pos, dst)
+        }
+    }
+    machine emit_rep(src: @[u8], old: @[u8], rep: @[u8], pos: u64, dst: @mutable |tio|::TextBuf)
+    requires old.length > 0 && pos < src.length && old.length <= src.length - pos
+    terminates? {
+        |tio|::push_slice(dst, rep);
+        walk(src, old, rep, pos + old.length, dst);
+    }
+    machine emit_byte(src: @[u8], old: @[u8], rep: @[u8], pos: u64, dst: @mutable |tio|::TextBuf)
+    requires old.length > 0 && pos < src.length
+    terminates? {
+        |tio|::push_byte(dst, src[pos]);
+        walk(src, old, rep, pos + 1, dst);
+    }
+}
+
+// Check whether `line` (without trailing `\n`) starts with `use ` and equals
+// either `use table_impl.omg;` or any complete `use ...` line in `src`.
+machine is_dup_import(src: @[u8], line: @[u8]) -> bool
+reaches none
+terminates? {
+    transition line.length >= 4 && |tio|::slice_eq(@line[0..4], "use ") {
+        true -> check_alias(src, line),
+        false -> false
+    }
+    machine check_alias(src: @[u8], line: @[u8]) -> bool terminates? {
+        transition |tio|::slice_eq(line, "use table_impl.omg;") {
+            true -> true,
+            false -> scan_lines(src, line, 0)
+        }
+    }
+    machine scan_lines(src: @[u8], line: @[u8], pos: u64) -> bool
+    requires pos <= src.length
+    terminates? {
+        transition pos < src.length {
+            true -> one_line(src, line, pos),
+            false -> false
+        }
+    }
+    machine one_line(src: @[u8], line: @[u8], pos: u64) -> bool
+    requires pos < src.length
+    terminates? {
+        let eol: u64 = find_nl(src, pos);
+        transition |tio|::slice_eq(@src[pos..eol], line) {
+            true -> true,
+            false -> next_l(src, line, eol)
+        }
+    }
+    machine next_l(src: @[u8], line: @[u8], eol: u64) -> bool
+    requires eol <= src.length
+    terminates? {
+        transition eol < src.length {
+            true -> scan_lines(src, line, eol + 1),
+            false -> false
+        }
+    }
+    machine find_nl(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result >= i && result <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> chk_nl(s, i),
+            false -> i
+        }
+    }
+    machine chk_nl(s: @[u8], i: u64) -> u64
+    requires i < s.length
+    ensures result >= i && result <= s.length
+    terminates? {
+        transition s[i] == 10 {
+            true -> i,
+            false -> find_nl(s, i + 1)
+        }
+    }
+}
+
+public machine build_table_impl(
+    prod_src: @[u8],
+    frag_src: @[u8],
+    out: @mutable |tio|::TextBuf
+) -> bool
+reaches none
+terminates? {
+    |tio|::reset(out);
+    push_replaced(prod_src, "use interrupts.omg;", "use {x86_values}/interrupts.omg;", out);
+    let base_len: u64 = clamp_u64(out.len, |tio|::BUF_CAP);
+    |tio|::push_byte(out, 10);
+    append_lines(frag_src, 0, base_len, out);
+    !out.overflow
+
+    machine append_lines(frag: @[u8], pos: u64, base_len: u64, out: @mutable |tio|::TextBuf)
+    requires pos <= frag.length && base_len <= |tio|::BUF_CAP
+    terminates? {
+        transition pos < frag.length {
+            true -> one_frag_line(frag, pos, base_len, out),
+            false -> {}
+        }
+    }
+
+    machine one_frag_line(frag: @[u8], pos: u64, base_len: u64, out: @mutable |tio|::TextBuf)
+    requires pos < frag.length && base_len <= |tio|::BUF_CAP
+    terminates? {
+        let eol: u64 = find_nl(frag, pos);
+        let dup: bool = is_dup_import(@out.bytes[0..base_len], @frag[pos..eol]);
+        let end_with_nl: u64 = match eol < frag.length { true -> eol + 1, false -> eol };
+        match dup {
+            true -> {},
+            false -> push_replaced(@frag[pos..end_with_nl], "|table_impl|::", "", out)
+        };
+        append_lines(frag, end_with_nl, base_len, out);
+    }
+
+    machine find_nl(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result >= i && result <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> chk_nl(s, i),
+            false -> i
+        }
+    }
+
+    machine chk_nl(s: @[u8], i: u64) -> u64
+    requires i < s.length
+    ensures result >= i && result <= s.length
+    terminates? {
+        transition s[i] == 10 {
+            true -> i,
+            false -> find_nl(s, i + 1)
+        }
+    }
+}
+
+public machine run(
+    out: @mutable |tio|::TextBuf,
+    aux: @mutable |tio|::TextBuf,
+    scratch: @mutable |tio|::TextBuf,
+    check_only: bool
+) -> bool
+blocks?
+reaches |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let ok1: bool = blocks? |tio|::read_file_into("source/platform/libraries/x86_64/interrupt_bytes.omg", aux);
+    let ok2: bool = match ok1 {
+        true -> blocks? |tio|::read_file_into("tools/ports/x86_64-interrupts/table_bridge.template.omg", scratch),
+        false -> false
+    };
+    transition ok2 {
+        true -> blocks? emit_and_sync(out, aux, scratch, check_only),
+        false -> fail_read()
+    }
+
+    machine emit_and_sync(
+        out: @mutable |tio|::TextBuf,
+        aux: @|tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let alen: u64 = clamp_u64(aux.len, |tio|::BUF_CAP);
+        let slen: u64 = clamp_u64(scratch.len, |tio|::BUF_CAP);
+        let ok_b: bool = build_table_impl(@aux.bytes[0..alen], @scratch.bytes[0..slen], out);
+        transition ok_b {
+            true -> blocks? |tio|::write_or_check("tools/ports/x86_64-interrupts/table_impl.omg", out, scratch, check_only),
+            false -> fail_read()
+        }
+    }
+
+    machine fail_read() -> bool reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("failed to build x86_64-interrupts/table_impl.omg");
+        false
+    }
+}

@@ -2,7 +2,8 @@
 
 Run `fixtures.py --check`, `evidence.py --check`, `reference.py`,
 `check.py --record tools/ports/acpi/interpreter/byte-comparison/verification.json`,
-`check_const.py` and `verify_record.py` from this directory or use full script paths
+`check_const.py` from this directory (or full script paths from the repository
+root) and `omega run --psi-work-budget 100000000 tools/ports/verify-record/build.omg -- acpi-byte-comparison`
 from the repository root (the record path above is relative to the root).
 
 All 81 actual Omega cases and 81 changed-body controls pass in the pinned checked

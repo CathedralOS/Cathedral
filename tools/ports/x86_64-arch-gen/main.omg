@@ -7,6 +7,7 @@ use recursive_route_main.omg as rr_main;
 use addresses_gen.omg as addr_gen;
 use mapping_plans_gen.omg as mp_gen;
 use pages_gen.omg as pg_gen;
+use interrupts_table_gen.omg as int_tbl;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
@@ -117,7 +118,17 @@ terminates? {
     let ok1: bool = |tio|::replace_unique("a X b", "X", "Y", @mutable b);
     let n: u64 = match b.len <= |tio|::BUF_CAP { true -> b.len, false -> |tio|::BUF_CAP };
     let ok2: bool = ok1 && |tio|::slice_eq(@b.bytes[0u64..n], "a Y b");
-    transition ok2 {
+    let ok3: bool = |int_tbl|::build_table_impl(
+        "use interrupts.omg;\nuse a.omg;\nbody\n",
+        "use a.omg;\nuse table_impl.omg;\nuse b.omg;\n|table_impl|::Foo\n",
+        @mutable b
+    );
+    let n2: u64 = match b.len <= |tio|::BUF_CAP { true -> b.len, false -> |tio|::BUF_CAP };
+    let ok4: bool = ok2 && ok3 && |tio|::slice_eq(
+        @b.bytes[0u64..n2],
+        "use {x86_values}/interrupts.omg;\nuse a.omg;\nbody\n\nuse b.omg;\nFoo\n"
+    );
+    transition ok4 {
         true -> pass(),
         false -> fail()
     }
@@ -226,7 +237,27 @@ terminates? {
     terminates? {
         let ok5: bool = blocks? |mp_gen|::run(out, aux, scratch, check_only);
         transition ok5 {
-            true -> blocks? |pg_gen|::run(out, scratch, check_only),
+            true -> blocks? step6(out, aux, scratch, check_only),
+            false -> false
+        }
+    }
+    machine step6(
+        out: @mutable |tio|::TextBuf,
+        aux: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ok6: bool = blocks? |pg_gen|::run(out, scratch, check_only);
+        transition ok6 {
+            true -> blocks? |int_tbl|::run(out, aux, scratch, check_only),
             false -> false
         }
     }
@@ -374,6 +405,26 @@ terminates? {
     terminates? {
         transition arg_is(args, 1, "pages-gen") {
             true -> to_exit(blocks? |pg_gen|::run(out, scratch, check_only)),
+            false -> blocks? try_itbl(args, out, aux, scratch, check_only)
+        }
+    }
+    machine try_itbl(
+        args: @ArgList,
+        out: @mutable |tio|::TextBuf,
+        aux: @mutable |tio|::TextBuf,
+        scratch: @mutable |tio|::TextBuf,
+        check_only: bool
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition arg_is(args, 1, "interrupts-table-fixture") {
+            true -> to_exit(blocks? |int_tbl|::run(out, aux, scratch, check_only)),
             false -> blocks? try_all(args, out, aux, scratch, check_only)
         }
     }
@@ -401,7 +452,7 @@ terminates? {
         transition ok { true -> 0, false -> 1 }
     }
     machine usage() -> i32 reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: cathedral_x86_64_arch_gen (--self-test | descriptors-fixtures | interrupts-fixtures | recursive-route-main | addresses-gen | mapping-plans-gen | pages-gen | all) [--check]");
+        |stderr|::ErrorConsole::write_line("usage: cathedral_x86_64_arch_gen (--self-test | descriptors-fixtures | interrupts-fixtures | interrupts-table-fixture | recursive-route-main | addresses-gen | mapping-plans-gen | pages-gen | all) [--check]");
         2
     }
 }
