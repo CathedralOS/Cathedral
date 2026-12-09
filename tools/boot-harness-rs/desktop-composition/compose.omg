@@ -1614,6 +1614,532 @@ public machine verify_stock_defaults(s: @[u8]) -> bool reaches none terminates? 
     }
 }
 
+// ---------- Pressure profile transforms (matrix-desktop and session) ----------
+
+data NumRes [copy] {
+    ok: bool;
+    val: u64;
+}
+
+machine parse_u64_exact(s: @[u8], start: u64, end_pos: u64) -> NumRes
+requires start <= end_pos && end_pos <= s.length
+reaches none terminates? {
+    transition start < end_pos {
+        true -> walk(s, start, end_pos, 0),
+        false -> NumRes { ok: false, val: 0 }
+    }
+    machine walk(s: @[u8], i: u64, end_pos: u64, acc: u64) -> NumRes
+    requires i <= end_pos && end_pos <= s.length
+    terminates? {
+        transition i < end_pos {
+            true -> step(s, i, end_pos, acc),
+            false -> NumRes { ok: true, val: acc }
+        }
+    }
+    machine step(s: @[u8], i: u64, end_pos: u64, acc: u64) -> NumRes
+    requires i < end_pos && end_pos <= s.length
+    terminates? {
+        let b: u8 = s[i];
+        transition b >= 48 && b <= 57 && acc <= 1844674407370955160 {
+            true -> walk(s, i + 1, end_pos, acc * 10 + ((b - 48) as u64)),
+            false -> NumRes { ok: false, val: 0 }
+        }
+    }
+}
+
+machine out_u64(out: @mutable OutBuf, val: u64)
+reaches none terminates? {
+    transition val == 0 {
+        true -> out_byte(out, 48),
+        false -> {
+            mutable tmp: [u8; 24];
+            let pos: u64 = fmt(val, @mutable tmp, 24);
+            emit_rev(out, @tmp, pos)
+        }
+    }
+    machine fmt(cur: u64, tmp: @mutable [u8; 24], pos: u64) -> u64
+    requires pos <= 24
+    ensures result <= 24
+    terminates? {
+        transition cur > 0 && pos > 0 {
+            true -> {
+                let np: u64 = pos - 1;
+                tmp[np] = ((cur % 10) + 48) as u8;
+                fmt(cur / 10, tmp, np)
+            },
+            false -> pos
+        }
+    }
+    machine emit_rev(out: @mutable OutBuf, tmp: @[u8; 24], pos: u64)
+    requires pos <= 24
+    terminates? {
+        out_slice(out, @tmp[pos..24]);
+    }
+}
+
+// Rewrite a JSON object, incrementing integer fields `private_pages`,
+// `shared_pages`, and `ipc_channels` by +1. Fails closed if any is missing or non-u64.
+machine rewrite_bump_budget_obj(s: @[u8], o_s: u64, o_e: u64, out: @mutable OutBuf) -> u8
+requires o_s <= o_e && o_e <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(@s[0..o_e], o_s);
+    transition p < o_e {
+        true -> check_open(s, p, o_e, out),
+        false -> 1
+    }
+    machine check_open(s: @[u8], p: u64, o_e: u64, out: @mutable OutBuf) -> u8
+    requires p < o_e && o_e <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> {
+                out_slice(out, "{\n");
+                let q: u64 = skip_ws(@s[0..o_e], p + 1);
+                transition q < o_e {
+                    true -> match s[q] == 125 {
+                        true -> 1,
+                        false -> walk(s, q, o_e, 0, false, false, false, out)
+                    },
+                    false -> 1
+                }
+            },
+            false -> 1
+        }
+    }
+    machine walk(
+        s: @[u8],
+        p: u64,
+        o_e: u64,
+        emitted: u64,
+        saw_priv: bool,
+        saw_sh: bool,
+        saw_ipc: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires p <= o_e && o_e <= s.length
+    terminates? {
+        let k: Span = parse_jstr(@s[0..o_e], p);
+        transition k.ok {
+            true -> {
+                let q: u64 = skip_ws(@s[0..o_e], k.next);
+                transition q < o_e && s[q] == 58 {
+                    true -> {
+                        let v: Span = parse_jval_span(@s[0..o_e], q + 1);
+                        transition v.ok {
+                            true -> emit_field(s, k.start, k.end_pos, v, o_e, emitted, saw_priv, saw_sh, saw_ipc, out),
+                            false -> 1
+                        }
+                    },
+                    false -> 1
+                }
+            },
+            false -> 1
+        }
+    }
+    machine emit_field(
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        v: Span,
+        o_e: u64,
+        emitted: u64,
+        saw_priv: bool,
+        saw_sh: bool,
+        saw_ipc: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires ks <= ke && ke <= o_e && v.start <= v.end_pos && v.end_pos <= o_e && v.next <= o_e && o_e <= s.length
+    terminates? {
+        match emitted > 0 { true -> out_slice(out, ",\n"), false -> {} };
+        out_slice(out, "        \"");
+        out_slice(out, @s[ks..ke]);
+        out_slice(out, "\": ");
+        let is_priv: bool = range_eq(s, ks, ke, "private_pages");
+        let is_sh: bool = range_eq(s, ks, ke, "shared_pages");
+        let is_ipc: bool = range_eq(s, ks, ke, "ipc_channels");
+        let ok_v: bool = match is_priv || is_sh || is_ipc {
+            true -> {
+                let n: NumRes = parse_u64_exact(s, v.start, v.end_pos);
+                match n.ok && n.val < 18446744073709551615 {
+                    true -> { out_u64(out, n.val + 1); true },
+                    false -> false
+                }
+            },
+            false -> {
+                out_slice(out, @s[v.start..v.end_pos]);
+                true
+            }
+        };
+        transition ok_v {
+            true -> after_f(
+                s, v.next, o_e, sat_add_u64(emitted, 1),
+                saw_priv || is_priv, saw_sh || is_sh, saw_ipc || is_ipc, out
+            ),
+            false -> 1
+        }
+    }
+    machine after_f(
+        s: @[u8],
+        p: u64,
+        o_e: u64,
+        emitted: u64,
+        saw_priv: bool,
+        saw_sh: bool,
+        saw_ipc: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires p <= o_e && o_e <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..o_e], p);
+        transition q < o_e {
+            true -> match s[q] == 125 {
+                true -> {
+                    out_slice(out, "\n      }");
+                    match saw_priv && saw_sh && saw_ipc { true -> 0, false -> 1 }
+                },
+                false -> match s[q] == 44 {
+                    true -> walk(s, q + 1, o_e, emitted, saw_priv, saw_sh, saw_ipc, out),
+                    false -> 1
+                }
+            },
+            false -> 1
+        }
+    }
+}
+
+// Rewrite a JSON array, optionally bumping element 0's budget fields, and append `extra_item`.
+machine rewrite_array_append(
+    s: @[u8],
+    a_s: u64,
+    a_e: u64,
+    bump_first: bool,
+    extra_item: @[u8],
+    out: @mutable OutBuf
+) -> u8
+requires a_s <= a_e && a_e <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(@s[0..a_e], a_s);
+    transition p < a_e && s[p] == 91 {
+        true -> {
+            out_slice(out, "[\n");
+            let q: u64 = skip_ws(@s[0..a_e], p + 1);
+            transition q < a_e {
+                true -> match s[q] == 93 {
+                    true -> match bump_first {
+                        true -> 1,
+                        false -> {
+                            out_slice(out, "      ");
+                            out_slice(out, extra_item);
+                            out_slice(out, "\n    ]");
+                            0
+                        }
+                    },
+                    false -> walk(s, q, a_e, 0, bump_first, extra_item, out)
+                },
+                false -> 1
+            }
+        },
+        false -> 1
+    }
+    machine walk(
+        s: @[u8],
+        p: u64,
+        a_e: u64,
+        idx: u64,
+        bump_first: bool,
+        extra_item: @[u8],
+        out: @mutable OutBuf
+    ) -> u8
+    requires p <= a_e && a_e <= s.length
+    terminates? {
+        let el: Span = parse_jval_span(@s[0..a_e], p);
+        transition el.ok {
+            true -> {
+                match idx > 0 { true -> out_slice(out, ",\n"), false -> {} };
+                out_slice(out, "      ");
+                let err: u8 = match bump_first && idx == 0 {
+                    true -> rewrite_bump_budget_obj(s, el.start, el.end_pos, out),
+                    false -> { out_slice(out, @s[el.start..el.end_pos]); 0 }
+                };
+                transition err == 0 {
+                    true -> after_el(s, el.next, a_e, sat_add_u64(idx, 1), bump_first, extra_item, out),
+                    false -> err
+                }
+            },
+            false -> 1
+        }
+    }
+    machine after_el(
+        s: @[u8],
+        p: u64,
+        a_e: u64,
+        cnt: u64,
+        bump_first: bool,
+        extra_item: @[u8],
+        out: @mutable OutBuf
+    ) -> u8
+    requires p <= a_e && a_e <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..a_e], p);
+        transition q < a_e {
+            true -> match s[q] == 93 {
+                true -> {
+                    match cnt > 0 { true -> out_slice(out, ",\n"), false -> {} };
+                    out_slice(out, "      ");
+                    out_slice(out, extra_item);
+                    out_slice(out, "\n    ]");
+                    0
+                },
+                false -> match s[q] == 44 {
+                    true -> walk(s, q + 1, a_e, cnt, bump_first, extra_item, out),
+                    false -> 1
+                }
+            },
+            false -> 1
+        }
+    }
+}
+
+machine transform_pressure_startup(mode: u8, s: @[u8], st_s: u64, st_e: u64, out: @mutable OutBuf) -> u8
+requires st_s <= st_e && st_e <= s.length
+reaches none terminates? {
+    let p: u64 = skip_ws(@s[0..st_e], st_s);
+    transition p < st_e && s[p] == 123 {
+        true -> {
+            out_slice(out, "{\n");
+            let q: u64 = skip_ws(@s[0..st_e], p + 1);
+            transition q < st_e && s[q] != 125 {
+                true -> walk(mode, s, q, st_e, 0, false, false, false, false, false, out),
+                false -> 1
+            }
+        },
+        false -> 1
+    }
+    machine walk(
+        mode: u8,
+        s: @[u8],
+        p: u64,
+        st_e: u64,
+        emitted: u64,
+        saw_dt: bool,
+        saw_exec: bool,
+        saw_init: bool,
+        saw_l: bool,
+        saw_links: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires p <= st_e && st_e <= s.length
+    terminates? {
+        let k: Span = parse_jstr(@s[0..st_e], p);
+        transition k.ok {
+            true -> {
+                let q: u64 = skip_ws(@s[0..st_e], k.next);
+                transition q < st_e && s[q] == 58 {
+                    true -> {
+                        let v: Span = parse_jval_span(@s[0..st_e], q + 1);
+                        transition v.ok {
+                            true -> emit_field(mode, s, k.start, k.end_pos, v, st_e, emitted, saw_dt, saw_exec, saw_init, saw_l, saw_links, out),
+                            false -> 1
+                        }
+                    },
+                    false -> 1
+                }
+            },
+            false -> 1
+        }
+    }
+    machine emit_field(
+        mode: u8,
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        v: Span,
+        st_e: u64,
+        emitted: u64,
+        saw_dt: bool,
+        saw_exec: bool,
+        saw_init: bool,
+        saw_l: bool,
+        saw_links: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires ks <= ke && ke <= st_e && v.start <= v.end_pos && v.end_pos <= st_e && v.next <= st_e && st_e <= s.length
+    terminates? {
+        match emitted > 0 { true -> out_slice(out, ",\n"), false -> {} };
+        out_slice(out, "    \"");
+        out_slice(out, @s[ks..ke]);
+        out_slice(out, "\": ");
+        let is_dt: bool = mode == 0 && range_eq(s, ks, ke, "dynamic_tasks");
+        let is_exec: bool = mode == 0 && range_eq(s, ks, ke, "executables");
+        let is_init: bool = mode == 1 && range_eq(s, ks, ke, "initial");
+        let is_l: bool = mode == 1 && range_eq(s, ks, ke, "launches");
+        let is_links: bool = mode == 1 && range_eq(s, ks, ke, "links");
+        let err: u8 = match is_dt {
+            true -> { out_slice(out, "4"); 0 },
+            false -> match is_exec {
+                true -> rewrite_array_append(
+                    s, v.start, v.end_pos, false,
+                    "{\"package\": \"cathedral-desktop\", \"entry\": \"distribution/desktop/lab/spinner/native/main.omg\", \"target\": \"x86_64-unknown-none\", \"argument\": 3}",
+                    out
+                ),
+                false -> match is_init {
+                    true -> rewrite_bump_budget_obj(s, v.start, v.end_pos, out),
+                    false -> match is_l {
+                        true -> rewrite_array_append(
+                            s, v.start, v.end_pos, true,
+                            "{\"package\": \"cathedral-compositor-lab\", \"entry\": \"distribution/lab/compositor/native/main.omg\", \"target\": \"x86_64-unknown-none\", \"clock\": true, \"argument\": 4, \"private_pages\": 514, \"shared_pages\": 2, \"ipc_channels\": 2}",
+                            out
+                        ),
+                        false -> match is_links {
+                            true -> rewrite_array_append(s, v.start, v.end_pos, false, "[6, 1]", out),
+                            false -> { out_slice(out, @s[v.start..v.end_pos]); 0 }
+                        }
+                    }
+                }
+            }
+        };
+        transition err == 0 {
+            true -> after_f(
+                mode, s, v.next, st_e, sat_add_u64(emitted, 1),
+                saw_dt || is_dt, saw_exec || is_exec,
+                saw_init || is_init, saw_l || is_l, saw_links || is_links,
+                out
+            ),
+            false -> err
+        }
+    }
+    machine after_f(
+        mode: u8,
+        s: @[u8],
+        p: u64,
+        st_e: u64,
+        emitted: u64,
+        saw_dt: bool,
+        saw_exec: bool,
+        saw_init: bool,
+        saw_l: bool,
+        saw_links: bool,
+        out: @mutable OutBuf
+    ) -> u8
+    requires p <= st_e && st_e <= s.length
+    terminates? {
+        let q: u64 = skip_ws(@s[0..st_e], p);
+        transition q < st_e {
+            true -> match s[q] == 125 {
+                true -> {
+                    match mode == 0 && !saw_dt {
+                        true -> {
+                            match emitted > 0 { true -> out_slice(out, ",\n"), false -> {} };
+                            out_slice(out, "    \"dynamic_tasks\": 4");
+                        },
+                        false -> {}
+                    };
+                    out_slice(out, "\n  }");
+                    let ok_req: bool = match mode == 0 {
+                        true -> saw_exec,
+                        false -> saw_init && saw_l && saw_links
+                    };
+                    match ok_req { true -> 0, false -> 1 }
+                },
+                false -> match s[q] == 44 {
+                    true -> walk(mode, s, q + 1, st_e, emitted, saw_dt, saw_exec, saw_init, saw_l, saw_links, out),
+                    false -> 1
+                }
+            },
+            false -> 1
+        }
+    }
+}
+
+// Apply the `--pressure` profile transform for `mode == 0` (matrix-desktop) or `mode == 1` (session).
+public machine apply_pressure_json(mode: u8, s: @[u8], out: @mutable OutBuf) -> ComposeResult
+reaches none terminates? {
+    out_reset(out);
+    let p0: u64 = skip_ws(s, 0);
+    transition (mode == 0 || mode == 1) && p0 < s.length && s[p0] == 123 {
+        true -> {
+            out_slice(out, "{\n");
+            let q: u64 = skip_ws(s, p0 + 1);
+            transition q < s.length && s[q] != 125 {
+                true -> walk(mode, s, q, 0, false, out),
+                false -> ComposeResult { ok: false, err_code: 1 }
+            }
+        },
+        false -> ComposeResult { ok: false, err_code: 1 }
+    }
+    machine walk(mode: u8, s: @[u8], p: u64, emitted: u64, saw_st: bool, out: @mutable OutBuf) -> ComposeResult
+    requires p <= s.length
+    terminates? {
+        let k: Span = parse_jstr(s, p);
+        transition k.ok {
+            true -> {
+                let q: u64 = skip_ws(s, k.next);
+                transition q < s.length && s[q] == 58 {
+                    true -> {
+                        let v: Span = parse_jval_span(s, q + 1);
+                        transition v.ok {
+                            true -> emit_root(mode, s, k.start, k.end_pos, v, emitted, saw_st, out),
+                            false -> ComposeResult { ok: false, err_code: 1 }
+                        }
+                    },
+                    false -> ComposeResult { ok: false, err_code: 1 }
+                }
+            },
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+    machine emit_root(
+        mode: u8,
+        s: @[u8],
+        ks: u64,
+        ke: u64,
+        v: Span,
+        emitted: u64,
+        saw_st: bool,
+        out: @mutable OutBuf
+    ) -> ComposeResult
+    requires ks <= ke && ke <= s.length && v.start <= v.end_pos && v.end_pos <= s.length && v.next <= s.length
+    terminates? {
+        match emitted > 0 { true -> out_slice(out, ",\n"), false -> {} };
+        out_slice(out, "  \"");
+        out_slice(out, @s[ks..ke]);
+        out_slice(out, "\": ");
+        let is_st: bool = range_eq(s, ks, ke, "startup");
+        let err: u8 = match is_st {
+            true -> transform_pressure_startup(mode, s, v.start, v.end_pos, out),
+            false -> { out_slice(out, @s[v.start..v.end_pos]); 0 }
+        };
+        transition err == 0 {
+            true -> after_f(mode, s, v.next, sat_add_u64(emitted, 1), saw_st || is_st, out),
+            false -> ComposeResult { ok: false, err_code: err }
+        }
+    }
+    machine after_f(mode: u8, s: @[u8], p: u64, emitted: u64, saw_st: bool, out: @mutable OutBuf) -> ComposeResult
+    requires p <= s.length
+    terminates? {
+        let q: u64 = skip_ws(s, p);
+        transition q < s.length {
+            true -> match s[q] == 125 {
+                true -> {
+                    out_slice(out, "\n}");
+                    let tail: u64 = skip_ws(s, q + 1);
+                    match tail == s.length && saw_st {
+                        true -> match out.overflow {
+                            true -> ComposeResult { ok: false, err_code: 4 },
+                            false -> ComposeResult { ok: true, err_code: 0 }
+                        },
+                        false -> ComposeResult { ok: false, err_code: 1 }
+                    }
+                },
+                false -> match s[q] == 44 {
+                    true -> walk(mode, s, q + 1, emitted, saw_st, out),
+                    false -> ComposeResult { ok: false, err_code: 1 }
+                }
+            },
+            false -> ComposeResult { ok: false, err_code: 1 }
+        }
+    }
+}
+
 // ---------- Self-tests (all pure tests from test_desktop_composition.py) ----------
 
 public machine run_self_tests() -> bool reaches none terminates? {
@@ -1623,7 +2149,9 @@ public machine run_self_tests() -> bool reaches none terminates? {
     let t3: bool = test_missing_root_rejected(@mutable out);
     let t4: bool = test_moved_template_rejected(@mutable out);
     let t5: bool = test_stock_defaults_check(@mutable out);
-    t1 && t2 && t3 && t4 && t5
+    let t6: bool = test_pressure_matrix_desktop(@mutable out);
+    let t7: bool = test_pressure_session(@mutable out);
+    t1 && t2 && t3 && t4 && t5 && t6 && t7
 
     machine test_transform_and_preserve(out: @mutable OutBuf) -> bool terminates? {
         let stock: @[u8] = "{\n  \"name\": \"Cathedral desktop\",\n  \"startup\": {\n    \"initial\": {\"package\": \"cathedral-desktop\"},\n    \"links\": [[3, 4]],\n    \"launches\": [\n      {\"package\": \"cathedral-display-service\", \"target\": \"x86_64-unknown-none\"},\n      {\"package\": \"cathedral-stock-matrix\", \"target\": \"x86_64-unknown-none\", \"clock\": true, \"features\": [\"rust-old\"], \"ipc_channels\": 224, \"private_pages\": 1024, \"shared_pages\": 16384}\n    ],\n    \"programs\": [\n      {\"package\": \"cathedral-chooser\"},\n      {\"folder\": true},\n      {\"package\": \"cathedral-stock-matrix\", \"target\": \"x86_64-unknown-none\", \"inside\": 1, \"features\": [\"rust-old\"], \"display_title\": \"USER TEMPLATE\"}\n    ],\n    \"realm_programs\": [\n      {\"path\": \"Nested\", \"package\": \"cathedral-stock-matrix\", \"features\": [\"legacy\"], \"target\": \"x86_64-unknown-none\", \"display_title\": \"NESTED\"},\n      {\"path\": \"Notes\", \"package\": \"cathedral-notes\", \"entry\": \"distribution/applications/notes/native/main.omg\"}\n    ]\n  }\n}";
@@ -1675,5 +2203,49 @@ public machine run_self_tests() -> bool reaches none terminates? {
         let bad_feat: @[u8] = "{\"startup\": {\"launches\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"programs\": [], \"realm_programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\", \"features\": [\"old\"]}]}}";
         let good: @[u8] = "{\"startup\": {\"launches\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}], \"realm_programs\": [{\"package\": \"cathedral-stock-matrix\", \"entry\": \"distribution/matrix/native/main.omg\"}]}}";
         !verify_stock_defaults(bad_feat) && verify_stock_defaults(good)
+    }
+    // Matrix-desktop pressure: sets dynamic_tasks=4 and appends spinner executable
+    machine test_pressure_matrix_desktop(out: @mutable OutBuf) -> bool terminates? {
+        let src: @[u8] = "{\"name\": \"m\", \"startup\": {\"executables\": [{\"package\": \"a\"}], \"dynamic_tasks\": 2}}";
+        let r: ComposeResult = apply_pressure_json(0, src, out);
+        let n: u64 = clamp_u64(out.len, BUF_CAP);
+        let res_s: @[u8] = @out.bytes[0..n];
+        let st_v: Span = obj_lookup(res_s, 0, n, "startup");
+        let ok_dt: bool = st_v.ok && check_dt(res_s, st_v.start, st_v.end_pos);
+        let bad_r: ComposeResult = apply_pressure_json(0, "{\"name\": \"m\", \"startup\": {}}", out);
+        r.ok && ok_dt && !bad_r.ok
+    }
+    machine check_dt(s: @[u8], a: u64, b: u64) -> bool
+    requires a <= b && b <= s.length
+    terminates? {
+        let dt: Span = obj_lookup(s, a, b, "dynamic_tasks");
+        dt.ok && range_eq(s, dt.start, dt.end_pos, "4")
+    }
+    // Session pressure: increments initial & launches[0] budgets and appends pressure launch + link [6,1]
+    machine test_pressure_session(out: @mutable OutBuf) -> bool terminates? {
+        let src: @[u8] = "{\"name\": \"s\", \"startup\": {\"initial\": {\"private_pages\": 5, \"shared_pages\": 5, \"ipc_channels\": 8}, \"launches\": [{\"private_pages\": 5, \"shared_pages\": 6, \"ipc_channels\": 5}], \"links\": [[2, 1]]}}";
+        let r: ComposeResult = apply_pressure_json(1, src, out);
+        let n: u64 = clamp_u64(out.len, BUF_CAP);
+        let res_s: @[u8] = @out.bytes[0..n];
+        let st_v: Span = obj_lookup(res_s, 0, n, "startup");
+        let ok_b: bool = st_v.ok && check_bumped(res_s, st_v.start, st_v.end_pos);
+        let bad_r: ComposeResult = apply_pressure_json(1, "{\"startup\": {\"initial\": {\"private_pages\": 5}, \"launches\": [], \"links\": []}}", out);
+        r.ok && ok_b && !bad_r.ok
+    }
+    machine check_bumped(s: @[u8], a: u64, b: u64) -> bool
+    requires a <= b && b <= s.length
+    terminates? {
+        let iv: Span = obj_lookup(s, a, b, "initial");
+        transition iv.ok {
+            true -> {
+                let pp: Span = obj_lookup(s, iv.start, iv.end_pos, "private_pages");
+                let sp: Span = obj_lookup(s, iv.start, iv.end_pos, "shared_pages");
+                let ic: Span = obj_lookup(s, iv.start, iv.end_pos, "ipc_channels");
+                pp.ok && range_eq(s, pp.start, pp.end_pos, "6")
+                    && sp.ok && range_eq(s, sp.start, sp.end_pos, "6")
+                    && ic.ok && range_eq(s, ic.start, ic.end_pos, "9")
+            },
+            false -> false
+        }
     }
 }

@@ -223,6 +223,25 @@ def compose_omega_desktop(output, source_profile=None):
     return out_dir / out_name
 
 
+def apply_pressure_profile(output, mode, source_profile):
+    out_dir = Path(output).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    src = Path(source_profile).resolve()
+    dst = out_dir / f"pressure-{mode}.json"
+    tool = _ensure_native_omega_tool("desktop-composition")
+    result = subprocess.run(
+        [str(tool), "--apply-pressure", mode, str(src), str(dst)],
+        cwd=REPO,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(detail or f"{src}: desktop-composition --apply-pressure failed")
+    return json.loads(dst.read_text(encoding="utf-8"))
+
+
 def _run_qemu_helper(*args, check_exit_as_system_exit=False, quiet=False):
     tool = _ensure_native_omega_tool("qemu-runner")
     result = subprocess.run(
@@ -414,29 +433,14 @@ def main():
     if desktop and not args.build_only:
         database_image.require_available(BUILD / "cathedral-storage.raw")
     if args.pressure:
-        startup = composition.get("startup", {})
         profile = args.profile.resolve()
         if not args.kernel_only and profile == (Path(__file__).parent / "profiles/matrix-desktop.json").resolve():
-            # Nine accounts exercise persistence and the capped spinner together.
-            startup["dynamic_tasks"] = 4
-            startup["executables"].append({
-                "package": "cathedral-desktop", "entry": "distribution/desktop/lab/spinner/native/main.omg",
-                "target": "x86_64-unknown-none", "argument": 3,
-            })
+            pressure_mode = "matrix-desktop"
         elif not args.kernel_only and profile == (Path(__file__).parent / "profiles/session.json").resolve():
-            for program in (startup["initial"], startup["launches"][0]):
-                for field in ("private_pages", "shared_pages", "ipc_channels"):
-                    program[field] += 1
-            startup["launches"].append({
-                "package": "cathedral-compositor-lab", "entry": "distribution/lab/compositor/native/main.omg",
-                "target": "x86_64-unknown-none", "clock": True, "argument": 4,
-                # Full current 512-page object plus two mailbox writers. The
-                # object-count probe also needs room for 22 one-page objects.
-                "private_pages": 514, "shared_pages": 2, "ipc_channels": 2,
-            })
-            startup["links"].append([6, 1])
+            pressure_mode = "session"
         else:
             parser.error("--pressure requires a session or matrix-desktop profile")
+        composition = apply_pressure_profile(BUILD / "desktop-composition", pressure_mode, args.profile)
     _target = composition.get("target", "uefi_x86_64")
     environment = {key: value for key, value in os.environ.items()
                    if not (key.startswith("CATHEDRAL_") and (key.endswith("_ELF") or key in ("CATHEDRAL_INIT_CLOCK", "CATHEDRAL_LINKS", "CATHEDRAL_CHANNEL_LIMITS", "CATHEDRAL_CPU_LIMITS", "CATHEDRAL_DYNAMIC_TASKS") or key.startswith("CATHEDRAL_LAUNCH_") or key.startswith("CATHEDRAL_INIT_") or key.startswith("CATHEDRAL_IMAGE_")))}
