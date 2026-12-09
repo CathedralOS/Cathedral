@@ -1,0 +1,1051 @@
+// CLI entrypoint for `tools/boot-harness-rs/bundle-v2`.
+//
+// Usage:
+//   bundle-v2 --self-test
+//   bundle-v2 <spec.env> <out-bundle.bin>
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+use pack.omg as pk;
+
+const CHUNK_CAP: u64 = 16384;
+const SPEC_CAP: u64 = 65536;
+const MAX_ARGS: u64 = 8;
+const MAX_ARG_LEN: u64 = 512;
+
+data ChunkBuf {
+    bytes: [u8; 16384];
+}
+
+data SpecBuf {
+    bytes: [u8; 65536];
+    len: u64;
+}
+
+data Token [copy] {
+    bytes: [u8; 512];
+    len: u64;
+}
+
+data Argv {
+    items: [Token; 8];
+    count: u64;
+}
+
+data BlobSlot [copy] {
+    path: |pk|::PathStr;
+    size: u64;
+    offset: u64;
+}
+
+data BlobTable {
+    items: [BlobSlot; 31];
+    count: u64;
+}
+
+machine min_u64(a: u64, b: u64) -> u64
+reaches none
+ensures result <= a && result <= b {
+    transition a <= b {
+        true -> a,
+        false -> b
+    }
+}
+
+machine tokenize_argv(raw: @[u8], out: @mutable Argv)
+reaches none
+terminates? {
+    out.count = 0;
+    walk(raw, 0, out)
+    machine walk(raw: @[u8], i: u64, out: @mutable Argv)
+    terminates? {
+        transition i < raw.length && out.count < MAX_ARGS {
+            true -> skip_ws(raw, i, out),
+            false -> {}
+        }
+    }
+    machine skip_ws(raw: @[u8], i: u64, out: @mutable Argv)
+    requires i < raw.length && out.count < MAX_ARGS
+    terminates? {
+        let ch: u8 = raw[i];
+        let idx: u64 = out.count;
+        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
+            true -> walk(raw, i + 1, out),
+            false -> start_tok(raw, i, out, idx)
+        }
+    }
+    machine start_tok(raw: @[u8], i: u64, out: @mutable Argv, idx: u64)
+    requires i < raw.length && idx < MAX_ARGS
+    terminates? {
+        out.items[idx].len = 0;
+        let quoted: bool = raw[i] == 34;
+        let next_i: u64 = match quoted { true -> i + 1, false -> i };
+        scan_tok(raw, next_i, quoted, out, idx)
+    }
+    machine scan_tok(raw: @[u8], i: u64, quoted: bool, out: @mutable Argv, idx: u64)
+    requires idx < MAX_ARGS
+    terminates? {
+        transition i < raw.length {
+            true -> step_tok(raw, i, quoted, out, idx),
+            false -> finish_tok(raw, i, out, idx)
+        }
+    }
+    machine step_tok(raw: @[u8], i: u64, quoted: bool, out: @mutable Argv, idx: u64)
+    requires i < raw.length && idx < MAX_ARGS
+    terminates? {
+        let ch: u8 = raw[i];
+        let done: bool = match quoted {
+            true -> ch == 34 || ch == 0,
+            false -> ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13
+        };
+        transition done {
+            true -> finish_tok(raw, i + 1, out, idx),
+            false -> push_char(raw, i, ch, quoted, out, idx)
+        }
+    }
+    machine push_char(raw: @[u8], i: u64, ch: u8, quoted: bool, out: @mutable Argv, idx: u64)
+    requires i < raw.length && idx < MAX_ARGS
+    terminates? {
+        let tl: u64 = out.items[idx].len;
+        transition tl < MAX_ARG_LEN {
+            true -> write_char(raw, i, ch, quoted, out, idx, tl),
+            false -> scan_tok(raw, i + 1, quoted, out, idx)
+        }
+    }
+    machine write_char(raw: @[u8], i: u64, ch: u8, quoted: bool, out: @mutable Argv, idx: u64, tl: u64)
+    requires i < raw.length && idx < MAX_ARGS && tl < MAX_ARG_LEN
+    terminates? {
+        out.items[idx].bytes[tl] = ch;
+        out.items[idx].len = tl + 1;
+        scan_tok(raw, i + 1, quoted, out, idx)
+    }
+    machine finish_tok(raw: @[u8], next_i: u64, out: @mutable Argv, idx: u64)
+    requires idx < MAX_ARGS
+    terminates? {
+        out.count = idx + 1;
+        walk(raw, next_i, out)
+    }
+}
+
+machine write_all_bytes(f: @|fs|::File, bytes: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentWrite
+terminates? {
+    blocks? walk(f, bytes, 0)
+    machine walk(f: @|fs|::File, bytes: @[u8], off: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition off < bytes.length {
+            true -> blocks? step(f, bytes, off),
+            false -> true
+        }
+    }
+    machine step(f: @|fs|::File, bytes: @[u8], off: u64) -> bool
+    requires off < bytes.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let wr: |fs|::IoResult = blocks? |fs|::Filesystem::write(f, @bytes[off..bytes.length]);
+        transition wr {
+            |fs|::IoResult::Ok { count } -> blocks? advance(f, bytes, off, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine advance(f: @|fs|::File, bytes: @[u8], off: u64, count: u64) -> bool
+    requires off < bytes.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition count > 0 && count <= bytes.length - off {
+            true -> blocks? walk(f, bytes, off + count),
+            false -> false
+        }
+    }
+}
+
+machine write_zeros(f: @|fs|::File, count: u64) -> bool
+requires count < 8
+blocks?
+reaches |fs_auth|::FilesystemContentWrite
+terminates? {
+    let zeros: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    transition count == 0 {
+        true -> true,
+        false -> blocks? write_all_bytes(f, @zeros[0..count])
+    }
+}
+
+machine read_exact(f: @|fs|::File, dst: @mutable [u8], want: u64) -> u64
+requires want <= dst.length
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+terminates? {
+    blocks? walk(f, dst, 0, want)
+    machine walk(f: @|fs|::File, dst: @mutable [u8], got: u64, want: u64) -> u64
+    requires want <= dst.length && got <= want
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition got < want {
+            true -> blocks? step(f, dst, got, want),
+            false -> got
+        }
+    }
+    machine step(f: @|fs|::File, dst: @mutable [u8], got: u64, want: u64) -> u64
+    requires want <= dst.length && got < want
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read(f, @mutable dst[got..want], want - got);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> blocks? advance(f, dst, got, want, count),
+            |fs|::IoResult::Error { .. } -> got
+        }
+    }
+    machine advance(f: @|fs|::File, dst: @mutable [u8], got: u64, want: u64, count: u64) -> u64
+    requires want <= dst.length && got < want
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count > 0 && count <= want - got {
+            true -> blocks? walk(f, dst, got + count, want),
+            false -> got
+        }
+    }
+}
+
+machine measure_file_size(path: @[u8]) -> u64
+requires |byte_obs|::no_nul(path)
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let os: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+    transition os {
+        |fs|::OpenResult::Ok { file } -> blocks? count_and_close(file),
+        |fs|::OpenResult::Error { .. } -> 0
+    }
+    machine count_and_close(f: |fs|::File) -> u64
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable buf: ChunkBuf;
+        let total: u64 = blocks? loop(@f, @mutable buf, 0);
+        _ = blocks? |fs|::Filesystem::close(f);
+        total
+    }
+    machine loop(f: @|fs|::File, buf: @mutable ChunkBuf, total: u64) -> u64
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read(f, @mutable buf.bytes[..], CHUNK_CAP);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> blocks? more(f, buf, total, count),
+            |fs|::IoResult::Error { .. } -> 0
+        }
+    }
+    machine more(f: @|fs|::File, buf: @mutable ChunkBuf, total: u64, count: u64) -> u64
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count == 0 {
+            true -> total,
+            false -> blocks? add_chunk(f, buf, total, count)
+        }
+    }
+    machine add_chunk(f: @|fs|::File, buf: @mutable ChunkBuf, total: u64, count: u64) -> u64
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count <= CHUNK_CAP && total <= 134217728 - count {
+            true -> blocks? loop(f, buf, total + count),
+            false -> 0
+        }
+    }
+}
+
+machine files_equal_bytes(path_a: @[u8], path_b: @[u8], size: u64) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition |byte_obs|::no_nul(path_a) && |byte_obs|::no_nul(path_b) {
+        true -> blocks? open_a(path_a, path_b, size),
+        false -> false
+    }
+    machine open_a(path_a: @[u8], path_b: @[u8], size: u64) -> bool
+    requires |byte_obs|::no_nul(path_a) && |byte_obs|::no_nul(path_b)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let oa: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path_a as + |paths|::Path);
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> blocks? open_b(file, path_b, size),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine open_b(fa: |fs|::File, path_b: @[u8], size: u64) -> bool
+    requires |byte_obs|::no_nul(path_b)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let ob: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path_b as + |paths|::Path);
+        transition ob {
+            |fs|::OpenResult::Ok { file } -> blocks? run_cmp(fa, file, size),
+            |fs|::OpenResult::Error { .. } -> blocks? close_fail(fa)
+        }
+    }
+    machine close_fail(fa: |fs|::File) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead {
+        _ = blocks? |fs|::Filesystem::close(fa);
+        false
+    }
+    machine run_cmp(fa: |fs|::File, fb: |fs|::File, size: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable ba: ChunkBuf;
+        mutable bb: ChunkBuf;
+        let same: bool = blocks? loop(@fa, @fb, @mutable ba, @mutable bb, size);
+        _ = blocks? |fs|::Filesystem::close(fa);
+        _ = blocks? |fs|::Filesystem::close(fb);
+        same
+    }
+    machine loop(fa: @|fs|::File, fb: @|fs|::File, ba: @mutable ChunkBuf, bb: @mutable ChunkBuf, rem: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition rem > 0 {
+            true -> blocks? step(fa, fb, ba, bb, rem),
+            false -> true
+        }
+    }
+    machine step(fa: @|fs|::File, fb: @|fs|::File, ba: @mutable ChunkBuf, bb: @mutable ChunkBuf, rem: u64) -> bool
+    requires rem > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let want: u64 = min_u64(rem, CHUNK_CAP);
+        let na: u64 = blocks? read_exact(fa, @mutable ba.bytes[0..want], want);
+        let nb: u64 = blocks? read_exact(fb, @mutable bb.bytes[0..want], want);
+        transition na == want && nb == want && |pk|::bytes_eq(@ba.bytes[0..want], @bb.bytes[0..want]) {
+            true -> blocks? loop(fa, fb, ba, bb, rem - want),
+            false -> false
+        }
+    }
+}
+
+machine intern_elf(p: |pk|::PathStr, blobs: @mutable BlobTable) -> u64
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let plen: u64 = |pk|::clamp_u64(p.len, |pk|::PATH_CAP);
+    transition plen > 0 {
+        true -> blocks? with_view(p, @p.bytes[0..plen], blobs),
+        false -> 0
+    }
+    machine with_view(p: |pk|::PathStr, pv: @[u8], blobs: @mutable BlobTable) -> u64
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition |byte_obs|::no_nul(pv) {
+            true -> blocks? check_size(p, pv, blobs),
+            false -> 0
+        }
+    }
+    machine check_size(p: |pk|::PathStr, pv: @[u8], blobs: @mutable BlobTable) -> u64
+    requires |byte_obs|::no_nul(pv)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let sz: u64 = blocks? measure_file_size(pv);
+        transition sz > 0 {
+            true -> blocks? scan(p, pv, sz, blobs, 0),
+            false -> 0
+        }
+    }
+    machine scan(p: |pk|::PathStr, pv: @[u8], sz: u64, blobs: @mutable BlobTable, i: u64) -> u64
+    requires |byte_obs|::no_nul(pv) && sz > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let cnt: u64 = |pk|::clamp_u64(blobs.count, |pk|::MAX_ELF_BLOBS);
+        transition i < cnt {
+            true -> blocks? check_slot(p, pv, sz, blobs, i),
+            false -> append_slot(p, sz, blobs, cnt)
+        }
+    }
+    machine check_slot(p: |pk|::PathStr, pv: @[u8], sz: u64, blobs: @mutable BlobTable, i: u64) -> u64
+    requires i < |pk|::MAX_ELF_BLOBS && |byte_obs|::no_nul(pv) && sz > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let slot: BlobSlot = blobs.items[i];
+        transition slot.size == sz {
+            true -> blocks? cmp_slot(p, pv, slot, sz, blobs, i),
+            false -> blocks? scan(p, pv, sz, blobs, i + 1)
+        }
+    }
+    machine cmp_slot(p: |pk|::PathStr, pv: @[u8], slot: BlobSlot, sz: u64, blobs: @mutable BlobTable, i: u64) -> u64
+    requires i < |pk|::MAX_ELF_BLOBS && |byte_obs|::no_nul(pv) && sz > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let slen: u64 = |pk|::clamp_u64(slot.path.len, |pk|::PATH_CAP);
+        let sv: @[u8] = @slot.path.bytes[0..slen];
+        transition slen > 0 && |pk|::bytes_eq(pv, sv) {
+            true -> 1 + i,
+            false -> blocks? cmp_contents(p, pv, sv, sz, blobs, i)
+        }
+    }
+    machine cmp_contents(p: |pk|::PathStr, pv: @[u8], sv: @[u8], sz: u64, blobs: @mutable BlobTable, i: u64) -> u64
+    requires i < |pk|::MAX_ELF_BLOBS && |byte_obs|::no_nul(pv) && sz > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition sv.length > 0 {
+            true -> blocks? check_nul(p, pv, sv, sz, blobs, i),
+            false -> blocks? scan(p, pv, sz, blobs, i + 1)
+        }
+    }
+    machine check_nul(p: |pk|::PathStr, pv: @[u8], sv: @[u8], sz: u64, blobs: @mutable BlobTable, i: u64) -> u64
+    requires i < |pk|::MAX_ELF_BLOBS && |byte_obs|::no_nul(pv) && sz > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition |byte_obs|::no_nul(sv) {
+            true -> {
+                let eq: bool = blocks? files_equal_bytes(pv, sv, sz);
+                match eq {
+                    true -> 1 + i,
+                    false -> blocks? scan(p, pv, sz, blobs, i + 1)
+                }
+            },
+            false -> blocks? scan(p, pv, sz, blobs, i + 1)
+        }
+    }
+    machine append_slot(p: |pk|::PathStr, sz: u64, blobs: @mutable BlobTable, cnt: u64) -> u64
+    requires cnt <= |pk|::MAX_ELF_BLOBS {
+        transition cnt < |pk|::MAX_ELF_BLOBS {
+            true -> store_slot(p, sz, blobs, cnt),
+            false -> 0
+        }
+    }
+    machine store_slot(p: |pk|::PathStr, sz: u64, blobs: @mutable BlobTable, cnt: u64) -> u64
+    requires cnt < |pk|::MAX_ELF_BLOBS {
+        blobs.items[cnt] = BlobSlot { path: p, size: sz, offset: 0 };
+        blobs.count = cnt + 1;
+        1 + cnt
+    }
+}
+
+machine copy_file_to_open(src_path: @[u8], dst: @|fs|::File, expected_size: u64) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition |byte_obs|::no_nul(src_path) {
+        true -> blocks? open_src(src_path, dst, expected_size),
+        false -> false
+    }
+    machine open_src(src_path: @[u8], dst: @|fs|::File, expected_size: u64) -> bool
+    requires |byte_obs|::no_nul(src_path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let os: |fs|::OpenResult = blocks? |fs|::Filesystem::open(src_path as + |paths|::Path);
+        transition os {
+            |fs|::OpenResult::Ok { file } -> blocks? stream_and_close(file, dst, expected_size),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine stream_and_close(sf: |fs|::File, dst: @|fs|::File, expected_size: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        mutable buf: ChunkBuf;
+        let ok: bool = blocks? loop(@sf, dst, @mutable buf, expected_size);
+        _ = blocks? |fs|::Filesystem::close(sf);
+        ok
+    }
+    machine loop(sf: @|fs|::File, dst: @|fs|::File, buf: @mutable ChunkBuf, rem: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition rem > 0 {
+            true -> blocks? step(sf, dst, buf, rem),
+            false -> true
+        }
+    }
+    machine step(sf: @|fs|::File, dst: @|fs|::File, buf: @mutable ChunkBuf, rem: u64) -> bool
+    requires rem > 0
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let want: u64 = min_u64(rem, CHUNK_CAP);
+        let got: u64 = blocks? read_exact(sf, @mutable buf.bytes[0..want], want);
+        transition want > 0 && want <= CHUNK_CAP && got == want {
+            true -> blocks? write_step(sf, dst, buf, want, rem - want),
+            false -> false
+        }
+    }
+    machine write_step(sf: @|fs|::File, dst: @|fs|::File, buf: @mutable ChunkBuf, want: u64, next_rem: u64) -> bool
+    requires want > 0 && want <= CHUNK_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition blocks? write_all_bytes(dst, @buf.bytes[0..want]) {
+            true -> blocks? loop(sf, dst, buf, next_rem),
+            false -> false
+        }
+    }
+}
+
+machine read_spec_file(spec_path: @[u8], out: @mutable SpecBuf) -> bool
+requires |byte_obs|::no_nul(spec_path)
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    out.len = 0;
+    let os: |fs|::OpenResult = blocks? |fs|::Filesystem::open(spec_path as + |paths|::Path);
+    transition os {
+        |fs|::OpenResult::Ok { file } -> blocks? read_and_close(file, out),
+        |fs|::OpenResult::Error { .. } -> false
+    }
+    machine read_and_close(f: |fs|::File, out: @mutable SpecBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let ok: bool = blocks? loop(@f, out, 0);
+        _ = blocks? |fs|::Filesystem::close(f);
+        ok
+    }
+    machine loop(f: @|fs|::File, out: @mutable SpecBuf, pos: u64) -> bool
+    requires pos <= SPEC_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition pos < SPEC_CAP {
+            true -> blocks? step(f, out, pos),
+            false -> blocks? check_eof(f, out, pos)
+        }
+    }
+    machine step(f: @|fs|::File, out: @mutable SpecBuf, pos: u64) -> bool
+    requires pos < SPEC_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read(f, @mutable out.bytes[pos..SPEC_CAP], SPEC_CAP - pos);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> blocks? advance(f, out, pos, count),
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+    machine advance(f: @|fs|::File, out: @mutable SpecBuf, pos: u64, count: u64) -> bool
+    requires pos < SPEC_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count == 0 {
+            true -> { out.len = pos; true },
+            false -> blocks? next(f, out, pos, count)
+        }
+    }
+    machine next(f: @|fs|::File, out: @mutable SpecBuf, pos: u64, count: u64) -> bool
+    requires pos < SPEC_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition count <= SPEC_CAP - pos {
+            true -> blocks? loop(f, out, pos + count),
+            false -> false
+        }
+    }
+    machine check_eof(f: @|fs|::File, out: @mutable SpecBuf, pos: u64) -> bool
+    requires pos == SPEC_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        mutable probe: [u8; 1];
+        let rr: |fs|::IoResult = blocks? |fs|::Filesystem::read(f, @mutable probe[..], 1);
+        transition rr {
+            |fs|::IoResult::Ok { count } -> {
+                out.len = pos;
+                count == 0
+            },
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+}
+
+machine run_pack(spec_path: @[u8], out_path: @[u8]) -> i32
+blocks?
+reaches |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition |byte_obs|::no_nul(spec_path) && |byte_obs|::no_nul(out_path) {
+        true -> blocks? load_spec(spec_path, out_path),
+        false -> fail("bundle-v2: invalid NUL in path")
+    }
+
+    machine fail(msg: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(msg);
+        1
+    }
+
+    machine load_spec(spec_path: @[u8], out_path: @[u8]) -> i32
+    requires |byte_obs|::no_nul(spec_path) && |byte_obs|::no_nul(out_path)
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable raw: SpecBuf;
+        transition blocks? read_spec_file(spec_path, @mutable raw) {
+            true -> blocks? parse_and_intern(@raw, out_path),
+            false -> fail("bundle-v2: failed to read spec file")
+        }
+    }
+
+    machine parse_and_intern(raw: @SpecBuf, out_path: @[u8]) -> i32
+    requires |byte_obs|::no_nul(out_path)
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let rlen: u64 = |pk|::clamp_u64(raw.len, SPEC_CAP);
+        mutable spec: |pk|::BundleSpec;
+        transition |pk|::parse_spec_text(@raw.bytes[0..rlen], @mutable spec) {
+            true -> blocks? intern_all(@mutable spec, out_path),
+            false -> fail("bundle-v2: invalid composition spec")
+        }
+    }
+
+    machine intern_all(spec: @mutable |pk|::BundleSpec, out_path: @[u8]) -> i32
+    requires |byte_obs|::no_nul(out_path)
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable blobs: BlobTable;
+        let init_idx: u64 = blocks? intern_elf(spec.init.path, @mutable blobs);
+        transition init_idx > 0 && spec.launch_count <= |pk|::MAX_LAUNCHES && spec.exec_count <= |pk|::MAX_EXECUTABLES {
+            true -> {
+                spec.init.elf_entry = init_idx;
+                blocks? intern_launches(spec, @mutable blobs, 0, out_path)
+            },
+            false -> fail("bundle-v2: failed to intern init ELF")
+        }
+    }
+
+    machine intern_launches(spec: @mutable |pk|::BundleSpec, blobs: @mutable BlobTable, i: u64, out_path: @[u8]) -> i32
+    requires |byte_obs|::no_nul(out_path) && spec.launch_count <= |pk|::MAX_LAUNCHES && spec.exec_count <= |pk|::MAX_EXECUTABLES
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition i < spec.launch_count {
+            true -> blocks? one_launch(spec, blobs, i, out_path),
+            false -> blocks? intern_execs(spec, blobs, 0, out_path)
+        }
+    }
+
+    machine one_launch(spec: @mutable |pk|::BundleSpec, blobs: @mutable BlobTable, i: u64, out_path: @[u8]) -> i32
+    requires |byte_obs|::no_nul(out_path) && i < spec.launch_count
+        && spec.launch_count <= |pk|::MAX_LAUNCHES && spec.exec_count <= |pk|::MAX_EXECUTABLES
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let idx: u64 = blocks? intern_elf(spec.launches[i].path, blobs);
+        transition idx > 0 {
+            true -> {
+                spec.launches[i].elf_entry = idx;
+                blocks? intern_launches(spec, blobs, i + 1, out_path)
+            },
+            false -> fail("bundle-v2: failed to intern launch ELF")
+        }
+    }
+
+    machine intern_execs(spec: @mutable |pk|::BundleSpec, blobs: @mutable BlobTable, i: u64, out_path: @[u8]) -> i32
+    requires |byte_obs|::no_nul(out_path) && spec.exec_count <= |pk|::MAX_EXECUTABLES
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition i < spec.exec_count {
+            true -> blocks? one_exec(spec, blobs, i, out_path),
+            false -> blocks? emit_bundle(spec, blobs, out_path)
+        }
+    }
+
+    machine one_exec(spec: @mutable |pk|::BundleSpec, blobs: @mutable BlobTable, i: u64, out_path: @[u8]) -> i32
+    requires |byte_obs|::no_nul(out_path) && i < spec.exec_count && spec.exec_count <= |pk|::MAX_EXECUTABLES
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let idx: u64 = blocks? intern_elf(spec.execs[i].path, blobs);
+        transition idx > 0 {
+            true -> {
+                spec.execs[i].elf_entry = idx;
+                blocks? intern_execs(spec, blobs, i + 1, out_path)
+            },
+            false -> fail("bundle-v2: failed to intern catalogue ELF")
+        }
+    }
+
+    machine emit_bundle(spec: @|pk|::BundleSpec, blobs: @mutable BlobTable, out_path: @[u8]) -> i32
+    requires |byte_obs|::no_nul(out_path)
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable comp: |pk|::CompRecordBuf;
+        let ok_comp: bool = |pk|::encode_composition_record(spec, @mutable comp);
+        let bcount: u64 = |pk|::clamp_u64(blobs.count, |pk|::MAX_ELF_BLOBS);
+        transition ok_comp && comp.len <= |pk|::COMP_RECORD_CAP {
+            true -> blocks? layout_and_write(@comp, blobs, bcount, out_path),
+            false -> fail("bundle-v2: failed to encode composition record")
+        }
+    }
+
+    machine layout_and_write(comp: @|pk|::CompRecordBuf, blobs: @mutable BlobTable, bcount: u64, out_path: @[u8]) -> i32
+    requires |byte_obs|::no_nul(out_path) && bcount <= |pk|::MAX_ELF_BLOBS && comp.len <= |pk|::COMP_RECORD_CAP
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let entry_count: u64 = 1 + bcount;
+        let comp_off: u64 = entry_count * 32;
+        let payload_end: u64 = compute_offsets(blobs, bcount, 0, comp_off + comp.len);
+        let cd: |fs|::OpenResult = blocks? |fs|::Filesystem::create(out_path as + |paths|::Path);
+        transition cd {
+            |fs|::OpenResult::Ok { file } -> blocks? write_all_and_close(file, comp, comp_off, blobs, bcount, payload_end, entry_count),
+            |fs|::OpenResult::Error { .. } -> fail("bundle-v2: failed to create output file")
+        }
+    }
+
+    machine compute_offsets(blobs: @mutable BlobTable, bcount: u64, i: u64, cursor: u64) -> u64
+    requires bcount <= |pk|::MAX_ELF_BLOBS
+    reaches none
+    terminates? {
+        transition i < bcount && cursor <= 8589934592 {
+            true -> place_one(blobs, bcount, i, cursor),
+            false -> cursor
+        }
+    }
+
+    machine place_one(blobs: @mutable BlobTable, bcount: u64, i: u64, cursor: u64) -> u64
+    requires i < bcount && bcount <= |pk|::MAX_ELF_BLOBS && cursor <= 8589934592
+    reaches none
+    terminates? {
+        let pad: u64 = |pk|::align8_pad(cursor);
+        let aligned: u64 = cursor + pad;
+        let sz: u64 = |pk|::clamp_u64(blobs.items[i].size, 134217728);
+        blobs.items[i].offset = aligned;
+        compute_offsets(blobs, bcount, i + 1, aligned + sz)
+    }
+
+    machine write_all_and_close(
+        f: |fs|::File,
+        comp: @|pk|::CompRecordBuf,
+        comp_off: u64,
+        blobs: @BlobTable,
+        bcount: u64,
+        payload_end: u64,
+        entry_count: u64
+    ) -> i32
+    requires bcount <= |pk|::MAX_ELF_BLOBS && comp.len <= |pk|::COMP_RECORD_CAP && comp_off <= 4096
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let hdr: |pk|::HeaderBuf = |pk|::encode_header(payload_end, entry_count);
+        let ok_hdr: bool = blocks? write_all_bytes(@f, @hdr.bytes[..]);
+        let d0: |pk|::DirEntryBuf = |pk|::encode_dir_entry(comp_off, comp.len);
+        let ok_d0: bool = ok_hdr && blocks? write_all_bytes(@f, @d0.bytes[..]);
+        let ok_dirs: bool = ok_d0 && blocks? write_dirs(@f, blobs, bcount, 0);
+        let ok_comp: bool = ok_dirs && blocks? write_all_bytes(@f, @comp.bytes[0..comp.len]);
+        let ok_blobs: bool = ok_comp && blocks? write_blobs(@f, blobs, bcount, 0, comp_off + comp.len);
+        let cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(f);
+        let ok_cl: bool = match cl {
+            |fs|::UnitResult::Ok -> true,
+            |fs|::UnitResult::Error { .. } -> false
+        };
+        transition ok_blobs && ok_cl {
+            true -> 0,
+            false -> fail("bundle-v2: failed writing output bundle")
+        }
+    }
+
+    machine write_dirs(f: @|fs|::File, blobs: @BlobTable, bcount: u64, i: u64) -> bool
+    requires bcount <= |pk|::MAX_ELF_BLOBS
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition i < bcount {
+            true -> blocks? one_dir(f, blobs, bcount, i),
+            false -> true
+        }
+    }
+
+    machine one_dir(f: @|fs|::File, blobs: @BlobTable, bcount: u64, i: u64) -> bool
+    requires i < bcount && bcount <= |pk|::MAX_ELF_BLOBS
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let d: |pk|::DirEntryBuf = |pk|::encode_dir_entry(blobs.items[i].offset, blobs.items[i].size);
+        transition blocks? write_all_bytes(f, @d.bytes[..]) {
+            true -> blocks? write_dirs(f, blobs, bcount, i + 1),
+            false -> false
+        }
+    }
+
+    machine write_blobs(f: @|fs|::File, blobs: @BlobTable, bcount: u64, i: u64, cursor: u64) -> bool
+    requires bcount <= |pk|::MAX_ELF_BLOBS
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition i < bcount {
+            true -> blocks? check_cursor(f, blobs, bcount, i, cursor),
+            false -> true
+        }
+    }
+
+    machine check_cursor(f: @|fs|::File, blobs: @BlobTable, bcount: u64, i: u64, cursor: u64) -> bool
+    requires i < bcount && bcount <= |pk|::MAX_ELF_BLOBS
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition cursor <= 8589934592 {
+            true -> blocks? one_blob(f, blobs, bcount, i, cursor),
+            false -> false
+        }
+    }
+
+    machine one_blob(f: @|fs|::File, blobs: @BlobTable, bcount: u64, i: u64, cursor: u64) -> bool
+    requires i < bcount && bcount <= |pk|::MAX_ELF_BLOBS && cursor <= 8589934592
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let pad: u64 = |pk|::align8_pad(cursor);
+        let slot: BlobSlot = blobs.items[i];
+        let plen: u64 = |pk|::clamp_u64(slot.path.len, |pk|::PATH_CAP);
+        let sv: @[u8] = @slot.path.bytes[0..plen];
+        let sz: u64 = |pk|::clamp_u64(slot.size, 134217728);
+        transition plen > 0 && sz == slot.size {
+            true -> blocks? check_blob_nul(f, blobs, bcount, i, cursor, pad, sv, sz),
+            false -> false
+        }
+    }
+
+    machine check_blob_nul(
+        f: @|fs|::File,
+        blobs: @BlobTable,
+        bcount: u64,
+        i: u64,
+        cursor: u64,
+        pad: u64,
+        sv: @[u8],
+        sz: u64
+    ) -> bool
+    requires i < bcount && bcount <= |pk|::MAX_ELF_BLOBS && cursor <= 8589934592 && pad < 8 && sz <= 134217728
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition |byte_obs|::no_nul(sv) {
+            true -> {
+                let ok_pad: bool = blocks? write_zeros(f, pad);
+                let ok_cp: bool = ok_pad && blocks? copy_file_to_open(sv, f, sz);
+                match ok_cp {
+                    true -> blocks? write_blobs(f, blobs, bcount, i + 1, cursor + pad + sz),
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable raw: [u8; 4096];
+    let n: u64 = |pk|::clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
+    mutable argv: Argv;
+    tokenize_argv(@raw[0..n], @mutable argv);
+    let code: i32 = blocks? dispatch(@argv);
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(argv: @Argv) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition {
+            argv.count == 2 -> check_st(argv.items[1]),
+            argv.count == 3 -> blocks? two_args(argv.items[1], argv.items[2]),
+            _ -> usage()
+        }
+    }
+
+    machine check_st(tok: Token) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        let tl: u64 = |pk|::clamp_u64(tok.len, MAX_ARG_LEN);
+        transition |pk|::bytes_eq(@tok.bytes[0..tl], "--self-test") {
+            true -> do_self_test(),
+            false -> usage()
+        }
+    }
+
+    machine two_args(t1: Token, t2: Token) -> i32
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let n1: u64 = |pk|::clamp_u64(t1.len, MAX_ARG_LEN);
+        let n2: u64 = |pk|::clamp_u64(t2.len, MAX_ARG_LEN);
+        blocks? run_pack(@t1.bytes[0..n1], @t2.bytes[0..n2])
+    }
+
+    machine do_self_test() -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        transition |pk|::self_test() {
+            true -> ok_st(),
+            false -> bad_st()
+        }
+    }
+
+    machine ok_st() -> i32
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write_line("self-test ok");
+        0
+    }
+
+    machine bad_st() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("self-test failed");
+        1
+    }
+
+    machine usage() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: bundle-v2 [--self-test | <spec.env> <out-bundle.bin>]");
+        2
+    }
+}

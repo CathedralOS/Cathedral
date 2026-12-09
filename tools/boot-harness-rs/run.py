@@ -22,79 +22,16 @@ import protocol_test
 import matrix_desktop_test
 import bundle_v2
 import omega_kernel
+import omega_tool
 import program_build
 
 REPO = Path(__file__).resolve().parents[2]
 WORKSPACE = REPO / "source"
 BUILD = REPO / "build" / "boot-harness-rs"
 
-
-def _omega_env():
-    env = os.environ.copy()
-    if "OMEGA_LIBRARY_ROOT" not in env:
-        repo = Path(os.environ.get("OMEGA_REPO", REPO.parent / "Omega"))
-        lib_root = repo / "source/library"
-        if lib_root.is_dir():
-            env["OMEGA_LIBRARY_ROOT"] = str(lib_root.resolve())
-    return env
-
-
-def _host_omega_target():
-    system = platform.system()
-    machine = platform.machine().lower()
-    mapping = {
-        ("Windows", "amd64"): ("windows_x86_64", "omega-program.exe"),
-        ("Windows", "x86_64"): ("windows_x86_64", "omega-program.exe"),
-        ("Windows", "arm64"): ("windows_arm64", "omega-program.exe"),
-        ("Linux", "x86_64"): ("linux_x86_64", "omega-program"),
-        ("Linux", "aarch64"): ("linux_arm64", "omega-program"),
-        ("Darwin", "arm64"): ("macos_arm64", "omega-program"),
-        ("Darwin", "x86_64"): ("macos_x86_64", "omega-program"),
-    }
-    target = mapping.get((system, machine))
-    if target is None:
-        raise RuntimeError(f"unsupported host for native Omega tools: {system} {machine}")
-    return target
-
-
-def _ensure_native_omega_tool(tool_name):
-    target, binary_name = _host_omega_target()
-    tool_dir = REPO / "tools/boot-harness-rs" / tool_name
-    out_dir = REPO / "build/tools" / tool_name
-    binary = out_dir / binary_name
-    stamp = out_dir / "source.sha256"
-    compiler = Path(elf_trim._find_compiler()).resolve()
-    digest = hashlib.sha256()
-    digest.update(target.encode("utf-8"))
-    digest.update(b"\0")
-    digest.update(compiler.read_bytes())
-    digest.update(b"\0")
-    for path in sorted(tool_dir.rglob("*.omg")):
-        digest.update(path.relative_to(REPO).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    expected = digest.hexdigest()
-    if binary.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == expected:
-        return binary
-    out_dir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            str(compiler),
-            "build",
-            "--target",
-            target,
-            "--build-dir",
-            str(out_dir),
-            str(tool_dir / "build.omg"),
-        ],
-        cwd=REPO,
-        env=_omega_env(),
-        stdin=subprocess.DEVNULL,
-        check=True,
-    )
-    stamp.write_text(expected + "\n", encoding="utf-8")
-    return binary
+_omega_env = omega_tool.omega_env
+_host_omega_target = omega_tool.host_omega_target
+_ensure_native_omega_tool = omega_tool.ensure_native_tool
 
 
 def check_elf_limits(source):
@@ -732,8 +669,7 @@ def main():
     efi_src = omega_kernel.ensure_efi()
     shutil.copyfile(efi_src, esp / "BOOTX64.EFI")
     if not args.kernel_only and not args.smoke:
-        bundle_path.parent.mkdir(parents=True, exist_ok=True)
-        bundle_path.write_bytes(bundle_v2.pack_from_env(environment))
+        bundle_v2.pack_to_file(environment, bundle_path)
     elif bundle_path.exists():
         bundle_path.unlink()
     if args.memory < 256:
