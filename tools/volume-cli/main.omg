@@ -2,6 +2,7 @@
 // Usage:
 //   volume-cli --self-test
 //   volume-cli format-cow <NEW_IMAGE> <BYTES> <ID_HEX>
+//   volume-cli format-guarded <NEW_IMAGE> <BYTES> <ID_HEX>
 //   volume-cli inspect <IMAGE> <OFFSET> <BYTES>
 //   volume-cli open <IMAGE> <OFFSET> <BYTES>
 //   volume-cli compact <IMAGE> <OFFSET> <BYTES>
@@ -169,7 +170,30 @@ reaches |authority|::FilesystemContentRead {
     }
 }
 
-machine cmd_format_cow(path: @[u8], bytes_arg: @[u8], id_arg: @[u8]) -> i32
+machine fill_guard_page(page: @mutable [u8; 4096], fill: u8)
+reaches none {
+    walk(page, fill, 0);
+
+    machine walk(page: @mutable [u8; 4096], fill: u8, i: u64)
+    requires i <= 4096
+    terminates by 4096 - i {
+        transition i < 4096 {
+            true -> step(page, fill, i),
+            _ -> done()
+        }
+    }
+
+    machine step(page: @mutable [u8; 4096], fill: u8, i: u64)
+    requires i < 4096
+    terminates by 4096 - i {
+        page[i] = fill;
+        walk(page, fill, i + 1);
+    }
+
+    machine done() {}
+}
+
+machine cmd_format_cow(path: @[u8], bytes_arg: @[u8], id_arg: @[u8], guarded: bool) -> i32
 blocks?
 terminates?
 reaches |process_auth|::StandardOutput
@@ -182,11 +206,11 @@ reaches |process_auth|::StandardOutput
     let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(bytes_arg);
     let pid: |cli|::ParseIdResult = |cli|::parse_volume_id_hex(id_arg);
     transition pb.ok && pid.ok && |bytes|::no_nul(path) {
-        true -> blocks? check_geom(path, pb.value, pid.id, id_arg),
+        true -> blocks? check_geom(path, pb.value, pid.id, id_arg, guarded),
         _ -> fail("format-cow: invalid bytes, nonzero hex id, or path")
     }
 
-    machine check_geom(path: @[u8], total_bytes: u64, id: [u8; 16], id_arg: @[u8]) -> i32
+    machine check_geom(path: @[u8], total_bytes: u64, id: [u8; 16], id_arg: @[u8], guarded: bool) -> i32
     requires |bytes|::no_nul(path)
     blocks?
     terminates?
@@ -198,12 +222,12 @@ reaches |process_auth|::StandardOutput
       + |authority|::FilesystemMetadataQuery
       + |authority|::FilesystemNamespaceMutation {
         transition |vol_hdr|::geometry(total_bytes) {
-            |vol_hdr|::GeometryOutcome::Ok -> blocks? check_pages(path, total_bytes, id, id_arg),
+            |vol_hdr|::GeometryOutcome::Ok -> blocks? check_pages(path, total_bytes, id, id_arg, guarded),
             _ -> fail("format-cow: invalid volume geometry")
         }
     }
 
-    machine check_pages(path: @[u8], total_bytes: u64, id: [u8; 16], id_arg: @[u8]) -> i32
+    machine check_pages(path: @[u8], total_bytes: u64, id: [u8; 16], id_arg: @[u8], guarded: bool) -> i32
     requires |bytes|::no_nul(path)
     blocks?
     terminates?
@@ -214,14 +238,14 @@ reaches |process_auth|::StandardOutput
       + |authority|::FilesystemMetadataMutation
       + |authority|::FilesystemMetadataQuery
       + |authority|::FilesystemNamespaceMutation {
-        transition total_bytes >= |vol_hdr|::DATA_START && total_bytes <= MAX_I64_AS_U64 {
-            true -> blocks? check_page_bounds(path, total_bytes, total_bytes - |vol_hdr|::DATA_START, id, id_arg),
+        transition total_bytes >= |vol_hdr|::DATA_START && total_bytes <= MAX_I64_AS_U64 - 8192u64 {
+            true -> blocks? check_page_bounds(path, total_bytes, total_bytes - |vol_hdr|::DATA_START, id, id_arg, guarded),
             _ -> fail("format-cow: volume size out of range")
         }
     }
 
-    machine check_page_bounds(path: @[u8], total_bytes: u64, capacity: u64, id: [u8; 16], id_arg: @[u8]) -> i32
-    requires |bytes|::no_nul(path) && total_bytes >= |vol_hdr|::DATA_START && total_bytes <= MAX_I64_AS_U64 && capacity == total_bytes - |vol_hdr|::DATA_START
+    machine check_page_bounds(path: @[u8], total_bytes: u64, capacity: u64, id: [u8; 16], id_arg: @[u8], guarded: bool) -> i32
+    requires |bytes|::no_nul(path) && total_bytes >= |vol_hdr|::DATA_START && total_bytes <= MAX_I64_AS_U64 - 8192u64 && capacity == total_bytes - |vol_hdr|::DATA_START
     blocks?
     terminates?
     reaches |process_auth|::StandardOutput
@@ -233,7 +257,7 @@ reaches |process_auth|::StandardOutput
       + |authority|::FilesystemNamespaceMutation {
         let pages: u64 = capacity >> 12u64;
         transition pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES {
-            true -> blocks? create_and_write(path, total_bytes, capacity, pages, id, id_arg),
+            true -> blocks? create_and_write(path, total_bytes, capacity, pages, id, id_arg, guarded),
             _ -> fail("format-cow: page count outside CoW engine bounds")
         }
     }
@@ -244,9 +268,10 @@ reaches |process_auth|::StandardOutput
         capacity: u64,
         pages: u64,
         id: [u8; 16],
-        id_arg: @[u8]
+        id_arg: @[u8],
+        guarded: bool
     ) -> i32
-    requires |bytes|::no_nul(path) && total_bytes >= |vol_hdr|::DATA_START && total_bytes <= MAX_I64_AS_U64
+    requires |bytes|::no_nul(path) && total_bytes >= |vol_hdr|::DATA_START && total_bytes <= MAX_I64_AS_U64 - 8192u64
         && capacity == total_bytes - |vol_hdr|::DATA_START
         && pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     blocks?
@@ -260,7 +285,7 @@ reaches |process_auth|::StandardOutput
       + |authority|::FilesystemNamespaceMutation {
         let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::create_new(path as + |paths|::Path);
         transition opened {
-            |fs|::OpenResult::Ok { file } -> blocks? write_volume(file, total_bytes, capacity, pages, id, id_arg),
+            |fs|::OpenResult::Ok { file } -> blocks? write_volume(file, total_bytes, capacity, pages, id, id_arg, guarded),
             _ -> fail("format-cow: could not exclusively create volume image")
         }
     }
@@ -271,9 +296,10 @@ reaches |process_auth|::StandardOutput
         capacity: u64,
         pages: u64,
         id: [u8; 16],
-        id_arg: @[u8]
+        id_arg: @[u8],
+        guarded: bool
     ) -> i32
-    requires total_bytes >= |vol_hdr|::DATA_START && total_bytes <= MAX_I64_AS_U64
+    requires total_bytes >= |vol_hdr|::DATA_START && total_bytes <= MAX_I64_AS_U64 - 8192u64
         && capacity == total_bytes - |vol_hdr|::DATA_START
         && pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
     blocks?
@@ -282,13 +308,24 @@ reaches |process_auth|::StandardOutput
           + |process_auth|::StandardError
           + |authority|::FilesystemContentWrite
           + |authority|::FilesystemMetadataMutation {
-        let sized: |fs|::UnitResult = blocks? |fs|::Filesystem::set_len(file, total_bytes as i64);
+        let file_bytes: u64 = match guarded { true -> total_bytes + 8192u64, false -> total_bytes };
+        let vol_off: u64 = match guarded { true -> 4096u64, false -> 0u64 };
+        let sized: |fs|::UnitResult = blocks? |fs|::Filesystem::set_len(file, file_bytes as i64);
         let ok_size: bool = match sized { |fs|::UnitResult::Ok -> true, _ -> false };
+        let ok_lead: bool = match ok_size {
+            true -> match guarded {
+                true -> blocks? write_guard(file, 0u64, 90u8),
+                false -> true
+            },
+            _ -> false
+        };
         let sb: |superblock|::Superblock = |superblock|::superblock_new(@id, pages);
         mutable sb_page: [u8; 4096];
         |superblock|::superblock_encode(@sb, @mutable sb_page);
-        let w_sb0: bool = match ok_size { true -> blocks? |io|::write_page_at(file, |vol_hdr|::DATA_START, @sb_page), _ -> false };
-        let w_sb1: bool = match w_sb0 { true -> blocks? |io|::write_page_at(file, |vol_hdr|::DATA_START + 4096u64, @sb_page), _ -> false };
+        let sb_off0: u64 = vol_off + |vol_hdr|::DATA_START;
+        let sb_off1: u64 = sb_off0 + 4096u64;
+        let w_sb0: bool = match ok_lead { true -> blocks? |io|::write_page_at(file, sb_off0, @sb_page), _ -> false };
+        let w_sb1: bool = match w_sb0 { true -> blocks? |io|::write_page_at(file, sb_off1, @sb_page), _ -> false };
         let s1: bool = match w_sb1 {
             true -> match blocks? |fs|::Filesystem::sync_data(file) { |fs|::UnitResult::Ok -> true, _ -> false },
             _ -> false
@@ -302,24 +339,43 @@ reaches |process_auth|::StandardOutput
         };
         mutable hdr_page: [u8; 4096];
         |vol_hdr|::encode(@hdr, @mutable hdr_page);
-        let w_h0: bool = match s1 { true -> blocks? |io|::write_page_at(file, 0u64, @hdr_page), _ -> false };
-        let w_h1: bool = match w_h0 { true -> blocks? |io|::write_page_at(file, 4096u64, @hdr_page), _ -> false };
-        let s2: bool = match w_h1 {
+        let w_h0: bool = match s1 { true -> blocks? |io|::write_page_at(file, vol_off, @hdr_page), _ -> false };
+        let w_h1: bool = match w_h0 { true -> blocks? |io|::write_page_at(file, vol_off + 4096u64, @hdr_page), _ -> false };
+        let ok_tail: bool = match w_h1 {
+            true -> match guarded {
+                true -> blocks? write_guard(file, 4096u64 + total_bytes, 165u8),
+                false -> true
+            },
+            _ -> false
+        };
+        let s2: bool = match ok_tail {
             true -> match blocks? |fs|::Filesystem::sync_data(file) { |fs|::UnitResult::Ok -> true, _ -> false },
             _ -> false
         };
         let closed: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
         let ok_close: bool = match closed { |fs|::UnitResult::Ok -> true, _ -> false };
         transition s2 && ok_close {
-            true -> emit_formatted(total_bytes, id_arg),
+            true -> emit_formatted(total_bytes, id_arg, guarded),
             _ -> fail("format-cow: write or sync failed")
         }
     }
 
-    machine emit_formatted(total_bytes: u64, id_arg: @[u8]) -> i32
+    machine write_guard(file: |fs|::File, offset: u64, fill: u8) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        mutable page: [u8; 4096];
+        fill_guard_page(@mutable page, fill);
+        blocks? |io|::write_page_at(file, offset, @page)
+    }
+
+    machine emit_formatted(total_bytes: u64, id_arg: @[u8], guarded: bool) -> i32
     reaches |process_auth|::StandardOutput
     terminates? {
-        |console|::Console::write("FORMATTED CoW volume; bytes=");
+        match guarded {
+            true -> |console|::Console::write("FORMATTED guarded CoW volume; bytes="),
+            false -> |console|::Console::write("FORMATTED CoW volume; bytes=")
+        };
         |cli|::write_u64_dec(total_bytes);
         |console|::Console::write(" id=");
         |console|::Console::write_line(id_arg);
@@ -794,7 +850,8 @@ reaches |process_auth|::StandardOutput
           + |authority|::FilesystemMetadataQuery
           + |authority|::FilesystemNamespaceMutation {
         transition {
-            |cli|::slice_eq(cmd, "format-cow") -> blocks? cmd_format_cow(a1, a2, a3),
+            |cli|::slice_eq(cmd, "format-cow") -> blocks? cmd_format_cow(a1, a2, a3, false),
+            |cli|::slice_eq(cmd, "format-guarded") -> blocks? cmd_format_cow(a1, a2, a3, true),
             |cli|::slice_eq(cmd, "inspect") -> blocks? cmd_inspect_or_open(a1, a2, a3, false),
             |cli|::slice_eq(cmd, "open") -> blocks? cmd_inspect_or_open(a1, a2, a3, true),
             |cli|::slice_eq(cmd, "compact") -> blocks? run_compact(a1, a2, a3),

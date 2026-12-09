@@ -126,16 +126,8 @@ def prepare(path, programs=(), label_migration=None, app_close=False, realm_prog
             raise RuntimeError(f'Unexpected database image size; refusing to replace {path}')
     else:
         sidecar.unlink(missing_ok=True)  # A fresh image holds nothing yet, whatever was recorded.
-        with tempfile.TemporaryDirectory(prefix='database-format-', dir=path.parent) as directory:
-            volume = Path(directory) / 'volume.raw'
-            volume_cli.format_cow(volume, VOLUME_BYTES, '1')
-            data = volume.read_bytes()
-            assert len(data) == VOLUME_BYTES
-            # Exclusive creation cannot overwrite a concurrent creator or old media.
-            with path.open('xb') as file:
-                file.write(b'\x5a' * OFFSET + data + b'\xa5' * 4096)
-                file.flush()
-                os.fsync(file.fileno())
+        # Exclusive creation in pure-Omega volume-cli cannot overwrite a concurrent creator or old media.
+        volume_cli.format_guarded(path, VOLUME_BYTES, '1')
     if not programs:
         return
     installed = [[int(parent), hashlib.sha256(Path(file).read_bytes()).hexdigest()] for parent, file in programs]
