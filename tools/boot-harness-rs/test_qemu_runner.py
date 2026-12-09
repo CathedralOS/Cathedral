@@ -1473,6 +1473,160 @@ class QemuRunnerTests(unittest.TestCase):
             )
             self.assertNotEqual(res_sb.returncode, 0)
 
+    def test_run_omega_desktop_suite_end_to_end(self) -> None:
+        """Pure-Omega --run-omega-desktop-test drives picker, user matrix, Colors launch, settle, cursor track, and Enter save end-to-end."""
+        import textwrap
+        import omega_tool
+
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+
+        mock_od = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            qmp_spec = args[args.index("-qmp") + 1]
+            port = int(qmp_spec.split(":")[2].split(",")[0])
+            font_hex = pathlib.Path(args[args.index("--font-hex") + 1])
+            bad_abs = "--bad-abs" in args
+            font = font_hex.read_text(encoding="utf-8").splitlines()
+            serial_path = pathlib.Path("serial.log")
+
+            def append(line: str) -> None:
+                with serial_path.open("a", encoding="utf-8") as sf:
+                    sf.write(line + "\\n")
+
+            init_lines = [
+                "Cathedral kernel: starting supplied initial program",
+                "Cathedral desktop: shared root control ready",
+                "Cathedral matrix: shared display connection ready",
+                "Cathedral input: shared source authority checked",
+                "Cathedral input: shared source connection ready",
+                "Cathedral desktop: shared input control ready",
+                "Cathedral desktop: bootstrap accepted",
+                "Cathedral desktop: interactive startup ready",
+                "Cathedral: object storage ready",
+                "Cathedral matrix: shared storage connection ready",
+                "Cathedral desktop: storage startup accepted",
+                "Cathedral desktop: ready; choose a user",
+            ]
+            if not bad_abs:
+                init_lines.append("Cathedral input: absolute pointer ready")
+            serial_path.write_text("\\n".join(init_lines) + "\\n", encoding="utf-8")
+
+            stage = "picker_new"  # picker_new -> picker_u1 -> launcher -> colors_init -> colors_saved
+            cur_x, cur_y = 8, 8
+            focused = False
+
+            def render(path_str: str) -> None:
+                w, h = 1024, 768
+                buf = bytearray(bytes.fromhex("101827") * (w * h))
+
+                def put(px, py, hex_rgb):
+                    if 0 <= px < w and 0 <= py < h:
+                        o = (py * w + px) * 3
+                        buf[o:o + 3] = bytes.fromhex(hex_rgb)
+
+                def draw_text(lx, ly, txt):
+                    for i, ch in enumerate(txt):
+                        for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                            for c in range(5):
+                                if bits & (1 << (4 - c)):
+                                    for dy in range(2):
+                                        for dx in range(2):
+                                            put(lx + i * 12 + c * 2 + dx, ly + r * 2 + dy, "ffffff")
+
+                if stage == "picker_new":
+                    draw_text(464, 412, "NEW USER")
+                elif stage == "picker_u1":
+                    draw_text(400, 412, "USER 1")
+                elif stage == "launcher":
+                    put(74, 698, "202d43")
+                elif stage in ("colors_init", "colors_saved"):
+                    col = "315ca8" if stage == "colors_init" else "d18b35"
+                    put(13, 18, col)
+                    put(1011, 667, col)
+                    put(43, 53, "e5e7eb")
+                    put(192, 122, "ffcc44")
+                    put(200, 122, "7755dd")
+                    # Draw 2x2 white cursor at (cur_x, cur_y)
+                    for dy in range(2):
+                        for dx in range(2):
+                            put(cur_x + dx, cur_y + dy, "ffffff")
+                pathlib.Path(path_str).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                f = sock.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    msg = json.loads(raw.decode("utf-8"))
+                    cmd = msg.get("execute")
+                    if cmd == "screendump":
+                        render(msg["arguments"]["filename"])
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "input-send-event":
+                        for ev in msg["arguments"]["events"]:
+                            t, d = ev["type"], ev["data"]
+                            if t == "abs":
+                                if d["axis"] == "x":
+                                    cur_x = round(d["value"] * 1023 / 32767)
+                                else:
+                                    cur_y = round(d["value"] * 767 / 32767)
+                            elif t == "btn" and d["down"]:
+                                if stage == "picker_new" and 448 <= cur_x <= 576:
+                                    stage = "picker_u1"
+                                elif stage == "picker_u1" and 372 <= cur_x <= 500:
+                                    stage = "launcher"
+                                    for m in (
+                                        "Cathedral desktop: picker stopped; loading user launcher",
+                                        "Cathedral matrix: shared parent interaction ready",
+                                        "Cathedral matrix: shared parent storage ready",
+                                        "Cathedral matrix: configured from realm paths",
+                                        "Cathedral desktop: user matrix furnished",
+                                    ):
+                                        append(m)
+                                elif stage == "launcher" and 72 <= cur_x <= 128 and 696 <= cur_y <= 744:
+                                    stage = "colors_init"
+                                elif stage == "colors_init" and 100 <= cur_x <= 250 and 150 <= cur_y <= 250:
+                                    focused = True
+                            elif t == "key" and d["down"] and d["key"]["data"] == "ret":
+                                if stage == "colors_init" and focused:
+                                    stage = "colors_saved"
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "quit":
+                        f.write(b'{"return": {}}\\n')
+                        break
+                    else:
+                        f.write(b'{"return": {}}\\n')
+        """)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            script = root / "mock_od.py"
+            script.write_text(mock_od, encoding="utf-8")
+
+            # Positive: full flow picker -> user -> launcher -> Colors -> settle -> cursor -> save + display.png
+            out_ok = root / "out_ok"
+            out_ok.mkdir()
+            res_ok = subprocess.run(
+                [str(tool), "--run-omega-desktop-test", str(out_ok), "15000", str(font_hex), "--",
+                 sys.executable, str(script), "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            self.assertIn("PASS: Omega stock matrix as the F5 root and user template", res_ok.stdout)
+            self.assertEqual((out_ok / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            # Negative: missing absolute pointer ready marker must fail closed
+            out_bad = root / "out_bad"
+            out_bad.mkdir()
+            res_bad = subprocess.run(
+                [str(tool), "--run-omega-desktop-test", str(out_bad), "10000", str(font_hex), "--",
+                 sys.executable, str(script), "--font-hex", str(font_hex), "--bad-abs"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_bad.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

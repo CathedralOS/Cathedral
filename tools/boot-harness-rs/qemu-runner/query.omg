@@ -1265,6 +1265,41 @@ reaches |proc_auth|::StandardOutput
       + |fs_auth|::FilesystemContentWrite
       + |fs_auth|::FilesystemMetadataMutation
       + |fs_auth|::FilesystemNamespaceMutation {
+    blocks? diff_ppm_core(before_path, after_path, mode_or_box1, box2_s, true)
+}
+
+public machine diff_ppm_quiet(
+    before_path: @[u8],
+    after_path: @[u8],
+    mode_or_box1: @[u8],
+    box2_s: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    blocks? diff_ppm_core(before_path, after_path, mode_or_box1, box2_s, false)
+}
+
+machine diff_ppm_core(
+    before_path: @[u8],
+    after_path: @[u8],
+    mode_or_box1: @[u8],
+    box2_s: @[u8],
+    print_counts: bool
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
     let is_eq: bool = |qmp|::bytes_eq(mode_or_box1, "equal");
     let b1: Box4 = match is_eq { true -> Box4 { ok: false, x: 0, y: 0, w: 0, h: 0 }, false -> parse_box4(mode_or_box1) };
     let b2: Box4 = match is_eq || |qmp|::bytes_eq(box2_s, "-") {
@@ -1275,14 +1310,14 @@ reaches |proc_auth|::StandardOutput
         && after_path.length > 0 && |byte_obs|::no_nul(after_path)
         && (is_eq || (b1.ok && (|qmp|::bytes_eq(box2_s, "-") || b2.ok)));
     transition ok_args {
-        true -> blocks? open_both(before_path, after_path, is_eq, b1, b2),
+        true -> blocks? open_both(before_path, after_path, is_eq, b1, b2, print_counts),
         false -> {
             |stderr|::ErrorConsole::write_line("diff-ppm: invalid paths or box arguments");
             2
         }
     }
 
-    machine open_both(before_p: @[u8], after_p: @[u8], is_eq: bool, b1: Box4, b2: Box4) -> i32
+    machine open_both(before_p: @[u8], after_p: @[u8], is_eq: bool, b1: Box4, b2: Box4, print_counts: bool) -> i32
     requires |byte_obs|::no_nul(before_p) && |byte_obs|::no_nul(after_p)
     blocks?
     terminates?
@@ -1295,7 +1330,7 @@ reaches |proc_auth|::StandardOutput
         let oa: |fs|::OpenResult = blocks? |fs|::Filesystem::open(before_p as + |paths|::Path);
         transition oa {
             |fs|::OpenResult::Ok { file } -> {
-                let code: i32 = blocks? open_second(file, after_p, is_eq, b1, b2);
+                let code: i32 = blocks? open_second(file, after_p, is_eq, b1, b2, print_counts);
                 _ = blocks? |fs|::Filesystem::close(file);
                 code
             },
@@ -1306,7 +1341,7 @@ reaches |proc_auth|::StandardOutput
         }
     }
 
-    machine open_second(fa: |fs|::File, after_p: @[u8], is_eq: bool, b1: Box4, b2: Box4) -> i32
+    machine open_second(fa: |fs|::File, after_p: @[u8], is_eq: bool, b1: Box4, b2: Box4, print_counts: bool) -> i32
     requires |byte_obs|::no_nul(after_p)
     blocks?
     terminates?
@@ -1319,7 +1354,7 @@ reaches |proc_auth|::StandardOutput
         let ob: |fs|::OpenResult = blocks? |fs|::Filesystem::open(after_p as + |paths|::Path);
         transition ob {
             |fs|::OpenResult::Ok { file } -> {
-                let code: i32 = blocks? compare_open(fa, file, is_eq, b1, b2);
+                let code: i32 = blocks? compare_open(fa, file, is_eq, b1, b2, print_counts);
                 _ = blocks? |fs|::Filesystem::close(file);
                 code
             },
@@ -1330,7 +1365,7 @@ reaches |proc_auth|::StandardOutput
         }
     }
 
-    machine compare_open(fa: |fs|::File, fb: |fs|::File, is_eq: bool, b1: Box4, b2: Box4) -> i32
+    machine compare_open(fa: |fs|::File, fb: |fs|::File, is_eq: bool, b1: Box4, b2: Box4, print_counts: bool) -> i32
     blocks?
     terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead {
@@ -1344,7 +1379,7 @@ reaches |proc_auth|::StandardOutput
             true -> {
                 mutable ra: [u8; 3072];
                 mutable rb: [u8; 3072];
-                blocks? loop_rows(fa, fb, @mutable ra, @mutable rb, 0, is_eq, b1, b2, DiffCounts { near: 0, far: 0 })
+                blocks? loop_rows(fa, fb, @mutable ra, @mutable rb, 0, is_eq, b1, b2, DiffCounts { near: 0, far: 0 }, print_counts)
             },
             false -> {
                 |stderr|::ErrorConsole::write_line("diff-ppm: expected 1024x768 P6 PPM inputs");
@@ -1362,7 +1397,8 @@ reaches |proc_auth|::StandardOutput
         is_eq: bool,
         b1: Box4,
         b2: Box4,
-        acc: DiffCounts
+        acc: DiffCounts,
+        print_counts: bool
     ) -> i32
     requires y <= |scn|::SCENE_H
     blocks?
@@ -1375,12 +1411,12 @@ reaches |proc_auth|::StandardOutput
                 transition ok_r {
                     true -> match is_eq {
                         true -> match |qmp|::bytes_eq(@ra[..], @rb[..]) {
-                            true -> blocks? loop_rows(fa, fb, ra, rb, y + 1, is_eq, b1, b2, acc),
+                            true -> blocks? loop_rows(fa, fb, ra, rb, y + 1, is_eq, b1, b2, acc, print_counts),
                             false -> 1
                         },
                         false -> {
                             let nacc: DiffCounts = diff_row_counts(@ra[..], @rb[..], y, b1, b2, acc);
-                            blocks? loop_rows(fa, fb, ra, rb, y + 1, is_eq, b1, b2, nacc)
+                            blocks? loop_rows(fa, fb, ra, rb, y + 1, is_eq, b1, b2, nacc, print_counts)
                         }
                     },
                     false -> {
@@ -1392,10 +1428,15 @@ reaches |proc_auth|::StandardOutput
             false -> match is_eq {
                 true -> 0,
                 false -> {
-                    |scn|::write_u64_out(acc.near);
-                    |console|::Console::write(" ");
-                    |scn|::write_u64_out(acc.far);
-                    |console|::Console::write_line("");
+                    match print_counts {
+                        true -> {
+                            |scn|::write_u64_out(acc.near);
+                            |console|::Console::write(" ");
+                            |scn|::write_u64_out(acc.far);
+                            |console|::Console::write_line("");
+                        },
+                        false -> {}
+                    };
                     match acc.near > 0 && acc.far == 0 { true -> 0, false -> 1 }
                 }
             }
