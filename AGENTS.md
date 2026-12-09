@@ -16,6 +16,14 @@ and dependency direction. Keep the kernel, common platform and single replaceabl
 distribution distinct. Shared protocols describe boundaries; they do not import
 their implementations. Maintain explicit navigation across executable/IPC seams.
 
+Write all scripts and host tooling in Omega (`.omg`, run via `omega run` or
+built as native Omega executables). Do not add new Python, Rust, shell, or
+PowerShell scripts; retire or replace existing non-Omega scripts with Omega when
+touching them (reducing or deleting throwaway scripts rather than doing
+mechanical 1:1 ports). If an Omega compiler or standard-library gap blocks
+writing a script in Omega, fix that gap in Omega rather than falling back to
+another scripting language.
+
 Use existing tests appropriate to changed behavior. Hosted policy checks,
 standalone Omega user tools, and QEMU/OVMF boot suites run through
 `tools/boot-harness/` and `tools/boot-harness-rs/run.py` (`--smoke`,
