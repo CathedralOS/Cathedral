@@ -1,0 +1,1002 @@
+// Pure CATHBND1 v2 composition parsing and binary record encoding.
+// Matches `source/kernel/boot/uefi/interrupts/bundle_v2.omg` byte-for-byte.
+
+public const BUNDLE_VERSION_V2: u64 = 2;
+public const MAX_ENTRIES: u64 = 32;
+public const MAX_ELF_BLOBS: u64 = 31;
+public const MAX_LAUNCHES: u64 = 30;
+public const MAX_EXECUTABLES: u64 = 30;
+public const MAX_LINKS: u64 = 32;
+public const MAX_ACCOUNTS: u64 = 61;
+public const DEFAULT_CHANNELS: u64 = 4;
+public const PATH_CAP: u64 = 512;
+public const COMP_RECORD_CAP: u64 = 4096;
+
+public const SPEC_FLAG_CLOCK: u64 = 1;
+public const SPEC_FLAG_FRAMEBUFFER: u64 = 2;
+public const SPEC_FLAG_KEYBOARD: u64 = 4;
+public const SPEC_FLAG_DISK: u64 = 8;
+
+public data PathStr [copy] {
+    bytes: [u8; 512];
+    len: u64;
+}
+
+public data TaskInput [copy] {
+    path: PathStr;
+    elf_entry: u64;
+    argument: u64;
+    clock: bool;
+    framebuffer: bool;
+    keyboard: bool;
+    disk: bool;
+    private_pages: u64;
+    shared_pages: u64;
+    ipc_channels: u64;
+    cpu_budget_us: u64;
+}
+
+public data ExecInput [copy] {
+    path: PathStr;
+    elf_entry: u64;
+    argument: u64;
+}
+
+public data LinkInput [copy] {
+    client: u64;
+    server: u64;
+}
+
+public data BundleSpec {
+    has_init: bool;
+    init: TaskInput;
+    launch_count: u64;
+    launches: [TaskInput; 30];
+    exec_count: u64;
+    execs: [ExecInput; 30];
+    dynamic_tasks: u64;
+    has_channel_limits: bool;
+    channel_count: u64;
+    channel_limits: [u64; 61];
+    has_cpu_limits: bool;
+    cpu_count: u64;
+    cpu_limits: [u64; 61];
+    link_count: u64;
+    links: [LinkInput; 32];
+}
+
+public data CompRecordBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+public data HeaderBuf [copy] {
+    bytes: [u8; 64];
+}
+
+public data DirEntryBuf [copy] {
+    bytes: [u8; 32];
+}
+
+public machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    transition v <= hi {
+        true -> v,
+        false -> hi
+    }
+}
+
+public machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none
+terminates? {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length
+    terminates? {
+        transition i < a.length {
+            true -> step(a, b, i),
+            false -> true
+        }
+    }
+    machine step(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i < a.length
+    terminates? {
+        transition a[i] == b[i] {
+            true -> walk(a, b, i + 1),
+            false -> false
+        }
+    }
+}
+
+public machine starts_with(hay: @[u8], prefix: @[u8]) -> bool
+reaches none
+terminates? {
+    transition hay.length >= prefix.length {
+        true -> bytes_eq(@hay[0..prefix.length], prefix),
+        false -> false
+    }
+}
+
+public machine copy_path(src: @[u8], dst: @mutable PathStr) -> bool
+reaches none
+terminates? {
+    transition src.length <= PATH_CAP {
+        true -> copy_loop(src, dst, 0),
+        false -> false
+    }
+    machine copy_loop(src: @[u8], dst: @mutable PathStr, i: u64) -> bool
+    requires src.length <= PATH_CAP
+    terminates? {
+        transition i < src.length {
+            true -> copy_step(src, dst, i),
+            false -> done(dst, src.length)
+        }
+    }
+    machine copy_step(src: @[u8], dst: @mutable PathStr, i: u64) -> bool
+    requires src.length <= PATH_CAP && i < src.length
+    terminates? {
+        let b: u8 = src[i];
+        transition b == 0 {
+            true -> false,
+            false -> write_next(src, dst, i, b)
+        }
+    }
+    machine write_next(src: @[u8], dst: @mutable PathStr, i: u64, b: u8) -> bool
+    requires src.length <= PATH_CAP && i < src.length
+    terminates? {
+        dst.bytes[i] = b;
+        copy_loop(src, dst, i + 1)
+    }
+    machine done(dst: @mutable PathStr, n: u64) -> bool
+    reaches none {
+        dst.len = n;
+        true
+    }
+}
+
+public data U64Parse [copy] {
+    ok: bool;
+    value: u64;
+}
+
+public machine parse_u64(s: @[u8]) -> U64Parse
+reaches none
+terminates? {
+    transition s.length == 0 {
+        true -> U64Parse { ok: false, value: 0 },
+        false -> walk(s, 0, 0)
+    }
+    machine walk(s: @[u8], i: u64, acc: u64) -> U64Parse
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i, acc),
+            false -> U64Parse { ok: true, value: acc }
+        }
+    }
+    machine step(s: @[u8], i: u64, acc: u64) -> U64Parse
+    requires i < s.length
+    terminates? {
+        let ch: u8 = s[i];
+        transition ch >= 48 && ch <= 57 {
+            true -> add_digit(s, i, acc, (ch - 48) as u64),
+            false -> U64Parse { ok: false, value: 0 }
+        }
+    }
+    machine add_digit(s: @[u8], i: u64, acc: u64, d: u64) -> U64Parse
+    requires i < s.length && d <= 9
+    terminates? {
+        transition acc > 1844674407370955161 || (acc == 1844674407370955161 && d > 5) {
+            true -> U64Parse { ok: false, value: 0 },
+            false -> walk(s, i + 1, acc * 10 + d)
+        }
+    }
+}
+
+public data BoolParse [copy] {
+    ok: bool;
+    value: bool;
+}
+
+public machine parse_flag(s: @[u8]) -> BoolParse
+reaches none
+terminates? {
+    transition {
+        bytes_eq(s, "1") -> BoolParse { ok: true, value: true },
+        bytes_eq(s, "0") || s.length == 0 -> BoolParse { ok: true, value: false },
+        _ -> BoolParse { ok: false, value: false }
+    }
+}
+
+machine parse_csv_u64(s: @[u8], spec: @mutable BundleSpec, for_cpu: bool) -> bool
+reaches none
+terminates? {
+    reset_count(spec, for_cpu);
+    walk(s, 0, spec, for_cpu)
+    machine reset_count(spec: @mutable BundleSpec, for_cpu: bool) {
+        match for_cpu {
+            true -> { spec.cpu_count = 0; },
+            false -> { spec.channel_count = 0; }
+        };
+    }
+    machine get_count(spec: @BundleSpec, for_cpu: bool) -> u64 {
+        match for_cpu {
+            true -> spec.cpu_count,
+            false -> spec.channel_count
+        }
+    }
+    machine walk(s: @[u8], pos: u64, spec: @mutable BundleSpec, for_cpu: bool) -> bool
+    terminates? {
+        transition pos >= s.length {
+            true -> true,
+            false -> find_comma(s, pos, pos, spec, for_cpu)
+        }
+    }
+    machine find_comma(s: @[u8], start: u64, i: u64, spec: @mutable BundleSpec, for_cpu: bool) -> bool
+    requires start <= i && i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> check_sep(s, start, i, spec, for_cpu),
+            false -> commit(s, start, i, i, spec, for_cpu)
+        }
+    }
+    machine check_sep(s: @[u8], start: u64, i: u64, spec: @mutable BundleSpec, for_cpu: bool) -> bool
+    requires start <= i && i < s.length
+    terminates? {
+        transition s[i] == 44 {
+            true -> commit(s, start, i, i + 1, spec, for_cpu),
+            false -> find_comma(s, start, i + 1, spec, for_cpu)
+        }
+    }
+    machine commit(s: @[u8], start: u64, end: u64, next: u64, spec: @mutable BundleSpec, for_cpu: bool) -> bool
+    requires start <= end && end <= s.length
+    terminates? {
+        transition start == end {
+            true -> walk(s, next, spec, for_cpu),
+            false -> push_item(s, start, end, next, spec, for_cpu)
+        }
+    }
+    machine push_item(s: @[u8], start: u64, end: u64, next: u64, spec: @mutable BundleSpec, for_cpu: bool) -> bool
+    requires start < end && end <= s.length
+    terminates? {
+        let p: U64Parse = parse_u64(@s[start..end]);
+        let idx: u64 = get_count(spec, for_cpu);
+        transition p.ok && idx < MAX_ACCOUNTS {
+            true -> store_and_next(s, next, p.value, idx, spec, for_cpu),
+            false -> false
+        }
+    }
+    machine store_and_next(s: @[u8], next: u64, val: u64, idx: u64, spec: @mutable BundleSpec, for_cpu: bool) -> bool
+    requires idx < MAX_ACCOUNTS
+    terminates? {
+        match for_cpu {
+            true -> {
+                spec.cpu_limits[idx] = val;
+                spec.cpu_count = idx + 1;
+            },
+            false -> {
+                spec.channel_limits[idx] = val;
+                spec.channel_count = idx + 1;
+            }
+        };
+        walk(s, next, spec, for_cpu)
+    }
+}
+
+machine parse_links(s: @[u8], spec: @mutable BundleSpec) -> bool
+reaches none
+terminates? {
+    spec.link_count = 0;
+    walk(s, 0, spec)
+    machine walk(s: @[u8], pos: u64, spec: @mutable BundleSpec) -> bool
+    terminates? {
+        transition pos >= s.length {
+            true -> true,
+            false -> find_comma(s, pos, pos, spec)
+        }
+    }
+    machine find_comma(s: @[u8], start: u64, i: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= i && i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> check_sep(s, start, i, spec),
+            false -> commit(s, start, i, i, spec)
+        }
+    }
+    machine check_sep(s: @[u8], start: u64, i: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= i && i < s.length
+    terminates? {
+        transition s[i] == 44 {
+            true -> commit(s, start, i, i + 1, spec),
+            false -> find_comma(s, start, i + 1, spec)
+        }
+    }
+    machine commit(s: @[u8], start: u64, end: u64, next: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= end && end <= s.length
+    terminates? {
+        transition start == end {
+            true -> walk(s, next, spec),
+            false -> parse_edge(s, start, end, next, spec)
+        }
+    }
+    machine parse_edge(s: @[u8], start: u64, end: u64, next: u64, spec: @mutable BundleSpec) -> bool
+    requires start < end && end <= s.length
+    terminates? {
+        find_colon(s, start, start, end, next, spec)
+    }
+    machine find_colon(s: @[u8], start: u64, i: u64, end: u64, next: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= i && i <= end && end <= s.length
+    terminates? {
+        transition i < end {
+            true -> check_colon(s, start, i, end, next, spec),
+            false -> false
+        }
+    }
+    machine check_colon(s: @[u8], start: u64, i: u64, end: u64, next: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= i && i < end && end <= s.length
+    terminates? {
+        transition s[i] == 58 {
+            true -> store_edge(s, start, i, end, next, spec),
+            false -> find_colon(s, start, i + 1, end, next, spec)
+        }
+    }
+    machine store_edge(s: @[u8], start: u64, colon: u64, end: u64, next: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= colon && colon < end && end <= s.length
+    terminates? {
+        let pc: U64Parse = parse_u64(@s[start..colon]);
+        let ps: U64Parse = parse_u64(@s[colon + 1..end]);
+        let idx: u64 = spec.link_count;
+        transition pc.ok && ps.ok && idx < MAX_LINKS {
+            true -> write_edge(s, next, pc.value, ps.value, idx, spec),
+            false -> false
+        }
+    }
+    machine write_edge(s: @[u8], next: u64, c: u64, srv: u64, idx: u64, spec: @mutable BundleSpec) -> bool
+    requires idx < MAX_LINKS
+    terminates? {
+        spec.links[idx] = LinkInput { client: c, server: srv };
+        spec.link_count = idx + 1;
+        walk(s, next, spec)
+    }
+}
+
+machine find_underscore(s: @[u8], start: u64) -> u64
+requires start <= s.length
+reaches none
+terminates? {
+    walk(s, start)
+    machine walk(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> check(s, i),
+            false -> s.length
+        }
+    }
+    machine check(s: @[u8], i: u64) -> u64
+    requires i < s.length
+    terminates? {
+        transition s[i] == 95 {
+            true -> i,
+            false -> walk(s, i + 1)
+        }
+    }
+}
+
+machine apply_launch_field(spec: @mutable BundleSpec, idx: u64, field: @[u8], val: @[u8]) -> bool
+requires idx < MAX_LAUNCHES
+reaches none
+terminates? {
+    transition {
+        bytes_eq(field, "ELF") -> copy_path(val, @mutable spec.launches[idx].path),
+        bytes_eq(field, "ARGUMENT") -> set_arg(spec, idx, val),
+        bytes_eq(field, "CLOCK") -> set_clock(spec, idx, val),
+        bytes_eq(field, "FRAMEBUFFER") -> set_fb(spec, idx, val),
+        bytes_eq(field, "KEYBOARD") -> set_kbd(spec, idx, val),
+        bytes_eq(field, "DISK") -> set_disk(spec, idx, val),
+        bytes_eq(field, "PRIVATE_PAGES") -> set_priv(spec, idx, val),
+        bytes_eq(field, "SHARED_PAGES") -> set_shr(spec, idx, val),
+        _ -> true
+    }
+    machine set_arg(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_LAUNCHES terminates? {
+        let p: U64Parse = parse_u64(val);
+        transition p.ok {
+            true -> { spec.launches[idx].argument = p.value; true },
+            false -> false
+        }
+    }
+    machine set_clock(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_LAUNCHES terminates? {
+        let p: BoolParse = parse_flag(val);
+        transition p.ok {
+            true -> { spec.launches[idx].clock = p.value; true },
+            false -> false
+        }
+    }
+    machine set_fb(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_LAUNCHES terminates? {
+        let p: BoolParse = parse_flag(val);
+        transition p.ok {
+            true -> { spec.launches[idx].framebuffer = p.value; true },
+            false -> false
+        }
+    }
+    machine set_kbd(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_LAUNCHES terminates? {
+        let p: BoolParse = parse_flag(val);
+        transition p.ok {
+            true -> { spec.launches[idx].keyboard = p.value; true },
+            false -> false
+        }
+    }
+    machine set_disk(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_LAUNCHES terminates? {
+        let p: BoolParse = parse_flag(val);
+        transition p.ok {
+            true -> { spec.launches[idx].disk = p.value; true },
+            false -> false
+        }
+    }
+    machine set_priv(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_LAUNCHES terminates? {
+        let p: U64Parse = parse_u64(val);
+        transition p.ok {
+            true -> { spec.launches[idx].private_pages = p.value; true },
+            false -> false
+        }
+    }
+    machine set_shr(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_LAUNCHES terminates? {
+        let p: U64Parse = parse_u64(val);
+        transition p.ok {
+            true -> { spec.launches[idx].shared_pages = p.value; true },
+            false -> false
+        }
+    }
+}
+
+machine apply_image_field(spec: @mutable BundleSpec, idx: u64, field: @[u8], val: @[u8]) -> bool
+requires idx < MAX_EXECUTABLES
+reaches none
+terminates? {
+    transition {
+        bytes_eq(field, "ELF") -> copy_path(val, @mutable spec.execs[idx].path),
+        bytes_eq(field, "ARGUMENT") -> set_arg(spec, idx, val),
+        _ -> true
+    }
+    machine set_arg(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_EXECUTABLES terminates? {
+        let p: U64Parse = parse_u64(val);
+        transition p.ok {
+            true -> { spec.execs[idx].argument = p.value; true },
+            false -> false
+        }
+    }
+}
+
+machine apply_kv(spec: @mutable BundleSpec, key: @[u8], val: @[u8]) -> bool
+reaches none
+terminates? {
+    transition {
+        bytes_eq(key, "CATHEDRAL_INIT_ELF") -> set_init_elf(spec, val),
+        bytes_eq(key, "CATHEDRAL_INIT_CLOCK") -> set_init_clock(spec, val),
+        bytes_eq(key, "CATHEDRAL_INIT_PRIVATE_PAGES") -> set_init_priv(spec, val),
+        bytes_eq(key, "CATHEDRAL_INIT_SHARED_PAGES") -> set_init_shr(spec, val),
+        bytes_eq(key, "CATHEDRAL_LAUNCH_COUNT") -> set_launch_count(spec, val),
+        bytes_eq(key, "CATHEDRAL_IMAGE_COUNT") -> set_exec_count(spec, val),
+        bytes_eq(key, "CATHEDRAL_DYNAMIC_TASKS") -> set_dyn_tasks(spec, val),
+        bytes_eq(key, "CATHEDRAL_CHANNEL_LIMITS") -> set_chan_limits(spec, val),
+        bytes_eq(key, "CATHEDRAL_CPU_LIMITS") -> set_cpu_limits(spec, val),
+        bytes_eq(key, "CATHEDRAL_LINKS") -> parse_links(val, spec),
+        starts_with(key, "CATHEDRAL_LAUNCH_") -> handle_indexed_launch(spec, key, val),
+        starts_with(key, "CATHEDRAL_IMAGE_") -> handle_indexed_image(spec, key, val),
+        _ -> true
+    }
+
+    machine set_init_elf(spec: @mutable BundleSpec, val: @[u8]) -> bool terminates? {
+        transition val.length > 0 {
+            true -> {
+                spec.has_init = true;
+                copy_path(val, @mutable spec.init.path)
+            },
+            false -> false
+        }
+    }
+    machine set_init_clock(spec: @mutable BundleSpec, val: @[u8]) -> bool terminates? {
+        let p: BoolParse = parse_flag(val);
+        transition p.ok {
+            true -> { spec.init.clock = p.value; true },
+            false -> false
+        }
+    }
+    machine set_init_priv(spec: @mutable BundleSpec, val: @[u8]) -> bool terminates? {
+        let p: U64Parse = parse_u64(val);
+        transition p.ok {
+            true -> { spec.init.private_pages = p.value; true },
+            false -> false
+        }
+    }
+    machine set_init_shr(spec: @mutable BundleSpec, val: @[u8]) -> bool terminates? {
+        let p: U64Parse = parse_u64(val);
+        transition p.ok {
+            true -> { spec.init.shared_pages = p.value; true },
+            false -> false
+        }
+    }
+    machine set_launch_count(spec: @mutable BundleSpec, val: @[u8]) -> bool terminates? {
+        let p: U64Parse = parse_u64(val);
+        transition p.ok && p.value <= MAX_LAUNCHES {
+            true -> { spec.launch_count = p.value; true },
+            false -> false
+        }
+    }
+    machine set_exec_count(spec: @mutable BundleSpec, val: @[u8]) -> bool terminates? {
+        let p: U64Parse = parse_u64(val);
+        transition p.ok && p.value <= MAX_EXECUTABLES {
+            true -> { spec.exec_count = p.value; true },
+            false -> false
+        }
+    }
+    machine set_dyn_tasks(spec: @mutable BundleSpec, val: @[u8]) -> bool terminates? {
+        let p: U64Parse = parse_u64(val);
+        transition p.ok && p.value <= MAX_LAUNCHES {
+            true -> { spec.dynamic_tasks = p.value; true },
+            false -> false
+        }
+    }
+    machine set_chan_limits(spec: @mutable BundleSpec, val: @[u8]) -> bool terminates? {
+        transition val.length == 0 {
+            true -> true,
+            false -> {
+                spec.has_channel_limits = true;
+                parse_csv_u64(val, spec, false)
+            }
+        }
+    }
+    machine set_cpu_limits(spec: @mutable BundleSpec, val: @[u8]) -> bool terminates? {
+        transition val.length == 0 {
+            true -> true,
+            false -> {
+                spec.has_cpu_limits = true;
+                parse_csv_u64(val, spec, true)
+            }
+        }
+    }
+    machine handle_indexed_launch(spec: @mutable BundleSpec, key: @[u8], val: @[u8]) -> bool terminates? {
+        transition key.length > 17 {
+            true -> split_launch(spec, key, val),
+            false -> true
+        }
+    }
+    machine split_launch(spec: @mutable BundleSpec, key: @[u8], val: @[u8]) -> bool
+    requires key.length > 17 terminates? {
+        let sep: u64 = find_underscore(key, 17);
+        transition sep > 17 && sep < key.length && sep + 1 < key.length {
+            true -> parse_launch_idx(spec, key, sep, val),
+            false -> true
+        }
+    }
+    machine parse_launch_idx(spec: @mutable BundleSpec, key: @[u8], sep: u64, val: @[u8]) -> bool
+    requires sep > 17 && sep < key.length && sep + 1 < key.length terminates? {
+        let p: U64Parse = parse_u64(@key[17..sep]);
+        transition p.ok && p.value < MAX_LAUNCHES {
+            true -> apply_launch_field(spec, p.value, @key[sep + 1..key.length], val),
+            false -> !p.ok
+        }
+    }
+    machine handle_indexed_image(spec: @mutable BundleSpec, key: @[u8], val: @[u8]) -> bool terminates? {
+        transition key.length > 16 {
+            true -> split_image(spec, key, val),
+            false -> true
+        }
+    }
+    machine split_image(spec: @mutable BundleSpec, key: @[u8], val: @[u8]) -> bool
+    requires key.length > 16 terminates? {
+        let sep: u64 = find_underscore(key, 16);
+        transition sep > 16 && sep < key.length && sep + 1 < key.length {
+            true -> parse_image_idx(spec, key, sep, val),
+            false -> true
+        }
+    }
+    machine parse_image_idx(spec: @mutable BundleSpec, key: @[u8], sep: u64, val: @[u8]) -> bool
+    requires sep > 16 && sep < key.length && sep + 1 < key.length terminates? {
+        let p: U64Parse = parse_u64(@key[16..sep]);
+        transition p.ok && p.value < MAX_EXECUTABLES {
+            true -> apply_image_field(spec, p.value, @key[sep + 1..key.length], val),
+            false -> !p.ok
+        }
+    }
+}
+
+public machine parse_spec_text(text: @[u8], spec: @mutable BundleSpec) -> bool
+reaches none
+terminates? {
+    walk(text, 0, spec)
+    machine walk(text: @[u8], pos: u64, spec: @mutable BundleSpec) -> bool
+    terminates? {
+        transition pos < text.length {
+            true -> find_nl(text, pos, pos, spec),
+            false -> finalize(spec)
+        }
+    }
+    machine find_nl(text: @[u8], start: u64, i: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= i && i <= text.length
+    terminates? {
+        transition i < text.length {
+            true -> check_nl(text, start, i, spec),
+            false -> process_line(text, start, i, i, spec)
+        }
+    }
+    machine check_nl(text: @[u8], start: u64, i: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= i && i < text.length
+    terminates? {
+        transition text[i] == 10 {
+            true -> process_line(text, start, i, i + 1, spec),
+            false -> find_nl(text, start, i + 1, spec)
+        }
+    }
+    machine process_line(text: @[u8], start: u64, end: u64, next: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= end && end <= text.length
+    terminates? {
+        let trimmed: u64 = strip_cr(text, start, end);
+        transition start == trimmed {
+            true -> walk(text, next, spec),
+            false -> find_eq(text, start, start, trimmed, next, spec)
+        }
+    }
+    machine strip_cr(text: @[u8], start: u64, end: u64) -> u64
+    requires start <= end && end <= text.length
+    ensures result >= start && result <= end {
+        transition end > start {
+            true -> check_cr(text, start, end),
+            false -> end
+        }
+    }
+    machine check_cr(text: @[u8], start: u64, end: u64) -> u64
+    requires start < end && end <= text.length
+    ensures result >= start && result <= end {
+        match text[end - 1] == 13 {
+            true -> end - 1,
+            false -> end
+        }
+    }
+    machine find_eq(text: @[u8], start: u64, i: u64, end: u64, next: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= i && i <= end && end <= text.length
+    terminates? {
+        transition i < end {
+            true -> check_eq(text, start, i, end, next, spec),
+            false -> false
+        }
+    }
+    machine check_eq(text: @[u8], start: u64, i: u64, end: u64, next: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= i && i < end && end <= text.length
+    terminates? {
+        transition text[i] == 61 {
+            true -> apply_line(text, start, i, end, next, spec),
+            false -> find_eq(text, start, i + 1, end, next, spec)
+        }
+    }
+    machine apply_line(text: @[u8], start: u64, eq: u64, end: u64, next: u64, spec: @mutable BundleSpec) -> bool
+    requires start <= eq && eq < end && end <= text.length
+    terminates? {
+        transition apply_kv(spec, @text[start..eq], @text[eq + 1..end]) {
+            true -> walk(text, next, spec),
+            false -> false
+        }
+    }
+    machine finalize(spec: @mutable BundleSpec) -> bool
+    terminates? {
+        let lc: u64 = spec.launch_count;
+        let dt: u64 = spec.dynamic_tasks;
+        transition spec.has_init && lc <= MAX_LAUNCHES && dt <= MAX_LAUNCHES {
+            true -> check_budgets(spec, 1 + lc + dt),
+            false -> false
+        }
+    }
+    machine check_budgets(spec: @mutable BundleSpec, accounts: u64) -> bool
+    requires accounts >= 1 && accounts <= MAX_ACCOUNTS && spec.launch_count <= MAX_LAUNCHES
+    terminates? {
+        let chan_ok: bool = !spec.has_channel_limits || spec.channel_count == accounts;
+        let cpu_ok: bool = !spec.has_cpu_limits || spec.cpu_count == accounts;
+        transition chan_ok && cpu_ok {
+            true -> fill_defaults(spec, accounts),
+            false -> false
+        }
+    }
+    machine fill_defaults(spec: @mutable BundleSpec, accounts: u64) -> bool
+    requires accounts >= 1 && accounts <= MAX_ACCOUNTS && spec.launch_count <= MAX_LAUNCHES
+    terminates? {
+        spec.init.ipc_channels = chan_for(spec, 0);
+        spec.init.cpu_budget_us = cpu_for(spec, 0);
+        fill_launches(spec, 0)
+    }
+    machine chan_for(spec: @BundleSpec, idx: u64) -> u64
+    requires idx < MAX_ACCOUNTS {
+        transition spec.has_channel_limits {
+            true -> spec.channel_limits[idx],
+            false -> default_chan(spec, idx)
+        }
+    }
+    machine default_chan(spec: @BundleSpec, idx: u64) -> u64 {
+        transition idx <= spec.launch_count {
+            true -> DEFAULT_CHANNELS,
+            false -> 0
+        }
+    }
+    machine cpu_for(spec: @BundleSpec, idx: u64) -> u64
+    requires idx < MAX_ACCOUNTS {
+        transition spec.has_cpu_limits {
+            true -> spec.cpu_limits[idx],
+            false -> 0
+        }
+    }
+    machine fill_launches(spec: @mutable BundleSpec, i: u64) -> bool
+    requires spec.launch_count <= MAX_LAUNCHES
+    terminates? {
+        transition i < spec.launch_count {
+            true -> fill_one(spec, i),
+            false -> verify_paths(spec)
+        }
+    }
+    machine fill_one(spec: @mutable BundleSpec, i: u64) -> bool
+    requires i < spec.launch_count && spec.launch_count <= MAX_LAUNCHES
+    terminates? {
+        spec.launches[i].ipc_channels = chan_for(spec, 1 + i);
+        spec.launches[i].cpu_budget_us = cpu_for(spec, 1 + i);
+        fill_launches(spec, i + 1)
+    }
+    machine verify_paths(spec: @BundleSpec) -> bool
+    requires spec.launch_count <= MAX_LAUNCHES
+    terminates? {
+        transition spec.init.path.len > 0 && spec.exec_count <= MAX_EXECUTABLES {
+            true -> check_launch_paths(spec, 0),
+            false -> false
+        }
+    }
+    machine check_launch_paths(spec: @BundleSpec, i: u64) -> bool
+    requires spec.launch_count <= MAX_LAUNCHES && spec.exec_count <= MAX_EXECUTABLES
+    terminates? {
+        transition i < spec.launch_count {
+            true -> check_l(spec, i),
+            false -> check_exec_paths(spec, 0)
+        }
+    }
+    machine check_l(spec: @BundleSpec, i: u64) -> bool
+    requires i < spec.launch_count && spec.launch_count <= MAX_LAUNCHES && spec.exec_count <= MAX_EXECUTABLES
+    terminates? {
+        transition spec.launches[i].path.len > 0 {
+            true -> check_launch_paths(spec, i + 1),
+            false -> false
+        }
+    }
+    machine check_exec_paths(spec: @BundleSpec, i: u64) -> bool
+    requires spec.exec_count <= MAX_EXECUTABLES
+    terminates? {
+        transition i < spec.exec_count {
+            true -> check_e(spec, i),
+            false -> true
+        }
+    }
+    machine check_e(spec: @BundleSpec, i: u64) -> bool
+    requires i < spec.exec_count && spec.exec_count <= MAX_EXECUTABLES
+    terminates? {
+        transition spec.execs[i].path.len > 0 {
+            true -> check_exec_paths(spec, i + 1),
+            false -> false
+        }
+    }
+}
+
+machine put_u64_le(dst: @mutable [u8], off: u64, v: u64)
+requires dst.length >= 8 && off <= dst.length - 8
+reaches none {
+    dst[off]     = (v & 255) as u8;
+    dst[off + 1] = ((v >> 8) & 255) as u8;
+    dst[off + 2] = ((v >> 16) & 255) as u8;
+    dst[off + 3] = ((v >> 24) & 255) as u8;
+    dst[off + 4] = ((v >> 32) & 255) as u8;
+    dst[off + 5] = ((v >> 40) & 255) as u8;
+    dst[off + 6] = ((v >> 48) & 255) as u8;
+    dst[off + 7] = ((v >> 56) & 255) as u8;
+}
+
+machine task_flags(t: TaskInput) -> u64
+reaches none {
+    let f0: u64 = match t.clock { true -> SPEC_FLAG_CLOCK, false -> 0 };
+    let f1: u64 = match t.framebuffer { true -> SPEC_FLAG_FRAMEBUFFER, false -> 0 };
+    let f2: u64 = match t.keyboard { true -> SPEC_FLAG_KEYBOARD, false -> 0 };
+    let f3: u64 = match t.disk { true -> SPEC_FLAG_DISK, false -> 0 };
+    f0 | f1 | f2 | f3
+}
+
+machine append_u64(buf: @mutable CompRecordBuf, v: u64) -> bool
+reaches none {
+    let off: u64 = buf.len;
+    transition off <= COMP_RECORD_CAP - 8 {
+        true -> do_put(buf, off, v),
+        false -> false
+    }
+    machine do_put(buf: @mutable CompRecordBuf, off: u64, v: u64) -> bool
+    requires off <= COMP_RECORD_CAP - 8 {
+        put_u64_le(@mutable buf.bytes[..], off, v);
+        buf.len = off + 8;
+        true
+    }
+}
+
+machine append_task(buf: @mutable CompRecordBuf, t: TaskInput) -> bool
+reaches none {
+    let ok0: bool = append_u64(buf, t.elf_entry);
+    let ok1: bool = ok0 && append_u64(buf, t.argument);
+    let ok2: bool = ok1 && append_u64(buf, task_flags(t));
+    let ok3: bool = ok2 && append_u64(buf, t.private_pages);
+    let ok4: bool = ok3 && append_u64(buf, t.shared_pages);
+    let ok5: bool = ok4 && append_u64(buf, t.ipc_channels);
+    let ok6: bool = ok5 && append_u64(buf, t.cpu_budget_us);
+    let ok7: bool = ok6 && append_u64(buf, 0);
+    let ok8: bool = ok7 && append_u64(buf, 0);
+    ok8 && append_u64(buf, 0)
+}
+
+public machine encode_composition_record(spec: @BundleSpec, out: @mutable CompRecordBuf) -> bool
+reaches none
+terminates? {
+    out.len = 0;
+    transition spec.launch_count <= MAX_LAUNCHES
+        && spec.exec_count <= MAX_EXECUTABLES
+        && spec.link_count <= MAX_LINKS {
+        true -> write_header(spec, out),
+        false -> false
+    }
+    machine write_header(spec: @BundleSpec, out: @mutable CompRecordBuf) -> bool
+    requires spec.launch_count <= MAX_LAUNCHES
+        && spec.exec_count <= MAX_EXECUTABLES
+        && spec.link_count <= MAX_LINKS
+    terminates? {
+        let h0: bool = append_u64(out, spec.launch_count);
+        let h1: bool = h0 && append_u64(out, spec.exec_count);
+        let h2: bool = h1 && append_u64(out, spec.link_count);
+        let h3: bool = h2 && append_u64(out, spec.dynamic_tasks);
+        let h4: bool = h3 && append_u64(out, 0);
+        let h5: bool = h4 && append_u64(out, 0);
+        let h6: bool = h5 && append_u64(out, 0);
+        let h7: bool = h6 && append_u64(out, 0);
+        let hi: bool = h7 && append_task(out, spec.init);
+        transition hi {
+            true -> write_launches(spec, out, 0),
+            false -> false
+        }
+    }
+    machine write_launches(spec: @BundleSpec, out: @mutable CompRecordBuf, i: u64) -> bool
+    requires spec.launch_count <= MAX_LAUNCHES
+        && spec.exec_count <= MAX_EXECUTABLES
+        && spec.link_count <= MAX_LINKS
+    terminates? {
+        transition i < spec.launch_count {
+            true -> one_launch(spec, out, i),
+            false -> write_execs(spec, out, 0)
+        }
+    }
+    machine one_launch(spec: @BundleSpec, out: @mutable CompRecordBuf, i: u64) -> bool
+    requires i < spec.launch_count
+        && spec.launch_count <= MAX_LAUNCHES
+        && spec.exec_count <= MAX_EXECUTABLES
+        && spec.link_count <= MAX_LINKS
+    terminates? {
+        transition append_task(out, spec.launches[i]) {
+            true -> write_launches(spec, out, i + 1),
+            false -> false
+        }
+    }
+    machine write_execs(spec: @BundleSpec, out: @mutable CompRecordBuf, i: u64) -> bool
+    requires spec.exec_count <= MAX_EXECUTABLES && spec.link_count <= MAX_LINKS
+    terminates? {
+        transition i < spec.exec_count {
+            true -> one_exec(spec, out, i),
+            false -> write_links(spec, out, 0)
+        }
+    }
+    machine one_exec(spec: @BundleSpec, out: @mutable CompRecordBuf, i: u64) -> bool
+    requires i < spec.exec_count
+        && spec.exec_count <= MAX_EXECUTABLES
+        && spec.link_count <= MAX_LINKS
+    terminates? {
+        let e: ExecInput = spec.execs[i];
+        let ok: bool = append_u64(out, e.elf_entry)
+            && append_u64(out, e.argument)
+            && append_u64(out, 0);
+        transition ok {
+            true -> write_execs(spec, out, i + 1),
+            false -> false
+        }
+    }
+    machine write_links(spec: @BundleSpec, out: @mutable CompRecordBuf, i: u64) -> bool
+    requires spec.link_count <= MAX_LINKS
+    terminates? {
+        transition i < spec.link_count {
+            true -> one_link(spec, out, i),
+            false -> true
+        }
+    }
+    machine one_link(spec: @BundleSpec, out: @mutable CompRecordBuf, i: u64) -> bool
+    requires i < spec.link_count && spec.link_count <= MAX_LINKS
+    terminates? {
+        let l: LinkInput = spec.links[i];
+        let ok: bool = append_u64(out, l.client) && append_u64(out, l.server);
+        transition ok {
+            true -> write_links(spec, out, i + 1),
+            false -> false
+        }
+    }
+}
+
+public machine encode_header(payload_size: u64, entry_count: u64) -> HeaderBuf
+reaches none {
+    mutable h: HeaderBuf;
+    // "CATHBND1"
+    h.bytes[0] = 67;
+    h.bytes[1] = 65;
+    h.bytes[2] = 84;
+    h.bytes[3] = 72;
+    h.bytes[4] = 66;
+    h.bytes[5] = 78;
+    h.bytes[6] = 68;
+    h.bytes[7] = 49;
+    put_u64_le(@mutable h.bytes[..], 8, BUNDLE_VERSION_V2);
+    put_u64_le(@mutable h.bytes[..], 16, payload_size);
+    put_u64_le(@mutable h.bytes[..], 24, entry_count);
+    h
+}
+
+public machine encode_dir_entry(offset: u64, length: u64) -> DirEntryBuf
+reaches none {
+    mutable d: DirEntryBuf;
+    put_u64_le(@mutable d.bytes[..], 0, 0);
+    put_u64_le(@mutable d.bytes[..], 8, offset);
+    put_u64_le(@mutable d.bytes[..], 16, length);
+    put_u64_le(@mutable d.bytes[..], 24, 0);
+    d
+}
+
+public machine align8_pad(cursor: u64) -> u64
+reaches none
+ensures result < 8 {
+    match cursor % 8 {
+        1 -> 7,
+        2 -> 6,
+        3 -> 5,
+        4 -> 4,
+        5 -> 3,
+        6 -> 2,
+        7 -> 1,
+        _ -> 0
+    }
+}
+
+public machine self_test() -> bool
+reaches none
+terminates? {
+    mutable spec: BundleSpec;
+    let sample: [u8; 285] = "CATHEDRAL_INIT_ELF=/a/init.elf\nCATHEDRAL_INIT_CLOCK=1\nCATHEDRAL_INIT_PRIVATE_PAGES=4\nCATHEDRAL_INIT_SHARED_PAGES=3\nCATHEDRAL_LAUNCH_COUNT=1\nCATHEDRAL_LAUNCH_0_ELF=/a/disp.elf\nCATHEDRAL_LAUNCH_0_FRAMEBUFFER=1\nCATHEDRAL_IMAGE_COUNT=1\nCATHEDRAL_IMAGE_0_ELF=/a/app.elf\nCATHEDRAL_LINKS=0:1\n";
+    let ok_parse: bool = parse_spec_text(@sample[..], @mutable spec);
+    spec.init.elf_entry = 1;
+    spec.launches[0].elf_entry = 2;
+    spec.execs[0].elf_entry = 3;
+    mutable comp: CompRecordBuf;
+    let ok_enc: bool = ok_parse && encode_composition_record(@spec, @mutable comp);
+    // Expected comp_record length: 64 header + 80 init + 80 launch0 + 24 exec0 + 16 link0 = 264 bytes.
+    let hdr: HeaderBuf = encode_header(512, 4);
+    let de: DirEntryBuf = encode_dir_entry(128, 264);
+    let ok_hdr: bool = hdr.bytes[0] == 67 && hdr.bytes[7] == 49 && hdr.bytes[8] == 2 && hdr.bytes[24] == 4;
+    let ok_de: bool = de.bytes[8] == 128 && de.bytes[16] == 8 && de.bytes[17] == 1;
+    let ok_pad: bool = align8_pad(0) == 0 && align8_pad(1) == 7 && align8_pad(8) == 0 && align8_pad(13) == 3;
+    // Negative twin: missing CATHEDRAL_INIT_ELF must fail.
+    mutable bad: BundleSpec;
+    let bad_txt: [u8; 25] = "CATHEDRAL_LAUNCH_COUNT=1\n";
+    let bad_ok: bool = !parse_spec_text(@bad_txt[..], @mutable bad);
+    ok_enc && comp.len == 264 && ok_hdr && ok_de && ok_pad && bad_ok
+}
