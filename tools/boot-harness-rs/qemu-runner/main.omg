@@ -1,0 +1,1295 @@
+// Pure-Omega QEMU protocol and QMP capture runner.
+// Uses native `ConsoleProcessService`, `NetworkService`, `Filesystem`,
+// `TimeHost`, `ProcessArgumentReader`, and `Console`.
+
+use qmp.omg as qmp;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/arguments.omg as args_svc;
+use {system}/console.omg as console;
+use {system}/console_process.omg as cp;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/network.omg as net;
+use {system}/stderr.omg as stderr;
+use {system}/time.omg as time;
+use {system}/time_host.omg as time_host;
+
+const ARG_SLAB_CAP: u64 = 16384;
+const MAX_ARGS: u64     = 64;
+const CHILD_MAX_ARGS: u64 = 48;
+const QMP_BUF_CAP: u64  = 8192;
+const LINE_CAP: u64     = 8192;
+
+data ArgSlab {
+    bytes: [u8; 16384];
+    len: u64;
+    starts: [u64; 64];
+    ends: [u64; 64];
+    count: u64;
+}
+
+data ChildArgSlab {
+    bytes: [u8; 16384];
+    len: u64;
+    starts: [u64; 48];
+    ends: [u64; 48];
+    count: u64;
+}
+
+data PathBuf {
+    bytes: [u8; 1024];
+    len: u64;
+}
+
+data QmpConnBuf {
+    buf: [u8; 8192];
+    pos: u64;
+    len: u64;
+}
+
+data LineBuf {
+    bytes: [u8; 8192];
+    len: u64;
+}
+
+data QmpReadStatus [copy] {
+    case Ok;
+    case Disconnected;
+    case Error;
+}
+
+data QmpExchangeStatus [copy] {
+    case Ok;
+    case QmpError;
+    case Disconnected;
+    case Error;
+}
+
+// --- Argument reading and slab helpers ---
+
+machine read_all_args(slab: @mutable ArgSlab) -> bool
+reaches |proc_auth|::ProcessArguments {
+    slab.len = 0;
+    slab.count = 0;
+    walk(slab, 0, MAX_ARGS)
+
+    machine walk(slab: @mutable ArgSlab, idx: u64, fuel: u64) -> bool
+    reaches |proc_auth|::ProcessArguments
+    terminates by fuel {
+        transition fuel > 0 && idx < MAX_ARGS {
+            true -> {
+                mutable tmp: [u8; 2048];
+                let rd: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable tmp[..]);
+                match rd {
+                    |args_svc|::ArgumentRead::End -> true,
+                    |args_svc|::ArgumentRead::Ok { length } -> {
+                        let n: u64 = |qmp|::clamp_u64(length, 2048);
+                        match slab_push_arg(slab, @tmp[0..n]) {
+                            true -> walk(slab, idx + 1, fuel - 1),
+                            false -> false
+                        }
+                    },
+                    _ -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine slab_push_arg(slab: @mutable ArgSlab, src: @[u8]) -> bool
+reaches none {
+    transition slab.count < MAX_ARGS && slab.len <= ARG_SLAB_CAP && src.length <= ARG_SLAB_CAP - slab.len {
+        true -> {
+            let start: u64 = slab.len;
+            copy_bytes(src, @mutable slab.bytes, start, 0, src.length);
+            let end: u64 = start + src.length;
+            slab.starts[slab.count] = start;
+            slab.ends[slab.count] = end;
+            slab.len = end;
+            slab.count = slab.count + 1;
+            true
+        },
+        false -> false
+    }
+
+    machine copy_bytes(src: @[u8], dst: @mutable [u8; 16384], dst_i: u64, src_i: u64, rem: u64)
+    terminates by rem {
+        transition rem > 0 && src_i < src.length && dst_i < ARG_SLAB_CAP {
+            true -> {
+                dst[dst_i] = src[src_i];
+                copy_bytes(src, dst, dst_i + 1, src_i + 1, rem - 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+machine arg_at<'p>(slab: @'p ArgSlab, idx: u64) -> @'p [u8]
+reaches none {
+    let raw_lo: u64 = match idx < slab.count && idx < MAX_ARGS {
+        true -> |qmp|::clamp_u64(slab.starts[idx], ARG_SLAB_CAP),
+        false -> 0
+    };
+    let raw_hi: u64 = match idx < slab.count && idx < MAX_ARGS {
+        true -> |qmp|::clamp_u64(slab.ends[idx], ARG_SLAB_CAP),
+        false -> 0
+    };
+    let lo: u64 = match raw_lo <= raw_hi { true -> raw_lo, false -> 0 };
+    let hi: u64 = match raw_lo <= raw_hi { true -> raw_hi, false -> 0 };
+    @slab.bytes[lo..hi]
+}
+
+machine child_push_arg(slab: @mutable ChildArgSlab, src: @[u8]) -> bool
+reaches none {
+    transition slab.count < CHILD_MAX_ARGS && slab.len <= ARG_SLAB_CAP && src.length <= ARG_SLAB_CAP - slab.len {
+        true -> {
+            let start: u64 = slab.len;
+            copy_bytes(src, @mutable slab.bytes, start, 0, src.length);
+            let end: u64 = start + src.length;
+            slab.starts[slab.count] = start;
+            slab.ends[slab.count] = end;
+            slab.len = end;
+            slab.count = slab.count + 1;
+            true
+        },
+        false -> false
+    }
+
+    machine copy_bytes(src: @[u8], dst: @mutable [u8; 16384], dst_i: u64, src_i: u64, rem: u64)
+    terminates by rem {
+        transition rem > 0 && src_i < src.length && dst_i < ARG_SLAB_CAP {
+            true -> {
+                dst[dst_i] = src[src_i];
+                copy_bytes(src, dst, dst_i + 1, src_i + 1, rem - 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+machine child_arg_at<'p>(slab: @'p ChildArgSlab, idx: u64) -> @'p [u8]
+reaches none {
+    let raw_lo: u64 = match idx < slab.count && idx < CHILD_MAX_ARGS {
+        true -> |qmp|::clamp_u64(slab.starts[idx], ARG_SLAB_CAP),
+        false -> 0
+    };
+    let raw_hi: u64 = match idx < slab.count && idx < CHILD_MAX_ARGS {
+        true -> |qmp|::clamp_u64(slab.ends[idx], ARG_SLAB_CAP),
+        false -> 0
+    };
+    let lo: u64 = match raw_lo <= raw_hi { true -> raw_lo, false -> 0 };
+    let hi: u64 = match raw_lo <= raw_hi { true -> raw_hi, false -> 0 };
+    @slab.bytes[lo..hi]
+}
+
+machine copy_tail_args(src: @ArgSlab, first_idx: u64, dst: @mutable ChildArgSlab) -> bool
+reaches none {
+    let total: u64 = |qmp|::clamp_u64(src.count, MAX_ARGS);
+    transition first_idx <= total {
+        true -> walk(src, first_idx, total, dst, total - first_idx),
+        false -> false
+    }
+    machine walk(src: @ArgSlab, i: u64, total: u64, dst: @mutable ChildArgSlab, fuel: u64) -> bool
+    terminates by fuel {
+        transition fuel > 0 && i < total {
+            true -> match child_push_arg(dst, arg_at(src, i)) {
+                true -> walk(src, i + 1, total, dst, fuel - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine spawn_with_child_args<'p>(
+    exe: @[u8],
+    cargs: @'p ChildArgSlab,
+    cwd: @[u8]
+) -> |cp|::SpawnOutcome
+blocks?
+reaches |launch_auth|::ProgramLaunch {
+    let n: u64 = |qmp|::clamp_u64(cargs.count, CHILD_MAX_ARGS);
+    let arr: [@'p [u8]; 48] = [
+        child_arg_at(cargs, 0),  child_arg_at(cargs, 1),  child_arg_at(cargs, 2),  child_arg_at(cargs, 3),
+        child_arg_at(cargs, 4),  child_arg_at(cargs, 5),  child_arg_at(cargs, 6),  child_arg_at(cargs, 7),
+        child_arg_at(cargs, 8),  child_arg_at(cargs, 9),  child_arg_at(cargs, 10), child_arg_at(cargs, 11),
+        child_arg_at(cargs, 12), child_arg_at(cargs, 13), child_arg_at(cargs, 14), child_arg_at(cargs, 15),
+        child_arg_at(cargs, 16), child_arg_at(cargs, 17), child_arg_at(cargs, 18), child_arg_at(cargs, 19),
+        child_arg_at(cargs, 20), child_arg_at(cargs, 21), child_arg_at(cargs, 22), child_arg_at(cargs, 23),
+        child_arg_at(cargs, 24), child_arg_at(cargs, 25), child_arg_at(cargs, 26), child_arg_at(cargs, 27),
+        child_arg_at(cargs, 28), child_arg_at(cargs, 29), child_arg_at(cargs, 30), child_arg_at(cargs, 31),
+        child_arg_at(cargs, 32), child_arg_at(cargs, 33), child_arg_at(cargs, 34), child_arg_at(cargs, 35),
+        child_arg_at(cargs, 36), child_arg_at(cargs, 37), child_arg_at(cargs, 38), child_arg_at(cargs, 39),
+        child_arg_at(cargs, 40), child_arg_at(cargs, 41), child_arg_at(cargs, 42), child_arg_at(cargs, 43),
+        child_arg_at(cargs, 44), child_arg_at(cargs, 45), child_arg_at(cargs, 46), child_arg_at(cargs, 47)
+    ];
+    let empty_env: [@[u8]; 1] = [""];
+    let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Null,
+        stdout: |cp|::StreamMode::Null,
+        stderr: |cp|::StreamMode::Pipe,
+    };
+    blocks? |cp|::ConsoleProcessService::spawn(exe, @arr[0..n], cwd, @empty_env[0..0], stdio)
+}
+
+// --- Path and filesystem helpers ---
+
+machine join_path(dir: @[u8], name: @[u8], out: @mutable PathBuf) -> bool
+reaches none {
+    out.len = 0;
+    let ok1: bool = append_path(out, dir);
+    let need_slash: bool = out.len > 0 && out.len <= 1024 && out.bytes[out.len - 1] != 47;
+    let ok2: bool = match need_slash {
+        true -> ok1 && push_byte(out, 47),
+        false -> ok1
+    };
+    ok2 && append_path(out, name)
+
+    machine push_byte(p: @mutable PathBuf, b: u8) -> bool {
+        transition p.len < 1024 {
+            true -> {
+                p.bytes[p.len] = b;
+                p.len = p.len + 1;
+                true
+            },
+            false -> false
+        }
+    }
+
+    machine append_path(p: @mutable PathBuf, s: @[u8]) -> bool {
+        walk(p, s, 0, s.length)
+        machine walk(p: @mutable PathBuf, s: @[u8], i: u64, rem: u64) -> bool
+        terminates by rem {
+            transition rem > 0 && i < s.length {
+                true -> match push_byte(p, s[i]) {
+                    true -> walk(p, s, i + 1, rem - 1),
+                    false -> false
+                },
+                false -> true
+            }
+        }
+    }
+}
+
+machine write_file_bytes(path: @[u8], data: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, data),
+        false -> false
+    }
+
+    machine do_open(path: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::create(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? write_and_close(file, data),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine write_and_close(file: |fs|::File, data: @[u8]) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let ok_w: bool = blocks? write_loop(@file, data, 0);
+        let cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        let ok_c: bool = match cl {
+            |fs|::UnitResult::Ok -> true,
+            |fs|::UnitResult::Error { .. } -> false
+        };
+        ok_w && ok_c
+    }
+
+    machine write_loop(file: @|fs|::File, data: @[u8], off: u64) -> bool
+    requires off <= data.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition off < data.length {
+            true -> {
+                let res: |fs|::IoResult = blocks? |fs|::Filesystem::write(file, @data[off..data.length]);
+                match res {
+                    |fs|::IoResult::Ok { count } -> match count > 0 && count <= data.length - off {
+                        true -> blocks? write_loop(file, data, off + count),
+                        false -> false
+                    },
+                    |fs|::IoResult::Error { .. } -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine read_serial_file(path: @[u8], dst: @mutable |qmp|::SerialBuf) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    dst.len = 0;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, dst),
+        false -> false
+    }
+
+    machine do_open(path: @[u8], dst: @mutable |qmp|::SerialBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_and_close(file, dst),
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine read_and_close(file: |fs|::File, dst: @mutable |qmp|::SerialBuf) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        let total: u64 = blocks? read_loop(@file, dst, 0);
+        dst.len = total;
+        let cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+        match cl {
+            |fs|::UnitResult::Ok -> true,
+            |fs|::UnitResult::Error { .. } -> false
+        }
+    }
+
+    machine read_loop(file: @|fs|::File, dst: @mutable |qmp|::SerialBuf, off: u64) -> u64
+    requires off <= |qmp|::SERIAL_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition off < |qmp|::SERIAL_CAP {
+            true -> {
+                let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable dst.bytes[off..|qmp|::SERIAL_CAP], |qmp|::SERIAL_CAP - off);
+                match res {
+                    |fs|::IoResult::Ok { count } -> match count > 0 && count <= |qmp|::SERIAL_CAP - off {
+                        true -> blocks? read_loop(file, dst, off + count),
+                        false -> off
+                    },
+                    |fs|::IoResult::Error { .. } -> off
+                }
+            },
+            false -> off
+        }
+    }
+}
+
+// Drain a child's stderr pipe into `<output_dir>/qemu.log` and close the pipe.
+machine drain_stderr_to_log(err_pipe: |cp|::PipeReader, log_path: @[u8])
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable buf: [u8; 65536];
+    let n: u64 = blocks? read_all(@err_pipe, @mutable buf, 0);
+    _ = |cp|::ConsoleProcessService::close_reader(err_pipe);
+    _ = blocks? write_file_bytes(log_path, @buf[0..|qmp|::clamp_u64(n, 65536)]);
+
+    machine read_all(pipe: @|cp|::PipeReader, buf: @mutable [u8; 65536], off: u64) -> u64
+    requires off <= 65536
+    blocks?
+    terminates? {
+        transition off < 65536 {
+            true -> {
+                let rd: |cp|::PipeTransferOutcome = blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable buf[off..65536], 65536 - off);
+                match rd {
+                    |cp|::PipeTransferOutcome::Ok { count } -> match count > 0 && count <= 65536 - off {
+                        true -> blocks? read_all(pipe, buf, off + count),
+                        false -> off
+                    },
+                    |cp|::PipeTransferOutcome::Error { .. } -> off
+                }
+            },
+            false -> off
+        }
+    }
+}
+
+machine duration_to_ms(d: |time|::Duration) -> u64
+reaches none {
+    let sec_ms: u64 = match d.seconds <= 18446744073709551 {
+        true -> d.seconds * 1000,
+        false -> 18446744073709551000
+    };
+    let sub_ms: u64 = (d.subsecond_nanoseconds / 1000000) as u64;
+    match sub_ms <= 18446744073709551615 - sec_ms {
+        true -> sec_ms + sub_ms,
+        false -> 18446744073709551615
+    }
+}
+
+machine duration_to_tenths_ms(d: |time|::Duration) -> u64
+reaches none {
+    let sec_t: u64 = match d.seconds <= 1844674407370955 {
+        true -> d.seconds * 10000,
+        false -> 18446744073709550000
+    };
+    let sub_t: u64 = (d.subsecond_nanoseconds / 100000) as u64;
+    match sub_t <= 18446744073709551615 - sec_t {
+        true -> sec_t + sub_t,
+        false -> 18446744073709551615
+    }
+}
+
+// --- QMP TCP stream line helpers ---
+
+machine qmp_send_all(flow: @|net|::ConnectedFlow, data: @[u8]) -> bool
+blocks?
+reaches |net_auth|::NetworkSend
+terminates? {
+    blocks? loop(flow, data, 0)
+    machine loop(flow: @|net|::ConnectedFlow, data: @[u8], off: u64) -> bool
+    requires off <= data.length
+    blocks?
+    reaches |net_auth|::NetworkSend
+    terminates? {
+        transition off < data.length {
+            true -> {
+                let res: |net|::TransferOutcome = blocks? |net|::NetworkService::send_flow(flow, @data[off..data.length]);
+                match res {
+                    |net|::TransferOutcome::Ok { count } -> match count > 0 && count <= data.length - off {
+                        true -> blocks? loop(flow, data, off + count),
+                        false -> false
+                    },
+                    |net|::TransferOutcome::Error { .. } -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine qmp_read_line(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, out: @mutable LineBuf) -> QmpReadStatus
+blocks?
+reaches |net_auth|::NetworkReceive
+terminates? {
+    out.len = 0;
+    blocks? loop(flow, qb, out)
+
+    machine loop(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, out: @mutable LineBuf) -> QmpReadStatus
+    blocks?
+    reaches |net_auth|::NetworkReceive
+    terminates? {
+        let p: u64 = |qmp|::clamp_u64(qb.pos, QMP_BUF_CAP);
+        let l: u64 = |qmp|::clamp_u64(qb.len, QMP_BUF_CAP);
+        transition p < l {
+            true -> {
+                let b: u8 = qb.buf[p];
+                qb.pos = p + 1;
+                match out.len < LINE_CAP {
+                    true -> {
+                        out.bytes[out.len] = b;
+                        out.len = out.len + 1;
+                        match b == 10 {
+                            true -> QmpReadStatus::Ok,
+                            false -> blocks? loop(flow, qb, out)
+                        }
+                    },
+                    false -> QmpReadStatus::Error
+                }
+            },
+            false -> {
+                qb.pos = 0;
+                qb.len = 0;
+                let rx: |net|::TransferOutcome = blocks? |net|::NetworkService::receive_flow(flow, @mutable qb.buf[..], QMP_BUF_CAP);
+                match rx {
+                    |net|::TransferOutcome::Ok { count } -> match count > 0 {
+                        true -> {
+                            qb.len = |qmp|::clamp_u64(count, QMP_BUF_CAP);
+                            blocks? loop(flow, qb, out)
+                        },
+                        false -> QmpReadStatus::Disconnected
+                    },
+                    |net|::TransferOutcome::Error { kind } -> match kind {
+                        |net|::NetworkErrorKind::Reset -> QmpReadStatus::Disconnected,
+                        |net|::NetworkErrorKind::Closed -> QmpReadStatus::Disconnected,
+                        _ -> QmpReadStatus::Error
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine qmp_exchange(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, req: @[u8], out: @mutable LineBuf) -> QmpExchangeStatus
+blocks?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive
+terminates? {
+    transition blocks? qmp_send_all(flow, req) {
+        true -> blocks? await_reply(flow, qb, out),
+        false -> QmpExchangeStatus::Disconnected
+    }
+
+    machine await_reply(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, out: @mutable LineBuf) -> QmpExchangeStatus
+    blocks?
+    reaches |net_auth|::NetworkReceive
+    terminates? {
+        let rd: QmpReadStatus = blocks? qmp_read_line(flow, qb, out);
+        transition rd {
+            QmpReadStatus::Ok -> {
+                let slice: @[u8] = @out.bytes[0..|qmp|::clamp_u64(out.len, LINE_CAP)];
+                match |qmp|::classify_qmp_line(slice) {
+                    |qmp|::QmpLineKind::Return -> QmpExchangeStatus::Ok,
+                    |qmp|::QmpLineKind::Error -> QmpExchangeStatus::QmpError,
+                    _ -> blocks? await_reply(flow, qb, out)
+                }
+            },
+            QmpReadStatus::Disconnected -> QmpExchangeStatus::Disconnected,
+            QmpReadStatus::Error -> QmpExchangeStatus::Error
+        }
+    }
+}
+
+// --- `--protocol` mode (replaces `protocol_test.py`) ---
+
+machine run_protocol(slab: @ArgSlab) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |launch_auth|::ProgramLaunch
+    + |time_host|::TimeHost
+terminates? {
+    // argv: [0]=exe, [1]=--protocol, [2]=output_dir, [3]=timeout_ms, [4]=abrupt, [5]=marker, [6]=--, [7]=child_exe, [8..]=args
+    transition slab.count >= 8 && |qmp|::bytes_eq(arg_at(slab, 6), "--") {
+        true -> blocks? setup(slab),
+        false -> fail("qemu-runner: invalid --protocol arguments")
+    }
+
+    machine fail(msg: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(msg);
+        1
+    }
+
+    machine setup(slab: @ArgSlab) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |launch_auth|::ProgramLaunch
+        + |time_host|::TimeHost
+    terminates? {
+        let out_dir: @[u8] = arg_at(slab, 2);
+        let timeout_ms: u64 = |qmp|::parse_u64(arg_at(slab, 3));
+        let marker: @[u8] = arg_at(slab, 5);
+        let child_exe: @[u8] = arg_at(slab, 7);
+        mutable serial_p: PathBuf;
+        mutable log_p: PathBuf;
+        mutable cargs: ChildArgSlab;
+        let ok_prep: bool = timeout_ms != |qmp|::NOT_FOUND
+            && join_path(out_dir, "serial.log", @mutable serial_p)
+            && join_path(out_dir, "qemu.log", @mutable log_p)
+            && copy_tail_args(slab, 8, @mutable cargs)
+            && child_push_arg(@mutable cargs, "-serial")
+            && child_push_arg(@mutable cargs, "file:serial.log");
+        transition ok_prep {
+            true -> blocks? launch(out_dir, timeout_ms, marker, child_exe, @cargs, @serial_p, @log_p),
+            false -> fail("qemu-runner: failed to prepare protocol arguments")
+        }
+    }
+
+    machine launch(
+        out_dir: @[u8],
+        timeout_ms: u64,
+        marker: @[u8],
+        child_exe: @[u8],
+        cargs: @ChildArgSlab,
+        serial_p: @PathBuf,
+        log_p: @PathBuf
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |launch_auth|::ProgramLaunch
+        + |time_host|::TimeHost
+    terminates? {
+        let serial_s: @[u8] = @serial_p.bytes[0..|qmp|::clamp_u64(serial_p.len, 1024)];
+        let log_s: @[u8] = @log_p.bytes[0..|qmp|::clamp_u64(log_p.len, 1024)];
+        let trunc_ok: bool = blocks? write_file_bytes(serial_s, "");
+        transition trunc_ok {
+            true -> {
+                let sp: |cp|::SpawnOutcome = blocks? spawn_with_child_args(child_exe, cargs, out_dir);
+                match sp {
+                    |cp|::SpawnOutcome::Ok { child } -> {
+                        _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+                        _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+                        let started: |time|::Instant = |time|::instant_now();
+                        mutable sbuf: |qmp|::SerialBuf;
+                        blocks? poll_loop(child.process, child.stderr, started, timeout_ms, out_dir, marker, serial_s, log_s, @mutable sbuf)
+                    },
+                    |cp|::SpawnOutcome::Error { .. } -> fail("qemu-runner: failed to spawn protocol guest")
+                }
+            },
+            false -> fail("qemu-runner: failed to initialize serial.log")
+        }
+    }
+
+    machine poll_loop(
+        proc: |cp|::ChildProcess,
+        err_pipe: |cp|::PipeReader,
+        started: |time|::Instant,
+        timeout_ms: u64,
+        out_dir: @[u8],
+        marker: @[u8],
+        serial_s: @[u8],
+        log_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        _ = blocks? read_serial_file(serial_s, sbuf);
+        let text: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP)];
+        let verdict: |qmp|::SerialVerdict = |qmp|::evaluate_protocol_serial(text, marker);
+        transition verdict {
+            |qmp|::SerialVerdict::Failed -> {
+                _ = blocks? |cp|::ConsoleProcessService::terminate(proc);
+                blocks? drain_stderr_to_log(err_pipe, log_s);
+                |stderr|::ErrorConsole::write("Protocol guest failed: ");
+                |stderr|::ErrorConsole::write_line(text);
+                1
+            },
+            |qmp|::SerialVerdict::Ready -> {
+                _ = blocks? |cp|::ConsoleProcessService::terminate(proc);
+                blocks? drain_stderr_to_log(err_pipe, log_s);
+                |console|::Console::write("PASS: ");
+                |console|::Console::write(marker);
+                |console|::Console::write("; logs: ");
+                |console|::Console::write_line(out_dir);
+                0
+            },
+            |qmp|::SerialVerdict::Pending -> {
+                let polled: |cp|::WaitPollOutcome = |cp|::ConsoleProcessService::try_wait(proc);
+                match polled {
+                    |cp|::WaitPollOutcome::Running { child } -> {
+                        let elapsed: u64 = duration_to_ms(|time|::elapsed_since(started));
+                        match elapsed >= timeout_ms {
+                            true -> {
+                                _ = blocks? |cp|::ConsoleProcessService::terminate(child);
+                                blocks? drain_stderr_to_log(err_pipe, log_s);
+                                |stderr|::ErrorConsole::write("Protocol guest timed out: ");
+                                |stderr|::ErrorConsole::write_line(text);
+                                1
+                            },
+                            false -> {
+                                blocks? |time_host|::TimeHost::sleep(50);
+                                blocks? poll_loop(child, err_pipe, started, timeout_ms, out_dir, marker, serial_s, log_s, sbuf)
+                            }
+                        }
+                    },
+                    |cp|::WaitPollOutcome::Exited { .. } -> {
+                        blocks? drain_stderr_to_log(err_pipe, log_s);
+                        |stderr|::ErrorConsole::write("Protocol guest exited early: ");
+                        |stderr|::ErrorConsole::write_line(text);
+                        1
+                    },
+                    |cp|::WaitPollOutcome::Error { .. } -> {
+                        blocks? drain_stderr_to_log(err_pipe, log_s);
+                        fail("qemu-runner: wait poll error")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// --- `--capture` mode (replaces `capture.py` QEMU + QMP lifecycle) ---
+
+machine run_capture(slab: @ArgSlab) -> i32
+blocks?
+reaches |proc_auth|::StandardInput
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |launch_auth|::ProgramLaunch
+    + |net_auth|::NetworkServe
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    // argv: [0]=exe, [1]=--capture, [2]=output_dir, [3]=timeout_ms, [4]=allow_init_exit, [5]=ready_marker, [6]=--, [7]=child_exe, [8..]=args
+    transition slab.count >= 8 && |qmp|::bytes_eq(arg_at(slab, 6), "--") {
+        true -> blocks? bind_and_launch(slab),
+        false -> fail("qemu-runner: invalid --capture arguments")
+    }
+
+    machine fail(msg: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(msg);
+        1
+    }
+
+    machine bind_and_launch(slab: @ArgSlab) -> i32
+    blocks?
+    reaches |proc_auth|::StandardInput
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |launch_auth|::ProgramLaunch
+        + |net_auth|::NetworkServe
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let out_dir: @[u8] = arg_at(slab, 2);
+        let timeout_ms: u64 = |qmp|::parse_u64(arg_at(slab, 3));
+        let allow_exit: bool = |qmp|::bytes_eq(arg_at(slab, 4), "1");
+        let ready_marker: @[u8] = arg_at(slab, 5);
+        let child_exe: @[u8] = arg_at(slab, 7);
+        mutable serial_p: PathBuf;
+        mutable log_p: PathBuf;
+        mutable timing_p: PathBuf;
+        let ok_paths: bool = timeout_ms != |qmp|::NOT_FOUND
+            && join_path(out_dir, "serial.log", @mutable serial_p)
+            && join_path(out_dir, "qemu.log", @mutable log_p)
+            && join_path(out_dir, "boot-timing.json", @mutable timing_p);
+        transition ok_paths {
+            true -> blocks? open_listener(slab, out_dir, timeout_ms, allow_exit, ready_marker, child_exe, @serial_p, @log_p, @timing_p),
+            false -> fail("qemu-runner: invalid capture paths or timeout")
+        }
+    }
+
+    machine open_listener(
+        slab: @ArgSlab,
+        out_dir: @[u8],
+        timeout_ms: u64,
+        allow_exit: bool,
+        ready_marker: @[u8],
+        child_exe: @[u8],
+        serial_p: @PathBuf,
+        log_p: @PathBuf,
+        timing_p: @PathBuf
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardInput
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |launch_auth|::ProgramLaunch
+        + |net_auth|::NetworkServe
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let serial_s: @[u8] = @serial_p.bytes[0..|qmp|::clamp_u64(serial_p.len, 1024)];
+        let log_s: @[u8] = @log_p.bytes[0..|qmp|::clamp_u64(log_p.len, 1024)];
+        let timing_s: @[u8] = @timing_p.bytes[0..|qmp|::clamp_u64(timing_p.len, 1024)];
+        let trunc_ok: bool = blocks? write_file_bytes(serial_s, "");
+        transition trunc_ok {
+            true -> {
+                let addr: |net|::EndpointAddress = |net|::ipv4_endpoint(127, 0, 0, 1, 0);
+                let bound: |net|::ListenerOutcome = blocks? |net|::NetworkService::bind_listener(addr, 1);
+                match bound {
+                    |net|::ListenerOutcome::Ok { listener } -> {
+                        let port: u16 = listener.local.port;
+                        mutable qmp_arg: |qmp|::SmallBuf;
+                        mutable cargs: ChildArgSlab;
+                        let ok_args: bool = |qmp|::format_qmp_target(port, @mutable qmp_arg)
+                            && copy_tail_args(slab, 8, @mutable cargs)
+                            && child_push_arg(@mutable cargs, "-qmp")
+                            && child_push_arg(@mutable cargs, @qmp_arg.bytes[0..|qmp|::clamp_u64(qmp_arg.len, 1024)])
+                            && child_push_arg(@mutable cargs, "-serial")
+                            && child_push_arg(@mutable cargs, "file:serial.log");
+                        match ok_args {
+                            true -> blocks? spawn_and_accept(listener, out_dir, timeout_ms, allow_exit, ready_marker, child_exe, @cargs, serial_s, log_s, timing_s),
+                            false -> {
+                                _ = blocks? |net|::NetworkService::close_listener(listener);
+                                fail("qemu-runner: capture argument slab overflow")
+                            }
+                        }
+                    },
+                    |net|::ListenerOutcome::Error { .. } -> fail("qemu-runner: failed to bind QMP listener")
+                }
+            },
+            false -> fail("qemu-runner: failed to initialize serial.log")
+        }
+    }
+
+    machine spawn_and_accept(
+        listener: |net|::ListenerSocket,
+        out_dir: @[u8],
+        timeout_ms: u64,
+        allow_exit: bool,
+        ready_marker: @[u8],
+        child_exe: @[u8],
+        cargs: @ChildArgSlab,
+        serial_s: @[u8],
+        log_s: @[u8],
+        timing_s: @[u8]
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardInput
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |launch_auth|::ProgramLaunch
+        + |net_auth|::NetworkServe
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let launched: |time|::Instant = |time|::instant_now();
+        let sp: |cp|::SpawnOutcome = blocks? spawn_with_child_args(child_exe, cargs, out_dir);
+        transition sp {
+            |cp|::SpawnOutcome::Ok { child } -> {
+                _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+                _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+                let acc: |net|::FlowOutcome = blocks? |net|::NetworkService::accept_flow(@listener);
+                _ = blocks? |net|::NetworkService::close_listener(listener);
+                match acc {
+                    |net|::FlowOutcome::Ok { flow } -> blocks? handshake_and_boot(
+                        flow, child.process, child.stderr, launched, out_dir, timeout_ms, allow_exit, ready_marker, serial_s, log_s, timing_s
+                    ),
+                    |net|::FlowOutcome::Error { .. } -> {
+                        _ = blocks? |cp|::ConsoleProcessService::terminate(child.process);
+                        blocks? drain_stderr_to_log(child.stderr, log_s);
+                        fail("qemu-runner: QMP accept failed")
+                    }
+                }
+            },
+            |cp|::SpawnOutcome::Error { .. } -> {
+                _ = blocks? |net|::NetworkService::close_listener(listener);
+                fail("qemu-runner: failed to spawn capture QEMU")
+            }
+        }
+    }
+
+    machine handshake_and_boot(
+        flow: |net|::ConnectedFlow,
+        proc: |cp|::ChildProcess,
+        err_pipe: |cp|::PipeReader,
+        launched: |time|::Instant,
+        out_dir: @[u8],
+        timeout_ms: u64,
+        allow_exit: bool,
+        ready_marker: @[u8],
+        serial_s: @[u8],
+        log_s: @[u8],
+        timing_s: @[u8]
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardInput
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        mutable qb: QmpConnBuf;
+        mutable line: LineBuf;
+        let gr: QmpReadStatus = blocks? qmp_read_line(@flow, @mutable qb, @mutable line);
+        let gr_ok: bool = match gr {
+            QmpReadStatus::Ok -> match |qmp|::classify_qmp_line(@line.bytes[0..|qmp|::clamp_u64(line.len, LINE_CAP)]) {
+                |qmp|::QmpLineKind::Greeting -> true,
+                _ -> false
+            },
+            _ -> false
+        };
+        transition gr_ok {
+            true -> {
+                let cap: QmpExchangeStatus = blocks? qmp_exchange(@flow, @mutable qb, "{\"execute\": \"qmp_capabilities\"}\n", @mutable line);
+                match cap {
+                    QmpExchangeStatus::Ok -> {
+                        let connected: |time|::Instant = |time|::instant_now();
+                        let launch_tenths: u64 = duration_to_tenths_ms(|time|::elapsed_since(launched));
+                        mutable sbuf: |qmp|::SerialBuf;
+                        blocks? wait_ready(flow, @mutable qb, proc, err_pipe, connected, launch_tenths, out_dir, timeout_ms, allow_exit, ready_marker, serial_s, log_s, timing_s, @mutable sbuf)
+                    },
+                    _ -> blocks? abort_session(flow, proc, err_pipe, log_s, "QMP qmp_capabilities failed")
+                }
+            },
+            false -> blocks? abort_session(flow, proc, err_pipe, log_s, "Missing QMP greeting")
+        }
+    }
+
+    machine abort_session(
+        flow: |net|::ConnectedFlow,
+        proc: |cp|::ChildProcess,
+        err_pipe: |cp|::PipeReader,
+        log_s: @[u8],
+        msg: @[u8]
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        _ = blocks? |net|::NetworkService::close_flow(flow);
+        _ = blocks? |cp|::ConsoleProcessService::terminate(proc);
+        blocks? drain_stderr_to_log(err_pipe, log_s);
+        |stderr|::ErrorConsole::write_line(msg);
+        1
+    }
+
+    machine wait_ready(
+        flow: |net|::ConnectedFlow,
+        qb: @mutable QmpConnBuf,
+        proc: |cp|::ChildProcess,
+        err_pipe: |cp|::PipeReader,
+        connected: |time|::Instant,
+        launch_tenths: u64,
+        out_dir: @[u8],
+        timeout_ms: u64,
+        allow_exit: bool,
+        ready_marker: @[u8],
+        serial_s: @[u8],
+        log_s: @[u8],
+        timing_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardInput
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        _ = blocks? read_serial_file(serial_s, sbuf);
+        |qmp|::strip_in_place(sbuf, "Cathedral Rust lab: ");
+        let text: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP)];
+        let verdict: |qmp|::SerialVerdict = |qmp|::evaluate_capture_serial(text, ready_marker, allow_exit);
+        transition verdict {
+            |qmp|::SerialVerdict::Failed -> blocks? abort_session(flow, proc, err_pipe, log_s, "Capture boot failed"),
+            |qmp|::SerialVerdict::Ready -> {
+                match |qmp|::capture_ready_handoff_ok(text) {
+                    false -> blocks? abort_session(flow, proc, err_pipe, log_s, "Initial program handoff missing"),
+                    true -> match |qmp|::capture_no_lab_exercises(text) {
+                        false -> blocks? abort_session(flow, proc, err_pipe, log_s, "Ordinary boot unexpectedly ran lab exercises"),
+                        true -> {
+                            let ready_tenths: u64 = duration_to_tenths_ms(|time|::elapsed_since(connected));
+                            mutable jbuf: |qmp|::SmallBuf;
+                            _ = |qmp|::format_boot_timing_json(launch_tenths, ready_tenths, ready_marker, @mutable jbuf);
+                            _ = blocks? write_file_bytes(timing_s, @jbuf.bytes[0..|qmp|::clamp_u64(jbuf.len, 1024)]);
+                            |console|::Console::write_line("READY");
+                            blocks? relay_loop(flow, qb, proc, err_pipe, log_s)
+                        }
+                    }
+                }
+            },
+            |qmp|::SerialVerdict::Pending -> {
+                let polled: |cp|::WaitPollOutcome = |cp|::ConsoleProcessService::try_wait(proc);
+                match polled {
+                    |cp|::WaitPollOutcome::Running { child } -> {
+                        let elapsed: u64 = duration_to_ms(|time|::elapsed_since(connected));
+                        match elapsed >= timeout_ms {
+                            true -> blocks? abort_session(flow, child, err_pipe, log_s, "Capture boot did not complete"),
+                            false -> {
+                                blocks? |time_host|::TimeHost::sleep(50);
+                                blocks? wait_ready(flow, qb, child, err_pipe, connected, launch_tenths, out_dir, timeout_ms, allow_exit, ready_marker, serial_s, log_s, timing_s, sbuf)
+                            }
+                        }
+                    },
+                    |cp|::WaitPollOutcome::Exited { .. } -> {
+                        _ = blocks? |net|::NetworkService::close_flow(flow);
+                        blocks? drain_stderr_to_log(err_pipe, log_s);
+                        fail("Capture boot did not complete")
+                    },
+                    |cp|::WaitPollOutcome::Error { .. } -> {
+                        _ = blocks? |net|::NetworkService::close_flow(flow);
+                        blocks? drain_stderr_to_log(err_pipe, log_s);
+                        fail("Capture boot wait error")
+                    }
+                }
+            }
+        }
+    }
+
+    // Relay QMP JSON lines between stdin/stdout and the QMP TCP flow until
+    // `__FINISH__` (graceful `quit` + exit-0 check), `__ABORT__`, or EOF.
+    machine relay_loop(
+        flow: |net|::ConnectedFlow,
+        qb: @mutable QmpConnBuf,
+        proc: |cp|::ChildProcess,
+        err_pipe: |cp|::PipeReader,
+        log_s: @[u8]
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardInput
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+    terminates? {
+        mutable req_buf: [u8; 4096];
+        let rd: |console|::LineReadResult = blocks? |console|::Console::read_line(@mutable req_buf[..]);
+        transition rd {
+            |console|::LineReadResult::LineComplete { count } -> {
+                let n: u64 = |qmp|::clamp_u64(count, 4096);
+                let trimmed: u64 = strip_eol(@req_buf, n);
+                let cmd: @[u8] = @req_buf[0..trimmed];
+                match |qmp|::bytes_eq(cmd, "__FINISH__") {
+                    true -> blocks? finish_session(flow, qb, proc, err_pipe, log_s),
+                    false -> match |qmp|::bytes_eq(cmd, "__ABORT__") {
+                        true -> blocks? abort_session(flow, proc, err_pipe, log_s, "Capture aborted"),
+                        false -> {
+                            mutable reply: LineBuf;
+                            let ex: QmpExchangeStatus = blocks? qmp_exchange(@flow, qb, @req_buf[0..n], @mutable reply);
+                            match ex {
+                                QmpExchangeStatus::Ok -> {
+                                    |console|::Console::write(@reply.bytes[0..|qmp|::clamp_u64(reply.len, LINE_CAP)]);
+                                    blocks? relay_loop(flow, qb, proc, err_pipe, log_s)
+                                },
+                                QmpExchangeStatus::QmpError -> {
+                                    |console|::Console::write(@reply.bytes[0..|qmp|::clamp_u64(reply.len, LINE_CAP)]);
+                                    blocks? relay_loop(flow, qb, proc, err_pipe, log_s)
+                                },
+                                _ -> {
+                                    |console|::Console::write_line("__DISCONNECTED__");
+                                    blocks? finish_after_disconnect(flow, proc, err_pipe, log_s)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            |console|::LineReadResult::EndOfInput { .. } -> blocks? finish_session(flow, qb, proc, err_pipe, log_s),
+            _ -> blocks? abort_session(flow, proc, err_pipe, log_s, "QMP relay stdin error")
+        }
+    }
+
+    machine strip_eol(buf: @[u8; 4096], n: u64) -> u64
+    requires n <= 4096
+    ensures result <= n {
+        let n1: u64 = match n > 0 && buf[n - 1] == 10 {
+            true -> n - 1,
+            false -> n
+        };
+        match n1 > 0 && buf[n1 - 1] == 13 {
+            true -> n1 - 1,
+            false -> n1
+        }
+    }
+
+    machine finish_session(
+        flow: |net|::ConnectedFlow,
+        qb: @mutable QmpConnBuf,
+        proc: |cp|::ChildProcess,
+        err_pipe: |cp|::PipeReader,
+        log_s: @[u8]
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+    terminates? {
+        let polled: |cp|::WaitPollOutcome = |cp|::ConsoleProcessService::try_wait(proc);
+        transition polled {
+            |cp|::WaitPollOutcome::Running { child } -> {
+                mutable reply: LineBuf;
+                let ex: QmpExchangeStatus = blocks? qmp_exchange(@flow, qb, "{\"execute\": \"quit\"}\n", @mutable reply);
+                _ = blocks? |net|::NetworkService::close_flow(flow);
+                match ex {
+                    QmpExchangeStatus::QmpError -> {
+                        _ = blocks? |cp|::ConsoleProcessService::terminate(child);
+                        blocks? drain_stderr_to_log(err_pipe, log_s);
+                        |stderr|::ErrorConsole::write("QMP quit: ");
+                        |stderr|::ErrorConsole::write_line(@reply.bytes[0..|qmp|::clamp_u64(reply.len, LINE_CAP)]);
+                        1
+                    },
+                    _ -> {
+                        // Tolerate QMP disconnect during quit, then require clean host exit 0.
+                        let wr: |cp|::WaitOutcome = blocks? |cp|::ConsoleProcessService::wait(child);
+                        blocks? drain_stderr_to_log(err_pipe, log_s);
+                        check_clean_exit(wr)
+                    }
+                }
+            },
+            |cp|::WaitPollOutcome::Exited { status } -> {
+                _ = blocks? |net|::NetworkService::close_flow(flow);
+                blocks? drain_stderr_to_log(err_pipe, log_s);
+                match status {
+                    |cp|::ExitStatus::Exited { code } -> match code == 0 {
+                        true -> 0,
+                        false -> fail("QEMU exited with non-zero status")
+                    },
+                    _ -> fail("QEMU terminated abnormally")
+                }
+            },
+            |cp|::WaitPollOutcome::Error { .. } -> {
+                _ = blocks? |net|::NetworkService::close_flow(flow);
+                blocks? drain_stderr_to_log(err_pipe, log_s);
+                fail("QEMU wait error during shutdown")
+            }
+        }
+    }
+
+    machine finish_after_disconnect(
+        flow: |net|::ConnectedFlow,
+        proc: |cp|::ChildProcess,
+        err_pipe: |cp|::PipeReader,
+        log_s: @[u8]
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        _ = blocks? |net|::NetworkService::close_flow(flow);
+        _ = blocks? |cp|::ConsoleProcessService::terminate(proc);
+        blocks? drain_stderr_to_log(err_pipe, log_s);
+        1
+    }
+
+    machine check_clean_exit(wr: |cp|::WaitOutcome) -> i32
+    reaches |proc_auth|::StandardError {
+        transition wr {
+            |cp|::WaitOutcome::Ok { status } -> match status {
+                |cp|::ExitStatus::Exited { code } -> match code == 0 {
+                    true -> 0,
+                    false -> fail("QEMU exited with non-zero status")
+                },
+                _ -> fail("QEMU terminated abnormally")
+            },
+            |cp|::WaitOutcome::Error { .. } -> fail("QEMU wait failed")
+        }
+    }
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardInput
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |launch_auth|::ProgramLaunch
+    + |net_auth|::NetworkServe
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    mutable slab: ArgSlab;
+    let ok_args: bool = read_all_args(@mutable slab);
+    let code: i32 = match ok_args {
+        true -> blocks? dispatch(@slab),
+        false -> {
+            |stderr|::ErrorConsole::write_line("qemu-runner: failed to read process arguments");
+            1
+        }
+    };
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(slab: @ArgSlab) -> i32
+    blocks?
+    reaches |proc_auth|::StandardInput
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |launch_auth|::ProgramLaunch
+        + |net_auth|::NetworkServe
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        transition slab.count >= 2 {
+            true -> {
+                let cmd: @[u8] = arg_at(slab, 1);
+                match |qmp|::bytes_eq(cmd, "--self-test") {
+                    true -> match |qmp|::self_test() {
+                        true -> { |console|::Console::write_line("self-test ok"); 0 },
+                        false -> { |stderr|::ErrorConsole::write_line("self-test failed"); 1 }
+                    },
+                    false -> match |qmp|::bytes_eq(cmd, "--protocol") {
+                        true -> blocks? run_protocol(slab),
+                        false -> match |qmp|::bytes_eq(cmd, "--capture") {
+                            true -> blocks? run_capture(slab),
+                            false -> usage()
+                        }
+                    }
+                }
+            },
+            false -> usage()
+        }
+    }
+
+    machine usage() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol <out> <timeout-ms> <abrupt> <marker> -- <exe> [args...] | --capture <out> <timeout-ms> <allow-exit> <marker> -- <exe> [args...]");
+        2
+    }
+}

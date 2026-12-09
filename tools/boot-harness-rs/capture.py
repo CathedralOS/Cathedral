@@ -2,15 +2,37 @@
 stream to a fixture's verification; save_png writes a scanout losslessly."""
 import binascii
 import json
+import platform
 import socket
 import struct
 import subprocess
 import time
 import zlib
 
+import omega_tool
+
 
 class QmpDisconnected(RuntimeError):
     """The QMP stream ended before the response arrived."""
+
+
+class _NativeQmpRelayStream:
+    """Thin byte-line stream adapter over `qemu-runner --capture` stdin/stdout."""
+
+    def __init__(self, proc):
+        self._proc = proc
+
+    def write(self, data):
+        self._proc.stdin.write(data)
+
+    def flush(self):
+        self._proc.stdin.flush()
+
+    def readline(self):
+        line = self._proc.stdout.readline()
+        if not line or line.strip() == b"__DISCONNECTED__":
+            return b""
+        return line
 
 
 def command(stream, name, arguments=None):
@@ -43,7 +65,71 @@ def finish_capture(stream, process, output):
         raise RuntimeError(f"QEMU exited with status {status} (logs in {output})")
 
 
+def _run_native_capture(qemu_command, output, timeout, ready_marker, verify, allow_initial_exit):
+    tool = omega_tool.ensure_native_tool("qemu-runner")
+    timeout_ms = max(1, int(round(timeout * 1000)))
+    proc = subprocess.Popen(
+        [
+            str(tool),
+            "--capture",
+            str(output),
+            str(timeout_ms),
+            "1" if allow_initial_exit else "0",
+            ready_marker,
+            "--",
+            *qemu_command,
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    finished = False
+    try:
+        ready_line = proc.stdout.readline()
+        if ready_line.strip() != b"READY":
+            rc = proc.wait(timeout=10)
+            err = proc.stderr.read().decode("utf-8", errors="replace").strip()
+            raise RuntimeError(err or f"Capture boot failed (exit {rc}); logs: {output}")
+        timing = json.loads((output / "boot-timing.json").read_text(encoding="utf-8"))
+        ready_s = timing.get("qmp_to_ready_marker_ms", 0.0) / 1000.0
+        print(f"Userspace scene ready after {ready_s:.2f}s from QMP connection", flush=True)
+        text = (output / "serial.log").read_text(encoding="utf-8", errors="replace").replace("Cathedral Rust lab: ", "")
+        verify(_NativeQmpRelayStream(proc), output, text)
+        proc.stdin.write(b"__FINISH__\n")
+        proc.stdin.flush()
+        proc.stdin.close()
+        rc = proc.wait(timeout=35)
+        finished = True
+        if rc != 0:
+            err = proc.stderr.read().decode("utf-8", errors="replace").strip()
+            raise RuntimeError(err or f"QEMU exited with status {rc} (logs in {output})")
+    finally:
+        if not finished:
+            if proc.poll() is None:
+                try:
+                    if proc.stdin and not proc.stdin.closed:
+                        proc.stdin.write(b"__ABORT__\n")
+                        proc.stdin.flush()
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+        for handle in (proc.stdin, proc.stdout, proc.stderr):
+            if handle is not None and not handle.closed:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+
+
 def run(qemu_command, output, timeout, creationflags, ready_marker, verify, *, allow_initial_exit=False):
+    if platform.system() == "Linux":
+        _run_native_capture(qemu_command, output, timeout, ready_marker, verify, allow_initial_exit)
+        return
+
     serial = output / "serial.log"
     serial.write_text("", encoding="utf-8")
     with socket.socket() as listener, (output / "qemu.log").open("w") as log:

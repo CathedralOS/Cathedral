@@ -1,0 +1,437 @@
+// Pure, reach-free byte matching, QMP JSON-line classification, serial marker
+// evaluation, and boot-timing JSON formatting for `cathedral_qemu_runner`.
+
+public const NOT_FOUND: u64 = 18446744073709551615;
+public const SERIAL_CAP: u64 = 524288;
+
+public data SerialBuf {
+    bytes: [u8; 524288];
+    len: u64;
+}
+
+public data SmallBuf {
+    bytes: [u8; 1024];
+    len: u64;
+}
+
+public data QmpLineKind [copy] {
+    case EventOrOther;
+    case Greeting;
+    case Return;
+    case Error;
+}
+
+public data SerialVerdict [copy] {
+    case Pending;
+    case Ready;
+    case Failed;
+}
+
+public machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    transition v <= hi {
+        true -> v,
+        false -> hi
+    }
+}
+
+public machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none {
+    transition a.length == b.length {
+        true -> walk(a, b, a.length),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], rem: u64) -> bool
+    requires a.length == b.length && rem <= a.length
+    terminates by rem {
+        transition rem > 0 {
+            true -> match a[rem - 1] == b[rem - 1] {
+                true -> walk(a, b, rem - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine match_at(hay: @[u8], pos: u64, needle: @[u8]) -> bool
+requires needle.length <= hay.length && pos <= hay.length - needle.length
+reaches none {
+    walk(hay, pos, needle, 0, needle.length)
+    machine walk(hay: @[u8], h_i: u64, needle: @[u8], n_i: u64, rem: u64) -> bool
+    terminates by rem {
+        transition rem > 0 && h_i < hay.length && n_i < needle.length {
+            true -> match hay[h_i] == needle[n_i] {
+                true -> walk(hay, h_i + 1, needle, n_i + 1, rem - 1),
+                false -> false
+            },
+            false -> { rem == 0 }
+        }
+    }
+}
+
+public machine find_bytes(hay: @[u8], start: u64, needle: @[u8]) -> u64
+reaches none {
+    transition needle.length > 0 && needle.length <= hay.length && start <= hay.length - needle.length {
+        true -> {
+            let limit: u64 = hay.length - needle.length;
+            walk(hay, start, limit, needle, (limit - start) + 1)
+        },
+        false -> NOT_FOUND
+    }
+    machine walk(hay: @[u8], pos: u64, limit: u64, needle: @[u8], fuel: u64) -> u64
+    requires needle.length > 0 && needle.length <= hay.length && limit == hay.length - needle.length && pos <= limit
+    terminates by fuel {
+        transition fuel > 0 {
+            true -> match match_at(hay, pos, needle) {
+                true -> pos,
+                false -> match pos < limit {
+                    true -> walk(hay, pos + 1, limit, needle, fuel - 1),
+                    false -> NOT_FOUND
+                }
+            },
+            false -> NOT_FOUND
+        }
+    }
+}
+
+public machine contains(hay: @[u8], needle: @[u8]) -> bool
+reaches none {
+    transition needle.length == 0 {
+        true -> true,
+        false -> { find_bytes(hay, 0, needle) != NOT_FOUND }
+    }
+}
+
+// Strip every occurrence of `needle` from `buf` in place.
+// Used in capture mode to remove `"Cathedral Rust lab: "` prefixes inserted
+// at page boundaries even in the middle of a guest marker.
+public machine strip_in_place(buf: @mutable SerialBuf, needle: @[u8])
+reaches none {
+    let n: u64 = clamp_u64(buf.len, SERIAL_CAP);
+    match needle.length > 0 && needle.length <= n {
+        true -> {
+            let new_len: u64 = walk(buf, 0, 0, n, needle, n + 1);
+            buf.len = new_len;
+        },
+        false -> {}
+    };
+
+    machine matches_here(buf: @SerialBuf, pos: u64, limit: u64, needle: @[u8]) -> bool
+    requires limit <= SERIAL_CAP && pos <= limit {
+        transition needle.length <= limit - pos {
+            true -> check(buf, pos, needle, 0, needle.length),
+            false -> false
+        }
+        machine check(buf: @SerialBuf, h_i: u64, needle: @[u8], n_i: u64, rem: u64) -> bool
+        terminates by rem {
+            transition rem > 0 && h_i < SERIAL_CAP && n_i < needle.length {
+                true -> match buf.bytes[h_i] == needle[n_i] {
+                    true -> check(buf, h_i + 1, needle, n_i + 1, rem - 1),
+                    false -> false
+                },
+                false -> { rem == 0 }
+            }
+        }
+    }
+
+    machine walk(buf: @mutable SerialBuf, src: u64, dst: u64, limit: u64, needle: @[u8], fuel: u64) -> u64
+    requires limit <= SERIAL_CAP && needle.length > 0
+    terminates by fuel
+    ensures result <= SERIAL_CAP {
+        transition fuel > 0 && src < limit && dst < SERIAL_CAP {
+            true -> match matches_here(buf, src, limit, needle) {
+                true -> match needle.length <= limit - src {
+                    true -> walk(buf, src + needle.length, dst, limit, needle, fuel - 1),
+                    false -> dst
+                },
+                false -> {
+                    buf.bytes[dst] = buf.bytes[src];
+                    walk(buf, src + 1, dst + 1, limit, needle, fuel - 1)
+                }
+            },
+            false -> clamp_u64(dst, SERIAL_CAP)
+        }
+    }
+}
+
+// Parse an unsigned decimal integer; returns `NOT_FOUND` on empty/non-digit/overflow.
+public machine parse_u64(s: @[u8]) -> u64
+reaches none {
+    transition s.length > 0 {
+        true -> walk(s, 0, 0, s.length),
+        false -> NOT_FOUND
+    }
+    machine walk(s: @[u8], i: u64, acc: u64, rem: u64) -> u64
+    terminates by rem {
+        transition rem > 0 && i < s.length {
+            true -> {
+                let c: u8 = s[i];
+                match c >= 48 && c <= 57 && acc <= 184467440737095516 {
+                    true -> {
+                        let d: u64 = (c - 48) as u64;
+                        walk(s, i + 1, acc * 10 + d, rem - 1)
+                    },
+                    false -> NOT_FOUND
+                }
+            },
+            false -> acc
+        }
+    }
+}
+
+public machine buf_push(dst: @mutable SmallBuf, b: u8) -> bool
+reaches none {
+    transition dst.len < 1024 {
+        true -> {
+            dst.bytes[dst.len] = b;
+            dst.len = dst.len + 1;
+            true
+        },
+        false -> false
+    }
+}
+
+public machine buf_append(dst: @mutable SmallBuf, src: @[u8]) -> bool
+reaches none {
+    walk(dst, src, 0, src.length)
+    machine walk(dst: @mutable SmallBuf, src: @[u8], i: u64, rem: u64) -> bool
+    terminates by rem {
+        transition rem > 0 && i < src.length {
+            true -> match buf_push(dst, src[i]) {
+                true -> walk(dst, src, i + 1, rem - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine buf_append_u64(dst: @mutable SmallBuf, v: u64) -> bool
+reaches none {
+    mutable rev: [u8; 24];
+    let n: u64 = extract(v, @mutable rev, 0, 24);
+    emit_rev(dst, @rev, n)
+
+    machine extract(val: u64, rev: @mutable [u8; 24], idx: u64, fuel: u64) -> u64
+    terminates by fuel
+    ensures result <= 24 {
+        transition fuel > 0 && idx < 24 {
+            true -> {
+                let digit: u8 = (48 + (val % 10)) as u8;
+                rev[idx] = digit;
+                let next: u64 = val / 10;
+                match next > 0 {
+                    true -> extract(next, rev, idx + 1, fuel - 1),
+                    false -> idx + 1
+                }
+            },
+            false -> clamp_u64(idx, 24)
+        }
+    }
+
+    machine emit_rev(dst: @mutable SmallBuf, rev: @[u8; 24], rem: u64) -> bool
+    requires rem <= 24
+    terminates by rem {
+        transition rem > 0 {
+            true -> match buf_push(dst, rev[rem - 1]) {
+                true -> emit_rev(dst, rev, rem - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+// Append `<whole>.<tenth>` from milliseconds * 10 (tenths of a millisecond).
+public machine buf_append_tenths_ms(dst: @mutable SmallBuf, tenths: u64) -> bool
+reaches none {
+    let whole: u64 = tenths / 10;
+    let frac: u8 = (48 + (tenths % 10)) as u8;
+    buf_append_u64(dst, whole) && buf_push(dst, 46) && buf_push(dst, frac)
+}
+
+// Append a JSON-escaped string payload (without surrounding quotes).
+public machine buf_append_json_escaped(dst: @mutable SmallBuf, s: @[u8]) -> bool
+reaches none {
+    walk(dst, s, 0, s.length)
+    machine walk(dst: @mutable SmallBuf, s: @[u8], i: u64, rem: u64) -> bool
+    terminates by rem {
+        transition rem > 0 && i < s.length {
+            true -> {
+                let c: u8 = s[i];
+                let ok: bool = match c == 34 || c == 92 {
+                    true -> buf_push(dst, 92) && buf_push(dst, c),
+                    false -> buf_push(dst, c)
+                };
+                match ok {
+                    true -> walk(dst, s, i + 1, rem - 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+// Format `tcp:127.0.0.1:<port>,server=off`.
+public machine format_qmp_target(port: u16, out: @mutable SmallBuf) -> bool
+reaches none {
+    out.len = 0;
+    buf_append(out, "tcp:127.0.0.1:")
+        && buf_append_u64(out, port as u64)
+        && buf_append(out, ",server=off")
+}
+
+// Format `boot-timing.json` matching `capture.py`.
+public machine format_boot_timing_json(
+    launch_tenths_ms: u64,
+    ready_tenths_ms: u64,
+    ready_marker: @[u8],
+    out: @mutable SmallBuf
+) -> bool
+reaches none {
+    out.len = 0;
+    buf_append(out, "{\n  \"qemu_launch_to_qmp_ms\": ")
+        && buf_append_tenths_ms(out, launch_tenths_ms)
+        && buf_append(out, ",\n  \"qmp_to_ready_marker_ms\": ")
+        && buf_append_tenths_ms(out, ready_tenths_ms)
+        && buf_append(out, ",\n  \"ready_marker\": \"")
+        && buf_append_json_escaped(out, ready_marker)
+        && buf_append(out, "\"\n}")
+}
+
+// Classify one newline-terminated QMP JSON message line.
+public machine classify_qmp_line(line: @[u8]) -> QmpLineKind
+reaches none {
+    transition {
+        contains(line, "\"QMP\"") -> QmpLineKind::Greeting,
+        contains(line, "\"error\"") -> QmpLineKind::Error,
+        contains(line, "\"return\"") -> QmpLineKind::Return,
+        _ -> QmpLineKind::EventOrOther
+    }
+}
+
+// Evaluate `serial.log` contents for `--protocol` mode.
+public machine evaluate_protocol_serial(text: @[u8], marker: @[u8]) -> SerialVerdict
+reaches none {
+    let failed: bool = contains(text, "PANIC")
+        || contains(text, "CATHEDRAL_RS_FAULT")
+        || contains(text, "user panic:")
+        || contains(text, "initial program stopped")
+        || contains(text, "initial program admission failed");
+    transition {
+        failed -> SerialVerdict::Failed,
+        contains(text, marker) -> SerialVerdict::Ready,
+        _ -> SerialVerdict::Pending
+    }
+}
+
+// Evaluate cleaned `serial.log` contents for `--capture` mode.
+public machine evaluate_capture_serial(text: @[u8], ready_marker: @[u8], allow_initial_exit: bool) -> SerialVerdict
+reaches none {
+    let base_fail: bool = contains(text, "CATHEDRAL_RS_PANIC")
+        || contains(text, "CATHEDRAL_RS_FAULT:")
+        || contains(text, "Cathedral: startup failed")
+        || contains(text, "admission failed")
+        || contains(text, "requires unavailable framebuffer");
+    let exit_fail: bool = !allow_initial_exit && contains(text, "initial program stopped");
+    transition {
+        base_fail || exit_fail -> SerialVerdict::Failed,
+        contains(text, ready_marker) -> SerialVerdict::Ready,
+        _ -> SerialVerdict::Pending
+    }
+}
+
+// Verify post-ready capture invariants matching `capture.py`.
+public machine capture_ready_handoff_ok(text: @[u8]) -> bool
+reaches none {
+    contains(text, "Cathedral kernel: starting supplied initial program")
+}
+
+public machine capture_no_lab_exercises(text: @[u8]) -> bool
+reaches none {
+    !contains(text, "ring3 private memory")
+        && !contains(text, "fault contained mode=")
+        && !contains(text, "display service faulted and restarted")
+}
+
+public machine self_test() -> bool
+reaches none {
+    // 1. QMP target formatting and decimal parsing.
+    mutable target: SmallBuf;
+    let ok_t: bool = format_qmp_target(43210, @mutable target)
+        && bytes_eq(@target.bytes[0..clamp_u64(target.len, 1024)], "tcp:127.0.0.1:43210,server=off");
+    let ok_p: bool = parse_u64("120000") == 120000
+        && parse_u64("0") == 0
+        && parse_u64("") == NOT_FOUND
+        && parse_u64("12x") == NOT_FOUND;
+
+    // 2. QMP line classification (positive and negative twins).
+    let ok_qmp: bool = match classify_qmp_line("{\"QMP\": {\"version\": {}}}") {
+        QmpLineKind::Greeting -> true,
+        _ -> false
+    } && match classify_qmp_line("{\"return\": {}}") {
+        QmpLineKind::Return -> true,
+        _ -> false
+    } && match classify_qmp_line("{\"error\": {\"class\": \"GenericError\"}}") {
+        QmpLineKind::Error -> true,
+        _ -> false
+    } && match classify_qmp_line("{\"event\": \"SHUTDOWN\", \"data\": {}}") {
+        QmpLineKind::EventOrOther -> true,
+        _ -> false
+    };
+
+    // 3. In-place `"Cathedral Rust lab: "` stripping across a split marker.
+    mutable sb: SerialBuf;
+    let raw: @[u8] = "Cathedral Rust lab: Cathedral matrix Cathedral Rust lab: desktop: ready";
+    copy_to_serial(raw, @mutable sb, 0, raw.length);
+    sb.len = raw.length;
+    strip_in_place(@mutable sb, "Cathedral Rust lab: ");
+    let cleaned: @[u8] = @sb.bytes[0..clamp_u64(sb.len, SERIAL_CAP)];
+    let ok_strip: bool = bytes_eq(cleaned, "Cathedral matrix desktop: ready");
+
+    // 4. Protocol and capture serial evaluators (positive and negative twins).
+    let ok_proto: bool = match evaluate_protocol_serial("boot\nPASS_MARK\n", "PASS_MARK") {
+        SerialVerdict::Ready -> true,
+        _ -> false
+    } && match evaluate_protocol_serial("CATHEDRAL_RS_FAULT: vector=8\nPASS_MARK", "PASS_MARK") {
+        SerialVerdict::Failed -> true,
+        _ -> false
+    } && match evaluate_protocol_serial("booting...", "PASS_MARK") {
+        SerialVerdict::Pending -> true,
+        _ -> false
+    };
+
+    let ok_cap: bool = match evaluate_capture_serial("initial program stopped\nready", "ready", false) {
+        SerialVerdict::Failed -> true,
+        _ -> false
+    } && match evaluate_capture_serial("initial program stopped\nready", "ready", true) {
+        SerialVerdict::Ready -> true,
+        _ -> false
+    } && capture_ready_handoff_ok("Cathedral kernel: starting supplied initial program")
+      && !capture_ready_handoff_ok("something else")
+      && capture_no_lab_exercises("clean boot")
+      && !capture_no_lab_exercises("fault contained mode=3");
+
+    // 5. boot-timing.json formatting.
+    mutable jbuf: SmallBuf;
+    let ok_json: bool = format_boot_timing_json(1234, 56789, "ready \"x\"", @mutable jbuf)
+        && contains(@jbuf.bytes[0..clamp_u64(jbuf.len, 1024)], "\"qemu_launch_to_qmp_ms\": 123.4")
+        && contains(@jbuf.bytes[0..clamp_u64(jbuf.len, 1024)], "\"qmp_to_ready_marker_ms\": 5678.9")
+        && contains(@jbuf.bytes[0..clamp_u64(jbuf.len, 1024)], "\"ready_marker\": \"ready \\\"x\\\"\"");
+
+    ok_t && ok_p && ok_qmp && ok_strip && ok_proto && ok_cap && ok_json
+
+    machine copy_to_serial(src: @[u8], dst: @mutable SerialBuf, i: u64, rem: u64)
+    terminates by rem {
+        transition rem > 0 && i < src.length && i < SERIAL_CAP {
+            true -> {
+                dst.bytes[i] = src[i];
+                copy_to_serial(src, dst, i + 1, rem - 1)
+            },
+            false -> {}
+        }
+    }
+}
