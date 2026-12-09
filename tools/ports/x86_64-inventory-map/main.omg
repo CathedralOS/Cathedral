@@ -39,82 +39,40 @@ data ParsedCli [copy] {
 //   7 = page-tables
 //   8 = all
 
-machine tokenize_args(raw: @[u8], n: u64, out: @mutable ArgList)
-requires n <= raw.length
-reaches none
+machine read_args(out: @mutable ArgList)
+reaches |proc_auth|::ProcessArguments
 terminates? {
     out.count = 0;
-    walk(raw, n, 0, out)
-    machine walk(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
-    requires i <= n && n <= raw.length
-    terminates? {
-        transition i < n {
-            true -> skip_sp(raw, n, i, out),
-            false -> {}
-        }
-    }
-    machine skip_sp(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
-    requires i < n && n <= raw.length
-    terminates? {
-        let ch: u8 = raw[i];
-        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
-            true -> walk(raw, n, i + 1, out),
-            false -> start_tok(raw, n, i, out)
-        }
-    }
-    machine start_tok(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
-    requires i < n && n <= raw.length
-    terminates? {
-        let end: u64 = scan_end(raw, n, i);
-        let idx: u64 = out.count;
+    load(out, 0)
+    machine load(out: @mutable ArgList, idx: u64)
+    requires idx <= 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
         transition idx < 8 {
-            true -> store_tok(raw, n, i, end, idx, out),
-            false -> {}
+            true -> read_one(out, idx),
+            false -> finish(out, idx)
         }
     }
-    machine scan_end(raw: @[u8], n: u64, i: u64) -> u64
-    requires i <= n && n <= raw.length
-    ensures result >= i && result <= n
-    terminates? {
-        transition i < n {
-            true -> check_delim(raw, n, i),
-            false -> i
+    machine read_one(out: @mutable ArgList, idx: u64)
+    requires idx < 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
+        let res: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.items[idx].bytes[..]);
+        transition res {
+            |args_svc|::ArgumentRead::Ok { length } -> store(out, idx, length),
+            |args_svc|::ArgumentRead::End -> finish(out, idx),
+            _ -> finish(out, 0)
         }
     }
-    machine check_delim(raw: @[u8], n: u64, i: u64) -> u64
-    requires i < n && n <= raw.length
-    ensures result >= i && result <= n
-    terminates? {
-        let ch: u8 = raw[i];
-        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
-            true -> i,
-            false -> scan_end(raw, n, i + 1)
-        }
+    machine store(out: @mutable ArgList, idx: u64, length: u64)
+    requires idx < 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
+        out.items[idx].len = match length <= 256 { true -> length, false -> 256 };
+        load(out, idx + 1)
     }
-    machine store_tok(raw: @[u8], n: u64, s: u64, e: u64, idx: u64, out: @mutable ArgList)
-    requires s <= e && e <= n && n <= raw.length && idx < 8
-    terminates? {
-        mutable tok: Token;
-        tok.len = copy_tok(raw, s, e, 0, @mutable tok);
-        out.items[idx] = tok;
-        out.count = idx + 1;
-        walk(raw, n, e, out)
-    }
-    machine copy_tok(raw: @[u8], pos: u64, e: u64, k: u64, tok: @mutable Token) -> u64
-    requires pos <= e && e <= raw.length && k <= 256
-    ensures result <= 256
-    terminates? {
-        transition pos < e && k < 256 {
-            true -> put_one(raw, pos, e, k, tok),
-            false -> k
-        }
-    }
-    machine put_one(raw: @[u8], pos: u64, e: u64, k: u64, tok: @mutable Token) -> u64
-    requires pos < e && e <= raw.length && k < 256
-    ensures result <= 256
-    terminates? {
-        tok.bytes[k] = raw[pos];
-        copy_tok(raw, pos + 1, e, k + 1, tok)
+    machine finish(out: @mutable ArgList, cnt: u64) {
+        out.count = cnt;
     }
 }
 
@@ -496,10 +454,8 @@ reaches |proc_auth|::ProcessArguments
     + |fs_auth|::FilesystemMetadataMutation
     + |fs_auth|::FilesystemNamespaceMutation
 terminates? {
-    mutable raw: [u8; 4096];
-    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
     mutable args: ArgList;
-    tokenize_args(@raw[..], n, @mutable args);
+    read_args(@mutable args);
     let code: i32 = blocks? dispatch(@args);
     |proc_exit|::ProcessExit::exit_process(code);
 }

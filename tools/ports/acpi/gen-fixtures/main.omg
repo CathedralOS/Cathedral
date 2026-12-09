@@ -2445,67 +2445,40 @@ terminates? {
 // CLI parsing & main
 // ---------------------------------------------------------------------------
 
-machine is_ws(c: u8) -> bool reaches none {
-    c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8
-}
-
-machine tokenize_args(raw: @[u8], out: @mutable ArgList)
-reaches none terminates? {
+machine read_args(out: @mutable ArgList)
+reaches |proc_auth|::ProcessArguments
+terminates? {
     out.count = 0;
-    skip(raw, 0, out)
-    machine skip(raw: @[u8], pos: u64, out: @mutable ArgList)
-    requires pos <= raw.length terminates? {
-        transition pos < raw.length && out.count < 8 {
-            true -> chk(raw, pos, out),
-            false -> {}
+    load(out, 0)
+    machine load(out: @mutable ArgList, idx: u64)
+    requires idx <= 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
+        transition idx < 8 {
+            true -> read_one(out, idx),
+            false -> finish(out, idx)
         }
     }
-    machine chk(raw: @[u8], pos: u64, out: @mutable ArgList)
-    requires pos < raw.length && out.count < 8 terminates? {
-        let idx: u64 = out.count;
-        transition is_ws(raw[pos]) {
-            true -> skip(raw, pos + 1, out),
-            false -> start(raw, pos, out, idx)
+    machine read_one(out: @mutable ArgList, idx: u64)
+    requires idx < 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
+        let res: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.items[idx].bytes[..]);
+        transition res {
+            |args_svc|::ArgumentRead::Ok { length } -> store(out, idx, length),
+            |args_svc|::ArgumentRead::End -> finish(out, idx),
+            _ -> finish(out, 0)
         }
     }
-    machine start(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
-    requires pos < raw.length && idx < 8 terminates? {
-        out.items[idx].len = 0;
-        read_t(raw, pos, out, idx)
+    machine store(out: @mutable ArgList, idx: u64, length: u64)
+    requires idx < 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
+        out.items[idx].len = match length <= TOK_CAP { true -> length, false -> TOK_CAP };
+        load(out, idx + 1)
     }
-    machine read_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
-    requires pos <= raw.length && idx < 8 terminates? {
-        transition pos < raw.length {
-            true -> step_t(raw, pos, out, idx),
-            false -> done_t(raw, pos, out, idx)
-        }
-    }
-    machine step_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
-    requires pos < raw.length && idx < 8 terminates? {
-        let c: u8 = raw[pos];
-        transition is_ws(c) {
-            true -> done_t(raw, pos, out, idx),
-            false -> push_t(raw, pos, out, idx, c)
-        }
-    }
-    machine push_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, c: u8)
-    requires pos < raw.length && idx < 8 terminates? {
-        let cur: u64 = out.items[idx].len;
-        transition cur < TOK_CAP {
-            true -> put_c(raw, pos, out, idx, cur, c),
-            false -> read_t(raw, pos + 1, out, idx)
-        }
-    }
-    machine put_c(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, cur: u64, c: u8)
-    requires pos < raw.length && idx < 8 && cur < TOK_CAP terminates? {
-        out.items[idx].bytes[cur] = c;
-        out.items[idx].len = cur + 1;
-        read_t(raw, pos + 1, out, idx)
-    }
-    machine done_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
-    requires pos <= raw.length && idx < 8 terminates? {
-        out.count = idx + 1;
-        skip(raw, pos, out)
+    machine finish(out: @mutable ArgList, cnt: u64) {
+        out.count = cnt;
     }
 }
 
@@ -2520,10 +2493,8 @@ reaches |proc_auth|::ProcessArguments
     + |fs_auth|::FilesystemMetadataMutation
     + |fs_auth|::FilesystemNamespaceMutation
 terminates? {
-    mutable raw: [u8; 4096];
-    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
     mutable args: ArgList;
-    tokenize_args(@raw[0..n], @mutable args);
+    read_args(@mutable args);
     mutable sc: Scratch;
     let code: i32 = blocks? dispatch(@args, @mutable sc);
     |proc_exit|::ProcessExit::exit_process(code);
