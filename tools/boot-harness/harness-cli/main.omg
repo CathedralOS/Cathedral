@@ -442,6 +442,141 @@ terminates? {
     }
 }
 
+machine is_regular_file(path: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? check_it(path),
+        false -> false
+    }
+    machine check_it(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
+            _ -> false
+        }
+    }
+}
+
+machine parent_dir(path: @[u8], dst: @mutable PathBuf) -> bool
+reaches none {
+    dst.len = 0;
+    let end: u64 = strip_seps(path, path.length);
+    let bs: u64 = find_sep(@path[0..end], end);
+    transition bs == 0 {
+        true -> append_bytes(dst, "."),
+        false -> match bs == 1 {
+            true -> append_bytes(dst, @path[0..1]),
+            false -> append_bytes(dst, @path[0..(bs - 1)])
+        }
+    }
+    machine strip_seps(s: @[u8], n: u64) -> u64
+    requires n <= s.length
+    ensures result <= s.length
+    terminates by n {
+        transition n > 1 {
+            true -> match s[n - 1] == 47 || s[n - 1] == 92 {
+                true -> strip_seps(s, n - 1),
+                false -> n
+            },
+            false -> n
+        }
+    }
+    machine find_sep(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length
+    terminates by i {
+        transition i > 0 {
+            true -> match s[i - 1] == 47 || s[i - 1] == 92 {
+                true -> i,
+                false -> find_sep(s, i - 1)
+            },
+            false -> 0
+        }
+    }
+}
+
+machine cmd_resolve_ovmf(qemu_path: @[u8], repo_root: @[u8], env_ovmf: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemMetadataQuery {
+    let has_ovmf: bool = env_ovmf.length > 0 && !|ms|::bytes_eq(env_ovmf, "-");
+    transition has_ovmf {
+        true -> match blocks? is_regular_file(env_ovmf) {
+            true -> {
+                |console|::Console::write_line(env_ovmf);
+                |console|::Console::write_line("-");
+                0
+            },
+            false -> {
+                |stderr|::ErrorConsole::write("OVMF does not name a firmware file: ");
+                |stderr|::ErrorConsole::write_line(env_ovmf);
+                1
+            }
+        },
+        false -> blocks? probe_pairs(qemu_path, repo_root)
+    }
+
+    machine try_dir_pair(dir: @[u8], code_rel: @[u8], vars_rel: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemMetadataQuery {
+        mutable pc: PathBuf;
+        mutable pv: PathBuf;
+        let ok_j: bool = join_path(dir, code_rel, @mutable pc) && join_path(dir, vars_rel, @mutable pv);
+        transition ok_j {
+            true -> {
+                let cs: @[u8] = @pc.bytes[0..clamp_u64(pc.len, 4096)];
+                let vs: @[u8] = @pv.bytes[0..clamp_u64(pv.len, 4096)];
+                let ok_c: bool = blocks? is_regular_file(cs);
+                let ok_v: bool = match ok_c { true -> blocks? is_regular_file(vs), false -> false };
+                match ok_v {
+                    true -> {
+                        |console|::Console::write_line(cs);
+                        |console|::Console::write_line(vs);
+                        0
+                    },
+                    false -> -1
+                }
+            },
+            false -> -1
+        }
+    }
+
+    machine probe_pairs(qemu_path: @[u8], repo_root: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemMetadataQuery {
+        mutable qdir: PathBuf;
+        mutable qpar: PathBuf;
+        _ = parent_dir(qemu_path, @mutable qdir);
+        let qd: @[u8] = @qdir.bytes[0..clamp_u64(qdir.len, 4096)];
+        _ = parent_dir(qd, @mutable qpar);
+        let qp: @[u8] = @qpar.bytes[0..clamp_u64(qpar.len, 4096)];
+        let r1: i32 = blocks? try_dir_pair(qd, "share/edk2-x86_64-code.fd", "share/edk2-i386-vars.fd");
+        let r2: i32 = match r1 >= 0 { true -> r1, false -> blocks? try_dir_pair(qp, "share/qemu/edk2-x86_64-code.fd", "share/qemu/edk2-i386-vars.fd") };
+        let r3: i32 = match r2 >= 0 { true -> r2, false -> blocks? try_dir_pair("/usr/share/OVMF", "OVMF_CODE.fd", "OVMF_VARS.fd") };
+        let r4: i32 = match r3 >= 0 { true -> r3, false -> blocks? try_dir_pair("/usr/share/edk2/x64", "OVMF_CODE.fd", "OVMF_VARS.fd") };
+        let r5: i32 = match r4 >= 0 { true -> r4, false -> blocks? try_dir_pair(repo_root, "reference_code/rust-osdev/ovmf-prebuilt/OVMF_CODE.fd", "reference_code/rust-osdev/ovmf-prebuilt/OVMF_VARS.fd") };
+        transition r5 >= 0 {
+            true -> r5,
+            false -> {
+                |stderr|::ErrorConsole::write_line("OVMF firmware unavailable; set OVMF or install QEMU firmware.");
+                1
+            }
+        }
+    }
+}
+
 public machine main()
 blocks?
 reaches |proc_auth|::ProcessArguments
@@ -460,7 +595,7 @@ terminates? {
     |proc_exit|::ProcessExit::exit_process(code);
 
     machine usage() -> i32 reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: harness-cli --self-test | --check-milestones <log> | --check-smoke <log> | --check-arrival <log> | --run-policies <compiler> <repo> <target> <tmp-dir> [omega-lib-root] | --boot <interactive|smoke|arrival> <timeout-ms> <run-dir> <qemu> <fw-code> <fw-vars|->");
+        |stderr|::ErrorConsole::write_line("usage: harness-cli --self-test | --check-milestones <log> | --check-smoke <log> | --check-arrival <log> | --run-policies <compiler> <repo> <target> <tmp-dir> [omega-lib-root] | --resolve-ovmf <qemu> <repo> <ovmf|-> | --boot <interactive|smoke|arrival> <timeout-ms> <run-dir> <qemu> <fw-code> <fw-vars|->");
         2
     }
 
@@ -471,6 +606,7 @@ terminates? {
         + |proc_auth|::StandardError
         + |fs_auth|::FilesystemContentRead
         + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataQuery
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
         + |launch_auth|::ProgramLaunch
@@ -493,9 +629,12 @@ terminates? {
                                 true -> blocks? dispatch_check(2),
                                 false -> match |ms|::bytes_eq(s1, "--run-policies") {
                                     true -> blocks? dispatch_policies(),
-                                    false -> match |ms|::bytes_eq(s1, "--boot") {
-                                        true -> blocks? dispatch_boot(),
-                                        false -> usage()
+                                    false -> match |ms|::bytes_eq(s1, "--resolve-ovmf") {
+                                        true -> blocks? dispatch_resolve_ovmf(),
+                                        false -> match |ms|::bytes_eq(s1, "--boot") {
+                                            true -> blocks? dispatch_boot(),
+                                            false -> usage()
+                                        }
                                     }
                                 }
                             }
@@ -503,6 +642,31 @@ terminates? {
                     }
                 }
             },
+            false -> usage()
+        }
+    }
+
+    machine dispatch_resolve_ovmf() -> i32
+    blocks?
+    reaches |proc_auth|::ProcessArguments
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemMetadataQuery
+    terminates? {
+        mutable a2: ArgBuf;
+        mutable a3: ArgBuf;
+        mutable a4: ArgBuf;
+        mutable a5: ArgBuf;
+        let ok: bool = read_arg_status(2, @mutable a2) == 1
+            && read_arg_status(3, @mutable a3) == 1
+            && read_arg_status(4, @mutable a4) == 1
+            && read_arg_status(5, @mutable a5) == 0;
+        transition ok {
+            true -> blocks? cmd_resolve_ovmf(
+                @a2.bytes[0..clamp_u64(a2.len, 4096)],
+                @a3.bytes[0..clamp_u64(a3.len, 4096)],
+                @a4.bytes[0..clamp_u64(a4.len, 4096)]
+            ),
             false -> usage()
         }
     }

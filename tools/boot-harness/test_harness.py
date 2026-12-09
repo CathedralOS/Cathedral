@@ -542,6 +542,32 @@ class BootHarnessTests(unittest.TestCase):
             self.assertNotEqual(r3.returncode, 0)
             self.assertIn('Inspect ', r3.stderr)
 
+    def test_resolve_firmware_via_pure_omega_harness_cli(self):
+        import os
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory).resolve()
+            fake_qemu = tmp / 'qemu bin' / 'qemu-system-x86_64'
+            fake_qemu.parent.mkdir()
+            fake_qemu.write_bytes(b'')
+            combined = tmp / 'combined.fd'
+            combined.write_bytes(b'FW')
+            with patch.dict(os.environ, {'OVMF': str(combined)}, clear=False):
+                code, vars_p = boot.resolve_firmware(fake_qemu)
+                self.assertEqual(code, combined)
+                self.assertIsNone(vars_p)
+            with patch.dict(os.environ, {'OVMF': str(tmp / 'missing.fd')}, clear=False):
+                with self.assertRaisesRegex(ValueError, 'OVMF does not name a firmware file'):
+                    boot.resolve_firmware(fake_qemu)
+            share = fake_qemu.parent / 'share'
+            share.mkdir()
+            (share / 'edk2-x86_64-code.fd').write_bytes(b'C')
+            (share / 'edk2-i386-vars.fd').write_bytes(b'V')
+            env_no_ovmf = {k: v for k, v in os.environ.items() if k != 'OVMF'}
+            with patch.dict(os.environ, env_no_ovmf, clear=True):
+                code2, vars2 = boot.resolve_firmware(fake_qemu)
+                self.assertEqual(code2, share / 'edk2-x86_64-code.fd')
+                self.assertEqual(vars2, share / 'edk2-i386-vars.fd')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -58,24 +58,23 @@ def build_image(command, entry, target, directory, *, compiler_directory=ROOT):
 
 def resolve_firmware(qemu):
     combined = os.environ.get('OVMF')
-    if combined:
-        firmware = Path(combined).resolve()
-        if not firmware.is_file():
-            raise ValueError(f'OVMF does not name a firmware file: {firmware}')
-        return firmware, None
-    candidates = [
-        (qemu.parent / 'share/edk2-x86_64-code.fd', qemu.parent / 'share/edk2-i386-vars.fd'),
-        (qemu.parent / '../share/qemu/edk2-x86_64-code.fd',
-         qemu.parent / '../share/qemu/edk2-i386-vars.fd'),
-        (Path('/usr/share/OVMF/OVMF_CODE.fd'), Path('/usr/share/OVMF/OVMF_VARS.fd')),
-        (Path('/usr/share/edk2/x64/OVMF_CODE.fd'), Path('/usr/share/edk2/x64/OVMF_VARS.fd')),
-        (ROOT / 'reference_code/rust-osdev/ovmf-prebuilt/OVMF_CODE.fd',
-         ROOT / 'reference_code/rust-osdev/ovmf-prebuilt/OVMF_VARS.fd'),
-    ]
-    for code, variables in candidates:
-        if code.is_file() and variables.is_file():
-            return code, variables
-    raise ValueError('OVMF firmware unavailable; set OVMF or install QEMU firmware.')
+    env_ovmf = str(Path(combined).resolve()) if combined else '-'
+    tool = _harness_cli()
+    result = subprocess.run(
+        [str(tool), '--resolve-ovmf', str(Path(qemu).resolve()), str(ROOT.resolve()), env_ovmf],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(detail or 'OVMF firmware unavailable; set OVMF or install QEMU firmware.')
+    lines = [line for line in result.stdout.splitlines() if line]
+    if len(lines) < 2:
+        raise ValueError(f'unexpected harness-cli --resolve-ovmf output: {result.stdout!r}')
+    code = Path(lines[0])
+    variables = None if lines[1] == '-' else Path(lines[1])
+    return code, variables
 
 
 def _harness_cli():

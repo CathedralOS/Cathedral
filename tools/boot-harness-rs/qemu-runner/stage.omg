@@ -800,3 +800,228 @@ reaches |proc_auth|::StandardOutput
         }
     }
 }
+
+machine is_regular_file(path: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? check_it(path),
+        false -> false
+    }
+    machine check_it(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
+            _ -> false
+        }
+    }
+}
+
+machine parent_dir(path: @[u8], dst: @mutable PathBuf) -> bool
+reaches none {
+    dst.len = 0;
+    let end: u64 = strip_seps(path, path.length);
+    let bs: u64 = basename_start(@path[0..end]);
+    transition bs == 0 {
+        true -> p_append(dst, "."),
+        false -> match bs == 1 {
+            true -> p_append(dst, @path[0..1]),
+            false -> p_append(dst, @path[0..(bs - 1)])
+        }
+    }
+    machine strip_seps(s: @[u8], n: u64) -> u64
+    requires n <= s.length
+    ensures result <= s.length
+    terminates by n -> |nat|::Nat::Descending
+    reaches none {
+        transition n > 1 {
+            true -> check_last(s, n),
+            false -> n
+        }
+    }
+    machine check_last(s: @[u8], n: u64) -> u64
+    requires n > 1 && n <= s.length
+    ensures result <= s.length
+    terminates by n -> |nat|::Nat::Descending
+    reaches none {
+        let ch: u8 = s[n - 1];
+        transition ch == 47 || ch == 92 {
+            true -> strip_seps(s, n - 1),
+            false -> n
+        }
+    }
+}
+
+// Resolve OVMF combined image or code/vars pair from env + standard install paths and stage into `out_dir`.
+public machine cmd_resolve_ovmf(
+    out_dir: @[u8],
+    qemu_path: @[u8],
+    env_ovmf: @[u8],
+    env_code: @[u8],
+    env_vars: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let has_ovmf: bool = env_ovmf.length > 0 && !|qmp|::bytes_eq(env_ovmf, "-");
+    transition has_ovmf {
+        true -> blocks? handle_combined(out_dir, env_ovmf),
+        false -> blocks? handle_pairs(out_dir, qemu_path, env_code, env_vars)
+    }
+
+    machine handle_combined(out_dir: @[u8], combined: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition blocks? is_regular_file(combined) {
+            true -> blocks? cmd_stage_ovmf(out_dir, combined, "-"),
+            false -> {
+                |stderr|::ErrorConsole::write("OVMF does not name a firmware file: ");
+                |stderr|::ErrorConsole::write_line(combined);
+                1
+            }
+        }
+    }
+
+    machine try_pair(out_dir: @[u8], code_p: @[u8], vars_p: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let ok_c: bool = blocks? is_regular_file(code_p);
+        let ok_v: bool = match ok_c { true -> blocks? is_regular_file(vars_p), false -> false };
+        transition ok_v {
+            true -> blocks? cmd_stage_ovmf(out_dir, code_p, vars_p),
+            false -> -1
+        }
+    }
+
+    machine try_dir_pair(out_dir: @[u8], dir: @[u8], code_name: @[u8], vars_name: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable pc: PathBuf;
+        mutable pv: PathBuf;
+        let ok_j: bool = p_join(@mutable pc, dir, code_name) && p_join(@mutable pv, dir, vars_name);
+        transition ok_j {
+            true -> blocks? try_pair(out_dir, pslice(@pc), pslice(@pv)),
+            false -> -1
+        }
+    }
+
+    machine handle_pairs(out_dir: @[u8], qemu_path: @[u8], env_code: @[u8], env_vars: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let has_c: bool = env_code.length > 0 && !|qmp|::bytes_eq(env_code, "-");
+        let has_v: bool = env_vars.length > 0 && !|qmp|::bytes_eq(env_vars, "-");
+        transition has_c != has_v {
+            true -> {
+                |stderr|::ErrorConsole::write_line("Set both OVMF_CODE and OVMF_VARS to a matching firmware pair.");
+                1
+            },
+            false -> blocks? probe_env(out_dir, qemu_path, has_c, env_code, env_vars)
+        }
+    }
+
+    machine probe_env(out_dir: @[u8], qemu_path: @[u8], has_env: bool, env_code: @[u8], env_vars: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let r0: i32 = match has_env {
+            true -> blocks? try_pair(out_dir, env_code, env_vars),
+            false -> -1
+        };
+        transition r0 >= 0 {
+            true -> r0,
+            false -> blocks? probe_qemu_dirs(out_dir, qemu_path)
+        }
+    }
+
+    machine probe_qemu_dirs(out_dir: @[u8], qemu_path: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable qdir: PathBuf;
+        mutable qpar: PathBuf;
+        _ = parent_dir(qemu_path, @mutable qdir);
+        _ = parent_dir(pslice(@qdir), @mutable qpar);
+        let r1: i32 = blocks? try_dir_pair(out_dir, pslice(@qdir), "share/edk2-x86_64-code.fd", "share/edk2-i386-vars.fd");
+        let r2: i32 = match r1 >= 0 { true -> r1, false -> blocks? try_dir_pair(out_dir, pslice(@qdir), "share/qemu/edk2-x86_64-code.fd", "share/qemu/edk2-i386-vars.fd") };
+        let r3: i32 = match r2 >= 0 { true -> r2, false -> blocks? try_dir_pair(out_dir, pslice(@qpar), "share/qemu/edk2-x86_64-code.fd", "share/qemu/edk2-i386-vars.fd") };
+        transition r3 >= 0 {
+            true -> r3,
+            false -> blocks? probe_sys_dirs(out_dir)
+        }
+    }
+
+    machine probe_sys_dirs(out_dir: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let r1: i32 = blocks? try_dir_pair(out_dir, "/usr/share/qemu", "edk2-x86_64-code.fd", "edk2-i386-vars.fd");
+        let r2: i32 = match r1 >= 0 { true -> r1, false -> blocks? try_dir_pair(out_dir, "/usr/share/OVMF", "OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd") };
+        let r3: i32 = match r2 >= 0 { true -> r2, false -> blocks? try_dir_pair(out_dir, "/usr/share/OVMF", "OVMF_CODE.fd", "OVMF_VARS.fd") };
+        let r4: i32 = match r3 >= 0 { true -> r3, false -> blocks? try_dir_pair(out_dir, "/usr/share/edk2/ovmf", "OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd") };
+        let r5: i32 = match r4 >= 0 { true -> r4, false -> blocks? try_dir_pair(out_dir, "/usr/share/edk2/ovmf", "OVMF_CODE.fd", "OVMF_VARS.fd") };
+        transition r5 >= 0 {
+            true -> r5,
+            false -> {
+                |stderr|::ErrorConsole::write_line("OVMF not found. Set OVMF to a combined image, or OVMF_CODE and OVMF_VARS.");
+                1
+            }
+        }
+    }
+}
