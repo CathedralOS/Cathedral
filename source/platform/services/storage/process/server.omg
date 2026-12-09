@@ -34,6 +34,7 @@ data ServiceState {
     root0: PeerSlot;
     root1: PeerSlot;
     fault_gate: |fgate|::FaultGate;
+    flags: |dispatch|::TraceFlags;
     cursor: u64;
     closing: bool;
 }
@@ -271,13 +272,14 @@ machine process_root_slot(
     vol: @mutable |volume|::DiskVolume,
     fg: @mutable |fgate|::FaultGate,
     ctrl: @mutable |srv|::Server,
-    now: u64
+    now: u64,
+    flags: |dispatch|::TraceFlags
 ) -> u64 reaches none blocks? terminates? {
     // Returns: 0 = idle, 1 = handled, 2 = fatal engine error
     try_connect_link(gate, slot);
     blocks? check_armed(gate, slot, now, true);
     transition slot.state == SLOT_ACTIVE {
-        true -> blocks? poll_root(gate, clock, root, slot, engine, vol, fg, ctrl, now),
+        true -> blocks? poll_root(gate, clock, root, slot, engine, vol, fg, ctrl, now, flags),
         _ -> (0u64)
     }
     machine poll_root(
@@ -289,13 +291,14 @@ machine process_root_slot(
         vol: @mutable |volume|::DiskVolume,
         fg: @mutable |fgate|::FaultGate,
         ctrl: @mutable |srv|::Server,
-        now: u64
+        now: u64,
+        flags: |dispatch|::TraceFlags
     ) -> u64 reaches none blocks? terminates? {
         let ev: |srv|::Event = blocks? |srv|::poll(gate, @mutable slot.listener, now);
         transition ev {
             |srv|::Event::Pending -> (0u64),
             |srv|::Event::Failed { code } -> blocks? disconnect_root(gate, slot),
-            |srv|::Event::Request { frame } -> blocks? on_root_req(gate, clock, root, slot, engine, vol, fg, ctrl, now, frame.payload, frame.bytes)
+            |srv|::Event::Request { frame } -> blocks? on_root_req(gate, clock, root, slot, engine, vol, fg, ctrl, now, frame.payload, frame.bytes, flags)
         }
     }
     machine disconnect_root(gate: @|kernel|::Gate, slot: @mutable PeerSlot) -> u64 reaches none blocks? terminates? {
@@ -314,12 +317,13 @@ machine process_root_slot(
         ctrl: @mutable |srv|::Server,
         now: u64,
         payload: [u64; 8],
-        len: u64
+        len: u64,
+        flags: |dispatch|::TraceFlags
     ) -> u64 reaches none blocks? terminates? {
         let bytes: [u8; 64] = |wire|::pack(payload);
         transition len != 64u64 {
             true -> blocks? invalid_req(gate, slot),
-            _ -> blocks? decode_req(gate, clock, root, slot, engine, vol, fg, ctrl, now, @bytes)
+            _ -> blocks? decode_req(gate, clock, root, slot, engine, vol, fg, ctrl, now, @bytes, flags)
         }
     }
     machine invalid_req(gate: @|kernel|::Gate, slot: @mutable PeerSlot) -> u64 reaches none blocks? terminates? {
@@ -339,13 +343,62 @@ machine process_root_slot(
         fg: @mutable |fgate|::FaultGate,
         ctrl: @mutable |srv|::Server,
         now: u64,
-        bytes: @[u8; 64]
+        bytes: @[u8; 64],
+        flags: |dispatch|::TraceFlags
     ) -> u64 reaches none blocks? terminates? {
         let dec: |wire|::RequestResult = |wire|::request_decode(@bytes[..]);
         transition dec {
             |wire|::RequestResult::Invalid -> blocks? invalid_req(gate, slot),
-            |wire|::RequestResult::Valid { request } -> blocks? exec_req(gate, clock, root, slot, engine, vol, fg, ctrl, now, @request)
+            |wire|::RequestResult::Valid { request } -> blocks? exec_req(gate, clock, root, slot, engine, vol, fg, ctrl, now, @request, flags)
         }
+    }
+    machine maybe_begin_trace(gate: @|kernel|::Gate, clock: u64, trace: bool, root: u8, op: u64) reaches none {
+        transition trace {
+            true -> emit_begin(gate, clock, root, op),
+            _ -> done()
+        }
+        machine emit_begin(gate: @|kernel|::Gate, clock: u64, root: u8, op: u64) reaches none {
+            let lbl: [u8; 14] = "provider-begin";
+            |log|::storage_trace(gate, clock, @lbl[..], root as u64, op);
+        }
+        machine done() reaches none {}
+    }
+    machine maybe_end_trace(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        trace: bool,
+        root: u8,
+        op: u64,
+        before: @[u64; 5],
+        vol: @|volume|::DiskVolume
+    ) reaches none {
+        transition trace {
+            true -> emit_end(gate, clock, root, op, before, vol),
+            _ -> done()
+        }
+        machine emit_end(
+            gate: @|kernel|::Gate,
+            clock: u64,
+            root: u8,
+            op: u64,
+            before: @[u64; 5],
+            vol: @|volume|::DiskVolume
+        ) reaches none {
+            let after: [u64; 5] = |volume|::vol_ata_stats(vol);
+            let ata_lbl: [u8; 6] = "ata-io";
+            mutable vals: [u64; 8];
+            vals[0u64] = root as u64;
+            vals[1u64] = op;
+            vals[2u64] = after[0u64] -% before[0u64];
+            vals[3u64] = after[1u64] -% before[1u64];
+            vals[4u64] = after[2u64] -% before[2u64];
+            vals[5u64] = after[3u64] -% before[3u64];
+            vals[6u64] = after[4u64] -% before[4u64];
+            |log|::storage_sample(gate, @ata_lbl[..], @vals, 7u64);
+            let end_lbl: [u8; 12] = "provider-end";
+            |log|::storage_trace(gate, clock, @end_lbl[..], root as u64, op);
+        }
+        machine done() reaches none {}
     }
     machine exec_req(
         gate: @|kernel|::Gate,
@@ -357,21 +410,34 @@ machine process_root_slot(
         fg: @mutable |fgate|::FaultGate,
         ctrl: @mutable |srv|::Server,
         now: u64,
-        r: @|wire|::Request
+        r: @|wire|::Request,
+        flags: |dispatch|::TraceFlags
     ) -> u64 reaches none blocks? terminates? {
+        maybe_begin_trace(gate, clock, flags.trace_storage, root, r.op);
+        let io_before: [u64; 5] = |volume|::vol_ata_stats(vol);
         blocks? |fgate|::gate_wait(fg, gate, clock, ctrl, 1u8, r.op, root);
         let fresh_now: u64 = pick_now(|time|::read(gate, clock), now);
         let obj: u64 = slot.listener.object;
         mutable pkt: [u8; 64];
-        let res: |dispatch|::DispatchReply = blocks? |dispatch|::handle_request(engine, gate, clock, vol, root, fresh_now, r, obj, @mutable pkt);
+        let res: |dispatch|::DispatchReply = blocks? |dispatch|::handle_request(engine, gate, clock, vol, root, fresh_now, r, obj, @mutable pkt, flags);
         // Release the input attachment BEFORE replying so synchronous callers can
         // reuse their pages immediately upon observing completion.
         let ignored_rel: u64 = blocks? release_slot_object(gate, @mutable slot.listener);
         blocks? |fgate|::gate_wait(fg, gate, clock, ctrl, 2u8, r.op, root);
+        let rc: u64 = blocks? reply_outcome(gate, slot, @pkt, res);
+        maybe_end_trace(gate, clock, flags.trace_storage, root, r.op, @io_before, vol);
+        rc
+    }
+    machine reply_outcome(
+        gate: @|kernel|::Gate,
+        slot: @mutable PeerSlot,
+        pkt: @[u8; 64],
+        res: |dispatch|::DispatchReply
+    ) -> u64 reaches none blocks? terminates? {
         transition res {
             |dispatch|::DispatchReply::Fatal { error } -> (2u64),
-            |dispatch|::DispatchReply::Packet -> blocks? send_pkt(gate, slot, @pkt),
-            |dispatch|::DispatchReply::ObjectReply { object } -> blocks? send_obj(gate, slot, @pkt, object)
+            |dispatch|::DispatchReply::Packet -> blocks? send_pkt(gate, slot, pkt),
+            |dispatch|::DispatchReply::ObjectReply { object } -> blocks? send_obj(gate, slot, pkt, object)
         }
     }
     machine pick_now(t: |time|::Tick, fallback: u64) -> u64 reaches none {
@@ -406,33 +472,50 @@ machine process_root_slot(
 
 public machine serve(gate: @|kernel|::Gate, argument: u64, probes: bool) -> u64
 reaches none blocks? terminates? {
+    blocks? serve_configured(gate, argument, probes, false, false)
+}
+
+public machine serve_configured(
+    gate: @|kernel|::Gate,
+    argument: u64,
+    probes: bool,
+    trace_storage: bool,
+    collection_pressure: bool
+) -> u64
+reaches none blocks? terminates? {
+    let flags: |dispatch|::TraceFlags = |dispatch|::TraceFlags {
+        trace_storage: trace_storage,
+        collection_pressure: collection_pressure,
+    };
     let clock: u64 = |kernel|::Kernel::clock(gate);
     transition clock >= |kernel|::ERROR_BASE {
         true -> (1u64),
-        _ -> blocks? maybe_probe(gate, clock, argument, probes)
+        _ -> blocks? maybe_probe(gate, clock, argument, probes, flags)
     }
 
-    machine maybe_probe(gate: @|kernel|::Gate, clock: u64, argument: u64, probes: bool) -> u64
+    machine maybe_probe(gate: @|kernel|::Gate, clock: u64, argument: u64, probes: bool, flags: |dispatch|::TraceFlags) -> u64
     reaches none blocks? terminates? {
         transition probes {
-            true -> blocks? run_probe(gate, clock, argument),
-            _ -> blocks? open_storage(gate, clock, false)
+            true -> blocks? run_probe(gate, clock, argument, flags),
+            _ -> blocks? open_storage(gate, clock, false, flags)
         }
     }
 
-    machine run_probe(gate: @|kernel|::Gate, clock: u64, argument: u64) -> u64
+    machine run_probe(gate: @|kernel|::Gate, clock: u64, argument: u64, flags: |dispatch|::TraceFlags) -> u64
     reaches none blocks? terminates? {
         let p: |startup_probe|::ProbeOutcome = blocks? |startup_probe|::run(gate, clock, argument);
         transition p {
             |startup_probe|::ProbeOutcome::Exit { code } -> (code),
-            |startup_probe|::ProbeOutcome::Continue -> blocks? open_storage(gate, clock, true)
+            |startup_probe|::ProbeOutcome::Continue -> blocks? open_storage(gate, clock, true, flags)
         }
     }
 
-    machine open_storage(gate: @|kernel|::Gate, clock: u64, probes: bool) -> u64
+    machine open_storage(gate: @|kernel|::Gate, clock: u64, probes: bool, flags: |dispatch|::TraceFlags) -> u64
     reaches none blocks? terminates? {
         mutable st: ServiceState;
         st.fault_gate = |fgate|::gate_new(probes);
+        st.flags = flags;
+        st.vol.trace_commits = flags.trace_storage;
         let vo: |volume|::VolumeOpenOutcome = blocks? |volume|::volume_open(gate, clock, @mutable st.vol);
         transition vo {
             |volume|::VolumeOpenOutcome::NoValidHeader -> bad_volume_panic(gate),
@@ -517,7 +600,7 @@ reaches none blocks? terminates? {
     machine poll_r0(gate: @|kernel|::Gate, clock: u64, st: @mutable ServiceState, now: u64, any_did: bool) -> u64
     reaches none blocks? terminates? {
         let r0_res: u64 = blocks? process_root_slot(
-            gate, clock, 0u8, @mutable st.root0, @mutable st.engine, @mutable st.vol, @mutable st.fault_gate, @mutable st.ctrl.listener, now
+            gate, clock, 0u8, @mutable st.root0, @mutable st.engine, @mutable st.vol, @mutable st.fault_gate, @mutable st.ctrl.listener, now, st.flags
         );
         transition r0_res == 2u64 {
             true -> (1u64),
@@ -528,7 +611,7 @@ reaches none blocks? terminates? {
     machine poll_r1(gate: @|kernel|::Gate, clock: u64, st: @mutable ServiceState, now: u64, any_did: bool) -> u64
     reaches none blocks? terminates? {
         let r1_res: u64 = blocks? process_root_slot(
-            gate, clock, 1u8, @mutable st.root1, @mutable st.engine, @mutable st.vol, @mutable st.fault_gate, @mutable st.ctrl.listener, now
+            gate, clock, 1u8, @mutable st.root1, @mutable st.engine, @mutable st.vol, @mutable st.fault_gate, @mutable st.ctrl.listener, now, st.flags
         );
         transition {
             r1_res == 2u64 -> (1u64),

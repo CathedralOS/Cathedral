@@ -47,14 +47,28 @@ machine commit_obj_observed(
     object: |ops|::ObjectSummary
 ) -> |ops|::ObjectOutcome reaches none blocks? terminates? {
     let p_lbl: [u8; 8] = "prepared";
+    let cb_lbl: [u8; 12] = "commit-begin";
+    let trace: bool = vol.trace_commits;
+    maybe_trace(gate, clock, trace, @p_lbl[..]);
     |log|::report_metrics(gate, @p_lbl[..]);
+    maybe_trace(gate, clock, trace, @cb_lbl[..]);
     let r: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
     transition r {
-        |eng|::TxOutcome::Ok -> finish_obs(gate, object),
+        |eng|::TxOutcome::Ok -> finish_obs(gate, clock, trace, object),
         |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Engine })
     }
-    machine finish_obs(gate: @|kernel|::Gate, object: |ops|::ObjectSummary) -> |ops|::ObjectOutcome reaches none {
+    machine maybe_trace(gate: @|kernel|::Gate, clock: u64, trace: bool, lbl: @[u8])
+    requires lbl.length <= 48u64
+    reaches none {
+        transition trace {
+            true -> |log|::storage_trace(gate, clock, lbl, 0u64, 0u64),
+            _ -> done()
+        }
+        machine done() reaches none {}
+    }
+    machine finish_obs(gate: @|kernel|::Gate, clock: u64, trace: bool, object: |ops|::ObjectSummary) -> |ops|::ObjectOutcome reaches none {
         let c_lbl: [u8; 9] = "committed";
+        maybe_trace(gate, clock, trace, @c_lbl[..]);
         |log|::report_metrics(gate, @c_lbl[..]);
         |ops|::ObjectOutcome::Ok { object: object }
     }

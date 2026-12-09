@@ -1722,6 +1722,8 @@ public machine store_collect_within(
     }
 }
 
+public const PRESSURE_WORKSPACE_BYTES: u64 = 2048u64;
+
 public machine store_collect(
     engine: @mutable |eng|::Engine,
     gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
@@ -1730,39 +1732,54 @@ public machine store_collect(
     blocks? store_collect_within(engine, gate, clock, vol, root, SERVICE_WORKSPACE_BYTES)
 }
 
-public machine store_collect_under_pressure(
+public machine store_collect_under_pressure_cfg(
     engine: @mutable |eng|::Engine,
     gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-    root: u8
+    root: u8,
+    pressure: bool
 ) -> PressureOutcome reaches none blocks? terminates? {
     let qr: |ops|::U64Outcome = blocks? |ops|::read_quota(engine, gate, clock, vol, root);
     transition qr {
         |ops|::U64Outcome::Err { error } -> (PressureOutcome::Err { error: error }),
-        |ops|::U64Outcome::Ok { value } -> blocks? check_watermark(engine, gate, clock, vol, root, value)
+        |ops|::U64Outcome::Ok { value } -> blocks? check_watermark(engine, gate, clock, vol, root, value, pressure)
     }
     machine check_watermark(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
         root: u8,
-        charged: u64
+        charged: u64,
+        pressure: bool
     ) -> PressureOutcome reaches none blocks? terminates? {
         transition {
             charged > |records|::ROOT_QUOTA -> (PressureOutcome::Err { error: |error|::StoreError::Corrupt }),
-            !|window|::should_collect_under_pressure(charged) -> (PressureOutcome::Skipped),
-            _ -> blocks? run_collect(engine, gate, clock, vol, root)
+            !pressure && !|window|::should_collect_under_pressure(charged) -> (PressureOutcome::Skipped),
+            _ -> blocks? run_collect(engine, gate, clock, vol, root, pressure)
         }
     }
     machine run_collect(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-        root: u8
+        root: u8,
+        pressure: bool
     ) -> PressureOutcome reaches none blocks? terminates? {
-        let r: CollectionOutcome = blocks? store_collect(engine, gate, clock, vol, root);
+        let ws: u64 = pick_ws(pressure);
+        let r: CollectionOutcome = blocks? store_collect_within(engine, gate, clock, vol, root, ws);
         transition r {
             CollectionOutcome::Err { error } -> (PressureOutcome::Err { error: error }),
             CollectionOutcome::Ok { collection } -> (PressureOutcome::Collected { collection: collection })
         }
     }
+    machine pick_ws(pressure: bool) -> u64 reaches none {
+        transition pressure { true -> (PRESSURE_WORKSPACE_BYTES), _ -> (SERVICE_WORKSPACE_BYTES) }
+    }
+}
+
+public machine store_collect_under_pressure(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    root: u8
+) -> PressureOutcome reaches none blocks? terminates? {
+    blocks? store_collect_under_pressure_cfg(engine, gate, clock, vol, root, false)
 }
 
 // Persistent root-owned revision pin. Occupied slots are never overwritten.

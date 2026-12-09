@@ -17,6 +17,12 @@ use {disk_eng}/engine.omg as eng;
 use store_ops.omg as db_ops;
 use store.omg as db_store;
 use collection.omg as db_coll;
+use log.omg;
+
+public data TraceFlags [copy] {
+    trace_storage: bool;
+    collection_pressure: bool;
+}
 
 const HALF_U64: u64 = 0x8000000000000000u64;
 const MAX_U64: u64 = 0xffffffffffffffffu64;
@@ -304,19 +310,48 @@ machine check_scope(
 machine collect_before_write(
     engine: @mutable |eng|::Engine,
     gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
-    root: u8
+    root: u8,
+    flags: TraceFlags
 ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
-    let p: |db_coll|::PressureOutcome = blocks? |db_coll|::store_collect_under_pressure(engine, gate, clock, vol, root);
+    let p: |db_coll|::PressureOutcome = blocks? |db_coll|::store_collect_under_pressure_cfg(engine, gate, clock, vol, root, flags.collection_pressure);
     transition p {
         |db_coll|::PressureOutcome::Skipped -> (|db_ops|::UnitOutcome::Ok),
-        |db_coll|::PressureOutcome::Collected { collection } -> (|db_ops|::UnitOutcome::Ok),
-        |db_coll|::PressureOutcome::Err { error } -> filter_workspace(error)
+        |db_coll|::PressureOutcome::Collected { collection } -> on_collected(gate, root, flags.trace_storage, collection),
+        |db_coll|::PressureOutcome::Err { error } -> filter_workspace(gate, root, error)
     }
-    machine filter_workspace(error: |db_err|::StoreError) -> |db_ops|::UnitOutcome reaches none {
+    machine on_collected(gate: @|kernel|::Gate, root: u8, trace: bool, collection: |db_coll|::Collection) -> |db_ops|::UnitOutcome reaches none {
+        transition trace {
+            true -> emit_pass(gate, root, collection),
+            _ -> (|db_ops|::UnitOutcome::Ok)
+        }
+    }
+    machine emit_pass(gate: @|kernel|::Gate, root: u8, collection: |db_coll|::Collection) -> |db_ops|::UnitOutcome reaches none {
+        let lbl: [u8; 12] = "collect-pass";
+        mutable vals: [u64; 8];
+        vals[0u64] = root as u64;
+        vals[1u64] = collection.removed;
+        vals[2u64] = collection.charged;
+        vals[3u64] = bool_u64_c(collection.more);
+        vals[4u64] = collection.windows;
+        vals[5u64] = collection.marked;
+        |log|::storage_sample(gate, @lbl[..], @vals, 6u64);
+        |db_ops|::UnitOutcome::Ok
+    }
+    machine bool_u64_c(b: bool) -> u64 reaches none {
+        transition b { true -> (1u64), _ -> (0u64) }
+    }
+    machine filter_workspace(gate: @|kernel|::Gate, root: u8, error: |db_err|::StoreError) -> |db_ops|::UnitOutcome reaches none {
         transition error {
-            |db_err|::StoreError::Workspace -> (|db_ops|::UnitOutcome::Ok),
+            |db_err|::StoreError::Workspace -> emit_exhausted(gate, root),
             _ -> (|db_ops|::UnitOutcome::Err { error: error })
         }
+    }
+    machine emit_exhausted(gate: @|kernel|::Gate, root: u8) -> |db_ops|::UnitOutcome reaches none {
+        let lbl: [u8; 27] = "collect-workspace-exhausted";
+        mutable vals: [u64; 8];
+        vals[0u64] = root as u64;
+        |log|::storage_sample(gate, @lbl[..], @vals, 1u64);
+        |db_ops|::UnitOutcome::Ok
     }
 }
 
@@ -806,15 +841,36 @@ machine dispatch_core(
     root: u8,
     r: @|wire|::Request,
     obj_handle: u64,
-    out_pkt: @mutable [u8; 64]
+    out_pkt: @mutable [u8; 64],
+    flags: TraceFlags
 ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
     let has_attachment: bool = obj_handle != 0u64;
     let is_hier: bool = r.op == |wire|::METADATA || r.op == |wire|::SET_METADATA
         || r.op == |wire|::LOOKUP || r.op == |wire|::FILTER
         || ((r.op == |wire|::COPY || r.op == |wire|::COPY_TREE) && has_attachment);
     transition is_hier {
-        true -> blocks? run_hier(engine, gate, clock, vol, root, r, obj_handle, out_pkt),
-        _ -> blocks? route_core(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
+        true -> blocks? run_hier(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
+        _ -> blocks? route_core(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags)
+    }
+
+    machine maybe_hier_metric(gate: @|kernel|::Gate, trace: bool, phase: @[u8])
+    requires phase.length <= 32u64
+    reaches none {
+        transition trace {
+            true -> |log|::report_metrics(gate, phase),
+            _ -> done()
+        }
+        machine done() reaches none {}
+    }
+
+    machine maybe_pub_trace(gate: @|kernel|::Gate, clock: u64, trace: bool, lbl: @[u8], root: u8, op: u64)
+    requires lbl.length <= 48u64
+    reaches none {
+        transition trace {
+            true -> |log|::storage_trace(gate, clock, lbl, root as u64, op),
+            _ -> done()
+        }
+        machine done() reaches none {}
     }
 
     machine run_hier(
@@ -823,11 +879,12 @@ machine dispatch_core(
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
         let mutates: bool = r.op == |wire|::SET_METADATA || r.op == |wire|::COPY || r.op == |wire|::COPY_TREE;
         transition mutates {
-            true -> blocks? collect_then_hier(engine, gate, clock, vol, root, r, obj_handle, out_pkt),
+            true -> blocks? collect_then_hier(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
             _ -> blocks? dispatch_hierarchy(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
         }
     }
@@ -837,13 +894,32 @@ machine dispatch_core(
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
-        let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root);
+        let bcol: [u8; 27] = "hierarchy-before-collection";
+        maybe_hier_metric(gate, flags.trace_storage, @bcol[..]);
+        let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root, flags);
         transition c {
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
-            |db_ops|::UnitOutcome::Ok -> blocks? dispatch_hierarchy(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
+            |db_ops|::UnitOutcome::Ok -> blocks? exec_hier_mut(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags.trace_storage)
         }
+    }
+    machine exec_hier_mut(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        out_pkt: @mutable [u8; 64],
+        trace: bool
+    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+        let bw: [u8; 22] = "hierarchy-before-write";
+        let aw: [u8; 21] = "hierarchy-after-write";
+        maybe_hier_metric(gate, trace, @bw[..]);
+        let res: |db_ops|::UnitOutcome = blocks? dispatch_hierarchy(engine, gate, clock, vol, root, r, obj_handle, out_pkt);
+        maybe_hier_metric(gate, trace, @aw[..]);
+        res
     }
 
     machine route_core(
@@ -852,15 +928,16 @@ machine dispatch_core(
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
         let plain: bool = obj_handle == 0u64;
         transition {
             r.op == |wire|::HEAD && plain && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64 -> blocks? do_head(engine, gate, clock, vol, root, r, out_pkt),
             r.op == |wire|::READ && plain && r.len <= |wire|::READ_BYTES -> blocks? do_read(engine, gate, clock, vol, root, r, out_pkt),
-            (r.op == |wire|::PUBLISH || r.op == |wire|::CREATE_NAMED) && (r.object == 0u64 || r.argument == 0u64) -> blocks? do_publish(engine, gate, clock, vol, root, r, obj_handle, out_pkt),
-            r.op == |wire|::COPY && plain && r.len == 0u64 -> blocks? do_copy(engine, gate, clock, vol, root, r, out_pkt),
-            r.op == |wire|::COPY_TREE && plain && r.len == 0u64 -> blocks? do_copy_tree(engine, gate, clock, vol, root, r, out_pkt),
+            (r.op == |wire|::PUBLISH || r.op == |wire|::CREATE_NAMED) && (r.object == 0u64 || r.argument == 0u64) -> blocks? do_publish(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
+            r.op == |wire|::COPY && plain && r.len == 0u64 -> blocks? do_copy(engine, gate, clock, vol, root, r, out_pkt, flags),
+            r.op == |wire|::COPY_TREE && plain && r.len == 0u64 -> blocks? do_copy_tree(engine, gate, clock, vol, root, r, out_pkt, flags),
             r.op == |wire|::DELETE && plain && r.argument == 0u64 && r.len == 0u64 -> blocks? do_delete(engine, gate, clock, vol, root, r, out_pkt),
             r.op == |wire|::LIST && plain && r.expected == 0u64 && r.len == 0u64 -> blocks? do_list(engine, gate, clock, vol, root, r, out_pkt),
             (r.op == |wire|::PIN || r.op == |wire|::RELEASE) && plain && r.len == 0u64 && r.argument < |wire|::PIN_SLOTS -> blocks? do_pin_release(engine, gate, clock, vol, root, r, out_pkt),
@@ -908,15 +985,16 @@ machine dispatch_core(
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
         transition {
             r.op == |wire|::CREATE_NAMED && (r.object != 0u64 || r.expected != 0u64 || r.len < |metadata|::BYTES) -> (
                 |db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }
             ),
             r.len > |wire|::MAX_BYTES -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::TooLarge }),
-            obj_handle != 0u64 -> blocks? check_attached_pub(engine, gate, clock, vol, root, r, obj_handle, out_pkt),
-            r.len == 0u64 -> blocks? collect_and_pub(engine, gate, clock, vol, root, r, 0u64, out_pkt),
+            obj_handle != 0u64 -> blocks? check_attached_pub(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
+            r.len == 0u64 -> blocks? collect_and_pub(engine, gate, clock, vol, root, r, 0u64, out_pkt, flags),
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
         }
     }
@@ -926,14 +1004,15 @@ machine dispatch_core(
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> |db_ops|::UnitOutcome
     requires r.len <= |wire|::MAX_BYTES
     reaches none blocks? terminates? {
         let pages: u64 = |kernel|::Kernel::memory_pages(gate, obj_handle);
         transition pages == 0u64 || pages > 512u64 || pages * 4096u64 < r.len {
             true -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
-            _ -> blocks? collect_and_pub(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
+            _ -> blocks? collect_and_pub(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags)
         }
     }
     machine collect_and_pub(
@@ -942,15 +1021,33 @@ machine dispatch_core(
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> |db_ops|::UnitOutcome
     requires r.len <= |wire|::MAX_BYTES
     reaches none blocks? terminates? {
-        let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root);
+        let cb: [u8; 13] = "collect-begin";
+        maybe_pub_trace(gate, clock, flags.trace_storage, @cb[..], root, r.op);
+        let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root, flags);
         transition c {
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
-            |db_ops|::UnitOutcome::Ok -> blocks? execute_pub(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
+            |db_ops|::UnitOutcome::Ok -> blocks? publish_after_collect(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags.trace_storage)
         }
+    }
+    machine publish_after_collect(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        out_pkt: @mutable [u8; 64],
+        trace: bool
+    ) -> |db_ops|::UnitOutcome
+    requires r.len <= |wire|::MAX_BYTES
+    reaches none blocks? terminates? {
+        let pb: [u8; 13] = "publish-begin";
+        maybe_pub_trace(gate, clock, trace, @pb[..], root, r.op);
+        blocks? execute_pub(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
     }
     machine execute_pub(
         engine: @mutable |eng|::Engine,
@@ -1025,9 +1122,10 @@ machine dispatch_core(
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
-        let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root);
+        let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root, flags);
         transition c {
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
             |db_ops|::UnitOutcome::Ok -> wrap_obj(out_pkt, blocks? |db_store|::store_copy(engine, gate, clock, vol, root, r.object, r.expected, r.argument))
@@ -1038,9 +1136,10 @@ machine dispatch_core(
         gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
-        let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root);
+        let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root, flags);
         transition c {
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
             |db_ops|::UnitOutcome::Ok -> wrap_obj(out_pkt, blocks? |db_store|::store_copy_tree(engine, gate, clock, vol, root, r.object, r.expected, r.argument))
@@ -1133,11 +1232,12 @@ public machine handle_request(
     now: u64,
     r: @|wire|::Request,
     obj_handle: u64,
-    out_pkt: @mutable [u8; 64]
+    out_pkt: @mutable [u8; 64],
+    flags: TraceFlags
 ) -> DispatchReply reaches none blocks? terminates? {
     transition deadline_reached(now, r.deadline) {
         true -> set_err(out_pkt, |abi_user|::TIMED_OUT),
-        _ -> blocks? authorize(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
+        _ -> blocks? authorize(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags)
     }
     machine authorize(
         engine: @mutable |eng|::Engine,
@@ -1145,13 +1245,14 @@ public machine handle_request(
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> DispatchReply reaches none blocks? terminates? {
         let sc: ScopeOutcome = blocks? check_scope(engine, gate, clock, vol, root, r);
         transition sc {
             ScopeOutcome::Refused { status } -> set_err(out_pkt, status),
             ScopeOutcome::Fatal { error } -> (DispatchReply::Fatal { error: error }),
-            ScopeOutcome::Allowed -> blocks? route(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
+            ScopeOutcome::Allowed -> blocks? route(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags)
         }
     }
     machine route(
@@ -1160,12 +1261,13 @@ public machine handle_request(
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> DispatchReply reaches none blocks? terminates? {
         transition {
             (r.op == |wire|::BULK || r.op == |wire|::BULK_PIN) && obj_handle == 0u64 -> blocks? handle_bulk(engine, gate, clock, vol, root, r, out_pkt),
             r.op == |wire|::ENTRIES && obj_handle == 0u64 -> blocks? handle_entries(engine, gate, clock, vol, root, r, out_pkt),
-            _ -> blocks? run_core(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
+            _ -> blocks? run_core(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags)
         }
     }
     machine run_core(
@@ -1174,9 +1276,10 @@ public machine handle_request(
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
-        out_pkt: @mutable [u8; 64]
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
     ) -> DispatchReply reaches none blocks? terminates? {
-        let d: |db_ops|::UnitOutcome = blocks? dispatch_core(engine, gate, clock, vol, root, r, obj_handle, out_pkt);
+        let d: |db_ops|::UnitOutcome = blocks? dispatch_core(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags);
         finish_dispatch(out_pkt, d)
     }
     machine finish_dispatch(out_pkt: @mutable [u8; 64], d: |db_ops|::UnitOutcome) -> DispatchReply reaches none {

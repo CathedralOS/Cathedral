@@ -274,8 +274,17 @@ machine record_reclaimed(gate: @|kernel|::Gate, flags: u64, slot: u64) reaches n
         _ -> done()
     }
     machine emit_reclaimed(gate: @|kernel|::Gate, slot: u64) reaches none {
+        mutable res: [u64; 8];
+        mutable phys: [u64; 8];
+        let s1: u64 = |kernel|::Kernel::resource_budget(gate, @mutable res);
+        let s2: u64 = |kernel|::Kernel::physical_budget(gate, @mutable phys);
+        let slots: u64 = |kernel|::Kernel::pool_available(gate);
+        let priv_used: u64 = match s1 == 0u64 { true -> (res[3u64]), _ -> (0u64) };
+        let shared_used: u64 = match s1 == 0u64 { true -> (res[4u64]), _ -> (0u64) };
+        let phys_used: u64 = match s2 == 0u64 { true -> (phys[1u64]), _ -> (0u64) };
+        let avail: u64 = match slots < |kernel|::ERROR_BASE { true -> (slots), _ -> (0u64) };
         let lbl: [u8; 16] = "matrix-reclaimed";
-        |probe|::sample2(gate, @lbl[..], slot, 0u64);
+        |probe|::sample5(gate, @lbl[..], slot, priv_used, shared_used, phys_used, avail);
     }
 }
 public machine request_retirement(context: @mutable |shared_state|::State, slot: u64) requires slot <= 4u64 {
@@ -389,15 +398,7 @@ machine retirement_turn(gate: @|kernel|::Gate, context: @mutable |shared_state|:
         }
     }
     machine traced_reclaim(gate: @|kernel|::Gate, flags: u64, slot: u64) reaches none {
-        |report|::reclaimed(gate, slot);
-        transition |probe|::has(flags, |probe|::FLAG_TRACE_STORAGE) {
-            true -> emit_reclaimed(gate, slot),
-            _ -> done()
-        }
-    }
-    machine emit_reclaimed(gate: @|kernel|::Gate, slot: u64) reaches none {
-        let lbl: [u8; 16] = "matrix-reclaimed";
-        |probe|::sample2(gate, @lbl[..], slot, 0u64);
+        record_reclaimed(gate, flags, slot);
     }
 }
 // Run only after reaping: closing connections or releasing images can block,

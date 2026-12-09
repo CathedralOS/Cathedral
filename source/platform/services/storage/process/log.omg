@@ -2,6 +2,7 @@
 // source-rs/platform/services/storage/metrics.rs.
 use {omega}/language/core/math/nat.omg;
 use {runtime}/kernel.omg;
+use {runtime}/time.omg;
 
 public machine write_bytes(gate: @|kernel|::Gate, bytes: @[u8]) reaches none {
     transition bytes.length <= 256u64 {
@@ -191,5 +192,59 @@ reaches none {
     write_bytes(gate, @line[0..pos6]);
     machine pick(st: u64, val: u64) -> u64 reaches none {
         transition st == 0u64 { true -> (val), _ -> (0u64) }
+    }
+}
+
+public machine storage_sample(gate: @|kernel|::Gate, label: @[u8], values: @[u64; 8], count: u64)
+requires label.length <= 48u64 && count <= 8u64
+reaches none {
+    mutable line: [u8; 192];
+    let prefix: [u8; 14] = "STORAGE_TRACE ";
+    let nl: [u8; 1] = [10u8];
+    let p0: u64 = append_slice(@mutable line, 0u64, @prefix[..]);
+    let p1: u64 = append_slice(@mutable line, p0, label);
+    let p2: u64 = append_vals(@mutable line, p1, values, count, 0u64);
+    let p3: u64 = append_slice(@mutable line, p2, @nl[..]);
+    write_bytes(gate, @line[0..p3]);
+
+    machine append_vals(buf: @mutable [u8; 192], pos: u64, values: @[u64; 8], count: u64, i: u64) -> u64
+    requires pos <= 192u64 && count <= 8u64 && i <= 8u64
+    ensures result <= 192u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+        transition i < count && pos < 191u64 {
+            true -> append_one(buf, pos, values, count, i),
+            _ -> (pos)
+        }
+    }
+    machine append_one(buf: @mutable [u8; 192], pos: u64, values: @[u64; 8], count: u64, i: u64) -> u64
+    requires pos < 191u64 && count <= 8u64 && i < count
+    ensures result <= 192u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
+        buf[pos] = 32u8;
+        let next: u64 = append_u64(buf, pos + 1u64, values[i]);
+        append_vals(buf, next, values, count, i + 1u64)
+    }
+}
+
+public machine storage_trace(gate: @|kernel|::Gate, clock: u64, label: @[u8], scope: u64, opcode: u64)
+requires label.length <= 48u64
+reaches none {
+    let st: |time|::Stamp = |time|::stamp(gate, clock);
+    transition st {
+        |time|::Stamp::Read { ticks, micros, cpu } -> emit(gate, label, scope, opcode, ticks, cpu, micros),
+        |time|::Stamp::Failed { code } -> emit(gate, label, scope, opcode, 0u64, 0u64, 0u64)
+    }
+    machine emit(gate: @|kernel|::Gate, label: @[u8], scope: u64, opcode: u64, ticks: u64, cpu: u64, micros: u64)
+    requires label.length <= 48u64
+    reaches none {
+        mutable vals: [u64; 8];
+        vals[0u64] = scope;
+        vals[1u64] = opcode;
+        vals[2u64] = ticks;
+        vals[3u64] = cpu;
+        vals[4u64] = micros;
+        storage_sample(gate, label, @vals, 5u64);
     }
 }
