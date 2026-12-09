@@ -21,7 +21,7 @@ KERNEL_ENTRY = REPO / "source/kernel/boot/uefi/build.omg"
 KERNEL_SOURCES = REPO / "source/kernel"
 DEFAULT_WORK = REPO / "build/boot-harness-rs/omega-kernel"
 PROFILE_UEFI_X64 = 5
-ENV_DESC = b"QEMU 8.2.2 q35 -cpu qemu64,+nx -m 256M -smp 1 TCG with OVMF.fd\n"
+ENV_DESC = b"QEMU 8.2.2 q35 -cpu Haswell -m 256M -smp 1 TCG with OVMF.fd\n"
 
 
 def _omega_env():

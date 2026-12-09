@@ -20,6 +20,11 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(cli.update, ('packages', 'update'))
         self.assertEqual(cli.compile(Path('app'), Path('out'), target='linux_x86_64'),
                          ['build', '--target', 'linux_x86_64', '--build-dir', 'out', str(Path('app/build.omg'))])
+        self.assertEqual(
+            cli.compile(Path('app'), Path('out'), target='linux_x86_64',
+                        disable_optimizations=('SelectedPackedVectorPromotion',)),
+            ['build', '--target', 'linux_x86_64', '--disable-optimization',
+             'SelectedPackedVectorPromotion', '--build-dir', 'out', str(Path('app/build.omg'))])
         self.assertEqual(cli.profile, {'version': 'omega 0.1.0-dev'})
 
     def test_legacy_compiler_must_report_an_optimized_profile(self):

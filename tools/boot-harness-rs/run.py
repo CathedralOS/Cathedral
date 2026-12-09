@@ -507,6 +507,11 @@ def firmware_args(qemu, output):
     raise RuntimeError("OVMF not found. Set OVMF to a combined image, or OVMF_CODE and OVMF_VARS.")
 
 
+# Omega's x86-64 backend emits BMI2 variable shifts (shlx/shrx/sarx) and the
+# kernel requires NX, so QEMU TCG x86-64 boots use a Haswell-class CPU model.
+QEMU_X86_64_CPU = "Haswell"
+
+
 def guest_memory_mib(esp=None):
     """Return guest RAM size in MiB: 256 for the pure-Omega UEFI kernel, 128 otherwise."""
     if os.environ.get("CATHEDRAL_OMEGA_KERNEL") == "1":
@@ -743,7 +748,7 @@ def main():
         return 0
 
     qemu = find_qemu()
-    command = [qemu, "-machine", "q35", "-cpu", "qemu64,+nx", "-accel", args.accel, "-smp", "1", "-m", str(args.memory)]
+    command = [qemu, "-machine", "q35", "-cpu", QEMU_X86_64_CPU, "-accel", args.accel, "-smp", "1", "-m", str(args.memory)]
     command += firmware_args(qemu, output)
     command += ["-drive", "format=raw,file=fat:rw:esp", "-nic", "none",
                 "-monitor", "none", "-no-reboot"]

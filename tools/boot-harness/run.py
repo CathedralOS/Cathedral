@@ -264,7 +264,7 @@ def main(arguments=None):
             raise ValueError('qemu-system-x86_64 unavailable; use --build-only or install QEMU.')
         serial = directory / 'serial.log'
         headless = options.smoke or options.firmware_arrival
-        invocation = [str(qemu), '-machine', 'q35', '-m', '256M', '-smp', '1',
+        invocation = [str(qemu), '-machine', 'q35', '-cpu', 'Haswell', '-m', '256M', '-smp', '1',
                       *firmware_arguments(qemu, directory),
                       '-drive', f'format=raw,file=fat:rw:{directory / "esp"}',
                       '-net', 'none', '-no-reboot', '-monitor', 'none',
