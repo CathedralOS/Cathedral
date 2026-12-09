@@ -36,7 +36,7 @@ def run(args):
     qemu = harness.find_qemu()
     command = [qemu, '-machine', 'q35', '-cpu', harness.QEMU_X86_64_CPU, '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(output / 'esp')]
     command += harness.firmware_args(qemu, output)
-    command += ['-drive', 'format=raw,file=fat:rw:esp', '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
+    command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
     command += disk_image.arguments(path)
     if args.ata_trace:
         (output / 'ata-events').write_text('ide_bus_exec_cmd\nide_sector_read\nide_sector_write\nblk_co_preadv\nblk_co_pwritev\n', encoding='utf-8')

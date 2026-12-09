@@ -93,7 +93,7 @@ def run(source, source_profile=None):
         volume_cli.failure_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES, 'path:' + target, fault)
         qemu=harness.find_qemu()
         command=[qemu,'-machine','q35','-cpu',harness.QEMU_X86_64_CPU,'-accel','tcg','-smp','1','-m',harness.guest_memory_mib(folder/'esp')]+harness.firmware_args(qemu,folder)
-        command+=['-drive','format=raw,file=fat:rw:esp','-nic','none','-monitor','none','-no-reboot','-display','none']+disk_image.arguments(image)
+        command+=['-drive',harness.QEMU_ESP_DRIVE,'-nic','none','-monitor','none','-no-reboot','-display','none']+disk_image.arguments(image)
         capture.run(command,folder,240,subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0,
                     'Cathedral desktop: ready; choose a user',
                     lambda stream,out,serial:desktop_test.desktop(stream,out,serial,True,user_check=lambda *args:check(mode,*args),allowed_panics=(panic,)))

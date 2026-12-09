@@ -266,7 +266,7 @@ def main(arguments=None):
         headless = options.smoke or options.firmware_arrival
         invocation = [str(qemu), '-machine', 'q35', '-cpu', 'Haswell', '-m', '256M', '-smp', '1',
                       *firmware_arguments(qemu, directory),
-                      '-drive', f'format=raw,file=fat:rw:{directory / "esp"}',
+                      '-drive', f'format=raw,snapshot=on,file=fat:{directory / "esp"}',
                       '-net', 'none', '-no-reboot', '-monitor', 'none',
                       '-serial', f'file:{serial}' if headless else 'stdio',
                       '-debugcon', f'file:{directory / "ovmf-debug.log"}',

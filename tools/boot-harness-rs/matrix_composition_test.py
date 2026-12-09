@@ -20,7 +20,7 @@ def main(omega=False, upstream=False):
     qemu = harness.find_qemu()
     command = [qemu, '-machine', 'q35', '-cpu', harness.QEMU_X86_64_CPU, '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(output / 'esp')]
     command += harness.firmware_args(qemu, output)
-    command += ['-drive', 'format=raw,file=fat:rw:esp', '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
+    command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
     protocol_test.run(command, output, 120, subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                       ('Cathedral Omega upstream: nested attenuation, revocation and subtree reclamation passed' if upstream else 'Cathedral alternative matrix: scoped acquisition, interrupted handoffs, rollback and subtree reclamation passed'))
 
