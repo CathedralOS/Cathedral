@@ -84,8 +84,7 @@ def run(source, source_profile=None):
             probe_programs.stock_matrix(failure,feature)
             built=program_build.build(failure,True,[])
         else:
-            subprocess.run(['cargo','build','--locked','--release','--target','x86_64-unknown-none','--target-dir',str(harness.BUILD/'cargo'),'--package',package,'--features',feature],cwd=harness.WORKSPACE,check=True)
-            built=harness.BUILD/'cargo/x86_64-unknown-none/release'/package
+            raise ValueError(f'unsupported nested failure mode: {mode}')
         fault=output/(mode+'.elf')
         elf_trim.trim(built,fault,None)
         folder=output/mode; folder.mkdir()
@@ -93,7 +92,7 @@ def run(source, source_profile=None):
         image=folder/'guest.raw';shutil.copyfile(source,image)
         volume_cli.failure_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES, 'path:' + target, fault)
         qemu=harness.find_qemu()
-        command=[qemu,'-machine','q35','-cpu','qemu64','-accel','tcg','-smp','1','-m','128']+harness.firmware_args(qemu,folder)
+        command=[qemu,'-machine','q35','-cpu','qemu64','-accel','tcg','-smp','1','-m',harness.guest_memory_mib(folder/'esp')]+harness.firmware_args(qemu,folder)
         command+=['-drive','format=raw,file=fat:rw:esp','-nic','none','-monitor','none','-no-reboot','-display','none']+disk_image.arguments(image)
         capture.run(command,folder,240,subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0,
                     'Cathedral desktop: ready; choose a user',

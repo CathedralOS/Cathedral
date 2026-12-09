@@ -118,7 +118,7 @@ def run(source, selected):
                                        harness.WORKSPACE / 'distribution/migrations/readable-labels.txt', True)
                 before = image.read_bytes()
                 qemu = harness.find_qemu()
-                command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
+                command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(folder / 'esp')]
                 command += harness.firmware_args(qemu, folder)
                 command += ['-drive', 'format=raw,file=fat:rw:esp', '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
                 command += disk_image.arguments(image)

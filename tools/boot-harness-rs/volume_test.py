@@ -57,7 +57,7 @@ def run(args):
     shutil.copytree(harness.BUILD / 'volume-interactive/esp', output / 'esp')
     path, expected = seed(None, output, cow=True)
     qemu = harness.find_qemu()
-    boot = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
+    boot = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(output / 'esp')]
     boot += harness.firmware_args(qemu, output)
     boot += ['-drive', 'format=raw,file=fat:rw:esp', '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
     boot += disk_image.arguments(path)
