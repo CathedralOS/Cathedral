@@ -90,7 +90,7 @@ def main():
                '-m', '128M', '-smp', '1',
                '-drive', f'if=pflash,format=raw,readonly=on,file={code_fd}',
                '-drive', f'if=pflash,format=raw,file={out}/vars.fd',
-               '-drive', f'if=none,id=esp,format=raw,file=fat:rw:{out}/esp',
+               '-drive', f'if=none,id=esp,format=raw,snapshot=on,file=fat:{out}/esp',
                '-device', 'virtio-blk-pci,drive=esp', '-display', 'none',
                '-serial', f'file:{out}/serial.log', '-monitor', 'none', '-net', 'none',
                '-semihosting-config', 'enable=on,target=native', '-no-reboot']

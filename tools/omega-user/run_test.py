@@ -74,10 +74,10 @@ def boot(image, output, clock, timeout, *, composition=None, verifier=None, expe
     bundle_path.parent.mkdir(parents=True, exist_ok=True)
     bundle_path.write_bytes(bundle_v2.pack_from_env(environment))
     qemu = harness.find_qemu()
-    command = [qemu, '-machine', 'q35', '-cpu', 'qemu64,+nx', '-accel', 'tcg', '-smp', '1',
+    command = [qemu, '-machine', 'q35', '-cpu', harness.QEMU_X86_64_CPU, '-accel', 'tcg', '-smp', '1',
                '-m', '256', '-display', 'none', '-nic', 'none', '-monitor', 'none', '-no-reboot']
     command += harness.firmware_args(qemu, output)
-    command += ['-drive', 'format=raw,file=fat:rw:esp']
+    command += ['-drive', harness.QEMU_ESP_DRIVE]
 
     stopped = f'initial program stopped: Returned({expected_exit})'
 

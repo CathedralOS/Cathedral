@@ -63,7 +63,7 @@ def run(source):
     full=output/'full-before.raw';shutil.copyfile(image,full)
     qemu=harness.find_qemu()
     command=[qemu,'-machine','q35','-cpu',harness.QEMU_X86_64_CPU,'-accel','tcg','-smp','1','-m', harness.guest_memory_mib(output / 'esp')]+harness.firmware_args(qemu,output)
-    command+=['-drive','format=raw,file=fat:rw:esp','-nic','none','-monitor','none','-no-reboot','-display','none']+disk_image.arguments(image)
+    command+=['-drive',harness.QEMU_ESP_DRIVE,'-nic','none','-monitor','none','-no-reboot','-display','none']+disk_image.arguments(image)
     for boot in range(2):
         capture.run(command,output,240,subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0,
                     'Cathedral desktop: ready; choose a user',

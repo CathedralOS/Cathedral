@@ -447,6 +447,9 @@ def firmware_args(qemu, output):
 # Omega's x86-64 backend emits BMI2 variable shifts (shlx/shrx/sarx) and the
 # kernel requires NX, so QEMU TCG x86-64 boots use a Haswell-class CPU model.
 QEMU_X86_64_CPU = "Haswell"
+# Mount the virtual FAT ESP read-only with an ephemeral snapshot overlay so
+# OVMF NvVars writes never write back through vvfat and corrupt BUNDLE.BIN.
+QEMU_ESP_DRIVE = "format=raw,snapshot=on,file=fat:esp"
 
 
 def guest_memory_mib(esp=None):
@@ -686,7 +689,7 @@ def main():
     qemu = find_qemu()
     command = [qemu, "-machine", "q35", "-cpu", QEMU_X86_64_CPU, "-accel", args.accel, "-smp", "1", "-m", str(args.memory)]
     command += firmware_args(qemu, output)
-    command += ["-drive", "format=raw,file=fat:rw:esp", "-nic", "none",
+    command += ["-drive", QEMU_ESP_DRIVE, "-nic", "none",
                 "-monitor", "none", "-no-reboot"]
     if not args.kernel_only and not args.smoke and any(child.get("disk", False) for child in launches):
         disposable = args.matrix_storage_test or args.matrix_desktop_test
