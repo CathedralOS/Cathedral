@@ -201,6 +201,130 @@ class QemuRunnerTests(unittest.TestCase):
                     lambda s, d, t: None,
                 )
 
+    def test_stage_ovmf_esp_and_program_size_checks(self) -> None:
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            code = root / "CODE.fd"
+            vrs = root / "VARS.fd"
+            code.write_bytes(b"C" * 30000)
+            vrs.write_bytes(b"V" * 20000)
+
+            out_pflash = root / "pflash"
+            res = subprocess.run(
+                [str(tool), "--stage-ovmf", str(out_pflash), str(code), str(vrs)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(
+                res.stdout.splitlines(),
+                [
+                    "-drive", "if=pflash,format=raw,readonly=on,file=ovmf-code.fd",
+                    "-drive", "if=pflash,format=raw,file=ovmf-vars.fd",
+                ],
+            )
+            self.assertEqual((out_pflash / "ovmf-code.fd").read_bytes(), b"C" * 30000)
+            self.assertEqual((out_pflash / "ovmf-vars.fd").read_bytes(), b"V" * 20000)
+
+            out_bios = root / "bios"
+            res_bios = subprocess.run(
+                [str(tool), "--stage-ovmf", str(out_bios), str(code), "-"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(res_bios.stdout.splitlines(), ["-bios", "ovmf.fd"])
+            self.assertEqual((out_bios / "ovmf.fd").read_bytes(), b"C" * 30000)
+
+            efi = root / "kernel.efi"
+            efi.write_bytes(b"MZ" + b"\x00" * 4094)
+            stale_bnd = out_pflash / "esp/EFI/CATHEDRAL/BUNDLE.BIN"
+            stale_bnd.parent.mkdir(parents=True, exist_ok=True)
+            stale_bnd.write_bytes(b"stale")
+            subprocess.run(
+                [str(tool), "--stage-esp", str(out_pflash), str(efi), "1"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual((out_pflash / "esp/EFI/BOOT/BOOTX64.EFI").read_bytes(), efi.read_bytes())
+            self.assertFalse(stale_bnd.exists())
+
+            ok_elf = root / "ok.elf"
+            ok_elf.write_bytes(b"\x00" * (2 * 1024 * 1024))
+            res_ok = subprocess.run(
+                [str(tool), "--check-program-size", str(ok_elf)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            self.assertIn("program ok.elf: 2097152 bytes, 100% of the object limit", res_ok.stdout)
+
+            big_elf = root / "big.elf"
+            big_elf.write_bytes(b"\x00" * (2 * 1024 * 1024 + 1))
+            res_big = subprocess.run(
+                [str(tool), "--check-program-size", str(big_elf)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_big.returncode, 0)
+            self.assertIn("must fit one object of 2097152 bytes", res_big.stderr)
+
+    def test_verify_smoke_matrix_and_interactive_runner(self) -> None:
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            smoke_log = root / "smoke.log"
+            smoke_log.write_text(
+                "\n".join([
+                    "Hello from Omega", "Owned 124 MiB", "Boot map ready", "Kernel entered",
+                    "GOP ready", "Frames ready", "Image ready", "Policy ready",
+                    "Memory split", "Memory checked", "Memory paired", "Page ready",
+                    "Tables ready", "CPU checked", "Root located", "Root read",
+                    "Tables retained", "Mapping retired", "Mapping checked", "W^X active",
+                    "GDT checked", "TSS checked", "Segments ready", "FX ready",
+                    "........Timer wakes 8", "Ring-3 syscall ok", "Ring-3 fault ok",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            res = subprocess.run(
+                [str(tool), "--verify-smoke", str(smoke_log)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            self.assertIn("PASS: standalone pure-Omega UEFI kernel boot", res.stdout)
+
+            bad_smoke = root / "bad-smoke.log"
+            bad_smoke.write_text("Hello from Omega\nRing-3 fault ok\n", encoding="utf-8")
+            res_bad = subprocess.run(
+                [str(tool), "--verify-smoke", str(bad_smoke)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn("Missing or out-of-order boot marker: Owned ", res_bad.stderr)
+
+            mat_log = root / "matrix.log"
+            mat_log.write_text(
+                "matrix fixture: shared owner control ready\n"
+                "matrix leaf: shared control, interaction and storage ready\n"
+                "matrix leaf: shared control, interaction and storage ready\n"
+                "shared parent interaction ready\n"
+                "shared parent storage ready\n"
+                "matrix leaf: held one LOSS without queued replay\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [str(tool), "--verify-matrix", "matrix", str(mat_log)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            res_ms = subprocess.run(
+                [str(tool), "--verify-matrix", "matrix-storage", str(mat_log)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_ms.returncode, 0)
+
+            echo_script = root / "fake_interactive.py"
+            echo_script.write_text(
+                "import sys; assert '-chardev' in sys.argv and '-serial' in sys.argv; sys.exit(7)\n",
+                encoding="utf-8",
+            )
+            res_int = subprocess.run(
+                [str(tool), "--interactive", str(root), "--", sys.executable, str(echo_script)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(res_int.returncode, 7)
+
 
 if __name__ == "__main__":
     unittest.main()
