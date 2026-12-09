@@ -1689,6 +1689,270 @@ class QemuRunnerTests(unittest.TestCase):
                 else:
                     self.assertNotEqual(res.returncode, 0, f"{name} unexpectedly succeeded")
 
+    def test_run_colors_hierarchy_startup_bootstrap_end_to_end(self) -> None:
+        """Pure-Omega --run-{colors,hierarchy,startup,bootstrap}-test drive QMP, scanout, and serial checks end-to-end."""
+        import textwrap
+        import omega_tool
+
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+
+        # 1. Mock QEMU for colors + hierarchy-renamed + hierarchy-missing
+        mock_colors = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            qmp_spec = args[args.index("-qmp") + 1]
+            port = int(qmp_spec.split(":")[2].split(",")[0])
+            mode = args[args.index("--mode") + 1]
+            serial_path = pathlib.Path("serial.log")
+            serial_path.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral input: absolute pointer ready\\n"
+                "Cathedral desktop: ready; choose a user\\n",
+                encoding="utf-8",
+            )
+            state = "picker"
+            color = "d18b35" if mode == "cold" else "315ca8"
+            cur_x, cur_y = 0, 0
+            bad_fake = (mode == "renamed-bad")
+
+            def append(line: str) -> None:
+                with serial_path.open("a", encoding="utf-8") as sf:
+                    sf.write(line + "\\n")
+
+            def render(path_str: str) -> None:
+                w, h = 1024, 768
+                buf = bytearray(bytes.fromhex("101827") * (w * h))
+                def put(px, py, hex_rgb):
+                    o = (py * w + px) * 3
+                    buf[o:o + 3] = bytes.fromhex(hex_rgb)
+                if state == "picker":
+                    put(436, 364, "66ccff")
+                elif state == "launcher":
+                    put(32, 712, "d6e5ef")
+                elif state == "colors":
+                    put(32, 712, "d6e5ef")
+                    put(13, 18, color)
+                    put(40, 50, "e5e7eb")
+                    if bad_fake:
+                        put(120, 336, "ffffff")
+                pathlib.Path(path_str).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                f = sock.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    msg = json.loads(raw.decode("utf-8"))
+                    cmd = msg.get("execute")
+                    if cmd == "screendump":
+                        render(msg["arguments"]["filename"])
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "input-send-event":
+                        for ev in msg["arguments"]["events"]:
+                            t, d = ev["type"], ev["data"]
+                            if t == "abs":
+                                if d["axis"] == "x":
+                                    cur_x = round(d["value"] * 1023 / 32767)
+                                else:
+                                    cur_y = round(d["value"] * 767 / 32767)
+                            elif t == "btn" and d["down"]:
+                                if state == "picker" and 400 <= cur_x <= 470 and 350 <= cur_y <= 420:
+                                    if mode == "missing":
+                                        append("user-start-refused")
+                                    else:
+                                        state = "launcher"
+                                        append("picker stopped; loading user launcher")
+                                elif state == "launcher" and 80 <= cur_x <= 120 and 700 <= cur_y <= 740:
+                                    state = "colors"
+                                elif state == "colors" and cur_x >= 990 and cur_y <= 30:
+                                    state = "launcher"
+                            elif t == "key" and d["down"] and d["key"]["data"] == "ret":
+                                if state == "colors":
+                                    color = "d18b35" if color == "315ca8" else "315ca8"
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "quit":
+                        f.write(b'{"return": {}}\\n')
+                        break
+                    else:
+                        f.write(b'{"return": {}}\\n')
+        """)
+
+        # 2. Mock QEMU for startup (missing-login) and bootstrap (root-bad-ready-repeat)
+        mock_rec = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            qmp_spec = args[args.index("-qmp") + 1]
+            port = int(qmp_spec.split(":")[2].split(",")[0])
+            kind = args[args.index("--kind") + 1]
+            font_hex = pathlib.Path(args[args.index("--font-hex") + 1])
+            font = font_hex.read_text(encoding="utf-8").splitlines()
+            serial_path = pathlib.Path("serial.log")
+
+            def append(line: str) -> None:
+                with serial_path.open("a", encoding="utf-8") as sf:
+                    sf.write(line + "\\n")
+
+            cur_y = 0
+            if kind == "startup":
+                serial_path.write_text(
+                    "Cathedral kernel: starting supplied initial program\\n"
+                    "Cathedral desktop: ready; choose a user\\n"
+                    "login-start-refused\\n",
+                    encoding="utf-8",
+                )
+            elif kind == "bootstrap-repeat":
+                serial_path.write_text(
+                    "Cathedral kernel: starting supplied initial program\\n"
+                    "Cathedral desktop: bootstrap attempt\\n"
+                    "bootstrap readiness request received\\n"
+                    "bootstrap-failed 0 2 18446744073709551611\\n"
+                    "bootstrap-reclaimed 32 4 4\\n"
+                    "bootstrap-transport-reclaimed 0 0 0 0\\n"
+                    "Cathedral desktop: bootstrap attempt\\n"
+                    "bootstrap readiness request received\\n"
+                    "bootstrap-failed 1 2 18446744073709551611\\n"
+                    "bootstrap-reclaimed 32 4 4\\n"
+                    "bootstrap-transport-reclaimed 0 0 0 0\\n"
+                    "restart screen visible\\n",
+                    encoding="utf-8",
+                )
+
+            def render(path_str: str) -> None:
+                w, h = 1024, 768
+                buf = bytearray(bytes.fromhex("101827") * (w * h))
+                def draw_text(lx, ly, txt):
+                    for i, ch in enumerate(txt):
+                        for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                            for c in range(5):
+                                if bits & (1 << (4 - c)):
+                                    for dy in range(2):
+                                        for dx in range(2):
+                                            o = ((ly + r * 2 + dy) * w + (lx + i * 12 + c * 2 + dx)) * 3
+                                            buf[o:o + 3] = bytes.fromhex("ffffff")
+                if kind == "startup":
+                    draw_text(398, 344, "SIGN-IN UNAVAILABLE")
+                    draw_text(458, 405, "TRY AGAIN")
+                else:
+                    draw_text(422, 360, "COULD NOT START")
+                    draw_text(428, 396, "PLEASE RESTART")
+                pathlib.Path(path_str).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                f = sock.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    msg = json.loads(raw.decode("utf-8"))
+                    cmd = msg.get("execute")
+                    if cmd == "screendump":
+                        render(msg["arguments"]["filename"])
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "input-send-event":
+                        for ev in msg["arguments"]["events"]:
+                            t, d = ev["type"], ev["data"]
+                            if t == "abs" and d["axis"] == "y":
+                                cur_y = round(d["value"] * 767 / 32767)
+                            elif kind == "startup" and ((t == "btn" and d["down"] and cur_y >= 400) or (t == "key" and d["down"] and d["key"]["data"] == "ret")):
+                                append("sign-in retry requested")
+                                append("login-start-refused")
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "quit":
+                        f.write(b'{"return": {}}\\n')
+                        break
+                    else:
+                        f.write(b'{"return": {}}\\n')
+        """)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sc_colors = root / "mock_colors.py"
+            sc_colors.write_text(mock_colors, encoding="utf-8")
+            sc_rec = root / "mock_rec.py"
+            sc_rec.write_text(mock_rec, encoding="utf-8")
+
+            # Colors boot 1 (fresh) + boot 2 (cold)
+            out_c1 = root / "colors1"
+            out_c1.mkdir()
+            r1 = subprocess.run(
+                [str(tool), "--run-colors-test", str(out_c1), "15000", "1,1,-,0", "--",
+                 sys.executable, str(sc_colors), "--mode", "fresh"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertIn("COLORS_RESULT d18b35 ", r1.stdout)
+            self.assertEqual((out_c1 / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            out_c2 = root / "colors2"
+            out_c2.mkdir()
+            r2 = subprocess.run(
+                [str(tool), "--run-colors-test", str(out_c2), "15000", "1,1,d18b35,0", "--",
+                 sys.executable, str(sc_colors), "--mode", "cold"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("COLORS_RESULT d18b35 ", r2.stdout)
+
+            # Hierarchy renamed (positive + Fake.exe negative) and missing (positive)
+            out_hr = root / "hier_renamed"
+            out_hr.mkdir()
+            r_hr = subprocess.run(
+                [str(tool), "--run-hierarchy-test", str(out_hr), "15000", "renamed", "--",
+                 sys.executable, str(sc_colors), "--mode", "fresh"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_hr.returncode, 0, r_hr.stdout + r_hr.stderr)
+
+            out_hr_bad = root / "hier_renamed_bad"
+            out_hr_bad.mkdir()
+            r_hr_bad = subprocess.run(
+                [str(tool), "--run-hierarchy-test", str(out_hr_bad), "15000", "renamed", "--",
+                 sys.executable, str(sc_colors), "--mode", "renamed-bad"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_hr_bad.returncode, 0)
+
+            out_hm = root / "hier_missing"
+            out_hm.mkdir()
+            r_hm = subprocess.run(
+                [str(tool), "--run-hierarchy-test", str(out_hm), "15000", "missing", "--",
+                 sys.executable, str(sc_colors), "--mode", "missing"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_hm.returncode, 0, r_hm.stdout + r_hm.stderr)
+            self.assertEqual((out_hm / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            # Startup recovery (missing-login)
+            out_st = root / "startup_ok"
+            out_st.mkdir()
+            r_st = subprocess.run(
+                [str(tool), "--run-startup-test", str(out_st), "15000", f"missing-login|{font_hex}", "--",
+                 sys.executable, str(sc_rec), "--kind", "startup", "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_st.returncode, 0, r_st.stdout + r_st.stderr)
+            self.assertIn("PASS: startup missing-login", r_st.stdout)
+
+            # Bootstrap repeat (root bad-ready repeat positive + wrong dyn_tasks negative)
+            out_bs = root / "boot_ok"
+            out_bs.mkdir()
+            r_bs = subprocess.run(
+                [str(tool), "--run-bootstrap-test", str(out_bs), "15000", "0", f"root,bad-ready,1,32|{font_hex}", "--",
+                 sys.executable, str(sc_rec), "--kind", "bootstrap-repeat", "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_bs.returncode, 0, r_bs.stdout + r_bs.stderr)
+            self.assertIn("PASS: root bad-ready persistent;", r_bs.stdout)
+            self.assertEqual((out_bs / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            out_bs_bad = root / "boot_bad"
+            out_bs_bad.mkdir()
+            r_bs_bad = subprocess.run(
+                [str(tool), "--run-bootstrap-test", str(out_bs_bad), "15000", "0", f"root,bad-ready,1,31|{font_hex}", "--",
+                 sys.executable, str(sc_rec), "--kind", "bootstrap-repeat", "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_bs_bad.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
