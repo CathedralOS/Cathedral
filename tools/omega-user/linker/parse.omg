@@ -1,0 +1,506 @@
+// Pure-Omega strict `link.json` parser, `validate-user` load-segment parser,
+// JSON escaper, buffer helpers, and self-tests for `tools/omega-user/linker`.
+
+use sha256.omg as sha;
+
+public const PATH_CAP: u64 = 4096;
+public const TEXT_CAP: u64 = 65536;
+
+public data PathBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+public data TextBuf {
+    bytes: [u8; 65536];
+    len: u64;
+}
+
+public data LinkJsonResult [copy] {
+    ok: bool;
+    stack_pages: u64;
+}
+
+public data LoadSeg [copy] {
+    ok: bool;
+    offset: u64;
+    filesz: u64;
+    flags: u64;
+}
+
+public machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    match v <= hi { true -> v, false -> hi }
+}
+
+public machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i <= a.length
+    terminates by a.length - i {
+        transition i < a.length {
+            true -> match a[i] == b[i] {
+                true -> walk(a, b, i + 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine starts_with(hay: @[u8], prefix: @[u8]) -> bool
+reaches none {
+    transition hay.length >= prefix.length {
+        true -> bytes_eq(@hay[0..prefix.length], prefix),
+        false -> false
+    }
+}
+
+public machine contains_sub(hay: @[u8], needle: @[u8]) -> bool
+reaches none {
+    transition needle.length == 0 {
+        true -> true,
+        false -> match hay.length >= needle.length {
+            true -> walk(hay, needle, 0, hay.length - needle.length),
+            false -> false
+        }
+    }
+    machine walk(hay: @[u8], needle: @[u8], pos: u64, last: u64) -> bool
+    requires needle.length > 0 && hay.length >= needle.length && last == hay.length - needle.length && pos <= last
+    terminates by last - pos {
+        transition bytes_eq(@hay[pos..pos + needle.length], needle) {
+            true -> true,
+            false -> match pos < last {
+                true -> walk(hay, needle, pos + 1, last),
+                false -> false
+            }
+        }
+    }
+}
+
+public machine path_append(p: @mutable PathBuf, s: @[u8]) -> bool
+reaches none {
+    walk(p, s, 0)
+    machine walk(p: @mutable PathBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match p.len < PATH_CAP {
+                true -> {
+                    p.bytes[p.len] = s[i];
+                    p.len = p.len + 1;
+                    walk(p, s, i + 1)
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine path_join(dst: @mutable PathBuf, dir: @[u8], leaf: @[u8]) -> bool
+reaches none {
+    dst.len = 0;
+    let ok1: bool = path_append(dst, dir);
+    let need_sep: bool = match dst.len > 0 && dst.len <= PATH_CAP {
+        true -> dst.bytes[dst.len - 1] != 47 && dst.bytes[dst.len - 1] != 92,
+        false -> false
+    };
+    let ok2: bool = match ok1 {
+        true -> match need_sep {
+            true -> path_append(dst, "/"),
+            false -> true
+        },
+        false -> false
+    };
+    match ok2 {
+        true -> path_append(dst, leaf),
+        false -> false
+    }
+}
+
+public machine text_append(t: @mutable TextBuf, s: @[u8]) -> bool
+reaches none {
+    walk(t, s, 0)
+    machine walk(t: @mutable TextBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match t.len < TEXT_CAP {
+                true -> {
+                    t.bytes[t.len] = s[i];
+                    t.len = t.len + 1;
+                    walk(t, s, i + 1)
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine text_append_byte(t: @mutable TextBuf, b: u8) -> bool
+reaches none {
+    match t.len < TEXT_CAP {
+        true -> {
+            t.bytes[t.len] = b;
+            t.len = t.len + 1;
+            true
+        },
+        false -> false
+    }
+}
+
+public machine text_append_posix_path(t: @mutable TextBuf, s: @[u8]) -> bool
+reaches none {
+    walk(t, s, 0)
+    machine walk(t: @mutable TextBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> {
+                let c: u8 = match s[i] == 92 { true -> 47, false -> s[i] };
+                match text_append_byte(t, c) {
+                    true -> walk(t, s, i + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+public machine text_append_json_str(t: @mutable TextBuf, s: @[u8]) -> bool
+reaches none {
+    let ok0: bool = text_append_byte(t, 34);
+    let ok1: bool = match ok0 { true -> walk(t, s, 0), false -> false };
+    match ok1 { true -> text_append_byte(t, 34), false -> false }
+
+    machine walk(t: @mutable TextBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> {
+                let b: u8 = s[i];
+                let ok: bool = match b {
+                    34 -> text_append(t, "\\\""),
+                    92 -> text_append(t, "\\\\"),
+                    10 -> text_append(t, "\\n"),
+                    13 -> text_append(t, "\\r"),
+                    9 -> text_append(t, "\\t"),
+                    _ -> text_append_byte(t, b)
+                };
+                match ok {
+                    true -> walk(t, s, i + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+public machine format_u64(v: u64, out: @mutable [u8; 32]) -> u64
+reaches none
+ensures result <= 32 {
+    transition v == 0 {
+        true -> {
+            out[0] = 48;
+            1
+        },
+        false -> {
+            mutable rev: [u8; 32];
+            let n: u64 = digits(v, @mutable rev, 0);
+            copy_rev(@rev, out, 0, n);
+            n
+        }
+    }
+
+    machine digits(x: u64, rev: @mutable [u8; 32], idx: u64) -> u64
+    requires idx <= 32
+    ensures result <= 32
+    terminates by 32 - idx {
+        transition x > 0 && idx < 32 {
+            true -> {
+                rev[idx] = (48 + (x % 10)) as u8;
+                digits(x / 10, rev, idx + 1)
+            },
+            false -> idx
+        }
+    }
+
+    machine copy_rev(rev: @[u8; 32], dst: @mutable [u8; 32], i: u64, n: u64)
+    requires n <= 32 && i <= n
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                dst[i] = rev[n - 1 - i];
+                copy_rev(rev, dst, i + 1, n)
+            },
+            false -> {}
+        }
+    }
+}
+
+machine is_ws(b: u8) -> bool reaches none {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+machine skip_ws(s: @[u8], pos: u64) -> u64
+requires pos <= s.length
+ensures result <= s.length
+reaches none
+terminates by s.length - pos {
+    transition pos < s.length {
+        true -> match is_ws(s[pos]) {
+            true -> skip_ws(s, pos + 1),
+            false -> pos
+        },
+        false -> pos
+    }
+}
+
+// Strict parser for `link.json`: must be `{"stack_pages": <int in 1..256>}` and nothing else.
+public machine parse_link_json(src: @[u8]) -> LinkJsonResult
+reaches none {
+    let p0: u64 = skip_ws(src, 0);
+    transition p0 < src.length {
+        true -> match src[p0] == 123 {
+            true -> after_open(src, skip_ws(src, p0 + 1)),
+            false -> LinkJsonResult { ok: false, stack_pages: 0 }
+        },
+        false -> LinkJsonResult { ok: false, stack_pages: 0 }
+    }
+
+    machine after_open(src: @[u8], pos: u64) -> LinkJsonResult
+    requires pos <= src.length
+    reaches none {
+        let key: @[u8] = "\"stack_pages\"";
+        transition src.length >= key.length && pos <= src.length - key.length {
+            true -> match bytes_eq(@src[pos..pos + key.length], key) {
+                true -> after_key(src, skip_ws(src, pos + key.length)),
+                false -> LinkJsonResult { ok: false, stack_pages: 0 }
+            },
+            false -> LinkJsonResult { ok: false, stack_pages: 0 }
+        }
+    }
+
+    machine after_key(src: @[u8], pos: u64) -> LinkJsonResult
+    requires pos <= src.length
+    reaches none {
+        transition pos < src.length {
+            true -> match src[pos] == 58 {
+                true -> parse_num(src, skip_ws(src, pos + 1), 0, 0),
+                false -> LinkJsonResult { ok: false, stack_pages: 0 }
+            },
+            false -> LinkJsonResult { ok: false, stack_pages: 0 }
+        }
+    }
+
+    machine parse_num(src: @[u8], pos: u64, acc: u64, digits: u64) -> LinkJsonResult
+    requires pos <= src.length && acc <= 1000 && digits <= 4
+    reaches none
+    terminates by src.length - pos {
+        transition pos < src.length {
+            true -> {
+                let b: u8 = src[pos];
+                match b >= 48 && b <= 57 {
+                    true -> {
+                        let d: u64 = (b - 48) as u64;
+                        let next: u64 = acc * 10 + d;
+                        match digits < 4 && next <= 256 && (digits == 0 || acc > 0) {
+                            true -> parse_num(src, pos + 1, next, digits + 1),
+                            false -> LinkJsonResult { ok: false, stack_pages: 0 }
+                        }
+                    },
+                    false -> after_num(src, skip_ws(src, pos), acc, digits)
+                }
+            },
+            false -> LinkJsonResult { ok: false, stack_pages: 0 }
+        }
+    }
+
+    machine after_num(src: @[u8], pos: u64, val: u64, digits: u64) -> LinkJsonResult
+    requires pos <= src.length
+    reaches none {
+        transition digits > 0 && val >= 1 && val <= 256 && pos < src.length {
+            true -> match src[pos] == 125 {
+                true -> {
+                    let end: u64 = skip_ws(src, pos + 1);
+                    match end == src.length {
+                        true -> LinkJsonResult { ok: true, stack_pages: val },
+                        false -> LinkJsonResult { ok: false, stack_pages: 0 }
+                    }
+                },
+                false -> LinkJsonResult { ok: false, stack_pages: 0 }
+            },
+            false -> LinkJsonResult { ok: false, stack_pages: 0 }
+        }
+    }
+}
+
+data NumStep [copy] {
+    ok: bool;
+    val: u64;
+    next: u64;
+}
+
+machine parse_u64_token(s: @[u8], start: u64) -> NumStep
+requires start <= s.length
+ensures result.next <= s.length
+reaches none {
+    let p: u64 = skip_spaces(s, start);
+    walk(s, p, 0, 0)
+
+    machine skip_spaces(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match s[i] == 32 || s[i] == 9 {
+                true -> skip_spaces(s, i + 1),
+                false -> i
+            },
+            false -> i
+        }
+    }
+
+    machine walk(s: @[u8], i: u64, acc: u64, count: u64) -> NumStep
+    requires i <= s.length && count <= 20
+    ensures result.next <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> {
+                let b: u8 = s[i];
+                match b >= 48 && b <= 57 {
+                    true -> match count < 20 && acc <= 1844674407370955160 {
+                        true -> walk(s, i + 1, acc * 10 + ((b - 48) as u64), count + 1),
+                        false -> NumStep { ok: false, val: 0, next: i }
+                    },
+                    false -> NumStep { ok: count > 0, val: acc, next: i }
+                }
+            },
+            false -> NumStep { ok: count > 0, val: acc, next: i }
+        }
+    }
+}
+
+// Parse one line of `omega-component/elf validate-user` output:
+// `<offset> <vaddr> <filesz> <memsz> <flags>`
+public machine parse_load_line(line: @[u8]) -> LoadSeg
+reaches none {
+    let n0: NumStep = parse_u64_token(line, 0);
+    transition n0.ok {
+        true -> p1(line, n0.val, n0.next),
+        false -> LoadSeg { ok: false, offset: 0, filesz: 0, flags: 0 }
+    }
+    machine p1(line: @[u8], off: u64, pos: u64) -> LoadSeg
+    requires pos <= line.length {
+        let n1: NumStep = parse_u64_token(line, pos);
+        transition n1.ok {
+            true -> p2(line, off, n1.next),
+            false -> LoadSeg { ok: false, offset: 0, filesz: 0, flags: 0 }
+        }
+    }
+    machine p2(line: @[u8], off: u64, pos: u64) -> LoadSeg
+    requires pos <= line.length {
+        let n2: NumStep = parse_u64_token(line, pos);
+        transition n2.ok {
+            true -> p3(line, off, n2.val, n2.next),
+            false -> LoadSeg { ok: false, offset: 0, filesz: 0, flags: 0 }
+        }
+    }
+    machine p3(line: @[u8], off: u64, filesz: u64, pos: u64) -> LoadSeg
+    requires pos <= line.length {
+        let n3: NumStep = parse_u64_token(line, pos);
+        transition n3.ok {
+            true -> p4(line, off, filesz, n3.next),
+            false -> LoadSeg { ok: false, offset: 0, filesz: 0, flags: 0 }
+        }
+    }
+    machine p4(line: @[u8], off: u64, filesz: u64, pos: u64) -> LoadSeg
+    requires pos <= line.length {
+        let n4: NumStep = parse_u64_token(line, pos);
+        transition n4.ok {
+            true -> LoadSeg { ok: true, offset: off, filesz: filesz, flags: n4.val },
+            false -> LoadSeg { ok: false, offset: 0, filesz: 0, flags: 0 }
+        }
+    }
+}
+
+public machine first_line_end(s: @[u8]) -> u64
+reaches none
+ensures result <= s.length {
+    walk(s, 0)
+    machine walk(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match s[i] == 10 || s[i] == 13 {
+                true -> i,
+                false -> walk(s, i + 1)
+            },
+            false -> i
+        }
+    }
+}
+
+public machine trim_end(s: @[u8]) -> u64
+reaches none
+ensures result <= s.length {
+    walk(s, s.length)
+    machine walk(s: @[u8], n: u64) -> u64
+    requires n <= s.length
+    ensures result <= s.length
+    terminates by n {
+        transition n > 0 {
+            true -> match is_ws(s[n - 1]) {
+                true -> walk(s, n - 1),
+                false -> n
+            },
+            false -> 0
+        }
+    }
+}
+
+public machine trim_start(s: @[u8]) -> u64
+reaches none
+ensures result <= s.length {
+    skip_ws(s, 0)
+}
+
+public machine run_self_tests() -> bool
+reaches none {
+    let d_empty: |sha|::DigestHex = |sha|::sha256_hex("");
+    let ok1: bool = bytes_eq(@d_empty.hex[..], "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    let d_abc: |sha|::DigestHex = |sha|::sha256_hex("abc");
+    let ok2: bool = bytes_eq(@d_abc.hex[..], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    let l1: LinkJsonResult = parse_link_json("{\"stack_pages\": 1}");
+    let l2: LinkJsonResult = parse_link_json("  {\n  \"stack_pages\" : 256 \n }  ");
+    let l3: LinkJsonResult = parse_link_json("{\"stack_pages\": 0}");
+    let l4: LinkJsonResult = parse_link_json("{\"stack_pages\": 257}");
+    let l5: LinkJsonResult = parse_link_json("{\"stack_pages\": true}");
+    let l6: LinkJsonResult = parse_link_json("{\"stack_pages\": 4, \"other\": 1}");
+    let l7: LinkJsonResult = parse_link_json("{}");
+    let l8: LinkJsonResult = parse_link_json("{\"stack_pages\": \"4\"}");
+    let l9: LinkJsonResult = parse_link_json("{\"stack_pages\": 4.0}");
+    let ok3: bool = l1.ok && l1.stack_pages == 1 && l2.ok && l2.stack_pages == 256
+        && !l3.ok && !l4.ok && !l5.ok && !l6.ok && !l7.ok && !l8.ok && !l9.ok;
+
+    let seg: LoadSeg = parse_load_line("4096 4194304 144 144 4");
+    let ok4: bool = seg.ok && seg.offset == 4096 && seg.filesz == 144 && seg.flags == 4;
+
+    mutable tb: TextBuf;
+    let ok5a: bool = text_append_json_str(@mutable tb, "C:\\a\\\"b\"");
+    let tlen: u64 = clamp_u64(tb.len, TEXT_CAP);
+    let ok5: bool = ok5a && bytes_eq(@tb.bytes[0..tlen], "\"C:\\\\a\\\\\\\"b\\\"\"");
+
+    ok1 && ok2 && ok3 && ok4 && ok5
+}

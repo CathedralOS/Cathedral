@@ -5,7 +5,6 @@ adapter and links an ELF at the kernel's existing userspace address. No Rust
 application, Linux startup, dynamic loader, or host libc enters the image.
 """
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -18,6 +17,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_TOOL = Path(__file__).resolve().parent / 'manifest'
+LINKER_TOOL = Path(__file__).resolve().parent / 'linker'
 sys.path.insert(0, str(ROOT / 'tools/omega-component'))
 sys.path.insert(0, str(ROOT / 'tools/boot-harness-rs'))
 spec = importlib.util.spec_from_file_location('omega_component_build', ROOT / 'tools/omega-component/build.py')
@@ -100,10 +100,10 @@ def declare_stack(image, size, compiler=None):
 def prepare(source, compiler=None, target='linux_x86_64'):
     if target not in TARGETS:
         raise ValueError(f'unsupported target: {target}')
-    spec_t = TARGETS[target]
-    abi = spec_t['abi']
+    abi = TARGETS[target]['abi']
     component, _ = component_build.prepare(source, compiler, target)
-    rel = source.resolve().relative_to(ROOT / 'source')
+    source_resolved = source.resolve()
+    rel = source_resolved.relative_to(ROOT / 'source')
     output = (ROOT / 'build/omega-user' / rel if target == 'linux_x86_64'
               else ROOT / 'build/omega-user' / target / rel)
     with exclusive(component / '.prepare.lock'), exclusive(output / '.prepare.lock'):
@@ -111,75 +111,33 @@ def prepare(source, compiler=None, target='linux_x86_64'):
         clang, linker = shutil.which('clang'), shutil.which('ld.lld')
         if not clang or not linker:
             raise ValueError('LLVM clang and ld.lld are required to assemble the native entry adapter')
-        inputs = [Path(__file__), abi / 'entry.S', abi / 'user.ld', component / 'component.S',
-                  component / 'app.bin', component / 'receipt.json', MANIFEST_TOOL / 'manifest.omg']
-        declaration = source / 'process.json'
-        declared_bytes = declaration.read_bytes() if declaration.is_file() else None
-        if declared_bytes is not None:
-            inputs.append(declaration)
-        # The program's own stack need, declared through PT_GNU_STACK; the kernel
-        # maps that many pages below the fixed stack top instead of its default.
-        link = source / 'link.json'
-        stack_pages = None
-        if link.is_file():
-            inputs.append(link)
-            options = json.loads(link.read_text(encoding='utf-8'))
-            pages = options.get('stack_pages')
-            if set(options) != {'stack_pages'} or type(pages) is not int or not 1 <= pages <= 256:
-                raise ValueError('link.json declares stack_pages in 1..256 and nothing else')
-            stack_pages = options['stack_pages']
-        hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
-        if declared_bytes is not None:
-            hashes[str(declaration)] = hashlib.sha256(declared_bytes).hexdigest()
-        final = output / 'program.elf'
-        receipt_path = output / 'receipt.json'
-        if final.is_file() and receipt_path.is_file():
-            saved = json.loads(receipt_path.read_text(encoding='utf-8'))
-            if (saved.get('target') == target
-                    and saved.get('inputs') == hashes
-                    and hashlib.sha256(final.read_bytes()).hexdigest() == saved.get('elf_sha256')):
-                return final
-        record = encode_manifest(declaration, compiler=compiler) if declared_bytes is not None else None
-        for source_file, object_name in ((abi / 'entry.S', 'entry.o'), (component / 'component.S', 'program.o')):
-            subprocess.run([clang, f'--target={spec_t["clang_target"]}', '-c', str(source_file),
-                            '-o', str(output / object_name)], check=True)
-        objects = [output / 'entry.o', output / 'program.o']
-        if record is not None:
-            (output / 'imports.bin').write_bytes(record)
-            imports_source = output / 'imports.S'
-            imports_source.write_bytes(('.section .cathedral.imports,"a",@progbits\n.balign 8\n'
-                                       f'.incbin "{(output / "imports.bin").as_posix()}"\n').encode())
-            subprocess.run([clang, f'--target={spec_t["clang_target"]}', '-c', str(imports_source),
-                            '-o', str(output / 'imports.o')], check=True)
-            objects.append(output / 'imports.o')
-        image = output / 'program.pending.elf'
-        subprocess.run([linker, '-m', spec_t['ld_emulation'], '-z', 'max-page-size=4096',
-                        '-T', str(abi / 'user.ld'),
-                        '--no-undefined', '-o', str(image), *map(str, objects)], check=True)
-        if stack_pages is not None:
-            # The linker script names the PT_GNU_STACK header itself, so the
-            # size goes into that header after linking rather than through -z.
-            image.write_bytes(declare_stack(image.read_bytes(), stack_pages * 4096, compiler=compiler))
-        image_bytes = image.read_bytes()
-        elf = validate(image_bytes, spec_t['machine'], compiler=compiler)
-        if record is not None and not any(flags == 4 and files >= len(record)
-                and image_bytes[offset:offset + len(record)] == record
-                for offset, _, files, _, flags in elf.loads):
-            raise ValueError('process imports must begin a read-only load segment')
-        if declaration.is_file() != (declared_bytes is not None) or any(
-                hashlib.sha256(p.read_bytes()).hexdigest() != hashes[str(p)] for p in inputs):
-            raise RuntimeError('entry or component changed during linking; retry')
-        final = output / 'program.elf'
-        image.replace(final)
-        (output / 'receipt.json').write_text(json.dumps({
-            'target': target,
-            'inputs': hashes,
-            'component': json.loads((component / 'receipt.json').read_text(encoding='utf-8')),
-            'elf_sha256': hashlib.sha256(final.read_bytes()).hexdigest(),
-            'clang': subprocess.check_output([clang, '--version'], text=True).splitlines()[0],
-            'linker': subprocess.check_output([linker, '--version'], text=True).strip(),
-        }, indent=2) + '\n', encoding='utf-8')
-        return final
+        omega_bin = _find_omega_compiler(compiler)
+        manifest_tool = omega_tool.ensure_native_package(
+            MANIFEST_TOOL, 'omega-user-manifest', compiler=omega_bin
+        )
+        elf_tool = omega_tool.ensure_native_package(
+            component_build.ELF_TOOL, 'omega-component-elf', compiler=omega_bin
+        )
+        linker_tool = omega_tool.ensure_native_package(
+            LINKER_TOOL, 'omega-user-linker', compiler=omega_bin
+        )
+        result = subprocess.run(
+            [
+                str(linker_tool), 'link', target, str(abi), str(component),
+                str(source_resolved), str(output), clang, linker,
+                str(manifest_tool), str(elf_tool),
+            ],
+            cwd=ROOT,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()
+            if 'changed during linking' in detail:
+                raise RuntimeError(detail)
+            raise ValueError(detail or f'omega-user/linker failed (exit {result.returncode})')
+        return output / 'program.elf'
 
 
 if __name__ == '__main__':
