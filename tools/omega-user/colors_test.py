@@ -22,7 +22,7 @@ def main():
                        CATHEDRAL_LAUNCH_0_PRIVATE_PAGES='6', CATHEDRAL_LAUNCH_0_SHARED_PAGES='3')
 
     def verify(stream, directory, text):
-        if 'Omega Colors storage/control/images PASS\n' not in text or 'initial program stopped: Some(Returned(0))' not in text:
+        if 'Omega Colors storage/control/images PASS\n' not in text or 'initial program stopped: Returned(0)' not in text:
             raise RuntimeError(f'Colors control witness failed: {directory / "serial.log"}')
 
     boot(owner, output / 'boot', True, 90, composition=composition, verifier=verify)

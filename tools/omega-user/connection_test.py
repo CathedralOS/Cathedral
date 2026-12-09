@@ -43,10 +43,10 @@ def main():
     composition['CATHEDRAL_LAUNCH_1_SHARED_PAGES'] = '5' if args.service else '2'
 
     def verify(stream, directory, text):
-        markers = ('Omega overlapping requests PASS\n', 'initial program stopped: Some(Returned(0))') if args.pipeline else ('Omega multi-client service PASS\n', 'initial program stopped: Some(Returned(0))') if args.service else (
+        markers = ('Omega overlapping requests PASS\n', 'initial program stopped: Returned(0)') if args.pipeline else ('Omega multi-client service PASS\n', 'initial program stopped: Returned(0)') if args.service else (
                 'Omega shared connection PASS\n', 'Omega owner connection PASS\n',
                 'Omega service acquisition PASS\n',
-                'initial program stopped: Some(Returned(0))')
+                'initial program stopped: Returned(0)')
         if not all(marker in text for marker in markers):
             raise RuntimeError(f'Omega/Rust connection witness failed: {directory / "serial.log"}')
 
@@ -73,7 +73,7 @@ def admission(provider, client, output, timeout):
                             f'CATHEDRAL_LAUNCH_{index}_SHARED_PAGES': pages})
 
     def verify(stream, directory, text):
-        markers = ('Omega child admission PASS\n', 'initial program stopped: Some(Returned(0))')
+        markers = ('Omega child admission PASS\n', 'initial program stopped: Returned(0)')
         if not all(marker in text for marker in markers):
             raise RuntimeError(f'Omega child admission witness failed: {directory / "serial.log"}')
 
