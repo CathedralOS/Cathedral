@@ -1,0 +1,120 @@
+// Fixed QEMU virt board profile matching
+// source-rs/kernel/arch/board/virt/{virt,console,gic,exit}.rs.
+// Physical windows, PL011 UART, GICv2 register layout, and semihosting exit codes.
+use events.omg;
+
+public const RAM_START: u64 = 0x40000000u64;
+public const RAM_END: u64 = 0x80000000u64;
+public const UART_BASE: u64 = 0x09000000u64;
+public const GIC_DISTRIBUTOR: u64 = 0x08000000u64;
+public const GIC_CPU: u64 = 0x08010000u64;
+public const TIMER_IRQ: u32 = 27u32;
+
+// PL011 UART register offsets and Flag Register bits.
+public const UART_DR_OFFSET: u64 = 0x00u64;
+public const UART_FR_OFFSET: u64 = 0x18u64;
+public const UART_FR_TXFF: u32 = 32u32; // 1 << 5
+
+// GICv2 Distributor (GICD) and CPU Interface (GICC) register offsets.
+public const GICD_CTLR: u64 = 0x000u64;
+public const GICD_TYPER: u64 = 0x004u64;
+public const GICD_IGROUPR0: u64 = 0x080u64;
+public const GICD_ISENABLER0: u64 = 0x100u64;
+public const GICD_ICENABLER0: u64 = 0x180u64;
+public const GICD_ICPENDR0: u64 = 0x280u64;
+public const GICD_IPRIORITYR0: u64 = 0x400u64;
+public const GICD_TIMER_PRIORITY: u8 = 0x80u8;
+
+public const GICC_CTLR: u64 = 0x000u64;
+public const GICC_PMR: u64 = 0x004u64;
+public const GICC_BPR: u64 = 0x008u64;
+public const GICC_IAR: u64 = 0x00cu64;
+public const GICC_EOIR: u64 = 0x010u64;
+public const GICC_PMR_ALLOW_ALL: u32 = 0xffu32;
+public const GICC_IRQ_ID_MASK: u32 = 1023u32;
+
+// QEMU ARM64 semihosting SYS_EXIT_EXTENDED parameters.
+public const SEMIHOST_SYS_EXIT_EXTENDED: u64 = 0x20u64;
+public const SEMIHOST_ADP_STOPPED_APP_EXIT: u64 = 0x20026u64;
+public const QEMU_SUCCESS_STATUS: u32 = 0x10u32;
+
+public const IDENTITY_WINDOW_COUNT: u64 = 2u64;
+
+public data MemoryWindow [copy] {
+    start: u64;
+    end: u64;
+    device: bool;
+}
+
+public data SemihostExitBlock [copy] {
+    reason: u64;
+    subcode: u64;
+}
+
+public machine identity_window(index: u64) -> MemoryWindow
+requires index < IDENTITY_WINDOW_COUNT
+reaches none {
+    transition index {
+        0u64 -> (MemoryWindow { start: 0u64, end: RAM_START, device: true }),
+        _ -> (MemoryWindow { start: RAM_START, end: RAM_END, device: false })
+    }
+}
+
+public machine is_valid_ram_frame(address: u64) -> bool reaches none {
+    (address & (|events|::PAGE_BYTES - 1u64)) == 0u64
+        && address >= RAM_START
+        && address < RAM_END
+}
+
+// Kernel image must lie strictly inside a non-device RAM identity window without wrapping.
+public machine image_fits_ram(range: |events|::ImageRange) -> bool reaches none {
+    transition range.bytes == 0u64 {
+        true -> (false),
+        _ -> check_bounds(range)
+    }
+    machine check_bounds(range: |events|::ImageRange) -> bool reaches none {
+        transition range.base >= RAM_START && range.base <= RAM_END && range.bytes <= RAM_END - range.base {
+            true -> (true),
+            _ -> (false)
+        }
+    }
+}
+
+// PL011 transmit FIFO is ready when TXFF (bit 5) is clear.
+public machine uart_tx_ready(flag_register: u32) -> bool reaches none {
+    (flag_register & UART_FR_TXFF) == 0u32
+}
+
+// GICD_TYPER.ITLinesNumber reports N where total banks = (N & 31) + 1 (up to 32 banks).
+public machine gic_bank_count(typer: u32) -> u64 reaches none {
+    ((typer & 31u32) as u64) + 1u64
+}
+
+// Clear TIMER_IRQ bit in GICD_IGROUPR0 so PPI 27 stays in Group 0.
+public machine gic_timer_group0(current_igroup0: u32) -> u32 reaches none {
+    let bit: u32 = 1u32 << TIMER_IRQ;
+    current_igroup0 & (~bit)
+}
+
+public machine gic_timer_enable_mask() -> u32 reaches none {
+    1u32 << TIMER_IRQ
+}
+
+public machine gic_irq_id(iar: u32) -> u32 reaches none {
+    iar & GICC_IRQ_ID_MASK
+}
+
+public machine gic_is_timer_irq(iar: u32) -> bool reaches none {
+    gic_irq_id(iar) == TIMER_IRQ
+}
+
+public machine qemu_exit_block(status: u32) -> SemihostExitBlock reaches none {
+    let code: u64 = match status == QEMU_SUCCESS_STATUS {
+        true -> 0u64,
+        false -> 1u64
+    };
+    SemihostExitBlock {
+        reason: SEMIHOST_ADP_STOPPED_APP_EXIT,
+        subcode: code,
+    }
+}

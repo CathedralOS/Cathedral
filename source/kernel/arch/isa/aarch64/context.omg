@@ -1,0 +1,188 @@
+// AArch64 saved-register ABI, initial EL0/EL1 contexts, and exception
+// classification matching source-rs/kernel/arch/isa/aarch64/context/{state,context}.rs.
+// Byte offsets match source-rs/kernel/arch/isa/aarch64/context/entry.S.
+use events.omg;
+
+public const ELF_MACHINE: u16 = 183u16;
+
+public const FLOATING_BYTES: u64 = 512u64;
+public const CONTEXT_BYTES: u64 = 800u64;
+public const CONTEXT_ALIGN: u64 = 16u64;
+public const FLOATING_OFFSET: u64 = 0u64;
+public const REGISTERS_OFFSET: u64 = 512u64;
+public const STACK_OFFSET: u64 = 760u64;
+public const INSTRUCTION_OFFSET: u64 = 768u64;
+public const STATUS_OFFSET: u64 = 776u64;
+public const FPCR_OFFSET: u64 = 784u64;
+public const FPSR_OFFSET: u64 = 792u64;
+
+// EL1h with IRQ enabled; debug (bit 9), SError (bit 8), and FIQ (bit 6) masked.
+public const INITIAL_KERNEL_SPSR: u64 = 0x345u64;
+// EL0t with all mask bits clear.
+public const INITIAL_USER_SPSR: u64 = 0u64;
+
+// Vector-entry kind codes passed by entry.S into dispatch().
+public const TRAP_KIND_SYNC: u64 = 0u64;
+public const TRAP_KIND_IRQ: u64 = 1u64;
+
+// ESR_EL1 exception classes (bits 31:26).
+public const EC_SVC_AARCH64: u64 = 0x15u64;
+public const EC_BRK_AARCH64: u64 = 0x3cu64;
+public const BREAKPOINT_INSTRUCTION_BYTES: u64 = 4u64;
+
+public data Context [copy] {
+    floating: [u8; 512];
+    registers: [u64; 31];
+    stack: u64;
+    instruction: u64;
+    status: u64;
+    fpcr: u64;
+    fpsr: u64;
+}
+
+public data SyscallArgs [copy] {
+    opcode: u64;
+    arg0: u64;
+    arg1: u64;
+    arg2: u64;
+}
+
+public data KernelContextOutcome [copy] {
+    case Ok(context: Context);
+    case InvalidStack;
+}
+
+public data ExceptionDispatch [copy] {
+    case Switch(cause: |events|::SwitchCause);
+    case AdvanceBreakpoint(next_instruction: u64);
+    case Fatal(fault: |events|::Fault);
+}
+
+public machine context_zero() -> Context reaches none {
+    let floating: [u8; 512];
+    let registers: [u64; 31];
+    Context {
+        floating: floating,
+        registers: registers,
+        stack: 0u64,
+        instruction: 0u64,
+        status: 0u64,
+        fpcr: 0u64,
+        fpsr: 0u64,
+    }
+}
+
+// Initial EL1 kernel-task context matching state.rs::Context::new.
+public machine context_kernel(
+    stack: |events|::StackRange,
+    trampoline: u64,
+    entry: u64,
+    argument: u64
+) -> KernelContextOutcome reaches none {
+    transition (stack.top & 15u64) == 0u64
+        && stack.top >= stack.bottom
+        && (stack.top - stack.bottom) >= |events|::PAGE_BYTES {
+        true -> build(stack, trampoline, entry, argument),
+        _ -> (KernelContextOutcome::InvalidStack)
+    }
+    machine build(
+        stack: |events|::StackRange,
+        trampoline: u64,
+        entry: u64,
+        argument: u64
+    ) -> KernelContextOutcome reaches none {
+        mutable ctx: Context = context_zero();
+        ctx.instruction = trampoline;
+        ctx.stack = stack.top;
+        ctx.status = INITIAL_KERNEL_SPSR;
+        ctx.registers[0] = entry;
+        ctx.registers[1] = argument;
+        KernelContextOutcome::Ok { context: ctx }
+    }
+}
+
+// Fresh EL0 user context matching state.rs::Context::user.
+public machine context_user(entry: u64, stack: u64, arg0: u64, arg1: u64) -> Context reaches none {
+    mutable ctx: Context = context_zero();
+    ctx.instruction = entry;
+    ctx.stack = stack;
+    ctx.status = INITIAL_USER_SPSR;
+    ctx.registers[0] = arg0;
+    ctx.registers[1] = arg1;
+    ctx
+}
+
+public machine context_is_user(ctx: @Context) -> bool reaches none {
+    (ctx.status & 15u64) == 0u64
+}
+
+// Cathedral AArch64 syscall ABI: x8 = opcode, x0..x2 = arguments.
+public machine context_syscall(ctx: @Context) -> SyscallArgs reaches none {
+    SyscallArgs {
+        opcode: ctx.registers[8],
+        arg0: ctx.registers[0],
+        arg1: ctx.registers[1],
+        arg2: ctx.registers[2],
+    }
+}
+
+public machine context_set_result(ctx: @mutable Context, result: u64) reaches none {
+    ctx.registers[0] = result;
+}
+
+public machine exception_class(esr: u64) -> u64 reaches none {
+    (esr >> 26u64) & 63u64
+}
+
+// Classify an AArch64 vector entry matching context.rs::dispatch.
+public machine classify_exception(
+    ctx: @Context,
+    kind: u64,
+    esr: u64,
+    address: u64
+) -> ExceptionDispatch reaches none {
+    let ec: u64 = exception_class(esr);
+    let user_mode: bool = context_is_user(ctx);
+    transition {
+        kind > TRAP_KIND_IRQ -> (ExceptionDispatch::Fatal {
+            fault: |events|::Fault {
+                vector: kind,
+                error: esr,
+                address: address,
+                instruction: ctx.instruction,
+                stack: ctx.stack,
+            },
+        }),
+        kind == TRAP_KIND_IRQ -> (ExceptionDispatch::Switch {
+            cause: |events|::SwitchCause::Timer,
+        }),
+        ec == EC_SVC_AARCH64 && user_mode -> (ExceptionDispatch::Switch {
+            cause: |events|::SwitchCause::Syscall,
+        }),
+        ec == EC_SVC_AARCH64 -> (ExceptionDispatch::Switch {
+            cause: |events|::SwitchCause::Yield,
+        }),
+        ec == EC_BRK_AARCH64 && !user_mode -> (ExceptionDispatch::AdvanceBreakpoint {
+            next_instruction: ctx.instruction +% BREAKPOINT_INSTRUCTION_BYTES,
+        }),
+        user_mode -> (ExceptionDispatch::Switch {
+            cause: |events|::SwitchCause::Fault {
+                fault: |events|::UserFault {
+                    vector: ec,
+                    error: esr,
+                    address: address,
+                    instruction: ctx.instruction,
+                },
+            },
+        }),
+        _ -> (ExceptionDispatch::Fatal {
+            fault: |events|::Fault {
+                vector: ec,
+                error: esr,
+                address: address,
+                instruction: ctx.instruction,
+                stack: ctx.stack,
+            },
+        })
+    }
+}

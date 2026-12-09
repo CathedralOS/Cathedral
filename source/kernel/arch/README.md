@@ -10,18 +10,26 @@ Boot selects a concrete implementation from the two hardware owners:
   (`stacks.omg`), saved-register/trap ABI (`context.omg`), boot
   layout/CPU/IDT/TSC policy (`boot_policy.omg`), and inactive user address-space
   policies (`user_memory.omg`).
+- [isa/aarch64](isa/aarch64/README.md): guarded EL1 task-stack geometry
+  (`stacks.omg`), 800-byte saved-register ABI and EL0/EL1 exception
+  classification (`context.omg`), 4-KiB 48-bit translation descriptors, CPU
+  profile gating, boot layout, and virtual timer arithmetic (`boot_policy.omg`),
+  and inactive EL0 user address-space / 2-MiB leaf-window policies
+  (`user_memory.omg`).
 - [board/pc](board/pc/README.md): the PC PIC/PIT preparation and acknowledgement
   path, secondary ISA ATA PIO transport policy (`disk.omg`), PS/2 controller
   policy (`keyboard.omg`), VMware/QEMU virtual mouse backdoor policy
   (`vmmouse.omg`), and COM2 serial aperture/IRQ3 policy (`serial.omg`), plus
   shared board register window validation (`board/registers.omg`) and CPU/board
   event vocabulary (`events.omg`).
+- [board/virt](board/virt/README.md): QEMU `virt` RAM/MMIO identity windows,
+  PL011 UART transmit-ready predicate, GICv2 timer PPI 27 routing/EOI register
+  policies, and semihosting exit block encoding (`virt.omg`).
 
 The package imports pure hardware facts; it imports neither shared kernel state
-nor firmware nor distribution behavior. It does not provide a pretend multi-ISA
-facade: only this x86-64 prototype exists. Boot names the mechanism it uses. The
-[Rust arch interface](../../../source-rs/kernel/arch/README.md) is the reference
-for a future shared interface when another implementation actually needs it.
+nor firmware nor distribution behavior. Boot names the ISA and board mechanisms
+it uses. The [Rust arch interface](../../../source-rs/kernel/arch/README.md)
+remains the reference while `uefi_arm64` privileged assembly leaves are pending.
 
 [FRONTIER.md](FRONTIER.md) preserves older proof and implementation notes.
 Current verification and compiler compatibility gaps live in

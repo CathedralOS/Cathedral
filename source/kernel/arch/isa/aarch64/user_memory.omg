@@ -1,0 +1,172 @@
+// Inactive AArch64 EL0 user address-space policies matching
+// source-rs/kernel/arch/isa/aarch64/user/{user,mappings,regions}.rs.
+use board/virt/virt.omg as virt;
+use events.omg;
+use isa/aarch64/boot_policy.omg as bp;
+
+public const MAX_USER_VA: u64 = 0x0001000000000000u64; // 1 << 48
+public const LEAF_TABLE_PAGES: u64 = 512u64;
+public const LEAF_TABLE_BYTES: u64 = 2097152u64; // 512 * 4096 (2 MiB)
+
+// Single-CPU ENTRY_ROOT / RETURN_ROOT transition tracker matching user/user.rs.
+public data UserSessionRoots [copy] {
+    active: bool;
+    entry_root: u64;
+    return_root: u64;
+}
+
+public data SessionRootOutcome [copy] {
+    case Ok;
+    case InvalidState;
+}
+
+public machine user_session_roots_new() -> UserSessionRoots reaches none {
+    UserSessionRoots {
+        active: false,
+        entry_root: 0u64,
+        return_root: 0u64,
+    }
+}
+
+public machine user_session_begin(roots: @mutable UserSessionRoots, active_root: u64) -> SessionRootOutcome reaches none {
+    transition !roots.active && active_root != 0u64 {
+        true -> start(roots, active_root),
+        _ -> (SessionRootOutcome::InvalidState)
+    }
+    machine start(roots: @mutable UserSessionRoots, active_root: u64) -> SessionRootOutcome reaches none {
+        roots.active = true;
+        roots.entry_root = active_root;
+        roots.return_root = active_root;
+        SessionRootOutcome::Ok
+    }
+}
+
+public machine user_session_select(roots: @mutable UserSessionRoots, has_user: bool, user_root: u64) -> SessionRootOutcome reaches none {
+    transition roots.active && roots.entry_root != 0u64 && (!has_user || user_root != 0u64) {
+        true -> apply(roots, has_user, user_root),
+        _ -> (SessionRootOutcome::InvalidState)
+    }
+    machine apply(roots: @mutable UserSessionRoots, has_user: bool, user_root: u64) -> SessionRootOutcome reaches none {
+        roots.return_root = match has_user {
+            true -> user_root,
+            false -> roots.entry_root
+        };
+        SessionRootOutcome::Ok
+    }
+}
+
+public machine user_session_end(roots: @mutable UserSessionRoots, active_root: u64) -> SessionRootOutcome reaches none {
+    transition roots.active && active_root == roots.entry_root {
+        true -> finish(roots),
+        _ -> (SessionRootOutcome::InvalidState)
+    }
+    machine finish(roots: @mutable UserSessionRoots) -> SessionRootOutcome reaches none {
+        roots.active = false;
+        roots.entry_root = 0u64;
+        roots.return_root = 0u64;
+        SessionRootOutcome::Ok
+    }
+}
+
+// EL0 page descriptor flags matching mappings.rs::map_page:
+// always sets NORMAL | USER | PXN (EL1 never executes user pages) | DESC_PAGE.
+public machine user_page_flags(perms: |events|::Permissions) -> u64 reaches none {
+    let ro_bit: u64 = match perms.writable {
+        true -> 0u64,
+        false -> |bp|::ATTR_RO
+    };
+    let nx_bits: u64 = match perms.executable {
+        true -> |bp|::ATTR_PXN,
+        false -> |bp|::ATTR_NX
+    };
+    |bp|::ATTR_NORMAL | |bp|::ATTR_USER | ro_bit | nx_bits | |bp|::DESC_PAGE
+}
+
+// Contiguous EL0 ordinary-RAM region flags matching regions.rs::map_pages (always NX).
+public machine user_region_flags(writable: bool) -> u64 reaches none {
+    let ro_bit: u64 = match writable {
+        true -> 0u64,
+        false -> |bp|::ATTR_RO
+    };
+    |bp|::ATTR_NORMAL | |bp|::ATTR_USER | |bp|::ATTR_NX | ro_bit | |bp|::DESC_PAGE
+}
+
+public machine is_user_leaf_descriptor(descriptor: u64) -> bool reaches none {
+    let want: u64 = |bp|::DESC_PAGE | |bp|::ATTR_USER;
+    (descriptor & want) == want
+}
+
+public machine seal_user_descriptor(descriptor: u64) -> u64 reaches none {
+    descriptor | |bp|::ATTR_RO
+}
+
+// Validate contiguous EL0 virtual range [address, address + pages * 4096) < 2^48
+// matching regions.rs::map_pages.
+public machine validate_user_region(address: u64, pages: u64) -> bool reaches none {
+    transition (address & (|bp|::PAGE_BYTES - 1u64)) != 0u64 || address >= MAX_USER_VA {
+        true -> (false),
+        _ -> check_len(address, pages)
+    }
+    machine check_len(address: u64, pages: u64) -> bool
+    requires address < MAX_USER_VA
+    reaches none {
+        transition pages == 0u64 {
+            true -> (true),
+            _ -> check_last(address, pages)
+        }
+    }
+    machine check_last(address: u64, pages: u64) -> bool
+    requires address < MAX_USER_VA && pages >= 1u64
+    reaches none {
+        let max_pages: u64 = (MAX_USER_VA - address) / |bp|::PAGE_BYTES;
+        pages <= max_pages
+    }
+}
+
+public machine validate_user_frame(physical: u64) -> bool reaches none {
+    |virt|::is_valid_ram_frame(physical)
+}
+
+// Pages remaining inside the current 2-MiB leaf table matching regions.rs::visit/edit.
+public machine leaf_window_pages(address: u64, remaining: u64) -> u64
+requires (address & (|bp|::PAGE_BYTES - 1u64)) == 0u64
+reaches none {
+    let slot: u64 = (address / |bp|::PAGE_BYTES) & 511u64;
+    let avail: u64 = LEAF_TABLE_PAGES - slot;
+    match remaining < avail {
+        true -> remaining,
+        false -> avail
+    }
+}
+
+// Advance to the start of the next 2-MiB leaf table matching mappings.rs::reserve.
+public machine next_leaf_table_start(address: u64) -> u64
+requires address < MAX_USER_VA
+reaches none {
+    (address | (LEAF_TABLE_BYTES - 1u64)) + 1u64
+}
+
+// Count distinct 2-MiB leaf tables touched by [start, end) matching mappings.rs::reserve.
+public machine count_reserved_leaf_tables(start: u64, end: u64) -> u64
+requires start <= end && end <= MAX_USER_VA
+reaches none {
+    transition start == end {
+        true -> (0u64),
+        _ -> compute(start, end)
+    }
+    machine compute(start: u64, end: u64) -> u64
+    requires start < end && end <= MAX_USER_VA
+    reaches none {
+        let first_table: u64 = start / LEAF_TABLE_BYTES;
+        let last_table: u64 = (end - 1u64) / LEAF_TABLE_BYTES;
+        transition last_table >= first_table && last_table < (MAX_USER_VA / LEAF_TABLE_BYTES) {
+            true -> ((last_table - first_table) + 1u64),
+            _ -> (0u64)
+        }
+    }
+}
+
+// QEMU virt ARM64 has no framebuffer aperture, matching mappings.rs::map_framebuffer.
+public machine map_framebuffer_error() -> |events|::MemoryError reaches none {
+    |events|::MemoryError::UnsupportedCpu
+}
