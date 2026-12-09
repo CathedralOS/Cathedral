@@ -1,0 +1,655 @@
+// Pure-Omega QMP interactive test suite driver for `--run-omega-desktop-test`
+// (replaces `omega_desktop_test.py::check`).
+
+use qmp.omg as qmp;
+use qmp_pointer_session.omg as qps;
+use qmp_suites.omg as qs;
+use query.omg as qry;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/network.omg as net;
+use {system}/stderr.omg as stderr;
+use {system}/time.omg as time;
+use {system}/time_host.omg as time_host;
+
+// --- File copy & QMP input helpers ---
+
+machine copy_file_stream(src_path: @[u8], dst_path: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition src_path.length > 0 && |byte_obs|::no_nul(src_path)
+        && dst_path.length > 0 && |byte_obs|::no_nul(dst_path) {
+        true -> blocks? open_src(src_path, dst_path),
+        false -> false
+    }
+
+    machine open_src(src_p: @[u8], dst_p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(src_p) && |byte_obs|::no_nul(dst_p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let os: |fs|::OpenResult = blocks? |fs|::Filesystem::open(src_p as + |paths|::Path);
+        transition os {
+            |fs|::OpenResult::Ok { file } -> {
+                let ok: bool = blocks? open_dst(@file, dst_p);
+                let cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+                match cl {
+                    |fs|::UnitResult::Ok -> ok,
+                    |fs|::UnitResult::Error { .. } -> false
+                }
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine open_dst(src_f: @|fs|::File, dst_p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(dst_p)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let od: |fs|::OpenResult = blocks? |fs|::Filesystem::create(dst_p as + |paths|::Path);
+        transition od {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable buf: [u8; 4096];
+                let ok: bool = blocks? pump(src_f, @file, @mutable buf);
+                let cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+                match cl {
+                    |fs|::UnitResult::Ok -> ok,
+                    |fs|::UnitResult::Error { .. } -> false
+                }
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine pump(src_f: @|fs|::File, dst_f: @|fs|::File, buf: @mutable [u8; 4096]) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(src_f, @mutable buf[0..4096], 4096);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> {
+                    let n: u64 = |qmp|::clamp_u64(count, 4096);
+                    match blocks? write_all(dst_f, @buf[0..n], 0) {
+                        true -> blocks? pump(src_f, dst_f, buf),
+                        false -> false
+                    }
+                }
+            },
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+
+    machine write_all(dst_f: @|fs|::File, data: @[u8], off: u64) -> bool
+    requires off <= data.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition off < data.length {
+            true -> {
+                let wr: |fs|::IoResult = blocks? |fs|::Filesystem::write(dst_f, @data[off..data.length]);
+                match wr {
+                    |fs|::IoResult::Ok { count } -> match count > 0 && count <= data.length - off {
+                        true -> blocks? write_all(dst_f, data, off + count),
+                        false -> false
+                    },
+                    |fs|::IoResult::Error { .. } -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine qmp_abs_point(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, x: u64, y: u64) -> bool
+requires x < 1024 && y < 768
+blocks?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive
+terminates? {
+    mutable cmd: |qmp|::SmallBuf;
+    transition |qs|::format_abs_move_cmd(x, y, @mutable cmd) {
+        true -> blocks? |qs|::qmp_cmd_ok(flow, qb, @cmd.bytes[0..|qmp|::clamp_u64(cmd.len, 1024)]),
+        false -> false
+    }
+}
+
+machine qmp_abs_click(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, x: u64, y: u64) -> bool
+requires x < 1024 && y < 768
+blocks?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+terminates? {
+    transition blocks? qmp_abs_point(flow, qb, x, y) {
+        true -> {
+            blocks? |time_host|::TimeHost::sleep(100);
+            blocks? |qs|::qmp_btn(flow, qb, "left", true, 100)
+                && blocks? |qs|::qmp_btn(flow, qb, "left", false, 100)
+        },
+        false -> false
+    }
+}
+
+// --- Serial marker & PPM expectation polling ---
+
+machine wait_marker_checked(
+    serial_path: @[u8],
+    marker: @[u8],
+    timeout_ms: u64,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |time_host|::TimeHost
+terminates? {
+    let started: |time|::Instant = |time|::instant_now();
+    blocks? poll(serial_path, marker, timeout_ms, sbuf, started)
+
+    machine poll(
+        serial_path: @[u8],
+        marker: @[u8],
+        timeout_ms: u64,
+        sbuf: @mutable |qmp|::SerialBuf,
+        started: |time|::Instant
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        let n: u64 = blocks? |qps|::read_serial_stripped(serial_path, sbuf, false);
+        let cl: u64 = |qmp|::clamp_u64(n, |qmp|::SERIAL_CAP);
+        let txt: @[u8] = @sbuf.bytes[0..cl];
+        transition |qmp|::contains(txt, marker) {
+            true -> true,
+            false -> {
+                let has_panic: bool = |qmp|::contains(txt, "user panic:");
+                let has_fc: bool = blocks? |qry|::cmd_check_failed_children(serial_path) != 0;
+                transition has_panic || has_fc {
+                    true -> {
+                        |stderr|::ErrorConsole::write("a program failed while waiting for ");
+                        |stderr|::ErrorConsole::write_line(marker);
+                        false
+                    },
+                    false -> {
+                        let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                        transition elapsed >= timeout_ms {
+                            true -> {
+                                |stderr|::ErrorConsole::write("missing ");
+                                |stderr|::ErrorConsole::write_line(marker);
+                                false
+                            },
+                            false -> {
+                                blocks? |time_host|::TimeHost::sleep(200);
+                                blocks? poll(serial_path, marker, timeout_ms, sbuf, started)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine expect_query(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_path: @[u8],
+    ppm_s: @[u8],
+    font_path: @[u8],
+    out_png: @[u8],
+    q: @|qry|::QueryList,
+    desc: @[u8],
+    timeout_ms: u64
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let started: |time|::Instant = |time|::instant_now();
+    blocks? poll(flow, qb, serial_path, ppm_s, font_path, out_png, q, desc, timeout_ms, started)
+
+    machine poll(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_path: @[u8],
+        ppm_s: @[u8],
+        font_path: @[u8],
+        out_png: @[u8],
+        q: @|qry|::QueryList,
+        desc: @[u8],
+        timeout_ms: u64,
+        started: |time|::Instant
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+            true -> {
+                transition blocks? |qry|::cmd_check_ppm(ppm_s, font_path, out_png, q) == 0 {
+                    true -> true,
+                    false -> {
+                        let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                        transition elapsed >= timeout_ms {
+                            true -> |qps|::fail_msg(desc),
+                            false -> {
+                                transition blocks? |qry|::cmd_check_failed_children(serial_path) != 0 {
+                                    true -> {
+                                        |stderr|::ErrorConsole::write("a program failed during ");
+                                        |stderr|::ErrorConsole::write_line(desc);
+                                        false
+                                    },
+                                    false -> {
+                                        blocks? |time_host|::TimeHost::sleep(200);
+                                        blocks? poll(flow, qb, serial_path, ppm_s, font_path, out_png, q, desc, timeout_ms, started)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            false -> |qps|::fail_msg("omega-desktop screendump failed")
+        }
+    }
+}
+
+machine build_painted_query(saved: bool, q: @mutable |qry|::QueryList) -> bool
+reaches none {
+    |qry|::query_init(q);
+    let op0: @[u8] = match saved { true -> "px:13,18,d18b35", false -> "px:13,18,315ca8" };
+    let op1: @[u8] = match saved { true -> "px:1011,667,d18b35", false -> "px:1011,667,315ca8" };
+    |qry|::query_push_op(q, op0)
+        && |qry|::query_push_op(q, op1)
+        && |qry|::query_push_op(q, "px:43,53,e5e7eb")
+        && |qry|::query_push_op(q, "px:192,122,ffcc44")
+        && |qry|::query_push_op(q, "px:200,122,7755dd")
+        && |qry|::query_push_op(q, "px:4,4,101827")
+        && |qry|::query_push_op(q, "px:512,676,101827")
+}
+
+// --- `--run-omega-desktop-test` ---
+
+public machine run_omega_desktop_suite(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_path: @[u8],
+    out_dir: @[u8],
+    font_path: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let ok_boot: bool = blocks? wait_startup_markers(serial_path, sbuf);
+    transition ok_boot {
+        true -> {
+            let n: u64 = blocks? |qps|::read_serial_stripped(serial_path, sbuf, false);
+            let cl: u64 = |qmp|::clamp_u64(n, |qmp|::SERIAL_CAP);
+            transition |qmp|::contains(@sbuf.bytes[0..cl], "Cathedral input: absolute pointer ready") {
+                true -> blocks? run_interactive(flow, qb, serial_path, out_dir, font_path, sbuf),
+                false -> |qps|::fail_msg("the input service did not offer an absolute pointer")
+            }
+        },
+        false -> false
+    }
+
+    machine wait_startup_markers(serial_path: @[u8], sbuf: @mutable |qmp|::SerialBuf) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        blocks? wait_marker_checked(serial_path, "Cathedral desktop: shared root control ready", 40000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral matrix: shared display connection ready", 40000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral input: shared source authority checked", 40000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral input: shared source connection ready", 40000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral desktop: shared input control ready", 40000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral desktop: bootstrap accepted", 40000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral desktop: interactive startup ready", 40000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral: object storage ready", 40000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral matrix: shared storage connection ready", 40000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral desktop: storage startup accepted", 40000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral desktop: ready; choose a user", 40000, sbuf)
+    }
+
+    machine wait_user_markers(serial_path: @[u8], sbuf: @mutable |qmp|::SerialBuf) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        blocks? wait_marker_checked(serial_path, "Cathedral desktop: picker stopped; loading user launcher", 60000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral matrix: shared parent interaction ready", 60000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral matrix: shared parent storage ready", 60000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral matrix: configured from realm paths", 60000, sbuf)
+            && blocks? wait_marker_checked(serial_path, "Cathedral desktop: user matrix furnished", 60000, sbuf)
+    }
+
+    machine run_interactive(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_path: @[u8],
+        out_dir: @[u8],
+        font_path: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        mutable ppm_p: |qmp|::SmallBuf;
+        mutable before_p: |qmp|::SmallBuf;
+        mutable png_p: |qmp|::SmallBuf;
+        let ok_p: bool = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_p)
+            && |qs|::join_suite_path(out_dir, "before.ppm", @mutable before_p)
+            && |qs|::join_suite_path(out_dir, "display.png", @mutable png_p);
+        transition ok_p {
+            true -> {
+                let ppm_s: @[u8] = @ppm_p.bytes[0..|qmp|::clamp_u64(ppm_p.len, 1024)];
+                let before_s: @[u8] = @before_p.bytes[0..|qmp|::clamp_u64(before_p.len, 1024)];
+                let png_s: @[u8] = @png_p.bytes[0..|qmp|::clamp_u64(png_p.len, 1024)];
+                let ok_steps: bool = blocks? phase_picker_and_launcher(flow, qb, serial_path, ppm_s, font_path, sbuf)
+                    && blocks? phase_colors_cursor_and_save(flow, qb, serial_path, ppm_s, before_s, font_path, png_s);
+                match ok_steps {
+                    true -> blocks? check_final_serial(serial_path, out_dir, sbuf),
+                    false -> false
+                }
+            },
+            false -> |qps|::fail_msg("omega-desktop output path too long")
+        }
+    }
+
+    machine phase_picker_and_launcher(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_path: @[u8],
+        ppm_s: @[u8],
+        font_path: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        mutable q_new: |qry|::QueryList;
+        |qry|::query_init(@mutable q_new);
+        let ok_q1: bool = |qry|::query_push_op(@mutable q_new, "text:464,412,ffffff,NEW USER");
+        mutable q_u1: |qry|::QueryList;
+        |qry|::query_init(@mutable q_u1);
+        let ok_q2: bool = |qry|::query_push_op(@mutable q_u1, "text:400,412,ffffff,USER 1");
+        mutable q_tile: |qry|::QueryList;
+        |qry|::query_init(@mutable q_tile);
+        let ok_q3: bool = |qry|::query_push_op(@mutable q_tile, "px:74,698,202d43")
+            && |qry|::query_push_op(@mutable q_tile, "px:4,4,101827");
+        ok_q1 && ok_q2 && ok_q3
+            && blocks? qmp_abs_point(flow, qb, 8, 8)
+            && blocks? expect_query(flow, qb, serial_path, ppm_s, font_path, "-", @q_new, "the picker did not show the NEW USER tile", 30000)
+            && blocks? qmp_abs_click(flow, qb, 512, 384)
+            && blocks? qmp_abs_point(flow, qb, 8, 8)
+            && blocks? expect_query(flow, qb, serial_path, ppm_s, font_path, "-", @q_u1, "the picker did not show the USER 1 tile", 30000)
+            && blocks? qmp_abs_click(flow, qb, 436, 384)
+            && blocks? wait_user_markers(serial_path, sbuf)
+            && blocks? expect_query(flow, qb, serial_path, ppm_s, font_path, "-", @q_tile, "the launcher did not paint its Colors tile", 30000)
+    }
+
+    machine wait_scene_settle(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        ppm_s: @[u8],
+        before_s: @[u8]
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        transition blocks? copy_file_stream(ppm_s, before_s) {
+            true -> {
+                let started: |time|::Instant = |time|::instant_now();
+                blocks? poll(flow, qb, ppm_s, before_s, started)
+            },
+            false -> |qps|::fail_msg("failed to copy before.ppm")
+        }
+
+        machine poll(
+            flow: @|net|::ConnectedFlow,
+            qb: @mutable |qs|::QmpConnBuf,
+            ppm_s: @[u8],
+            before_s: @[u8],
+            started: |time|::Instant
+        ) -> bool
+        blocks?
+        reaches |proc_auth|::StandardOutput
+            + |proc_auth|::StandardError
+            + |fs_auth|::FilesystemContentRead
+            + |fs_auth|::FilesystemContentWrite
+            + |fs_auth|::FilesystemMetadataMutation
+            + |fs_auth|::FilesystemNamespaceMutation
+            + |net_auth|::NetworkSend
+            + |net_auth|::NetworkReceive
+            + |time_host|::TimeHost
+        terminates? {
+            blocks? |time_host|::TimeHost::sleep(300);
+            transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+                true -> match blocks? |qry|::diff_ppm_quiet(before_s, ppm_s, "equal", "-") == 0 {
+                    true -> true,
+                    false -> {
+                        let ok_cp: bool = blocks? copy_file_stream(ppm_s, before_s);
+                        let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                        transition ok_cp && elapsed <= 10000 {
+                            true -> blocks? poll(flow, qb, ppm_s, before_s, started),
+                            false -> |qps|::fail_msg("the scene never settled after the launch")
+                        }
+                    }
+                },
+                false -> |qps|::fail_msg("omega-desktop settle screendump failed")
+            }
+        }
+    }
+
+    machine wait_cursor_move(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        ppm_s: @[u8],
+        before_s: @[u8]
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        transition blocks? qmp_abs_point(flow, qb, 600, 400) {
+            true -> {
+                let started: |time|::Instant = |time|::instant_now();
+                blocks? poll(flow, qb, ppm_s, before_s, started)
+            },
+            false -> |qps|::fail_msg("cursor move command failed")
+        }
+
+        machine poll(
+            flow: @|net|::ConnectedFlow,
+            qb: @mutable |qs|::QmpConnBuf,
+            ppm_s: @[u8],
+            before_s: @[u8],
+            started: |time|::Instant
+        ) -> bool
+        blocks?
+        reaches |proc_auth|::StandardOutput
+            + |proc_auth|::StandardError
+            + |fs_auth|::FilesystemContentRead
+            + |fs_auth|::FilesystemContentWrite
+            + |fs_auth|::FilesystemMetadataMutation
+            + |fs_auth|::FilesystemNamespaceMutation
+            + |net_auth|::NetworkSend
+            + |net_auth|::NetworkReceive
+            + |time_host|::TimeHost
+        terminates? {
+            blocks? |time_host|::TimeHost::sleep(200);
+            transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+                true -> match blocks? |qry|::diff_ppm_quiet(before_s, ppm_s, "600,400,12,16", "96,720,12,16") == 0 {
+                    true -> true,
+                    false -> {
+                        let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                        transition elapsed <= 10000 {
+                            true -> blocks? poll(flow, qb, ppm_s, before_s, started),
+                            false -> |qps|::fail_msg("cursor did not follow the pointer")
+                        }
+                    }
+                },
+                false -> |qps|::fail_msg("omega-desktop cursor screendump failed")
+            }
+        }
+    }
+
+    machine phase_colors_cursor_and_save(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_path: @[u8],
+        ppm_s: @[u8],
+        before_s: @[u8],
+        font_path: @[u8],
+        png_s: @[u8]
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        mutable q_init: |qry|::QueryList;
+        mutable q_saved: |qry|::QueryList;
+        let ok_q: bool = build_painted_query(false, @mutable q_init)
+            && build_painted_query(true, @mutable q_saved);
+        ok_q
+            && blocks? qmp_abs_click(flow, qb, 96, 720)
+            && blocks? expect_query(flow, qb, serial_path, ppm_s, font_path, "-", @q_init, "Colors not launched and painted through the user matrix", 40000)
+            && blocks? wait_scene_settle(flow, qb, ppm_s, before_s)
+            && blocks? wait_cursor_move(flow, qb, ppm_s, before_s)
+            && blocks? qmp_abs_click(flow, qb, 158, 208)
+            && blocks? |qps|::tap_key(flow, qb, "ret", 100)
+            && blocks? expect_query(flow, qb, serial_path, ppm_s, font_path, png_s, @q_saved, "Colors did not save through the user matrix", 20000)
+    }
+
+    machine check_final_serial(
+        serial_path: @[u8],
+        out_dir: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let n: u64 = blocks? |qps|::read_serial_stripped(serial_path, sbuf, false);
+        let cl: u64 = |qmp|::clamp_u64(n, |qmp|::SERIAL_CAP);
+        let txt: @[u8] = @sbuf.bytes[0..cl];
+        let bad: bool = |qmp|::contains(txt, "user panic:")
+            || |qmp|::contains(txt, "initial program stopped")
+            || blocks? |qry|::cmd_check_failed_children(serial_path) != 0;
+        transition bad {
+            true -> |qps|::fail_msg("a program failed after admission"),
+            false -> {
+                |console|::Console::write("PASS: Omega stock matrix as the F5 root and user template: a new user entered through the picker, the user matrix configured itself, and its launcher launched Colors, which paints and saves through both; logs: ");
+                |console|::Console::write_line(out_dir);
+                true
+            }
+        }
+    }
+}
+
+public machine omega_desktop_self_test() -> bool
+reaches none {
+    mutable q1: |qry|::QueryList;
+    mutable q2: |qry|::QueryList;
+    build_painted_query(false, @mutable q1) && build_painted_query(true, @mutable q2)
+}

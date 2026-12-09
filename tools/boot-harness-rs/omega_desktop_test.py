@@ -3,216 +3,32 @@ the root and as the user template, and check the login, the user matrix's
 own configuration, and its display, input, children, presentation and
 storage paths through the real display, input and storage services.
 
-The composition is the stock desktop's with the root matrix launch and the
-user template, object three of the stock realm, both replaced by the Omega
-program; the supervisor is the ordinary `shell` build, so every word of F5's
-login and user entry reaches the Omega root unchanged. The proof reads the
-supervisor's and the services' startup lines, sees the picker offer a new
-user, creates one and enters it, sees the root admit the user's copy of the
-template nested over its realm and that matrix configure itself from the
-realm's saved record, sees its launcher paint its tiles along the bottom,
-clicks the Colors tile so the launcher launches Colors into the workspace,
-sees Colors paint its view, its indicator and its checker image through both
-matrices, moves the pointer over QMP and watches the compositor's cursor
-follow it, then clicks Colors for focus and presses Enter, which saves a
-record through both storage relays and repaints the view in the saved
-colour."""
+The interactive QMP verification driver lives in native pure Omega at
+`tools/boot-harness-rs/qemu-runner/qmp_omega_desktop.omg`
+(`--run-omega-desktop-test`). This module retains the CLI entry point and
+thin shared helpers (`compose`, `failed_children`, `harness`, `ROOT`) imported
+by sibling `omega_*_test.py` suites.
+"""
 import argparse
 from datetime import datetime, timezone
-import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import time
 
 import capture
 import database_image
 import disk_image
 import run as harness
-# Shared with the ordinary launcher; fixtures still import this established name.
-compose = harness.compose_omega_desktop
 
+# Shared with the ordinary launcher; fixtures still import these established names.
+compose = harness.compose_omega_desktop
 ROOT = harness.REPO
-MARKERS = (
-    'Cathedral desktop: shared root control ready',
-    'Cathedral matrix: shared display connection ready',
-    'Cathedral input: shared source authority checked',
-    'Cathedral input: shared source connection ready',
-    'Cathedral desktop: shared input control ready',
-    'Cathedral desktop: bootstrap accepted',
-    'Cathedral desktop: interactive startup ready',
-    'Cathedral: object storage ready',
-    'Cathedral matrix: shared storage connection ready',
-    'Cathedral desktop: storage startup accepted',
-    'Cathedral desktop: ready; choose a user',
-)
-# The user matrix's own lines once the picker's choice admitted it.
-USER_MARKERS = (
-    'Cathedral desktop: picker stopped; loading user launcher',
-    'Cathedral matrix: shared parent interaction ready',
-    'Cathedral matrix: shared parent storage ready',
-    'Cathedral matrix: configured from realm paths',
-    'Cathedral desktop: user matrix furnished',
-)
-# The stock configuration: an 8 px margin, an 80 px launcher bar and an 8 px
-# gap, so the workspace starts at (8, 8) and the bar's tiles sit 16 px below
-# its top edge, 56 px apart.
-MARGIN, BAR, GAP = 8, 80, 8
-APP = (MARGIN, MARGIN)
-# Colors fills the workspace: its indicator sits at (30, 40) 40x18 and its
-# checker image at (180, 110) 32x32 inside its view.
-INITIAL, SAVED = '315ca8', 'd18b35'
-HEALTHY = 'e5e7eb'
-CHECKER = ('ffcc44', '7755dd')
-BACKDROP = '101827'
-TILE_CARD = '202d43'
 
 
 def failed_children(text):
     """Unexpected child exits or a matrix's own failure during cleanup."""
     return capture.check_failed_children(text)
-
-
-def check(stream, output, serial):
-    def serial_text():
-        return (output / 'serial.log').read_text(encoding='utf-8', errors='replace')
-
-    def wait_for(marker, seconds):
-        deadline = time.monotonic() + seconds
-        while marker not in serial_text():
-            if time.monotonic() > deadline:
-                raise RuntimeError(f'missing {marker!r}; logs: {output}')
-            failures = failed_children(serial_text())
-            if failures or 'user panic:' in serial_text():
-                raise RuntimeError(f'a program failed while waiting for {marker!r}: {failures}; logs: {output}')
-            time.sleep(0.2)
-
-    for marker in MARKERS:
-        wait_for(marker, 40)
-    if 'Cathedral input: absolute pointer ready' not in serial_text():
-        raise RuntimeError(f'the input service did not offer an absolute pointer; logs: {output}')
-
-    width, height = 1024, 768
-    ppm = output / 'display.ppm'
-
-    def screendump(dest=ppm):
-        capture.command(stream, 'screendump', {'filename': str(dest)})
-
-    def expect(description, seconds, ops, *, out_png=None):
-        deadline = time.monotonic() + seconds
-        while True:
-            screendump()
-            if capture.check_ppm(ppm, ops, out_png=out_png):
-                return
-            if time.monotonic() > deadline:
-                raise RuntimeError(f'{description}; logs: {output}')
-            failures = failed_children(serial_text())
-            if failures:
-                raise RuntimeError(f'a program failed during {description!r}: {failures}; logs: {output}')
-            time.sleep(0.2)
-
-    def point(x, y):
-        capture.command(stream, 'input-send-event', {'events': [
-            {'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
-            {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (height - 1))}}]})
-
-    def click(x, y):
-        point(x, y)
-        time.sleep(0.1)
-        for down in (True, False):
-            capture.command(stream, 'input-send-event', {'events': [
-                {'type': 'btn', 'data': {'button': 'left', 'down': down}}]})
-            time.sleep(0.1)
-
-    # The picker centres one 128 px tile per user, 152 px apart, and labels
-    # each 76 px below its top edge; a fresh store offers only a new user.
-    def user_tile(index, count):
-        return ((width - (count * 152 - 24)) // 2 + index * 152, (height - 96) // 2)
-
-    def tile_label(index, count, text):
-        left, top = user_tile(index, count)
-        start = left + (128 - len(text) * 12) // 2
-        point(8, 8)
-        expect(f'the picker did not show the {text} tile', 30, [f'text:{start},{top + 76},ffffff,{text}'])
-
-    def click_user_tile(index, count):
-        x, y = user_tile(index, count)
-        click(x + 64, y + 48)
-
-    tile_label(0, 1, 'NEW USER')
-    click_user_tile(0, 1)
-    tile_label(0, 2, 'USER 1')
-    click_user_tile(0, 2)
-    # The picker's choice admits the user's matrix, the Omega program over the
-    # user's realm; the shell retires the picker, routes CONFIGURE to it and
-    # the matrix configures its workspace from the realm's saved record.
-    for marker in USER_MARKERS:
-        wait_for(marker, 60)
-
-    # The launcher stands as the bottom bar and lists the user's realm: the
-    # Colors tile is the second card, 56 px after the Notes tile.
-    bar_top = height - MARGIN - BAR
-    tile = (MARGIN + 8 + 56 + 2, bar_top + 16 + 2)
-    expect('the launcher did not paint its Colors tile', 30,
-           [f'px:{tile[0]},{tile[1]},{TILE_CARD}', f'px:4,4,{BACKDROP}'])
-
-    def painted(colour):
-        return [
-            f'px:{APP[0] + 5},{APP[1] + 10},{colour}',
-            f'px:{width - MARGIN - 5},{height - MARGIN - BAR - GAP - 5},{colour}',
-            f'px:{APP[0] + 35},{APP[1] + 45},{HEALTHY}',
-            f'px:{APP[0] + 184},{APP[1] + 114},{CHECKER[0]}',
-            f'px:{APP[0] + 192},{APP[1] + 114},{CHECKER[1]}',
-            f'px:4,4,{BACKDROP}',
-            f'px:{width // 2},{height - MARGIN - BAR - 4},{BACKDROP}',
-        ]
-
-    # Clicking the tile makes the launcher launch Colors through the user's
-    # matrix into the workspace; Colors then reads its realm, creates its
-    # record, and paints its view, a healthy indicator and the checker image.
-    click(MARGIN + 8 + 56 + 24, bar_top + 16 + 24)
-    expect('Colors not launched and painted through the user matrix', 40, painted(INITIAL))
-    # Colors finishes its first scene a moment after its view fills; the
-    # cursor check needs a frame nothing else is still drawing into.
-    before_ppm = output / 'before.ppm'
-    shutil.copyfile(ppm, before_ppm)
-    deadline = time.monotonic() + 10
-    while True:
-        time.sleep(0.3)
-        screendump()
-        if capture.diff_ppm_equal(before_ppm, ppm):
-            break
-        shutil.copyfile(ppm, before_ppm)
-        if time.monotonic() > deadline:
-            raise RuntimeError(f'the scene never settled after the launch; logs: {output}')
-    target = (600, 400)
-    origin = (MARGIN + 8 + 56 + 24, bar_top + 16 + 24)
-    point(*target)
-    deadline = time.monotonic() + 10
-    while True:
-        time.sleep(0.2)
-        screendump()
-        ok, near, far = capture.diff_ppm_cursor(before_ppm, ppm, (target[0], target[1], 12, 16), (origin[0], origin[1], 12, 16))
-        if ok:
-            break
-        if time.monotonic() > deadline:
-            raise RuntimeError(f'cursor did not follow the pointer: {near} near, {far} far; logs: {output}')
-    # Click inside Colors for focus, then Enter saves the toggled record
-    # through both storage relays and repaints the view in the saved colour.
-    click(APP[0] + 150, APP[1] + 200)
-    for down in (True, False):
-        capture.command(stream, 'input-send-event', {'events': [
-            {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': 'ret'}}}]})
-        time.sleep(0.1)
-    expect('Colors did not save through the user matrix', 20, painted(SAVED), out_png=output / 'display.png')
-    text = serial_text()
-    failures = failed_children(text)
-    if 'user panic:' in text or 'initial program stopped' in text or failures:
-        raise RuntimeError(f'a program failed after admission: {failures}; logs: {output}')
-    print(f'PASS: Omega stock matrix as the F5 root and user template: a new user entered through the picker, '
-          f'the user matrix configured itself, and its launcher launched Colors, which paints and saves through both; logs: {output}')
 
 
 def main():
@@ -239,8 +55,8 @@ def main():
     command += harness.firmware_args(qemu, output)
     command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
     command += disk_image.arguments(data)
-    flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
-    capture.run(command, output, 200, flags, ready_marker='Cathedral desktop: interactive startup ready', verify=check)
+    font_hex = (ROOT / 'source/platform/libraries/bitmap-font/font.hex').resolve()
+    harness._run_qemu_helper('--run-omega-desktop-test', output.resolve(), 200_000, font_hex, '--', *command)
 
 
 if __name__ == '__main__':
