@@ -16,7 +16,7 @@ This is made possible by the underlying filesystem database, which allows for ne
 
 Cathedral supports update-in-place, removing the need for the vast majority of "restart to update" prompts that plague legacy operating systems.
 
-**Pre-alpha.** Cathedral's Omega kernel has booted under controlled QEMU/OVMF, left firmware, retained its memory roots and installed a 33-entry exception/timer table. Ordinary code observed eight advancing timer wakes; a separate stopped run checked eight interrupt returns, CPU state and retained guards. The [boot frontier](source/kernel/boot/uefi/README.md) and [qualification](wiki/boot/omega_uefi_qualification.md) record the exact image and conditions. The final build from reviewed Git dependencies reproduced the qualified image and passed both fresh boot checks. Persistent kernel address-space activation, scheduling, a desktop and real-hardware support remain unfinished. The executable Rust lab is a separate implementation.
+**Pre-alpha.** Cathedral now builds and boots end-to-end in pure Omega under QEMU/OVMF with zero Rust OS code remaining. The Omega UEFI x86-64 kernel (`source/kernel/boot/uefi/`) leaves firmware, activates persistent W^X kernel page tables, installs its 38-vector interrupt/exception/syscall table, loads multi-task `CATHBND1` v2 bundles, and serves the full 93-syscall multi-task kernel ABI to pure-Omega userspace (display, input, and CoW database storage services, stock and independent Matrices, desktop shell, and installed applications). See [the boot frontier](source/kernel/boot/uefi/README.md), [qualification](wiki/boot/omega_uefi_qualification.md), and [TASKS_RUST.md](TASKS_RUST.md) for current verification results. Real-hardware support and ARM64 bring-up remain ongoing.
 
 The [Omega UI component source](source/distribution/libraries/omega-ui/README.md)
 and standalone [Omega UI demo](source/distribution/applications/omega-ui/process/view.omg) are included
@@ -82,19 +82,13 @@ One technique here shares ground with [Theseus](https://www.theseus-os.com/): a 
 
 ### Repository layout &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
 
-To boot the Omega kernel, select **Cathedral (Omega): Build & Boot in QEMU**
-in VS Code's Run and Debug menu and press **F5**. This opens QEMU and reports
-kernel bring-up progress in the editor terminal; it is not yet a desktop.
-See the [Omega launch setup](tools/boot-harness/README.md#f5-in-vs-code) for
-compiler, Python and firmware prerequisites.
-
-The [Rust lab](source-rs/README.md) mirrors the Omega ownership layers under
-`source-rs/` for executable OS bring-up experiments. Press **F5**, or run
-`python tools/boot-harness-rs/run.py --release --window`, to open the desktop and
-choose programs. `python tools/boot-harness-rs/run.py --smoke` runs the separate
-kernel proof suite. [TASKS_RUST.md](TASKS_RUST.md) records current context and next
-work for that implementation. Its hardware operations are
-explicitly unsafe; it does not carry the Omega implementation's proof guarantees.
+Press **F5** (or run `python3 tools/boot-harness-rs/run.py --release --window`)
+to build and boot the pure-Omega UEFI kernel and desktop in QEMU/OVMF. Run
+`python3 tools/boot-harness-rs/run.py --smoke` for the standalone Ring-3 smoke
+boot or `--matrix-desktop-test --release` for the full nested desktop and
+persistence suite. See the [Omega launch setup](tools/boot-harness/README.md#f5-in-vs-code)
+for compiler, Python and firmware prerequisites, and [TASKS_RUST.md](TASKS_RUST.md)
+for active OS verification and handoff notes.
 
 ```text
 wiki/          specifications, design, architecture, explainers, proposals, drafts
@@ -102,16 +96,14 @@ source/
   contracts/   the frozen ABI
   kernel/      boot, core mechanisms and CPU architecture
   platform/    shared services, device drivers and libraries
-  distribution/ Cathedral's built-in distro: composition and future desktop
+  distribution/ Cathedral's built-in distro: composition, matrices, shell and apps
 tools/         host-side tooling that never ships
-source-rs/     Rust bring-up lab, mirroring source/ layers as code lands
 ```
 
-Both source trees have one `distribution/`, whose boot profile is consumed by
-the corresponding harness. Its future shell, settings and applications build on
-the shared platform; kernel and platform never import distribution code. A fork
-can replace that directory. `foundation/` and unimplemented desktop/services
-directories appear with their first real code. See the
+The single `source/distribution/` directory owns the shipping boot profile
+(`source/distribution/profile.json`), matrices, shell, settings, and
+applications on top of the shared platform; kernel and platform never import
+distribution code, so a fork can replace that directory. See the
 [layout](wiki/architecture/repository_layout.md), [TCB](wiki/architecture/tcb.md)
 and [ADR 0002](wiki/decisions/0002-kernel-platform-distribution.md).
 The [discoverability guide](wiki/architecture/discoverability.md) maps executable

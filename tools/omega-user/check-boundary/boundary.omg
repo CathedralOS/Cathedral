@@ -749,6 +749,15 @@ machine parse_rust_const_line(line: @[u8], tbl: @mutable ConstTable) -> bool rea
     machine try_at(s: @[u8], pos: u64, tbl: @mutable ConstTable) -> bool
     requires pos < s.length
     terminates? {
+        let p_omg: LitRes = consume_lit(s, pos, "public const ");
+        transition p_omg.ok {
+            true -> parse_body(s, pos, p_omg.next, tbl),
+            false -> try_rs(s, pos, tbl)
+        }
+    }
+    machine try_rs(s: @[u8], pos: u64, tbl: @mutable ConstTable) -> bool
+    requires pos < s.length
+    terminates? {
         let p0: LitRes = consume_lit(s, pos, "pub const ");
         transition p0.ok {
             true -> parse_body(s, pos, p0.next, tbl),
@@ -778,8 +787,17 @@ machine parse_rust_const_line(line: @[u8], tbl: @mutable ConstTable) -> bool rea
     terminates? {
         let nr: NumRes = parse_u64_at(s, vpos);
         transition nr.ok && nr.next < s.length {
-            true -> check_semi(s, pos, ns, ne, nr.value, nr.next, tbl),
+            true -> skip_u64(s, pos, ns, ne, nr.value, nr.next, tbl),
             false -> scan(s, pos + 1, tbl)
+        }
+    }
+    machine skip_u64(s: @[u8], pos: u64, ns: u64, ne: u64, val: u64, after_num: u64, tbl: @mutable ConstTable) -> bool
+    requires pos < s.length && ns <= ne && ne <= s.length && after_num < s.length
+    terminates? {
+        let suf: LitRes = consume_lit(s, after_num, "u64");
+        transition suf.ok && suf.next < s.length {
+            true -> check_semi(s, pos, ns, ne, val, suf.next, tbl),
+            false -> check_semi(s, pos, ns, ne, val, after_num, tbl)
         }
     }
     machine check_semi(s: @[u8], pos: u64, ns: u64, ne: u64, val: u64, semi: u64, tbl: @mutable ConstTable) -> bool
@@ -1559,7 +1577,7 @@ terminates? {
         mutable tbl: ConstTable;
         tbl.count = 0;
 
-        let p_ok: bool = join_rel(@mutable pb, root, "source-rs/kernel/contracts/user.rs");
+        let p_ok: bool = join_rel(@mutable pb, root, "source/kernel/contracts/user.omg");
         let plen: u64 = clamp_u64(pb.len, PATH_CAP);
         let loaded: bool = match p_ok {
             true -> blocks? load_kernel_consts(@pb.bytes[0..plen], @mutable tbl, @mutable sb),

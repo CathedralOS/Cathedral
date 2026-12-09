@@ -75,7 +75,7 @@ def run(args):
         (output / f'host-{boot}.txt').write_text(out, encoding='utf-8')
         print(out, end='')
     sources = [profile, Path(__file__), HERE / 'volume_test.py', HERE / 'database_image.py', HERE / 'volume_cli.py',
-               ROOT / 'source-rs/Cargo.toml', ROOT / 'source-rs/Cargo.lock',
+               ROOT / 'source/kernel/boot/uefi/build.omg',
                * (ROOT / 'tools/volume-cli').glob('*.omg'),
                * (ROOT / 'source/distribution/lab/objects').rglob('*.omg'),
                * (ROOT / 'source/platform/drivers/ata-pio').rglob('*.omg'),
@@ -86,7 +86,7 @@ def run(args):
                * (ROOT / 'source/platform/services/storage').rglob('*.omg')]
     context = {'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                'release': args.release, 'retention': args.retention,
-               'rustc': subprocess.check_output(['rustc', '--version'], cwd=ROOT / 'source-rs', text=True).strip(),
+               'omega': subprocess.check_output([harness.elf_trim._find_compiler(), '--version'], cwd=ROOT, text=True).strip(),
                'qemu': subprocess.check_output([qemu, '--version'], text=True).splitlines()[0],
                'efi_sha256': hashlib.sha256((output / 'esp/EFI/BOOT/BOOTX64.EFI').read_bytes()).hexdigest(), 'checks': ['private root isolation', 'real content publication', 'stale revision refusal',
                'oversized request refusal', 'attachment size validation', 'retained capacity refusal',

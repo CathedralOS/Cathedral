@@ -168,15 +168,44 @@ terminates? {
 
     machine match_decl(line: @[u8]) -> LimitResult
     terminates? {
-        let prefix: @[u8] = "pub const MAX_IMAGE_PAGES: usize = ";
-        // prefix length is 35, plus at least 1 digit + `;` => >= 37
-        transition line.length >= 37 {
-            true -> chk_prefix(line, prefix),
-            false -> (LimitResult { ok: false, limit: 0 })
+        let omg_prefix: @[u8] = "public const MAX_IMAGE_PAGES: u64 = ";
+        let rs_prefix: @[u8] = "pub const MAX_IMAGE_PAGES: usize = ";
+        transition {
+            line.length >= 38 -> try_omg(line, omg_prefix, rs_prefix),
+            line.length >= 37 -> chk_rs_prefix(line, rs_prefix),
+            _ -> (LimitResult { ok: false, limit: 0 })
         }
     }
 
-    machine chk_prefix(line: @[u8], prefix: @[u8]) -> LimitResult
+    machine try_omg(line: @[u8], omg_prefix: @[u8], rs_prefix: @[u8]) -> LimitResult
+    requires line.length >= 38 && omg_prefix.length == 36 && rs_prefix.length == 35
+    terminates? {
+        let last: u64 = line.length - 1;
+        transition slice_eq(@line[0..36], omg_prefix) && line[last] == 59 {
+            true -> parse_omg_num(@line[36..last]),
+            false -> chk_rs_prefix(line, rs_prefix)
+        }
+    }
+
+    machine parse_omg_num(s: @[u8]) -> LimitResult
+    terminates? {
+        transition s.length >= 4 {
+            true -> check_u64_suffix(s),
+            false -> parse_digits(s, 0, 0, false)
+        }
+    }
+
+    machine check_u64_suffix(s: @[u8]) -> LimitResult
+    requires s.length >= 4
+    terminates? {
+        let n: u64 = s.length;
+        transition s[n - 3] == 117 && s[n - 2] == 54 && s[n - 1] == 52 {
+            true -> parse_digits(@s[0..(n - 3)], 0, 0, false),
+            false -> parse_digits(s, 0, 0, false)
+        }
+    }
+
+    machine chk_rs_prefix(line: @[u8], prefix: @[u8]) -> LimitResult
     requires line.length >= 37 && prefix.length == 35
     terminates? {
         let last: u64 = line.length - 1;

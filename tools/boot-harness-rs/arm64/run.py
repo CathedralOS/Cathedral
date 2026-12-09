@@ -26,7 +26,7 @@ def check_elf_limits(source):
             '--run-directories-readonly', f'{ROOT}::/',
             '--run-directories-readonly', f'{target.parent}::/elf',
             str(ROOT / 'tools/boot-harness-rs/elf-limits/build.omg'), '--',
-            '--geometry', '/source-rs/kernel/core/user_tasks/address_space/address_space.rs',
+            '--geometry', '/source/kernel/core/user_tasks/elf.omg',
             f'/elf/{target.name}',
         ],
         cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -51,14 +51,9 @@ def main():
                         'C:/Program Files/qemu/qemu-system-aarch64.exe')
     parser.add_argument('--firmware', type=Path)
     args = parser.parse_args()
-    source = ROOT / 'source-rs'
     out = ROOT / 'build/arm64'
     boot = out / 'esp/EFI/BOOT'
     boot.mkdir(parents=True, exist_ok=True)
-    mode = 'release' if args.release else 'debug'
-    profile = ['--release'] if args.release else []
-    env = os.environ.copy()
-    features = f'fault-{args.fault}' if args.fault else 'smoke-test'
     if not args.kernel_only:
         omega_user = ROOT / 'tools/omega-user/build.py'
         shared_elf = subprocess.check_output(
@@ -69,16 +64,9 @@ def main():
             [sys.executable, str(omega_user), '--target', 'linux_arm64',
              str(ROOT / 'source/distribution/lab/portability/native')],
             cwd=ROOT, text=True).strip()
-        env['CATHEDRAL_SHARED_MEMORY_ELF'] = shared_elf
-        env['CATHEDRAL_ARM64_ELF'] = portability_elf
-        check_elf_limits(env['CATHEDRAL_SHARED_MEMORY_ELF'])
-        check_elf_limits(env['CATHEDRAL_ARM64_ELF'])
-        features += ',bundled-user'
-    subprocess.run(['cargo', 'build', '--locked', '-p', 'cathedral-boot-uefi',
-                    '--target', 'aarch64-unknown-uefi', '--features', features, *profile],
-                   cwd=source, env=env, check=True)
-    shutil.copy2(source / 'target/aarch64-unknown-uefi' / mode / 'cathedral-boot-uefi.efi',
-                 boot / 'BOOTAA64.EFI')
+        check_elf_limits(shared_elf)
+        check_elf_limits(portability_elf)
+    raise SystemExit('The Rust ARM64 kernel in source-rs/ has been retired; ARM64 UEFI boot awaits Omega uefi_arm64 kernel target support.')
     if args.build_only:
         return
     firmware_pairs = []

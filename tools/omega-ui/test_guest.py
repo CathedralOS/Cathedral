@@ -97,7 +97,7 @@ def main():
     output = harness.BUILD / 'omega-ui' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
     profile = output / 'omega-ui-desktop.json'
-    composition = json.loads((ROOT / 'source-rs/distribution/profile.json').read_text())
+    composition = json.loads((ROOT / 'source/distribution/profile.json').read_text())
     for program in composition['startup']['realm_programs']:
         if program.get('package') == 'cathedral-omega-ui-demo':
             program['entry'] = 'distribution/applications/omega-ui/native-trace/main.omg'
@@ -107,7 +107,7 @@ def main():
     shutil.copytree(harness.BUILD / f'{profile.stem}-interactive/esp', output / 'esp')
     disk = output / 'guest.raw'
     database_image.prepare(disk, harness.seeded_programs(profile, True),
-                           ROOT / 'source-rs/distribution/migrations/readable-labels.txt',
+                           ROOT / 'source/distribution/migrations/readable-labels.txt',
                            app_close=True, realm_programs=harness.realm_programs(profile, True))
     qemu = harness.find_qemu()
     command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']

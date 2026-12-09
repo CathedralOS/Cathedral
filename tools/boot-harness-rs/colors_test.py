@@ -111,7 +111,7 @@ def run(args):
     output = harness.BUILD / 'colors' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
     profile = output / 'colors-check.json'
-    shutil.copyfile(root / 'source-rs/distribution/profile.json', profile)
+    shutil.copyfile(root / 'source/distribution/profile.json', profile)
     build = [sys.executable, str(Path(__file__).with_name('run.py')), '--release', '--build-only']
     esp = harness.BUILD / 'colors-check-interactive/esp'
     if args.recovery:
@@ -132,7 +132,7 @@ def run(args):
     path = output / 'guest.raw'
     shutil.copyfile(args.image, path)
     database_image.prepare(path, harness.seeded_programs(profile, True),
-                           root / 'source-rs/distribution/migrations/readable-labels.txt', app_close=True,
+                           root / 'source/distribution/migrations/readable-labels.txt', app_close=True,
                            realm_programs=harness.realm_programs(profile, True))
     qemu = harness.find_qemu()
     command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']

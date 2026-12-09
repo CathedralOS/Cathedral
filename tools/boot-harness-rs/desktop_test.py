@@ -472,7 +472,7 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
     # Selected composition, with a separate build output so a regression
     # run does not replace the ESP of an already-running interactive guest.
     profile = output / f'desktop-check-{output.name}.json'
-    composition = json.loads((source_profile or ROOT / 'source-rs/distribution/profile.json').read_text())
+    composition = json.loads((source_profile or ROOT / 'source/distribution/profile.json').read_text())
     if control_failure:
         import control_failure_test
         control_failure_test.configure(composition)
@@ -577,7 +577,7 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
             changed.append((parent, file))
         assert replacements == 1
         programs = changed
-    migration = ROOT / 'source-rs/distribution/migrations/readable-labels.txt'
+    migration = ROOT / 'source/distribution/migrations/readable-labels.txt'
     database_image.prepare(path, programs, migration, app_close=True, realm_programs=harness.realm_programs(profile, True))
     qemu = harness.find_qemu()
     command = [qemu, '-machine', 'q35,vmport=off' if relative_pointer else 'q35', '-cpu', 'qemu64', '-accel', accel, '-smp', '1', '-m', '128']

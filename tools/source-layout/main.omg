@@ -460,8 +460,21 @@ reaches |process_auth|::StandardError
       + |authority|::FilesystemMetadataMutation
       + |authority|::FilesystemMetadataQuery
       + |authority|::FilesystemNamespaceMutation {
-    blocks? check_one_profile(root, "source", file_buf)
-        && blocks? check_one_profile(root, "source-rs", file_buf)
+    let ok_src: bool = blocks? check_one_profile(root, "source", file_buf);
+    match ok_src {
+        true -> blocks? check_optional_rs(root, file_buf),
+        _ -> false
+    }
+    machine check_optional_rs(root: @[u8], file_buf: @mutable [u8; 65536]) -> bool
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        mutable rs_prof: |bytes|::PathBuf;
+        let ok_p: bool = |bytes|::path_join3(root, "source-rs", "distribution/profile.json", @mutable rs_prof);
+        transition ok_p && rs_prof.len <= |bytes|::MAX_PATH_BYTES && blocks? path_is_file(@rs_prof.buf[0..rs_prof.len]) {
+            true -> blocks? check_one_profile(root, "source-rs", file_buf),
+            _ -> true
+        }
+    }
 }
 
 // --- Part 2: check_omega ---
@@ -1424,8 +1437,45 @@ reaches |process_auth|::StandardError
         let ok_j: bool = |bytes|::path_join3(root, "source-rs", "Cargo.toml", @mutable ws_path);
         mutable ws_buf: [u8; 16384];
         match ok_j && ws_path.len <= |bytes|::MAX_PATH_BYTES {
-            true -> blocks? read_ws(root, @ws_path.buf[0..ws_path.len], @mutable ws_buf, file_buf),
+            true -> blocks? check_ws_exists(root, @ws_path.buf[0..ws_path.len], @mutable ws_buf, file_buf),
             _ -> fail_msg("Failed to build source-rs/Cargo.toml path")
+        }
+    }
+
+    machine check_ws_exists(root: @[u8], ws_path: @[u8], ws_buf: @mutable [u8; 16384], file_buf: @mutable [u8; 65536]) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        transition blocks? path_is_file(ws_path) {
+            true -> blocks? read_ws(root, ws_path, ws_buf, file_buf),
+            _ -> blocks? check_pure_omega_profiles(root, file_buf)
+        }
+    }
+
+    machine check_pure_omega_profiles(root: @[u8], file_buf: @mutable [u8; 65536]) -> CountRes
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::DirectoryEnumeration + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        mutable tbl: RustPkgTable;
+        tbl.pool_used = 0;
+        tbl.count = 0;
+        mutable prof_path: |bytes|::PathBuf;
+        let ok_j: bool = |bytes|::path_join3(root, "source", "distribution/profile.json", @mutable prof_path);
+        let ok_main: bool = match ok_j && prof_path.len <= |bytes|::MAX_PATH_BYTES {
+            true -> blocks? read_pure_main_profile(root, @prof_path.buf[0..prof_path.len], @tbl, file_buf),
+            _ -> fail_bool("Failed to build source/distribution/profile.json path")
+        };
+        match ok_main {
+            true -> blocks? scan_lab_profiles(root, @tbl, file_buf, 0),
+            _ -> (CountRes { ok: false, count: 0 })
+        }
+    }
+
+    machine read_pure_main_profile(root: @[u8], prof_path: @[u8], tbl: @RustPkgTable, file_buf: @mutable [u8; 65536]) -> bool
+    blocks? terminates?
+    reaches |process_auth|::StandardError + |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite + |authority|::FilesystemMetadataMutation + |authority|::FilesystemMetadataQuery + |authority|::FilesystemNamespaceMutation {
+        let rr: FileReadRes = blocks? read_entire_file(prof_path, @mutable file_buf[..]);
+        transition rr.ok && rr.len <= FILE_BUF_CAP {
+            true -> blocks? check_main_users(root, @file_buf[0..rr.len], tbl),
+            _ -> fail_bool("Failed to read source/distribution/profile.json")
         }
     }
 
@@ -1922,12 +1972,24 @@ reaches |process_auth|::StandardOutput
     machine report_pass(omega_edges: u64, rust_edges: u64) -> i32
     reaches |process_auth|::StandardOutput
     terminates? {
-        |console|::Console::write("PASS: both distribution profiles; ");
-        write_u64_dec(omega_edges);
-        |console|::Console::write(" Omega and ");
-        write_u64_dec(rust_edges);
-        |console|::Console::write_line(" Rust package edges");
-        0
+        transition rust_edges == 0 {
+            true -> report_pure(omega_edges),
+            _ -> report_both(omega_edges, rust_edges)
+        }
+        machine report_pure(omega_edges: u64) -> i32 reaches |process_auth|::StandardOutput terminates? {
+            |console|::Console::write("PASS: pure-Omega distribution profile; ");
+            write_u64_dec(omega_edges);
+            |console|::Console::write_line(" Omega package edges (0 Rust)");
+            0
+        }
+        machine report_both(omega_edges: u64, rust_edges: u64) -> i32 reaches |process_auth|::StandardOutput terminates? {
+            |console|::Console::write("PASS: both distribution profiles; ");
+            write_u64_dec(omega_edges);
+            |console|::Console::write(" Omega and ");
+            write_u64_dec(rust_edges);
+            |console|::Console::write_line(" Rust package edges");
+            0
+        }
     }
 }
 

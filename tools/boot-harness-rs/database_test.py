@@ -54,7 +54,7 @@ def run(args):
         out = volume_cli.verify_guest(snapshot, 4096, volume_test.SIZE, revision)
         (output / f'host-{revision}.txt').write_text(out, encoding='utf-8')
         print(out, end='')
-    sources = [profile, Path(__file__), HERE / 'volume_cli.py', ROOT / 'source-rs/Cargo.toml', ROOT / 'source-rs/Cargo.lock',
+    sources = [profile, Path(__file__), HERE / 'volume_cli.py', ROOT / 'source/kernel/boot/uefi/build.omg',
                * (ROOT / 'tools/volume-cli').glob('*.omg'),
                * (ROOT / 'source/distribution/lab/database').rglob('*.omg'),
                * (ROOT / 'source/platform/drivers/ata-pio').rglob('*.omg'),
@@ -62,7 +62,7 @@ def run(args):
                * (ROOT / 'source/platform/libraries/storage-volume').rglob('*.omg')]
     context = {'revision': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
                'release': args.release,
-               'rustc': subprocess.check_output(['rustc', '--version'], cwd=ROOT / 'source-rs', text=True).strip(),
+               'omega': subprocess.check_output([harness.elf_trim._find_compiler(), '--version'], cwd=ROOT, text=True).strip(),
                'qemu': subprocess.check_output([qemu, '--version'], text=True).splitlines()[0],
                'efi_sha256': hashlib.sha256((output / 'esp/EFI/BOOT/BOOTX64.EFI').read_bytes()).hexdigest(), 'checks': ['heap exhaustion', 'leaked allocation exit', 'fault reclamation',
                'reservation withdrawal', 'guest commit', 'cold guest reopen', 'independent host records', 'neighbour preservation'],

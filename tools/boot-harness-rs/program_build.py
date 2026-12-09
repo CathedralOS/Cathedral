@@ -1,8 +1,8 @@
-"""Build a profile executable with the producer named by its source entry.
+"""Build a profile executable with the standalone Omega user compiler.
 
-The Rust kernel accepts the same ELF contract from either producer. Omega uses
-the standalone runtime compiler; the desktop's legacy component compiler is a
-separate selection. Capture and resource checks remain with the boot harness.
+All shipping userspace executables and probes are standalone Omega `.omg`
+packages built into ELF64 images for the pure-Omega UEFI kernel. Capture and
+resource checks remain with the boot harness.
 """
 import os
 from pathlib import Path
@@ -29,26 +29,19 @@ def omega_source(program):
 
 def image(program, release):
     source = omega_source(program)
-    if source is not None:
-        return ROOT / 'build/omega-user' / source.relative_to(ROOT / 'source') / 'program.elf'
-    return BUILD / 'cargo' / program['target'] / ('release' if release else 'debug') / program['package']
+    if source is None:
+        raise ValueError(f"profile executable must be an Omega .omg package: {program.get('entry')!r}")
+    return ROOT / 'build/omega-user' / source.relative_to(ROOT / 'source') / 'program.elf'
 
 
 def build(program, release, features):
     source = omega_source(program)
-    if source is not None:
-        if features:
-            raise ValueError('Cargo features cannot configure an Omega executable; select its native package')
-        compiler = Path(os.environ.get('OMEGA_USER_BIN') or
-                        ROOT / 'build/omega-user/compiler' / ('omega.exe' if os.name == 'nt' else 'omega'))
-        subprocess.run([sys.executable, str(ROOT / 'tools/omega-user/build.py'), str(source),
-                        '--compiler', str(compiler.resolve())], cwd=ROOT, check=True)
-    else:
-        command = ['cargo', 'build', '--locked', '--package', program['package'],
-                   '--target', program['target'], '--target-dir', str(BUILD / 'cargo')]
-        if features:
-            command += ['--features', ','.join(features)]
-        if release:
-            command.append('--release')
-        subprocess.run(command, cwd=ROOT / 'source-rs', check=True)
+    if source is None:
+        raise ValueError(f"profile executable must be an Omega .omg package: {program.get('entry')!r}")
+    if features:
+        raise ValueError('Cargo features cannot configure an Omega executable; select its native package')
+    compiler = Path(os.environ.get('OMEGA_USER_BIN') or os.environ.get('OMEGA_BIN') or
+                    ROOT / 'build/omega-user/compiler' / ('omega.exe' if os.name == 'nt' else 'omega'))
+    subprocess.run([sys.executable, str(ROOT / 'tools/omega-user/build.py'), str(source),
+                    '--compiler', str(compiler.resolve())], cwd=ROOT, check=True)
     return image(program, release)

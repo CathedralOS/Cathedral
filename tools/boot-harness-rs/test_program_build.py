@@ -34,15 +34,14 @@ class ProgramBuildTests(unittest.TestCase):
                 program_build.image(dict(self.program, entry='../outside/main.omg'), True)
             run.assert_not_called()
 
-    def test_rust_keeps_its_profile_and_features(self):
+    def test_non_omega_entry_is_refused(self):
         program = dict(self.program, entry='distribution/applications/background/main.rs')
         with patch.object(program_build.subprocess, 'run') as run:
-            image = program_build.build(program, False, ['startup-fault'])
-        command = run.call_args.args[0]
-        self.assertEqual(command[:4], ['cargo', 'build', '--locked', '--package'])
-        self.assertEqual(command[-2:], ['--features', 'startup-fault'])
-        self.assertNotIn('--release', command)
-        self.assertEqual(image, program_build.BUILD / 'cargo/x86_64-unknown-none/debug/cathedral-background')
+            with self.assertRaisesRegex(ValueError, 'Omega .omg package'):
+                program_build.image(program, False)
+            with self.assertRaisesRegex(ValueError, 'Omega .omg package'):
+                program_build.build(program, False, ['startup-fault'])
+            run.assert_not_called()
 
     def test_notes_probe_selects_omega_native_package(self):
         program = dict(self.program, package='cathedral-notes',

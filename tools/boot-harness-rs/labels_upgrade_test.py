@@ -27,12 +27,12 @@ def run(source, fill_users=False, nested=False, trace_storage=False):
     shutil.copytree(harness.BUILD / 'interactive/esp', output / 'esp')
     path = output / 'guest.raw'
     shutil.copyfile(source, path)
-    programs = harness.seeded_programs(root / 'source-rs/distribution/profile.json', True)
-    migration = root / 'source-rs/distribution/migrations/readable-labels.txt'
-    database_image.prepare(path, programs, migration, app_close=True, realm_programs=harness.realm_programs(root / 'source-rs/distribution/profile.json', True))
+    programs = harness.seeded_programs(root / 'source/distribution/profile.json', True)
+    migration = root / 'source/distribution/migrations/readable-labels.txt'
+    database_image.prepare(path, programs, migration, app_close=True, realm_programs=harness.realm_programs(root / 'source/distribution/profile.json', True))
     assert any(output.glob('guest.raw.before-compact-*.raw')), 'installer must preserve the pre-upgrade disk'
     migrated = path.read_bytes()
-    database_image.prepare(path, programs, migration, app_close=True, realm_programs=harness.realm_programs(root / 'source-rs/distribution/profile.json', True))
+    database_image.prepare(path, programs, migration, app_close=True, realm_programs=harness.realm_programs(root / 'source/distribution/profile.json', True))
     assert migrated == path.read_bytes(), 'unchanged second installation must not rewrite the image'
     qemu = harness.find_qemu()
     command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
