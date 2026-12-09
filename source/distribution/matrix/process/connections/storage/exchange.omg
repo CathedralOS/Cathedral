@@ -2,6 +2,7 @@
 // and local launch or listing work keep ownership of their identity and
 // attachment until taken; cancellation drains accepted work without replaying it.
 use {shared}/state.omg as shared_state;
+use {shared}/probe.omg;
 use {shared}/storage.omg;
 use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg;
@@ -174,11 +175,30 @@ machine encoded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
 machine submit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, payload: [u64; 8], object: u64, info: bool) reaches none requires index <= 2u64 blocks? terminates? {
     mutable words: [u64; 8] = payload;
     words[7] = context.store.exchanges[index].deadline;
+    maybe_trace_send(gate, context, index, words[0] & 0xffffu64, info);
     let submitted: |main|::Submission = blocks? |main|::submit(gate, @mutable context.store.links[index], @words, object);
     transition submitted {
         |main|::Submission::Submitted { request } -> sent(context, index, request, info),
         |main|::Submission::Backpressure -> done(),
         |main|::Submission::Failed { code } -> blocks? failure(gate, context, index, code)
+    }
+    machine maybe_trace_send(gate: @|kernel|::Gate, context: @|shared_state|::State, index: u64, op: u64, info: bool) reaches none {
+        transition !info && |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE) {
+            true -> emit_send(gate, context.clock, context.store.root, index, op),
+            _ -> done()
+        }
+    }
+    machine emit_send(gate: @|kernel|::Gate, clock: u64, root: bool, index: u64, op: u64) reaches none {
+        transition root {
+            true -> emit_rs(gate, clock, index, op),
+            _ -> emit_ns(gate, clock, index, op)
+        }
+    }
+    machine emit_rs(gate: @|kernel|::Gate, clock: u64, index: u64, op: u64) reaches none {
+        let lbl: [u8; 9] = "root-send"; |probe|::storage_trace(gate, clock, @lbl[..], index, op);
+    }
+    machine emit_ns(gate: @|kernel|::Gate, clock: u64, index: u64, op: u64) reaches none {
+        let lbl: [u8; 11] = "nested-send"; |probe|::storage_trace(gate, clock, @lbl[..], index, op);
     }
     machine sent(context: @mutable |shared_state|::State, index: u64, request: u64, info: bool) requires index <= 2u64 {
         context.store.exchanges[index].id = request;
@@ -253,7 +273,28 @@ machine stray(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, in
     let ignored: u64 = |kernel|::Kernel::close(gate, endpoint); blocks? failure(gate, context, index, |kernel|::IO_ERROR);
 }
 machine failure(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, code: u64) reaches none requires index <= 2u64 blocks? terminates? {
+    maybe_trace_retire(gate, context, index, code);
     let outcome: |storage|::Outcome = blocks? |binding|::retired(gate, context, index, code); finish(context, index, outcome);
+    machine maybe_trace_retire(gate: @|kernel|::Gate, context: @|shared_state|::State, index: u64, code: u64) reaches none requires index <= 2u64 {
+        transition |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE) {
+            true -> emit_retire(gate, context, index, code),
+            _ -> done()
+        }
+    }
+    machine emit_retire(gate: @|kernel|::Gate, context: @|shared_state|::State, index: u64, code: u64) reaches none requires index <= 2u64 {
+        let up: u64 = match context.store.root { true -> (0u64), _ -> (1u64) };
+        let op: u64 = context.store.exchanges[index].request[0] & 0xffffu64;
+        let dl: u64 = context.store.exchanges[index].deadline;
+        let now_tick: u64 = pick_tick(|time|::read(gate, context.clock));
+        let lbl: [u8; 14] = "storage-retire";
+        |probe|::sample5(gate, @lbl[..], up, op, dl, now_tick, code);
+    }
+    machine pick_tick(t: |time|::Tick) -> u64 reaches none {
+        transition t {
+            |time|::Tick::Read { value } -> (value),
+            |time|::Tick::Failed { code } -> (0u64)
+        }
+    }
 }
 machine finish(context: @mutable |shared_state|::State, index: u64, outcome: |storage|::Outcome) requires index <= 2u64 {
     context.store.exchanges[index].answer = outcome;

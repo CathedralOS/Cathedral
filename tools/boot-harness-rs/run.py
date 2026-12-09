@@ -481,18 +481,27 @@ def main():
             user.pop("features", None)
             user_features = []
         if args.matrix_desktop_test and user.get("package") == "cathedral-storage-service":
-            if program_build.omega_source(user) is not None:
-                user = dict(user, entry="platform/services/storage/native-probes/main.omg")
+            user = dict(user, entry="platform/services/storage/native-probes/main.omg")
+            user.pop("features", None)
+            user_features = []
+        if args.trace_storage:
+            if user.get("entry") == "distribution/matrix/native/main.omg":
+                user = dict(user, entry="distribution/matrix/probes/trace-storage/main.omg")
                 user.pop("features", None)
                 user_features = []
-            else:
-                user_features.append("recovery-lab")
-        if args.trace_input and program_build.omega_source(user) is None and user.get("package") in ("cathedral-input-service", "cathedral-chooser", "cathedral-omega-ui-demo"):
-            user_features.append("trace-input")
-        if args.trace_storage and program_build.omega_source(user) is None and user.get("package") in ("cathedral-storage-service",):
-            user_features.append("trace-storage")
-        if args.collection_pressure and program_build.omega_source(user) is None and user.get("package") == "cathedral-storage-service":
-            user_features.append("collection-pressure")
+            elif user.get("entry") == "platform/services/storage/native/main.omg":
+                target_entry = (
+                    "platform/services/storage/native-trace-pressure/main.omg"
+                    if args.collection_pressure
+                    else "platform/services/storage/native-trace/main.omg"
+                )
+                user = dict(user, entry=target_entry)
+                user.pop("features", None)
+                user_features = []
+            elif user.get("entry") == "platform/services/storage/native-probes/main.omg":
+                user = dict(user, entry="platform/services/storage/native-probes-trace/main.omg")
+                user.pop("features", None)
+                user_features = []
         key = (user.get("entry"), tuple(user_features))
         if key not in built_cache:
             user_elf = program_build.build(user, args.release, user_features)

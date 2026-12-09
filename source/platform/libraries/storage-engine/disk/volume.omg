@@ -20,6 +20,8 @@ public const CACHE_SLOTS: u64 = 32u64;
 
 public data DiskVolume {
     disk: |ata|::AtaDisk;
+    ata_stats: |ata|::AtaStats;
+    trace_commits: bool;
     volume_id: [u8; 16];
     engine_pages: u64;
     fault: u64;
@@ -34,6 +36,16 @@ public data VolumeOpenOutcome [copy] {
     case Ready;
     case NoValidHeader;
     case Failed(code: u64);
+}
+
+public machine vol_ata_stats(vol: @DiskVolume) -> [u64; 5] reaches none {
+    [
+        vol.ata_stats.read_sectors,
+        vol.ata_stats.written_sectors,
+        vol.ata_stats.flushes,
+        vol.ata_stats.wait_ticks,
+        vol.ata_stats.polls
+    ]
 }
 
 machine decode_opt(bytes: @[u8; 4096]) -> |vol_hdr|::DecodeOutcome reaches none {
@@ -283,7 +295,7 @@ reaches none blocks? terminates? {
         |eng_page|::seal_data_page(@mutable vol.pages[slot]);
         let sector: u64 = ENGINE_START_SECTOR + page_index * 8u64;
         let disk: |ata|::AtaDisk = vol.disk;
-        let st: u64 = blocks? |ata|::ata_write_page(gate, clock, @disk, sector, @vol.pages[slot]);
+        let st: u64 = blocks? |ata|::ata_write_page_counted(gate, clock, @disk, sector, @vol.pages[slot], @mutable vol.ata_stats);
         transition st == 0u64 {
             true -> finish_clean(vol, bit),
             _ -> record_fault(vol, st)
@@ -384,7 +396,8 @@ reaches none blocks? terminates? {
     requires page_index <= 16383u64 && s0 < 31u64
     reaches none blocks? terminates? {
         let sector: u64 = ENGINE_START_SECTOR + page_index * 8u64;
-        let st: u64 = blocks? |ata|::ata_read_page(gate, clock, @vol.disk, sector, out);
+        let disk: |ata|::AtaDisk = vol.disk;
+        let st: u64 = blocks? |ata|::ata_read_page_counted(gate, clock, @disk, sector, out, @mutable vol.ata_stats);
         transition st == 0u64 {
             true -> maybe_cache(vol, page_index, s0, out),
             _ -> record_read_fault(vol, out, st)
@@ -505,7 +518,8 @@ reaches none blocks? terminates? {
     requires page_index <= 16383u64 && s0 < 31u64
     reaches none blocks? terminates? {
         let sector: u64 = ENGINE_START_SECTOR + page_index * 8u64;
-        let st: u64 = blocks? |ata|::ata_write_page(gate, clock, @vol.disk, sector, src);
+        let disk: |ata|::AtaDisk = vol.disk;
+        let st: u64 = blocks? |ata|::ata_write_page_counted(gate, clock, @disk, sector, src, @mutable vol.ata_stats);
         let s1: u64 = s0 + 1u64;
         let want: u64 = page_index + 1u64;
         transition {
@@ -620,7 +634,7 @@ reaches none blocks? terminates? {
     }
     machine do_flush(gate: @|kernel|::Gate, clock: u64, vol: @mutable DiskVolume) -> u64
     reaches none blocks? terminates? {
-        let st: u64 = blocks? |ata|::ata_flush(gate, clock);
+        let st: u64 = blocks? |ata|::ata_flush_counted(gate, clock, @mutable vol.ata_stats);
         transition st == 0u64 {
             true -> (0u64),
             _ -> record_flush_fault(vol, st)

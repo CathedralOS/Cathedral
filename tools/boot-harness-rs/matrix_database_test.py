@@ -96,7 +96,7 @@ def run(args):
     profile = HERE / f'profiles/{name}.json'
     build = [sys.executable, str(HERE / 'run.py'), '--profile', str(profile), '--build-only']
     if args.release: build.append('--release')
-    if args.notes: build.append('--trace-storage')
+    if args.notes or args.recovery: build.append('--trace-storage')
     subprocess.run(build, cwd=ROOT, check=True)
     volume_cli.ensure_binary()
     output = harness.BUILD / 'matrix-database' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
