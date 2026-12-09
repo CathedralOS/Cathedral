@@ -1,0 +1,1092 @@
+// Pure-Omega streaming 1024x768 P6 PPM scanout oracles (compositor & pointer)
+// and matrix-desktop serial/INPUT_TRACE verifier for `cathedral_qemu_runner`:
+//   --verify-compositor-ppm <ppm> <font.hex> <out-png|->
+//   --verify-pointer-ppm <ppm> <font.hex> <out-png|->
+//   --verify-matrix-desktop-serial <boot1|boot1-end|boot2> <pressure:0|1> <serial.log> [prev-serial.log]
+
+use png.omg as png;
+use qmp.omg as qmp;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/math/nat.omg;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const SCENE_W: u64 = 1024;
+const SCENE_H: u64 = 768;
+const SCENE_ROW_BYTES: u64 = 3072; // 1024 * 3
+const FONT_CAP: u64 = 672; // 96 glyphs * 7 rows
+const FONT_TEXT_CAP: u64 = 4096;
+const LOG_CAP: u64 = 262144;
+
+data FontTable {
+    bytes: [u8; 672];
+    glyphs: u64;
+}
+
+data FontTextBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+data LogBuf {
+    bytes: [u8; 262144];
+    len: u64;
+}
+
+data Rgb [copy] {
+    r: u8;
+    g: u8;
+    b: u8;
+}
+
+machine hex_nibble(c: u8) -> u8
+reaches none {
+    match c >= 48 && c <= 57 {
+        true -> c - 48,
+        false -> match c >= 97 && c <= 102 {
+            true -> (c - 97) + 10,
+            false -> match c >= 65 && c <= 70 {
+                true -> (c - 65) + 10,
+                false -> 255
+            }
+        }
+    }
+}
+
+machine parse_font_hex(src: @[u8], out: @mutable FontTable) -> bool
+reaches none {
+    out.glyphs = 0;
+    walk(src, 0, out, 0, src.length)
+
+    machine walk(s: @[u8], pos: u64, out: @mutable FontTable, gi: u64, fuel: u64) -> bool
+    requires pos <= s.length && gi <= 96
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches none {
+        transition pos < s.length && gi < 96 && fuel > 0 {
+            true -> parse_line(s, pos, out, gi, fuel - 1),
+            false -> {
+                out.glyphs = gi;
+                gi >= 64
+            }
+        }
+    }
+
+    machine parse_line(s: @[u8], pos: u64, out: @mutable FontTable, gi: u64, fuel: u64) -> bool
+    requires pos < s.length && gi < 96
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches none {
+        let nl: u64 = find_nl(s, pos);
+        let lend: u64 = match nl > pos && s[nl - 1] == 13 { true -> nl - 1, false -> nl };
+        let next_pos: u64 = match nl < s.length { true -> nl + 1, false -> nl };
+        transition lend == pos {
+            true -> walk(s, next_pos, out, gi, fuel),
+            false -> match lend <= s.length && lend >= pos && lend - pos == 14 && s.length - pos >= 14 {
+                true -> match decode_7(@s[pos..(pos + 14)], out, gi, 0) {
+                    true -> walk(s, next_pos, out, gi + 1, fuel),
+                    false -> false
+                },
+                false -> false
+            }
+        }
+    }
+
+    machine decode_7(line: @[u8], out: @mutable FontTable, gi: u64, r: u64) -> bool
+    requires line.length == 14 && gi < 96 && r <= 7
+    terminates by 7 - r -> |nat|::Nat::Descending
+    reaches none {
+        transition r < 7 {
+            true -> {
+                let p0: u64 = r * 2;
+                let p1: u64 = p0 + 1;
+                let hi: u8 = hex_nibble(line[p0]);
+                let lo: u8 = hex_nibble(line[p1]);
+                let dst_i: u64 = gi * 7 + r;
+                transition hi < 16 && lo < 16 && dst_i < FONT_CAP {
+                    true -> {
+                        out.bytes[dst_i] = (hi << 4) | lo;
+                        decode_7(line, out, gi, r + 1)
+                    },
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine find_nl(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result >= i && result <= s.length
+    terminates by s.length - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < s.length {
+            true -> match s[i] == 10 { true -> i, false -> find_nl(s, i + 1) },
+            false -> i
+        }
+    }
+}
+
+machine glyph_bit(font: @FontTable, ch: u8, row: u64, col: u64) -> bool
+reaches none {
+    transition ch >= 32 && row < 7 && col < 5 {
+        true -> {
+            let gi: u64 = (ch - 32) as u64;
+            transition gi < 96 {
+                true -> {
+                    let idx: u64 = gi * 7 + row;
+                    transition idx < FONT_CAP {
+                        true -> {
+                            let bits: u8 = font.bytes[idx];
+                            let shift: u8 = (4 - col) as u8;
+                            ((bits >> shift) & 1) != 0
+                        },
+                        false -> false
+                    }
+                },
+                false -> false
+            }
+        },
+        false -> false
+    }
+}
+
+machine title_char(is_two: bool, idx: u64) -> u8
+requires idx < 7
+reaches none {
+    // "APP ONE" vs "APP TWO"
+    transition idx {
+        0 -> 65, // A
+        1 -> 80, // P
+        2 -> 80, // P
+        3 -> 32, // ' '
+        4 -> match is_two { true -> 84, false -> 79 }, // T / O
+        5 -> match is_two { true -> 87, false -> 78 }, // W / N
+        _ -> match is_two { true -> 79, false -> 69 }  // O / E
+    }
+}
+
+machine card_pixel(
+    font: @FontTable,
+    x: u64,
+    y: u64,
+    card_x: u64,
+    card_rgb: Rgb,
+    is_two: bool,
+    base: Rgb
+) -> Rgb
+requires card_x <= 600
+reaches none {
+    transition x >= card_x && x < card_x + 256 && y >= 160 && y < 360 {
+        true -> {
+            let lx: u64 = x - card_x;
+            let ly: u64 = y - 160;
+            // Nested clips: (48..112, 56..112) #779bea, inner (56..72, 64..80) #59d9cc
+            let c1: Rgb = match lx >= 48 && lx < 112 && ly >= 56 && ly < 112 {
+                true -> Rgb { r: 119, g: 155, b: 234 },
+                false -> card_rgb
+            };
+            let c2: Rgb = match lx >= 56 && lx < 72 && ly >= 64 && ly < 80 {
+                true -> Rgb { r: 89, g: 217, b: 204 },
+                false -> c1
+            };
+            // Title at lx in 16..58 (7 chars * 6px), ly in 12..19 (7 rows)
+            transition lx >= 16 && lx < 58 && ly >= 12 && ly < 19 {
+                true -> {
+                    let tx: u64 = lx - 16;
+                    let idx: u64 = tx / 6;
+                    let col: u64 = tx % 6;
+                    let row: u64 = ly - 12;
+                    transition idx < 7 && col < 5 {
+                        true -> match glyph_bit(font, title_char(is_two, idx), row, col) {
+                            true -> Rgb { r: 255, g: 255, b: 255 },
+                            false -> c2
+                        },
+                        false -> c2
+                    }
+                },
+                false -> c2
+            }
+        },
+        false -> base
+    }
+}
+
+machine cursor_pixel(
+    font: @FontTable,
+    x: u64,
+    y: u64,
+    cx: u64,
+    cy: u64,
+    tag_ch: u8,
+    col_rgb: Rgb,
+    base: Rgb
+) -> Rgb
+requires cx <= 900 && cy <= 700
+reaches none {
+    // Triangle: row in 0..8, col in 0..(row/2 + 1)
+    let in_tri: bool = x >= cx && y >= cy && y < cy + 8 && x < cx + 8
+        && ((x - cx) <= ((y - cy) / 2));
+    let ty: u64 = cy + 10;
+    transition in_tri {
+        true -> col_rgb,
+        false -> match x >= cx && x < cx + 5 && y >= ty && y < ty + 7 {
+            true -> {
+                let gr: u64 = y - ty;
+                let gc: u64 = x - cx;
+                match glyph_bit(font, tag_ch, gr, gc) {
+                    true -> col_rgb,
+                    false -> base
+                }
+            },
+            false -> base
+        }
+    }
+}
+
+machine expected_pixel(kind: u8, font: @FontTable, x: u64, y: u64) -> Rgb
+reaches none {
+    let bg: Rgb = Rgb { r: 16, g: 24, b: 39 };
+    let app1: Rgb = Rgb { r: 233, g: 111, b: 111 };
+    let app2: Rgb = Rgb { r: 121, g: 201, b: 158 };
+    let c1: Rgb = card_pixel(font, x, y, 80, app1, false, bg);
+    let card2_x: u64 = match kind == 0 { true -> 400, false -> 240 };
+    let c2: Rgb = card_pixel(font, x, y, card2_x, app2, true, c1);
+    transition kind == 0 {
+        true -> c2,
+        false -> {
+            let c3: Rgb = match x >= 281 && x < 293 && y >= 200 && y < 212 {
+                true -> bg,
+                false -> c2
+            };
+            let c4: Rgb = cursor_pixel(font, x, y, 281, 200, 49, Rgb { r: 255, g: 255, b: 255 }, c3);
+            cursor_pixel(font, x, y, 321, 240, 50, Rgb { r: 255, g: 209, b: 102 }, c4)
+        }
+    }
+}
+
+machine write_u64_err(v: u64)
+reaches |proc_auth|::StandardError {
+    mutable buf: [u8; 24];
+    transition v == 0 {
+        true -> |stderr|::ErrorConsole::write("0"),
+        false -> fmt(v, @mutable buf, 24, 24)
+    }
+    machine fmt(cur: u64, buf: @mutable [u8; 24], pos: u64, fuel: u64)
+    requires pos <= 24 && fuel <= 24
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardError {
+        transition cur > 0 && pos > 0 && fuel > 0 {
+            true -> step(cur, buf, pos, fuel),
+            false -> emit(buf, pos)
+        }
+    }
+    machine step(cur: u64, buf: @mutable [u8; 24], pos: u64, fuel: u64)
+    requires pos > 0 && pos <= 24 && fuel > 0 && fuel <= 24
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardError {
+        let np: u64 = pos - 1;
+        buf[np] = ((cur % 10) + 48) as u8;
+        fmt(cur / 10, buf, np, fuel - 1);
+    }
+    machine emit(buf: @[u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write(@buf[pos..24]);
+    }
+}
+
+machine write_u64_out(v: u64)
+reaches |proc_auth|::StandardOutput {
+    mutable buf: [u8; 24];
+    transition v == 0 {
+        true -> |console|::Console::write("0"),
+        false -> fmt(v, @mutable buf, 24, 24)
+    }
+    machine fmt(cur: u64, buf: @mutable [u8; 24], pos: u64, fuel: u64)
+    requires pos <= 24 && fuel <= 24
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        transition cur > 0 && pos > 0 && fuel > 0 {
+            true -> step(cur, buf, pos, fuel),
+            false -> emit(buf, pos)
+        }
+    }
+    machine step(cur: u64, buf: @mutable [u8; 24], pos: u64, fuel: u64)
+    requires pos > 0 && pos <= 24 && fuel > 0 && fuel <= 24
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        let np: u64 = pos - 1;
+        buf[np] = ((cur % 10) + 48) as u8;
+        fmt(cur / 10, buf, np, fuel - 1);
+    }
+    machine emit(buf: @[u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write(@buf[pos..24]);
+    }
+}
+
+machine read_exact(f: |fs|::File, dst: @mutable [u8], want: u64) -> bool
+requires want <= dst.length
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+terminates? {
+    blocks? loop(f, dst, 0, want)
+    machine loop(f: |fs|::File, dst: @mutable [u8], off: u64, want: u64) -> bool
+    requires off <= want && want <= dst.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition off < want {
+            true -> {
+                let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(f, @mutable dst[off..want], want - off);
+                match rd {
+                    |fs|::IoResult::Ok { count } -> match count > 0 && count <= want - off {
+                        true -> blocks? loop(f, dst, off + count, want),
+                        false -> false
+                    },
+                    |fs|::IoResult::Error { .. } -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine write_exact(f: |fs|::File, src: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentWrite
+terminates? {
+    blocks? loop(f, src, 0)
+    machine loop(f: |fs|::File, src: @[u8], off: u64) -> bool
+    requires off <= src.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition off < src.length {
+            true -> {
+                let wr: |fs|::IoResult = blocks? |fs|::Filesystem::write(f, @src[off..src.length]);
+                match wr {
+                    |fs|::IoResult::Ok { count } -> match count > 0 && count <= src.length - off {
+                        true -> blocks? loop(f, src, off + count),
+                        false -> false
+                    },
+                    |fs|::IoResult::Error { .. } -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine read_font_file(path: @[u8], out: @mutable FontTable) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, out),
+        false -> false
+    }
+    machine do_open(path: @[u8], out: @mutable FontTable) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable buf: FontTextBuf;
+                buf.len = 0;
+                let ok_r: bool = blocks? read_loop(file, @mutable buf);
+                _ = blocks? |fs|::Filesystem::close(file);
+                let n: u64 = |qmp|::clamp_u64(buf.len, FONT_TEXT_CAP);
+                ok_r && parse_font_hex(@buf.bytes[0..n], out)
+            },
+            _ -> false
+        }
+    }
+    machine read_loop(file: |fs|::File, buf: @mutable FontTextBuf) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let pos: u64 = |qmp|::clamp_u64(buf.len, FONT_TEXT_CAP);
+        transition pos < FONT_TEXT_CAP {
+            true -> {
+                let rem: u64 = FONT_TEXT_CAP - pos;
+                let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable buf.bytes[pos..FONT_TEXT_CAP], rem);
+                match r {
+                    |fs|::IoResult::Ok { count } -> match count == 0 {
+                        true -> true,
+                        false -> {
+                            buf.len = pos + |qmp|::clamp_u64(count, rem);
+                            blocks? read_loop(file, buf)
+                        }
+                    },
+                    _ -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine verify_row_pixels(kind: u8, font: @FontTable, y: u64, row_px: @[u8]) -> u64
+requires row_px.length == SCENE_ROW_BYTES
+ensures result <= SCENE_W
+reaches none {
+    walk(kind, font, y, row_px, 0)
+    machine walk(kind: u8, font: @FontTable, y: u64, row_px: @[u8], x: u64) -> u64
+    requires row_px.length == SCENE_ROW_BYTES && x <= SCENE_W
+    ensures result <= SCENE_W
+    terminates by SCENE_W - x -> |nat|::Nat::Descending
+    reaches none {
+        transition x < SCENE_W {
+            true -> {
+                let exp: Rgb = expected_pixel(kind, font, x, y);
+                let off: u64 = x * 3;
+                let same: bool = row_px[off] == exp.r && row_px[off + 1] == exp.g && row_px[off + 2] == exp.b;
+                match same {
+                    true -> walk(kind, font, y, row_px, x + 1),
+                    false -> x
+                }
+            },
+            false -> SCENE_W
+        }
+    }
+}
+
+// Verify a 1024x768 P6 PPM scanout against the compositor (kind=0) or pointer (kind=1)
+// scene oracle row-by-row, optionally streaming the verified pixels to `out_png`.
+public machine cmd_verify_scene(kind: u8, ppm_path: @[u8], font_path: @[u8], out_png: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable font: FontTable;
+    let ok_font: bool = blocks? read_font_file(font_path, @mutable font);
+    transition ok_font && ppm_path.length > 0 && |byte_obs|::no_nul(ppm_path) {
+        true -> blocks? open_ppm(kind, @font, ppm_path, out_png),
+        false -> {
+            |stderr|::ErrorConsole::write_line("verify-scene: failed to load bitmap font or invalid PPM path");
+            1
+        }
+    }
+
+    machine open_ppm(kind: u8, font: @FontTable, ppm_path: @[u8], out_png: @[u8]) -> i32
+    requires |byte_obs|::no_nul(ppm_path)
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(ppm_path as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> {
+                let code: i32 = blocks? verify_open(kind, font, file, ppm_path, out_png);
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("verify-scene: failed to open display.ppm");
+                1
+            }
+        }
+    }
+
+    machine verify_open(kind: u8, font: @FontTable, in_f: |fs|::File, ppm_path: @[u8], out_png: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        // Exact header: "P6\n1024 768\n255\n" (16 bytes)
+        mutable hdr: [u8; 16];
+        let ok_hdr: bool = (blocks? read_exact(in_f, @mutable hdr[..], 16))
+            && |qmp|::bytes_eq(@hdr[..], "P6\n1024 768\n255\n");
+        transition ok_hdr {
+            true -> {
+                let want_png: bool = out_png.length > 0 && !|qmp|::bytes_eq(out_png, "-") && |byte_obs|::no_nul(out_png);
+                match want_png {
+                    true -> blocks? verify_and_write_png(kind, font, in_f, ppm_path, out_png),
+                    false -> blocks? verify_only(kind, font, in_f, ppm_path)
+                }
+            },
+            false -> {
+                |stderr|::ErrorConsole::write_line("Expected 1024x768 P6 RGB scanout");
+                1
+            }
+        }
+    }
+
+    machine verify_only(kind: u8, font: @FontTable, in_f: |fs|::File, ppm_path: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead {
+        mutable row_buf: [u8; 3072];
+        blocks? loop_rows(kind, font, in_f, ppm_path, @mutable row_buf, 0)
+    }
+
+    machine loop_rows(kind: u8, font: @FontTable, in_f: |fs|::File, ppm_path: @[u8], row_buf: @mutable [u8; 3072], y: u64) -> i32
+    requires y <= SCENE_H
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead {
+        transition y < SCENE_H {
+            true -> match blocks? read_exact(in_f, @mutable row_buf[..], SCENE_ROW_BYTES) {
+                true -> {
+                    let bad_x: u64 = verify_row_pixels(kind, font, y, @row_buf[..]);
+                    transition bad_x == SCENE_W {
+                        true -> blocks? loop_rows(kind, font, in_f, ppm_path, row_buf, y + 1),
+                        false -> report_mismatch(kind, bad_x, y, ppm_path)
+                    }
+                },
+                false -> {
+                    |stderr|::ErrorConsole::write_line("Truncated 1024x768 scanout");
+                    1
+                }
+            },
+            false -> {
+                mutable extra: [u8; 1];
+                let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(in_f, @mutable extra[..], 1);
+                match rd {
+                    |fs|::IoResult::Ok { count } -> match count == 0 {
+                        true -> 0,
+                        false -> {
+                            |stderr|::ErrorConsole::write_line("Trailing bytes after 1024x768 scanout");
+                            1
+                        }
+                    },
+                    _ -> 1
+                }
+            }
+        }
+    }
+
+    machine verify_and_write_png(kind: u8, font: @FontTable, in_f: |fs|::File, ppm_path: @[u8], out_png: @[u8]) -> i32
+    requires |byte_obs|::no_nul(out_png)
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let cr: |fs|::OpenResult = blocks? |fs|::Filesystem::create(out_png as + |paths|::Path);
+        transition cr {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable prefix: [u8; 47];
+                |png|::build_png_prefix(SCENE_W as u32, SCENE_H as u32, @mutable prefix);
+                let ok_p: bool = blocks? write_exact(file, @prefix[..]);
+                mutable row_buf: [u8; 3072];
+                let code: i32 = match ok_p {
+                    true -> blocks? loop_both(kind, font, in_f, file, ppm_path, @mutable row_buf, 0, |png|::adler32_init()),
+                    false -> {
+                        |stderr|::ErrorConsole::write_line("verify-scene: failed to write PNG header");
+                        1
+                    }
+                };
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("verify-scene: failed to create output PNG");
+                1
+            }
+        }
+    }
+
+    machine loop_both(
+        kind: u8,
+        font: @FontTable,
+        in_f: |fs|::File,
+        out_f: |fs|::File,
+        ppm_path: @[u8],
+        row_buf: @mutable [u8; 3072],
+        y: u64,
+        adler: |png|::Adler32
+    ) -> i32
+    requires y <= SCENE_H
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite {
+        transition y < SCENE_H {
+            true -> match blocks? read_exact(in_f, @mutable row_buf[..], SCENE_ROW_BYTES) {
+                true -> {
+                    let bad_x: u64 = verify_row_pixels(kind, font, y, @row_buf[..]);
+                    transition bad_x == SCENE_W {
+                        true -> {
+                            let is_last: bool = y + 1 == SCENE_H;
+                            mutable rhdr: [u8; 14];
+                            |png|::build_row_idat_header(SCENE_ROW_BYTES, is_last, @mutable rhdr);
+                            let px: @[u8] = @row_buf[..];
+                            let rcrc: u32 = |png|::row_idat_crc(@rhdr, px);
+                            mutable crc_be: [u8; 4];
+                            |png|::put_be32(@mutable crc_be[..], 0, rcrc);
+                            let a1: |png|::Adler32 = |png|::adler32_update_byte(adler, 0);
+                            let a2: |png|::Adler32 = |png|::adler32_update(a1, px);
+                            let ok_w: bool = (blocks? write_exact(out_f, @rhdr[..]))
+                                && (blocks? write_exact(out_f, px))
+                                && (blocks? write_exact(out_f, @crc_be[..]));
+                            match ok_w {
+                                true -> blocks? loop_both(kind, font, in_f, out_f, ppm_path, row_buf, y + 1, a2),
+                                false -> {
+                                    |stderr|::ErrorConsole::write_line("verify-scene: failed writing PNG row");
+                                    1
+                                }
+                            }
+                        },
+                        false -> report_mismatch(kind, bad_x, y, ppm_path)
+                    }
+                },
+                false -> {
+                    |stderr|::ErrorConsole::write_line("Truncated 1024x768 scanout");
+                    1
+                }
+            },
+            false -> {
+                mutable extra: [u8; 1];
+                let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(in_f, @mutable extra[..], 1);
+                let at_eof: bool = match rd { |fs|::IoResult::Ok { count } -> count == 0, _ -> false };
+                transition at_eof {
+                    true -> {
+                        mutable suffix: [u8; 28];
+                        |png|::build_png_suffix(|png|::adler32_finish(adler), @mutable suffix);
+                        match blocks? write_exact(out_f, @suffix[..]) {
+                            true -> 0,
+                            false -> {
+                                |stderr|::ErrorConsole::write_line("verify-scene: failed writing PNG suffix");
+                                1
+                            }
+                        }
+                    },
+                    false -> {
+                        |stderr|::ErrorConsole::write_line("Trailing bytes after 1024x768 scanout");
+                        1
+                    }
+                }
+            }
+        }
+    }
+
+    machine report_mismatch(kind: u8, x: u64, y: u64, ppm_path: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        match kind == 0 {
+            true -> |stderr|::ErrorConsole::write("Compositor scanout mismatch at ("),
+            false -> |stderr|::ErrorConsole::write("Pointer scanout mismatch at (")
+        };
+        write_u64_err(x);
+        |stderr|::ErrorConsole::write(",");
+        write_u64_err(y);
+        |stderr|::ErrorConsole::write("); ");
+        |stderr|::ErrorConsole::write_line(ppm_path);
+        1
+    }
+}
+
+// ---------- Matrix-desktop serial & INPUT_TRACE verifier ----------
+
+machine read_log(path: @[u8], out: @mutable LogBuf) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    out.len = 0;
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, out),
+        false -> false
+    }
+    machine open_it(path: @[u8], out: @mutable LogBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let r: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> {
+                let ok: bool = blocks? loop_r(file, out);
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            _ -> false
+        }
+    }
+    machine loop_r(file: |fs|::File, out: @mutable LogBuf) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let pos: u64 = |qmp|::clamp_u64(out.len, LOG_CAP);
+        transition pos < LOG_CAP {
+            true -> {
+                let rem: u64 = LOG_CAP - pos;
+                let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..LOG_CAP], rem);
+                match r {
+                    |fs|::IoResult::Ok { count } -> match count == 0 {
+                        true -> true,
+                        false -> {
+                            out.len = pos + |qmp|::clamp_u64(count, rem);
+                            blocks? loop_r(file, out)
+                        }
+                    },
+                    _ -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+data FindRes [copy] {
+    found: bool;
+    pos: u64;
+    next: u64;
+}
+
+machine find_sub(hay: @[u8], needle: @[u8], from: u64) -> FindRes
+requires from <= hay.length
+ensures result.pos <= hay.length && result.next <= hay.length
+reaches none {
+    transition needle.length == 0 {
+        true -> FindRes { found: true, pos: from, next: from },
+        false -> match needle.length <= hay.length && from <= hay.length - needle.length {
+            true -> walk(hay, needle, from, hay.length - needle.length),
+            false -> FindRes { found: false, pos: hay.length, next: hay.length }
+        }
+    }
+    machine walk(hay: @[u8], needle: @[u8], pos: u64, limit: u64) -> FindRes
+    requires needle.length > 0 && needle.length <= hay.length && limit == hay.length - needle.length && pos <= limit
+    ensures result.pos <= hay.length && result.next <= hay.length
+    terminates by limit - pos -> |nat|::Nat::Descending
+    reaches none {
+        transition |qmp|::bytes_eq(@hay[pos..(pos + needle.length)], needle) {
+            true -> FindRes { found: true, pos: pos, next: pos + needle.length },
+            false -> match pos < limit {
+                true -> walk(hay, needle, pos + 1, limit),
+                false -> FindRes { found: false, pos: hay.length, next: hay.length }
+            }
+        }
+    }
+}
+
+machine count_sub(hay: @[u8], needle: @[u8]) -> u64
+reaches none {
+    transition needle.length == 0 {
+        true -> 0,
+        false -> walk(hay, needle, 0, 0, hay.length)
+    }
+    machine walk(hay: @[u8], needle: @[u8], pos: u64, acc: u64, fuel: u64) -> u64
+    requires pos <= hay.length && needle.length > 0 && acc <= hay.length
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches none {
+        transition fuel == 0 || pos >= hay.length {
+            true -> acc,
+            false -> {
+                let r: FindRes = find_sub(hay, needle, pos);
+                transition r.found && r.next > pos && acc < hay.length {
+                    true -> walk(hay, needle, r.next, acc + 1, fuel - 1),
+                    false -> acc
+                }
+            }
+        }
+    }
+}
+
+machine has_sub(hay: @[u8], needle: @[u8]) -> bool
+reaches none {
+    find_sub(hay, needle, 0).found
+}
+
+machine verify_boot1_serial(log: @[u8], pressure: bool) -> i32
+reaches |proc_auth|::StandardError {
+    let f1: FindRes = find_sub(log, "source probe: shared ingress", 0);
+    let f2: FindRes = find_sub(log, "stalled storage preserved sibling rendering", 0);
+    let f3: FindRes = find_sub(log, "source probe: tree retired", 0);
+    let ok_counts: bool = count_sub(log, "shared storage control established") == 6
+        && count_sub(log, "shared child control ready") >= 20
+        && count_sub(log, "Colors probe: shared interaction and storage ready") >= 2
+        && count_sub(log, "Colors probe: notification input wake ready") >= 2
+        && has_sub(log, "brokered startup and input wake ready")
+        && count_sub(log, "focus click consumed before source loss") == 1
+        && count_sub(log, "source probe: shared ingress; owner operations denied") == 1
+        && count_sub(log, "source probe: consumed handoff denied") == 1
+        && count_sub(log, "source probe: tree retired; fresh driver source ready") == 1
+        && f1.found && f2.found && f3.found && f1.pos < f2.pos && f2.pos < f3.pos
+        && count_sub(log, "shared root control ready") == 4
+        && count_sub(log, "shared bootstrap display ready") == 4;
+    let ok_proofs: bool = ok_counts
+        && has_sub(log, "nested peer survived catalog revocation, provider replacement and sibling death")
+        && has_sub(log, "nested sibling consumed pointer and keyboard and repainted during blocked persistence")
+        && has_sub(log, "timeout, late reply and lost commit acknowledgement reconciled")
+        && has_sub(log, "explicit tree recovery restored persisted apps")
+        && has_sub(log, "atomic presentation, rejection and commit retry passed")
+        && has_sub(log, "scoped cursor clipping, transparency, retained move and atomic publication passed")
+        && has_sub(log, "subtree replacement cleared pixels and preserved sibling")
+        && has_sub(log, "retained move without app repaint")
+        && (!pressure || has_sub(log, "capped spinner active"))
+        && has_sub(log, "dynamic catalogue admission, rollback and pool reuse passed")
+        && has_sub(log, "owned surface quotas, stale names, removal and subtree stacking passed")
+        && has_sub(log, "physical admission exhaustion preserved sibling IPC and rendering")
+        && has_sub(log, "sealed bitmap forwarding, clipping, replay and subtree reclamation passed")
+        && has_sub(log, "private persisted colors, revoked writes, staged-work death and sibling recovery passed");
+    match ok_proofs {
+        true -> 0,
+        false -> {
+            |stderr|::ErrorConsole::write_line("Missing matrix-desktop boot-1 proof or ordering evidence");
+            1
+        }
+    }
+}
+
+machine verify_boot2_serial(log: @[u8]) -> i32
+reaches |proc_auth|::StandardError {
+    let ok: bool = !has_sub(log, "source probe:")
+        && count_sub(log, "shared storage control established") == 1
+        && count_sub(log, "shared child control ready") == 3
+        && count_sub(log, "Colors probe: shared interaction and storage ready") == 2
+        && count_sub(log, "Colors probe: notification input wake ready") == 2
+        && count_sub(log, "brokered startup and input wake ready") == 1
+        && count_sub(log, "shared root control ready") == 1
+        && count_sub(log, "shared bootstrap display ready") == 1
+        && has_sub(log, "persisted colors restored after reboot")
+        && !has_sub(log, "user panic:");
+    match ok {
+        true -> 0,
+        false -> {
+            |stderr|::ErrorConsole::write_line("Missing persisted reboot evidence");
+            1
+        }
+    }
+}
+
+data U64Scan [copy] {
+    ok: bool;
+    val: u64;
+    next: u64;
+}
+
+machine scan_u64(s: @[u8], start: u64) -> U64Scan
+requires start <= s.length
+ensures result.next <= s.length
+reaches none {
+    walk(s, start, 0, false)
+    machine walk(s: @[u8], i: u64, acc: u64, any: bool) -> U64Scan
+    requires i <= s.length
+    ensures result.next <= s.length
+    terminates by s.length - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < s.length {
+            true -> {
+                let c: u8 = s[i];
+                transition c >= 48 && c <= 57 {
+                    true -> {
+                        let d: u64 = (c - 48) as u64;
+                        let nacc: u64 = match acc <= 1844674407370955160 {
+                            true -> acc * 10 + d,
+                            false -> acc
+                        };
+                        walk(s, i + 1, nacc, true)
+                    },
+                    false -> U64Scan { ok: any, val: acc, next: i }
+                }
+            },
+            false -> U64Scan { ok: any, val: acc, next: i }
+        }
+    }
+}
+
+machine report_input_traces(log: @[u8])
+reaches |proc_auth|::StandardOutput {
+    walk(log, 0, false, 0, 0, log.length);
+
+    machine walk(log: @[u8], pos: u64, has_p: bool, p_ticks: u64, p_cpu: u64, fuel: u64)
+    requires pos <= log.length
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        transition fuel == 0 || pos >= log.length {
+            true -> done(),
+            false -> step(log, pos, has_p, p_ticks, p_cpu, fuel - 1)
+        }
+    }
+
+    machine step(log: @[u8], pos: u64, has_p: bool, p_ticks: u64, p_cpu: u64, fuel: u64)
+    requires pos < log.length
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        let r: FindRes = find_sub(log, "INPUT_TRACE ", pos);
+        transition r.found && r.next < log.length {
+            true -> parse_trace(log, r.next, has_p, p_ticks, p_cpu, fuel),
+            false -> done()
+        }
+    }
+
+    machine parse_trace(log: @[u8], p: u64, has_p: bool, p_ticks: u64, p_cpu: u64, fuel: u64)
+    requires p < log.length
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        let k_len: u64 = 8; // "app-key "
+        let pt_len: u64 = 12; // "app-painted "
+        let is_key: bool = log.length - p >= k_len && |qmp|::bytes_eq(@log[p..(p + k_len)], "app-key ");
+        let is_pt: bool = !is_key && log.length - p >= pt_len && |qmp|::bytes_eq(@log[p..(p + pt_len)], "app-painted ");
+        transition is_key || is_pt {
+            true -> {
+                let num_start: u64 = match is_key { true -> p + k_len, false -> p + pt_len };
+                let t_res: U64Scan = scan_u64(log, num_start);
+                transition t_res.ok && t_res.next < log.length && log[t_res.next] == 32 {
+                    true -> {
+                        let c_res: U64Scan = scan_u64(log, t_res.next + 1);
+                        transition c_res.ok {
+                            true -> match is_key {
+                                true -> walk(log, c_res.next, true, t_res.val, c_res.val, fuel),
+                                false -> match has_p {
+                                    true -> {
+                                        let dt: u64 = match t_res.val >= p_ticks { true -> t_res.val - p_ticks, false -> 0 };
+                                        let ms: u64 = match dt <= 1844674407370955160 { true -> dt * 10, false -> dt };
+                                        let dc: u64 = match c_res.val >= p_cpu { true -> c_res.val - p_cpu, false -> 0 };
+                                        |console|::Console::write("Guest key handling through presentation: ");
+                                        write_u64_out(ms);
+                                        |console|::Console::write(" ms elapsed, ");
+                                        write_u64_out(dc);
+                                        |console|::Console::write_line(" us app CPU");
+                                        walk(log, c_res.next, false, 0, 0, fuel)
+                                    },
+                                    false -> walk(log, c_res.next, false, 0, 0, fuel)
+                                }
+                            },
+                            false -> walk(log, p + 1, has_p, p_ticks, p_cpu, fuel)
+                        }
+                    },
+                    false -> walk(log, p + 1, has_p, p_ticks, p_cpu, fuel)
+                }
+            },
+            false -> walk(log, p + 1, has_p, p_ticks, p_cpu, fuel)
+        }
+    }
+
+    machine done() reaches |proc_auth|::StandardOutput {}
+}
+
+public machine cmd_verify_matrix_desktop_serial(
+    boot_mode: @[u8],
+    pressure_s: @[u8],
+    serial_path: @[u8],
+    init_nested_s: @[u8],
+    init_sibling_s: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable log: LogBuf;
+    let ok_r: bool = blocks? read_log(serial_path, @mutable log);
+    transition ok_r {
+        true -> {
+            let n: u64 = |qmp|::clamp_u64(log.len, LOG_CAP);
+            let s: @[u8] = @log.bytes[0..n];
+            let press: bool = |qmp|::bytes_eq(pressure_s, "1");
+            transition |qmp|::bytes_eq(boot_mode, "boot1") {
+                true -> verify_boot1_serial(s, press),
+                false -> match |qmp|::bytes_eq(boot_mode, "boot2") {
+                    true -> verify_boot2_serial(s),
+                    false -> match |qmp|::bytes_eq(boot_mode, "boot1-end") {
+                        true -> {
+                            let n0: U64Scan = scan_u64(init_nested_s, 0);
+                            let s0: U64Scan = scan_u64(init_sibling_s, 0);
+                            let c_n: u64 = count_sub(s, "matrix app: nested key");
+                            let c_s: u64 = count_sub(s, "matrix app: sibling key");
+                            let ok_conf: bool = !has_sub(s, "user panic:")
+                                && n0.ok && s0.ok
+                                && c_n >= n0.val && (c_n - n0.val) == 1
+                                && c_s >= s0.val && (c_s - s0.val) == 1;
+                            match ok_conf {
+                                true -> {
+                                    report_input_traces(s);
+                                    0
+                                },
+                                false -> {
+                                    |stderr|::ErrorConsole::write_line("Matrix input confinement failed");
+                                    1
+                                }
+                            }
+                        },
+                        false -> {
+                            |stderr|::ErrorConsole::write_line("verify-matrix-desktop-serial: mode must be boot1, boot1-end, or boot2");
+                            1
+                        }
+                    }
+                }
+            }
+        },
+        false -> {
+            |stderr|::ErrorConsole::write_line("verify-matrix-desktop-serial: failed to read serial log");
+            1
+        }
+    }
+}
+
+public machine scanout_self_test() -> bool
+reaches none {
+    // Minimal synthetic font: 64 glyphs of zeros, glyph 17 ('1') = 040c040404040e, glyph 33 ('A') = 0e11111f111111
+    mutable ft: FontTable;
+    ft.glyphs = 96;
+    ft.bytes[17 * 7 + 0] = 4;  // bit 2 set (col 2 of 0..5)
+    ft.bytes[33 * 7 + 0] = 14; // 0b01110 -> cols 1,2,3 set
+
+    // Compositor: background at (0,0), card1 at (80,160), clip1 at (128,216), clip2 at (136,224), 'A' at (97,172)
+    let p_bg: Rgb = expected_pixel(0, @ft, 0, 0);
+    let p_c1: Rgb = expected_pixel(0, @ft, 80, 160);
+    let p_cl1: Rgb = expected_pixel(0, @ft, 128, 216);
+    let p_cl2: Rgb = expected_pixel(0, @ft, 136, 224);
+    let p_title: Rgb = expected_pixel(0, @ft, 97, 172); // card1 x=80 + 16 + col=1
+    let p_c2: Rgb = expected_pixel(0, @ft, 400, 160);
+
+    // Pointer: app2 overlaps at x=240, dark box at (290,205), cursor 1 tip at (281,200), tag '1' at (283,210), cursor 2 tip at (321,240)
+    let p_ov: Rgb = expected_pixel(1, @ft, 240, 160);
+    let p_box: Rgb = expected_pixel(1, @ft, 290, 205);
+    let p_cur1: Rgb = expected_pixel(1, @ft, 281, 200);
+    let p_tag1: Rgb = expected_pixel(1, @ft, 283, 210);
+    let p_cur2: Rgb = expected_pixel(1, @ft, 321, 240);
+
+    let ok_px: bool = p_bg.r == 16 && p_bg.g == 24 && p_bg.b == 39
+        && p_c1.r == 233 && p_c1.g == 111 && p_c1.b == 111
+        && p_cl1.r == 119 && p_cl1.g == 155 && p_cl1.b == 234
+        && p_cl2.r == 89 && p_cl2.g == 217 && p_cl2.b == 204
+        && p_title.r == 255 && p_title.g == 255 && p_title.b == 255
+        && p_c2.r == 121 && p_c2.g == 201 && p_c2.b == 158
+        && p_ov.r == 121 && p_ov.g == 201 && p_ov.b == 158
+        && p_box.r == 16 && p_box.g == 24 && p_box.b == 39
+        && p_cur1.r == 255 && p_cur1.g == 255 && p_cur1.b == 255
+        && p_tag1.r == 255 && p_tag1.g == 255 && p_tag1.b == 255
+        && p_cur2.r == 255 && p_cur2.g == 209 && p_cur2.b == 102;
+
+    let ok_scan: bool = count_sub("aa bb aa", "aa") == 2 && scan_u64("1234 ", 0).val == 1234;
+    ok_px && ok_scan
+}
