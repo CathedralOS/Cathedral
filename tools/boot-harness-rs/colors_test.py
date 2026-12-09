@@ -135,7 +135,7 @@ def run(args):
                            root / 'source/distribution/migrations/readable-labels.txt', app_close=True,
                            realm_programs=harness.realm_programs(profile, True))
     qemu = harness.find_qemu()
-    command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']
+    command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(output / 'esp')]
     command += harness.firmware_args(qemu, output)
     command += ['-drive', 'format=raw,file=fat:rw:esp', '-nic', 'none', '-monitor', 'none',
                 '-no-reboot', '-display', 'none'] + disk_image.arguments(path)

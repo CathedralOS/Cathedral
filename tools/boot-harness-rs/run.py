@@ -507,6 +507,15 @@ def firmware_args(qemu, output):
     raise RuntimeError("OVMF not found. Set OVMF to a combined image, or OVMF_CODE and OVMF_VARS.")
 
 
+def guest_memory_mib(esp=None):
+    """Return guest RAM size in MiB: 256 for the pure-Omega UEFI kernel, 128 otherwise."""
+    if os.environ.get("CATHEDRAL_OMEGA_KERNEL") == "1":
+        return "256"
+    if esp is not None and (Path(esp) / "EFI/CATHEDRAL/BUNDLE.BIN").is_file():
+        return "256"
+    return "128"
+
+
 def main():
     # Binary user diagnostics may decode to replacement characters. Windows
     # terminals with a legacy encoding must still report and validate the boot.

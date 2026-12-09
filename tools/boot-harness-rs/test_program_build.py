@@ -152,6 +152,24 @@ class ProgramBuildTests(unittest.TestCase):
             self.assertNotIn('features', entry)
             self.assertIsNotNone(program_build.omega_source(entry))
 
+    def test_guest_memory_mib_detects_omega_kernel(self):
+        import tempfile
+        import run as harness
+        with tempfile.TemporaryDirectory() as tmp:
+            esp = Path(tmp) / 'esp'
+            esp.mkdir()
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('CATHEDRAL_OMEGA_KERNEL', None)
+                self.assertEqual(harness.guest_memory_mib(esp), '128')
+                bundle = esp / 'EFI/CATHEDRAL/BUNDLE.BIN'
+                bundle.parent.mkdir(parents=True)
+                bundle.write_bytes(b'CATHBND1')
+                self.assertEqual(harness.guest_memory_mib(esp), '256')
+                bundle.unlink()
+                self.assertEqual(harness.guest_memory_mib(esp), '128')
+            with patch.dict(os.environ, {'CATHEDRAL_OMEGA_KERNEL': '1'}):
+                self.assertEqual(harness.guest_memory_mib(esp), '256')
+
 
 if __name__ == '__main__':
     unittest.main()

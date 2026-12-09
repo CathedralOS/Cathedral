@@ -81,7 +81,7 @@ def run(source, depth, timeout):
     image=output/'guest.raw';image.write_bytes(original)
     (output/'source-sha256.txt').write_text(hashlib.sha256(original).hexdigest()+'\n')
     qemu=harness.find_qemu()
-    command=[qemu,'-machine','q35','-cpu','qemu64','-accel','tcg','-smp','1','-m','128']
+    command=[qemu,'-machine','q35','-cpu','qemu64','-accel','tcg','-smp','1','-m', harness.guest_memory_mib(output / 'esp')]
     command+=harness.firmware_args(qemu,output)
     command+=['-drive','format=raw,file=fat:rw:esp','-nic','none','-monitor','none','-no-reboot','-display','none']
     command+=disk_image.arguments(image)
