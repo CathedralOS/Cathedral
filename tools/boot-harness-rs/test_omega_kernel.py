@@ -150,6 +150,44 @@ class OmegaKernelToolTests(unittest.TestCase):
             )
             self.assertNotEqual(bad_res.returncode, 0)
 
+    def test_digest_tree_and_sha256_match_hashlib(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = pathlib.Path(td)
+            (repo / "src/sub").mkdir(parents=True)
+            (repo / "src/b.omg").write_bytes(b"machine b() {}\n")
+            (repo / "src/sub/a.omg").write_bytes(b"machine a() {}\n" * 2000)
+            (repo / "src/ignore.txt").write_bytes(b"not an omg file")
+            spaced = repo / "file with spaces.bin"
+            spaced.write_bytes(b"hello pure omega sha256" * 1000)
+
+            self.assertEqual(
+                omega_kernel.sha256_file(spaced),
+                hashlib.sha256(spaced.read_bytes()).hexdigest(),
+            )
+            self.assertEqual(
+                omega_kernel.sha256_str("@copy=Notes"),
+                hashlib.sha256(b"@copy=Notes").hexdigest(),
+            )
+            expected_tree = hashlib.sha256()
+            for p in sorted((repo / "src").rglob("*.omg")):
+                expected_tree.update(p.relative_to(repo).as_posix().encode("utf-8"))
+                expected_tree.update(b"\0")
+                expected_tree.update(p.read_bytes())
+                expected_tree.update(b"\0")
+            actual_tree = omega_kernel._run_kernel_tool(
+                "--digest-tree", repo.resolve(), (repo / "src").resolve()
+            )
+            self.assertEqual(actual_tree, expected_tree.hexdigest())
+
+            # Verify live source/kernel tree digest matches hashlib bit-for-bit.
+            expected_kernel = hashlib.sha256()
+            for p in sorted(omega_kernel.KERNEL_SOURCES.rglob("*.omg")):
+                expected_kernel.update(p.relative_to(omega_kernel.REPO).as_posix().encode("utf-8"))
+                expected_kernel.update(b"\0")
+                expected_kernel.update(p.read_bytes())
+                expected_kernel.update(b"\0")
+            self.assertEqual(omega_kernel.kernel_source_digest(), expected_kernel.hexdigest())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,6 @@
 the profile's programs are installed into it as objects, and reinstalled as
 new revisions whenever their bytes change. What was installed is recorded in
 a sidecar beside the image, so an unchanged set never reopens the image."""
-import hashlib
 import importlib.util
 import json
 import os
@@ -12,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 
+import omega_kernel
 import volume_cli
 
 # Compacted engine extents need not be powers of two: a later growth doubles
@@ -94,8 +94,12 @@ def oracle():
 def realm_fingerprint(source):
     """What a realm entry contributes to the installation receipt: a program's bytes or a directive."""
     if isinstance(source, str) and source.startswith('@'):
-        return hashlib.sha256(source.encode('utf-8')).hexdigest()
-    return hashlib.sha256(Path(source).read_bytes()).hexdigest()
+        return omega_kernel.sha256_str(source)
+    return omega_kernel.sha256_file(source)
+
+
+def _run_install(command, cwd):
+    return subprocess.run(command, cwd=cwd, check=False, capture_output=True, text=True)
 
 
 def prepare(path, programs=(), label_migration=None, app_close=False, realm_programs=()):
@@ -130,9 +134,9 @@ def prepare(path, programs=(), label_migration=None, app_close=False, realm_prog
         volume_cli.format_guarded(path, VOLUME_BYTES, '1')
     if not programs:
         return
-    installed = [[int(parent), hashlib.sha256(Path(file).read_bytes()).hexdigest()] for parent, file in programs]
+    installed = [[int(parent), omega_kernel.sha256_file(file)] for parent, file in programs]
     if label_migration is not None:
-        installed = {'programs': installed, 'readable_labels': hashlib.sha256(Path(label_migration).read_bytes()).hexdigest(), 'app_close': app_close, 'hierarchy': 1, 'realm_programs': [[name, realm_fingerprint(source)] for name, source in realm_programs]}
+        installed = {'programs': installed, 'readable_labels': omega_kernel.sha256_file(label_migration), 'app_close': app_close, 'hierarchy': 1, 'realm_programs': [[name, realm_fingerprint(source)] for name, source in realm_programs]}
     previous = json.loads(sidecar.read_text(encoding='utf-8')) if sidecar.exists() else {}
     fingerprint = {k: v for k, v in previous.items() if k != 'realm_manifests'} if isinstance(previous, dict) else previous
     if fingerprint == installed:
@@ -154,9 +158,9 @@ def prepare(path, programs=(), label_migration=None, app_close=False, realm_prog
         with tempfile.TemporaryDirectory(prefix='storage-lab-args-', dir=path.parent) as arg_dir:
             arg_file = Path(arg_dir) / 'args.txt'
             arg_file.write_text('\n'.join(command[4:]) + '\n', encoding='utf-8')
-            result = subprocess.run([*command[:4], f'@{arg_file}'], cwd=lab, check=False, capture_output=True, text=True)
+            result = _run_install([*command[:4], f'@{arg_file}'], lab)
     else:
-        result = subprocess.run(command, cwd=lab, check=False, capture_output=True, text=True)
+        result = _run_install(command, lab)
     print(result.stdout, end='', flush=True)
     if result.returncode:
         print(result.stderr, end='', file=sys.stderr)

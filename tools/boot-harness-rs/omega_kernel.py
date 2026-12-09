@@ -1,12 +1,11 @@
 """Build and cache Cathedral's pure-Omega UEFI x86-64 kernel image.
 
-Delegates `OMGINST1` assumption synthesis and the two-step UEFI kernel build
-directly to the standalone native pure-Omega `omega-kernel` executable (bound
-for all six hosted targets).
+Delegates SHA-256 hashing, source-tree fingerprinting, `OMGINST1` assumption
+synthesis, and the two-step UEFI kernel build directly to the standalone native
+pure-Omega `omega-kernel` executable (bound for all six hosted targets).
 
 Set `CATHEDRAL_OMEGA_EFI` to reuse a prebuilt UEFI image directly.
 """
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -23,28 +22,10 @@ DEFAULT_WORK = REPO / "build/boot-harness-rs/omega-kernel"
 _omega_env = omega_tool.omega_env
 
 
-def kernel_source_digest() -> str:
-    digest = hashlib.sha256()
-    for path in sorted(KERNEL_SOURCES.rglob("*.omg")):
-        rel = path.relative_to(REPO).as_posix().encode("utf-8")
-        digest.update(rel)
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
-def synthesize_records(psi_path: Path, boot_rec: Path, deliv_rec: Path) -> None:
-    """Synthesize `OMGINST1` bootstrap and interrupt-delivery assumption records."""
+def _run_kernel_tool(*args) -> str:
     tool = omega_tool.ensure_native_tool("omega-kernel")
     result = subprocess.run(
-        [
-            str(tool),
-            "--synthesize",
-            str(Path(psi_path).resolve()),
-            str(Path(boot_rec).resolve()),
-            str(Path(deliv_rec).resolve()),
-        ],
+        [str(tool), *(str(a) for a in args)],
         cwd=REPO,
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -52,7 +33,30 @@ def synthesize_records(psi_path: Path, boot_rec: Path, deliv_rec: Path) -> None:
     )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
-        raise RuntimeError(detail or f"omega-kernel --synthesize failed (exit {result.returncode})")
+        raise RuntimeError(detail or f"omega-kernel {args[0]} failed (exit {result.returncode})")
+    return result.stdout.strip()
+
+
+def sha256_file(path: Path | str) -> str:
+    return _run_kernel_tool("--sha256", Path(path).resolve())
+
+
+def sha256_str(text: str) -> str:
+    return _run_kernel_tool("--sha256-str", text)
+
+
+def kernel_source_digest() -> str:
+    return _run_kernel_tool("--digest-tree", REPO.resolve(), KERNEL_SOURCES.resolve())
+
+
+def synthesize_records(psi_path: Path, boot_rec: Path, deliv_rec: Path) -> None:
+    """Synthesize `OMGINST1` bootstrap and interrupt-delivery assumption records."""
+    _run_kernel_tool(
+        "--synthesize",
+        Path(psi_path).resolve(),
+        Path(boot_rec).resolve(),
+        Path(deliv_rec).resolve(),
+    )
 
 
 def ensure_efi(work_dir: Path = DEFAULT_WORK) -> Path:

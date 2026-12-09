@@ -6,7 +6,6 @@ Compiler selection is shared with the native component builder.
 
 import argparse
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,7 +15,7 @@ import sys
 import tempfile
 
 
-from build import LIBRARY, ROOT, compiler_cli, select_compiler
+from build import LIBRARY, ROOT, compiler_cli, digest, select_compiler
 PROJECTS = {
     "gallery": LIBRARY / "examples" / "gallery",
     "headless_test": LIBRARY / "tests" / "headless",
@@ -120,7 +119,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     compiler = select_compiler(arguments.compiler)
     cli = compiler_cli.identify(compiler)
-    receipt = {"compiler": str(compiler), "sha256": hashlib.sha256(compiler.read_bytes()).hexdigest(),
+    receipt = {"compiler": str(compiler), "sha256": digest(compiler),
                "profile": cli.profile, "built_at_utc": datetime.now(timezone.utc).isoformat()}
     (output / "compiler.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(f"Omega {cli.profile}, sha256 {receipt['sha256']}", flush=True)
