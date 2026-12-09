@@ -17,7 +17,6 @@ import capture
 import database_image
 import desktop_test
 import disk_image
-import pointer_test
 import run as harness
 
 
@@ -44,7 +43,7 @@ def exercise(stream, output, click, key, scan, width, height, reboot):
     marker('Cathedral Omega UI: shared interaction ready')
     marker('Omega UI surface ready')
     point(2, 2)
-    _, _, initial = pointer_test.read_scanout(stream, output)
+    _, _, initial = capture.read_scanout(stream, output)
     shutil.copyfile(output / 'display.png', output / ('cold-dark.png' if reboot else 'omega-ui-dark.png'))
     old_background = initial[(25 * width + 25) * 3:(25 * width + 25) * 3 + 3]
     left = (width - 16 - 360) // 2 + 8

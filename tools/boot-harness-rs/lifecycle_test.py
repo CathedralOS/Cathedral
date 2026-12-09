@@ -11,7 +11,6 @@ import capture
 import database_image
 import disk_image
 import elf_trim
-import pointer_test
 import probe_programs
 import program_build
 import run as harness
@@ -19,7 +18,7 @@ import volume_cli
 
 
 def exercise(stream, output, serial, mode):
-    width, height, _ = pointer_test.read_scanout(stream, output)
+    width, height, _ = capture.read_scanout(stream, output)
 
     def click(x, y):
         capture.command(stream, 'input-send-event', {'events': [
@@ -50,7 +49,7 @@ def exercise(stream, output, serial, mode):
             for report in log.replace('Cathedral Rust lab: ', '').split('Cathedral user panic:')[1:]:
                 if report.count('\n') >= 2:
                     assert expected_panic is not None and report.splitlines()[1] == expected_panic, log[-3000:]
-            w, h, data = pointer_test.read_scanout(stream, output)
+            w, h, data = capture.read_scanout(stream, output)
             observed = log.count('user-start-refused') if mode == 'user-fault' else log.count(expected_panic) if expected_panic else 0
             if check(data) and observed >= failures:
                 capture.save_png(output, w, h, data)

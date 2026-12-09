@@ -230,13 +230,12 @@ python tools/boot-harness/test_harness.py
 
 ## Hosted boot policy checks
 
-From the Cathedral root, run the eight hosted fixtures with a sibling Omega
-checkout or an explicit compiler path.
+From the Cathedral root, build and run the pure-Omega [harness-cli](harness-cli/build.omg)
+against the eight hosted fixtures:
 
 ```sh
-python3 tools/boot-harness/policy_test.py
-# With a built compiler
-python3 tools/boot-harness/policy_test.py --compiler /path/to/omega
+"$OMEGA_BIN" build --target linux_x86_64 --build-dir build/tools/boot-harness-cli tools/boot-harness/harness-cli/build.omg
+./build/tools/boot-harness-cli/omega-program --run-policies "$OMEGA_BIN" "$(pwd)" linux_x86_64 build/boot-policy
 ```
 
 The runner updates each fixture's local package lock, interprets the selected

@@ -44,7 +44,7 @@ Add `--trace-storage` for opt-in timing. `python tools/boot-harness-rs/matrix_da
 
 Smoke tests verify the UEFI boot path, persistent W^X enforcement, hardware timer wakes, and Ring-3 syscall/fault containment ([kernel architecture guide](../../source/kernel/arch/README.md)). Additional lab suites test ELF isolation and capability IPC (`--ipc-test`), userspace supervision across crashes/restarts ([supervision proof guide](../../source/distribution/lab/supervision/README.md)), and compositor/matrix/storage recovery.
 
-The [rendering fixture](../../source/distribution/lab/rendering/README.md) compares direct rows against flattened shared leaves, checks intra-page bypass vs unmapped page faults, and checks edit/IPC counts and reclamation (host pixel benchmarks run via `tools/rendering-lab/run.py`).
+The [rendering fixture](../../source/distribution/lab/rendering/README.md) compares direct rows against flattened shared leaves, checks intra-page bypass vs unmapped page faults, and checks edit/IPC counts and reclamation (host pixel benchmarks run via pure-Omega `source/distribution/lab/rendering/host/build.omg`).
 
 `--window` opens QEMU interactively (Ctrl+C stops); `desktop_test.py` checks scanout headlessly, waiting for userspace readiness and rejecting lab profiles. Interactive serial output overwrites `serial.log` in its output directory (`build/boot-harness-rs/interactive/` for F5); copy it before restarting. See [the source guide](../../source/README.md); `tools/boot-harness/` runs standalone UEFI kernel policy and boot checks.
 

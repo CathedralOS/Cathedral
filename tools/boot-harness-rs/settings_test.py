@@ -12,12 +12,11 @@ import time
 import capture
 import database_image
 import disk_image
-import pointer_test
 import run as harness
 
 
 def exercise(stream, output, serial, boot, recovery=False, render_race=False):
-    width, height, _ = pointer_test.read_scanout(stream, output)
+    width, height, _ = capture.read_scanout(stream, output)
 
     def click(x, y):
         capture.command(stream, 'input-send-event', {'events': [
@@ -40,7 +39,7 @@ def exercise(stream, output, serial, boot, recovery=False, render_race=False):
         while True:
             log = (output / 'serial.log').read_text(encoding='utf-8', errors='replace')
             assert all(s not in log for s in ('user panic:', 'CATHEDRAL_RS_PANIC', 'storage offline')), log[-3000:]
-            w, h, data = pointer_test.read_scanout(stream, output)
+            w, h, data = capture.read_scanout(stream, output)
             if check(data):
                 capture.save_png(output, w, h, data)
                 return data

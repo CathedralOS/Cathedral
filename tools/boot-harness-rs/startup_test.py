@@ -13,7 +13,6 @@ import colors_test
 import database_image
 import disk_image
 import elf_trim
-import pointer_test
 import probe_programs
 import program_build
 import run as harness
@@ -21,7 +20,7 @@ import volume_cli
 
 
 def exercise(stream, output, serial, mode):
-    width, height, _ = pointer_test.read_scanout(stream, output)
+    width, height, _ = capture.read_scanout(stream, output)
 
     def text(data, x, y, value):
         return capture.check_text(output, x, y, value)
@@ -34,7 +33,7 @@ def exercise(stream, output, serial, mode):
             for report in log.replace('Cathedral Rust lab: ', '').split('Cathedral user panic:')[1:]:
                 if report.count('\n') >= 2:
                     assert mode == 'picker-fault' and report.splitlines()[1] == 'deliberate picker startup failure', log[-3000:]
-            w, h, data = pointer_test.read_scanout(stream, output)
+            w, h, data = capture.read_scanout(stream, output)
             ready = (text(data, (width - len('SIGN-IN UNAVAILABLE') * 12) // 2, (height - 112) // 2 + 16, 'SIGN-IN UNAVAILABLE')
                      and text(data, (width - 108) // 2, (height - 112) // 2 + 77, 'TRY AGAIN'))
             if ready and log.count('login-start-refused') >= attempt + 1:
@@ -80,7 +79,7 @@ def exercise(stream, output, serial, mode):
         deadline = time.monotonic() + 30
         while True:
             # The real picker has one existing user and the NEW USER tile.
-            data = pointer_test.read_scanout(stream, output)[2]
+            data = capture.read_scanout(stream, output)[2]
             x, y = (width - 280) // 2 + 64, height // 2 - 12
             at = (y * width + x) * 3
             if data[at:at + 3].hex() == '66ccff':

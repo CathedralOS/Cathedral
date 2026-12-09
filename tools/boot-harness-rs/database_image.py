@@ -2,7 +2,6 @@
 the profile's programs are installed into it as objects, and reinstalled as
 new revisions whenever their bytes change. What was installed is recorded in
 a sidecar beside the image, so an unchanged set never reopens the image."""
-import importlib.util
 import os
 import shutil
 from pathlib import Path
@@ -11,6 +10,7 @@ import sys
 import tempfile
 
 import omega_kernel
+import omega_tool
 import volume_cli
 
 # Compacted engine extents need not be powers of two: a later growth doubles
@@ -83,11 +83,20 @@ def require_available(path):
 def oracle():
     """Build and cache the pure-Omega host storage lab and return its executable."""
     root = Path(__file__).resolve().parents[2]
-    builder = root / 'tools/storage-lab/build.py'
-    spec = importlib.util.spec_from_file_location('cathedral_storage_lab_build', builder)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.ensure_binary()
+    shared_dirs = (
+        root / 'source/platform/libraries/blake3',
+        root / 'source/platform/libraries/storage-volume',
+        root / 'source/platform/libraries/storage-engine/format',
+        root / 'source/platform/libraries/content-layout',
+        root / 'source/platform/libraries/database-objects/format',
+        root / 'source/platform/contracts/storage',
+    )
+    return omega_tool.ensure_native_package(
+        root / 'tools/storage-lab',
+        'storage-lab',
+        extra_source_dirs=shared_dirs,
+        out_dir=root / 'build/storage-lab',
+    )
 
 
 def realm_fingerprint(source):

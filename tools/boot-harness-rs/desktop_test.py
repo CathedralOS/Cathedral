@@ -13,7 +13,6 @@ from contextlib import contextmanager
 import capture
 import database_image
 import disk_image
-import pointer_test
 import probe_programs
 import run as harness
 
@@ -124,7 +123,7 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
                 from omega_desktop_test import failed_children
                 failures = failed_children(serial.replace('Cathedral Rust lab: ', ''))
                 if failures:
-                    w, h, pixels = pointer_test.read_scanout(stream, output)
+                    w, h, pixels = capture.read_scanout(stream, output)
                     capture.save_png(output, w, h, pixels)
                     raise AssertionError(f'{description}: {failures}; screenshot/logs: {output}')
             if pointer_stress:
@@ -132,7 +131,7 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
             for report in serial.replace('Cathedral Rust lab: ', '').split('Cathedral user panic:')[1:]:
                 if report.count('\n') >= 2:
                     assert report.splitlines()[1] in allowed_panics, serial[-3000:]
-            width, height, data = pointer_test.read_scanout(stream, output)
+            width, height, data = capture.read_scanout(stream, output)
             if check(width, data):
                 capture.save_png(output, width, height, data)
                 if check_frames:
@@ -149,7 +148,7 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
         return data[(y * width + x) * 3:(y * width + x) * 3 + 3]
 
     # Selection is centered; entering a user gives it the whole display.
-    width, height, _ = pointer_test.read_scanout(stream, output)
+    width, height, _ = capture.read_scanout(stream, output)
     APP = (8, 8)
     ppm = output / 'display.ppm'
 

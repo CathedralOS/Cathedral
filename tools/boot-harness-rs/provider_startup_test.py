@@ -12,12 +12,11 @@ import time
 import capture
 import database_image
 import disk_image
-import pointer_test
 import run as harness
 
 
 def exercise(stream, folder, mode):
-    width, height, _ = pointer_test.read_scanout(stream, folder)
+    width, height, _ = capture.read_scanout(stream, folder)
     permanent = mode in ('repeat-crash', 'bad-volume')
 
     def log():
@@ -46,7 +45,7 @@ def exercise(stream, folder, mode):
         deadline = time.monotonic() + seconds
         while True:
             observed = log()
-            w, h, data = pointer_test.read_scanout(stream, folder)
+            w, h, data = capture.read_scanout(stream, folder)
             if check(data, observed):
                 capture.save_png(folder, w, h, data)
                 return data
