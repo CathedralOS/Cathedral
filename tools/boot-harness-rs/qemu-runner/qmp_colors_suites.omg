@@ -1,0 +1,1778 @@
+// Pure-Omega QMP interactive test suite drivers for:
+//   - `--run-colors-test` (replaces `colors_test.py::exercise`)
+//   - `--run-hierarchy-test` (replaces `hierarchy_test.py::verify`)
+//   - `--run-startup-test` (replaces `startup_test.py::exercise`)
+//   - `--run-bootstrap-test` (replaces `bootstrap_test.py::exercise`)
+
+use qmp.omg as qmp;
+use qmp_pointer_session.omg as qps;
+use qmp_suites.omg as qs;
+use query.omg as qry;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg as console;
+use {system}/network.omg as net;
+use {system}/time.omg as time;
+use {system}/time_host.omg as time_host;
+
+// --- Pure byte & structured-log helpers ---
+
+machine find_byte(s: @[u8], start: u64, target: u8) -> u64
+reaches none
+ensures result == |qmp|::NOT_FOUND || (result >= start && result < s.length) {
+    transition start <= s.length {
+        true -> walk(s, start, target, s.length - start),
+        false -> |qmp|::NOT_FOUND
+    }
+
+    machine walk(s: @[u8], i: u64, target: u8, rem: u64) -> u64
+    requires i <= s.length
+    terminates by rem
+    ensures result == |qmp|::NOT_FOUND || (result >= i && result < s.length) {
+        transition rem > 0 && i < s.length {
+            true -> match s[i] == target {
+                true -> i,
+                false -> walk(s, i + 1, target, rem - 1)
+            },
+            false -> |qmp|::NOT_FOUND
+        }
+    }
+}
+
+machine is_digit(b: u8) -> bool
+reaches none {
+    b >= 48 && b <= 57
+}
+
+// Advance past a run of ASCII digits starting at `pos`; returns the end offset.
+machine scan_digits_end(s: @[u8], pos: u64) -> u64
+requires s.length <= |qmp|::SERIAL_CAP && pos <= s.length
+reaches none
+ensures result >= pos && result <= s.length {
+    walk(s, pos, s.length - pos)
+
+    machine walk(s: @[u8], i: u64, rem: u64) -> u64
+    requires s.length <= |qmp|::SERIAL_CAP && i <= s.length
+    terminates by rem
+    ensures result >= i && result <= s.length {
+        transition rem > 0 && i < s.length {
+            true -> match is_digit(s[i]) {
+                true -> walk(s, i + 1, rem - 1),
+                false -> i
+            },
+            false -> i
+        }
+    }
+}
+
+// Advance past a run of ASCII digits and spaces (`[\d ]+`) starting at `pos`.
+machine scan_digits_spaces_end(s: @[u8], pos: u64) -> u64
+requires s.length <= |qmp|::SERIAL_CAP && pos <= s.length
+reaches none
+ensures result >= pos && result <= s.length {
+    walk(s, pos, s.length - pos)
+
+    machine walk(s: @[u8], i: u64, rem: u64) -> u64
+    requires s.length <= |qmp|::SERIAL_CAP && i <= s.length
+    terminates by rem
+    ensures result >= i && result <= s.length {
+        transition rem > 0 && i < s.length {
+            true -> match is_digit(s[i]) || s[i] == 32 {
+                true -> walk(s, i + 1, rem - 1),
+                false -> i
+            },
+            false -> i
+        }
+    }
+}
+
+// Verify `Cathedral user panic:` occurrences in stripped serial output for `startup_test.py`:
+// any report containing at least two newlines must only occur when `allow_picker_fault` is true
+// and its second line must equal `"deliberate picker startup failure"`.
+public machine verify_startup_user_panics(stripped: @[u8], allow_picker_fault: bool) -> bool
+reaches none {
+    transition stripped.length <= |qmp|::SERIAL_CAP {
+        true -> scan(stripped, 0, allow_picker_fault, stripped.length),
+        false -> false
+    }
+
+    machine scan(s: @[u8], pos: u64, allow_pf: bool, fuel: u64) -> bool
+    requires s.length <= |qmp|::SERIAL_CAP && pos <= s.length
+    terminates by fuel {
+        transition fuel > 0 && pos < s.length {
+            true -> {
+                let hit: u64 = |qmp|::find_bytes(s, pos, "Cathedral user panic:");
+                transition hit != |qmp|::NOT_FOUND && hit <= |qmp|::SERIAL_CAP && hit + 21 <= s.length {
+                    true -> {
+                        let after: u64 = hit + 21;
+                        let nl1: u64 = find_byte(s, after, 10);
+                        transition nl1 != |qmp|::NOT_FOUND && nl1 < s.length {
+                            true -> {
+                                let line2_start: u64 = nl1 + 1;
+                                let nl2: u64 = find_byte(s, line2_start, 10);
+                                transition nl2 != |qmp|::NOT_FOUND && nl2 <= s.length && nl2 >= line2_start {
+                                    true -> {
+                                        let line2_end: u64 = match nl2 > line2_start && s[nl2 - 1] == 13 {
+                                            true -> nl2 - 1,
+                                            false -> nl2
+                                        };
+                                        let line2_ok: bool = allow_pf
+                                            && |qmp|::bytes_eq(@s[line2_start..line2_end], "deliberate picker startup failure");
+                                        match line2_ok {
+                                            true -> scan(s, after, allow_pf, fuel - 1),
+                                            false -> false
+                                        }
+                                    },
+                                    false -> true
+                                }
+                            },
+                            false -> true
+                        }
+                    },
+                    false -> true
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+// Parse and check all `bootstrap-failed (\d+) (\d+) (\d+)` matches.
+machine verify_bootstrap_failed_records(
+    text: @[u8],
+    expect_count: u64,
+    expect_stage: u64,
+    expect_err: @[u8]
+) -> bool
+requires text.length <= |qmp|::SERIAL_CAP
+reaches none {
+    scan(text, 0, 0, expect_count, expect_stage, expect_err, text.length)
+
+    machine scan(
+        s: @[u8],
+        pos: u64,
+        found: u64,
+        want_count: u64,
+        want_stage: u64,
+        want_err: @[u8],
+        fuel: u64
+    ) -> bool
+    requires s.length <= |qmp|::SERIAL_CAP && pos <= s.length
+    terminates by fuel {
+        transition fuel > 0 && pos < s.length {
+            true -> {
+                let hit: u64 = |qmp|::find_bytes(s, pos, "bootstrap-failed ");
+                transition hit != |qmp|::NOT_FOUND && hit <= |qmp|::SERIAL_CAP && hit + 17 <= s.length {
+                    true -> {
+                        let p1: u64 = hit + 17;
+                        let e1: u64 = scan_digits_end(s, p1);
+                        transition e1 > p1 && e1 < s.length && s[e1] == 32 {
+                            true -> {
+                                let p2: u64 = e1 + 1;
+                                let e2: u64 = scan_digits_end(s, p2);
+                                transition e2 > p2 && e2 < s.length && s[e2] == 32 {
+                                    true -> {
+                                        let p3: u64 = e2 + 1;
+                                        let e3: u64 = scan_digits_end(s, p3);
+                                        transition e3 > p3 {
+                                            true -> {
+                                                let num: u64 = |qmp|::parse_u64(@s[p1..e1]);
+                                                let stg: u64 = |qmp|::parse_u64(@s[p2..e2]);
+                                                let err_ok: bool = |qmp|::bytes_eq(@s[p3..e3], want_err);
+                                                let row_ok: bool = num != |qmp|::NOT_FOUND
+                                                    && num < want_count
+                                                    && stg == want_stage
+                                                    && err_ok;
+                                                match row_ok {
+                                                    true -> {
+                                                        let nf: u64 = match found < 100 { true -> found + 1, false -> 100 };
+                                                        scan(s, e3, nf, want_count, want_stage, want_err, fuel - 1)
+                                                    },
+                                                    false -> false
+                                                }
+                                            },
+                                            false -> scan(s, hit + 1, found, want_count, want_stage, want_err, fuel - 1)
+                                        }
+                                    },
+                                    false -> scan(s, hit + 1, found, want_count, want_stage, want_err, fuel - 1)
+                                }
+                            },
+                            false -> scan(s, hit + 1, found, want_count, want_stage, want_err, fuel - 1)
+                        }
+                    },
+                    false -> { found == want_count }
+                }
+            },
+            false -> { found == want_count }
+        }
+    }
+}
+
+// Parse and check all `bootstrap-reclaimed ([\d ]+)` matches:
+// exact `want_count` matches, all identical, and first integer equals `dynamic_tasks`.
+machine verify_bootstrap_reclaimed_records(
+    text: @[u8],
+    want_count: u64,
+    dynamic_tasks: u64
+) -> bool
+requires text.length <= |qmp|::SERIAL_CAP
+reaches none {
+    scan(text, 0, 0, 0, 0, want_count, dynamic_tasks, text.length)
+
+    machine scan(
+        s: @[u8],
+        pos: u64,
+        found: u64,
+        first_lo: u64,
+        first_hi: u64,
+        want_count: u64,
+        dyn_tasks: u64,
+        fuel: u64
+    ) -> bool
+    requires s.length <= |qmp|::SERIAL_CAP && pos <= s.length && first_lo <= first_hi && first_hi <= s.length
+    terminates by fuel {
+        transition fuel > 0 && pos < s.length {
+            true -> {
+                let hit: u64 = |qmp|::find_bytes(s, pos, "bootstrap-reclaimed ");
+                transition hit != |qmp|::NOT_FOUND && hit <= |qmp|::SERIAL_CAP && hit + 20 <= s.length {
+                    true -> {
+                        let p1: u64 = hit + 20;
+                        let e1: u64 = scan_digits_spaces_end(s, p1);
+                        transition e1 > p1 {
+                            true -> {
+                                // Skip leading spaces if any to find first integer token.
+                                let tok_lo: u64 = skip_spaces(s, p1, e1);
+                                let tok_hi: u64 = scan_digits_end(s, tok_lo);
+                                let first_ok: bool = tok_hi > tok_lo && tok_hi <= e1
+                                    && |qmp|::parse_u64(@s[tok_lo..tok_hi]) == dyn_tasks;
+                                let same_ok: bool = match found == 0 {
+                                    true -> true,
+                                    false -> |qmp|::bytes_eq(@s[p1..e1], @s[first_lo..first_hi])
+                                };
+                                match first_ok && same_ok {
+                                    true -> {
+                                        let nf: u64 = match found < 100 { true -> found + 1, false -> 100 };
+                                        let nlo: u64 = match found == 0 { true -> p1, false -> first_lo };
+                                        let nhi: u64 = match found == 0 { true -> e1, false -> first_hi };
+                                        scan(s, e1, nf, nlo, nhi, want_count, dyn_tasks, fuel - 1)
+                                    },
+                                    false -> false
+                                }
+                            },
+                            false -> scan(s, hit + 1, found, first_lo, first_hi, want_count, dyn_tasks, fuel - 1)
+                        }
+                    },
+                    false -> { found == want_count }
+                }
+            },
+            false -> { found == want_count }
+        }
+    }
+
+    machine skip_spaces(s: @[u8], i: u64, hi: u64) -> u64
+    requires s.length <= |qmp|::SERIAL_CAP && i <= hi && hi <= s.length
+    ensures result >= i && result <= hi {
+        walk(s, i, hi, hi - i)
+        machine walk(s: @[u8], cur: u64, hi: u64, rem: u64) -> u64
+        requires s.length <= |qmp|::SERIAL_CAP && cur <= hi && hi <= s.length
+        terminates by rem
+        ensures result >= cur && result <= hi {
+            transition rem > 0 && cur < hi {
+                true -> match s[cur] == 32 {
+                    true -> walk(s, cur + 1, hi, rem - 1),
+                    false -> cur
+                },
+                false -> cur
+            }
+        }
+    }
+}
+
+// Parse and check all `bootstrap-transport-reclaimed (\d+) (\d+) (\d+) (\d+)` matches:
+// exact `want_count` matches, all four integers equal 0.
+machine verify_bootstrap_transport_records(text: @[u8], want_count: u64) -> bool
+requires text.length <= |qmp|::SERIAL_CAP
+reaches none {
+    scan(text, 0, 0, want_count, text.length)
+
+    machine scan(s: @[u8], pos: u64, found: u64, want_count: u64, fuel: u64) -> bool
+    requires s.length <= |qmp|::SERIAL_CAP && pos <= s.length
+    terminates by fuel {
+        transition fuel > 0 && pos < s.length {
+            true -> {
+                let hit: u64 = |qmp|::find_bytes(s, pos, "bootstrap-transport-reclaimed ");
+                transition hit != |qmp|::NOT_FOUND && hit <= |qmp|::SERIAL_CAP && hit + 30 <= s.length {
+                    true -> {
+                        let p1: u64 = hit + 30;
+                        let e1: u64 = scan_digits_end(s, p1);
+                        transition e1 > p1 && e1 < s.length && s[e1] == 32 {
+                            true -> {
+                                let p2: u64 = e1 + 1;
+                                let e2: u64 = scan_digits_end(s, p2);
+                                transition e2 > p2 && e2 < s.length && s[e2] == 32 {
+                                    true -> {
+                                        let p3: u64 = e2 + 1;
+                                        let e3: u64 = scan_digits_end(s, p3);
+                                        transition e3 > p3 && e3 < s.length && s[e3] == 32 {
+                                            true -> {
+                                                let p4: u64 = e3 + 1;
+                                                let e4: u64 = scan_digits_end(s, p4);
+                                                transition e4 > p4 {
+                                                    true -> {
+                                                        let all_zero: bool = |qmp|::parse_u64(@s[p1..e1]) == 0
+                                                            && |qmp|::parse_u64(@s[p2..e2]) == 0
+                                                            && |qmp|::parse_u64(@s[p3..e3]) == 0
+                                                            && |qmp|::parse_u64(@s[p4..e4]) == 0;
+                                                        match all_zero {
+                                                            true -> {
+                                                                let nf: u64 = match found < 100 { true -> found + 1, false -> 100 };
+                                                                scan(s, e4, nf, want_count, fuel - 1)
+                                                            },
+                                                            false -> false
+                                                        }
+                                                    },
+                                                    false -> scan(s, hit + 1, found, want_count, fuel - 1)
+                                                }
+                                            },
+                                            false -> scan(s, hit + 1, found, want_count, fuel - 1)
+                                        }
+                                    },
+                                    false -> scan(s, hit + 1, found, want_count, fuel - 1)
+                                }
+                            },
+                            false -> scan(s, hit + 1, found, want_count, fuel - 1)
+                        }
+                    },
+                    false -> { found == want_count }
+                }
+            },
+            false -> { found == want_count }
+        }
+    }
+}
+
+public machine bootstrap_expected_err(mode: @[u8]) -> @[u8]
+reaches none {
+    transition |qmp|::bytes_eq(mode, "death") {
+        true -> "18446744073709551584",
+        false -> match |qmp|::bytes_eq(mode, "stall") {
+            true -> "18446744073709551506",
+            false -> match |qmp|::bytes_eq(mode, "malformed") || |qmp|::bytes_eq(mode, "bad-ready") {
+                true -> "18446744073709551611",
+                false -> match |qmp|::bytes_eq(mode, "refusal") {
+                    true -> "18446744073709551604",
+                    false -> ""
+                }
+            }
+        }
+    }
+}
+
+public machine bootstrap_stage_id(stage: @[u8]) -> u64
+reaches none {
+    transition |qmp|::bytes_eq(stage, "display") {
+        true -> 0,
+        false -> match |qmp|::bytes_eq(stage, "input") {
+            true -> 1,
+            false -> match |qmp|::bytes_eq(stage, "root") {
+                true -> 2,
+                false -> |qmp|::NOT_FOUND
+            }
+        }
+    }
+}
+
+// Pure verifier for bootstrap serial assertions (before repeat banner / colors_exercise).
+public machine verify_bootstrap_serial(
+    text: @[u8],
+    stage: @[u8],
+    mode: @[u8],
+    repeat: bool,
+    dynamic_tasks: u64
+) -> bool
+reaches none {
+    let stage_id: u64 = bootstrap_stage_id(stage);
+    let err_str: @[u8] = bootstrap_expected_err(mode);
+    transition text.length <= |qmp|::SERIAL_CAP && stage_id != |qmp|::NOT_FOUND && err_str.length > 0 {
+        true -> {
+            let count: u64 = match repeat { true -> 2, false -> 1 };
+            let attempts_ok: bool = |qs|::count_substr(text, "bootstrap attempt") == 2;
+            let failed_ok: bool = verify_bootstrap_failed_records(text, count, stage_id, err_str);
+            let recl_ok: bool = verify_bootstrap_reclaimed_records(text, count, dynamic_tasks);
+            let trans_ok: bool = verify_bootstrap_transport_records(text, count);
+            let br_ok: bool = match |qmp|::bytes_eq(mode, "bad-ready") {
+                true -> |qs|::count_substr(text, "bootstrap readiness request received") == count,
+                false -> true
+            };
+            let is_input: bool = stage_id == 1;
+            let root_ctl: u64 = |qs|::count_substr(text, "shared root control ready");
+            let want_root_rep: u64 = match is_input { true -> 2, false -> 0 };
+            let want_root_once: u64 = match is_input { true -> 2, false -> 1 };
+            let phase_ok: bool = match repeat {
+                true -> root_ctl == want_root_rep
+                    && !|qmp|::contains(text, "storage startup attempt")
+                    && !|qmp|::contains(text, "bootstrap accepted"),
+                false -> |qs|::count_substr(text, "bootstrap accepted") == 1
+                    && |qs|::count_substr(text, "storage startup attempt") == 1
+                    && root_ctl == want_root_once
+            };
+            attempts_ok && failed_ok && recl_ok && trans_ok && br_ok && phase_ok
+        },
+        false -> false
+    }
+}
+
+// --- Shared QMP input & pixel helpers ---
+
+machine format_raw_abs_cmd(raw_x: u64, raw_y: u64, out: @mutable |qmp|::SmallBuf) -> bool
+reaches none {
+    out.len = 0;
+    |qmp|::buf_append(out, "{\"execute\": \"input-send-event\", \"arguments\": {\"events\": [{\"type\": \"abs\", \"data\": {\"axis\": \"x\", \"value\": ")
+        && |qmp|::buf_append_u64(out, raw_x)
+        && |qmp|::buf_append(out, "}}, {\"type\": \"abs\", \"data\": {\"axis\": \"y\", \"value\": ")
+        && |qmp|::buf_append_u64(out, raw_y)
+        && |qmp|::buf_append(out, "}}]}}\n")
+}
+
+machine qmp_raw_abs(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, rx: u64, ry: u64) -> bool
+blocks?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive
+terminates? {
+    mutable cmd: |qmp|::SmallBuf;
+    transition format_raw_abs_cmd(rx, ry, @mutable cmd) {
+        true -> blocks? |qs|::qmp_cmd_ok(flow, qb, @cmd.bytes[0..|qmp|::clamp_u64(cmd.len, 1024)]),
+        false -> false
+    }
+}
+
+machine qmp_abs_point_xy(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, x: u64, y: u64) -> bool
+requires x < 1024 && y < 768
+blocks?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive
+terminates? {
+    mutable cmd: |qmp|::SmallBuf;
+    transition |qs|::format_abs_move_cmd(x, y, @mutable cmd) {
+        true -> blocks? |qs|::qmp_cmd_ok(flow, qb, @cmd.bytes[0..|qmp|::clamp_u64(cmd.len, 1024)]),
+        false -> false
+    }
+}
+
+machine qmp_click_paced(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    x: u64,
+    y: u64,
+    move_ms: u32,
+    btn_ms: u32
+) -> bool
+requires x < 1024 && y < 768
+blocks?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+terminates? {
+    transition blocks? qmp_abs_point_xy(flow, qb, x, y) {
+        true -> {
+            match move_ms > 0 {
+                true -> blocks? |time_host|::TimeHost::sleep(move_ms),
+                false -> {}
+            };
+            blocks? |qs|::qmp_btn(flow, qb, "left", true, btn_ms)
+                && blocks? |qs|::qmp_btn(flow, qb, "left", false, btn_ms)
+        },
+        false -> false
+    }
+}
+
+machine check_single_op(ppm_s: @[u8], out_png: @[u8], op: @[u8]) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable q: |qry|::QueryList;
+    |qry|::query_init(@mutable q);
+    transition |qry|::query_push_op(@mutable q, op) {
+        true -> { blocks? |qry|::cmd_check_ppm(ppm_s, "-", out_png, @q) == 0 },
+        false -> false
+    }
+}
+
+machine check_two_ops(ppm_s: @[u8], font_s: @[u8], out_png: @[u8], op1: @[u8], op2: @[u8]) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable q: |qry|::QueryList;
+    |qry|::query_init(@mutable q);
+    transition |qry|::query_push_op(@mutable q, op1) && |qry|::query_push_op(@mutable q, op2) {
+        true -> { blocks? |qry|::cmd_check_ppm(ppm_s, font_s, out_png, @q) == 0 },
+        false -> false
+    }
+}
+
+// Save `display.ppm` to `display.png` unconditionally (using a no-op pixel check isn't needed;
+// check_two_ops with a tautology? Better: `nepx:0,0,010203`? No! `px` can fail!
+// Instead we check `px:0,0` only when we want a match, or when saving on failure we use `cmd_check_ppm`
+// with an empty query list which ALWAYS matches and encodes `out_png`!).
+machine dump_ppm_to_png(ppm_s: @[u8], png_s: @[u8])
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable q: |qry|::QueryList;
+    |qry|::query_init(@mutable q);
+    _ = blocks? |qry|::cmd_check_ppm(ppm_s, "-", png_s, @q);
+}
+
+// --- Shared `colors_exercise` (used by colors, hierarchy, startup, bootstrap) ---
+
+machine colors_serial_bad(txt: @[u8], recovery: bool) -> bool
+reaches none {
+    let base_bad: bool = |qmp|::contains(txt, "user panic:")
+        || |qmp|::contains(txt, "CATHEDRAL_RS_PANIC")
+        || |qmp|::contains(txt, "initial program stopped")
+        || |qmp|::contains(txt, "storage offline");
+    let rec_bad: bool = !recovery
+        && (|qmp|::contains(txt, "stalled storage") || |qmp|::contains(txt, "storage replaced"));
+    base_bad || rec_bad
+}
+
+machine colors_enter(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf) -> bool
+blocks?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+terminates? {
+    blocks? qmp_click_paced(flow, qb, 13, 128, 50, 80)
+        && blocks? |qs|::qmp_key(flow, qb, "ret", true, 80)
+        && blocks? |qs|::qmp_key(flow, qb, "ret", false, 80)
+}
+
+// Poll screendump up to 15s for a single or double pixel predicate, failing on colors serial errors.
+machine colors_scan_ops(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf,
+    recovery: bool,
+    op1: @[u8],
+    op2: @[u8],
+    desc: @[u8]
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let started: |time|::Instant = |time|::instant_now();
+    blocks? poll(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, op1, op2, desc, started)
+
+    machine poll(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf,
+        recovery: bool,
+        op1: @[u8],
+        op2: @[u8],
+        desc: @[u8],
+        started: |time|::Instant
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
+        let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+        transition colors_serial_bad(txt, recovery) {
+            true -> |qps|::fail_msg(desc),
+            false -> match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+                true -> {
+                    let matched: bool = match op2.length == 0 {
+                        true -> blocks? check_single_op(ppm_s, png_s, op1),
+                        false -> blocks? check_two_ops(ppm_s, "-", png_s, op1, op2)
+                    };
+                    transition matched {
+                        true -> true,
+                        false -> {
+                            let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                            transition elapsed >= 15000 {
+                                true -> {
+                                    blocks? dump_ppm_to_png(ppm_s, png_s);
+                                    |qps|::fail_msg(desc)
+                                },
+                                false -> {
+                                    blocks? |time_host|::TimeHost::sleep(50);
+                                    blocks? poll(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, op1, op2, desc, started)
+                                }
+                            }
+                        }
+                    }
+                },
+                false -> |qps|::fail_msg("colors screendump failed")
+            }
+        }
+    }
+}
+
+machine colors_reconcile(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let started: |time|::Instant = |time|::instant_now();
+    transition blocks? wait_replaced(serial_s, sbuf, started) {
+        true -> blocks? colors_enter(flow, qb)
+            && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, true, "px:40,50,e5e7eb", "", "reconciled storage"),
+        false -> false
+    }
+
+    machine wait_replaced(
+        serial_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf,
+        started: |time|::Instant
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
+        let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+        transition |qmp|::contains(txt, "user panic:") || |qmp|::contains(txt, "storage offline") {
+            true -> |qps|::fail_msg("reconcile failed with panic or storage offline"),
+            false -> match |qmp|::contains(txt, "storage replaced; explicit grants restored") {
+                true -> true,
+                false -> {
+                    let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                    transition elapsed >= 45000 {
+                        true -> |qps|::fail_msg("timed out waiting for storage replacement"),
+                        false -> {
+                            blocks? |time_host|::TimeHost::sleep(50);
+                            blocks? wait_replaced(serial_s, sbuf, started)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Detect which Colors background pixel is at (13, 18): 1 = 315ca8, 2 = d18b35, 0 = neither.
+machine detect_colors_bg(ppm_s: @[u8]) -> u8
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition blocks? check_single_op(ppm_s, "-", "px:13,18,315ca8") {
+        true -> 1,
+        false -> match blocks? check_single_op(ppm_s, "-", "px:13,18,d18b35") {
+            true -> 2,
+            false -> 0
+        }
+    }
+}
+
+machine colors_bg_op(color_id: u8) -> @[u8]
+reaches none {
+    match color_id == 1 {
+        true -> "px:13,18,315ca8",
+        false -> "px:13,18,d18b35"
+    }
+}
+
+// Wait up to 15s for Colors launch: px(13,18) in (315ca8, d18b35) and (recovery or px(40,50)==e5e7eb).
+// Returns detected color_id (1 or 2) on success, 0 on failure.
+machine wait_colors_launch(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf,
+    recovery: bool,
+    started: |time|::Instant
+) -> u8
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
+    let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+    transition colors_serial_bad(txt, recovery) {
+        true -> {
+            _ = |qps|::fail_msg("Colors launch saw serial failure");
+            0
+        },
+        false -> match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+            true -> {
+                let col: u8 = blocks? detect_colors_bg(ppm_s);
+                let ok_status: bool = match col != 0 {
+                    true -> match recovery {
+                        true -> true,
+                        false -> blocks? check_single_op(ppm_s, "-", "px:40,50,e5e7eb")
+                    },
+                    false -> false
+                };
+                transition ok_status {
+                    true -> {
+                        blocks? dump_ppm_to_png(ppm_s, png_s);
+                        col
+                    },
+                    false -> {
+                        let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                        transition elapsed >= 15000 {
+                            true -> {
+                                blocks? dump_ppm_to_png(ppm_s, png_s);
+                                _ = |qps|::fail_msg("Colors launch timed out");
+                                0
+                            },
+                            false -> {
+                                blocks? |time_host|::TimeHost::sleep(50);
+                                blocks? wait_colors_launch(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, started)
+                            }
+                        }
+                    }
+                }
+            },
+            false -> {
+                _ = |qps|::fail_msg("Colors launch screendump failed");
+                0
+            }
+        }
+    }
+}
+
+// Wait up to 15s for toggle result under recovery: px(13,18)==target OR px(40,50)==e96f6f.
+// Returns 1 if error indicator (e96f6f) appeared, 2 if target color appeared without error, 0 on failure.
+machine wait_recovery_toggle(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf,
+    target_op: @[u8],
+    started: |time|::Instant
+) -> u8
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
+    let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+    transition colors_serial_bad(txt, true) {
+        true -> {
+            _ = |qps|::fail_msg("toggle result saw serial failure");
+            0
+        },
+        false -> match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+            true -> {
+                let is_err: bool = blocks? check_single_op(ppm_s, "-", "px:40,50,e96f6f");
+                transition is_err {
+                    true -> {
+                        blocks? dump_ppm_to_png(ppm_s, png_s);
+                        1
+                    },
+                    false -> match blocks? check_single_op(ppm_s, png_s, target_op) {
+                        true -> 2,
+                        false -> {
+                            let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                            transition elapsed >= 15000 {
+                                true -> {
+                                    blocks? dump_ppm_to_png(ppm_s, png_s);
+                                    _ = |qps|::fail_msg("toggle result timed out");
+                                    0
+                                },
+                                false -> {
+                                    blocks? |time_host|::TimeHost::sleep(50);
+                                    blocks? wait_recovery_toggle(flow, qb, serial_s, ppm_s, png_s, sbuf, target_op, started)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            false -> {
+                _ = |qps|::fail_msg("toggle result screendump failed");
+                0
+            }
+        }
+    }
+}
+
+public machine colors_exercise(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_s: @[u8],
+    out_dir: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf,
+    users: u64,
+    user: u64,
+    saved_in: u8,
+    recovery: bool,
+    emit_result: bool
+) -> bool
+requires users >= 1 && users <= 3 && user >= 1 && user <= users
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    mutable ppm_b: |qmp|::SmallBuf;
+    mutable png_b: |qmp|::SmallBuf;
+    let ok_p: bool = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_b)
+        && |qs|::join_suite_path(out_dir, "display.png", @mutable png_b);
+    transition ok_p {
+        true -> {
+            let ppm_s: @[u8] = @ppm_b.bytes[0..|qmp|::clamp_u64(ppm_b.len, 1024)];
+            let png_s: @[u8] = @png_b.bytes[0..|qmp|::clamp_u64(png_b.len, 1024)];
+            let n0: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
+            let txt0: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n0, |qmp|::SERIAL_CAP)];
+            transition |qmp|::contains(txt0, "Cathedral input: absolute pointer ready") {
+                true -> {
+                    let count: u64 = match users == 1 { true -> 2, false -> 3 };
+                    let tile_x: u64 = (1024 - (count * 152 - 24)) / 2 + (user - 1) * 152 + 64;
+                    transition tile_x < 1024
+                        && blocks? qmp_click_paced(flow, qb, tile_x, 384, 50, 80)
+                        && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, "px:32,712,d6e5ef", "", "user app strip")
+                        && blocks? qmp_click_paced(flow, qb, 96, 720, 50, 80) {
+                        true -> blocks? after_launch(flow, qb, serial_s, ppm_s, png_s, sbuf, saved_in, recovery, emit_result),
+                        false -> false
+                    }
+                },
+                false -> |qps|::fail_msg("missing Cathedral input: absolute pointer ready")
+            }
+        },
+        false -> |qps|::fail_msg("colors path overflow")
+    }
+
+    machine after_launch(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf,
+        saved_in: u8,
+        recovery: bool,
+        emit_result: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let launch_start: |time|::Instant = |time|::instant_now();
+        let initial_col: u8 = blocks? wait_colors_launch(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, launch_start);
+        let launch_ms: u64 = |qs|::duration_ms(|time|::elapsed_since(launch_start));
+        transition initial_col != 0 {
+            true -> {
+                let need_rec: bool = recovery && blocks? check_single_op(ppm_s, "-", "px:40,50,e96f6f");
+                let cur_col: u8 = match need_rec {
+                    true -> match blocks? colors_reconcile(flow, qb, serial_s, ppm_s, png_s, sbuf)
+                        && blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+                        true -> blocks? detect_colors_bg(ppm_s),
+                        false -> 0
+                    },
+                    false -> initial_col
+                };
+                transition cur_col != 0 {
+                    true -> blocks? verify_or_toggle(flow, qb, serial_s, ppm_s, png_s, sbuf, saved_in, cur_col, recovery, launch_ms, emit_result),
+                    false -> |qps|::fail_msg("Colors color missing after reconcile")
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine verify_or_toggle(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf,
+        saved_in: u8,
+        cur_col: u8,
+        recovery: bool,
+        launch_ms: u64,
+        emit_result: bool
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let cold: bool = saved_in != 0;
+        let target_col: u8 = match cold {
+            true -> saved_in,
+            false -> match cur_col == 1 { true -> 2, false -> 1 }
+        };
+        let target_op: @[u8] = colors_bg_op(target_col);
+        let step_ok: bool = match cold {
+            true -> match cur_col == saved_in {
+                true -> true,
+                false -> |qps|::fail_msg("cold-open lost the saved color")
+            },
+            false -> {
+                match blocks? colors_enter(flow, qb) {
+                    true -> {
+                        let rec_ok: bool = match recovery {
+                            true -> {
+                                let t_start: |time|::Instant = |time|::instant_now();
+                                let tr: u8 = blocks? wait_recovery_toggle(flow, qb, serial_s, ppm_s, png_s, sbuf, target_op, t_start);
+                                match tr == 1 {
+                                    true -> blocks? colors_reconcile(flow, qb, serial_s, ppm_s, png_s, sbuf),
+                                    false -> { tr == 2 }
+                                }
+                            },
+                            false -> true
+                        };
+                        rec_ok && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, target_op, "px:40,50,e5e7eb", "saved toggle")
+                    },
+                    false -> |qps|::fail_msg("colors enter failed")
+                }
+            }
+        };
+        transition step_ok
+            && blocks? qmp_click_paced(flow, qb, 1002, 18, 50, 80)
+            && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, "px:13,18,101827", "", "clean app-owned close")
+            && blocks? qmp_click_paced(flow, qb, 96, 720, 50, 80)
+            && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, target_op, "px:40,50,e5e7eb", "reopened color") {
+            true -> {
+                let n_end: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
+                let txt_end: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n_end, |qmp|::SERIAL_CAP)];
+                let picker_ok: bool = |qs|::count_substr(txt_end, "picker stopped; loading user launcher") == 1;
+                let rec_count: u64 = |qs|::count_substr(txt_end, "storage replaced; explicit grants restored");
+                let want_rec: u64 = match cold { true -> 0, false -> 1 };
+                let rec_ok: bool = match recovery {
+                    true -> { rec_count == want_rec },
+                    false -> true
+                };
+                transition picker_ok && rec_ok {
+                    true -> {
+                        match emit_result {
+                            true -> {
+                                mutable line: |qmp|::SmallBuf;
+                                line.len = 0;
+                                _ = |qmp|::buf_append(@mutable line, "COLORS_RESULT ");
+                                _ = |qmp|::buf_append(@mutable line, match target_col == 1 { true -> "315ca8", false -> "d18b35" });
+                                _ = |qmp|::buf_append(@mutable line, " ");
+                                _ = |qps|::buf_append_ms_as_sec(@mutable line, launch_ms);
+                                |console|::Console::write_line(@line.bytes[0..|qmp|::clamp_u64(line.len, 1024)]);
+                            },
+                            false -> {}
+                        };
+                        true
+                    },
+                    false -> |qps|::fail_msg("Colors serial count check failed (picker stopped or storage replaced)")
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+// --- Mode 9: `--run-colors-test` (`extra` = `<users>,<user>,<saved>,<recovery>`) ---
+
+public machine run_colors_suite(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_s: @[u8],
+    out_dir: @[u8],
+    extra: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let c1: u64 = find_byte(extra, 0, 44);
+    transition c1 != |qmp|::NOT_FOUND && c1 < extra.length {
+        true -> {
+            let c2: u64 = find_byte(extra, c1 + 1, 44);
+            transition c2 != |qmp|::NOT_FOUND && c2 < extra.length {
+                true -> {
+                    let c3: u64 = find_byte(extra, c2 + 1, 44);
+                    transition c3 != |qmp|::NOT_FOUND && c3 < extra.length {
+                        true -> {
+                            let users: u64 = |qmp|::parse_u64(@extra[0..c1]);
+                            let user: u64 = |qmp|::parse_u64(@extra[(c1 + 1)..c2]);
+                            let saved_s: @[u8] = @extra[(c2 + 1)..c3];
+                            let rec_s: @[u8] = @extra[(c3 + 1)..extra.length];
+                            let saved_id: u8 = match |qmp|::bytes_eq(saved_s, "-") {
+                                true -> 0,
+                                false -> match |qmp|::bytes_eq(saved_s, "315ca8") {
+                                    true -> 1,
+                                    false -> match |qmp|::bytes_eq(saved_s, "d18b35") {
+                                        true -> 2,
+                                        false -> 99
+                                    }
+                                }
+                            };
+                            let rec_valid: bool = |qmp|::bytes_eq(rec_s, "0") || |qmp|::bytes_eq(rec_s, "1");
+                            let recovery: bool = |qmp|::bytes_eq(rec_s, "1");
+                            transition users >= 1 && users <= 3 && user >= 1 && user <= users && saved_id <= 2 && rec_valid {
+                                true -> blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, users, user, saved_id, recovery, true),
+                                false -> |qps|::fail_msg("invalid --run-colors-test spec values")
+                            }
+                        },
+                        false -> |qps|::fail_msg("invalid --run-colors-test spec")
+                    }
+                },
+                false -> |qps|::fail_msg("invalid --run-colors-test spec")
+            }
+        },
+        false -> |qps|::fail_msg("invalid --run-colors-test spec")
+    }
+}
+
+// --- Mode 10: `--run-hierarchy-test` (`extra` = `renamed` or `missing`) ---
+
+public machine run_hierarchy_suite(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_s: @[u8],
+    out_dir: @[u8],
+    mode: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    mutable ppm_b: |qmp|::SmallBuf;
+    mutable png_b: |qmp|::SmallBuf;
+    let ok_p: bool = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_b)
+        && |qs|::join_suite_path(out_dir, "display.png", @mutable png_b);
+    transition ok_p {
+        true -> {
+            let ppm_s: @[u8] = @ppm_b.bytes[0..|qmp|::clamp_u64(ppm_b.len, 1024)];
+            let png_s: @[u8] = @png_b.bytes[0..|qmp|::clamp_u64(png_b.len, 1024)];
+            transition |qmp|::bytes_eq(mode, "renamed") {
+                true -> match blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, 1, 1, 0, false, false) {
+                    true -> match blocks? |qs|::qmp_screendump(flow, qb, ppm_s)
+                        && blocks? check_single_op(ppm_s, "-", "px:120,336,101827") {
+                        true -> true,
+                        false -> |qps|::fail_msg("Fake.exe text object unexpectedly occupied a third tile")
+                    },
+                    false -> false
+                },
+                false -> match |qmp|::bytes_eq(mode, "missing") {
+                    true -> blocks? run_missing(flow, qb, serial_s, ppm_s, png_s, sbuf),
+                    false -> |qps|::fail_msg("unknown --run-hierarchy-test mode")
+                }
+            }
+        },
+        false -> |qps|::fail_msg("hierarchy path overflow")
+    }
+
+    machine run_missing(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        transition blocks? qmp_click_paced(flow, qb, 436, 384, 0, 100) {
+            true -> {
+                let started: |time|::Instant = |time|::instant_now();
+                transition blocks? wait_refused(serial_s, sbuf, started) {
+                    true -> blocks? wait_picker_restored(flow, qb, ppm_s, png_s, started),
+                    false -> false
+                }
+            },
+            false -> |qps|::fail_msg("hierarchy missing click failed")
+        }
+    }
+
+    machine wait_refused(serial_s: @[u8], sbuf: @mutable |qmp|::SerialBuf, started: |time|::Instant) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
+        let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+        transition |qmp|::contains(txt, "user panic:") || |qmp|::contains(txt, "CATHEDRAL_RS_PANIC") {
+            true -> |qps|::fail_msg("hierarchy missing panicked"),
+            false -> match |qmp|::contains(txt, "user-start-refused") {
+                true -> match !|qmp|::contains(txt, "configured from realm paths") {
+                    true -> true,
+                    false -> |qps|::fail_msg("missing path unexpectedly configured from realm paths")
+                },
+                false -> {
+                    let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                    transition elapsed >= 30000 {
+                        true -> |qps|::fail_msg("timed out waiting for user-start-refused"),
+                        false -> {
+                            blocks? |time_host|::TimeHost::sleep(100);
+                            blocks? wait_refused(serial_s, sbuf, started)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    machine wait_picker_restored(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        ppm_s: @[u8],
+        png_s: @[u8],
+        started: |time|::Instant
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+            true -> match blocks? check_single_op(ppm_s, png_s, "nepx:436,364,101827") {
+                true -> true,
+                false -> {
+                    let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                    transition elapsed >= 30000 {
+                        true -> |qps|::fail_msg("timed out waiting for restored picker"),
+                        false -> {
+                            blocks? |time_host|::TimeHost::sleep(100);
+                            blocks? wait_picker_restored(flow, qb, ppm_s, png_s, started)
+                        }
+                    }
+                }
+            },
+            false -> |qps|::fail_msg("hierarchy picker screendump failed")
+        }
+    }
+}
+
+// --- Mode 11: `--run-startup-test` (`extra` = `<mode>|<font.hex>`) ---
+
+public machine run_startup_suite(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_s: @[u8],
+    out_dir: @[u8],
+    extra: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let bar: u64 = find_byte(extra, 0, 124);
+    transition bar != |qmp|::NOT_FOUND && bar < extra.length {
+        true -> {
+            let mode: @[u8] = @extra[0..bar];
+            let font_s: @[u8] = @extra[(bar + 1)..extra.length];
+            mutable ppm_b: |qmp|::SmallBuf;
+            mutable png_b: |qmp|::SmallBuf;
+            let ok_p: bool = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_b)
+                && |qs|::join_suite_path(out_dir, "display.png", @mutable png_b);
+            transition ok_p && mode.length > 0 && font_s.length > 0 {
+                true -> {
+                    let ppm_s: @[u8] = @ppm_b.bytes[0..|qmp|::clamp_u64(ppm_b.len, 1024)];
+                    let png_s: @[u8] = @png_b.bytes[0..|qmp|::clamp_u64(png_b.len, 1024)];
+                    blocks? drive(flow, qb, serial_s, out_dir, ppm_s, png_s, font_s, mode, sbuf)
+                },
+                false -> |qps|::fail_msg("startup invalid mode or paths")
+            }
+        },
+        false -> |qps|::fail_msg("invalid --run-startup-test extra (expected mode|font.hex)")
+    }
+
+    machine scan_recovery(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        font_s: @[u8],
+        allow_pf: bool,
+        attempt: u64,
+        sbuf: @mutable |qmp|::SerialBuf,
+        started: |time|::Instant
+    ) -> bool
+    requires attempt <= 10
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, true);
+        let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+        let bad: bool = |qmp|::contains(txt, "CATHEDRAL_RS_PANIC")
+            || |qmp|::contains(txt, "initial program stopped")
+            || !verify_startup_user_panics(txt, allow_pf);
+        transition bad {
+            true -> |qps|::fail_msg("startup recovery saw unexpected panic or stop"),
+            false -> match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+                true -> {
+                    let count_ok: bool = |qs|::count_substr(txt, "login-start-refused") >= attempt + 1;
+                    let screen_ok: bool = match count_ok {
+                        true -> blocks? check_two_ops(
+                            ppm_s, font_s, png_s,
+                            "text:398,344,ffffff,SIGN-IN UNAVAILABLE",
+                            "text:458,405,ffffff,TRY AGAIN"
+                        ),
+                        false -> false
+                    };
+                    transition screen_ok {
+                        true -> true,
+                        false -> {
+                            let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                            transition elapsed >= 45000 {
+                                true -> |qps|::fail_msg("startup recovery screen timed out"),
+                                false -> {
+                                    blocks? |time_host|::TimeHost::sleep(50);
+                                    blocks? scan_recovery(flow, qb, serial_s, ppm_s, png_s, font_s, allow_pf, attempt, sbuf, started)
+                                }
+                            }
+                        }
+                    }
+                },
+                false -> |qps|::fail_msg("startup screendump failed")
+            }
+        }
+    }
+
+    machine send_retry(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, keyboard: bool) -> bool
+    blocks?
+    reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    terminates? {
+        transition keyboard {
+            true -> {
+                // raw x=16384, y=round(376 * 32767 / 767) = 16063
+                blocks? qmp_raw_abs(flow, qb, 16384, 16063)
+                    && blocks? |qs|::qmp_btn(flow, qb, "left", true, 100)
+                    && blocks? |qs|::qmp_btn(flow, qb, "left", false, 100)
+                    && blocks? |qs|::qmp_key(flow, qb, "ret", true, 100)
+                    && blocks? |qs|::qmp_key(flow, qb, "ret", false, 100)
+            },
+            false -> {
+                blocks? qmp_click_paced(flow, qb, 512, 412, 80, 100)
+                    && blocks? qmp_raw_abs(flow, qb, 1000, 1000)
+            }
+        }
+    }
+
+    machine wait_picker_tile(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        ppm_s: @[u8],
+        started: |time|::Instant
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+            true -> match blocks? check_single_op(ppm_s, "-", "px:436,372,66ccff") {
+                true -> true,
+                false -> {
+                    let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                    transition elapsed >= 30000 {
+                        true -> |qps|::fail_msg("manual retry did not start the picker"),
+                        false -> {
+                            blocks? |time_host|::TimeHost::sleep(50);
+                            blocks? wait_picker_tile(flow, qb, ppm_s, started)
+                        }
+                    }
+                }
+            },
+            false -> |qps|::fail_msg("transient picker screendump failed")
+        }
+    }
+
+    machine drive(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_s: @[u8],
+        out_dir: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        font_s: @[u8],
+        mode: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let allow_pf: bool = |qmp|::bytes_eq(mode, "picker-fault");
+        let t0: |time|::Instant = |time|::instant_now();
+        transition blocks? scan_recovery(flow, qb, serial_s, ppm_s, png_s, font_s, allow_pf, 0, sbuf, t0) {
+            true -> {
+                let ok_tail: bool = match |qmp|::bytes_eq(mode, "transient") {
+                    true -> {
+                        let t1: |time|::Instant = |time|::instant_now();
+                        blocks? send_retry(flow, qb, false)
+                            && blocks? wait_picker_tile(flow, qb, ppm_s, t1)
+                            && blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, 1, 1, 0, false, false)
+                    },
+                    false -> {
+                        let ok1: bool = blocks? send_retry(flow, qb, false)
+                            && blocks? scan_recovery(flow, qb, serial_s, ppm_s, png_s, font_s, allow_pf, 1, sbuf, |time|::instant_now());
+                        let ok2: bool = ok1
+                            && blocks? send_retry(flow, qb, true)
+                            && blocks? scan_recovery(flow, qb, serial_s, ppm_s, png_s, font_s, allow_pf, 2, sbuf, |time|::instant_now());
+                        let ok3: bool = ok2
+                            && blocks? send_retry(flow, qb, false)
+                            && blocks? scan_recovery(flow, qb, serial_s, ppm_s, png_s, font_s, allow_pf, 3, sbuf, |time|::instant_now());
+                        match ok3 {
+                            true -> {
+                                blocks? |time_host|::TimeHost::sleep(1500);
+                                let n_end: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
+                                let txt_end: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n_end, |qmp|::SERIAL_CAP)];
+                                match |qs|::count_substr(txt_end, "sign-in retry requested") == 3
+                                    && |qs|::count_substr(txt_end, "login-start-refused") == 4 {
+                                    true -> true,
+                                    false -> |qps|::fail_msg("unsolicited retry loop or unexpected login-start-refused count")
+                                }
+                            },
+                            false -> false
+                        }
+                    }
+                };
+                transition ok_tail {
+                    true -> {
+                        |console|::Console::write("PASS: startup ");
+                        |console|::Console::write(mode);
+                        |console|::Console::write(", visible recovery and explicit retry; ");
+                        |console|::Console::write_line(out_dir);
+                        true
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+machine bootstrap_mode_id(mode: @[u8]) -> u8
+reaches none {
+    transition |qmp|::bytes_eq(mode, "death") {
+        true -> 1,
+        false -> match |qmp|::bytes_eq(mode, "stall") {
+            true -> 2,
+            false -> match |qmp|::bytes_eq(mode, "malformed") {
+                true -> 3,
+                false -> match |qmp|::bytes_eq(mode, "refusal") {
+                    true -> 4,
+                    false -> match |qmp|::bytes_eq(mode, "bad-ready") {
+                        true -> 5,
+                        false -> 0
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine bootstrap_stage_name(stage_id: u64) -> @[u8]
+reaches none {
+    match stage_id == 0 {
+        true -> "display",
+        false -> match stage_id == 1 {
+            true -> "input",
+            false -> "root"
+        }
+    }
+}
+
+machine bootstrap_mode_name(mode_id: u8) -> @[u8]
+reaches none {
+    match mode_id == 1 {
+        true -> "death",
+        false -> match mode_id == 2 {
+            true -> "stall",
+            false -> match mode_id == 3 {
+                true -> "malformed",
+                false -> match mode_id == 4 {
+                    true -> "refusal",
+                    false -> "bad-ready"
+                }
+            }
+        }
+    }
+}
+
+// --- Mode 12: `--run-bootstrap-test` (`extra` = `<stage>,<mode>,<repeat>,<dynamic_tasks>|<font.hex>`) ---
+
+public machine run_bootstrap_suite(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_s: @[u8],
+    out_dir: @[u8],
+    extra: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let bar: u64 = find_byte(extra, 0, 124);
+    transition bar != |qmp|::NOT_FOUND && bar < extra.length {
+        true -> {
+            let font_s: @[u8] = @extra[(bar + 1)..extra.length];
+            let c1: u64 = find_byte(extra, 0, 44);
+            transition c1 != |qmp|::NOT_FOUND && c1 < bar {
+                true -> {
+                    let c2: u64 = find_byte(extra, c1 + 1, 44);
+                    transition c2 != |qmp|::NOT_FOUND && c2 < bar {
+                        true -> {
+                            let c3: u64 = find_byte(extra, c2 + 1, 44);
+                            transition c3 != |qmp|::NOT_FOUND && c3 < bar {
+                                true -> {
+                                    let stage_id: u64 = bootstrap_stage_id(@extra[0..c1]);
+                                    let mode_id: u8 = bootstrap_mode_id(@extra[(c1 + 1)..c2]);
+                                    let rep_s: @[u8] = @extra[(c2 + 1)..c3];
+                                    let dyn_tasks: u64 = |qmp|::parse_u64(@extra[(c3 + 1)..bar]);
+                                    let rep_ok: bool = |qmp|::bytes_eq(rep_s, "0") || |qmp|::bytes_eq(rep_s, "1");
+                                    let repeat: bool = |qmp|::bytes_eq(rep_s, "1");
+                                    transition stage_id != |qmp|::NOT_FOUND
+                                        && mode_id != 0
+                                        && rep_ok
+                                        && dyn_tasks != |qmp|::NOT_FOUND
+                                        && font_s.length > 0 {
+                                        true -> blocks? drive(flow, qb, serial_s, out_dir, font_s, stage_id, mode_id, repeat, dyn_tasks, sbuf),
+                                        false -> |qps|::fail_msg("invalid --run-bootstrap-test spec fields")
+                                    }
+                                },
+                                false -> |qps|::fail_msg("invalid --run-bootstrap-test spec")
+                            }
+                        },
+                        false -> |qps|::fail_msg("invalid --run-bootstrap-test spec")
+                    }
+                },
+                false -> |qps|::fail_msg("invalid --run-bootstrap-test spec")
+            }
+        },
+        false -> |qps|::fail_msg("invalid --run-bootstrap-test extra (expected stage,mode,repeat,dyn|font.hex)")
+    }
+
+    machine wait_marker(
+        serial_s: @[u8],
+        marker: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf,
+        started: |time|::Instant
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        let n: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, true);
+        let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+        transition |qmp|::contains(txt, "user panic:") || |qmp|::contains(txt, "CATHEDRAL_RS_PANIC") {
+            true -> |qps|::fail_msg("bootstrap test panicked"),
+            false -> match |qmp|::contains(txt, marker) {
+                true -> true,
+                false -> {
+                    let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                    transition elapsed >= 60000 {
+                        true -> |qps|::fail_msg("bootstrap test timed out waiting for marker"),
+                        false -> {
+                            blocks? |time_host|::TimeHost::sleep(50);
+                            blocks? wait_marker(serial_s, marker, sbuf, started)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    machine drive(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_s: @[u8],
+        out_dir: @[u8],
+        font_s: @[u8],
+        stage_id: u64,
+        mode_id: u8,
+        repeat: bool,
+        dyn_tasks: u64,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let stage: @[u8] = bootstrap_stage_name(stage_id);
+        let mode: @[u8] = bootstrap_mode_name(mode_id);
+        let is_display: bool = stage_id == 0;
+        let marker: @[u8] = match repeat {
+            true -> match is_display {
+                true -> "bootstrap exhausted; restart Cathedral",
+                false -> "restart screen visible"
+            },
+            false -> "ready; choose a user"
+        };
+        let t0: |time|::Instant = |time|::instant_now();
+        transition blocks? wait_marker(serial_s, marker, sbuf, t0) {
+            true -> {
+                let n1: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, true);
+                let txt1: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n1, |qmp|::SERIAL_CAP)];
+                transition verify_bootstrap_serial(txt1, stage, mode, repeat, dyn_tasks) {
+                    true -> {
+                        let phase2_ok: bool = match repeat {
+                            true -> {
+                                let banner_ok: bool = match is_display {
+                                    true -> true,
+                                    false -> {
+                                        mutable ppm_b: |qmp|::SmallBuf;
+                                        mutable png_b: |qmp|::SmallBuf;
+                                        let ok_p: bool = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_b)
+                                            && |qs|::join_suite_path(out_dir, "display.png", @mutable png_b);
+                                        match ok_p {
+                                            true -> {
+                                                let ppm_s: @[u8] = @ppm_b.bytes[0..|qmp|::clamp_u64(ppm_b.len, 1024)];
+                                                let png_s: @[u8] = @png_b.bytes[0..|qmp|::clamp_u64(png_b.len, 1024)];
+                                                blocks? |qs|::qmp_screendump(flow, qb, ppm_s)
+                                                    && blocks? check_two_ops(
+                                                        ppm_s, font_s, png_s,
+                                                        "text:422,360,ffffff,COULD NOT START",
+                                                        "text:428,396,ffffff,PLEASE RESTART"
+                                                    )
+                                            },
+                                            false -> false
+                                        }
+                                    }
+                                };
+                                match banner_ok {
+                                    true -> {
+                                        blocks? |time_host|::TimeHost::sleep(1000);
+                                        let n2: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, true);
+                                        let txt2: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n2, |qmp|::SERIAL_CAP)];
+                                        match !|qmp|::contains(txt2, "user panic:") && !|qmp|::contains(txt2, "CATHEDRAL_RS_PANIC")
+                                            && |qs|::count_substr(txt2, "bootstrap attempt") == 2 {
+                                            true -> true,
+                                            false -> |qps|::fail_msg("unbounded bootstrap restart")
+                                        }
+                                    },
+                                    false -> |qps|::fail_msg("bootstrap failure banner missing")
+                                }
+                            },
+                            false -> blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, 1, 1, 0, false, false)
+                        };
+                        transition phase2_ok {
+                            true -> {
+                                let n3: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, true);
+                                let txt3: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n3, |qmp|::SERIAL_CAP)];
+                                let want_end: u64 = match repeat { true -> 0, false -> 1 };
+                                let end_ok: bool = !|qmp|::contains(txt3, "user panic:")
+                                    && !|qmp|::contains(txt3, "CATHEDRAL_RS_PANIC")
+                                    && |qs|::count_substr(txt3, "shared input control ready") == want_end
+                                    && |qs|::count_substr(txt3, "shared source authority checked") == want_end
+                                    && |qs|::count_substr(txt3, "startup control retired") == want_end;
+                                transition end_ok {
+                                    true -> {
+                                        |console|::Console::write("PASS: ");
+                                        |console|::Console::write(stage);
+                                        |console|::Console::write(" ");
+                                        |console|::Console::write(mode);
+                                        |console|::Console::write(match repeat { true -> " persistent; ", false -> " transient; " });
+                                        |console|::Console::write_line(out_dir);
+                                        true
+                                    },
+                                    false -> |qps|::fail_msg("bootstrap final retirement markers mismatch")
+                                }
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> |qps|::fail_msg("bootstrap serial records verification failed")
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+// --- Pure self-tests ---
+
+public machine colors_suites_self_test() -> bool
+reaches none {
+    let t_pf_ok: bool = verify_startup_user_panics("Cathedral user panic:\ndeliberate picker startup failure\nrest\n", true);
+    let t_pf_deny_mode: bool = !verify_startup_user_panics("Cathedral user panic:\ndeliberate picker startup failure\n", false);
+    let t_pf_wrong_msg: bool = !verify_startup_user_panics("Cathedral user panic:\nsomething else\n", true);
+    let t_pf_partial: bool = verify_startup_user_panics("Cathedral user panic:\nstill writing", false);
+
+    let bs_once_log: @[u8] = "bootstrap attempt\nbootstrap-failed 0 1 18446744073709551506\nbootstrap-reclaimed 64 12 8\nbootstrap-transport-reclaimed 0 0 0 0\nshared root control ready\nbootstrap attempt\nshared root control ready\nbootstrap accepted\nstorage startup attempt\n";
+    let t_bs_once_ok: bool = verify_bootstrap_serial(bs_once_log, "input", "stall", false, 64);
+    let t_bs_once_bad_dyn: bool = !verify_bootstrap_serial(bs_once_log, "input", "stall", false, 63);
+    let t_bs_once_bad_mode: bool = !verify_bootstrap_serial(bs_once_log, "input", "death", false, 64);
+
+    let bs_rep_log: @[u8] = "bootstrap attempt\nbootstrap readiness request received\nbootstrap-failed 0 2 18446744073709551611\nbootstrap-reclaimed 32 4 4\nbootstrap-transport-reclaimed 0 0 0 0\nbootstrap attempt\nbootstrap readiness request received\nbootstrap-failed 1 2 18446744073709551611\nbootstrap-reclaimed 32 4 4\nbootstrap-transport-reclaimed 0 0 0 0\n";
+    let t_bs_rep_ok: bool = verify_bootstrap_serial(bs_rep_log, "root", "bad-ready", true, 32);
+
+    let bs_rep_drift: @[u8] = "bootstrap attempt\nbootstrap-failed 0 0 18446744073709551584\nbootstrap-reclaimed 32 4 4\nbootstrap-transport-reclaimed 0 0 0 0\nbootstrap attempt\nbootstrap-failed 1 0 18446744073709551584\nbootstrap-reclaimed 32 4 5\nbootstrap-transport-reclaimed 0 0 0 0\n";
+    let t_bs_drift_bad: bool = !verify_bootstrap_serial(bs_rep_drift, "display", "death", true, 32);
+
+    let bs_nonzero_tr: @[u8] = "bootstrap attempt\nbootstrap-failed 0 0 18446744073709551604\nbootstrap-reclaimed 32 4 4\nbootstrap-transport-reclaimed 0 1 0 0\nbootstrap attempt\nbootstrap accepted\nstorage startup attempt\nshared root control ready\n";
+    let t_bs_tr_bad: bool = !verify_bootstrap_serial(bs_nonzero_tr, "display", "refusal", false, 32);
+
+    t_pf_ok && t_pf_deny_mode && t_pf_wrong_msg && t_pf_partial
+        && t_bs_once_ok && t_bs_once_bad_dyn && t_bs_once_bad_mode
+        && t_bs_rep_ok && t_bs_drift_bad && t_bs_tr_bad
+}

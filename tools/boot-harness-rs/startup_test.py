@@ -7,95 +7,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import time
-import capture
-import colors_test
 import database_image
 import disk_image
 import elf_trim
+import omega_tool
 import probe_programs
 import program_build
 import run as harness
 import volume_cli
-
-
-def exercise(stream, output, serial, mode):
-    width, height, _ = capture.read_scanout(stream, output)
-
-    def text(data, x, y, value):
-        return capture.check_text(output, x, y, value)
-
-    def scan(attempt):
-        deadline = time.monotonic() + 45
-        while True:
-            log = (output / 'serial.log').read_text(errors='replace')
-            assert 'CATHEDRAL_RS_PANIC' not in log and 'initial program stopped' not in log, log[-3000:]
-            for report in log.replace('Cathedral Rust lab: ', '').split('Cathedral user panic:')[1:]:
-                if report.count('\n') >= 2:
-                    assert mode == 'picker-fault' and report.splitlines()[1] == 'deliberate picker startup failure', log[-3000:]
-            w, h, data = capture.read_scanout(stream, output)
-            ready = (text(data, (width - len('SIGN-IN UNAVAILABLE') * 12) // 2, (height - 112) // 2 + 16, 'SIGN-IN UNAVAILABLE')
-                     and text(data, (width - 108) // 2, (height - 112) // 2 + 77, 'TRY AGAIN'))
-            if ready and log.count('login-start-refused') >= attempt + 1:
-                capture.save_png(output, w, h, data)
-                return
-            assert time.monotonic() < deadline, f'recovery attempt {attempt}: {output}; {log[-3000:]}'
-            time.sleep(0.05)
-
-    def retry(keyboard=False):
-        if keyboard:
-            # A replacement screen has a fresh input lease. Focus its blank
-            # card margin without activating the retry button first.
-            capture.command(stream, 'input-send-event', {'events': [
-                {'type': 'abs', 'data': {'axis': 'x', 'value': 16384}},
-                {'type': 'abs', 'data': {'axis': 'y', 'value': round(((height - 112) // 2 + 48) * 32767 / (height - 1))}}]})
-            for down in (True, False):
-                capture.command(stream, 'input-send-event', {'events': [
-                    {'type': 'btn', 'data': {'button': 'left', 'down': down}}]})
-                time.sleep(0.1)
-            for down in (True, False):
-                capture.command(stream, 'input-send-event', {'events': [
-                    {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': 'ret'}}}]})
-                time.sleep(0.1)
-        else:
-            x, y = width // 2, (height - 112) // 2 + 84
-            capture.command(stream, 'input-send-event', {'events': [
-                {'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
-                {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (height - 1))}}]})
-            time.sleep(0.08)
-            for down in (True, False):
-                capture.command(stream, 'input-send-event', {'events': [
-                    {'type': 'btn', 'data': {'button': 'left', 'down': down}}]})
-                time.sleep(0.1)
-            # Leave focus on the button, but keep the cursor out of the glyphs
-            # whose actual scanout the next assertion checks.
-            capture.command(stream, 'input-send-event', {'events': [
-                {'type': 'abs', 'data': {'axis': 'x', 'value': 1000}},
-                {'type': 'abs', 'data': {'axis': 'y', 'value': 1000}}]})
-
-    scan(0)
-    if mode == 'transient':
-        retry()
-        deadline = time.monotonic() + 30
-        while True:
-            # The real picker has one existing user and the NEW USER tile.
-            data = capture.read_scanout(stream, output)[2]
-            x, y = (width - 280) // 2 + 64, height // 2 - 12
-            at = (y * width + x) * 3
-            if data[at:at + 3].hex() == '66ccff':
-                break
-            assert time.monotonic() < deadline, 'manual retry did not start the picker'
-            time.sleep(0.05)
-        colors_test.exercise(stream, output, (output / 'serial.log').read_text(errors='replace'), 1, 1, None)
-    else:
-        for attempt in range(1, 4):
-            retry(keyboard=attempt == 2)
-            scan(attempt)
-        time.sleep(1.5)
-        log = (output / 'serial.log').read_text(errors='replace')
-        assert log.count('sign-in retry requested') == 3, 'unsolicited retry loop'
-        assert log.count('login-start-refused') == 4, 'admission repeated without a user request'
-    print(f'PASS: startup {mode}, visible recovery and explicit retry; {output}')
 
 
 def run(source):
@@ -119,6 +38,8 @@ def run(source):
     elf_trim.trim(built, fault, None)
     bad = output / 'invalid.bin'
     bad.write_bytes(b'Not an executable.')
+    runner = omega_tool.ensure_native_tool('qemu-runner')
+    font_hex = harness.REPO / 'source/platform/libraries/bitmap-font/font.hex'
     for mode in ('missing-login', 'missing-users', 'bad-login', 'picker-fault', 'transient'):
         folder = output / mode
         folder.mkdir()
@@ -147,9 +68,12 @@ def run(source):
         command += harness.firmware_args(qemu, folder)
         command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
         command += disk_image.arguments(image)
-        capture.run(command, folder, 180, subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                    'Cathedral desktop: ready; choose a user',
-                    lambda stream, folder, serial: exercise(stream, folder, serial, mode))
+        subprocess.run(
+            [str(runner), '--run-startup-test', str(folder), '180000', f'{mode}|{font_hex}', '--', *command],
+            stdin=subprocess.DEVNULL,
+            check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+        )
         if mode != 'transient':
             volume_cli.verify_unchanged(before, image, database_image.OFFSET, database_image.VOLUME_BYTES)
     assert source.read_bytes() == source_before, 'source fixture changed'

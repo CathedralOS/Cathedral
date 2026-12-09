@@ -6,11 +6,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import time
-import capture
-import colors_test
 import database_image
 import disk_image
+import omega_tool
 import run as harness
 import volume_cli
 
@@ -23,6 +21,7 @@ def run(source):
     output.mkdir(parents=True)
     program_list = harness.seeded_programs(root / 'source/distribution/profile.json', True)
     executable = database_image.oracle()
+    runner = omega_tool.ensure_native_tool('qemu-runner')
     for mode in ('renamed', 'missing'):
         folder = output / mode
         folder.mkdir()
@@ -39,42 +38,12 @@ def run(source):
         command += harness.firmware_args(qemu, folder)
         command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
         command += disk_image.arguments(image)
-
-        def verify(stream, folder, serial):
-            if mode == 'renamed':
-                colors_test.exercise(stream, folder, serial, 1, 1, None, False)
-                # The text object named Fake.exe must not occupy a third program tile.
-                width, height, data = capture.read_scanout(stream, folder)
-                assert data[(336 * width + 120) * 3:(336 * width + 120) * 3 + 3] == bytes.fromhex('101827')
-                return
-            width, height, _ = capture.read_scanout(stream, folder)
-            x = (width - 280) // 2 + 64
-            capture.command(stream, 'input-send-event', {'events': [
-                {'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
-                {'type': 'abs', 'data': {'axis': 'y', 'value': round((height // 2) * 32767 / (height - 1))}}]})
-            for down in (True, False):
-                capture.command(stream, 'input-send-event', {'events': [{'type': 'btn', 'data': {'button': 'left', 'down': down}}]})
-                time.sleep(0.1)
-            deadline = time.monotonic() + 30
-            while True:
-                log = (folder / 'serial.log').read_text(encoding='utf-8', errors='replace')
-                assert 'user panic:' not in log and 'CATHEDRAL_RS_PANIC' not in log, log[-3000:]
-                if 'user-start-refused' in log:
-                    break
-                assert time.monotonic() < deadline, log[-3000:]
-                time.sleep(0.1)
-            assert 'configured from realm paths' not in log
-            # Wait for the restored picker rather than accepting a serial refusal alone.
-            while True:
-                width, height, data = capture.read_scanout(stream, folder)
-                if data[((height // 2 - 20) * width + x) * 3:((height // 2 - 20) * width + x) * 3 + 3] != bytes.fromhex('101827'):
-                    break
-                assert time.monotonic() < deadline
-                time.sleep(0.1)
-            capture.save_png(folder, width, height, data)
-
-        capture.run(command, folder, 180, subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                    'Cathedral desktop: ready; choose a user', verify)
+        subprocess.run(
+            [str(runner), '--run-hierarchy-test', str(folder), '180000', mode, '--', *command],
+            stdin=subprocess.DEVNULL,
+            check=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+        )
     print(f'PASS: saved launcher path survives rename, extension does not grant type, missing path returns to picker; artifacts: {output}')
 
 

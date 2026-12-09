@@ -11,98 +11,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import time
-import capture
 import database_image
 import disk_image
+import omega_tool
 import run as harness
-
-
-def exercise(stream, output, serial, users, user, saved, recovery=False):
-    assert 'Cathedral input: absolute pointer ready' in serial
-    width, height, _ = capture.read_scanout(stream, output)
-
-    def send(events):
-        capture.command(stream, 'input-send-event', {'events': events})
-
-    def click(x, y):
-        send([{'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
-              {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (height - 1))}}])
-        time.sleep(0.05)
-        for down in (True, False):
-            send([{'type': 'btn', 'data': {'button': 'left', 'down': down}}])
-            time.sleep(0.08)
-
-    def pixel(data, x, y):
-        at = (y * width + x) * 3
-        return data[at:at + 3].hex()
-
-    def scan(check, description):
-        start = time.monotonic()
-        while True:
-            log = (output / 'serial.log').read_text(errors='replace')
-            failures = ['user panic:', 'CATHEDRAL_RS_PANIC', 'initial program stopped', 'storage offline']
-            if not recovery:
-                failures += ['stalled storage', 'storage replaced']
-            for failure in failures:
-                assert failure not in log, log[-3000:]
-            w, h, data = capture.read_scanout(stream, output)
-            if check(data):
-                capture.save_png(output, w, h, data)
-                return data, time.monotonic() - start
-            if time.monotonic() - start >= 15:
-                capture.save_png(output, w, h, data)
-                raise AssertionError(f'{description}; screenshot/logs: {output}')
-            time.sleep(0.05)
-
-    def enter():
-        click(13, 128)
-        for down in (True, False):
-            send([{'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': 'ret'}}}])
-            time.sleep(0.08)
-
-    def reconcile():
-        deadline = time.monotonic() + 45
-        while True:
-            log = (output / 'serial.log').read_text(errors='replace')
-            assert 'user panic:' not in log and 'storage offline' not in log, log[-3000:]
-            if 'storage replaced; explicit grants restored' in log:
-                break
-            assert time.monotonic() < deadline, log[-3000:]
-            time.sleep(0.05)
-        enter()  # Reload the committed state after its acknowledgement was lost.
-        scan(lambda d: pixel(d, 40, 50) == 'e5e7eb', 'reconciled storage')
-
-    cold = saved is not None
-    count = min(users + 1, 3)
-    click((width - (count * 152 - 24)) // 2 + (user - 1) * 152 + 64, height // 2)
-    scan(lambda d: pixel(d, 32, height-56) == 'd6e5ef', 'user app strip')
-    click(96, height - 48)  # Colors, before any Notes save can drain the garbage.
-    data, latency = scan(lambda d: pixel(d, 13, 18) in ('315ca8', 'd18b35')
-                        and (recovery or pixel(d, 40, 50) == 'e5e7eb'), 'Colors launch')
-    if recovery and pixel(data, 40, 50) == 'e96f6f':
-        reconcile()
-        data = capture.read_scanout(stream, output)[2]
-    current = pixel(data, 13, 18)
-    if saved is not None:
-        assert current == saved, 'cold-open lost the saved color'
-    else:
-        enter()
-        saved = 'd18b35' if current == '315ca8' else '315ca8'
-        if recovery:
-            data, _ = scan(lambda d: pixel(d, 13, 18) == saved or pixel(d, 40, 50) == 'e96f6f', 'toggle result')
-            if pixel(data, 40, 50) == 'e96f6f':
-                reconcile()
-        scan(lambda d: pixel(d, 13, 18) == saved and pixel(d, 40, 50) == 'e5e7eb', 'saved toggle')
-    click(width - 22, 18)
-    scan(lambda d: pixel(d, 13, 18) == '101827', 'clean app-owned close')
-    click(96, height - 48)
-    scan(lambda d: pixel(d, 13, 18) == saved and pixel(d, 40, 50) == 'e5e7eb', 'reopened color')
-    log = (output / 'serial.log').read_text(errors='replace')
-    assert log.count('picker stopped; loading user launcher') == 1, 'storage failure restarted login'
-    if recovery:
-        assert log.count('storage replaced; explicit grants restored') == (0 if cold else 1), log[-3000:]
-    return saved, latency
 
 
 def run(args):
@@ -138,21 +50,30 @@ def run(args):
     command += harness.firmware_args(qemu, output)
     command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none',
                 '-no-reboot', '-display', 'none'] + disk_image.arguments(path)
-    result = [None]
+    runner = omega_tool.ensure_native_tool('qemu-runner')
+    saved = None
     latencies = []
-
-    def verify(stream, output, serial):
-        result[0], elapsed = exercise(stream, output, serial, args.users, args.user, result[0], args.recovery)
-        latencies.append(elapsed)
-
     for boot in (1, 2):
-        capture.run(command, output, 180, subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                    'Cathedral desktop: ready; choose a user', verify)
+        spec = f'{args.users},{args.user},{saved or "-"},{1 if args.recovery else 0}'
+        proc = subprocess.run(
+            [str(runner), '--run-colors-test', str(output), '180000', spec, '--', *command],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout).strip() or f'colors boot {boot} failed; {output}')
+        for line in proc.stdout.splitlines():
+            if line.startswith('COLORS_RESULT '):
+                parts = line.split()
+                saved = parts[1]
+                latencies.append(float(parts[2]))
         for name in ('serial.log', 'display.png'):
             shutil.copyfile(output / name, output / f'boot-{boot}-{name}')
     (output / 'result.json').write_text(json.dumps({'image': str(args.image.resolve()),
         'user': args.user, 'recovery': args.recovery, 'launch_seconds_after_click': latencies,
-        'saved_color': result[0]}, indent=2), encoding='utf-8')
+        'saved_color': saved}, indent=2), encoding='utf-8')
     print(f'PASS: Colors first launch, save, close, reopen and cold boot; launch seconds {latencies}; artifacts: {output}')
 
 
