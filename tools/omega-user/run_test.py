@@ -10,7 +10,7 @@ import sys
 from build import ROOT, prepare
 
 sys.path.insert(0, str(ROOT / 'tools/boot-harness-rs'))
-import capture
+import omega_tool
 import run as harness
 
 
@@ -43,18 +43,11 @@ def matrix_exit(image, output, timeout):
     # service endpoints. It must reject that shape and finish cleanup with
     # INVALID_ARGUMENT. This high-bit status also detects exit-code truncation.
     status = (1 << 64) - 22
-
-    def verify(stream, directory, text):
-        import re
-        reasons = re.findall(r'Matrix control: [0-9a-f]{16} 7 5 ([0-9a-f]{16})', text)
-        if reasons != [f'{status:016x}']:
-            raise RuntimeError(f'Matrix cleanup did not report its refusal; see {directory / "serial.log"}')
-
     boot(image, output, True, timeout, composition={'CATHEDRAL_INIT_PRIVATE_PAGES': '512'},
-         expected_exit=status, verifier=verify)
+         expected_exit=status, witness='matrix-refusal')
 
 
-def boot(image, output, clock, timeout, *, composition=None, verifier=None, expected_exit=0):
+def boot(image, output, clock, timeout, *, composition=None, witness=None, expected_exit=0):
     output.mkdir(parents=True)
     # Own this test's composition; never inherit another profile's grants.
     environment = {key: value for key, value in os.environ.items() if not key.startswith('CATHEDRAL_')}
@@ -79,18 +72,23 @@ def boot(image, output, clock, timeout, *, composition=None, verifier=None, expe
     command += harness.firmware_args(qemu, output)
     command += ['-drive', harness.QEMU_ESP_DRIVE]
 
+    kind = witness
+    if kind is None:
+        kind = 'entry-fail' if expected_exit != 0 else ('entry-clock' if clock else 'entry-no-clock')
     stopped = f'initial program stopped: Returned({expected_exit})'
-
-    def verify(stream, directory, text):
-        if ('Omega IPC ready\n' in text) != (expected_exit == 0):
-            raise RuntimeError(f'Omega entry/IPC witness failed; see {directory / "serial.log"}')
-        if ('Omega wait ready\n' in text) != (clock and expected_exit == 0):
-            raise RuntimeError(f'Clock authority/parking witness failed; see {directory / "serial.log"}')
-
+    runner = omega_tool.ensure_native_tool('qemu-runner')
     # A prefix can be visible before the kernel finishes printing the outcome.
     # Verify only after the complete expected exit line has arrived.
-    capture.run(command, output, timeout, getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-                stopped, verifier or verify, allow_initial_exit=True)
+    result = subprocess.run(
+        [str(runner), '--run-witness', str(output), str(int(timeout * 1000)), stopped, kind, '--', *command],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f'Witness {kind} failed; see {output / "serial.log"}')
 
 
 if __name__ == '__main__':

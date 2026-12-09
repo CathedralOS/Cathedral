@@ -21,11 +21,7 @@ def main():
                        CATHEDRAL_LAUNCH_0_ARGUMENT='1', CATHEDRAL_LAUNCH_0_CLOCK='1',
                        CATHEDRAL_LAUNCH_0_PRIVATE_PAGES='20', CATHEDRAL_LAUNCH_0_SHARED_PAGES='4')
 
-    def verify(stream, directory, text):
-        if 'Omega chooser catalogue/control/images PASS\n' not in text or 'initial program stopped: Returned(0)' not in text:
-            raise RuntimeError(f'chooser control witness failed: {directory / "serial.log"}')
-
-    boot(owner, output / 'boot', True, 90, composition=composition, verifier=verify)
+    boot(owner, output / 'boot', True, 90, composition=composition, witness='chooser')
     print(f'Omega chooser catalogue/control/images PASS: {output}', flush=True)
 
 

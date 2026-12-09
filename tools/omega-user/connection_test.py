@@ -42,15 +42,8 @@ def main():
     composition['CATHEDRAL_LAUNCH_0_PRIVATE_PAGES'] = '2'
     composition['CATHEDRAL_LAUNCH_1_SHARED_PAGES'] = '5' if args.service else '2'
 
-    def verify(stream, directory, text):
-        markers = ('Omega overlapping requests PASS\n', 'initial program stopped: Returned(0)') if args.pipeline else ('Omega multi-client service PASS\n', 'initial program stopped: Returned(0)') if args.service else (
-                'Omega shared connection PASS\n', 'Omega owner connection PASS\n',
-                'Omega service acquisition PASS\n',
-                'initial program stopped: Returned(0)')
-        if not all(marker in text for marker in markers):
-            raise RuntimeError(f'Omega/Rust connection witness failed: {directory / "serial.log"}')
-
-    boot(provider, output / 'boot', True, args.timeout, composition=composition, verifier=verify)
+    witness = 'pipeline' if args.pipeline else 'service' if args.service else 'peer'
+    boot(provider, output / 'boot', True, args.timeout, composition=composition, witness=witness)
     label = 'Omega overlapping requests' if args.pipeline else 'Omega multi-client service' if args.service else 'Omega/Rust shared connection'
     print(f'{label} PASS: {output}', flush=True)
 
@@ -72,12 +65,7 @@ def admission(provider, client, output, timeout):
                             f'CATHEDRAL_LAUNCH_{index}_PRIVATE_PAGES': pages,
                             f'CATHEDRAL_LAUNCH_{index}_SHARED_PAGES': pages})
 
-    def verify(stream, directory, text):
-        markers = ('Omega child admission PASS\n', 'initial program stopped: Returned(0)')
-        if not all(marker in text for marker in markers):
-            raise RuntimeError(f'Omega child admission witness failed: {directory / "serial.log"}')
-
-    boot(provider, output / 'boot', True, timeout, composition=composition, verifier=verify)
+    boot(provider, output / 'boot', True, timeout, composition=composition, witness='admission')
     print(f'Omega child admission PASS: {output}', flush=True)
 
 

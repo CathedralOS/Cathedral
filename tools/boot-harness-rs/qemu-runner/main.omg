@@ -7,6 +7,7 @@ use qmp.omg as qmp;
 use qmp_omega_desktop.omg as qod;
 use qmp_pointer_session.omg as qps;
 use qmp_suites.omg as qs;
+use qmp_witness.omg as qwit;
 use query.omg as qry;
 use scanout.omg as scn;
 use stage.omg as stg;
@@ -939,7 +940,13 @@ terminates? {
                         true -> blocks? |qps|::run_pointer_suite(flow, qb, serial_s, out_dir, extra, sbuf),
                         false -> match mode == 7 {
                             true -> blocks? |qod|::run_omega_desktop_suite(flow, qb, serial_s, out_dir, extra, sbuf),
-                            false -> blocks? |qps|::run_session_suite(flow, qb, serial_s, out_dir, extra, mode == 6, sbuf)
+                            false -> match mode == 8 {
+                                true -> {
+                                    let n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
+                                    |qwit|::run_witness_suite(extra, @sbuf.bytes[0..n], out_dir)
+                                },
+                                false -> blocks? |qps|::run_session_suite(flow, qb, serial_s, out_dir, extra, mode == 6, sbuf)
+                            }
                         }
                     }
                 }
@@ -1404,6 +1411,40 @@ terminates? {
     }
 }
 
+machine run_witness(slab: @ArgSlab) -> i32
+blocks?
+reaches |proc_auth|::StandardInput
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |launch_auth|::ProgramLaunch
+    + |net_auth|::NetworkServe
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    // argv: [0]=exe, [1]=--run-witness, [2]=output_dir, [3]=timeout_ms, [4]=ready_marker, [5]=kind, [6]=--, [7]=child_exe, [8..]=args
+    transition slab.count >= 8 && |qmp|::bytes_eq(arg_at(slab, 6), "--") {
+        true -> blocks? run_capture_core(
+            slab,
+            8,
+            arg_at(slab, 2),
+            |qmp|::parse_u64(arg_at(slab, 3)),
+            true,
+            arg_at(slab, 4),
+            arg_at(slab, 5),
+            7
+        ),
+        false -> {
+            |stderr|::ErrorConsole::write_line("qemu-runner: usage: --run-witness <out-dir> <timeout-ms> <ready-marker> <kind> -- <qemu...>");
+            2
+        }
+    }
+}
+
 // --- `--save-png` mode (replaces `capture.py::save_png` without Python zlib) ---
 
 machine run_save_png(slab: @ArgSlab) -> i32
@@ -1822,7 +1863,7 @@ terminates? {
             true -> {
                 let cmd: @[u8] = arg_at(slab, 1);
                 match |qmp|::bytes_eq(cmd, "--self-test") {
-                    true -> match |qmp|::self_test() && |png|::png_self_test() && |stg|::stage_self_test() && |scn|::scanout_self_test() && |qry|::query_self_test() && |qs|::qmp_suites_self_test() && |qps|::pointer_session_self_test() && |qod|::omega_desktop_self_test() {
+                    true -> match |qmp|::self_test() && |png|::png_self_test() && |stg|::stage_self_test() && |scn|::scanout_self_test() && |qry|::query_self_test() && |qs|::qmp_suites_self_test() && |qps|::pointer_session_self_test() && |qod|::omega_desktop_self_test() && |qwit|::witness_self_test() {
                         true -> { |console|::Console::write_line("self-test ok"); 0 },
                         false -> { |stderr|::ErrorConsole::write_line("self-test failed"); 1 }
                     },
@@ -1910,7 +1951,10 @@ terminates? {
                         true -> blocks? run_session_test(slab),
                         false -> match |qmp|::bytes_eq(cmd, "--run-omega-desktop-test") {
                             true -> blocks? run_omega_desktop_test(slab),
-                            false -> blocks? dispatch_verify_ppm(slab, cmd)
+                            false -> match |qmp|::bytes_eq(cmd, "--run-witness") {
+                                true -> blocks? run_witness(slab),
+                                false -> blocks? dispatch_verify_ppm(slab, cmd)
+                            }
                         }
                     }
                 }
@@ -1988,7 +2032,7 @@ terminates? {
 
     machine usage() -> i32
     reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol ... | --capture ... | --run-compositor-test ... | --run-matrix-desktop-test ... | --run-pointer-test ... | --run-session-test ... | --save-png ... | --interactive ... | --verify-smoke <log> | --verify-matrix <mode> <log> | --stage-ovmf ... | --resolve-ovmf ... | --stage-esp ... | --check-program-size <elf> | --verify-compositor-ppm ... | --verify-pointer-ppm ... | --verify-session-ppm ... | --check-ppm <ppm> <font|-> <png|-> <op...> | --diff-ppm <a.ppm> <b.ppm> <equal|x,y,w,h> [x,y,w,h] | --check-failed-children <serial.log> | --verify-matrix-desktop-serial ...");
+        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol ... | --capture ... | --run-compositor-test ... | --run-matrix-desktop-test ... | --run-pointer-test ... | --run-session-test ... | --run-omega-desktop-test ... | --run-witness ... | --save-png ... | --interactive ... | --verify-smoke <log> | --verify-matrix <mode> <log> | --stage-ovmf ... | --resolve-ovmf ... | --stage-esp ... | --check-program-size <elf> | --verify-compositor-ppm ... | --verify-pointer-ppm ... | --verify-session-ppm ... | --check-ppm <ppm> <font|-> <png|-> <op...> | --diff-ppm <a.ppm> <b.ppm> <equal|x,y,w,h> [x,y,w,h] | --check-failed-children <serial.log> | --verify-matrix-desktop-serial ...");
         2
     }
 }
