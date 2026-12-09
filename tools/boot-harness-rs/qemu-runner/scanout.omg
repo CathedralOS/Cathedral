@@ -1,8 +1,9 @@
-// Pure-Omega streaming 1024x768 P6 PPM scanout oracles (compositor & pointer)
+// Pure-Omega streaming 1024x768 P6 PPM scanout oracles (compositor, pointer, session)
 // and matrix-desktop serial/INPUT_TRACE verifier for `cathedral_qemu_runner`:
 //   --verify-compositor-ppm <ppm> <font.hex> <out-png|->
 //   --verify-pointer-ppm <ppm> <font.hex> <out-png|->
-//   --verify-matrix-desktop-serial <boot1|boot1-end|boot2> <pressure:0|1> <serial.log> [prev-serial.log]
+//   --verify-session-ppm <ppm> <font.hex> <out-png|-> <v0,v1,v2> <s0,s1,s2> <m0> <m1> <m2> <px,py> <sx,sy> <pressure> <status> <focus>
+//   --verify-matrix-desktop-serial <boot1|boot1-end|boot2> <pressure:0|1> <serial.log> [init-nested init-sibling]
 
 use png.omg as png;
 use qmp.omg as qmp;
@@ -224,7 +225,7 @@ machine cursor_pixel(
     col_rgb: Rgb,
     base: Rgb
 ) -> Rgb
-requires cx <= 900 && cy <= 700
+requires cx <= 1024 && cy <= 768
 reaches none {
     // Triangle: row in 0..8, col in 0..(row/2 + 1)
     let in_tri: bool = x >= cx && y >= cy && y < cy + 8 && x < cx + 8
@@ -1052,13 +1053,757 @@ reaches |proc_auth|::StandardOutput
     }
 }
 
+// ---------- Session 1024x768 scanout oracle ----------
+
+data SessionScene [copy] {
+    v0: u64; v1: u64; v2: u64;
+    s0: u64; s1: u64; s2: u64;
+    has_m0: bool; m0x: u64; m0y: u64;
+    has_m1: bool; m1x: u64; m1y: u64;
+    has_m2: bool; m2x: u64; m2y: u64;
+    px: u64; py: u64;
+    sx: u64; sy: u64;
+    pressure: bool;
+}
+
+data SessionCounters {
+    b0: [u8; 24]; l0: u64;
+    b1: [u8; 24]; l1: u64;
+    b2: [u8; 24]; l2: u64;
+}
+
+data PairScan [copy] {
+    ok: bool;
+    a: u64;
+    b: u64;
+}
+
+data TripleScan [copy] {
+    ok: bool;
+    a: u64;
+    b: u64;
+    c: u64;
+}
+
+data MarkerScan [copy] {
+    ok: bool;
+    present: bool;
+    x: u64;
+    y: u64;
+}
+
+machine parse_pair_u64(s: @[u8]) -> PairScan
+reaches none {
+    let r1: U64Scan = scan_u64(s, 0);
+    transition r1.ok && r1.next < s.length && s[r1.next] == 44 {
+        true -> {
+            let r2: U64Scan = scan_u64(s, r1.next + 1);
+            match r2.ok && r2.next == s.length {
+                true -> PairScan { ok: true, a: r1.val, b: r2.val },
+                false -> PairScan { ok: false, a: 0, b: 0 }
+            }
+        },
+        false -> PairScan { ok: false, a: 0, b: 0 }
+    }
+}
+
+machine parse_triple_u64(s: @[u8]) -> TripleScan
+reaches none {
+    let r1: U64Scan = scan_u64(s, 0);
+    transition r1.ok && r1.next < s.length && s[r1.next] == 44 {
+        true -> {
+            let r2: U64Scan = scan_u64(s, r1.next + 1);
+            transition r2.ok && r2.next < s.length && s[r2.next] == 44 {
+                true -> {
+                    let r3: U64Scan = scan_u64(s, r2.next + 1);
+                    match r3.ok && r3.next == s.length {
+                        true -> TripleScan { ok: true, a: r1.val, b: r2.val, c: r3.val },
+                        false -> TripleScan { ok: false, a: 0, b: 0, c: 0 }
+                    }
+                },
+                false -> TripleScan { ok: false, a: 0, b: 0, c: 0 }
+            }
+        },
+        false -> TripleScan { ok: false, a: 0, b: 0, c: 0 }
+    }
+}
+
+machine parse_marker(s: @[u8]) -> MarkerScan
+reaches none {
+    transition |qmp|::bytes_eq(s, "-") {
+        true -> MarkerScan { ok: true, present: false, x: 0, y: 0 },
+        false -> {
+            let p: PairScan = parse_pair_u64(s);
+            match p.ok && p.a <= 1024 && p.b <= 1024 {
+                true -> MarkerScan { ok: true, present: true, x: p.a, y: p.b },
+                false -> MarkerScan { ok: false, present: false, x: 0, y: 0 }
+            }
+        }
+    }
+}
+
+machine format_counter(val: u64, dst: @mutable [u8; 24]) -> u64
+ensures result <= 24
+reaches none {
+    dst[0] = 78; // 'N'
+    dst[1] = 32; // ' '
+    transition val < 1000 {
+        true -> {
+            dst[2] = ((val / 100) + 48) as u8;
+            dst[3] = (((val / 10) % 10) + 48) as u8;
+            dst[4] = ((val % 10) + 48) as u8;
+            5
+        },
+        false -> {
+            mutable rev: [u8; 20];
+            let n: u64 = digits(val, @mutable rev, 0, 20);
+            copy_rev(@rev, n, dst, 0);
+            2 + n
+        }
+    }
+
+    machine digits(cur: u64, rev: @mutable [u8; 20], n: u64, fuel: u64) -> u64
+    requires n <= 20 && fuel <= 20
+    ensures result <= 20
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches none {
+        transition cur > 0 && n < 20 && fuel > 0 {
+            true -> {
+                rev[n] = ((cur % 10) + 48) as u8;
+                digits(cur / 10, rev, n + 1, fuel - 1)
+            },
+            false -> n
+        }
+    }
+
+    machine copy_rev(rev: @[u8; 20], n: u64, dst: @mutable [u8; 24], i: u64)
+    requires n <= 20 && i <= n
+    terminates by n - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < n {
+            true -> {
+                dst[2 + i] = rev[n - 1 - i];
+                copy_rev(rev, n, dst, i + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+machine text_hit(font: @FontTable, x: u64, y: u64, lx: u64, ly: u64, text: @[u8], scale: u64) -> bool
+requires (scale == 1 || scale == 2) && lx <= 1024 && ly <= 1024
+reaches none {
+    let h: u64 = 7 * scale;
+    transition y >= ly && y < ly + h && x >= lx {
+        true -> {
+            let row: u64 = (y - ly) / scale;
+            let dx: u64 = x - lx;
+            let step: u64 = 6 * scale;
+            let ch_i: u64 = dx / step;
+            let rem: u64 = dx % step;
+            let w5: u64 = 5 * scale;
+            transition ch_i < text.length && rem < w5 {
+                true -> {
+                    let col: u64 = rem / scale;
+                    glyph_bit(font, text[ch_i], row, col)
+                },
+                false -> false
+            }
+        },
+        false -> false
+    }
+}
+
+machine session_root_hit(
+    font: @FontTable,
+    x: u64,
+    y: u64,
+    pressure: bool,
+    status: @[u8],
+    focus: @[u8]
+) -> bool
+reaches none {
+    match y >= 40 && y < 54 {
+        true -> text_hit(font, x, y, 80, 40, "CATHEDRAL LAB", 2),
+        false -> match y >= 76 && y < 90 {
+            true -> text_hit(font, x, y, 80, 76, "CLICK A BUTTON", 2)
+                || text_hit(font, x, y, 400, 76, "ARROWS / ENTER", 2),
+            false -> match y >= 160 && y < 174 {
+                true -> text_hit(font, x, y, 700, 160, "APP ONE", 2),
+                false -> match y >= 190 && y < 204 {
+                    true -> text_hit(font, x, y, 700, 190, "INDEPENDENT APP", 2),
+                    false -> match y >= 240 && y < 254 {
+                        true -> text_hit(font, x, y, 700, 240, "HOST AND CHILD", 2),
+                        false -> match y >= 270 && y < 284 {
+                            true -> text_hit(font, x, y, 700, 270, "SEPARATE APPS", 2),
+                            false -> match y >= 300 && y < 314 {
+                                true -> text_hit(font, x, y, 700, 300, "CHILD: ENTER", 2),
+                                false -> match y >= 420 && y < 434 {
+                                    true -> text_hit(font, x, y, 80, 420, status, 2)
+                                        || text_hit(font, x, y, 400, 420, "KEYS: ", 2)
+                                        || text_hit(font, x, y, 472, 420, focus, 2),
+                                    false -> match y >= 480 && y < 494 {
+                                        true -> text_hit(font, x, y, 80, 480, "F4 RESET DISPLAY", 2)
+                                            || text_hit(font, x, y, 400, 480, "ESC CANCEL INPUT", 2),
+                                        false -> match y >= 510 && y < 524 {
+                                            true -> text_hit(font, x, y, 80, 510, "F5 RESET INPUT", 2)
+                                                || text_hit(font, x, y, 400, 510, "DRAG IN THE BOX", 2),
+                                            false -> match y >= 540 && y < 554 {
+                                                true -> text_hit(font, x, y, 80, 540, "F6 RESET HOST", 2)
+                                                    || text_hit(font, x, y, 400, 540, "WHITE: MOUSE", 2),
+                                                false -> match y >= 570 && y < 584 {
+                                                    true -> text_hit(font, x, y, 80, 570, "F7 SYNTH CLICK", 2)
+                                                        || text_hit(font, x, y, 400, 570, "GOLD: SYNTHETIC", 2),
+                                                    false -> match y >= 620 && y < 634 && pressure {
+                                                        true -> text_hit(font, x, y, 80, 620, "PRESSURE ACTIVE", 2),
+                                                        false -> false
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine session_card_pixel(
+    font: @FontTable,
+    x: u64,
+    y: u64,
+    ox: u64,
+    oy: u64,
+    w: u64,
+    h: u64,
+    bg: Rgb,
+    title: @[u8],
+    sel: u64,
+    counter: @[u8],
+    has_m: bool,
+    mx: u64,
+    my: u64,
+    base: Rgb
+) -> Rgb
+requires ox <= 768 && oy <= 568 && w <= 256 && h <= 200 && mx <= 1024 && my <= 1024
+reaches none {
+    transition x >= ox && x < ox + w && y >= oy && y < oy + h {
+        true -> {
+            let lx: u64 = x - ox;
+            let ly: u64 = y - oy;
+            let white: Rgb = Rgb { r: 255, g: 255, b: 255 };
+            let dark: Rgb = Rgb { r: 16, g: 24, b: 39 };
+            let active: Rgb = Rgb { r: 55, g: 97, b: 140 };
+            let drag_bg: Rgb = Rgb { r: 23, g: 41, b: 59 };
+            let c1: Rgb = match text_hit(font, lx, ly, 16, 12, title, 2) {
+                true -> white,
+                false -> bg
+            };
+            let c2: Rgb = match lx >= 16 && lx < 80 && ly >= 32 && ly < 56 {
+                true -> match sel == 0 { true -> active, false -> dark },
+                false -> c1
+            };
+            let c3: Rgb = match text_hit(font, lx, ly, 24, 40, "ADD", 2) {
+                true -> white,
+                false -> c2
+            };
+            let c4: Rgb = match lx >= 96 && lx < 160 && ly >= 32 && ly < 56 {
+                true -> match sel == 1 { true -> active, false -> dark },
+                false -> c3
+            };
+            let c5: Rgb = match text_hit(font, lx, ly, 98, 40, "CLEAR", 2) {
+                true -> white,
+                false -> c4
+            };
+            let c6: Rgb = match text_hit(font, lx, ly, 16, 68, counter, 2) {
+                true -> white,
+                false -> c5
+            };
+            let c7: Rgb = match lx >= 16 && lx < 240 && ly >= 96 && ly < 188 {
+                true -> drag_bg,
+                false -> c6
+            };
+            let c8: Rgb = match text_hit(font, lx, ly, 24, 104, "DRAG", 1) {
+                true -> white,
+                false -> c7
+            };
+            match has_m && lx >= mx && lx < mx + 12 && ly >= my && ly < my + 12 {
+                true -> dark,
+                false -> c8
+            }
+        },
+        false -> base
+    }
+}
+
+machine session_expected_pixel(
+    font: @FontTable,
+    sc: @SessionScene,
+    ctrs: @SessionCounters,
+    status: @[u8],
+    focus: @[u8],
+    x: u64,
+    y: u64
+) -> Rgb
+requires sc.px <= 1024 && sc.py <= 768 && sc.sx <= 1024 && sc.sy <= 768
+      && sc.m0x <= 1024 && sc.m0y <= 1024
+      && sc.m1x <= 1024 && sc.m1y <= 1024
+      && sc.m2x <= 1024 && sc.m2y <= 1024
+      && ctrs.l0 <= 24 && ctrs.l1 <= 24 && ctrs.l2 <= 24
+reaches none {
+    let bg: Rgb = Rgb { r: 16, g: 24, b: 39 };
+    let root_fg: Rgb = Rgb { r: 197, g: 211, b: 232 };
+    let c0: Rgb = match session_root_hit(font, x, y, sc.pressure, status, focus) {
+        true -> root_fg,
+        false -> bg
+    };
+    let c1: Rgb = session_card_pixel(
+        font, x, y, 80, 160, 256, 200, Rgb { r: 113, g: 59, b: 72 }, "APP ONE",
+        sc.s0, @ctrs.b0[0..ctrs.l0], sc.has_m0, sc.m0x, sc.m0y, c0
+    );
+    let c2: Rgb = session_card_pixel(
+        font, x, y, 400, 160, 256, 200, Rgb { r: 33, g: 75, b: 73 }, "HOST",
+        sc.s1, @ctrs.b1[0..ctrs.l1], sc.has_m1, sc.m1x, sc.m1y, c1
+    );
+    let c3: Rgb = session_card_pixel(
+        font, x, y, 500, 240, 156, 120, Rgb { r: 42, g: 64, b: 102 }, "CHILD",
+        sc.s2, @ctrs.b2[0..ctrs.l2], sc.has_m2, sc.m2x, sc.m2y, c2
+    );
+    let c4: Rgb = cursor_pixel(font, x, y, sc.px, sc.py, 49, Rgb { r: 255, g: 255, b: 255 }, c3);
+    let in_host_only: bool = x >= 400 && x < 656 && y >= 160 && y < 360
+        && !(x >= 500 && x < 656 && y >= 240 && y < 360);
+    match in_host_only {
+        true -> cursor_pixel(font, x, y, sc.sx, sc.sy, 50, Rgb { r: 255, g: 209, b: 102 }, c4),
+        false -> c4
+    }
+}
+
+machine verify_session_row_pixels(
+    font: @FontTable,
+    sc: @SessionScene,
+    ctrs: @SessionCounters,
+    status: @[u8],
+    focus: @[u8],
+    y: u64,
+    row_px: @[u8]
+) -> u64
+requires row_px.length == SCENE_ROW_BYTES
+      && sc.px <= 1024 && sc.py <= 768 && sc.sx <= 1024 && sc.sy <= 768
+      && sc.m0x <= 1024 && sc.m0y <= 1024
+      && sc.m1x <= 1024 && sc.m1y <= 1024
+      && sc.m2x <= 1024 && sc.m2y <= 1024
+      && ctrs.l0 <= 24 && ctrs.l1 <= 24 && ctrs.l2 <= 24
+ensures result <= SCENE_W
+reaches none {
+    walk(font, sc, ctrs, status, focus, y, row_px, 0)
+    machine walk(
+        font: @FontTable,
+        sc: @SessionScene,
+        ctrs: @SessionCounters,
+        status: @[u8],
+        focus: @[u8],
+        y: u64,
+        row_px: @[u8],
+        x: u64
+    ) -> u64
+    requires row_px.length == SCENE_ROW_BYTES && x <= SCENE_W
+          && sc.px <= 1024 && sc.py <= 768 && sc.sx <= 1024 && sc.sy <= 768
+          && sc.m0x <= 1024 && sc.m0y <= 1024
+          && sc.m1x <= 1024 && sc.m1y <= 1024
+          && sc.m2x <= 1024 && sc.m2y <= 1024
+          && ctrs.l0 <= 24 && ctrs.l1 <= 24 && ctrs.l2 <= 24
+    ensures result <= SCENE_W
+    terminates by SCENE_W - x -> |nat|::Nat::Descending
+    reaches none {
+        transition x < SCENE_W {
+            true -> {
+                let exp: Rgb = session_expected_pixel(font, sc, ctrs, status, focus, x, y);
+                let off: u64 = x * 3;
+                let same: bool = row_px[off] == exp.r && row_px[off + 1] == exp.g && row_px[off + 2] == exp.b;
+                match same {
+                    true -> walk(font, sc, ctrs, status, focus, y, row_px, x + 1),
+                    false -> x
+                }
+            },
+            false -> SCENE_W
+        }
+    }
+}
+
+public machine cmd_verify_session_scene(
+    ppm_path: @[u8],
+    font_path: @[u8],
+    out_png: @[u8],
+    vals_s: @[u8],
+    sels_s: @[u8],
+    m0_s: @[u8],
+    m1_s: @[u8],
+    m2_s: @[u8],
+    phys_s: @[u8],
+    synth_s: @[u8],
+    pressure_s: @[u8],
+    status: @[u8],
+    focus: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let tv: TripleScan = parse_triple_u64(vals_s);
+    let ts: TripleScan = parse_triple_u64(sels_s);
+    let pm0: MarkerScan = parse_marker(m0_s);
+    let pm1: MarkerScan = parse_marker(m1_s);
+    let pm2: MarkerScan = parse_marker(m2_s);
+    let pp: PairScan = parse_pair_u64(phys_s);
+    let ps: PairScan = parse_pair_u64(synth_s);
+    let ok_press: bool = |qmp|::bytes_eq(pressure_s, "0") || |qmp|::bytes_eq(pressure_s, "1");
+    let ok_args: bool = tv.ok && ts.ok && pm0.ok && pm1.ok && pm2.ok
+        && pp.ok && ps.ok && ok_press
+        && pp.a <= 1024 && pp.b <= 768 && ps.a <= 1024 && ps.b <= 768
+        && pm0.x <= 1024 && pm0.y <= 1024
+        && pm1.x <= 1024 && pm1.y <= 1024
+        && pm2.x <= 1024 && pm2.y <= 1024;
+    transition ok_args {
+        true -> {
+            let sc: SessionScene = SessionScene {
+                v0: tv.a, v1: tv.b, v2: tv.c,
+                s0: ts.a, s1: ts.b, s2: ts.c,
+                has_m0: pm0.present, m0x: pm0.x, m0y: pm0.y,
+                has_m1: pm1.present, m1x: pm1.x, m1y: pm1.y,
+                has_m2: pm2.present, m2x: pm2.x, m2y: pm2.y,
+                px: pp.a, py: pp.b,
+                sx: ps.a, sy: ps.b,
+                pressure: |qmp|::bytes_eq(pressure_s, "1"),
+            };
+            mutable ctrs: SessionCounters;
+            ctrs.l0 = format_counter(sc.v0, @mutable ctrs.b0);
+            ctrs.l1 = format_counter(sc.v1, @mutable ctrs.b1);
+            ctrs.l2 = format_counter(sc.v2, @mutable ctrs.b2);
+            mutable font: FontTable;
+            let ok_font: bool = blocks? read_font_file(font_path, @mutable font);
+            transition ok_font && ppm_path.length > 0 && |byte_obs|::no_nul(ppm_path)
+                && ctrs.l0 <= 24 && ctrs.l1 <= 24 && ctrs.l2 <= 24 {
+                true -> blocks? open_ppm(@font, @sc, @ctrs, status, focus, ppm_path, out_png),
+                false -> {
+                    |stderr|::ErrorConsole::write_line("verify-session-ppm: failed to load bitmap font or invalid PPM path");
+                    1
+                }
+            }
+        },
+        false -> {
+            |stderr|::ErrorConsole::write_line("verify-session-ppm: invalid scene arguments");
+            2
+        }
+    }
+
+    machine open_ppm(
+        font: @FontTable,
+        sc: @SessionScene,
+        ctrs: @SessionCounters,
+        status: @[u8],
+        focus: @[u8],
+        ppm_path: @[u8],
+        out_png: @[u8]
+    ) -> i32
+    requires |byte_obs|::no_nul(ppm_path)
+          && sc.px <= 1024 && sc.py <= 768 && sc.sx <= 1024 && sc.sy <= 768
+          && sc.m0x <= 1024 && sc.m0y <= 1024
+          && sc.m1x <= 1024 && sc.m1y <= 1024
+          && sc.m2x <= 1024 && sc.m2y <= 1024
+          && ctrs.l0 <= 24 && ctrs.l1 <= 24 && ctrs.l2 <= 24
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(ppm_path as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> {
+                let code: i32 = blocks? verify_open(font, sc, ctrs, status, focus, file, ppm_path, out_png);
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("verify-session-ppm: failed to open display.ppm");
+                1
+            }
+        }
+    }
+
+    machine verify_open(
+        font: @FontTable,
+        sc: @SessionScene,
+        ctrs: @SessionCounters,
+        status: @[u8],
+        focus: @[u8],
+        in_f: |fs|::File,
+        ppm_path: @[u8],
+        out_png: @[u8]
+    ) -> i32
+    requires sc.px <= 1024 && sc.py <= 768 && sc.sx <= 1024 && sc.sy <= 768
+          && sc.m0x <= 1024 && sc.m0y <= 1024
+          && sc.m1x <= 1024 && sc.m1y <= 1024
+          && sc.m2x <= 1024 && sc.m2y <= 1024
+          && ctrs.l0 <= 24 && ctrs.l1 <= 24 && ctrs.l2 <= 24
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable hdr: [u8; 16];
+        let ok_hdr: bool = (blocks? read_exact(in_f, @mutable hdr[..], 16))
+            && |qmp|::bytes_eq(@hdr[..], "P6\n1024 768\n255\n");
+        transition ok_hdr {
+            true -> {
+                let want_png: bool = out_png.length > 0 && !|qmp|::bytes_eq(out_png, "-") && |byte_obs|::no_nul(out_png);
+                match want_png {
+                    true -> blocks? verify_and_write_png(font, sc, ctrs, status, focus, in_f, ppm_path, out_png),
+                    false -> blocks? verify_only(font, sc, ctrs, status, focus, in_f, ppm_path)
+                }
+            },
+            false -> {
+                |stderr|::ErrorConsole::write_line("Unexpected session geometry");
+                1
+            }
+        }
+    }
+
+    machine verify_only(
+        font: @FontTable,
+        sc: @SessionScene,
+        ctrs: @SessionCounters,
+        status: @[u8],
+        focus: @[u8],
+        in_f: |fs|::File,
+        ppm_path: @[u8]
+    ) -> i32
+    requires sc.px <= 1024 && sc.py <= 768 && sc.sx <= 1024 && sc.sy <= 768
+          && sc.m0x <= 1024 && sc.m0y <= 1024
+          && sc.m1x <= 1024 && sc.m1y <= 1024
+          && sc.m2x <= 1024 && sc.m2y <= 1024
+          && ctrs.l0 <= 24 && ctrs.l1 <= 24 && ctrs.l2 <= 24
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead {
+        mutable row_buf: [u8; 3072];
+        blocks? loop_rows(font, sc, ctrs, status, focus, in_f, ppm_path, @mutable row_buf, 0)
+    }
+
+    machine loop_rows(
+        font: @FontTable,
+        sc: @SessionScene,
+        ctrs: @SessionCounters,
+        status: @[u8],
+        focus: @[u8],
+        in_f: |fs|::File,
+        ppm_path: @[u8],
+        row_buf: @mutable [u8; 3072],
+        y: u64
+    ) -> i32
+    requires y <= SCENE_H
+          && sc.px <= 1024 && sc.py <= 768 && sc.sx <= 1024 && sc.sy <= 768
+          && sc.m0x <= 1024 && sc.m0y <= 1024
+          && sc.m1x <= 1024 && sc.m1y <= 1024
+          && sc.m2x <= 1024 && sc.m2y <= 1024
+          && ctrs.l0 <= 24 && ctrs.l1 <= 24 && ctrs.l2 <= 24
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead {
+        transition y < SCENE_H {
+            true -> match blocks? read_exact(in_f, @mutable row_buf[..], SCENE_ROW_BYTES) {
+                true -> {
+                    let bad_x: u64 = verify_session_row_pixels(font, sc, ctrs, status, focus, y, @row_buf[..]);
+                    transition bad_x == SCENE_W {
+                        true -> blocks? loop_rows(font, sc, ctrs, status, focus, in_f, ppm_path, row_buf, y + 1),
+                        false -> report_session_mismatch(bad_x, y, ppm_path)
+                    }
+                },
+                false -> {
+                    |stderr|::ErrorConsole::write_line("Truncated 1024x768 session scanout");
+                    1
+                }
+            },
+            false -> {
+                mutable extra: [u8; 1];
+                let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(in_f, @mutable extra[..], 1);
+                match rd {
+                    |fs|::IoResult::Ok { count } -> match count == 0 {
+                        true -> 0,
+                        false -> {
+                            |stderr|::ErrorConsole::write_line("Trailing bytes after 1024x768 session scanout");
+                            1
+                        }
+                    },
+                    _ -> 1
+                }
+            }
+        }
+    }
+
+    machine verify_and_write_png(
+        font: @FontTable,
+        sc: @SessionScene,
+        ctrs: @SessionCounters,
+        status: @[u8],
+        focus: @[u8],
+        in_f: |fs|::File,
+        ppm_path: @[u8],
+        out_png: @[u8]
+    ) -> i32
+    requires |byte_obs|::no_nul(out_png)
+          && sc.px <= 1024 && sc.py <= 768 && sc.sx <= 1024 && sc.sy <= 768
+          && sc.m0x <= 1024 && sc.m0y <= 1024
+          && sc.m1x <= 1024 && sc.m1y <= 1024
+          && sc.m2x <= 1024 && sc.m2y <= 1024
+          && ctrs.l0 <= 24 && ctrs.l1 <= 24 && ctrs.l2 <= 24
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let cr: |fs|::OpenResult = blocks? |fs|::Filesystem::create(out_png as + |paths|::Path);
+        transition cr {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable prefix: [u8; 47];
+                |png|::build_png_prefix(SCENE_W as u32, SCENE_H as u32, @mutable prefix);
+                let ok_p: bool = blocks? write_exact(file, @prefix[..]);
+                mutable row_buf: [u8; 3072];
+                let code: i32 = match ok_p {
+                    true -> blocks? loop_both(font, sc, ctrs, status, focus, in_f, file, ppm_path, @mutable row_buf, 0, |png|::adler32_init()),
+                    false -> {
+                        |stderr|::ErrorConsole::write_line("verify-session-ppm: failed to write PNG header");
+                        1
+                    }
+                };
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("verify-session-ppm: failed to create output PNG");
+                1
+            }
+        }
+    }
+
+    machine loop_both(
+        font: @FontTable,
+        sc: @SessionScene,
+        ctrs: @SessionCounters,
+        status: @[u8],
+        focus: @[u8],
+        in_f: |fs|::File,
+        out_f: |fs|::File,
+        ppm_path: @[u8],
+        row_buf: @mutable [u8; 3072],
+        y: u64,
+        adler: |png|::Adler32
+    ) -> i32
+    requires y <= SCENE_H
+          && sc.px <= 1024 && sc.py <= 768 && sc.sx <= 1024 && sc.sy <= 768
+          && sc.m0x <= 1024 && sc.m0y <= 1024
+          && sc.m1x <= 1024 && sc.m1y <= 1024
+          && sc.m2x <= 1024 && sc.m2y <= 1024
+          && ctrs.l0 <= 24 && ctrs.l1 <= 24 && ctrs.l2 <= 24
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite {
+        transition y < SCENE_H {
+            true -> match blocks? read_exact(in_f, @mutable row_buf[..], SCENE_ROW_BYTES) {
+                true -> {
+                    let bad_x: u64 = verify_session_row_pixels(font, sc, ctrs, status, focus, y, @row_buf[..]);
+                    transition bad_x == SCENE_W {
+                        true -> {
+                            let is_last: bool = y + 1 == SCENE_H;
+                            mutable rhdr: [u8; 14];
+                            |png|::build_row_idat_header(SCENE_ROW_BYTES, is_last, @mutable rhdr);
+                            let px: @[u8] = @row_buf[..];
+                            let rcrc: u32 = |png|::row_idat_crc(@rhdr, px);
+                            mutable crc_be: [u8; 4];
+                            |png|::put_be32(@mutable crc_be[..], 0, rcrc);
+                            let a1: |png|::Adler32 = |png|::adler32_update_byte(adler, 0);
+                            let a2: |png|::Adler32 = |png|::adler32_update(a1, px);
+                            let ok_w: bool = (blocks? write_exact(out_f, @rhdr[..]))
+                                && (blocks? write_exact(out_f, px))
+                                && (blocks? write_exact(out_f, @crc_be[..]));
+                            match ok_w {
+                                true -> blocks? loop_both(font, sc, ctrs, status, focus, in_f, out_f, ppm_path, row_buf, y + 1, a2),
+                                false -> {
+                                    |stderr|::ErrorConsole::write_line("verify-session-ppm: failed writing PNG row");
+                                    1
+                                }
+                            }
+                        },
+                        false -> report_session_mismatch(bad_x, y, ppm_path)
+                    }
+                },
+                false -> {
+                    |stderr|::ErrorConsole::write_line("Truncated 1024x768 session scanout");
+                    1
+                }
+            },
+            false -> {
+                mutable extra: [u8; 1];
+                let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(in_f, @mutable extra[..], 1);
+                let at_eof: bool = match rd { |fs|::IoResult::Ok { count } -> count == 0, _ -> false };
+                transition at_eof {
+                    true -> {
+                        mutable suffix: [u8; 28];
+                        |png|::build_png_suffix(|png|::adler32_finish(adler), @mutable suffix);
+                        match blocks? write_exact(out_f, @suffix[..]) {
+                            true -> 0,
+                            false -> {
+                                |stderr|::ErrorConsole::write_line("verify-session-ppm: failed writing PNG suffix");
+                                1
+                            }
+                        }
+                    },
+                    false -> {
+                        |stderr|::ErrorConsole::write_line("Trailing bytes after 1024x768 session scanout");
+                        1
+                    }
+                }
+            }
+        }
+    }
+
+    machine report_session_mismatch(x: u64, y: u64, ppm_path: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("Session scanout mismatch at (");
+        write_u64_err(x);
+        |stderr|::ErrorConsole::write(",");
+        write_u64_err(y);
+        |stderr|::ErrorConsole::write("); ");
+        |stderr|::ErrorConsole::write_line(ppm_path);
+        1
+    }
+}
+
 public machine scanout_self_test() -> bool
 reaches none {
-    // Minimal synthetic font: 64 glyphs of zeros, glyph 17 ('1') = 040c040404040e, glyph 33 ('A') = 0e11111f111111
+    // Minimal synthetic font: 96 glyphs of zeros, glyph 17 ('1') = 04..., glyph 33 ('A') = 0e..., glyph 48 ('P') = 1e...
     mutable ft: FontTable;
     ft.glyphs = 96;
-    ft.bytes[17 * 7 + 0] = 4;  // bit 2 set (col 2 of 0..5)
-    ft.bytes[33 * 7 + 0] = 14; // 0b01110 -> cols 1,2,3 set
+    ft.bytes[17 * 7 + 0] = 4;  // '1': bit 2 set (col 2 of 0..5)
+    ft.bytes[33 * 7 + 0] = 14; // 'A': 0b01110 -> cols 1,2,3 set
+    ft.bytes[48 * 7 + 0] = 30; // 'P': 0b11110 -> cols 0,1,2,3 set
 
     // Compositor: background at (0,0), card1 at (80,160), clip1 at (128,216), clip2 at (136,224), 'A' at (97,172)
     let p_bg: Rgb = expected_pixel(0, @ft, 0, 0);
@@ -1075,6 +1820,33 @@ reaches none {
     let p_tag1: Rgb = expected_pixel(1, @ft, 283, 210);
     let p_cur2: Rgb = expected_pixel(1, @ft, 321, 240);
 
+    // Session scene: card colors, pressure label, marker, and synthetic cursor clipping under CHILD
+    let sc: SessionScene = SessionScene {
+        v0: 2, v1: 1, v2: 7,
+        s0: 0, s1: 1, s2: 0,
+        has_m0: true, m0x: 160, m0y: 120,
+        has_m1: false, m1x: 0, m1y: 0,
+        has_m2: false, m2x: 0, m2y: 0,
+        px: 40, py: 40,
+        sx: 440, sy: 200,
+        pressure: true,
+    };
+    mutable ctrs: SessionCounters;
+    ctrs.l0 = format_counter(sc.v0, @mutable ctrs.b0);
+    ctrs.l1 = format_counter(sc.v1, @mutable ctrs.b1);
+    ctrs.l2 = format_counter(sc.v2, @mutable ctrs.b2);
+    let sp_press: Rgb = session_expected_pixel(@ft, @sc, @ctrs, "READY", "NONE", 80, 620); // 'P' col 0 at (80,620)
+    let sp_card0: Rgb = session_expected_pixel(@ft, @sc, @ctrs, "READY", "NONE", 80, 160);
+    let sp_child: Rgb = session_expected_pixel(@ft, @sc, @ctrs, "READY", "NONE", 500, 240);
+    let sp_mark: Rgb = session_expected_pixel(@ft, @sc, @ctrs, "READY", "NONE", 240, 280); // 80+160, 160+120
+    let sp_syn: Rgb = session_expected_pixel(@ft, @sc, @ctrs, "READY", "NONE", 440, 200);  // inside HOST, outside CHILD
+    let sc_clip: SessionScene = SessionScene {
+        v0: 0, v1: 0, v2: 0, s0: 0, s1: 0, s2: 0,
+        has_m0: false, m0x: 0, m0y: 0, has_m1: false, m1x: 0, m1y: 0, has_m2: false, m2x: 0, m2y: 0,
+        px: 40, py: 40, sx: 505, sy: 245, pressure: false,
+    };
+    let sp_clipped: Rgb = session_expected_pixel(@ft, @sc_clip, @ctrs, "READY", "NONE", 505, 245); // clipped by CHILD
+
     let ok_px: bool = p_bg.r == 16 && p_bg.g == 24 && p_bg.b == 39
         && p_c1.r == 233 && p_c1.g == 111 && p_c1.b == 111
         && p_cl1.r == 119 && p_cl1.g == 155 && p_cl1.b == 234
@@ -1085,8 +1857,18 @@ reaches none {
         && p_box.r == 16 && p_box.g == 24 && p_box.b == 39
         && p_cur1.r == 255 && p_cur1.g == 255 && p_cur1.b == 255
         && p_tag1.r == 255 && p_tag1.g == 255 && p_tag1.b == 255
-        && p_cur2.r == 255 && p_cur2.g == 209 && p_cur2.b == 102;
+        && p_cur2.r == 255 && p_cur2.g == 209 && p_cur2.b == 102
+        && sp_press.r == 197 && sp_press.g == 211 && sp_press.b == 232
+        && sp_card0.r == 113 && sp_card0.g == 59 && sp_card0.b == 72
+        && sp_child.r == 42 && sp_child.g == 64 && sp_child.b == 102
+        && sp_mark.r == 16 && sp_mark.g == 24 && sp_mark.b == 39
+        && sp_syn.r == 255 && sp_syn.g == 209 && sp_syn.b == 102
+        && sp_clipped.r == 42 && sp_clipped.g == 64 && sp_clipped.b == 102;
 
-    let ok_scan: bool = count_sub("aa bb aa", "aa") == 2 && scan_u64("1234 ", 0).val == 1234;
+    let ok_scan: bool = count_sub("aa bb aa", "aa") == 2
+        && scan_u64("1234 ", 0).val == 1234
+        && parse_triple_u64("2,1,7").ok
+        && parse_marker("-").ok && !parse_marker("-").present
+        && parse_marker("244,120").ok && parse_marker("244,120").present;
     ok_px && ok_scan
 }

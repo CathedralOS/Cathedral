@@ -520,6 +520,129 @@ class QemuRunnerTests(unittest.TestCase):
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
             )
 
+    def test_verify_session_ppm_full_scene_pressure_and_refusals(self) -> None:
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+        font = font_hex.read_text(encoding="utf-8").splitlines()
+
+        def render_session(values, selections, markers, physical, synthetic, status, focus, pressure):
+            width, height = 1024, 768
+            expected = bytearray(bytes.fromhex("101827") * width * height)
+            def put(x, y, color):
+                if 0 <= x < width and 0 <= y < height:
+                    offset = (y * width + x) * 3
+                    expected[offset:offset + 3] = bytes.fromhex(color)
+            def root_label(x, y, text):
+                for i, char in enumerate(text):
+                    for row, bits in enumerate(bytes.fromhex(font[ord(char) - 32])):
+                        for col in range(5):
+                            if bits & (1 << (4 - col)):
+                                for dy in range(2):
+                                    for dx in range(2):
+                                        put(x + i * 12 + col * 2 + dx, y + row * 2 + dy, "c5d3e8")
+            if pressure:
+                root_label(80, 620, "PRESSURE ACTIVE")
+            for x, y, text in (
+                (80, 40, "CATHEDRAL LAB"), (80, 76, "CLICK A BUTTON"), (400, 76, "ARROWS / ENTER"),
+                (700, 160, "APP ONE"), (700, 190, "INDEPENDENT APP"), (700, 240, "HOST AND CHILD"),
+                (700, 270, "SEPARATE APPS"), (700, 300, "CHILD: ENTER"),
+                (80, 480, "F4 RESET DISPLAY"), (80, 510, "F5 RESET INPUT"), (80, 540, "F6 RESET HOST"),
+                (80, 570, "F7 SYNTH CLICK"), (400, 480, "ESC CANCEL INPUT"), (400, 510, "DRAG IN THE BOX"),
+                (400, 540, "WHITE: MOUSE"), (400, 570, "GOLD: SYNTHETIC"),
+                (80, 420, status), (400, 420, "KEYS: " + focus),
+            ):
+                root_label(x, y, text)
+            for index, (ox, oy, w, h, color, title) in enumerate((
+                (80, 160, 256, 200, "713b48", "APP ONE"),
+                (400, 160, 256, 200, "214b49", "HOST"),
+                (500, 240, 156, 120, "2a4066", "CHILD"),
+            )):
+                def rect(x, y, rw, rh, col):
+                    for py in range(y, min(y + rh, h)):
+                        for px in range(x, min(x + rw, w)):
+                            put(ox + px, oy + py, col)
+                def label(x, y, text, scale=2):
+                    for i, char in enumerate(text):
+                        for row, bits in enumerate(bytes.fromhex(font[ord(char) - 32])):
+                            for col in range(5):
+                                if bits & (1 << (4 - col)):
+                                    rect(x + (i * 6 + col) * scale, y + row * scale, scale, scale, "ffffff")
+                rect(0, 0, 256, 200, color)
+                label(16, 12, title)
+                rect(16, 32, 64, 24, "37618c" if selections[index] == 0 else "101827")
+                label(24, 40, "ADD")
+                rect(96, 32, 64, 24, "37618c" if selections[index] == 1 else "101827")
+                label(98, 40, "CLEAR")
+                label(16, 68, f"N {values[index]:03}")
+                rect(16, 96, 224, 92, "17293b")
+                label(24, 104, "DRAG", 1)
+                if markers[index]:
+                    rect(*markers[index], 12, 12, "101827")
+            for tag, position, color in (("1", physical, "ffffff"), ("2", synthetic, "ffd166")):
+                def cursor_pixel(dx, dy):
+                    x, y = position[0] + dx, position[1] + dy
+                    if tag == "2" and (not (400 <= x < 656 and 160 <= y < 360) or (500 <= x < 656 and 240 <= y < 360)):
+                        return
+                    put(x, y, color)
+                for row in range(8):
+                    for col in range(row // 2 + 1):
+                        cursor_pixel(col, row)
+                for row, bits in enumerate(bytes.fromhex(font[ord(tag) - 32])):
+                    for col in range(5):
+                        if bits & (1 << (4 - col)):
+                            cursor_pixel(col, row + 10)
+            return b"P6\n1024 768\n255\n" + bytes(expected)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            ppm = root / "session.ppm"
+            png = root / "session.png"
+
+            # 1. Full session scene with pressure=True, marker, selection=1, multi-word status/focus,
+            #    and synthetic cursor straddling the HOST/CHILD boundary at (498, 238).
+            raw = render_session(
+                [2, 1, 7], [0, 1, 0], [(160, 120), None, (20, 100)],
+                (240, 280), (498, 238), "SYNTHETIC CLICK", "APP ONE", True,
+            )
+            ppm.write_bytes(raw)
+            subprocess.run(
+                [
+                    str(tool), "--verify-session-ppm", str(ppm), str(font_hex), str(png),
+                    "2,1,7", "0,1,0", "160,120", "-", "20,100",
+                    "240,280", "498,238", "1", "SYNTHETIC CLICK", "APP ONE",
+                ],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            # 2. Pressure flag mismatch must fail on "PRESSURE ACTIVE" at y=620.
+            res_p = subprocess.run(
+                [
+                    str(tool), "--verify-session-ppm", str(ppm), str(font_hex), "-",
+                    "2,1,7", "0,1,0", "160,120", "-", "20,100",
+                    "240,280", "498,238", "0", "SYNTHETIC CLICK", "APP ONE",
+                ],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_p.returncode, 0)
+            self.assertIn(",620)", res_p.stderr)
+
+            # 3. Single-pixel flip must report exact (x,y).
+            bad = bytearray(raw)
+            bad[16 + (240 * 1024 + 505) * 3] ^= 1
+            ppm.write_bytes(bytes(bad))
+            res_flip = subprocess.run(
+                [
+                    str(tool), "--verify-session-ppm", str(ppm), str(font_hex), "-",
+                    "2,1,7", "0,1,0", "160,120", "-", "20,100",
+                    "240,280", "498,238", "1", "SYNTHETIC CLICK", "APP ONE",
+                ],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_flip.returncode, 0)
+            self.assertIn("(505,240)", res_flip.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
