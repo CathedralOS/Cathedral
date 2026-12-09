@@ -1,0 +1,600 @@
+// Pure, reach-free UEFI serial milestone, 8-wake smoke, and OVMF firmware-arrival
+// verifiers for `tools/boot-harness/`.
+
+public const ERR_OK: u8 = 0;
+public const ERR_GREETING_OWNED: u8 = 1;
+public const ERR_BOOT_MAP: u8 = 2;
+public const ERR_KERNEL_ENTERED: u8 = 3;
+public const ERR_GOP: u8 = 4;
+public const ERR_FRAMES: u8 = 5;
+public const ERR_IMAGE: u8 = 6;
+public const ERR_POLICY: u8 = 7;
+public const ERR_MEMORY_SPLIT: u8 = 8;
+public const ERR_MEMORY_CHECKED: u8 = 9;
+public const ERR_MEMORY_PAIRED: u8 = 10;
+public const ERR_PAGE_READY: u8 = 11;
+public const ERR_TABLES_READY: u8 = 12;
+public const ERR_CPU_CHECKED: u8 = 13;
+public const ERR_ROOT_LOCATED: u8 = 14;
+public const ERR_ROOT_READ: u8 = 15;
+public const ERR_TABLES_RETAINED: u8 = 16;
+public const ERR_MAPPING_RETIRED: u8 = 17;
+public const ERR_MAPPING_CHECKED: u8 = 18;
+public const ERR_WX_ACTIVE: u8 = 19;
+public const ERR_GDT_CHECKED: u8 = 20;
+public const ERR_TSS_CHECKED: u8 = 21;
+public const ERR_SEGMENTS_READY: u8 = 22;
+public const ERR_FX_READY: u8 = 23;
+public const ERR_TIMER_FAILED: u8 = 24;
+public const ERR_TIMER_WAKES: u8 = 25;
+public const ERR_FIRMWARE_ARRIVAL: u8 = 26;
+
+public data Span [copy] {
+    found: bool;
+    start: u64;
+    end: u64;
+}
+
+public machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none {
+    transition a.length == b.length {
+        true -> walk(a, b, a.length),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], rem: u64) -> bool
+    requires a.length == b.length && rem <= a.length
+    terminates by rem {
+        transition rem > 0 {
+            true -> match a[rem - 1] == b[rem - 1] {
+                true -> walk(a, b, rem - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine starts_with_at(hay: @[u8], pos: u64, needle: @[u8]) -> bool
+requires pos <= hay.length
+reaches none
+ensures !result || needle.length <= hay.length - pos {
+    transition needle.length <= hay.length - pos {
+        true -> walk(hay, pos, needle, 0),
+        false -> false
+    }
+    machine walk(hay: @[u8], pos: u64, needle: @[u8], i: u64) -> bool
+    requires pos <= hay.length && needle.length <= hay.length - pos && i <= needle.length
+    terminates by needle.length - i {
+        transition i < needle.length {
+            true -> match hay[pos + i] == needle[i] {
+                true -> walk(hay, pos, needle, i + 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine find_sub(hay: @[u8], start: u64, needle: @[u8]) -> Span
+requires start <= hay.length
+reaches none
+ensures !result.found || (result.start >= start && result.start <= result.end && result.end <= hay.length) {
+    transition needle.length <= hay.length - start {
+        true -> walk(hay, start, needle),
+        false -> Span { found: false, start: 0, end: 0 }
+    }
+    machine walk(hay: @[u8], pos: u64, needle: @[u8]) -> Span
+    requires pos <= hay.length
+    terminates by hay.length - pos
+    ensures !result.found || (result.start >= pos && result.start <= result.end && result.end <= hay.length) {
+        transition needle.length <= hay.length - pos {
+            true -> match starts_with_at(hay, pos, needle) {
+                true -> Span { found: true, start: pos, end: pos + needle.length },
+                false -> match pos < hay.length {
+                    true -> walk(hay, pos + 1, needle),
+                    false -> Span { found: false, start: 0, end: 0 }
+                }
+            },
+            false -> Span { found: false, start: 0, end: 0 }
+        }
+    }
+}
+
+// Match `(?:^|\n)<marker>\r?\n` starting at or after `from`.
+machine find_line_marker(data: @[u8], from: u64, marker: @[u8]) -> Span
+requires from <= data.length
+reaches none
+ensures !result.found || (result.start >= from && result.start <= result.end && result.end <= data.length) {
+    walk(data, from, from, marker)
+    machine walk(data: @[u8], from: u64, pos: u64, marker: @[u8]) -> Span
+    requires from <= pos && pos <= data.length
+    terminates by data.length - pos
+    ensures !result.found || (result.start >= from && result.start <= result.end && result.end <= data.length) {
+        transition pos < data.length {
+            true -> {
+                let at_bol: bool = pos == from || data[pos - 1] == 10;
+                match at_bol && marker.length <= data.length - pos && starts_with_at(data, pos, marker) {
+                    true -> {
+                        let eol: Span = check_eol(data, pos, pos + marker.length);
+                        match eol.found {
+                            true -> eol,
+                            false -> walk(data, from, pos + 1, marker)
+                        }
+                    },
+                    false -> walk(data, from, pos + 1, marker)
+                }
+            },
+            false -> Span { found: false, start: 0, end: 0 }
+        }
+    }
+
+    machine check_eol(data: @[u8], st: u64, after: u64) -> Span
+    requires st <= after && after <= data.length
+    reaches none
+    ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length) {
+        transition after < data.length {
+            true -> match data[after] == 10 {
+                true -> Span { found: true, start: st, end: after + 1 },
+                false -> match data[after] == 13 && after + 1 < data.length && data[after + 1] == 10 {
+                    true -> Span { found: true, start: st, end: after + 2 },
+                    false -> Span { found: false, start: 0, end: 0 }
+                }
+            },
+            false -> Span { found: false, start: 0, end: 0 }
+        }
+    }
+}
+
+// Match `(?:^|[\r\n])Owned [0-9]+\+? MiB\r?\n` across `data`.
+machine find_owned_line(data: @[u8]) -> Span
+reaches none
+ensures !result.found || (result.start <= result.end && result.end <= data.length) {
+    walk(data, 0)
+    machine walk(data: @[u8], pos: u64) -> Span
+    requires pos <= data.length
+    terminates by data.length - pos
+    ensures !result.found || (result.start <= result.end && result.end <= data.length) {
+        transition pos < data.length {
+            true -> {
+                let at_sep: bool = pos == 0 || data[pos - 1] == 10 || data[pos - 1] == 13;
+                match at_sep && data.length - pos >= 6 && starts_with_at(data, pos, "Owned ") {
+                    true -> {
+                        let m: Span = match_digits(data, pos, pos + 6, 0);
+                        match m.found {
+                            true -> m,
+                            false -> walk(data, pos + 1)
+                        }
+                    },
+                    false -> walk(data, pos + 1)
+                }
+            },
+            false -> Span { found: false, start: 0, end: 0 }
+        }
+    }
+
+    machine match_digits(data: @[u8], st: u64, cur: u64, digits: u64) -> Span
+    requires st <= cur && cur <= data.length
+    reaches none
+    ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length) {
+        walk_d(data, st, cur, digits)
+        machine walk_d(data: @[u8], st: u64, cur: u64, digits: u64) -> Span
+        requires st <= cur && cur <= data.length
+        terminates by data.length - cur
+        ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length) {
+            transition cur < data.length {
+                true -> {
+                    let b: u8 = data[cur];
+                    match b >= 48 && b <= 57 && digits < 1000000 {
+                        true -> walk_d(data, st, cur + 1, digits + 1),
+                        false -> match digits > 0 {
+                            true -> match_plus_and_mib(data, st, cur),
+                            false -> Span { found: false, start: 0, end: 0 }
+                        }
+                    }
+                },
+                false -> Span { found: false, start: 0, end: 0 }
+            }
+        }
+    }
+
+    machine match_plus_and_mib(data: @[u8], st: u64, cur: u64) -> Span
+    requires st <= cur && cur <= data.length
+    reaches none
+    ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length) {
+        transition cur < data.length && data[cur] == 43 {
+            true -> match_mib(data, st, cur + 1),
+            false -> match_mib(data, st, cur)
+        }
+    }
+
+    machine match_mib(data: @[u8], st: u64, p: u64) -> Span
+    requires st <= p && p <= data.length
+    reaches none
+    ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length) {
+        transition data.length - p >= 4 && starts_with_at(data, p, " MiB") {
+            true -> check_eol(data, st, p + 4),
+            false -> Span { found: false, start: 0, end: 0 }
+        }
+    }
+
+    machine check_eol(data: @[u8], st: u64, after: u64) -> Span
+    requires st <= after && after <= data.length
+    reaches none
+    ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length) {
+        transition after < data.length {
+            true -> match data[after] == 10 {
+                true -> Span { found: true, start: st, end: after + 1 },
+                false -> match data[after] == 13 && after + 1 < data.length && data[after + 1] == 10 {
+                    true -> Span { found: true, start: st, end: after + 2 },
+                    false -> Span { found: false, start: 0, end: 0 }
+                }
+            },
+            false -> Span { found: false, start: 0, end: 0 }
+        }
+    }
+}
+
+// Find the LAST occurrence of `(?:^|\n)FX ready\r?\n` in `data`.
+machine find_last_fx_ready(data: @[u8]) -> Span
+reaches none
+ensures !result.found || (result.start <= result.end && result.end <= data.length) {
+    walk(data, 0, Span { found: false, start: 0, end: 0 })
+    machine walk(data: @[u8], from: u64, last: Span) -> Span
+    requires from <= data.length
+        && (!last.found || (last.start <= last.end && last.end <= data.length))
+    terminates by data.length - from
+    ensures !result.found || (result.start <= result.end && result.end <= data.length) {
+        let m: Span = find_line_marker(data, from, "FX ready");
+        transition m.found && m.end > from && m.end <= data.length && (data.length - m.end) < (data.length - from) {
+            true -> walk(data, m.end, m),
+            false -> last
+        }
+    }
+}
+
+public machine check_boot_milestones(data: @[u8]) -> u8
+reaches none {
+    let g: Span = find_sub(data, 0, "Hello from Omega");
+    let o: Span = find_owned_line(data);
+    transition g.found && o.found && o.start > g.start {
+        true -> step_boot_map(data, o.end),
+        false -> ERR_GREETING_OWNED
+    }
+
+    machine step_boot_map(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Boot map ready");
+        transition m.found { true -> step_kernel(data, m.end), false -> ERR_BOOT_MAP }
+    }
+    machine step_kernel(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_sub(data, pos, "Kernel entered\r\n");
+        transition m.found { true -> step_gop(data, m.end), false -> ERR_KERNEL_ENTERED }
+    }
+    machine step_gop(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "GOP ready");
+        transition m.found { true -> step_frames(data, m.end), false -> ERR_GOP }
+    }
+    machine step_frames(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Frames ready");
+        transition m.found { true -> step_image(data, m.end), false -> ERR_FRAMES }
+    }
+    machine step_image(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Image ready");
+        transition m.found { true -> step_policy(data, m.end), false -> ERR_IMAGE }
+    }
+    machine step_policy(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Policy ready");
+        transition m.found { true -> step_split(data, m.end), false -> ERR_POLICY }
+    }
+    machine step_split(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_sub(data, pos, "Memory split\r\n");
+        transition m.found { true -> step_checked(data, m.end), false -> ERR_MEMORY_SPLIT }
+    }
+    machine step_checked(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Memory checked");
+        transition m.found { true -> step_paired(data, m.end), false -> ERR_MEMORY_CHECKED }
+    }
+    machine step_paired(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Memory paired");
+        transition m.found { true -> step_page(data, m.end), false -> ERR_MEMORY_PAIRED }
+    }
+    machine step_page(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Page ready");
+        transition m.found { true -> step_tables(data, m.end), false -> ERR_PAGE_READY }
+    }
+    machine step_tables(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Tables ready");
+        transition m.found { true -> step_cpu(data, m.end), false -> ERR_TABLES_READY }
+    }
+    machine step_cpu(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "CPU checked");
+        transition m.found { true -> step_root_loc(data, m.end), false -> ERR_CPU_CHECKED }
+    }
+    machine step_root_loc(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Root located");
+        transition m.found { true -> step_root_read(data, m.end), false -> ERR_ROOT_LOCATED }
+    }
+    machine step_root_read(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Root read");
+        transition m.found { true -> step_retained(data, m.end), false -> ERR_ROOT_READ }
+    }
+    machine step_retained(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Tables retained");
+        transition m.found { true -> step_retired(data, m.end), false -> ERR_TABLES_RETAINED }
+    }
+    machine step_retired(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Mapping retired");
+        transition m.found { true -> step_mapping(data, m.end), false -> ERR_MAPPING_RETIRED }
+    }
+    machine step_mapping(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Mapping checked");
+        transition m.found { true -> step_wx(data, m.end), false -> ERR_MAPPING_CHECKED }
+    }
+    machine step_wx(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "W^X active");
+        transition m.found { true -> step_gdt(data, m.end), false -> ERR_WX_ACTIVE }
+    }
+    machine step_gdt(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "GDT checked");
+        transition m.found { true -> step_tss(data, m.end), false -> ERR_GDT_CHECKED }
+    }
+    machine step_tss(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "TSS checked");
+        transition m.found { true -> step_segments(data, m.end), false -> ERR_TSS_CHECKED }
+    }
+    machine step_segments(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "Segments ready");
+        transition m.found { true -> step_fx(data, m.end), false -> ERR_SEGMENTS_READY }
+    }
+    machine step_fx(data: @[u8], pos: u64) -> u8 requires pos <= data.length {
+        let m: Span = find_line_marker(data, pos, "FX ready");
+        transition m.found { true -> ERR_OK, false -> ERR_FX_READY }
+    }
+}
+
+public machine check_boot_output(data: @[u8]) -> u8
+reaches none {
+    let base: u8 = check_boot_milestones(data);
+    transition base == ERR_OK {
+        true -> {
+            let tf: Span = find_sub(data, 0, "Timer failed");
+            match tf.found {
+                true -> ERR_TIMER_FAILED,
+                false -> {
+                    let fx: Span = find_last_fx_ready(data);
+                    match fx.found {
+                        true -> {
+                            let wk: Span = find_line_marker(data, fx.end, "........Timer wakes 8");
+                            match wk.found { true -> ERR_OK, false -> ERR_TIMER_WAKES }
+                        },
+                        false -> ERR_FX_READY
+                    }
+                }
+            }
+        },
+        false -> base
+    }
+}
+
+// --- OVMF firmware-arrival check ---
+// Tracks up to 32 started `(BootXXXX, desc)` lines (`BdsDxe: starting BootXXXX "UEFI QEMU HARDDISK..." from ...`)
+// and returns ERR_OK when a subsequent line matches
+// `BdsDxe: failed to start BootXXXX <desc>: Not Ready`.
+
+data StartedOpts {
+    count: u64;
+    boot_id_starts: [u64; 32];
+    desc_starts: [u64; 32];
+    desc_ends: [u64; 32];
+}
+
+machine is_hex(b: u8) -> bool reaches none {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102)
+}
+
+machine is_boot_id_at(line: @[u8], pos: u64) -> bool
+requires pos <= line.length
+reaches none {
+    match line.length >= 8 && pos <= line.length - 8 {
+        true -> starts_with_at(line, pos, "Boot")
+            && is_hex(line[pos + 4]) && is_hex(line[pos + 5])
+            && is_hex(line[pos + 6]) && is_hex(line[pos + 7]),
+        false -> false
+    }
+}
+
+// Validate `"<non-empty-no-quote>" from <non-empty>` starting at `pos` up to `end`.
+machine valid_desc(line: @[u8], pos: u64, end: u64, require_harddisk: bool) -> bool
+requires pos <= end && end <= line.length
+reaches none {
+    transition end >= 8 && pos <= end - 8 {
+        true -> match line[pos] == 34 {
+            true -> {
+                let hd_ok: bool = !require_harddisk || starts_with_at(line, pos, "\"UEFI QEMU HARDDISK");
+                match hd_ok {
+                    true -> find_close_quote(line, pos + 1, end),
+                    false -> false
+                }
+            },
+            false -> false
+        },
+        false -> false
+    }
+
+    machine find_close_quote(line: @[u8], cur: u64, end: u64) -> bool
+    requires cur <= end && end <= line.length
+    terminates by end - cur {
+        transition cur < end {
+            true -> match line[cur] == 34 {
+                true -> starts_with_at(line, cur, "\" from ") && (end - cur > 7),
+                false -> find_close_quote(line, cur + 1, end)
+            },
+            false -> false
+        }
+    }
+}
+
+public machine check_firmware_arrival(data: @[u8]) -> u8
+reaches none {
+    mutable opts: StartedOpts;
+    scan_lines(data, 0, @mutable opts)
+
+    machine scan_lines(data: @[u8], pos: u64, opts: @mutable StartedOpts) -> u8
+    requires pos <= data.length
+    terminates by data.length - pos {
+        transition pos < data.length {
+            true -> {
+                let nl: Span = find_sub(data, pos, "\n");
+                match nl.found {
+                    true -> {
+                        let hit: bool = match nl.start > pos && data[nl.start - 1] == 13 {
+                            true -> inspect_line(data, pos, nl.start - 1, opts),
+                            false -> inspect_line(data, pos, nl.start, opts)
+                        };
+                        match hit {
+                            true -> ERR_OK,
+                            false -> match nl.end > pos && nl.end <= data.length && (data.length - nl.end) < (data.length - pos) {
+                                true -> scan_lines(data, nl.end, opts),
+                                false -> ERR_FIRMWARE_ARRIVAL
+                            }
+                        }
+                    },
+                    false -> {
+                        let hit: bool = match data[data.length - 1] == 13 {
+                            true -> inspect_line(data, pos, data.length - 1, opts),
+                            false -> inspect_line(data, pos, data.length, opts)
+                        };
+                        match hit { true -> ERR_OK, false -> ERR_FIRMWARE_ARRIVAL }
+                    }
+                }
+            },
+            false -> ERR_FIRMWARE_ARRIVAL
+        }
+    }
+
+    machine record_start(data: @[u8], bid: u64, le: u64, opts: @mutable StartedOpts)
+    requires data.length >= 9 && le >= 9 && le <= data.length && bid <= le - 9 && bid <= data.length - 9
+    reaches none {
+        match is_boot_id_at(data, bid) {
+            true -> match data[bid + 8] == 32 {
+                true -> match valid_desc(data, bid + 9, le, true) {
+                    true -> match opts.count < 32 {
+                        true -> {
+                            let k: u64 = opts.count;
+                            opts.boot_id_starts[k] = bid;
+                            opts.desc_starts[k] = bid + 9;
+                            opts.desc_ends[k] = le;
+                            opts.count = k + 1;
+                        },
+                        false -> {}
+                    },
+                    false -> {}
+                },
+                false -> {}
+            },
+            false -> {}
+        };
+    }
+
+    machine check_failed(data: @[u8], fbid: u64, le: u64, opts: @StartedOpts) -> bool
+    requires data.length >= 20 && le >= 20 && le <= data.length && fbid <= le - 20 && fbid <= data.length - 20
+    reaches none {
+        match starts_with_at(data, le - 11, ": Not Ready") {
+            true -> match is_boot_id_at(data, fbid) {
+                true -> match data[fbid + 8] == 32 {
+                    true -> match valid_desc(data, fbid + 9, le - 11, false) {
+                        true -> match_started(data, opts, fbid, fbid + 9, le - 11, 0),
+                        false -> false
+                    },
+                    false -> false
+                },
+                false -> false
+            },
+            false -> false
+        }
+    }
+
+    machine inspect_line(data: @[u8], ls: u64, le: u64, opts: @mutable StartedOpts) -> bool
+    requires ls <= le && le <= data.length
+    reaches none {
+        // 1. Check `BdsDxe: starting BootXXXX "UEFI QEMU HARDDISK..." from ...`
+        let st: Span = find_sub(@data[ls..le], 0, "BdsDxe: starting ");
+        match st.found {
+            true -> {
+                let bid: u64 = ls + st.end;
+                match data.length >= 9 {
+                    true -> match le >= 9 {
+                        true -> match bid <= le - 9 {
+                            true -> { record_start(data, bid, le, opts); },
+                            false -> {}
+                        },
+                        false -> {}
+                    },
+                    false -> {}
+                };
+            },
+            false -> {}
+        };
+        // 2. Check `BdsDxe: failed to start BootXXXX <desc>: Not Ready` (at end of line)
+        let fl: Span = find_sub(@data[ls..le], 0, "BdsDxe: failed to start ");
+        transition fl.found {
+            true -> {
+                let fbid: u64 = ls + fl.end;
+                match data.length >= 20 {
+                    true -> match le >= 20 {
+                        true -> match fbid <= le - 20 {
+                            true -> check_failed(data, fbid, le, opts),
+                            false -> false
+                        },
+                        false -> false
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine match_started(
+        data: @[u8],
+        opts: @StartedOpts,
+        fbid: u64,
+        fds: u64,
+        fde: u64,
+        i: u64
+    ) -> bool
+    requires data.length >= 8 && fbid <= data.length - 8 && fds <= fde && fde <= data.length && i <= 32
+    terminates by 32 - i {
+        transition i < opts.count && i < 32 {
+            true -> {
+                let ob: u64 = opts.boot_id_starts[i];
+                let ods: u64 = opts.desc_starts[i];
+                let ode: u64 = opts.desc_ends[i];
+                let hit: bool = ob <= data.length - 8 && ods <= ode && ode <= data.length
+                    && bytes_eq(@data[ob..(ob + 8)], @data[fbid..(fbid + 8)])
+                    && bytes_eq(@data[ods..ode], @data[fds..fde]);
+                match hit {
+                    true -> true,
+                    false -> match_started(data, opts, fbid, fds, fde, i + 1)
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+public machine milestones_self_test() -> bool
+reaches none {
+    let good_smoke: @[u8] =
+        "Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\nRoot read\r\nTables retained\r\nMapping retired\r\nMapping checked\r\nW^X active\r\nGDT checked\r\nTSS checked\r\nSegments ready\r\nFX ready\r\n........Timer wakes 8\r\n";
+    let bad_wake: @[u8] =
+        "Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\nKernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\nMemory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\nCPU checked\r\nRoot located\r\nRoot read\r\nTables retained\r\nMapping retired\r\nMapping checked\r\nW^X active\r\nGDT checked\r\nTSS checked\r\nSegments ready\r\nFX ready\r\n........Timer wakes 7\r\n";
+    let good_arr: @[u8] =
+        "BdsDxe: starting Boot0001 \"UEFI QEMU HARDDISK\" from PciRoot(0x0)/Sata(0x0)\r\nBdsDxe: failed to start Boot0001 \"UEFI QEMU HARDDISK\" from PciRoot(0x0)/Sata(0x0): Not Ready\r\n";
+    let bad_arr: @[u8] =
+        "BdsDxe: starting Boot0001 \"UEFI QEMU HARDDISK\" from PciRoot(0x0)/Sata(0x0)\r\nBdsDxe: failed to start Boot0002 \"UEFI QEMU HARDDISK\" from PciRoot(0x0)/Sata(0x0): Not Ready\r\n";
+    check_boot_milestones(good_smoke) == ERR_OK
+        && check_boot_output(good_smoke) == ERR_OK
+        && check_boot_output(bad_wake) == ERR_TIMER_WAKES
+        && check_firmware_arrival(good_arr) == ERR_OK
+        && check_firmware_arrival(bad_arr) == ERR_FIRMWARE_ARRIVAL
+}

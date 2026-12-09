@@ -414,6 +414,55 @@ class BootHarnessTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'timer failure'):
             boot.check_boot_output(prefix + b'Timer failed\r\n' + wake)
 
+    def test_harness_cli_self_test_and_run_policies(self):
+        tool = boot._harness_cli()
+        res = subprocess.run([str(tool), '--self-test'], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, check=True)
+        self.assertIn('self-test ok', res.stdout)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            log_file = tmp / 'calls.log'
+            mock = tmp / 'mock_omega.sh'
+            mock.write_text(
+                f'#!/bin/sh\n'
+                f'echo "LIB=$OMEGA_LIBRARY_ROOT ARGS=$*" >> "{log_file}"\n'
+                f'if [ "$1" = "build" ]; then\n'
+                f'  mkdir -p "$5"\n'
+                f'  printf "#!/bin/sh\\nexit 0\\n" > "$5/omega-program"\n'
+                f'  chmod +x "$5/omega-program"\n'
+                f'fi\n'
+                f'exit 0\n',
+                encoding='utf-8',
+            )
+            mock.chmod(0o755)
+            out_dir = tmp / 'out'
+            out_dir.mkdir()
+            ok = subprocess.run(
+                [str(tool), '--run-policies', str(mock), str(boot.ROOT), 'linux_x86_64', str(out_dir), '/mock/lib'],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            for fixture in ('root-geometry', 'paging-profile', 'firmware-root', 'table-walk',
+                            'table-clone', 'handoff-storage', 'inactive-tables', 'storage-layout'):
+                self.assertIn(f'PASS {fixture} on linux_x86_64 (Psi and native)', ok.stdout)
+            calls = log_file.read_text(encoding='utf-8')
+            self.assertIn('LIB=/mock/lib', calls)
+            self.assertEqual(calls.count('packages update'), 8)
+            self.assertEqual(calls.count('ARGS=run --target linux_x86_64'), 8)
+            self.assertEqual(calls.count('ARGS=build --target linux_x86_64'), 8)
+
+            # Negative twin: failing compiler step must abort with non-zero exit.
+            fail_mock = tmp / 'fail_omega.sh'
+            fail_mock.write_text('#!/bin/sh\nexit 7\n', encoding='utf-8')
+            fail_mock.chmod(0o755)
+            bad = subprocess.run(
+                [str(tool), '--run-policies', str(fail_mock), str(boot.ROOT), 'linux_x86_64', str(out_dir)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn('Boot policy fixture failed: root-geometry', bad.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
