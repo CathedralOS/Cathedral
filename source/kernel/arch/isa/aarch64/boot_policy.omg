@@ -1,0 +1,187 @@
+// AArch64 4-KiB 48-bit EL1 translation descriptors, CPU feature validation,
+// boot memory layout, and virtual timer arithmetic matching
+// source-rs/kernel/arch/isa/aarch64/{memory/{memory,tables,identity},interrupts/timer}.rs.
+use board/virt/virt.omg as virt;
+use events.omg;
+
+public const PAGE_BYTES: u64 = 4096u64;
+public const BLOCK_2M_BYTES: u64 = 2097152u64; // 1 << 21
+public const MAX_VA: u64 = 0x0001000000000000u64; // 1 << 48
+public const ADDRESS_MASK: u64 = 0x0000fffffffff000u64;
+
+// Stage-1 4-KiB granule descriptor type bits.
+public const DESC_VALID: u64 = 1u64;
+public const DESC_BLOCK: u64 = 1u64;
+public const DESC_TABLE: u64 = 3u64;
+public const DESC_PAGE: u64 = 3u64;
+
+// Lower & upper stage-1 attribute bits matching tables.rs & identity.rs.
+// MAIR index 0 = 0xff (Normal WBWA), MAIR index 1 = 0x00 (Device-nGnRnE).
+public const ATTR_INDEX_NORMAL: u64 = 0u64;
+public const ATTR_INDEX_DEVICE: u64 = 4u64; // 1 << 2
+public const ATTR_USER: u64 = 64u64; // 1 << 6 (AP[1])
+public const ATTR_RO: u64 = 128u64; // 1 << 7 (AP[2])
+public const ATTR_SH_INNER: u64 = 768u64; // 3 << 8
+public const ATTR_AF: u64 = 1024u64; // 1 << 10
+public const ATTR_NORMAL: u64 = ATTR_AF | ATTR_SH_INNER; // 0x700
+public const ATTR_DEVICE: u64 = ATTR_AF | ATTR_INDEX_DEVICE; // 0x404
+public const ATTR_PXN: u64 = 0x0020000000000000u64; // 1 << 53
+public const ATTR_UXN: u64 = 0x0040000000000000u64; // 1 << 54
+public const ATTR_NX: u64 = ATTR_PXN | ATTR_UXN; // 0x0060_0000_0000_0000
+
+// EL1 MMU activation registers matching memory.rs::BootLayout::activate.
+public const MAIR_EL1_VALUE: u64 = 0xffu64;
+// IPS=40-bit (2<<32), EPD1=1 (1<<23), SH0=ISH (3<<12), ORGN0=WBWA (1<<10),
+// IRGN0=WBWA (1<<8), T0SZ=16 (48-bit VA).
+public const TCR_EL1_VALUE: u64 = 0x0000000200803510u64;
+public const SCTLR_M: u64 = 1u64;
+public const SCTLR_WXN: u64 = 0x80000u64; // 1 << 19
+public const CPACR_FPEN_EL0_EL1: u64 = 0x300000u64; // 3 << 20
+public const CURRENT_EL1_ENCODED: u64 = 4u64;
+
+// Boot virtual geometry matching memory.rs::prepare_memory.
+public const BOOT_STACK_GUARD: u64 = 0x1000000000u64;
+public const BOOT_STACK_PAGES: u64 = 16u64;
+public const EMERGENCY_STACK_PAGES: u64 = 4u64;
+public const EMERGENCY_SLOT_STRIDE_PAGES: u64 = 6u64;
+public const BOOT_HEAP_START: u64 = 0x2000001000u64;
+public const BOOT_HEAP_BYTES: u64 = 2097152u64; // 2 MiB
+
+// Virtual timer rate (100 Hz) and fault sentinel matching interrupts/timer.rs.
+public const TIMER_HZ: u64 = 100u64;
+public const UNEXPECTED_IRQ_VECTOR: u64 = 0xffffu64;
+public const MICROSECONDS_PER_SECOND: u64 = 1000000u64;
+
+public data BootLayout [copy] {
+    root: u64;
+    table_count: u64;
+    stack_bottom: u64;
+    stack_top: u64;
+    stack_guard: u64;
+    emergency_tops: [u64; 4];
+    heap_start: u64;
+    heap_bytes: u64;
+}
+
+// Verify EL1, >= 40-bit PA range (PARange >= 2), and 4-KiB granule support (TGran4 != 15).
+public machine cpu_profile_supported(current_el: u64, id_aa64mmfr0: u64) -> bool reaches none {
+    let pa_range: u64 = id_aa64mmfr0 & 15u64;
+    let tgran4: u64 = (id_aa64mmfr0 >> 28u64) & 15u64;
+    current_el == CURRENT_EL1_ENCODED && pa_range >= 2u64 && tgran4 != 15u64
+}
+
+public machine sctlr_disable_mmu(sctlr: u64) -> u64 reaches none {
+    sctlr & (~SCTLR_M)
+}
+
+public machine sctlr_enable_mmu_wxn(sctlr: u64) -> u64 reaches none {
+    sctlr | SCTLR_M | SCTLR_WXN
+}
+
+public machine identity_window_flags(device: bool) -> u64 reaches none {
+    match device {
+        true -> (ATTR_DEVICE | ATTR_NX),
+        false -> (ATTR_NORMAL | ATTR_NX)
+    }
+}
+
+// Kernel image W^X leaf flags matching identity.rs::prepare:
+// starts from NORMAL | NX, adds RO when non-writable, clears PXN when executable (UXN always kept).
+public machine image_page_flags(perms: |events|::Permissions) -> u64 reaches none {
+    let ro_bit: u64 = match perms.writable {
+        true -> 0u64,
+        false -> ATTR_RO
+    };
+    let nx_bits: u64 = match perms.executable {
+        true -> ATTR_UXN,
+        false -> ATTR_NX
+    };
+    ATTR_NORMAL | ro_bit | nx_bits
+}
+
+public machine encode_table_descriptor(next_table_pa: u64) -> u64
+requires (next_table_pa & (PAGE_BYTES - 1u64)) == 0u64
+reaches none {
+    (next_table_pa & ADDRESS_MASK) | DESC_TABLE
+}
+
+public machine encode_block_descriptor(pa: u64, flags: u64) -> u64
+requires (pa & (BLOCK_2M_BYTES - 1u64)) == 0u64
+reaches none {
+    (pa & ADDRESS_MASK) | flags | DESC_BLOCK
+}
+
+public machine encode_page_descriptor(pa: u64, flags: u64) -> u64
+requires (pa & (PAGE_BYTES - 1u64)) == 0u64
+reaches none {
+    (pa & ADDRESS_MASK) | flags | DESC_PAGE
+}
+
+public machine table_index(va: u64, shift: u64) -> u64
+requires shift <= 39u64
+reaches none {
+    (va >> shift) & 511u64
+}
+
+// Construct deterministic AArch64 boot virtual geometry for an owned root table.
+public machine boot_layout_for_root(root: u64, table_count: u64) -> BootLayout reaches none {
+    let stack_bottom: u64 = BOOT_STACK_GUARD + PAGE_BYTES;
+    let stack_top: u64 = stack_bottom + BOOT_STACK_PAGES * PAGE_BYTES;
+    let stride: u64 = EMERGENCY_SLOT_STRIDE_PAGES * PAGE_BYTES;
+    BootLayout {
+        root: root,
+        table_count: table_count,
+        stack_bottom: stack_bottom,
+        stack_top: stack_top,
+        stack_guard: BOOT_STACK_GUARD,
+        emergency_tops: [
+            stack_top + 1u64 * stride,
+            stack_top + 2u64 * stride,
+            stack_top + 3u64 * stride,
+            stack_top + 4u64 * stride
+        ],
+        heap_start: BOOT_HEAP_START,
+        heap_bytes: BOOT_HEAP_BYTES,
+    }
+}
+
+public machine boot_layout_interrupt_stack(layout: @BootLayout) -> |events|::StackRange reaches none {
+    let top: u64 = layout.emergency_tops[3];
+    |events|::StackRange {
+        top: top,
+        bottom: top -% (4u64 * PAGE_BYTES),
+        guard: top -% (5u64 * PAGE_BYTES),
+    }
+}
+
+public machine timer_frequency_valid(cntfrq: u64) -> bool reaches none {
+    cntfrq >= TIMER_HZ
+}
+
+public machine timer_reload_ticks(cntfrq: u64) -> u64
+requires cntfrq >= TIMER_HZ
+reaches none {
+    cntfrq / TIMER_HZ
+}
+
+// Overflow-free conversion of CNTVCT_EL0 ticks to microseconds without u128 overflow:
+// secs = cntvct / cntfrq; rem = cntvct % cntfrq;
+// result = secs * 1_000_000 + (rem * 1_000_000) / cntfrq (for cntfrq <= 10^13).
+public machine cpu_time_us(cntvct: u64, cntfrq: u64) -> u64
+requires cntfrq > 0u64 && cntfrq <= 10000000000000u64
+reaches none {
+    let secs: u64 = cntvct / cntfrq;
+    let rem: u64 = cntvct % cntfrq;
+    let rem_us: u64 = (rem * MICROSECONDS_PER_SECOND) / cntfrq;
+    (secs *% MICROSECONDS_PER_SECOND) +% rem_us
+}
+
+// Minimum D-cache line size in bytes from CTR_EL0.DminLine (bits 19:16): 4 << DminLine.
+public machine dcache_line_bytes(ctr_el0: u64) -> u64 reaches none {
+    let dmin: u64 = (ctr_el0 >> 16u64) & 15u64;
+    4u64 << dmin
+}
+
+public machine is_valid_boot_image(range: |events|::ImageRange) -> bool reaches none {
+    |virt|::image_fits_ram(range)
+}
