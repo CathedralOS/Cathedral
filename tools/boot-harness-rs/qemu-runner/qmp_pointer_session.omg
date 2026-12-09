@@ -1,0 +1,1209 @@
+// Pure-Omega QMP interactive test suite drivers for:
+//   - `--run-pointer-test` (replaces `pointer_test.py::verify` and `screenshot`)
+//   - `--run-session-test` (replaces `session_test.py` and `session_latency.py`)
+
+use qmp.omg as qmp;
+use qmp_suites.omg as qs;
+use query.omg as qry;
+use scanout.omg as scn;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/network.omg as net;
+use {system}/stderr.omg as stderr;
+use {system}/time.omg as time;
+use {system}/time_host.omg as time_host;
+
+// --- Shared file & serial polling helpers ---
+
+machine write_bytes_file(path: @[u8], data: @[u8]) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, data),
+        false -> false
+    }
+
+    machine do_open(path: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::create(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> {
+                let ok_w: bool = blocks? write_all(@file, data, 0);
+                let cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+                match cl {
+                    |fs|::UnitResult::Ok -> ok_w,
+                    |fs|::UnitResult::Error { .. } -> false
+                }
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine write_all(file: @|fs|::File, data: @[u8], off: u64) -> bool
+    requires off <= data.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition off < data.length {
+            true -> {
+                let res: |fs|::IoResult = blocks? |fs|::Filesystem::write(file, @data[off..data.length]);
+                match res {
+                    |fs|::IoResult::Ok { count } -> match count > 0 && count <= data.length - off {
+                        true -> blocks? write_all(file, data, off + count),
+                        false -> false
+                    },
+                    |fs|::IoResult::Error { .. } -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine read_serial_stripped(path: @[u8], dst: @mutable |qmp|::SerialBuf, strip_prefix: bool) -> u64
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    dst.len = 0;
+    transition |byte_obs|::no_nul(path) {
+        true -> {
+            let ok_r: bool = blocks? do_open(path, dst);
+            match ok_r {
+                true -> {
+                    match strip_prefix {
+                        true -> |qmp|::strip_in_place(dst, "Cathedral Rust lab: "),
+                        false -> {}
+                    };
+                    |qmp|::clamp_u64(dst.len, |qmp|::SERIAL_CAP)
+                },
+                false -> 0
+            }
+        },
+        false -> 0
+    }
+
+    machine do_open(path: @[u8], dst: @mutable |qmp|::SerialBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> {
+                let total: u64 = blocks? read_loop(@file, dst, 0);
+                dst.len = total;
+                let cl: |fs|::UnitResult = blocks? |fs|::Filesystem::close(file);
+                match cl {
+                    |fs|::UnitResult::Ok -> true,
+                    |fs|::UnitResult::Error { .. } -> false
+                }
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine read_loop(file: @|fs|::File, dst: @mutable |qmp|::SerialBuf, off: u64) -> u64
+    requires off <= |qmp|::SERIAL_CAP
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        transition off < |qmp|::SERIAL_CAP {
+            true -> {
+                let res: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable dst.bytes[off..|qmp|::SERIAL_CAP], |qmp|::SERIAL_CAP - off);
+                match res {
+                    |fs|::IoResult::Ok { count } -> match count > 0 && count <= |qmp|::SERIAL_CAP - off {
+                        true -> blocks? read_loop(file, dst, off + count),
+                        false -> off
+                    },
+                    |fs|::IoResult::Error { .. } -> off
+                }
+            },
+            false -> off
+        }
+    }
+}
+
+machine serial_contains_after(
+    serial_path: @[u8],
+    needle: @[u8],
+    offset: u64,
+    strip_prefix: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let n: u64 = blocks? read_serial_stripped(serial_path, sbuf, strip_prefix);
+    let cl: u64 = |qmp|::clamp_u64(n, |qmp|::SERIAL_CAP);
+    transition offset <= cl {
+        true -> |qmp|::contains(@sbuf.bytes[offset..cl], needle),
+        false -> false
+    }
+}
+
+machine wait_serial_marker(
+    serial_path: @[u8],
+    marker: @[u8],
+    offset: u64,
+    timeout_ms: u64,
+    poll_ms: u32,
+    strip_prefix: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |time_host|::TimeHost
+terminates? {
+    let started: |time|::Instant = |time|::instant_now();
+    blocks? poll(serial_path, marker, offset, timeout_ms, poll_ms, strip_prefix, sbuf, started)
+
+    machine poll(
+        serial_path: @[u8],
+        marker: @[u8],
+        offset: u64,
+        timeout_ms: u64,
+        poll_ms: u32,
+        strip_prefix: bool,
+        sbuf: @mutable |qmp|::SerialBuf,
+        started: |time|::Instant
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        transition blocks? serial_contains_after(serial_path, marker, offset, strip_prefix, sbuf) {
+            true -> true,
+            false -> {
+                let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                transition elapsed >= timeout_ms {
+                    true -> {
+                        |stderr|::ErrorConsole::write("Missing serial evidence: ");
+                        |stderr|::ErrorConsole::write_line(marker);
+                        false
+                    },
+                    false -> {
+                        blocks? |time_host|::TimeHost::sleep(poll_ms);
+                        blocks? poll(serial_path, marker, offset, timeout_ms, poll_ms, strip_prefix, sbuf, started)
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine fail_msg(msg: @[u8]) -> bool
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    false
+}
+
+machine tap_key(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, qcode: @[u8], delay_ms: u32) -> bool
+blocks?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+terminates? {
+    blocks? |qs|::qmp_key(flow, qb, qcode, true, delay_ms)
+        && blocks? |qs|::qmp_key(flow, qb, qcode, false, delay_ms)
+}
+
+machine check_single_pixel(ppm_s: @[u8], op: @[u8]) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable q: |qry|::QueryList;
+    |qry|::query_init(@mutable q);
+    transition |qry|::query_push_op(@mutable q, op) {
+        true -> blocks? |qry|::cmd_check_ppm(ppm_s, "-", "-", @q) == 0,
+        false -> false
+    }
+}
+
+// Format seconds from milliseconds as `<whole>.<mmm>` into `out`.
+public machine buf_append_ms_as_sec(dst: @mutable |qmp|::SmallBuf, ms: u64) -> bool
+reaches none {
+    let whole: u64 = ms / 1000;
+    let frac: u64 = ms % 1000;
+    let d0: u8 = (48 + (frac / 100)) as u8;
+    let d1: u8 = (48 + ((frac / 10) % 10)) as u8;
+    let d2: u8 = (48 + (frac % 10)) as u8;
+    |qmp|::buf_append_u64(dst, whole)
+        && |qmp|::buf_push(dst, 46)
+        && |qmp|::buf_push(dst, d0)
+        && |qmp|::buf_push(dst, d1)
+        && |qmp|::buf_push(dst, d2)
+}
+
+public machine format_latency_json(send_ms: u64, vis_ms: u64, out: @mutable |qmp|::SmallBuf) -> bool
+reaches none {
+    out.len = 0;
+    |qmp|::buf_append(out, "{\n  \"reports\": 120,\n  \"send_seconds\": ")
+        && buf_append_ms_as_sec(out, send_ms)
+        && |qmp|::buf_append(out, ",\n  \"final_cursor_visible_after_seconds\": ")
+        && buf_append_ms_as_sec(out, vis_ms)
+        && |qmp|::buf_append(out, "\n}\n")
+}
+
+// --- `--run-pointer-test` (replaces `pointer_test.py::verify` and `screenshot`) ---
+
+public machine run_pointer_suite(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_path: @[u8],
+    out_dir: @[u8],
+    font_path: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let init_n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
+    let has_probe: bool = |qmp|::contains(@sbuf.bytes[0..init_n], "hardware spoof wrong owner unearned capture bounds and stale lease passed");
+    transition has_probe {
+        true -> blocks? run_phases(flow, qb, serial_path, out_dir, font_path, sbuf),
+        false -> fail_msg("Pointer authority probes missing")
+    }
+
+    machine run_phases(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_path: @[u8],
+        out_dir: @[u8],
+        font_path: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        mutable ppm_p: |qmp|::SmallBuf;
+        mutable png_p: |qmp|::SmallBuf;
+        let ok_p: bool = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_p)
+            && |qs|::join_suite_path(out_dir, "display.png", @mutable png_p);
+        transition ok_p {
+            true -> {
+                let ppm_s: @[u8] = @ppm_p.bytes[0..|qmp|::clamp_u64(ppm_p.len, 1024)];
+                let png_s: @[u8] = @png_p.bytes[0..|qmp|::clamp_u64(png_p.len, 1024)];
+                mutable pos: |qs|::CursorPos = |qs|::CursorPos { x: 40, y: 40 };
+                let ok1: bool = blocks? phase_capture_and_escape(flow, qb, @mutable pos, serial_path, sbuf)
+                    && blocks? phase_overlap_and_fault(flow, qb, @mutable pos, serial_path, sbuf)
+                    && blocks? phase_source_and_flood(flow, qb, @mutable pos, serial_path, ppm_s, sbuf);
+                match ok1 {
+                    true -> match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+                        true -> match blocks? |scn|::cmd_verify_scene(1, ppm_s, font_path, png_s) == 0 {
+                            true -> {
+                                |console|::Console::write("PASS: PS/2 motion/buttons, overlap, capture, Escape, synthetic scope, app/source recovery and flood recovery; ");
+                                |console|::Console::write_line(png_s);
+                                true
+                            },
+                            false -> false
+                        },
+                        false -> fail_msg("Pointer final screendump failed")
+                    },
+                    false -> false
+                }
+            },
+            false -> fail_msg("Pointer output path too long")
+        }
+    }
+
+    machine p_wait(serial_path: @[u8], marker: @[u8], offset: u64, sbuf: @mutable |qmp|::SerialBuf) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        blocks? wait_serial_marker(serial_path, marker, offset, 12000, 20, false, sbuf)
+    }
+
+    machine phase_capture_and_escape(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        pos: @mutable |qs|::CursorPos,
+        serial_path: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let ok0: bool = blocks? |qs|::qmp_move_to(flow, qb, pos, false, 50, 40, 100);
+        let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+        let ok1: bool = ok0
+            && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 120, 200, 100)
+            && blocks? p_wait(serial_path, "app=1 id=0 kind=1 x=40 y=40 buttons=0", o1, sbuf);
+        let o2: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+        let ok2: bool = ok1
+            && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0)
+            && blocks? p_wait(serial_path, "app=1 id=0 kind=2 x=40 y=40 buttons=1", o2, sbuf);
+        let o3: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+        let ok3: bool = ok2
+            && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 400, 220, 100)
+            && blocks? p_wait(serial_path, "app=1 id=0 kind=1 x=255 y=60 buttons=1", o3, sbuf);
+        transition ok3 {
+            true -> match blocks? serial_contains_after(serial_path, "app=2 id=0", o3, false, sbuf) {
+                true -> fail_msg("Captured drag leaked to the overlapped app"),
+                false -> {
+                    let o4: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+                    let ok4: bool = blocks? tap_key(flow, qb, "esc", 30)
+                        && blocks? p_wait(serial_path, "app=1 id=0 kind=3 x=0 y=0 buttons=0", o4, sbuf)
+                        && blocks? |qs|::qmp_btn(flow, qb, "left", false, 80);
+                    ok4
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine phase_overlap_and_fault(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        pos: @mutable |qs|::CursorPos,
+        serial_path: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+        let ok1: bool = blocks? |qs|::qmp_move_to(flow, qb, pos, false, 280, 200, 100)
+            && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0)
+            && blocks? p_wait(serial_path, "app=2 id=0 kind=2 x=40 y=40 buttons=1", o1, sbuf);
+        transition ok1 {
+            true -> match blocks? serial_contains_after(serial_path, "app=1 id=0 kind=2", o1, false, sbuf) {
+                true -> fail_msg("Overlap press reached the covered app"),
+                false -> {
+                    let ok2: bool = blocks? |qs|::qmp_btn(flow, qb, "left", false, 0)
+                        && blocks? p_wait(serial_path, "app=2 id=0 kind=2 x=40 y=40 buttons=0", o1, sbuf);
+                    let o2: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+                    let ok3: bool = ok2
+                        && blocks? |qs|::qmp_btn(flow, qb, "right", true, 0)
+                        && blocks? p_wait(serial_path, "app=2 id=1 kind=2 x=80 y=80 buttons=1", o2, sbuf)
+                        && blocks? |qs|::qmp_btn(flow, qb, "right", false, 0)
+                        && blocks? p_wait(serial_path, "app=2 id=1 kind=2 x=80 y=80 buttons=0", o2, sbuf)
+                        && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 120, 200, 100);
+                    let o3: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+                    let ok4: bool = ok3
+                        && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0)
+                        && blocks? p_wait(serial_path, "app=1 id=0 kind=2 x=40 y=40 buttons=1", o3, sbuf)
+                        && blocks? |qs|::qmp_btn(flow, qb, "right", true, 0)
+                        && blocks? p_wait(serial_path, "Cathedral pointer: app 1 recovered", o3, sbuf);
+                    let o4: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+                    let ok5: bool = ok4 && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 280, 200, 100);
+                    match ok5 {
+                        true -> {
+                            blocks? |time_host|::TimeHost::sleep(150);
+                            match blocks? serial_contains_after(serial_path, "app=2 id=0 kind=2", o4, false, sbuf) {
+                                true -> fail_msg("Dead app's held press was retargeted"),
+                                false -> blocks? |qs|::qmp_btn(flow, qb, "right", false, 0)
+                                    && blocks? |qs|::qmp_btn(flow, qb, "left", false, 80)
+                            }
+                        },
+                        false -> false
+                    }
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine phase_source_and_flood(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        pos: @mutable |qs|::CursorPos,
+        serial_path: @[u8],
+        ppm_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let ok0: bool = blocks? |qs|::qmp_move_to(flow, qb, pos, false, 120, 200, 100);
+        let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+        let ok1: bool = ok0
+            && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0)
+            && blocks? p_wait(serial_path, "app=1 id=0 kind=2 x=40 y=40 buttons=1", o1, sbuf)
+            && blocks? tap_key(flow, qb, "f5", 30)
+            && blocks? p_wait(serial_path, "app=1 id=0 kind=3 x=0 y=0 buttons=0", o1, sbuf)
+            && blocks? p_wait(serial_path, "Cathedral pointer: source recovered", o1, sbuf)
+            && blocks? |qs|::qmp_btn(flow, qb, "left", false, 0)
+            && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 121, 200, 100);
+        transition ok1 {
+            true -> {
+                blocks? |time_host|::TimeHost::sleep(100);
+                let o2: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+                let ok2: bool = blocks? |qs|::qmp_btn(flow, qb, "middle", true, 0)
+                    && blocks? p_wait(serial_path, "Cathedral pointer: app 1 flooding", o2, sbuf)
+                    && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 280, 200, 100);
+                match ok2 {
+                    true -> {
+                        let started: |time|::Instant = |time|::instant_now();
+                        match blocks? flood_poll(flow, qb, serial_path, ppm_s, o2, started, sbuf) {
+                            true -> {
+                                let ok3: bool = blocks? |qs|::qmp_btn(flow, qb, "middle", false, 0)
+                                    && blocks? p_wait(serial_path, "Cathedral pointer: app 1 recovered", o2, sbuf)
+                                    && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 281, 200, 100);
+                                let o3: u64 = blocks? read_serial_stripped(serial_path, sbuf, false);
+                                ok3
+                                    && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0)
+                                    && blocks? p_wait(serial_path, "app=2 id=0 kind=2 x=41 y=40 buttons=1", o3, sbuf)
+                                    && blocks? |qs|::qmp_btn(flow, qb, "left", false, 0)
+                                    && blocks? p_wait(serial_path, "app=2 id=0 kind=2 x=41 y=40 buttons=0", o3, sbuf)
+                                    && blocks? p_wait(serial_path, "app=2 id=1 kind=1 x=81 y=80 buttons=0", o3, sbuf)
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine flood_poll(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_path: @[u8],
+        ppm_s: @[u8],
+        offset: u64,
+        started: |time|::Instant,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+            true -> {
+                transition blocks? serial_contains_after(serial_path, "Cathedral pointer: app 1 recovered", offset, false, sbuf) {
+                    true -> fail_msg("Cursor flood probe ran after recovery; no live-flood evidence"),
+                    false -> {
+                        transition blocks? check_single_pixel(ppm_s, "px:280,200,ffffff") {
+                            true -> true,
+                            false -> {
+                                let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                                transition elapsed >= 2000 {
+                                    true -> fail_msg("Root cursor stopped progressing during client flood"),
+                                    false -> {
+                                        blocks? |time_host|::TimeHost::sleep(50);
+                                        blocks? flood_poll(flow, qb, serial_path, ppm_s, offset, started, sbuf)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            false -> fail_msg("Screendump failed during cursor flood check")
+        }
+    }
+}
+
+// --- `--run-session-test` (replaces `session_test.py` and `session_latency.py`) ---
+
+public machine run_session_suite(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial_path: @[u8],
+    out_dir: @[u8],
+    font_path: @[u8],
+    pressure: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |net_auth|::NetworkSend
+    + |net_auth|::NetworkReceive
+    + |time_host|::TimeHost
+terminates? {
+    let init_n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
+    let has_press: bool = |qmp|::contains(@sbuf.bytes[0..init_n], "Cathedral pressure: active");
+    let interactive_startup: bool = |qmp|::contains(@sbuf.bytes[0..init_n], "interactive startup; destructive probes disabled");
+    let has_startup: bool = |qmp|::contains(@sbuf.bytes[0..init_n], "idle interval had zero")
+        && |qmp|::contains(@sbuf.bytes[0..init_n], "real child scope clipping wrong-owner stale hosting and attenuated focus denials passed");
+    transition has_press == pressure {
+        true -> {
+            let ok_init: bool = match interactive_startup {
+                true -> true,
+                false -> has_startup
+            };
+            transition ok_init {
+                true -> blocks? run_all(flow, qb, serial_path, out_dir, font_path, pressure, sbuf),
+                false -> fail_msg("Session startup evidence missing")
+            }
+        },
+        false -> fail_msg("Session pressure workload does not match the requested mode")
+    }
+
+    machine s_wait(serial_path: @[u8], marker: @[u8], offset: u64, sbuf: @mutable |qmp|::SerialBuf) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        blocks? wait_serial_marker(serial_path, marker, offset, 25000, 25, true, sbuf)
+    }
+
+    machine s_click(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        pos: @mutable |qs|::CursorPos,
+        serial_path: @[u8],
+        x: u64,
+        y: u64,
+        m_down: @[u8],
+        m_up: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires x < 1024 && y < 768
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let ok0: bool = blocks? |qs|::qmp_move_to(flow, qb, pos, false, x, y, 100);
+        let off: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+        ok0
+            && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0)
+            && blocks? s_wait(serial_path, m_down, off, sbuf)
+            && blocks? |qs|::qmp_btn(flow, qb, "left", false, 0)
+            && blocks? s_wait(serial_path, m_up, off, sbuf)
+    }
+
+    machine s_press(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_path: @[u8],
+        qcode: @[u8],
+        m_down: @[u8],
+        m_up: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let off: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+        blocks? tap_key(flow, qb, qcode, 40)
+            && blocks? s_wait(serial_path, m_down, off, sbuf)
+            && blocks? s_wait(serial_path, m_up, off, sbuf)
+    }
+
+    machine s_snap(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        ppm_s: @[u8],
+        font_path: @[u8],
+        png_s: @[u8],
+        vals: @[u8],
+        sels: @[u8],
+        m0: @[u8],
+        phys: @[u8],
+        synth: @[u8],
+        press_s: @[u8],
+        status: @[u8],
+        focus: @[u8]
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let started: |time|::Instant = |time|::instant_now();
+        blocks? poll(flow, qb, ppm_s, font_path, png_s, vals, sels, m0, phys, synth, press_s, status, focus, started)
+
+        machine poll(
+            flow: @|net|::ConnectedFlow,
+            qb: @mutable |qs|::QmpConnBuf,
+            ppm_s: @[u8],
+            font_path: @[u8],
+            png_s: @[u8],
+            vals: @[u8],
+            sels: @[u8],
+            m0: @[u8],
+            phys: @[u8],
+            synth: @[u8],
+            press_s: @[u8],
+            status: @[u8],
+            focus: @[u8],
+            started: |time|::Instant
+        ) -> bool
+        blocks?
+        reaches |proc_auth|::StandardOutput
+            + |proc_auth|::StandardError
+            + |fs_auth|::FilesystemContentRead
+            + |fs_auth|::FilesystemContentWrite
+            + |fs_auth|::FilesystemMetadataMutation
+            + |fs_auth|::FilesystemNamespaceMutation
+            + |net_auth|::NetworkSend
+            + |net_auth|::NetworkReceive
+            + |time_host|::TimeHost
+        terminates? {
+            transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+                true -> {
+                    let rc: i32 = blocks? |scn|::cmd_verify_session_scene(
+                        ppm_s, font_path, png_s, vals, sels, m0, "-", "-", phys, synth, press_s, status, focus
+                    );
+                    transition rc == 0 {
+                        true -> true,
+                        false -> {
+                            let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                            transition elapsed >= 3000 {
+                                true -> fail_msg("Session scanout mismatch (timed out)"),
+                                false -> {
+                                    blocks? |time_host|::TimeHost::sleep(25);
+                                    blocks? poll(flow, qb, ppm_s, font_path, png_s, vals, sels, m0, phys, synth, press_s, status, focus, started)
+                                }
+                            }
+                        }
+                    }
+                },
+                false -> fail_msg("Session screendump failed")
+            }
+        }
+    }
+
+    machine run_all(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        serial_path: @[u8],
+        out_dir: @[u8],
+        font_path: @[u8],
+        pressure: bool,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        mutable ppm_p: |qmp|::SmallBuf;
+        mutable png_p: |qmp|::SmallBuf;
+        mutable lat_p: |qmp|::SmallBuf;
+        let ok_p: bool = |qs|::join_suite_path(out_dir, "display.ppm", @mutable ppm_p)
+            && |qs|::join_suite_path(out_dir, "display.png", @mutable png_p)
+            && |qs|::join_suite_path(out_dir, "latency.json", @mutable lat_p);
+        transition ok_p {
+            true -> {
+                let ppm_s: @[u8] = @ppm_p.bytes[0..|qmp|::clamp_u64(ppm_p.len, 1024)];
+                let png_s: @[u8] = @png_p.bytes[0..|qmp|::clamp_u64(png_p.len, 1024)];
+                let lat_s: @[u8] = @lat_p.bytes[0..|qmp|::clamp_u64(lat_p.len, 1024)];
+                let press_s: @[u8] = match pressure { true -> "1", false -> "0" };
+                mutable pos: |qs|::CursorPos = |qs|::CursorPos { x: 40, y: 40 };
+                let ok: bool = blocks? phase_1_focus_and_child(flow, qb, @mutable pos, serial_path, ppm_s, font_path, png_s, press_s, sbuf)
+                    && blocks? phase_2_compositor_recovery(flow, qb, @mutable pos, serial_path, ppm_s, font_path, png_s, press_s, sbuf)
+                    && blocks? phase_3_host_and_source(flow, qb, @mutable pos, serial_path, ppm_s, font_path, png_s, press_s, sbuf)
+                    && blocks? phase_4_drag_and_finish(flow, qb, @mutable pos, serial_path, ppm_s, font_path, png_s, lat_s, pressure, press_s, sbuf);
+                match ok {
+                    true -> {
+                        |console|::Console::write("PASS: explicit hit regions, focus attenuation, sustained dragging, synthetic isolation, nested process scopes, compositor/host/source recovery and complete scanout; ");
+                        |console|::Console::write_line(png_s);
+                        true
+                    },
+                    false -> false
+                }
+            },
+            false -> fail_msg("Session output path too long")
+        }
+    }
+
+    machine phase_1_focus_and_child(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        pos: @mutable |qs|::CursorPos,
+        serial_path: @[u8],
+        ppm_s: @[u8],
+        font_path: @[u8],
+        png_s: @[u8],
+        press_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let ok0: bool = blocks? s_snap(flow, qb, ppm_s, font_path, png_s, "0,0,0", "0,0,0", "-", "40,40", "424,184", press_s, "READY", "NONE")
+            && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 50, 40, 100)
+            && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 90, 170, 100);
+        let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+        let ok1: bool = ok0
+            && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0)
+            && blocks? |qs|::qmp_btn(flow, qb, "left", false, 0)
+            && blocks? tap_key(flow, qb, "ret", 40);
+        transition ok1 {
+            true -> {
+                blocks? |time_host|::TimeHost::sleep(150);
+                match blocks? serial_contains_after(serial_path, " key a=", o1, true, sbuf) {
+                    true -> fail_msg("Decorative pixels acquired keyboard focus"),
+                    false -> {
+                        let ok2: bool = blocks? s_click(flow, qb, pos, serial_path, 120, 200, "app=1 pointer a=0 b=1 value=1", "app=1 pointer a=0 b=0 value=1", sbuf)
+                            && blocks? s_press(flow, qb, serial_path, "ret", "app=1 key a=5 b=1 value=2 selected=0", "app=1 key a=5 b=0", sbuf)
+                            && blocks? s_press(flow, qb, serial_path, "right", "app=1 key a=4 b=1 value=2 selected=1", "app=1 key a=4 b=0", sbuf)
+                            && blocks? s_press(flow, qb, serial_path, "ret", "app=1 key a=5 b=1 value=0 selected=1", "app=1 key a=5 b=0", sbuf)
+                            && blocks? s_press(flow, qb, serial_path, "left", "app=1 key a=3 b=1 value=0 selected=0", "app=1 key a=3 b=0", sbuf)
+                            && blocks? s_press(flow, qb, serial_path, "ret", "app=1 key a=5 b=1 value=1 selected=0", "app=1 key a=5 b=0", sbuf);
+                        let o2: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+                        let ok3: bool = ok2
+                            && blocks? tap_key(flow, qb, "f7", 40)
+                            && blocks? s_wait(serial_path, "synthetic click preserved keyboard focus", o2, sbuf)
+                            && blocks? s_wait(serial_path, "app=2 pointer a=1 b=1 value=1", o2, sbuf)
+                            && blocks? s_press(flow, qb, serial_path, "ret", "app=1 key a=5 b=1 value=2 selected=0", "app=1 key a=5 b=0", sbuf)
+                            && blocks? s_click(flow, qb, pos, serial_path, 540, 280, "app=3 pointer a=0 b=1 value=1", "app=3 pointer a=0 b=0 value=1", sbuf);
+                        let o3: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+                        let ok4: bool = ok3 && blocks? tap_key(flow, qb, "right", 40);
+                        match ok4 {
+                            true -> {
+                                blocks? |time_host|::TimeHost::sleep(150);
+                                match blocks? serial_contains_after(serial_path, " key a=4 ", o3, true, sbuf) {
+                                    true -> fail_msg("Child's attenuated keyboard mask expanded"),
+                                    false -> blocks? s_press(flow, qb, serial_path, "ret", "app=3 key a=5 b=1 value=2 selected=0", "app=3 key a=5 b=0", sbuf)
+                                }
+                            },
+                            false -> false
+                        }
+                    }
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine phase_2_compositor_recovery(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        pos: @mutable |qs|::CursorPos,
+        serial_path: @[u8],
+        ppm_s: @[u8],
+        font_path: @[u8],
+        png_s: @[u8],
+        press_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let ok0: bool = blocks? |qs|::qmp_move_to(flow, qb, pos, false, 120, 280, 100);
+        let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+        let ok1: bool = ok0
+            && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0)
+            && blocks? s_wait(serial_path, "app=1 pointer a=0 b=1 value=2", o1, sbuf)
+            && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 440, 280, 100);
+        transition ok1 {
+            true -> {
+                blocks? |time_host|::TimeHost::sleep(100);
+                let o2: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+                let ok2: bool = blocks? |qs|::qmp_key(flow, qb, "left", true, 40)
+                    && blocks? s_wait(serial_path, "app=1 key a=3 b=1 value=2 selected=0", o2, sbuf);
+                let o3: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+                let ok3: bool = ok2
+                    && blocks? tap_key(flow, qb, "f4", 40)
+                    && blocks? s_wait(serial_path, "compositor restored; three app identities and values preserved; capture and focus cleared", o3, sbuf);
+                pos.x = 40;
+                pos.y = 40;
+                let ok4: bool = ok3
+                    && blocks? s_snap(flow, qb, ppm_s, font_path, png_s, "2,1,2", "0,0,0", "244,120", "40,40", "424,184", press_s, "DISPLAY RESTORED", "NONE");
+                let o4: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+                let ok5: bool = ok4 && blocks? tap_key(flow, qb, "ret", 40);
+                match ok5 {
+                    true -> {
+                        blocks? |time_host|::TimeHost::sleep(150);
+                        match blocks? serial_contains_after(serial_path, " key a=", o4, true, sbuf) {
+                            true -> fail_msg("Compositor replacement resurrected keyboard focus"),
+                            false -> {
+                                let ok6: bool = blocks? |qs|::qmp_btn(flow, qb, "left", false, 0)
+                                    && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 50, 40, 100)
+                                    && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 120, 280, 100);
+                                let o5: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+                                let ok7: bool = ok6
+                                    && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0)
+                                    && blocks? s_wait(serial_path, "app=1 pointer a=0 b=1 value=2", o5, sbuf)
+                                    && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 324, 280, 100);
+                                match ok7 {
+                                    true -> {
+                                        blocks? |time_host|::TimeHost::sleep(100);
+                                        let o6: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+                                        let ok8: bool = blocks? |qs|::qmp_btn(flow, qb, "left", false, 0)
+                                            && blocks? s_wait(serial_path, "app=1 pointer a=0 b=0 value=2", o6, sbuf);
+                                        let o7: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+                                        let ok9: bool = ok8 && blocks? |qs|::qmp_key(flow, qb, "left", true, 40);
+                                        match ok9 {
+                                            true -> {
+                                                blocks? |time_host|::TimeHost::sleep(150);
+                                                match blocks? serial_contains_after(serial_path, " key a=3 ", o7, true, sbuf) {
+                                                    true -> fail_msg("Compositor replacement reactivated a held key"),
+                                                    false -> blocks? |qs|::qmp_key(flow, qb, "left", false, 40)
+                                                        && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 50, 40, 100)
+                                                }
+                                            },
+                                            false -> false
+                                        }
+                                    },
+                                    false -> false
+                                }
+                            }
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine phase_3_host_and_source(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        pos: @mutable |qs|::CursorPos,
+        serial_path: @[u8],
+        ppm_s: @[u8],
+        font_path: @[u8],
+        png_s: @[u8],
+        press_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let o1: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+        let ok1: bool = blocks? tap_key(flow, qb, "f6", 40)
+            && blocks? s_wait(serial_path, "host loss hid child and revoked descendant input", o1, sbuf)
+            && blocks? s_wait(serial_path, "host replaced; child process and value preserved", o1, sbuf)
+            && blocks? s_snap(flow, qb, ppm_s, font_path, png_s, "2,0,2", "0,0,0", "244,120", "50,40", "424,184", press_s, "HOST RESTORED", "APP ONE")
+            && blocks? s_click(flow, qb, pos, serial_path, 540, 280, "app=3 pointer a=0 b=1 value=3", "app=3 pointer a=0 b=0 value=3", sbuf);
+        let o2: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+        let ok2: bool = ok1
+            && blocks? |qs|::qmp_key(flow, qb, "ret", true, 40)
+            && blocks? s_wait(serial_path, "app=3 key a=5 b=1 value=4", o2, sbuf)
+            && blocks? tap_key(flow, qb, "f5", 40)
+            && blocks? s_wait(serial_path, "input source restored", o2, sbuf)
+            && blocks? |qs|::qmp_key(flow, qb, "ret", false, 40)
+            && blocks? |qs|::qmp_move_to(flow, qb, pos, false, 541, 280, 100)
+            && blocks? s_click(flow, qb, pos, serial_path, 540, 280, "app=3 pointer a=0 b=1 value=5", "app=3 pointer a=0 b=0 value=5", sbuf)
+            && blocks? s_press(flow, qb, serial_path, "ret", "app=3 key a=5 b=1 value=6 selected=0", "app=3 key a=5 b=0", sbuf);
+        let o3: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+        ok2
+            && blocks? tap_key(flow, qb, "f7", 40)
+            && blocks? s_wait(serial_path, "synthetic click preserved keyboard focus", o3, sbuf)
+            && blocks? s_wait(serial_path, "app=2 pointer a=1 b=1 value=1", o3, sbuf)
+            && blocks? s_press(flow, qb, serial_path, "ret", "app=3 key a=5 b=1 value=7 selected=0", "app=3 key a=5 b=0", sbuf)
+            && blocks? s_snap(flow, qb, ppm_s, font_path, png_s, "2,1,7", "0,0,0", "244,120", "540,280", "440,200", press_s, "SYNTHETIC CLICK", "CHILD")
+    }
+
+    machine drag_send_120(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, rem: u64) -> bool
+    blocks?
+    reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost
+    terminates? {
+        transition rem > 0 {
+            true -> {
+                transition blocks? |qs|::qmp_cmd_ok(flow, qb, "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"rel\",\"data\":{\"axis\":\"x\",\"value\":1}}]}}\n") {
+                    true -> {
+                        blocks? |time_host|::TimeHost::sleep(10);
+                        blocks? drag_send_120(flow, qb, rem - 1)
+                    },
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine drag_wait_cursor(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        ppm_s: @[u8],
+        sent: |time|::Instant
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        transition blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+            true -> {
+                transition blocks? check_single_pixel(ppm_s, "px:240,280,ffffff") {
+                    true -> true,
+                    false -> {
+                        let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(sent));
+                        transition elapsed > 1000 {
+                            true -> fail_msg("Sustained drag lost motion or cursor lag exceeded one second"),
+                            false -> {
+                                blocks? |time_host|::TimeHost::sleep(10);
+                                blocks? drag_wait_cursor(flow, qb, ppm_s, sent)
+                            }
+                        }
+                    }
+                }
+            },
+            false -> fail_msg("Screendump failed during sustained drag")
+        }
+    }
+
+    machine phase_4_drag_and_finish(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        pos: @mutable |qs|::CursorPos,
+        serial_path: @[u8],
+        ppm_s: @[u8],
+        font_path: @[u8],
+        png_s: @[u8],
+        lat_s: @[u8],
+        pressure: bool,
+        press_s: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |net_auth|::NetworkSend
+        + |net_auth|::NetworkReceive
+        + |time_host|::TimeHost
+    terminates? {
+        let ok0: bool = blocks? |qs|::qmp_move_to(flow, qb, pos, false, 120, 280, 100);
+        let off: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+        let ok1: bool = ok0
+            && blocks? |qs|::qmp_btn(flow, qb, "left", true, 0)
+            && blocks? s_wait(serial_path, "app=1 pointer a=0 b=1 value=2", off, sbuf);
+        transition ok1 {
+            true -> {
+                let start: |time|::Instant = |time|::instant_now();
+                let ok_d: bool = blocks? drag_send_120(flow, qb, 120)
+                    && blocks? |qs|::qmp_btn(flow, qb, "left", false, 0);
+                let sent: |time|::Instant = |time|::instant_now();
+                let send_ms: u64 = |qs|::duration_ms(|time|::elapsed_since(start));
+                match ok_d && blocks? drag_wait_cursor(flow, qb, ppm_s, sent) {
+                    true -> {
+                        let vis_ms: u64 = |qs|::duration_ms(|time|::elapsed_since(sent));
+                        let ok_up: bool = blocks? s_wait(serial_path, "app=1 pointer a=0 b=0 value=2", off, sbuf);
+                        let bad_drag: bool = blocks? serial_contains_after(serial_path, "cancel a=0", off, true, sbuf)
+                            || blocks? serial_contains_after(serial_path, "recovered", off, true, sbuf)
+                            || blocks? serial_contains_after(serial_path, "source offline", off, true, sbuf);
+                        match ok_up && !bad_drag {
+                            true -> {
+                                mutable jbuf: |qmp|::SmallBuf;
+                                _ = format_latency_json(send_ms, vis_ms, @mutable jbuf);
+                                _ = blocks? write_bytes_file(lat_s, @jbuf.bytes[0..|qmp|::clamp_u64(jbuf.len, 1024)]);
+                                |console|::Console::write("Sustained drag: 120 reports, no lost motion; final cursor visible after ");
+                                |scn|::write_u64_out(vis_ms);
+                                |console|::Console::write_line(" ms");
+                                pos.x = 240;
+                                pos.y = 280;
+                                let ok_end: bool = blocks? s_press(flow, qb, serial_path, "right", "app=1 key a=4 b=1 value=2 selected=1", "app=1 key a=4 b=0", sbuf)
+                                    && blocks? s_press(flow, qb, serial_path, "left", "app=1 key a=3 b=1 value=2 selected=0", "app=1 key a=3 b=0", sbuf)
+                                    && blocks? s_snap(flow, qb, ppm_s, font_path, png_s, "2,1,7", "0,0,0", "160,120", "240,280", "440,200", press_s, "SYNTHETIC CLICK", "APP ONE");
+                                match ok_end {
+                                    true -> blocks? check_pressure_and_panics(serial_path, pressure, sbuf),
+                                    false -> false
+                                }
+                            },
+                            false -> fail_msg("Ordinary sustained dragging cancelled input or triggered recovery")
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine check_pressure_and_panics(serial_path: @[u8], pressure: bool, sbuf: @mutable |qmp|::SerialBuf) -> bool
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |time_host|::TimeHost
+    terminates? {
+        let ok_p: bool = match pressure {
+            true -> {
+                let ok_m: bool = blocks? s_wait(serial_path, "Cathedral pressure: page/object limits and IPC backpressure verified", 0, sbuf)
+                    && blocks? s_wait(serial_path, "Cathedral pressure: spinning peer cancelled and reaped", 0, sbuf)
+                    && blocks? s_wait(serial_path, "Cathedral pressure: faulted peer reaped", 0, sbuf);
+                let n: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+                let cl: u64 = |qmp|::clamp_u64(n, |qmp|::SERIAL_CAP);
+                let reps: u64 = |qs|::count_substr(@sbuf.bytes[0..cl], "Cathedral pressure: replacement admitted");
+                match ok_m && reps >= 2 {
+                    true -> {
+                        |console|::Console::write_line("PASS: memory/object exhaustion, unread IPC replies, non-yielding cancellation and fault replacement during session interaction");
+                        true
+                    },
+                    false -> fail_msg("Pressure did not exercise repeated reclamation and admission")
+                }
+            },
+            false -> true
+        };
+        transition ok_p {
+            true -> {
+                let n: u64 = blocks? read_serial_stripped(serial_path, sbuf, true);
+                let cl: u64 = |qmp|::clamp_u64(n, |qmp|::SERIAL_CAP);
+                let txt: @[u8] = @sbuf.bytes[0..cl];
+                let bad: bool = |qmp|::contains(txt, "CATHEDRAL_RS_PANIC")
+                    || |qmp|::contains(txt, "Cathedral user panic")
+                    || |qmp|::contains(txt, "initial program stopped");
+                match bad {
+                    true -> fail_msg("Session or pressure workload failed; inspect serial.log"),
+                    false -> true
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+public machine pointer_session_self_test() -> bool
+reaches none {
+    mutable b: |qmp|::SmallBuf;
+    let ok1: bool = format_latency_json(1234, 56, @mutable b)
+        && |qmp|::bytes_eq(
+            @b.bytes[0..|qmp|::clamp_u64(b.len, 1024)],
+            "{\n  \"reports\": 120,\n  \"send_seconds\": 1.234,\n  \"final_cursor_visible_after_seconds\": 0.056\n}\n"
+        );
+    ok1
+}

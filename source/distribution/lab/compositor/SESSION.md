@@ -60,7 +60,7 @@ owns PS/2 decoding and normalized source updates.
 
 ## Evidence and limits
 
-The [QEMU test](../../../../tools/boot-harness-rs/session_test.py) injects real
+The [QEMU test](../../../../tools/boot-harness-rs/qemu-runner/qmp_pointer_session.omg) injects real
 emulated input, exercises counters and capture, replaces the compositor during a
 drag, replaces HOST without killing CHILD, and replaces the input source while
 Enter is held. It checks preserved app identities/state, child-only key rights,

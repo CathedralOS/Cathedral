@@ -10,12 +10,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import capture
 import disk_image
 import database_image
 import elf_trim
-import pointer_test
-import session_test
 import protocol_test
 import bundle_v2
 import omega_kernel
@@ -588,11 +585,15 @@ def main():
             _run_qemu_helper("--verify-matrix", mode, (output / "serial.log").resolve(), quiet=True)
         return 0
     if args.session_test:
-        capture.run(command, output, args.timeout, creationflags, ready_marker="Cathedral session: ready",
-                    verify=lambda stream, output, serial: session_test.verify(stream, output, serial, pressure=args.pressure))
+        timeout_ms = max(1, int(round(args.timeout * 1000)))
+        pressure_flag = "1" if args.pressure else "0"
+        font_hex = (REPO / "source/platform/libraries/bitmap-font/font.hex").resolve()
+        _run_qemu_helper("--run-session-test", pressure_flag, output.resolve(), timeout_ms, font_hex, "--", *command)
         return 0
     if args.pointer_test:
-        capture.run(command, output, args.timeout, creationflags, ready_marker="Cathedral pointer: ready", verify=pointer_test.verify)
+        timeout_ms = max(1, int(round(args.timeout * 1000)))
+        font_hex = (REPO / "source/platform/libraries/bitmap-font/font.hex").resolve()
+        _run_qemu_helper("--run-pointer-test", output.resolve(), timeout_ms, font_hex, "--", *command)
         return 0
     if args.compositor_test:
         timeout_ms = max(1, int(round(args.timeout * 1000)))
