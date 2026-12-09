@@ -48,5 +48,35 @@ class LinkTests(unittest.TestCase):
                 self.assertNotIn(str(declaration), receipt['inputs'])
 
 
+import struct
+
+
+class DeclareStackTests(unittest.TestCase):
+    def _synthetic_elf(self, phdr_types):
+        buf = bytearray(64 + 56 * len(phdr_types) + 32)
+        buf[0:4] = b'\x7fELF'
+        struct.pack_into('<Q', buf, 0x20, 64)
+        struct.pack_into('<HH', buf, 0x36, 56, len(phdr_types))
+        for i, p_type in enumerate(phdr_types):
+            off = 64 + i * 56
+            struct.pack_into('<I', buf, off, p_type)
+            struct.pack_into('<Q', buf, off + 40, 0x1111)
+        buf[-8:] = b'TAILMARK'
+        return bytes(buf)
+
+    def test_patches_single_gnu_stack_and_rejects_zero_or_duplicate(self):
+        img = self._synthetic_elf([1, 0x6474e551, 1])
+        patched = build.declare_stack(img, 64 * 4096)
+        self.assertEqual(len(patched), len(img))
+        self.assertEqual(struct.unpack_from('<Q', patched, 64 + 56 + 40)[0], 64 * 4096)
+        self.assertEqual(struct.unpack_from('<Q', patched, 64 + 40)[0], 0x1111)
+        self.assertEqual(patched[-8:], b'TAILMARK')
+
+        with self.assertRaisesRegex(ValueError, 'exactly one PT_GNU_STACK'):
+            build.declare_stack(self._synthetic_elf([1, 1]), 4096)
+        with self.assertRaisesRegex(ValueError, 'exactly one PT_GNU_STACK'):
+            build.declare_stack(self._synthetic_elf([0x6474e551, 0x6474e551]), 4096)
+
+
 if __name__ == '__main__':
     unittest.main()

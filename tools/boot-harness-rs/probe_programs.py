@@ -8,12 +8,12 @@ The canonical selector tables and resolution logic live in
 """
 import os
 from pathlib import Path
-import shutil
 import subprocess
+
+import omega_tool
 
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parents[1]
-_MANIFEST = _HERE / 'probe-programs' / 'build.omg'
 _TABLES = None
 
 
@@ -21,17 +21,7 @@ def _omega_command():
     prebuilt = os.environ.get('OMEGA_PROBE_PROGRAMS_BIN')
     if prebuilt:
         return [prebuilt]
-    for env_key in ('OMEGA', 'OMEGA_USER_BIN'):
-        candidate = os.environ.get(env_key)
-        if candidate and Path(candidate).is_file():
-            return [candidate, 'run', '--psi-work-budget', '100000000', str(_MANIFEST), '--']
-    local = _ROOT / 'build/omega-user/compiler' / ('omega.exe' if os.name == 'nt' else 'omega')
-    if local.is_file():
-        return [str(local), 'run', '--psi-work-budget', '100000000', str(_MANIFEST), '--']
-    found = shutil.which('omega')
-    if found:
-        return [found, 'run', '--psi-work-budget', '100000000', str(_MANIFEST), '--']
-    raise RuntimeError('Omega compiler not found; set OMEGA or OMEGA_PROBE_PROGRAMS_BIN')
+    return [str(omega_tool.ensure_native_tool('probe-programs'))]
 
 
 def _load_tables():

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 from locking import exclusive
@@ -14,16 +15,10 @@ import compiler_cli
 
 ROOT = Path(__file__).resolve().parents[2]
 ELF_TOOL = Path(__file__).resolve().parent / 'elf'
-
-
-def _omega_env():
-    env = os.environ.copy()
-    if 'OMEGA_LIBRARY_ROOT' not in env:
-        repo = Path(os.environ.get('OMEGA_REPO', Path(__file__).resolve().parents[3] / 'Omega'))
-        lib_root = repo / 'source/library'
-        if lib_root.is_dir():
-            env['OMEGA_LIBRARY_ROOT'] = str(lib_root.resolve())
-    return env
+_BOOT_HARNESS_RS = str(ROOT / 'tools/boot-harness-rs')
+if _BOOT_HARNESS_RS not in sys.path:
+    sys.path.append(_BOOT_HARNESS_RS)
+import omega_tool  # noqa: E402
 
 
 def _find_omega_compiler(explicit=None):
@@ -34,22 +29,11 @@ def _find_omega_compiler(explicit=None):
     return str(Path(selected).resolve())
 
 
-def _run_elf_tool(args, readonly_dir, readwrite_dir=None, compiler=None):
-    cmd = [
-        _find_omega_compiler(compiler),
-        'run',
-        '--psi-work-budget',
-        '100000000',
-        '--run-directories-readonly',
-        f'{Path(readonly_dir).resolve()}::/in',
-    ]
-    if readwrite_dir is not None:
-        cmd.extend(['--run-directories-readwrite', f'{Path(readwrite_dir).resolve()}::/out'])
-    cmd.extend([str(ELF_TOOL / 'build.omg'), '--', *args])
+def _run_elf_tool(args, compiler=None):
+    tool = omega_tool.ensure_native_package(ELF_TOOL, 'omega-component-elf', compiler=_find_omega_compiler(compiler))
     result = subprocess.run(
-        cmd,
-        cwd=ELF_TOOL.parents[1],
-        env=_omega_env(),
+        [str(tool), *args],
+        cwd=ROOT,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -65,27 +49,28 @@ def elf_needed(source, kind, machine=62, compiler=None):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'input.elf'
             p.write_bytes(source)
-            lines = _run_elf_tool(['needed', '/in/input.elf', str(kind), str(machine)], tmp, compiler=compiler)
+            lines = _run_elf_tool(['needed', str(p), str(kind), str(machine)], compiler=compiler)
     else:
         p = Path(source).resolve()
-        lines = _run_elf_tool(['needed', f'/in/{p.name}', str(kind), str(machine)], p.parent, compiler=compiler)
+        lines = _run_elf_tool(['needed', str(p), str(kind), str(machine)], compiler=compiler)
     return [line.encode('utf-8') for line in lines if line]
 
 
 def component(source, machine=62, compiler=None):
     with tempfile.TemporaryDirectory() as out_tmp:
         out_dir = Path(out_tmp)
+        out_bin = out_dir / 'app.bin'
         if isinstance(source, (bytes, bytearray)):
             in_path = out_dir / 'input.so'
             in_path.write_bytes(source)
-            lines = _run_elf_tool(['component', '/in/input.so', '/out/app.bin', str(machine)], out_dir, out_dir, compiler=compiler)
+            lines = _run_elf_tool(['component', str(in_path), str(out_bin), str(machine)], compiler=compiler)
         else:
             p = Path(source).resolve()
-            lines = _run_elf_tool(['component', f'/in/{p.name}', '/out/app.bin', str(machine)], p.parent, out_dir, compiler=compiler)
+            lines = _run_elf_tool(['component', str(p), str(out_bin), str(machine)], compiler=compiler)
         if not lines or '\t' not in lines[-1]:
             raise ValueError(f'unexpected component output: {lines!r}')
         symbol, offset = lines[-1].split('\t', 1)
-        return (out_dir / 'app.bin').read_bytes(), (symbol, int(offset))
+        return out_bin.read_bytes(), (symbol, int(offset))
 
 
 def validate_user_elf(source, machine=62, compiler=None):
@@ -93,12 +78,26 @@ def validate_user_elf(source, machine=62, compiler=None):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'input.elf'
             p.write_bytes(source)
-            lines = _run_elf_tool(['validate-user', '/in/input.elf', str(machine)], tmp, compiler=compiler)
+            lines = _run_elf_tool(['validate-user', str(p), str(machine)], compiler=compiler)
     else:
         p = Path(source).resolve()
-        lines = _run_elf_tool(['validate-user', f'/in/{p.name}', str(machine)], p.parent, compiler=compiler)
+        lines = _run_elf_tool(['validate-user', str(p), str(machine)], compiler=compiler)
     loads = [tuple(int(tok) for tok in line.split()) for line in lines if line]
     return SimpleNamespace(loads=loads)
+
+
+def declare_stack(source, size, compiler=None):
+    """Return `source` with its single PT_GNU_STACK header's p_memsz set to `size`."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        out_path = tmp_dir / 'patched.elf'
+        if isinstance(source, (bytes, bytearray)):
+            in_path = tmp_dir / 'input.elf'
+            in_path.write_bytes(source)
+        else:
+            in_path = Path(source).resolve()
+        _run_elf_tool(['declare-stack', str(in_path), str(out_path), str(int(size))], compiler=compiler)
+        return out_path.read_bytes()
 
 
 def digest(path):
