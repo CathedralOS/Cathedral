@@ -17,6 +17,7 @@ use {system}/filesystem.omg as fs;
 use {system}/filesystem_host.omg as paths;
 use {system}/stderr.omg as stderr;
 
+use db_receipt.omg as dbr;
 use digest.omg as dig;
 use omginst1.omg as oi;
 
@@ -753,8 +754,12 @@ terminates? {
             argv.count == 2 -> check_st(@argv.items[1]),
             argv.count == 3 -> blocks? check_3(@argv.items[1], @argv.items[2]),
             argv.count == 4 -> blocks? check_4(@argv.items[1], @argv.items[2], @argv.items[3]),
-            argv.count == 5 -> blocks? check_synth(@argv.items[1], @argv.items[2], @argv.items[3], @argv.items[4]),
+            argv.count == 5 -> blocks? check_5(@argv.items[1], @argv.items[2], @argv.items[3], @argv.items[4]),
             argv.count == 6 -> blocks? check_build(@argv.items[1], @argv.items[2], @argv.items[3], @argv.items[4], @argv.items[5]),
+            argv.count == 8 -> blocks? check_8(
+                @argv.items[1], @argv.items[2], @argv.items[3], @argv.items[4],
+                @argv.items[5], @argv.items[6], @argv.items[7]
+            ),
             _ -> usage()
         }
     }
@@ -762,7 +767,7 @@ terminates? {
     machine check_st(t1: @Token) -> i32
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
         transition |oi|::bytes_eq(tok_slice(t1), "--self-test") {
-            true -> match |oi|::self_test() && |dig|::digest_self_test() {
+            true -> match |oi|::self_test() && |dig|::digest_self_test() && |dbr|::db_receipt_self_test() {
                 true -> { |console|::Console::write_line("self-test ok"); 0 },
                 false -> { |stderr|::ErrorConsole::write_line("self-test failed"); 1 }
             },
@@ -806,7 +811,7 @@ terminates? {
         }
     }
 
-    machine check_synth(t1: @Token, t2: @Token, t3: @Token, t4: @Token) -> i32
+    machine check_5(t1: @Token, t2: @Token, t3: @Token, t4: @Token) -> i32
     blocks?
     reaches |proc_auth|::StandardError
         + |fs_auth|::FilesystemContentRead
@@ -814,8 +819,33 @@ terminates? {
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
     terminates? {
-        transition |oi|::bytes_eq(tok_slice(t1), "--synthesize") {
+        let cmd: @[u8] = tok_slice(t1);
+        transition |oi|::bytes_eq(cmd, "--synthesize") {
             true -> blocks? run_synthesize(tok_slice(t2), tok_slice(t3), tok_slice(t4)),
+            false -> match |oi|::bytes_eq(cmd, "--db-receipt-commit") {
+                true -> blocks? |dbr|::cmd_db_receipt_commit(tok_slice(t2), tok_slice(t3), tok_slice(t4)),
+                false -> usage()
+            }
+        }
+    }
+
+    machine check_8(
+        t1: @Token, t2: @Token, t3: @Token, t4: @Token,
+        t5: @Token, t6: @Token, t7: @Token
+    ) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition |oi|::bytes_eq(tok_slice(t1), "--db-receipt-plan") {
+            true -> blocks? |dbr|::cmd_db_receipt_plan(
+                tok_slice(t2), tok_slice(t3), tok_slice(t4),
+                tok_slice(t5), tok_slice(t6), tok_slice(t7)
+            ),
             false -> usage()
         }
     }
@@ -837,7 +867,7 @@ terminates? {
 
     machine usage() -> i32
     reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: omega-kernel [--self-test | --sha256 <file> | --sha256-str <text> | --digest-tree <repo> <dir> | --synthesize <psi> <boot> <deliv> | --build <compiler> <repo> <work> <lib>]");
+        |stderr|::ErrorConsole::write_line("usage: omega-kernel [--self-test | --sha256 <file> | --sha256-str <text> | --digest-tree <repo> <dir> | --synthesize <psi> <boot> <deliv> | --build <compiler> <repo> <work> <lib> | --db-receipt-plan <sidecar> <mig|-> <0|1> <spec> <desired> <known> | --db-receipt-commit <desired> <log> <sidecar>]");
         2
     }
 }

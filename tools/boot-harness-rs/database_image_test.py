@@ -144,6 +144,60 @@ class DatabaseImageTests(unittest.TestCase):
                 run.assert_not_called()
             self.assertEqual(path.read_bytes(), b'keep this unrelated file')
 
+    def test_realm_receipt_commit_and_known_manifest_propagation(self):
+        import json
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / 'desktop.raw'
+            path.write_bytes(bytes(database_image.IMAGE_BYTES))
+            prog = root / 'prog.elf'
+            prog.write_bytes(b'PROG-V1')
+            mig = root / 'labels.txt'
+            mig.write_text('label=v1\n', encoding='utf-8')
+            realm_elf = root / 'notes.elf'
+            realm_elf.write_bytes(b'NOTES-V1')
+            stdout_v1 = 'info\nREALM_PROGRAM Apps/My Notes deadbeef01\nREALM_PROGRAM Tools @dir02\n'
+            with patch.object(database_image, 'oracle', return_value=root / 'storage-lab'), \
+                    patch.object(database_image, '_run_install', return_value=subprocess.CompletedProcess([], 0, stdout_v1, '')) as run:
+                database_image.prepare(
+                    path,
+                    programs=[(0, prog)],
+                    label_migration=mig,
+                    app_close=True,
+                    realm_programs=[('Apps/My Notes', realm_elf), ('Tools', '@copy=Apps')],
+                )
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_args.args[0][-6:], ['Apps/My Notes', str(realm_elf), '-', 'Tools', '@copy=Apps', '-'])
+                saved = json.loads(path.with_name(path.name + '.programs').read_text(encoding='utf-8'))
+                self.assertEqual(saved['realm_manifests'], {'Apps/My Notes': 'deadbeef01', 'Tools': '@dir02'})
+                self.assertEqual(saved['app_close'], True)
+
+                # Unchanged inputs skip install even with realm_manifests present
+                run.reset_mock()
+                database_image.prepare(
+                    path,
+                    programs=[(0, prog)],
+                    label_migration=mig,
+                    app_close=True,
+                    realm_programs=[('Apps/My Notes', realm_elf), ('Tools', '@copy=Apps')],
+                )
+                run.assert_not_called()
+
+                # Updating a realm file triggers reinstall AND passes known manifests from previous sidecar
+                realm_elf.write_bytes(b'NOTES-V2')
+                database_image.prepare(
+                    path,
+                    programs=[(0, prog)],
+                    label_migration=mig,
+                    app_close=True,
+                    realm_programs=[('Apps/My Notes', realm_elf), ('Tools', '@copy=Apps')],
+                )
+                self.assertEqual(run.call_count, 1)
+                self.assertEqual(
+                    run.call_args.args[0][-6:],
+                    ['Apps/My Notes', str(realm_elf), 'deadbeef01', 'Tools', '@copy=Apps', '@dir02'],
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

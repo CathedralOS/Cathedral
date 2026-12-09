@@ -3,7 +3,6 @@ the profile's programs are installed into it as objects, and reinstalled as
 new revisions whenever their bytes change. What was installed is recorded in
 a sidecar beside the image, so an unchanged set never reopens the image."""
 import importlib.util
-import json
 import os
 import shutil
 from pathlib import Path
@@ -134,38 +133,45 @@ def prepare(path, programs=(), label_migration=None, app_close=False, realm_prog
         volume_cli.format_guarded(path, VOLUME_BYTES, '1')
     if not programs:
         return
-    installed = [[int(parent), omega_kernel.sha256_file(file)] for parent, file in programs]
-    if label_migration is not None:
-        installed = {'programs': installed, 'readable_labels': omega_kernel.sha256_file(label_migration), 'app_close': app_close, 'hierarchy': 1, 'realm_programs': [[name, realm_fingerprint(source)] for name, source in realm_programs]}
-    previous = json.loads(sidecar.read_text(encoding='utf-8')) if sidecar.exists() else {}
-    fingerprint = {k: v for k, v in previous.items() if k != 'realm_manifests'} if isinstance(previous, dict) else previous
-    if fingerprint == installed:
-        return
-    if executable is None:
-        executable = oracle()
-    lab = Path(__file__).resolve().parents[2] / 'tools/storage-lab'
-    # Stage the entire upgrade outside the fixed guest extent.
-    # The host backs up the source, verifies the result fits its original
-    # capacity and cold-compares every resulting record before returning success.
-    known = previous.get('realm_manifests', {}) if isinstance(previous, dict) else {}
-    additions = [str(item) for name, file in realm_programs for item in (name, file, known.get(name, '-'))]
-    command = [str(executable), 'engines', 'volume', 'install', str(path), str(OFFSET), str(VOLUME_BYTES),
-               str(Path(label_migration).resolve()) if label_migration else '-', str(app_close).lower(), str(len(programs))]
-    command += [str(item) for parent, file in programs for item in (parent, file)]
-    command += additions
-    print('Preparing installed programs; saved users remain unchanged until verification passes.', flush=True)
-    if sum(len(arg) + 3 for arg in command) > 3000:
-        with tempfile.TemporaryDirectory(prefix='storage-lab-args-', dir=path.parent) as arg_dir:
-            arg_file = Path(arg_dir) / 'args.txt'
+    with tempfile.TemporaryDirectory(prefix='db-receipt-', dir=path.parent) as rcpt_dir:
+        rcpt_root = Path(rcpt_dir)
+        spec_tsv = rcpt_root / 'spec.tsv'
+        desired_json = rcpt_root / 'desired.json'
+        known_tsv = rcpt_root / 'known.tsv'
+        spec_lines = [f'P\t{int(parent)}\t{Path(file).resolve()}' for parent, file in programs]
+        for name, source in realm_programs:
+            val = source if (isinstance(source, str) and source.startswith('@')) else str(Path(source).resolve())
+            spec_lines.append(f'R\t{name}\t{val}')
+        spec_tsv.write_text('\n'.join(spec_lines) + '\n', encoding='utf-8')
+        if omega_kernel.db_receipt_plan(sidecar, label_migration, app_close, spec_tsv, desired_json, known_tsv):
+            return
+        known = {}
+        for line in known_tsv.read_text(encoding='utf-8').splitlines():
+            if '\t' in line:
+                k, v = line.split('\t', 1)
+                known[k] = v
+        if executable is None:
+            executable = oracle()
+        lab = Path(__file__).resolve().parents[2] / 'tools/storage-lab'
+        # Stage the entire upgrade outside the fixed guest extent.
+        # The host backs up the source, verifies the result fits its original
+        # capacity and cold-compares every resulting record before returning success.
+        additions = [str(item) for name, file in realm_programs for item in (name, file, known.get(name, '-'))]
+        command = [str(executable), 'engines', 'volume', 'install', str(path), str(OFFSET), str(VOLUME_BYTES),
+                   str(Path(label_migration).resolve()) if label_migration else '-', str(app_close).lower(), str(len(programs))]
+        command += [str(item) for parent, file in programs for item in (parent, file)]
+        command += additions
+        print('Preparing installed programs; saved users remain unchanged until verification passes.', flush=True)
+        if sum(len(arg) + 3 for arg in command) > 3000:
+            arg_file = rcpt_root / 'args.txt'
             arg_file.write_text('\n'.join(command[4:]) + '\n', encoding='utf-8')
             result = _run_install([*command[:4], f'@{arg_file}'], lab)
-    else:
-        result = _run_install(command, lab)
-    print(result.stdout, end='', flush=True)
-    if result.returncode:
-        print(result.stderr, end='', file=sys.stderr)
-        result.check_returncode()
-    if label_migration is not None:
-        installed['realm_manifests'] = dict(line.removeprefix('REALM_PROGRAM ').rsplit(' ', 1)
-                                            for line in result.stdout.splitlines() if line.startswith('REALM_PROGRAM '))
-    sidecar.write_text(json.dumps(installed), encoding='utf-8')
+        else:
+            result = _run_install(command, lab)
+        print(result.stdout, end='', flush=True)
+        if result.returncode:
+            print(result.stderr, end='', file=sys.stderr)
+            result.check_returncode()
+        stdout_log = rcpt_root / 'install.log'
+        stdout_log.write_text(result.stdout, encoding='utf-8')
+        omega_kernel.db_receipt_commit(desired_json, stdout_log, sidecar)
