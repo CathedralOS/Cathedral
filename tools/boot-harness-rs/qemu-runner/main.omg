@@ -2,6 +2,7 @@
 // Uses native `ConsoleProcessService`, `NetworkService`, `Filesystem`,
 // `TimeHost`, `ProcessArgumentReader`, and `Console`.
 
+use png.omg as png;
 use qmp.omg as qmp;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/network_authority.omg as net_auth;
@@ -244,7 +245,7 @@ machine join_path(dir: @[u8], name: @[u8], out: @mutable PathBuf) -> bool
 reaches none {
     out.len = 0;
     let ok1: bool = append_path(out, dir);
-    let need_slash: bool = out.len > 0 && out.len <= 1024 && out.bytes[out.len - 1] != 47;
+    let need_slash: bool = out.len > 0 && out.len <= 1024 && out.bytes[out.len - 1] != 47 && out.bytes[out.len - 1] != 92;
     let ok2: bool = match need_slash {
         true -> ok1 && push_byte(out, 47),
         false -> ok1
@@ -1223,6 +1224,238 @@ terminates? {
     }
 }
 
+// --- `--save-png` mode (replaces `capture.py::save_png` without Python zlib) ---
+
+machine run_save_png(slab: @ArgSlab) -> i32
+blocks?
+reaches |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    // argv: [0]=exe, [1]=--save-png, [2]=width, [3]=height, [4]=rgb_in, [5]=png_out
+    transition slab.count == 6 {
+        true -> blocks? parsed(slab),
+        false -> fail("qemu-runner: usage: --save-png <width> <height> <rgb-in> <png-out>")
+    }
+
+    machine fail(msg: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(msg);
+        1
+    }
+
+    machine parsed(slab: @ArgSlab) -> i32
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let w: u64 = |qmp|::parse_u64(arg_at(slab, 2));
+        let h: u64 = |qmp|::parse_u64(arg_at(slab, 3));
+        let rgb_p: @[u8] = arg_at(slab, 4);
+        let png_p: @[u8] = arg_at(slab, 5);
+        transition w >= 1 && w <= 8192 && h >= 1 && h <= 8192 && rgb_p.length > 0 && png_p.length > 0 {
+            true -> blocks? open_files(w, h, rgb_p, png_p),
+            false -> fail("qemu-runner: invalid --save-png dimensions or paths")
+        }
+    }
+
+    machine open_files(w: u64, h: u64, rgb_p: @[u8], png_p: @[u8]) -> i32
+    requires w >= 1 && w <= 8192 && h >= 1 && h <= 8192
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition |byte_obs|::no_nul(rgb_p) {
+            true -> blocks? do_open_in(w, h, rgb_p, png_p),
+            false -> fail("qemu-runner: invalid RGB input path")
+        }
+    }
+
+    machine do_open_in(w: u64, h: u64, rgb_p: @[u8], png_p: @[u8]) -> i32
+    requires w >= 1 && w <= 8192 && h >= 1 && h <= 8192 && |byte_obs|::no_nul(rgb_p)
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let in_r: |fs|::OpenResult = blocks? |fs|::Filesystem::open(rgb_p as + |paths|::Path);
+        transition in_r {
+            |fs|::OpenResult::Ok { file } -> blocks? open_out(w, h, file, png_p),
+            |fs|::OpenResult::Error { .. } -> fail("qemu-runner: failed to open RGB input file")
+        }
+    }
+
+    machine open_out(w: u64, h: u64, in_f: |fs|::File, png_p: @[u8]) -> i32
+    requires w >= 1 && w <= 8192 && h >= 1 && h <= 8192
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition |byte_obs|::no_nul(png_p) {
+            true -> blocks? do_open_out(w, h, in_f, png_p),
+            false -> {
+                _ = blocks? |fs|::Filesystem::close(in_f);
+                fail("qemu-runner: invalid PNG output path")
+            }
+        }
+    }
+
+    machine do_open_out(w: u64, h: u64, in_f: |fs|::File, png_p: @[u8]) -> i32
+    requires w >= 1 && w <= 8192 && h >= 1 && h <= 8192 && |byte_obs|::no_nul(png_p)
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let out_r: |fs|::OpenResult = blocks? |fs|::Filesystem::create(png_p as + |paths|::Path);
+        transition out_r {
+            |fs|::OpenResult::Ok { file } -> {
+                let ok: bool = blocks? encode_stream(w, h, in_f, file);
+                _ = blocks? |fs|::Filesystem::close(in_f);
+                _ = blocks? |fs|::Filesystem::close(file);
+                match ok {
+                    true -> 0,
+                    false -> fail("qemu-runner: failed while encoding PNG")
+                }
+            },
+            |fs|::OpenResult::Error { .. } -> {
+                _ = blocks? |fs|::Filesystem::close(in_f);
+                fail("qemu-runner: failed to create PNG output file")
+            }
+        }
+    }
+
+    machine write_exact(f: |fs|::File, data: @[u8]) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        blocks? loop(f, data, 0)
+        machine loop(f: |fs|::File, data: @[u8], off: u64) -> bool
+        requires off <= data.length
+        blocks?
+        reaches |fs_auth|::FilesystemContentWrite
+        terminates? {
+            transition off < data.length {
+                true -> {
+                    let wr: |fs|::IoResult = blocks? |fs|::Filesystem::write(f, @data[off..data.length]);
+                    match wr {
+                        |fs|::IoResult::Ok { count } -> match count > 0 && count <= data.length - off {
+                            true -> blocks? loop(f, data, off + count),
+                            false -> false
+                        },
+                        |fs|::IoResult::Error { .. } -> false
+                    }
+                },
+                false -> true
+            }
+        }
+    }
+
+    machine read_exact(f: |fs|::File, dst: @mutable [u8], want: u64) -> bool
+    requires want <= dst.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+    terminates? {
+        blocks? loop(f, dst, 0, want)
+        machine loop(f: |fs|::File, dst: @mutable [u8], off: u64, want: u64) -> bool
+        requires want <= dst.length && off <= want
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead
+        terminates? {
+            transition off < want {
+                true -> {
+                    let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(f, @mutable dst[off..want], want - off);
+                    match rd {
+                        |fs|::IoResult::Ok { count } -> match count > 0 && count <= want - off {
+                            true -> blocks? loop(f, dst, off + count, want),
+                            false -> false
+                        },
+                        |fs|::IoResult::Error { .. } -> false
+                    }
+                },
+                false -> true
+            }
+        }
+    }
+
+    machine encode_stream(w: u64, h: u64, in_f: |fs|::File, out_f: |fs|::File) -> bool
+    requires w >= 1 && w <= |png|::MAX_PNG_WIDTH && h >= 1 && h <= |png|::MAX_PNG_HEIGHT
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        mutable prefix: [u8; 47];
+        |png|::build_png_prefix(w as u32, h as u32, @mutable prefix);
+        transition blocks? write_exact(out_f, @prefix[..]) {
+            true -> {
+                mutable row_buf: [u8; 24576];
+                let row_bytes: u64 = w * 3;
+                blocks? stream_rows(in_f, out_f, @mutable row_buf, row_bytes, 0, h, |png|::adler32_init())
+            },
+            false -> false
+        }
+    }
+
+    machine stream_rows(
+        in_f: |fs|::File,
+        out_f: |fs|::File,
+        row_buf: @mutable [u8; 24576],
+        row_bytes: u64,
+        row: u64,
+        height: u64,
+        adler: |png|::Adler32
+    ) -> bool
+    requires row_bytes <= |png|::ROW_BUF_CAP && row <= height
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition row < height {
+            true -> {
+                match blocks? read_exact(in_f, @mutable row_buf[..], row_bytes) {
+                    true -> {
+                        let is_last: bool = row + 1 == height;
+                        mutable rhdr: [u8; 14];
+                        |png|::build_row_idat_header(row_bytes, is_last, @mutable rhdr);
+                        let px: @[u8] = @row_buf[0..row_bytes];
+                        let rcrc: u32 = |png|::row_idat_crc(@rhdr, px);
+                        mutable crc_be: [u8; 4];
+                        |png|::put_be32(@mutable crc_be[..], 0, rcrc);
+                        let a1: |png|::Adler32 = |png|::adler32_update_byte(adler, 0);
+                        let a2: |png|::Adler32 = |png|::adler32_update(a1, px);
+                        let ok_row: bool = blocks? write_exact(out_f, @rhdr[..])
+                            && blocks? write_exact(out_f, px)
+                            && blocks? write_exact(out_f, @crc_be[..]);
+                        match ok_row {
+                            true -> blocks? stream_rows(in_f, out_f, row_buf, row_bytes, row + 1, height, a2),
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> {
+                mutable suffix: [u8; 28];
+                |png|::build_png_suffix(|png|::adler32_finish(adler), @mutable suffix);
+                blocks? write_exact(out_f, @suffix[..])
+            }
+        }
+    }
+}
+
 public machine main()
 blocks?
 reaches |proc_auth|::ProcessArguments
@@ -1270,7 +1503,7 @@ terminates? {
             true -> {
                 let cmd: @[u8] = arg_at(slab, 1);
                 match |qmp|::bytes_eq(cmd, "--self-test") {
-                    true -> match |qmp|::self_test() {
+                    true -> match |qmp|::self_test() && |png|::png_self_test() {
                         true -> { |console|::Console::write_line("self-test ok"); 0 },
                         false -> { |stderr|::ErrorConsole::write_line("self-test failed"); 1 }
                     },
@@ -1278,7 +1511,10 @@ terminates? {
                         true -> blocks? run_protocol(slab),
                         false -> match |qmp|::bytes_eq(cmd, "--capture") {
                             true -> blocks? run_capture(slab),
-                            false -> usage()
+                            false -> match |qmp|::bytes_eq(cmd, "--save-png") {
+                                true -> blocks? run_save_png(slab),
+                                false -> usage()
+                            }
                         }
                     }
                 }
@@ -1289,7 +1525,7 @@ terminates? {
 
     machine usage() -> i32
     reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol <out> <timeout-ms> <abrupt> <marker> -- <exe> [args...] | --capture <out> <timeout-ms> <allow-exit> <marker> -- <exe> [args...]");
+        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol <out> <timeout-ms> <abrupt> <marker> -- <exe> [args...] | --capture <out> <timeout-ms> <allow-exit> <marker> -- <exe> [args...] | --save-png <w> <h> <rgb-in> <png-out>");
         2
     }
 }
