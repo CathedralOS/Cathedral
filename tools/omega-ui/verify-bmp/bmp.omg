@@ -905,23 +905,62 @@ reaches |fs_auth|::FilesystemContentRead
     + |fs_auth|::FilesystemContentWrite
     + |fs_auth|::FilesystemMetadataMutation
     + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
 terminates? {
-    mutable pa: PathBuf;
-    mutable pb: PathBuf;
-    pb_reset(@mutable pa);
-    pb_push(@mutable pa, dir);
-    pb_push(@mutable pa, "/");
-    pb_push(@mutable pa, a_name);
-    pb_reset(@mutable pb);
-    pb_push(@mutable pb, dir);
-    pb_push(@mutable pb, "/");
-    pb_push(@mutable pb, b_name);
-    let la: u64 = clamp_u64(pa.len, PATH_CAP);
-    let lb: u64 = clamp_u64(pb.len, PATH_CAP);
-    transition !pa.overflow && !pb.overflow {
-        true -> blocks? verify_pair_files(@pa.bytes[0..la], @pb.bytes[0..lb], w, h),
-        false -> ERR_OPEN
+    transition dir.length == 0 {
+        true -> emit_pair(a_name, b_name, w, h),
+        false -> blocks? verify_pair(dir, a_name, b_name, w, h)
     }
+
+    machine emit_pair(a_name: @[u8], b_name: @[u8], w: u64, h: u64) -> u8
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write(a_name);
+        |console|::Console::write("\t");
+        |console|::Console::write(b_name);
+        |console|::Console::write("\t");
+        write_u64_stdout(w);
+        |console|::Console::write("\t");
+        write_u64_stdout(h);
+        |console|::Console::write("\n");
+        ERR_OK
+    }
+
+    machine verify_pair(dir: @[u8], a_name: @[u8], b_name: @[u8], w: u64, h: u64) -> u8
+    blocks?
+    reaches |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable pa: PathBuf;
+        mutable pb: PathBuf;
+        pb_reset(@mutable pa);
+        pb_push(@mutable pa, dir);
+        pb_push(@mutable pa, "/");
+        pb_push(@mutable pa, a_name);
+        pb_reset(@mutable pb);
+        pb_push(@mutable pb, dir);
+        pb_push(@mutable pb, "/");
+        pb_push(@mutable pb, b_name);
+        let la: u64 = clamp_u64(pa.len, PATH_CAP);
+        let lb: u64 = clamp_u64(pb.len, PATH_CAP);
+        transition !pa.overflow && !pb.overflow {
+            true -> blocks? verify_pair_files(@pa.bytes[0..la], @pb.bytes[0..lb], w, h),
+            false -> ERR_OPEN
+        }
+    }
+}
+
+public machine list_snapshots() -> u8
+blocks?
+reaches |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
+terminates? {
+    blocks? verify_snapshots_dir("")
 }
 
 public machine verify_snapshots_dir(dir: @[u8]) -> u8
@@ -1016,21 +1055,34 @@ terminates? {
         + |fs_auth|::FilesystemNamespaceMutation
         + |proc_auth|::StandardOutput
     terminates? {
-        |console|::Console::write("PASS: 48 partial/full RGB comparisons at default and 4K sizes\n");
-        mutable pa: PathBuf;
-        mutable pb: PathBuf;
-        pb_reset(@mutable pa);
-        pb_push(@mutable pa, dir);
-        pb_push(@mutable pa, "/snapshot_palette_background.bmp");
-        pb_reset(@mutable pb);
-        pb_push(@mutable pb, dir);
-        pb_push(@mutable pb, "/snapshot_palette.bmp");
-        let la: u64 = clamp_u64(pa.len, PATH_CAP);
-        let lb: u64 = clamp_u64(pb.len, PATH_CAP);
-        let ov: OverlayRes = blocks? verify_overlay_files(@pa.bytes[0..la], @pb.bytes[0..lb], 579, 154, 1210, 605);
-        transition ov.err == ERR_OK {
-            true -> check_launcher_size(ov.width, ov.height),
-            false -> ov.err
+        transition dir.length == 0 {
+            true -> ERR_OK,
+            false -> blocks? do_overlay(dir)
+        }
+        machine do_overlay(dir: @[u8]) -> u8
+        blocks?
+        reaches |fs_auth|::FilesystemContentRead
+            + |fs_auth|::FilesystemContentWrite
+            + |fs_auth|::FilesystemMetadataMutation
+            + |fs_auth|::FilesystemNamespaceMutation
+            + |proc_auth|::StandardOutput
+        terminates? {
+            |console|::Console::write("PASS: 48 partial/full RGB comparisons at default and 4K sizes\n");
+            mutable pa: PathBuf;
+            mutable pb: PathBuf;
+            pb_reset(@mutable pa);
+            pb_push(@mutable pa, dir);
+            pb_push(@mutable pa, "/snapshot_palette_background.bmp");
+            pb_reset(@mutable pb);
+            pb_push(@mutable pb, dir);
+            pb_push(@mutable pb, "/snapshot_palette.bmp");
+            let la: u64 = clamp_u64(pa.len, PATH_CAP);
+            let lb: u64 = clamp_u64(pb.len, PATH_CAP);
+            let ov: OverlayRes = blocks? verify_overlay_files(@pa.bytes[0..la], @pb.bytes[0..lb], 579, 154, 1210, 605);
+            transition ov.err == ERR_OK {
+                true -> check_launcher_size(ov.width, ov.height),
+                false -> ov.err
+            }
         }
     }
 
@@ -1054,6 +1106,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         transition i < 5 {
             true -> blocks? one_dmg(dir, i),
@@ -1068,6 +1121,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         let idx: u64 = match i { 0 -> 0, 1 -> 8, 2 -> 16, 3 -> 24, _ -> 30 };
         mutable na: PathBuf;
@@ -1096,6 +1150,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         transition i < 10 {
             true -> blocks? one_mot(dir, i),
@@ -1110,6 +1165,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         mutable na: PathBuf;
         mutable nb: PathBuf;
@@ -1136,6 +1192,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         let e1: u8 = blocks? one_dot(dir, scale, 1, w, h);
         match e1 == ERR_OK { true -> blocks? one_dot(dir, scale, 4, w, h), false -> e1 }
@@ -1148,6 +1205,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         mutable na: PathBuf;
         mutable nb: PathBuf;
@@ -1174,6 +1232,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         let e1: u8 = blocks? one_srch(dir, scale, 1, w, h);
         match e1 == ERR_OK { true -> blocks? one_srch(dir, scale, 2, w, h), false -> e1 }
@@ -1186,6 +1245,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         mutable na: PathBuf;
         mutable nb: PathBuf;
@@ -1213,6 +1273,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         transition kind < 3 {
             true -> blocks? panel_kind(dir, scale, w, h, kind),
@@ -1227,6 +1288,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         let e1: u8 = blocks? one_panel(dir, scale, kind, 6, w, h);
         let e2: u8 = match e1 == ERR_OK { true -> blocks? one_panel(dir, scale, kind, 20, w, h), false -> e1 };
@@ -1244,6 +1306,7 @@ terminates? {
         + |fs_auth|::FilesystemContentWrite
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
+        + |proc_auth|::StandardOutput
     terminates? {
         mutable na: PathBuf;
         mutable nb: PathBuf;

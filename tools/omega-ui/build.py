@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 _COMPONENT_DIR = Path(__file__).resolve().parents[1] / 'omega-component'
 sys.path.insert(0, str(_COMPONENT_DIR))
@@ -52,14 +53,18 @@ def digest(path):
     return _run_packager('sha256', Path(path).resolve()).strip()
 
 
-def fingerprint(library, compiler):
-    out = _run_packager(
+def _fingerprint_tsv(library, compiler):
+    return _run_packager(
         'ui-fingerprint',
         Path(library).resolve(),
         Path(compiler).resolve(),
         Path(__file__).resolve(),
         _COMPONENT_DIR.resolve(),
     )
+
+
+def fingerprint(library, compiler):
+    out = _fingerprint_tsv(library, compiler)
     inputs = {}
     for line in out.splitlines():
         if '\t' in line:
@@ -91,61 +96,54 @@ def prepare(compiler=None):
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise ValueError(f'cannot read build profile from Omega compiler {compiler}; '
                          'use the supported compiler in tools/omega-ui/README.md#build') from error
-    inputs = fingerprint(library, compiler)
-    receipt = OUTPUT / 'receipt.json'
-    if receipt.exists():
-        saved = json.loads(receipt.read_text())
-        if saved['library'] == str(library) and saved['inputs'] == inputs and all((OUTPUT / name).exists() and digest(OUTPUT / name) == value for name, value in saved['outputs'].items()):
-            return OUTPUT
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    manifest = {'inputs': inputs, 'library': str(library), 'compiler': str(compiler), 'profile': cli.profile, 'exports': {}, 'outputs': {}}
-    assembly = []
-    rust = []
-    for name in ('layout', 'frame'):
-        project = library / 'tests/native_component' / name
-        directory = OUTPUT / name
-        steps = (
-            (('compile', cli.compile(project, directory, target='linux_x86_64')),)
-            if cli.build_manifest
-            else (
-                ('review', [*cli.update, '--project', str(project), '--target', 'linux_x86_64']),
-                ('compile', cli.compile(project, directory, target='linux_x86_64')),
-            )
+    before_tsv = _fingerprint_tsv(library, compiler)
+    with tempfile.TemporaryDirectory(prefix='omega-ui-meta-') as meta_tmp:
+        meta_dir = Path(meta_tmp)
+        tsv_path = meta_dir / 'inputs.tsv'
+        tsv_path.write_text(before_tsv, encoding='utf-8')
+        cache_probe = subprocess.run(
+            [str(_comp_build._packager_binary()), 'ui-check-cache', str(library), str(OUTPUT.resolve()), str(tsv_path)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
         )
-        for step, arguments in steps:
-            with (OUTPUT / f'{name}-{step}.log').open('w', encoding='utf-8') as log:
-                result = process.run([str(compiler), *arguments], cwd=project, stdout=log, stderr=subprocess.STDOUT)
-            if result.returncode:
-                raise RuntimeError(f'{name} {step} failed; see {OUTPUT / (name + "-" + step + ".log")}')
-        dependencies = _comp_build.elf_needed(directory / 'omega-program', 2, compiler=compiler)
-        dependency = dependencies[0].decode() if len(dependencies) == 1 else ''
-        filename = dependency.removeprefix('$ORIGIN/')
-        if not filename or Path(filename).name != filename or dependency != '$ORIGIN/' + filename:
-            raise ValueError('the probe must select one local component')
-        source = directory / filename
-        body, (symbol, entry) = _comp_build.component(source, compiler=compiler)
-        blob = OUTPUT / f'{name}.bin'
-        blob.write_bytes(body)
-        assembly.extend([
-            f'.section .text.omega_ui_{name},"ax",@progbits', '.balign 16',
-            f'.global omega_ui_{name}_base', f'omega_ui_{name}_base:',
-            f'.incbin "{blob.as_posix()}"', f'.global omega_ui_{name}',
-            f'.set omega_ui_{name}, omega_ui_{name}_base + {entry}',
-        ])
-        manifest['exports'][name] = {'entry': entry, 'symbol': symbol, 'bytes': len(body), 'component': source.name,
-                                     'component_sha256': digest(source), 'description_sha256': digest(component_description(source, symbol, cli.build_manifest))}
-        manifest['outputs'][blob.name] = digest(blob)
-        rust.extend([f'pub const {name.upper()}_ENTRY: usize = {entry};',
-                     f'pub static {name.upper()}_BYTES: &[u8] = include_bytes!(r#"{blob.as_posix()}"#);'])
-    assembly_path = OUTPUT / 'component.S'
-    assembly_path.write_text('\n'.join(assembly) + '\n')
-    manifest['outputs'][assembly_path.name] = digest(assembly_path)
-    rust_path = OUTPUT / 'component.rs'
-    rust_path.write_text('\n'.join(rust) + '\n')
-    manifest['outputs'][rust_path.name] = digest(rust_path)
-    if fingerprint(library, compiler) != inputs:
-        raise RuntimeError('native UI sources or compiler changed during compilation; retry with stable inputs')
-    receipt.write_text(json.dumps(manifest, indent=2) + '\n')
+        if cache_probe.returncode == 0:
+            return OUTPUT
+        OUTPUT.mkdir(parents=True, exist_ok=True)
+        export_rows = []
+        for name in ('layout', 'frame'):
+            project = library / 'tests/native_component' / name
+            directory = OUTPUT / name
+            steps = (
+                (('compile', cli.compile(project, directory, target='linux_x86_64')),)
+                if cli.build_manifest
+                else (
+                    ('review', [*cli.update, '--project', str(project), '--target', 'linux_x86_64']),
+                    ('compile', cli.compile(project, directory, target='linux_x86_64')),
+                )
+            )
+            for step, arguments in steps:
+                with (OUTPUT / f'{name}-{step}.log').open('w', encoding='utf-8') as log:
+                    result = process.run([str(compiler), *arguments], cwd=project, stdout=log, stderr=subprocess.STDOUT)
+                if result.returncode:
+                    raise RuntimeError(f'{name} {step} failed; see {OUTPUT / (name + "-" + step + ".log")}')
+            dependencies = _comp_build.elf_needed(directory / 'omega-program', 2, compiler=compiler)
+            dependency = dependencies[0].decode() if len(dependencies) == 1 else ''
+            filename = dependency.removeprefix('$ORIGIN/')
+            if not filename or Path(filename).name != filename or dependency != '$ORIGIN/' + filename:
+                raise ValueError('the probe must select one local component')
+            source = directory / filename
+            body, (symbol, entry) = _comp_build.component(source, compiler=compiler)
+            (OUTPUT / f'{name}.bin').write_bytes(body)
+            desc = component_description(source, symbol, cli.build_manifest)
+            export_rows.append(f'{name}\t{symbol}\t{entry}\t{source.resolve()}\t{desc.resolve()}')
+        if _fingerprint_tsv(library, compiler) != before_tsv:
+            raise RuntimeError('native UI sources or compiler changed during compilation; retry with stable inputs')
+        profile_path = meta_dir / 'profile.json'
+        profile_path.write_text(json.dumps(cli.profile), encoding='utf-8')
+        exports_path = meta_dir / 'exports.tsv'
+        exports_path.write_text('\n'.join(export_rows) + '\n', encoding='utf-8')
+        _run_packager(
+            'ui-finish', library, OUTPUT.resolve(), compiler, profile_path, tsv_path, exports_path,
+        )
     return OUTPUT
 
 
@@ -159,12 +157,5 @@ if __name__ == '__main__':
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Omega UI preparation failed: {error}\n')
     if arguments.cargo:
-        receipt = json.loads((directory / 'receipt.json').read_text())
-        library = Path(receipt['library'])
-        paths = [Path(receipt['compiler']), library / 'src', library / 'platform/native',
-                 library / 'tests/native_component']
-        paths += [Path(__file__).parent / name.removeprefix('adapter/') if name.startswith('adapter/') else library / name
-                  for name in receipt['inputs'] if name != 'compiler']
-        for path in paths:
-            print(f'cargo:rerun-if-changed={path}')
+        print(_run_packager('ui-cargo', directory.resolve(), Path(__file__).resolve().parent), end='', flush=True)
     print(directory, flush=True)

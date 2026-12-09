@@ -92,6 +92,53 @@ class FingerprintTests(unittest.TestCase):
             compiler.write_bytes(b'compiler two')
             self.assertNotEqual(fingerprint(root, compiler), second)
 
+    def test_ui_finish_cache_hit_miss_and_cargo_emission(self):
+        import json
+        import build as ui_build
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            lib = root / 'lib with spaces'
+            out = root / 'out with spaces'
+            adapter = root / 'adapter_dir'
+            out.mkdir()
+            (out / 'layout.bin').write_bytes(b'\x90\xc3')
+            (out / 'frame.bin').write_bytes(b'\x90\x90\xc3')
+            l_so = root / 'liblayout.so'
+            l_desc = root / 'layout.tsv'
+            f_so = root / 'libframe.so'
+            f_desc = root / 'frame.tsv'
+            for p, data in ((l_so, b'LSO'), (l_desc, b'LDESC'), (f_so, b'FSO'), (f_desc, b'FDESC')):
+                p.write_bytes(data)
+            inputs_tsv = root / 'inputs.tsv'
+            inputs_tsv.write_text('compiler\tabc\nsrc/main.omg\t111\nadapter/build.py\t222\n', encoding='utf-8')
+            profile_json = root / 'profile.json'
+            profile_json.write_text('{"version": "current"}', encoding='utf-8')
+            exports_tsv = root / 'exports.tsv'
+            exports_tsv.write_text(
+                f'layout\tlay_sym\t16\t{l_so}\t{l_desc}\nframe\tfrm_sym\t32\t{f_so}\t{f_desc}\n',
+                encoding='utf-8',
+            )
+            ui_build._run_packager(
+                'ui-finish', lib, out, root / 'omega', profile_json, inputs_tsv, exports_tsv
+            )
+            receipt = json.loads((out / 'receipt.json').read_text(encoding='utf-8'))
+            self.assertEqual(receipt['library'], str(lib))
+            self.assertEqual(receipt['exports']['layout']['entry'], 16)
+            self.assertEqual(receipt['exports']['frame']['bytes'], 3)
+            self.assertIn('.incbin "', (out / 'component.S').read_text(encoding='utf-8'))
+            self.assertIn('FRAME_ENTRY: usize = 32;', (out / 'component.rs').read_text(encoding='utf-8'))
+            # Intact cache hit succeeds
+            ui_build._run_packager('ui-check-cache', lib, out, inputs_tsv)
+            # Cargo lines match receipt inputs
+            cargo_lines = ui_build._run_packager('ui-cargo', out, adapter).splitlines()
+            self.assertIn(f'cargo:rerun-if-changed={root / "omega"}', cargo_lines)
+            self.assertIn(f'cargo:rerun-if-changed={lib / "src/main.omg"}', cargo_lines)
+            self.assertIn(f'cargo:rerun-if-changed={adapter / "build.py"}', cargo_lines)
+            # Corrupting an output invalidates cache
+            (out / 'frame.bin').write_bytes(b'\xcc')
+            with self.assertRaises(ValueError):
+                ui_build._run_packager('ui-check-cache', lib, out, inputs_tsv)
+
 
 if __name__ == '__main__':
     unittest.main()
