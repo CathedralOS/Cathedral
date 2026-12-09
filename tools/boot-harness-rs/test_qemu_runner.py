@@ -2191,6 +2191,158 @@ class QemuRunnerTests(unittest.TestCase):
             )
             self.assertNotEqual(r_lfb.returncode, 0)
 
+    def test_run_provider_startup_and_settings_end_to_end(self) -> None:
+        """Pure-Omega --run-provider-startup-test and --run-settings-test drive QMP, rect digests, and serial checks."""
+        import textwrap
+        import omega_tool
+
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+
+        mock_ps = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            port = int(args[args.index("-qmp") + 1].split(":")[2].split(",")[0])
+            font = pathlib.Path(args[args.index("--font-hex") + 1]).read_text(encoding="utf-8").splitlines()
+            bad_retired = "--bad-retired" in args
+            sp = pathlib.Path("serial.log")
+            ret_row = "1 1 6 1 3" if bad_retired else "1 1 5 1 3"
+            sp.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral desktop: interactive startup ready\\n"
+                "storage startup attempt\\n"
+                "Cathedral user panic: storage/main.omg:10\\n"
+                "deliberate storage startup failure\\n"
+                f"storage-control-retired {ret_row}\\n"
+                "storage-startup-failed 1\\n",
+                encoding="utf-8",
+            )
+            def draw_text(buf, lx, ly, txt):
+                for i, ch in enumerate(txt):
+                    for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                        for c in range(5):
+                            if bits & (1 << (4 - c)):
+                                for dy in range(2):
+                                    for dx in range(2):
+                                        o = ((ly + r * 2 + dy) * 1024 + (lx + i * 12 + c * 2 + dx)) * 3
+                                        buf[o:o + 3] = bytes.fromhex("ffffff")
+            def render(p):
+                buf = bytearray(bytes.fromhex("101827") * (1024 * 768))
+                draw_text(buf, 398, 344, "SIGN-IN UNAVAILABLE")
+                draw_text(buf, 458, 405, "TRY AGAIN")
+                pathlib.Path(p).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                f = s.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    m = json.loads(raw.decode()); c = m.get("execute")
+                    if c == "screendump": render(m["arguments"]["filename"])
+                    elif c == "input-send-event":
+                        for e in m["arguments"]["events"]:
+                            if e["type"] == "btn" and e["data"]["down"]:
+                                with sp.open("a") as sf:
+                                    sf.write(
+                                        "sign-in retry requested\\n"
+                                        "storage startup attempt\\n"
+                                        "Cathedral user panic: storage/main.omg:10\\n"
+                                        "deliberate storage startup failure\\n"
+                                        f"storage-control-retired {ret_row}\\n"
+                                        "storage-startup-failed 1\\n"
+                                    )
+                    f.write(b'{"return": {}}\\n')
+                    if c == "quit": break
+        """)
+
+        mock_set = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            port = int(args[args.index("-qmp") + 1].split(":")[2].split(",")[0])
+            font = pathlib.Path(args[args.index("--font-hex") + 1]).read_text(encoding="utf-8").splitlines()
+            sp = pathlib.Path("serial.log")
+            sp.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral desktop: ready; choose a user\\n",
+                encoding="utf-8",
+            )
+            state = "picker"  # picker -> launcher -> colors -> settings -> apps
+            cx, cy = 0, 0
+            def draw_text(buf, lx, ly, txt):
+                for i, ch in enumerate(txt):
+                    for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                        for c in range(5):
+                            if bits & (1 << (4 - c)):
+                                for dy in range(2):
+                                    for dx in range(2):
+                                        o = ((ly + r * 2 + dy) * 1024 + (lx + i * 12 + c * 2 + dx)) * 3
+                                        buf[o:o + 3] = bytes.fromhex("ffffff")
+            def render(p):
+                buf = bytearray(bytes.fromhex("101827") * (1024 * 768))
+                def put(x, y, h):
+                    o = (y * 1024 + x) * 3; buf[o:o + 3] = bytes.fromhex(h)
+                if state in ("launcher", "colors", "apps"):
+                    put(48, 688, "d6e5ef")
+                if state in ("colors", "settings", "apps"):
+                    put(29, 34, "315ca8")
+                if state == "settings":
+                    draw_text(buf, 260, 658, "BAR HEIGHT")
+                    draw_text(buf, 324, 678, "96")
+                    draw_text(buf, 500, 678, "24")
+                pathlib.Path(p).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                f = s.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    m = json.loads(raw.decode()); c = m.get("execute")
+                    if c == "screendump": render(m["arguments"]["filename"])
+                    elif c == "input-send-event":
+                        for e in m["arguments"]["events"]:
+                            t, d = e["type"], e["data"]
+                            if t == "abs":
+                                if d["axis"] == "x": cx = round(d["value"] * 1023 / 32767)
+                                else: cy = round(d["value"] * 767 / 32767)
+                            elif t == "btn" and d["down"]:
+                                if state == "picker": state = "launcher"
+                                elif state == "launcher": state = "colors"
+                                elif state == "colors": state = "settings"
+                                elif state == "settings": state = "apps"
+                    f.write(b'{"return": {}}\\n')
+                    if c == "quit": break
+        """)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sc_ps = root / "mock_ps.py"; sc_ps.write_text(mock_ps, encoding="utf-8")
+            sc_set = root / "mock_set.py"; sc_set.write_text(mock_set, encoding="utf-8")
+
+            # provider-startup repeat-crash positive + bad storage-control-retired negative
+            o_ps = root / "ps_ok"; o_ps.mkdir()
+            r_ps = subprocess.run(
+                [str(tool), "--run-provider-startup-test", str(o_ps), "15000", f"repeat-crash|{font_hex}", "--",
+                 sys.executable, str(sc_ps), "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_ps.returncode, 0, r_ps.stdout + r_ps.stderr)
+            self.assertIn("PASS: repeat-crash,", r_ps.stdout)
+
+            o_psb = root / "ps_bad"; o_psb.mkdir()
+            r_psb = subprocess.run(
+                [str(tool), "--run-provider-startup-test", str(o_psb), "15000", f"repeat-crash|{font_hex}", "--",
+                 sys.executable, str(sc_ps), "--font-hex", str(font_hex), "--bad-retired"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_psb.returncode, 0)
+
+            # settings boot 2 (persisted 24/96 layout verification)
+            o_s2 = root / "set_b2"; o_s2.mkdir()
+            r_s2 = subprocess.run(
+                [str(tool), "--run-settings-test", str(o_s2), "15000", f"2,0,0|{font_hex}", "--",
+                 sys.executable, str(sc_set), "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_s2.returncode, 0, r_s2.stdout + r_s2.stderr)
+            self.assertEqual((o_s2 / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
 
 if __name__ == "__main__":
     unittest.main()
