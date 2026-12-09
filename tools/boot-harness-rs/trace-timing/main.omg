@@ -20,82 +20,45 @@ data ArgList {
     count: u64;
 }
 
-machine tokenize_args(raw: @[u8], n: u64, out: @mutable ArgList)
-requires n <= raw.length
-reaches none
+machine read_args(out: @mutable ArgList)
+reaches |proc_auth|::ProcessArguments
 terminates? {
     out.count = 0;
-    walk(raw, n, 0, out)
-    machine walk(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
-    requires i <= n && n <= raw.length
-    terminates? {
-        transition i < n {
-            true -> skip(raw, n, i, out),
-            false -> {}
-        }
-    }
-    machine skip(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
-    requires i < n && n <= raw.length
-    terminates? {
-        let ch: u8 = raw[i];
-        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
-            true -> walk(raw, n, i + 1, out),
-            false -> start(raw, n, i, out)
-        }
-    }
-    machine start(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
-    requires i < n && n <= raw.length
-    terminates? {
-        let e: u64 = scan(raw, n, i);
-        let idx: u64 = out.count;
+    walk(0, out);
+
+    machine walk(idx: u64, out: @mutable ArgList)
+    requires idx <= 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
         transition idx < 8 {
-            true -> store(raw, n, i, e, idx, out),
+            true -> step(idx, out),
             false -> {}
         }
     }
-    machine scan(raw: @[u8], n: u64, i: u64) -> u64
-    requires i <= n && n <= raw.length
-    ensures result >= i && result <= n
-    terminates? {
-        transition i < n {
-            true -> chk(raw, n, i),
-            false -> i
+
+    machine step(idx: u64, out: @mutable ArgList)
+    requires idx < 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
+        let rc: u64 = read_one(idx, out);
+        transition rc == 1 {
+            true -> walk(idx + 1, out),
+            false -> {}
         }
     }
-    machine chk(raw: @[u8], n: u64, i: u64) -> u64
-    requires i < n && n <= raw.length
-    ensures result >= i && result <= n
-    terminates? {
-        let ch: u8 = raw[i];
-        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
-            true -> i,
-            false -> scan(raw, n, i + 1)
+
+    machine read_one(idx: u64, out: @mutable ArgList) -> u64
+    requires idx < 8
+    reaches |proc_auth|::ProcessArguments {
+        let rd: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.items[idx].bytes[..]);
+        transition rd {
+            |args_svc|::ArgumentRead::Ok { length } -> {
+                out.items[idx].len = |tio|::clamp_u64(length, 256);
+                out.count = idx + 1;
+                1
+            },
+            _ -> 0
         }
-    }
-    machine store(raw: @[u8], n: u64, s: u64, e: u64, idx: u64, out: @mutable ArgList)
-    requires s <= e && e <= n && n <= raw.length && idx < 8
-    terminates? {
-        mutable tok: Token;
-        tok.len = copy_tok(raw, s, e, 0, @mutable tok);
-        out.items[idx] = tok;
-        out.count = idx + 1;
-        walk(raw, n, e, out)
-    }
-    machine copy_tok(raw: @[u8], pos: u64, e: u64, k: u64, tok: @mutable Token) -> u64
-    requires pos <= e && e <= raw.length && k <= 256
-    ensures result <= 256
-    terminates? {
-        transition pos < e && k < 256 {
-            true -> put(raw, pos, e, k, tok),
-            false -> k
-        }
-    }
-    machine put(raw: @[u8], pos: u64, e: u64, k: u64, tok: @mutable Token) -> u64
-    requires pos < e && e <= raw.length && k < 256
-    ensures result <= 256
-    terminates? {
-        tok.bytes[k] = raw[pos];
-        copy_tok(raw, pos + 1, e, k + 1, tok)
     }
 }
 
@@ -182,10 +145,8 @@ reaches |proc_auth|::ProcessArguments
     + |fs_auth|::FilesystemMetadataMutation
     + |fs_auth|::FilesystemNamespaceMutation
 terminates? {
-    mutable raw: [u8; 4096];
-    let n: u64 = |tio|::clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
     mutable alist: ArgList;
-    tokenize_args(@raw[..], n, @mutable alist);
+    read_args(@mutable alist);
     let code: i32 = blocks? dispatch(@alist);
     |proc_exit|::ProcessExit::exit_process(code);
 
