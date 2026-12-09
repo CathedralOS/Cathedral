@@ -1056,6 +1056,423 @@ class QemuRunnerTests(unittest.TestCase):
             )
             self.assertNotEqual(res_m2b.returncode, 0)
 
+    def test_run_pointer_and_session_suites_end_to_end(self) -> None:
+        """Pure-Omega --run-pointer-test and --run-session-test drive QMP, PS/2 input, scanout, latency.json, and serial end-to-end."""
+        import json
+        import textwrap
+        import omega_tool
+
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+
+        # 1. Mock QEMU for --run-pointer-test
+        mock_ptr = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            qmp_spec = args[args.index("-qmp") + 1]
+            port = int(qmp_spec.split(":")[2].split(",")[0])
+            ppm_src = pathlib.Path(args[args.index("--ppm-src") + 1])
+            bad_probe = "--bad-probe" in args
+            serial_path = pathlib.Path("serial.log")
+
+            def append(line: str) -> None:
+                with serial_path.open("a", encoding="utf-8") as sf:
+                    sf.write(line + "\\n")
+
+            init_lines = ["Cathedral kernel: starting supplied initial program"]
+            if not bad_probe:
+                init_lines.append("hardware spoof wrong owner unearned capture bounds and stale lease passed")
+            init_lines.append("Cathedral pointer: ready")
+            serial_path.write_text("\\n".join(init_lines) + "\\n", encoding="utf-8")
+
+            x, y = 40, 40
+            buttons = 0
+            capture_app = 0
+            flooding = False
+
+            def write_flood_ppm(path_str: str) -> None:
+                raw = bytearray(ppm_src.read_bytes())
+                off = 16 + (y * 1024 + x) * 3
+                raw[off:off + 3] = b"\\xff\\xff\\xff"
+                pathlib.Path(path_str).write_bytes(bytes(raw))
+
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                f = sock.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    msg = json.loads(raw.decode("utf-8"))
+                    cmd = msg.get("execute")
+                    if cmd == "screendump":
+                        if flooding:
+                            write_flood_ppm(msg["arguments"]["filename"])
+                        else:
+                            pathlib.Path(msg["arguments"]["filename"]).write_bytes(ppm_src.read_bytes())
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "input-send-event":
+                        for ev in msg["arguments"]["events"]:
+                            t, d = ev["type"], ev["data"]
+                            if t == "rel":
+                                if d["axis"] == "x":
+                                    x += d["value"]
+                                else:
+                                    y += d["value"]
+                            elif t == "btn":
+                                name, down = d["button"], d["down"]
+                                if name == "left":
+                                    buttons = (buttons | 1) if down else (buttons & ~1)
+                                    if down and x == 120 and y == 200:
+                                        capture_app = 1
+                                        append("app=1 id=0 kind=2 x=40 y=40 buttons=1")
+                                    elif down and x == 280 and y == 200:
+                                        capture_app = 2
+                                        append("app=2 id=0 kind=2 x=40 y=40 buttons=1")
+                                    elif not down and x == 280 and y == 200 and capture_app == 2:
+                                        capture_app = 0
+                                        append("app=2 id=0 kind=2 x=40 y=40 buttons=0")
+                                    elif down and x == 281 and y == 200:
+                                        append("app=2 id=0 kind=2 x=41 y=40 buttons=1")
+                                    elif not down and x == 281 and y == 200:
+                                        append("app=2 id=0 kind=2 x=41 y=40 buttons=0")
+                                        append("app=2 id=1 kind=1 x=81 y=80 buttons=0")
+                                    elif not down:
+                                        capture_app = 0
+                                elif name == "right":
+                                    if down and capture_app == 1:
+                                        capture_app = 0
+                                        append("Cathedral pointer: app 1 recovered")
+                                    elif down and x == 280 and y == 200:
+                                        append("app=2 id=1 kind=2 x=80 y=80 buttons=1")
+                                    elif not down and x == 280 and y == 200:
+                                        append("app=2 id=1 kind=2 x=80 y=80 buttons=0")
+                                elif name == "middle":
+                                    if down:
+                                        flooding = True
+                                        append("Cathedral pointer: app 1 flooding")
+                                    else:
+                                        flooding = False
+                                        append("Cathedral pointer: app 1 recovered")
+                            elif t == "key" and d["down"]:
+                                k = d["key"]["data"]
+                                if k == "esc":
+                                    capture_app = 0
+                                    append("app=1 id=0 kind=3 x=0 y=0 buttons=0")
+                                elif k == "f5":
+                                    capture_app = 0
+                                    append("app=1 id=0 kind=3 x=0 y=0 buttons=0")
+                                    append("Cathedral pointer: source recovered")
+                        if x == 120 and y == 200 and buttons == 0:
+                            append("app=1 id=0 kind=1 x=40 y=40 buttons=0")
+                        if x == 400 and y == 220 and capture_app == 1:
+                            append("app=1 id=0 kind=1 x=255 y=60 buttons=1")
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "quit":
+                        f.write(b'{"return": {}}\\n')
+                        break
+                    else:
+                        f.write(b'{"return": {}}\\n')
+        """)
+
+        # 2. Mock QEMU for --run-session-test
+        mock_sess = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            qmp_spec = args[args.index("-qmp") + 1]
+            port = int(qmp_spec.split(":")[2].split(",")[0])
+            font_hex = pathlib.Path(args[args.index("--font-hex") + 1])
+            font = font_hex.read_text(encoding="utf-8").splitlines()
+            serial_path = pathlib.Path("serial.log")
+
+            def append(line: str) -> None:
+                with serial_path.open("a", encoding="utf-8") as sf:
+                    sf.write(line + "\\n")
+
+            serial_path.write_text(
+                "\\n".join([
+                    "Cathedral kernel: starting supplied initial program",
+                    "interactive startup; destructive probes disabled",
+                    "Cathedral session: ready",
+                ]) + "\\n",
+                encoding="utf-8",
+            )
+
+            x, y = 40, 40
+            values = [0, 0, 0]
+            sels = [0, 0, 0]
+            marker = None
+            synth = (424, 184)
+            status = "READY"
+            focus = "NONE"
+            dragging = False
+            left_suppressed = False
+            left_held = False
+            f7_count = 0
+
+            def render_ppm(path_str: str) -> None:
+                w, h = 1024, 768
+                expected = bytearray(bytes.fromhex("101827") * (w * h))
+                def put(px, py, color):
+                    if 0 <= px < w and 0 <= py < h:
+                        o = (py * w + px) * 3
+                        expected[o:o + 3] = bytes.fromhex(color)
+                def root_label(lx, ly, text):
+                    for i, ch in enumerate(text):
+                        for row, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                            for col in range(5):
+                                if bits & (1 << (4 - col)):
+                                    for dy in range(2):
+                                        for dx in range(2):
+                                            put(lx + i * 12 + col * 2 + dx, ly + row * 2 + dy, "c5d3e8")
+                for lx, ly, txt in (
+                    (80, 40, "CATHEDRAL LAB"), (80, 76, "CLICK A BUTTON"), (400, 76, "ARROWS / ENTER"),
+                    (700, 160, "APP ONE"), (700, 190, "INDEPENDENT APP"), (700, 240, "HOST AND CHILD"),
+                    (700, 270, "SEPARATE APPS"), (700, 300, "CHILD: ENTER"),
+                    (80, 480, "F4 RESET DISPLAY"), (80, 510, "F5 RESET INPUT"), (80, 540, "F6 RESET HOST"),
+                    (80, 570, "F7 SYNTH CLICK"), (400, 480, "ESC CANCEL INPUT"), (400, 510, "DRAG IN THE BOX"),
+                    (400, 540, "WHITE: MOUSE"), (400, 570, "GOLD: SYNTHETIC"),
+                    (80, 420, status), (400, 420, "KEYS: " + focus),
+                ):
+                    root_label(lx, ly, txt)
+                for idx, (ox, oy, rw, rh, col, title) in enumerate((
+                    (80, 160, 256, 200, "713b48", "APP ONE"),
+                    (400, 160, 256, 200, "214b49", "HOST"),
+                    (500, 240, 156, 120, "2a4066", "CHILD"),
+                )):
+                    def rect(rx, ry, rrw, rrh, c):
+                        for py in range(ry, min(ry + rrh, rh)):
+                            for px in range(rx, min(rx + rrw, rw)):
+                                put(ox + px, oy + py, c)
+                    def label(lx, ly, text, scale=2):
+                        for i, ch in enumerate(text):
+                            for row, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                                for col_i in range(5):
+                                    if bits & (1 << (4 - col_i)):
+                                        rect(lx + (i * 6 + col_i) * scale, ly + row * scale, scale, scale, "ffffff")
+                    rect(0, 0, 256, 200, col)
+                    label(16, 12, title)
+                    rect(16, 32, 64, 24, "37618c" if sels[idx] == 0 else "101827")
+                    label(24, 40, "ADD")
+                    rect(96, 32, 64, 24, "37618c" if sels[idx] == 1 else "101827")
+                    label(98, 40, "CLEAR")
+                    label(16, 68, f"N {values[idx]:03}")
+                    rect(16, 96, 224, 92, "17293b")
+                    label(24, 104, "DRAG", 1)
+                    if idx == 0 and marker is not None:
+                        rect(marker[0], marker[1], 12, 12, "101827")
+                for tag, pos, color in (("1", (x, y), "ffffff"), ("2", synth, "ffd166")):
+                    def cpx(dx, dy):
+                        cx, cy = pos[0] + dx, pos[1] + dy
+                        if tag == "2" and (not (400 <= cx < 656 and 160 <= cy < 360) or (500 <= cx < 656 and 240 <= cy < 360)):
+                            return
+                        put(cx, cy, color)
+                    for row in range(8):
+                        for col_i in range(row // 2 + 1):
+                            cpx(col_i, row)
+                    for row, bits in enumerate(bytes.fromhex(font[ord(tag) - 32])):
+                        for col_i in range(5):
+                            if bits & (1 << (4 - col_i)):
+                                cpx(col_i, row + 10)
+                pathlib.Path(path_str).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(expected))
+
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                f = sock.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    msg = json.loads(raw.decode("utf-8"))
+                    cmd = msg.get("execute")
+                    if cmd == "screendump":
+                        render_ppm(msg["arguments"]["filename"])
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "input-send-event":
+                        for ev in msg["arguments"]["events"]:
+                            t, d = ev["type"], ev["data"]
+                            if t == "rel":
+                                if d["axis"] == "x":
+                                    x += d["value"]
+                                else:
+                                    y += d["value"]
+                                if dragging:
+                                    mx = max(16, min(244, x - 80))
+                                    my = max(96, min(176, y - 160))
+                                    marker = (mx, my)
+                            elif t == "btn" and d["button"] == "left":
+                                down = d["down"]
+                                if down:
+                                    if (x, y) == (120, 200):
+                                        focus = "APP ONE"
+                                        values[0] += 1
+                                        append(f"app=1 pointer a=0 b=1 value={values[0]}")
+                                    elif (x, y) == (540, 280):
+                                        focus = "CHILD"
+                                        values[2] += 1
+                                        append(f"app=3 pointer a=0 b=1 value={values[2]}")
+                                    elif (x, y) == (120, 280):
+                                        focus = "APP ONE"
+                                        dragging = True
+                                        marker = (40, 120)
+                                        append(f"app=1 pointer a=0 b=1 value={values[0]}")
+                                else:
+                                    if dragging:
+                                        dragging = False
+                                        append(f"app=1 pointer a=0 b=0 value={values[0]}")
+                                    elif (x, y) == (120, 200):
+                                        append(f"app=1 pointer a=0 b=0 value={values[0]}")
+                                    elif (x, y) == (540, 280):
+                                        append(f"app=3 pointer a=0 b=0 value={values[2]}")
+                            elif t == "key":
+                                k, down = d["key"]["data"], d["down"]
+                                if k == "f4" and down:
+                                    x, y = 40, 40
+                                    dragging = False
+                                    focus = "NONE"
+                                    status = "DISPLAY RESTORED"
+                                    if left_held:
+                                        left_suppressed = True
+                                    append("compositor restored; three app identities and values preserved; capture and focus cleared")
+                                elif k == "f6" and down:
+                                    values[1] = 0
+                                    status = "HOST RESTORED"
+                                    append("host loss hid child and revoked descendant input")
+                                    append("host replaced; child process and value preserved")
+                                elif k == "f5" and down:
+                                    append("input source restored")
+                                elif k == "f7" and down:
+                                    f7_count += 1
+                                    values[1] += 1
+                                    if f7_count >= 2:
+                                        synth = (440, 200)
+                                    status = "SYNTHETIC CLICK"
+                                    append("synthetic click preserved keyboard focus")
+                                    append(f"app=2 pointer a=1 b=1 value={values[1]}")
+                                elif k == "left":
+                                    if down:
+                                        left_held = True
+                                        if not left_suppressed and focus == "APP ONE":
+                                            sels[0] = 0
+                                            append(f"app=1 key a=3 b=1 value={values[0]} selected={sels[0]}")
+                                    else:
+                                        left_held = False
+                                        if left_suppressed:
+                                            left_suppressed = False
+                                        elif focus == "APP ONE":
+                                            append("app=1 key a=3 b=0")
+                                elif k == "right":
+                                    if focus == "APP ONE":
+                                        if down:
+                                            sels[0] = 1
+                                            append(f"app=1 key a=4 b=1 value={values[0]} selected={sels[0]}")
+                                        else:
+                                            append("app=1 key a=4 b=0")
+                                elif k == "ret":
+                                    if focus == "APP ONE":
+                                        if down:
+                                            values[0] = 0 if sels[0] == 1 else values[0] + 1
+                                            append(f"app=1 key a=5 b=1 value={values[0]} selected={sels[0]}")
+                                        else:
+                                            append("app=1 key a=5 b=0")
+                                    elif focus == "CHILD":
+                                        if down:
+                                            values[2] += 1
+                                            append(f"app=3 key a=5 b=1 value={values[2]} selected=0")
+                                        else:
+                                            append("app=3 key a=5 b=0")
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "quit":
+                        f.write(b'{"return": {}}\\n')
+                        break
+                    else:
+                        f.write(b'{"return": {}}\\n')
+        """)
+
+        # Build exact pointer scene PPM once
+        font = font_hex.read_text(encoding="utf-8").splitlines()
+        w, h = 1024, 768
+        ptr_buf = bytearray(bytes.fromhex("101827") * (w * h))
+
+        def pfill(x0: int, y0: int, rw: int, rh: int, hex_rgb: str) -> None:
+            rgb = bytes.fromhex(hex_rgb)
+            row_b = rgb * rw
+            for py in range(y0, y0 + rh):
+                o = (py * w + x0) * 3
+                ptr_buf[o:o + rw * 3] = row_b
+
+        for ox, col, title in ((80, "e96f6f", "APP ONE"), (240, "79c99e", "APP TWO")):
+            pfill(ox, 160, 256, 200, col)
+            pfill(ox + 48, 216, 64, 56, "779bea")
+            pfill(ox + 56, 224, 16, 16, "59d9cc")
+            for idx, ch in enumerate(title):
+                for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                    for c in range(5):
+                        if bits & (1 << (4 - c)):
+                            pfill(ox + 16 + idx * 6 + c, 172 + r, 1, 1, "ffffff")
+        pfill(281, 200, 12, 12, "101827")
+        for tag, (cx, cy), col in (("1", (281, 200), "ffffff"), ("2", (321, 240), "ffd166")):
+            for r in range(8):
+                for c in range(r // 2 + 1):
+                    pfill(cx + c, cy + r, 1, 1, col)
+            for r, bits in enumerate(bytes.fromhex(font[ord(tag) - 32])):
+                for c in range(5):
+                    if bits & (1 << (4 - c)):
+                        pfill(cx + c, cy + 10 + r, 1, 1, col)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            ptr_ppm = root / "ptr_ref.ppm"
+            ptr_ppm.write_bytes(b"P6\n1024 768\n255\n" + bytes(ptr_buf))
+            ptr_script = root / "mock_ptr.py"
+            ptr_script.write_text(mock_ptr, encoding="utf-8")
+            sess_script = root / "mock_sess.py"
+            sess_script.write_text(mock_sess, encoding="utf-8")
+
+            # Pointer positive
+            out_p = root / "out_ptr"
+            out_p.mkdir()
+            res_p = subprocess.run(
+                [str(tool), "--run-pointer-test", str(out_p), "10000", str(font_hex), "--",
+                 sys.executable, str(ptr_script), "--ppm-src", str(ptr_ppm)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(res_p.returncode, 0, res_p.stdout + res_p.stderr)
+            self.assertIn("PASS: PS/2 motion/buttons, overlap, capture, Escape", res_p.stdout)
+            self.assertEqual((out_p / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            # Pointer negative (missing authority probe marker)
+            out_pb = root / "out_ptr_bad"
+            out_pb.mkdir()
+            res_pb = subprocess.run(
+                [str(tool), "--run-pointer-test", str(out_pb), "10000", str(font_hex), "--",
+                 sys.executable, str(ptr_script), "--ppm-src", str(ptr_ppm), "--bad-probe"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_pb.returncode, 0)
+
+            # Session positive (including 120-step drag + latency.json + PNG)
+            out_s = root / "out_sess"
+            out_s.mkdir()
+            res_s = subprocess.run(
+                [str(tool), "--run-session-test", "0", str(out_s), "15000", str(font_hex), "--",
+                 sys.executable, str(sess_script), "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(res_s.returncode, 0, res_s.stdout + res_s.stderr)
+            self.assertIn("Sustained drag: 120 reports, no lost motion", res_s.stdout)
+            self.assertIn("PASS: explicit hit regions, focus attenuation, sustained dragging", res_s.stdout)
+            self.assertEqual((out_s / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+            lat = json.loads((out_s / "latency.json").read_text(encoding="utf-8"))
+            self.assertEqual(lat["reports"], 120)
+            self.assertGreaterEqual(lat["send_seconds"], 0.0)
+            self.assertGreaterEqual(lat["final_cursor_visible_after_seconds"], 0.0)
+
+            # Session negative (pressure=1 requested without pressure active marker)
+            out_sb = root / "out_sess_bad"
+            out_sb.mkdir()
+            res_sb = subprocess.run(
+                [str(tool), "--run-session-test", "1", str(out_sb), "10000", str(font_hex), "--",
+                 sys.executable, str(sess_script), "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_sb.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
