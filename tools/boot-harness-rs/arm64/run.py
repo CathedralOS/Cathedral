@@ -9,32 +9,22 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import elf_trim
+import omega_tool
 
 
 def check_elf_limits(source):
     target = Path(source).resolve()
-    env = os.environ.copy()
-    if 'OMEGA_LIBRARY_ROOT' not in env:
-        repo = Path(os.environ.get('OMEGA_REPO', ROOT.parent / 'Omega'))
-        lib_root = repo / 'source/library'
-        if lib_root.is_dir():
-            env['OMEGA_LIBRARY_ROOT'] = str(lib_root.resolve())
+    binary = omega_tool.ensure_native_tool('elf-limits')
     result = subprocess.run(
         [
-            elf_trim._find_compiler(), 'run', '--psi-work-budget', '100000000',
-            '--run-directories-readonly', f'{ROOT}::/',
-            '--run-directories-readonly', f'{target.parent}::/elf',
-            str(ROOT / 'tools/boot-harness-rs/elf-limits/build.omg'), '--',
-            '--geometry', '/source/kernel/core/user_tasks/elf.omg',
-            f'/elf/{target.name}',
+            str(binary),
+            '--geometry', str(ROOT / 'source/kernel/core/user_tasks/elf.omg'),
+            str(target),
         ],
-        cwd=ROOT, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        cwd=ROOT, stdin=subprocess.DEVNULL, capture_output=True, text=True,
     )
     if result.stdout:
-        for line in result.stdout.splitlines():
-            if line != 'Psi exit 0':
-                print(line, flush=True)
+        print(result.stdout, end='', flush=True)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
         raise ValueError(detail or f'{target}: elf-limits check failed')

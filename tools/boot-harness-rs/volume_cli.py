@@ -121,6 +121,10 @@ def format_cow(destination, volume_bytes, volume_id_hex='1'):
     return run('format-cow', destination, volume_bytes, volume_id_hex)
 
 
+def format_guarded(destination, volume_bytes, volume_id_hex='1'):
+    return run('format-guarded', destination, volume_bytes, volume_id_hex)
+
+
 def inspect(image, offset, volume_bytes):
     return run('inspect', image, offset, volume_bytes)
 

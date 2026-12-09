@@ -74,6 +74,11 @@ class DevelopmentOracleTests(unittest.TestCase):
             reference.write_bytes(bitmap(bytes([1, 2, 3, 0, 4, 9, 6, 0])))
             with self.assertRaisesRegex(ValueError, "repaint mismatch"):
                 verify_bitmap_pair(direct, reference, (2, 1))
+            spaced = Path(temporary) / "dir with spaces"
+            spaced.mkdir()
+            other = spaced / "same pixels.bmp"
+            other.write_bytes(direct.read_bytes())
+            verify_bitmap_pair(direct, other, (2, 1))
 
     def test_overlay_preserves_pixels_outside_its_bounds(self):
         with tempfile.TemporaryDirectory() as temporary:

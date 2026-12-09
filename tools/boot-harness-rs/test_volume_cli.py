@@ -116,6 +116,33 @@ class VolumeCliTests(unittest.TestCase):
                 volume_cli.format_cow(root / 'unaligned.raw', 4 * 1024 * 1024 + 1, '1')
             with self.assertRaises(RuntimeError):
                 volume_cli.format_cow(root / 'too-small.raw', 4096, '1')
+            with self.assertRaises(RuntimeError):
+                volume_cli.format_guarded(root / 'zero-id-g.raw', 4 * 1024 * 1024, '0')
+            with self.assertRaises(RuntimeError):
+                volume_cli.format_guarded(root / 'too-small-g.raw', 4096, '1')
+
+    def test_format_guarded_writes_guards_and_refuses_overwrite(self):
+        volume_bytes = 4 * 1024 * 1024
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            disk = root / 'guarded.raw'
+            out = volume_cli.format_guarded(disk, volume_bytes, '0123456789abcdef0123456789abcdef')
+            self.assertIn(f'FORMATTED guarded CoW volume; bytes={volume_bytes}', out)
+            data = disk.read_bytes()
+            self.assertEqual(len(data), 4096 + volume_bytes + 4096)
+            self.assertEqual(data[:4096], b'\x5a' * 4096)
+            self.assertEqual(data[-4096:], b'\xa5' * 4096)
+            inspected = volume_cli.inspect(disk, 4096, volume_bytes)
+            self.assertIn(
+                f'VOLUME ready=true generation=1 capacity={volume_bytes - 8192} '
+                f'logical_length={volume_bytes - 8192} id=0123456789abcdef0123456789abcdef',
+                inspected,
+            )
+            self.assertEqual(volume_cli.open_volume(disk, 4096, volume_bytes), inspected)
+            # Refuses to overwrite an existing guarded disk image.
+            with self.assertRaises(RuntimeError):
+                volume_cli.format_guarded(disk, volume_bytes, '1')
+            self.assertEqual(disk.read_bytes(), data)
 
     def test_compact_and_grow_preserve_guards_and_backup_safety(self):
         size4 = 4 * 1024 * 1024

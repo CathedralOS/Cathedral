@@ -28,50 +28,18 @@ def run(command, **options):
     return subprocess.run(command, check=True, **options)
 
 
-_VERIFY_BMP_BUILD = Path(__file__).resolve().parent / "verify-bmp" / "build.omg"
+_VERIFY_BMP_DIR = Path(__file__).resolve().parent / "verify-bmp"
+_BOOT_HARNESS_RS = str(ROOT / "tools" / "boot-harness-rs")
+if _BOOT_HARNESS_RS not in sys.path:
+    sys.path.append(_BOOT_HARNESS_RS)
+import omega_tool  # noqa: E402
 
 
-def _find_omega_compiler():
-    for var in ("OMEGA_BIN", "OMEGA_USER_BIN"):
-        raw = os.environ.get(var)
-        if raw and Path(raw).is_file():
-            return str(Path(raw).resolve())
-    installed = shutil.which("omega")
-    if installed:
-        return installed
-    repo = Path(os.environ.get("OMEGA_REPO", ROOT.parent / "Omega"))
-    exe = "omega.exe" if os.name == "nt" else "omega"
-    for candidate in (repo / "target/release" / exe, repo / "target/debug" / exe):
-        if candidate.is_file():
-            return str(candidate.resolve())
-    raise RuntimeError("No Omega compiler found to run tools/omega-ui/verify-bmp; set OMEGA_BIN or OMEGA_REPO.")
-
-
-def _omega_env():
-    env = os.environ.copy()
-    if "OMEGA_LIBRARY_ROOT" not in env:
-        repo = Path(os.environ.get("OMEGA_REPO", ROOT.parent / "Omega"))
-        lib = repo / "source" / "library"
-        if lib.is_dir():
-            env["OMEGA_LIBRARY_ROOT"] = str(lib.resolve())
-    return env
-
-
-def _run_verify_bmp(mount_dir, args):
+def _run_verify_bmp(args):
+    binary = omega_tool.ensure_native_package(_VERIFY_BMP_DIR, "omega-ui-verify-bmp")
     result = subprocess.run(
-        [
-            _find_omega_compiler(),
-            "run",
-            "--psi-work-budget",
-            "100000000",
-            "--run-directories-readonly",
-            f"{Path(mount_dir).resolve()}::/in",
-            str(_VERIFY_BMP_BUILD),
-            "--",
-            *args,
-        ],
+        [str(binary), *(str(a) for a in args)],
         cwd=ROOT,
-        env=_omega_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -79,49 +47,30 @@ def _run_verify_bmp(mount_dir, args):
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
         raise ValueError(detail or f"verify-bmp {args[0]} failed")
-    lines = [line for line in result.stdout.splitlines() if line != "Psi exit 0"]
-    return "\n".join(lines)
+    return result.stdout.strip()
 
 
 def verify_reference_execution(output):
     with tempfile.TemporaryDirectory() as directory:
         log = Path(directory) / "run.log"
         log.write_text(output, encoding="utf-8")
-        _run_verify_bmp(directory, ["ref-exec", "/in/run.log"])
+        _run_verify_bmp(["ref-exec", str(log)])
 
 
 def verify_bitmap_pair(direct, reference, size):
     d = Path(direct).resolve()
     r = Path(reference).resolve()
     w, h = size
-    if d.parent == r.parent:
-        _run_verify_bmp(d.parent, ["pair", f"/in/{d.name}", f"/in/{r.name}", str(int(w)), str(int(h))])
-    else:
-        with tempfile.TemporaryDirectory() as directory:
-            tmp = Path(directory)
-            shutil.copyfile(d, tmp / "direct.bmp")
-            shutil.copyfile(r, tmp / "reference.bmp")
-            _run_verify_bmp(tmp, ["pair", "/in/direct.bmp", "/in/reference.bmp", str(int(w)), str(int(h))])
+    _run_verify_bmp(["pair", str(d), str(r), str(int(w)), str(int(h))])
 
 
 def verify_overlay_background(background, overlay, rectangle):
     bg = Path(background).resolve()
     ov = Path(overlay).resolve()
     left, top, right, bottom = rectangle
-    if bg.parent == ov.parent:
-        out = _run_verify_bmp(
-            bg.parent,
-            ["overlay", f"/in/{bg.name}", f"/in/{ov.name}", str(int(left)), str(int(top)), str(int(right)), str(int(bottom))],
-        )
-    else:
-        with tempfile.TemporaryDirectory() as directory:
-            tmp = Path(directory)
-            shutil.copyfile(bg, tmp / "background.bmp")
-            shutil.copyfile(ov, tmp / "overlay.bmp")
-            out = _run_verify_bmp(
-                tmp,
-                ["overlay", "/in/background.bmp", "/in/overlay.bmp", str(int(left)), str(int(top)), str(int(right)), str(int(bottom))],
-            )
+    out = _run_verify_bmp(
+        ["overlay", str(bg), str(ov), str(int(left)), str(int(top)), str(int(right)), str(int(bottom))]
+    )
     parts = out.strip().split()
     return int(parts[0]), int(parts[1])
 
@@ -151,7 +100,7 @@ def snapshot_pairs():
 
 
 def verify_snapshots(directory):
-    out = _run_verify_bmp(directory, ["snapshots", "/in"])
+    out = _run_verify_bmp(["snapshots", str(Path(directory).resolve())])
     if out:
         print(out, flush=True)
     return len(snapshot_pairs())
