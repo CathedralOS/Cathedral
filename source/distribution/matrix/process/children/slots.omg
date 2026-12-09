@@ -62,13 +62,19 @@ machine departed(context: @mutable |shared_state|::State, slot: u64, now: u64) -
 }
 // Promote a retained pending request into the vacated deferred slot on a
 // pipelined child so its second concurrent request is served rather than
-// mistaken for illegal pipelining by maintain().
+// mistaken for illegal pipelining by maintain(). A request queued in
+// scene_children keeps its ticket in pending until presentation_work clears;
+// leave any legal second pipelined request untouched until then.
 machine held(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+    let waiting_scene: bool = context.scene_children[slot].active
+        && context.slots[slot].listener.peer.pipeline
+        && context.slots[slot].listener.held == 0u64;
     let promotable: bool = !context.scene_children[slot].active
         && context.slots[slot].listener.peer.pipeline
         && context.slots[slot].listener.held == 0u64;
-    transition promotable {
-        true -> blocks? promoted(gate, context, slot, now),
+    transition {
+        waiting_scene -> (0u64),
+        promotable -> blocks? promoted(gate, context, slot, now),
         _ -> blocks? maintained(gate, context, slot, now)
     }
     machine promoted(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, now: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
