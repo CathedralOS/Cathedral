@@ -2343,6 +2343,303 @@ class QemuRunnerTests(unittest.TestCase):
             self.assertEqual(r_s2.returncode, 0, r_s2.stdout + r_s2.stderr)
             self.assertEqual((o_s2 / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
+    def test_run_provider_live_launcher_recovery_and_management_end_to_end(self) -> None:
+        """Pure-Omega --run-{provider-live,launcher-recovery,management}-test drive QMP, digests, and serial checks."""
+        import textwrap
+        import omega_tool
+
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+
+        mock_pl = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            port = int(args[args.index("-qmp") + 1].split(":")[2].split(",")[0])
+            boot = int(args[args.index("--boot") + 1])
+            bad_cold = "--bad-cold" in args
+            sp = pathlib.Path("serial.log")
+            sp.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral desktop: ready; choose a user\\n",
+                encoding="utf-8",
+            )
+            stage = "picker"
+            body_px = 0  # 0=initial, 1=z, 2=zx
+            def render(p):
+                buf = bytearray(bytes.fromhex("101827") * (1024 * 768))
+                def put(x, y, h):
+                    o = (y * 1024 + x) * 3; buf[o:o + 3] = bytes.fromhex(h)
+                if stage != "picker":
+                    put(32, 712, "d6e5ef")
+                hdr = {"notes_clean": "27664a", "notes_z": "9b7028", "notes_err": "993f46",
+                       "notes_rec": "9b7028", "notes_zx": "9b7028", "notes_saved": "27664a"}.get(stage)
+                if hdr:
+                    put(13, 18, hdr)
+                    put(20, 30, "ffffff")
+                    if body_px >= 1:
+                        put(30, 30, "aabbcc")
+                    if body_px >= 2 and not bad_cold:
+                        put(40, 30, "ddeeff")
+                pathlib.Path(p).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                f = s.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    m = json.loads(raw.decode()); c = m.get("execute")
+                    if c == "screendump": render(m["arguments"]["filename"])
+                    elif c == "input-send-event":
+                        for e in m["arguments"]["events"]:
+                            t, d = e["type"], e["data"]
+                            if t == "btn" and d["down"]:
+                                if stage == "picker":
+                                    stage = "launcher"
+                                elif stage == "launcher":
+                                    stage = "notes_clean"
+                                    body_px = 2 if boot == 2 else 0
+                                    with sp.open("a") as sf:
+                                        sf.write("shared storage control established\\nnote-loaded\\n")
+                                elif stage == "notes_saved":
+                                    stage = "closed"
+                            elif t == "key" and d["down"]:
+                                k = d["key"]["data"]
+                                if k == "z" and stage == "notes_clean":
+                                    stage = "notes_z"; body_px = 1
+                                    with sp.open("a") as sf:
+                                        sf.write("live storage probe armed\\n")
+                                elif k == "f1" and stage == "notes_z":
+                                    stage = "notes_err"
+                                    with sp.open("a") as sf:
+                                        sf.write(
+                                            "storage-control-retired 1 1 5 1 3\\n"
+                                            "shared storage control established\\n"
+                                            "storage replaced; explicit grants restored\\n"
+                                        )
+                                elif k == "f1" and stage == "notes_err":
+                                    stage = "notes_rec"
+                                elif k == "x" and stage == "notes_rec":
+                                    stage = "notes_zx"; body_px = 2
+                                elif k == "f1" and stage == "notes_zx":
+                                    stage = "notes_saved"
+                    f.write(b'{"return": {}}\\n')
+                    if c == "quit": break
+        """)
+
+        mock_lr = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            port = int(args[args.index("-qmp") + 1].split(":")[2].split(",")[0])
+            font = pathlib.Path(args[args.index("--font-hex") + 1]).read_text(encoding="utf-8").splitlines()
+            no_probe = "--no-probe" in args
+            sp = pathlib.Path("serial.log")
+            sp.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral desktop: ready; choose a user\\n",
+                encoding="utf-8",
+            )
+            stage = "picker"
+            bar_up = False
+            body = 0
+            def draw_text(buf, lx, ly, txt):
+                for i, ch in enumerate(txt):
+                    for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                        for c in range(5):
+                            if bits & (1 << (4 - c)):
+                                for dy in range(2):
+                                    for dx in range(2):
+                                        o = ((ly + r * 2 + dy) * 1024 + (lx + i * 12 + c * 2 + dx)) * 3
+                                        buf[o:o + 3] = bytes.fromhex("ffffff")
+            def render(p):
+                buf = bytearray(bytes.fromhex("101827") * (1024 * 768))
+                def put(x, y, h):
+                    o = (y * 1024 + x) * 3; buf[o:o + 3] = bytes.fromhex(h)
+                if bar_up:
+                    put(32, 712, "d6e5ef")
+                if stage in ("notes_clean", "notes_z", "notes_y", "notes_saved"):
+                    put(13, 18, "27664a" if stage in ("notes_clean", "notes_saved") else "9b7028")
+                    put(197, 91, "182132")
+                    if body >= 1: put(22, 32, "aabbcc")
+                    if body >= 2: put(32, 32, "ddeeff")
+                elif stage == "close_dlg":
+                    draw_text(buf, 18, 28, "UNSAVED NOTE")
+                pathlib.Path(p).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+            cx, cy = 0, 0
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                f = s.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    m = json.loads(raw.decode()); c = m.get("execute")
+                    if c == "screendump": render(m["arguments"]["filename"])
+                    elif c == "input-send-event":
+                        for e in m["arguments"]["events"]:
+                            t, d = e["type"], e["data"]
+                            if t == "abs":
+                                if d["axis"] == "x": cx = round(d["value"] * 1023 / 32767)
+                                else: cy = round(d["value"] * 767 / 32767)
+                            elif t == "btn" and d["down"]:
+                                if stage == "picker":
+                                    stage = "launcher"; bar_up = True
+                                    if not no_probe:
+                                        with sp.open("a") as sf:
+                                            sf.write("Cathedral chooser probe: shared interaction and storage ready\\n")
+                                elif stage == "launcher":
+                                    stage = "notes_clean"
+                                    with sp.open("a") as sf: sf.write("note-loaded\\n")
+                                elif stage == "notes_y" and cx > 900:
+                                    stage = "close_dlg"
+                                elif stage == "close_dlg" and cx < 100:
+                                    stage = "notes_y"
+                                elif stage == "notes_saved" and cx > 900:
+                                    stage = "closed"
+                            elif t == "key" and d["down"]:
+                                k = d["key"]["data"]
+                                if k == "z" and stage == "notes_clean":
+                                    stage = "notes_z"; body = 1
+                                elif k == "f7" and stage == "notes_z":
+                                    bar_up = False
+                                elif k == "y" and stage == "notes_z":
+                                    stage = "notes_y"; body = 2
+                                elif k == "f1" and stage == "notes_y":
+                                    stage = "notes_saved"
+                    f.write(b'{"return": {}}\\n')
+                    if c == "quit": break
+        """)
+
+        mock_mg = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            port = int(args[args.index("-qmp") + 1].split(":")[2].split(",")[0])
+            bad_panic = "--bad-panic" in args
+            sp = pathlib.Path("serial.log")
+            sp.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral desktop: ready; choose a user\\n",
+                encoding="utf-8",
+            )
+            stage = "picker"
+            bar_up = False
+            body = 0
+            def render(p):
+                buf = bytearray(bytes.fromhex("101827") * (1024 * 768))
+                def put(x, y, h):
+                    o = (y * 1024 + x) * 3; buf[o:o + 3] = bytes.fromhex(h)
+                if bar_up: put(32, 712, "d6e5ef")
+                if stage in ("notes_clean", "notes_z", "notes_saved"):
+                    put(13, 18, "27664a" if stage in ("notes_clean", "notes_saved") else "9b7028")
+                    put(197, 91, "182132")
+                    put(20, 30, "ffffff")
+                    if body >= 1: put(30, 30, "aabbcc")
+                pathlib.Path(p).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+            cx, cy = 0, 0
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                f = s.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    m = json.loads(raw.decode()); c = m.get("execute")
+                    if c == "screendump": render(m["arguments"]["filename"])
+                    elif c == "input-send-event":
+                        for e in m["arguments"]["events"]:
+                            t, d = e["type"], e["data"]
+                            if t == "abs":
+                                if d["axis"] == "x": cx = round(d["value"] * 1023 / 32767)
+                                else: cy = round(d["value"] * 767 / 32767)
+                            elif t == "btn" and d["down"]:
+                                if stage == "picker":
+                                    stage = "launcher"; bar_up = True
+                                    with sp.open("a") as sf:
+                                        sf.write("Cathedral chooser probe: shared interaction and storage ready\\n")
+                                elif stage == "launcher":
+                                    stage = "notes_clean"
+                                    with sp.open("a") as sf:
+                                        sf.write("note-loaded\\nungranted management denied\\n")
+                                elif stage == "notes_saved" and cx > 900:
+                                    stage = "closed"
+                            elif t == "key" and d["down"]:
+                                k = d["key"]["data"]
+                                if k == "f6":
+                                    with sp.open("a") as sf: sf.write("management ticket retained\\n")
+                                elif k == "z" and stage == "notes_clean":
+                                    stage = "notes_z"; body = 1
+                                    with sp.open("a") as sf: sf.write("launcher owner probe applied\\n")
+                                elif k == "f5":
+                                    with sp.open("a") as sf: sf.write("stale management ticket denied\\n")
+                                elif k == "f8":
+                                    bar_up = False
+                                    msg = "unexpected crash" if bad_panic else "deliberate launcher failure"
+                                    with sp.open("a") as sf:
+                                        sf.write(f"Cathedral user panic: chooser/main.omg:1\\n{msg}\\n")
+                                elif k == "f1" and stage == "notes_z":
+                                    stage = "notes_saved"
+                    f.write(b'{"return": {}}\\n')
+                    if c == "quit": break
+        """)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sc_pl = root / "mock_pl.py"; sc_pl.write_text(mock_pl, encoding="utf-8")
+            sc_lr = root / "mock_lr.py"; sc_lr.write_text(mock_lr, encoding="utf-8")
+            sc_mg = root / "mock_mg.py"; sc_mg.write_text(mock_mg, encoding="utf-8")
+
+            # 1. provider-live precommit boot 1 -> saved_digest.txt -> boot 2 positive + negative mismatch
+            o_pl = root / "pl"; o_pl.mkdir()
+            r_pl1 = subprocess.run(
+                [str(tool), "--run-provider-live-test", str(o_pl), "15000", f"precommit,1|{font_hex}", "--",
+                 sys.executable, str(sc_pl), "--boot", "1"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_pl1.returncode, 0, r_pl1.stdout + r_pl1.stderr)
+            self.assertEqual(len((o_pl / "saved_digest.txt").read_bytes()), 33)
+
+            r_pl2 = subprocess.run(
+                [str(tool), "--run-provider-live-test", str(o_pl), "15000", f"precommit,2|{font_hex}", "--",
+                 sys.executable, str(sc_pl), "--boot", "2"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_pl2.returncode, 0, r_pl2.stdout + r_pl2.stderr)
+
+            r_pl_bad = subprocess.run(
+                [str(tool), "--run-provider-live-test", str(o_pl), "15000", f"precommit,2|{font_hex}", "--",
+                 sys.executable, str(sc_pl), "--boot", "2", "--bad-cold"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_pl_bad.returncode, 0)
+
+            # 2. launcher-recovery clean positive + missing chooser probe negative
+            o_lr = root / "lr_ok"; o_lr.mkdir()
+            r_lr = subprocess.run(
+                [str(tool), "--run-launcher-recovery-test", str(o_lr), "15000", f"clean,1|{font_hex}", "--",
+                 sys.executable, str(sc_lr), "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_lr.returncode, 0, r_lr.stdout + r_lr.stderr)
+            self.assertEqual(len((o_lr / "saved_digest.txt").read_bytes()), 33)
+
+            o_lrb = root / "lr_bad"; o_lrb.mkdir()
+            r_lrb = subprocess.run(
+                [str(tool), "--run-launcher-recovery-test", str(o_lrb), "15000", f"clean,1|{font_hex}", "--",
+                 sys.executable, str(sc_lr), "--font-hex", str(font_hex), "--no-probe"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_lrb.returncode, 0)
+
+            # 3. management revoked positive + unexpected panic negative
+            o_mg = root / "mg_ok"; o_mg.mkdir()
+            r_mg = subprocess.run(
+                [str(tool), "--run-management-test", str(o_mg), "15000", f"revoked,1|{font_hex}", "--",
+                 sys.executable, str(sc_mg)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_mg.returncode, 0, r_mg.stdout + r_mg.stderr)
+            self.assertEqual(len((o_mg / "saved_digest.txt").read_bytes()), 33)
+
+            o_mgb = root / "mg_bad"; o_mgb.mkdir()
+            r_mgb = subprocess.run(
+                [str(tool), "--run-management-test", str(o_mgb), "15000", f"revoked,1|{font_hex}", "--",
+                 sys.executable, str(sc_mg), "--bad-panic"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_mgb.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
