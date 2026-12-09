@@ -1,0 +1,218 @@
+// Stage UEFI-loaded `BUNDLE.BIN` from `EfiLoaderData` physical pages into the
+// prefix of `ram_pool` (`Run<u8 in KernelRamPlacement, u8>`), reserve all
+// static metadata frames (bundle + FX pool + region table + ELF staging buffer)
+// in `free_bitmap`, read `kernel_pml4[0]` from `wx_root`, and parse the
+// CATHBND1 v1/v2 bundle into `KernelWorkState`.
+
+use {boot_geometry}/address_geometry.omg;
+use {boot_storage}/user_pool_storage.omg as upool;
+use {bootstrap_interrupts}/address_space.omg as aspace;
+use {bootstrap_interrupts}/bundle_v2.omg as bv2;
+use {bootstrap_interrupts}/runtime_state.omg as rstate;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/math/nat.omg;
+
+const MAX_BUNDLE_COPY_PAGES: u64 = 4096u64; // 16 MiB max BUNDLE.BIN
+
+data PageWordsSnapshot {
+    case Unavailable;
+    case Ready(words: [u64; 512]);
+}
+
+// Read one 4 KiB page of 64-bit words from an identity-mapped physical page.
+machine read_phys_page_words(phys: u64) -> PageWordsSnapshot
+requires address::Bound == 18446744073709551616
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+crashes? Trap crashes? Abort {
+    transition phys != 0u64 && (phys & 4095u64) == 0u64 && phys <= 0x000ffffffffff000u64 {
+        true -> open_and_copy(phys),
+        _ -> PageWordsSnapshot::Unavailable
+    }
+
+    machine open_and_copy(phys: u64) -> PageWordsSnapshot
+    requires address::Bound == 18446744073709551616 && phys <= 0x000ffffffffff000u64
+    crashes? Trap crashes? Abort {
+        let ext: |extent|::Extent in |extent|::Extent::Granted =
+            |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: |address_geometry|::address_at(phys),
+                length: 4096u64,
+            }) as + |extent|::Extent::Granted;
+        let snap: PageWordsSnapshot = read_from_granted(@ext);
+        let raw: |extent|::Extent = ext as - |extent|::Extent::Granted;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+        snap
+    }
+
+    machine read_from_granted(ext: @|extent|::Extent in |extent|::Extent::Granted) -> PageWordsSnapshot
+    requires address::Bound == 18446744073709551616
+    crashes? Trap crashes? Abort {
+        let words: [u64; 512];
+        let opened: |layout|::AccessOutcome<@|upool|::RawPageWordsView, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> =
+            |access|::view_extent::<|upool|::RawPageWordsView, |upool|::UserRamMemory>(ext);
+        transition opened {
+            |layout|::AccessOutcome::Ready { view } -> copy(view, 0u64, words),
+            |layout|::AccessOutcome::Rejected { returned, reason } -> PageWordsSnapshot::Unavailable
+        }
+
+        machine copy(view: @|upool|::RawPageWordsView, next: u64, words: [u64; 512]) -> PageWordsSnapshot
+        requires next <= 512u64
+        terminates by next -> |nat|::Nat::IncreasingTo(512u64) {
+            transition next < 512u64 {
+                true -> read(view, next, words),
+                _ -> PageWordsSnapshot::Ready { words: words }
+            }
+        }
+
+        machine read(view: @|upool|::RawPageWordsView, next: u64, words: [u64; 512]) -> PageWordsSnapshot
+        requires next < 512u64
+        terminates by next -> |nat|::Nat::IncreasingTo(512u64) {
+            mutable copied: [u64; 512] = words;
+            copied[next] = view.words[next];
+            transition { _ -> copy(view, next + 1u64, copied) }
+        }
+    }
+}
+
+public machine read_kernel_pml4_entry0(wx_root: u64) -> u64
+requires address::Bound == 18446744073709551616
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+crashes? Trap crashes? Abort {
+    transition read_phys_page_words(wx_root) {
+        PageWordsSnapshot::Ready { words } -> (words[0]),
+        PageWordsSnapshot::Unavailable -> (0u64)
+    }
+}
+
+// Copy `BUNDLE.BIN` (if present in `bundle_info`) into frames `0..bundle_pages`
+// of `pool`, reserve static metadata frames in `bitmap`, and parse the bundle.
+public machine stage_bundle_into_pool(
+    pool: @mutable [u8],
+    bitmap: @mutable [u64; 256],
+    bundle_info: @[u64; 4],
+    out_fx_frame: @mutable u64,
+    out_region_frame: @mutable u64,
+    out_stage_frame: @mutable u64,
+    out_bundle_len: @mutable u64
+) -> |bv2|::ParsedBundle
+requires address::Bound == 18446744073709551616 && pool.length == |aspace|::RAM_POOL_BYTES
+reaches |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+crashes? Trap crashes? Abort {
+    let b_phys: u64 = bundle_info[0];
+    let b_len: u64 = bundle_info[1];
+    let pages: u64 = calc_pages(b_phys, b_len);
+    let copied: bool = copy_bundle_pages(pool, b_phys, 0u64, pages);
+    let fx_f: u64 = pages;
+    let reg_f: u64 = fx_f + |rstate|::FX_POOL_FRAMES;
+    let stg_f: u64 = reg_f + |rstate|::REGION_TABLE_FRAMES;
+    let reserved_total: u64 = stg_f + |rstate|::ELF_STAGE_FRAMES;
+    |rstate|::reserve_prefix_frames(bitmap, pool, reserved_total, pages);
+    $out_fx_frame = fx_f;
+    $out_region_frame = reg_f;
+    $out_stage_frame = stg_f;
+    $out_bundle_len = match copied { true -> (b_len), _ -> (0u64) };
+    let entry_count: u64 = bundle_info[2];
+    let version: u64 = bundle_info[3];
+    transition copied && b_len > 0u64 && b_len <= |aspace|::RAM_POOL_BYTES {
+        true -> finish_parse(pool, b_len, entry_count, version),
+        _ -> |bv2|::empty_bundle()
+    }
+
+    machine finish_parse(pool: @[u8], b_len: u64, entry_count: u64, version: u64) -> |bv2|::ParsedBundle
+    requires pool.length == |aspace|::RAM_POOL_BYTES && b_len <= |aspace|::RAM_POOL_BYTES
+    reaches none {
+        mutable parsed: |bv2|::ParsedBundle = |bv2|::empty_bundle();
+        let _ok: bool = |bv2|::parse_bundle(pool, b_len, entry_count, version, @mutable parsed);
+        parsed
+    }
+
+    machine calc_pages(phys: u64, len: u64) -> u64
+    ensures result <= MAX_BUNDLE_COPY_PAGES
+    reaches none {
+        transition phys != 0u64 && (phys & 4095u64) == 0u64 && len > 0u64 && len <= MAX_BUNDLE_COPY_PAGES * 4096u64 && phys <= 0x000ffffffffff000u64 - MAX_BUNDLE_COPY_PAGES * 4096u64 {
+            true -> ((len + 4095u64) / 4096u64),
+            _ -> (0u64)
+        }
+    }
+
+    machine copy_bundle_pages(pool: @mutable [u8], base_phys: u64, p: u64, n: u64) -> bool
+    requires address::Bound == 18446744073709551616
+        && pool.length == |aspace|::RAM_POOL_BYTES
+        && p <= n && n <= MAX_BUNDLE_COPY_PAGES
+    crashes? Trap crashes? Abort
+    terminates by p -> |nat|::Nat::IncreasingTo(n) {
+        transition {
+            n == 0u64 -> (false),
+            p < n -> copy_one(pool, base_phys, p, n),
+            _ -> (true)
+        }
+    }
+
+    machine copy_one(pool: @mutable [u8], base_phys: u64, p: u64, n: u64) -> bool
+    requires address::Bound == 18446744073709551616
+        && pool.length == |aspace|::RAM_POOL_BYTES
+        && p < n && n <= MAX_BUNDLE_COPY_PAGES
+    crashes? Trap crashes? Abort
+    terminates by p -> |nat|::Nat::IncreasingTo(n) {
+        transition base_phys <= 0x000ffffffffff000u64 - p * 4096u64 {
+            true -> read_and_store(pool, base_phys, p, n),
+            _ -> (false)
+        }
+    }
+
+    machine read_and_store(pool: @mutable [u8], base_phys: u64, p: u64, n: u64) -> bool
+    requires address::Bound == 18446744073709551616
+        && pool.length == |aspace|::RAM_POOL_BYTES
+        && p < n && n <= MAX_BUNDLE_COPY_PAGES
+        && base_phys <= 0x000ffffffffff000u64 - p * 4096u64
+    crashes? Trap crashes? Abort
+    terminates by p -> |nat|::Nat::IncreasingTo(n) {
+        transition read_phys_page_words(base_phys + p * 4096u64) {
+            PageWordsSnapshot::Ready { words } -> store_page(pool, base_phys, p, n, words),
+            PageWordsSnapshot::Unavailable -> (false)
+        }
+    }
+
+    machine store_page(pool: @mutable [u8], base_phys: u64, p: u64, n: u64, words: [u64; 512]) -> bool
+    requires address::Bound == 18446744073709551616
+        && pool.length == |aspace|::RAM_POOL_BYTES
+        && p < n && n <= MAX_BUNDLE_COPY_PAGES
+    crashes? Trap crashes? Abort
+    terminates by p -> |nat|::Nat::IncreasingTo(n) {
+        write_words(pool, p * 4096u64, @words, 0u64);
+        transition { _ -> copy_bundle_pages(pool, base_phys, p + 1u64, n) }
+    }
+
+    machine write_words(pool: @mutable [u8], base_off: u64, words: @[u64; 512], w: u64)
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && base_off <= |aspace|::RAM_POOL_BYTES - 4096u64
+        && w <= 512u64
+    reaches none
+    terminates by w -> |nat|::Nat::IncreasingTo(512u64) {
+        transition w < 512u64 {
+            true -> step_w(pool, base_off, words, w),
+            _ -> done_w()
+        }
+    }
+
+    machine step_w(pool: @mutable [u8], base_off: u64, words: @[u64; 512], w: u64)
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && base_off <= |aspace|::RAM_POOL_BYTES - 4096u64
+        && w < 512u64
+    reaches none
+    terminates by w -> |nat|::Nat::IncreasingTo(512u64) {
+        |aspace|::write_u64_le(pool, base_off + w * 8u64, words[w]);
+        transition { _ -> write_words(pool, base_off, words, w + 1u64) }
+    }
+
+    machine done_w() reaches none {}
+}

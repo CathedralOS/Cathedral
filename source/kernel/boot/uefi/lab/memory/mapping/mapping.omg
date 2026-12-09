@@ -2,14 +2,14 @@ use {boot_geometry}/address_geometry.omg;
 use memory/access/page_access.omg;
 use memory/access/region_access.omg;
 use {boot_storage}/inactive_tables.omg;
-use {omega}/language/core/access/access.omg;
+use {omega}/language/core/memory/access.omg;
 use {boot_storage}/page_storage.omg;
 use {boot_storage}/region_storage.omg;
-use {omega}/language/core/assembly.omg;
+use {omega}/language/core/hardware/assembly.omg;
 use {paging}/clone.omg;
 use lab/memory/inactive_builder.omg;
-use {omega}/language/core/extent.omg;
-use {omega}/language/core/layout.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
 use lab/memory/mapping/firmware/root.omg;
 use lab/memory/mapping/firmware/firmware.omg;
 use memory/profile.omg;
@@ -17,7 +17,6 @@ use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/activation.omg;
 use lab/memory/mapping/region.omg;
 use lab/memory/mapping/wx_activation.omg;
-use {boot_storage}/user_pool_storage.omg as user_pool_storage;
 use {core_memory}/image.omg as img;
 
 data InactivePageTables = |inactive_tables|::InactivePageTables;
@@ -377,10 +376,14 @@ data RetainedActiveWx {
     pages_used: u64;
 }
 
+const KERNEL_RAM_POOL_BYTES: u64 = 67108864u64; // 64 MiB
+const KERNEL_SESSION_BYTES: u64 = 2097152u64;   // 2 MiB
+const KERNEL_CARVE_TOTAL_BYTES: u64 = 69206016u64; // 66 MiB
+
 data CarveUserPoolOutcome {
     case Ready(
         wx: RetainedActiveWx,
-        user_pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+        work_storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
     );
     case Unchanged(wx: RetainedWxMapping);
 }
@@ -431,7 +434,7 @@ requires address::Bound == 18446744073709551616
                 wx_root: wx_root,
                 smoke_user_cr3: smoke_user_cr3,
                 pages_used: pages_used,
-            },
+            }
         }
     }
 
@@ -446,9 +449,9 @@ requires address::Bound == 18446744073709551616
     ) -> CarveUserPoolOutcome
     requires address::Bound == 18446744073709551616 {
         let base: u64 = |address_geometry|::offset_of(padding.tail.base);
-        transition padding.tail.length >= |user_pool_storage|::USER_POOL_BYTES
+        transition padding.tail.length >= KERNEL_CARVE_TOTAL_BYTES
             && (base & 4095u64) == 0u64
-            && base <= 0x000FFFFFFFC00000u64 {
+            && base <= 0x000FFFFFB0000000u64 {
             true -> do_split(padding, mapping, verified, pool, wx_root, smoke_user_cr3, pages_used),
             _ -> rebuild_unchanged(MappingAttempt::Retired { padding: padding, mapping: mapping, verified: verified }, pool, wx_root, smoke_user_cr3, pages_used)
         }
@@ -463,9 +466,9 @@ requires address::Bound == 18446744073709551616
         smoke_user_cr3: u64,
         pages_used: u64
     ) -> CarveUserPoolOutcome
-    requires address::Bound == 18446744073709551616 && padding.tail.length >= |user_pool_storage|::USER_POOL_BYTES {
+    requires address::Bound == 18446744073709551616 && padding.tail.length >= KERNEL_CARVE_TOTAL_BYTES {
         let parts: |extent|::VacantExtentParts =
-            |extent|::split_vacant_extent(padding.tail, |user_pool_storage|::USER_POOL_BYTES);
+            |extent|::split_vacant_extent(padding.tail, KERNEL_CARVE_TOTAL_BYTES);
         CarveUserPoolOutcome::Ready {
             wx: RetainedActiveWx {
                 padding: MappingPadding {
@@ -482,7 +485,7 @@ requires address::Bound == 18446744073709551616
                 smoke_user_cr3: smoke_user_cr3,
                 pages_used: pages_used,
             },
-            user_pool: parts.taken,
+            work_storage: parts.taken,
         }
     }
 }

@@ -106,7 +106,7 @@ def _run_tool(args):
 
 
 def _encode_title_hex(title):
-    if not isinstance(title, str):
+    if not isinstance(title, str) or not title:
         raise ValueError(TITLE_ERROR)
     try:
         raw = title.encode('ascii')

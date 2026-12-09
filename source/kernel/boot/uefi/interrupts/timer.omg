@@ -1,15 +1,14 @@
 use context.omg;
+use hw_io.omg as hw;
+use runtime_state.omg as rstate;
 use serial.omg;
+use session_loop.omg as sloop;
 use traps.omg;
-use {boot_storage}/user_pool_storage.omg as upool;
-use {kernel_contracts}/user.omg as user_abi;
-use {omega}/language/core/access/access.omg;
-use {omega}/language/core/interrupt.omg;
-use {omega}/language/core/layout.omg;
-use {omega}/language/core/nat.omg;
-use {omega}/language/core/never.omg;
-use {omega}/language/core/static_interrupt.omg;
-use {omega}/language/core/assembly.omg;
+use {omega}/language/core/hardware/interrupt.omg;
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/types/never.omg;
+use {omega}/language/core/hardware/static_interrupt.omg;
+use {omega}/language/core/hardware/assembly.omg;
 use {arch}/isa/x86_64/interrupts/entry.omg;
 use {arch}/board/pc/timer/pic.omg;
 use {arch}/board/pc/timer/timer.omg;
@@ -21,11 +20,6 @@ const USER_SMOKE_FAULT_ADDR: u64 = 0x0000008000400000u64;
 const USER_INITIAL_RFLAGS: u64 = 0x202u64;
 const USER_CS: u64 = 0x2Bu64;
 const USER_SS: u64 = 0x33u64;
-const USER_VA_IMAGE_BASE: u64 = 0x0000008000000000u64;
-const USER_VA_STACK_SPAN_BASE: u64 = 0x0000008000200000u64;
-const USER_VA_LIMIT: u64 = 0x0000008000400000u64;
-const PTE_ADDR_MASK: u64 = 0x000ffffffffff000u64;
-const MAX_USER_STEPS: u64 = 100000u64;
 
 data TimerAction [copy] {
     case ResumeKernel(target: |traps|::SwitchTarget);
@@ -78,10 +72,13 @@ crashes? Trap {
     }
 }
 
-public TimerEventLoop satisfies |static_interrupt|::StaticInterruptWork<|context|::BootstrapInterruptContext> {
-    machine run(context: @|context|::BootstrapInterruptContext) -> |never|::Never
+public TimerEventLoop satisfies |static_interrupt|::StaticInterruptWorkWithState<|context|::BootstrapInterruptContext, |rstate|::KernelWorkState> {
+    machine run(
+        context: @|context|::BootstrapInterruptContext,
+        state: @mutable |rstate|::KernelWorkState
+    ) -> |never|::Never
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
-    terminates? { timer_work(context) }
+    terminates? { timer_work(context, state) }
 }
 
 machine enter_ring3_once(
@@ -168,7 +165,7 @@ reaches |assembly|::MachineControl + |assembly|::InterruptControl {
 }
 
 machine is_hardware_irq(vec: u64) -> bool reaches none {
-    vec == 32u64 || vec == 33u64 || vec == 36u64
+    vec == 32u64 || vec == 33u64 || vec == 35u64
 }
 
 machine run_user_until_trap(
@@ -212,9 +209,8 @@ reaches |assembly|::MachineControl + |assembly|::InterruptControl {
 //   Step 0: user executes `mov rax, 1; mov rdi, 0x1234; int 0x80` -> kernel replies `rax = 0x5678`.
 //   Step 1: user moves `rax` into `rbx`, executes `mov rax, 2; int 0x80` -> kernel checks `rbx == 0x5678` and prints `Ring-3 syscall ok`.
 //   Step 2: user dereferences unmapped `0x0000_0080_0040_0000` -> kernel catches `#PF` (vector 14, CR2 match, user error bit) and prints `Ring-3 fault ok`.
-machine run_ring3_smoke(context: @|context|::BootstrapInterruptContext) -> bool
+machine run_ring3_smoke(context: @|context|::BootstrapInterruptContext, user_cr3: u64) -> bool
 reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
-    let user_cr3: u64 = context.smoke_user_cr3;
     transition user_cr3 != 0u64 {
         true -> phase0(context, user_cr3),
         _ -> false
@@ -244,7 +240,6 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         let t2: UserTrapResult = run_user_until_trap(context, user_cr3, t1.rip, t1.rflags, t1.rsp, t1.gprs);
         let cr2: u64 = context.state.trap_cr2.load(NoOrdering);
         let err: u64 = context.state.trap_error_code.load(NoOrdering);
-        // Page fault (vector 14), CR2 == 0x8000400000, U/S bit (4) set, Present bit (1) clear.
         transition t2.vec == 14u64 && cr2 == USER_SMOKE_FAULT_ADDR && (err & 5u64) == 4u64 {
             true -> report_fault(),
             _ -> false
@@ -257,358 +252,6 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
     }
 }
 
-// Translate a user virtual address range through PT_image (slot 3) or PT_stack
-// (slot 4) inside the opened UserTaskPoolView and write each byte to COM1.
-machine emit_user_bytes(
-    view: @|upool|::UserTaskPoolView,
-    pool_base: u64,
-    va: u64,
-    len: u64
-) -> bool
-requires len <= |user_abi|::MAX_WRITE && va >= USER_VA_IMAGE_BASE && va <= USER_VA_LIMIT
-reaches |assembly|::PortIo {
-    emit_bytes(view, pool_base, va, len, 0u64)
-
-    machine emit_bytes(
-        view: @|upool|::UserTaskPoolView,
-        pool_base: u64,
-        va: u64,
-        len: u64,
-        i: u64
-    ) -> bool
-    requires len <= |user_abi|::MAX_WRITE && va >= USER_VA_IMAGE_BASE && va <= USER_VA_LIMIT && i <= len
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
-        transition i < len {
-            true -> step(view, pool_base, va, len, i),
-            _ -> (true)
-        }
-    }
-
-    machine step(
-        view: @|upool|::UserTaskPoolView,
-        pool_base: u64,
-        va: u64,
-        len: u64,
-        i: u64
-    ) -> bool
-    requires len <= |user_abi|::MAX_WRITE && va >= USER_VA_IMAGE_BASE && va <= USER_VA_LIMIT && i < len
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
-        let addr: u64 = va + i;
-        transition addr < USER_VA_LIMIT {
-            true -> select_span(view, pool_base, va, len, i, addr),
-            _ -> (false)
-        }
-    }
-
-    machine select_span(
-        view: @|upool|::UserTaskPoolView,
-        pool_base: u64,
-        va: u64,
-        len: u64,
-        i: u64,
-        addr: u64
-    ) -> bool
-    requires len <= |user_abi|::MAX_WRITE && va >= USER_VA_IMAGE_BASE && va <= USER_VA_LIMIT && i < len
-        && addr >= USER_VA_IMAGE_BASE && addr < USER_VA_LIMIT
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
-        transition addr < USER_VA_STACK_SPAN_BASE {
-            true -> read_pte(view, pool_base, va, len, i, addr, 3u64, (addr - USER_VA_IMAGE_BASE) / 4096u64),
-            _ -> read_pte(view, pool_base, va, len, i, addr, 4u64, (addr - USER_VA_STACK_SPAN_BASE) / 4096u64)
-        }
-    }
-
-    machine read_pte(
-        view: @|upool|::UserTaskPoolView,
-        pool_base: u64,
-        va: u64,
-        len: u64,
-        i: u64,
-        addr: u64,
-        pt_slot: u64,
-        pt_idx: u64
-    ) -> bool
-    requires len <= |user_abi|::MAX_WRITE && va >= USER_VA_IMAGE_BASE && va <= USER_VA_LIMIT && i < len
-        && (pt_slot == 3u64 || pt_slot == 4u64)
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
-        transition pt_idx < 512u64 {
-            true -> lookup_pte(view, pool_base, va, len, i, addr, pt_slot, pt_idx),
-            _ -> (false)
-        }
-    }
-
-    machine lookup_pte(
-        view: @|upool|::UserTaskPoolView,
-        pool_base: u64,
-        va: u64,
-        len: u64,
-        i: u64,
-        addr: u64,
-        pt_slot: u64,
-        pt_idx: u64
-    ) -> bool
-    requires len <= |user_abi|::MAX_WRITE && va >= USER_VA_IMAGE_BASE && va <= USER_VA_LIMIT && i < len
-        && (pt_slot == 3u64 || pt_slot == 4u64) && pt_idx < 512u64
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
-        let pte: u64 = view.words[pt_slot * 512u64 + pt_idx];
-        let page_phys: u64 = pte & PTE_ADDR_MASK;
-        transition (pte & 5u64) == 5u64 && page_phys >= pool_base {
-            true -> check_pool_rel(view, pool_base, va, len, i, addr, page_phys - pool_base),
-            _ -> (false)
-        }
-    }
-
-    machine check_pool_rel(
-        view: @|upool|::UserTaskPoolView,
-        pool_base: u64,
-        va: u64,
-        len: u64,
-        i: u64,
-        addr: u64,
-        page_rel: u64
-    ) -> bool
-    requires len <= |user_abi|::MAX_WRITE && va >= USER_VA_IMAGE_BASE && va <= USER_VA_LIMIT && i < len
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
-        transition page_rel <= |upool|::USER_POOL_BYTES - 4096u64 {
-            true -> read_byte(view, pool_base, va, len, i, addr, page_rel),
-            _ -> (false)
-        }
-    }
-
-    machine read_byte(
-        view: @|upool|::UserTaskPoolView,
-        pool_base: u64,
-        va: u64,
-        len: u64,
-        i: u64,
-        addr: u64,
-        page_rel: u64
-    ) -> bool
-    requires len <= |user_abi|::MAX_WRITE && va >= USER_VA_IMAGE_BASE && va <= USER_VA_LIMIT && i < len
-        && page_rel <= |upool|::USER_POOL_BYTES - 4096u64
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
-        let byte_off: u64 = page_rel + (addr & 4095u64);
-        let word_idx: u64 = byte_off / 8u64;
-        let shift: u64 = (byte_off & 7u64) * 8u64;
-        let word: u64 = view.words[word_idx];
-        let b: u8 = ((word >> shift) & 255u64) as u8;
-        |serial|::serial_byte(b);
-        emit_bytes(view, pool_base, va, len, i + 1u64)
-    }
-}
-
-// Open the carved UserTaskPool view and emit `[va, va + len)` to COM1.
-machine user_write_from_pool(
-    context: @|context|::BootstrapInterruptContext,
-    va: u64,
-    len: u64
-) -> bool
-requires len <= |user_abi|::MAX_WRITE
-reaches |assembly|::PortIo {
-    let pool_base: u64 = context.user_pool_base;
-    transition context.user_pool.length >= |upool|::USER_POOL_BYTES
-        && pool_base != 0u64
-        && (pool_base & 4095u64) == 0u64
-        && va >= USER_VA_IMAGE_BASE
-        && va <= USER_VA_LIMIT {
-        true -> check_end(context, pool_base, va, len),
-        _ -> (false)
-    }
-
-    machine check_end(
-        context: @|context|::BootstrapInterruptContext,
-        pool_base: u64,
-        va: u64,
-        len: u64
-    ) -> bool
-    requires len <= |user_abi|::MAX_WRITE && va >= USER_VA_IMAGE_BASE && va <= USER_VA_LIMIT {
-        transition len <= USER_VA_LIMIT - va {
-            true -> open_pool(context, pool_base, va, len),
-            _ -> (false)
-        }
-    }
-
-    machine open_pool(
-        context: @|context|::BootstrapInterruptContext,
-        pool_base: u64,
-        va: u64,
-        len: u64
-    ) -> bool
-    requires len <= |user_abi|::MAX_WRITE && va >= USER_VA_IMAGE_BASE && va <= USER_VA_LIMIT {
-        transition |access|::view_extent::<|upool|::UserTaskPoolView, |upool|::UserRamMemory>(@context.user_pool) {
-            |layout|::AccessOutcome::Ready { view } -> emit_user_bytes(view, pool_base, va, len),
-            |layout|::AccessOutcome::Rejected { returned, reason } -> (false)
-        }
-    }
-}
-
-// Copy captured trap frame + GPRs into the next Ring-3 entry slots, optionally
-// overriding `rax` (GPR 0) for a syscall return value.
-machine stage_resume_from_trap(
-    context: @|context|::BootstrapInterruptContext,
-    override_rax: bool,
-    rax_value: u64
-) reaches none {
-    context.state.user_enter_frame[0].store(context.state.trap_frame[0].load(NoOrdering), NoOrdering);
-    context.state.user_enter_frame[1].store(USER_CS, NoOrdering);
-    context.state.user_enter_frame[2].store(context.state.trap_frame[2].load(NoOrdering), NoOrdering);
-    context.state.user_enter_frame[3].store(context.state.trap_frame[3].load(NoOrdering), NoOrdering);
-    context.state.user_enter_frame[4].store(USER_SS, NoOrdering);
-    let r0: u64 = match override_rax { true -> (rax_value), _ -> context.state.trap_gprs[0].load(NoOrdering) };
-    context.state.user_enter_gprs[0].store(r0, NoOrdering);
-    context.state.user_enter_gprs[1].store(context.state.trap_gprs[1].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[2].store(context.state.trap_gprs[2].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[3].store(context.state.trap_gprs[3].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[4].store(context.state.trap_gprs[4].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[5].store(context.state.trap_gprs[5].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[6].store(context.state.trap_gprs[6].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[7].store(context.state.trap_gprs[7].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[8].store(context.state.trap_gprs[8].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[9].store(context.state.trap_gprs[9].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[10].store(context.state.trap_gprs[10].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[11].store(context.state.trap_gprs[11].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[12].store(context.state.trap_gprs[12].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[13].store(context.state.trap_gprs[13].load(NoOrdering), NoOrdering);
-    context.state.user_enter_gprs[14].store(context.state.trap_gprs[14].load(NoOrdering), NoOrdering);
-}
-
-data UserStepAction [copy] {
-    case Continue;
-    case Finished(ok: bool);
-}
-
-// Execute one Ring-3 turn for the loaded bundle ELF and dispatch the resulting
-// trap (`WRITE` 0, `YIELD` 1, `EXIT` 2, `int 0x81`, hardware IRQs, or fault).
-machine run_one_bundle_step(
-    context: @|context|::BootstrapInterruptContext
-) -> UserStepAction
-reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
-    asm { cli }
-    asm { int 48 }
-    let vec: u64 = context.state.trap_vector.load(NoOrdering);
-    transition {
-        is_hardware_irq(vec) -> resume_unchanged(context),
-        vec == 128u64 -> handle_syscall(context),
-        vec == 129u64 -> resume_unchanged(context),
-        _ -> report_fault(context, vec)
-    }
-
-    machine resume_unchanged(context: @|context|::BootstrapInterruptContext) -> UserStepAction {
-        stage_resume_from_trap(context, false, 0u64);
-        UserStepAction::Continue
-    }
-
-    machine handle_syscall(context: @|context|::BootstrapInterruptContext) -> UserStepAction {
-        let num: u64 = context.state.trap_gprs[0].load(NoOrdering);
-        let arg0: u64 = context.state.trap_gprs[5].load(NoOrdering);
-        let arg1: u64 = context.state.trap_gprs[4].load(NoOrdering);
-        transition {
-            num == |user_abi|::WRITE -> do_write(context, arg0, arg1),
-            num == |user_abi|::YIELD -> reply_and_continue(context, 0u64),
-            num == |user_abi|::EXIT -> report_exit(arg0),
-            _ -> reply_and_continue(context, |user_abi|::UNKNOWN)
-        }
-    }
-
-    machine do_write(
-        context: @|context|::BootstrapInterruptContext,
-        ptr: u64,
-        len: u64
-    ) -> UserStepAction {
-        transition len <= |user_abi|::MAX_WRITE {
-            true -> write_checked(context, ptr, len),
-            _ -> reply_and_continue(context, |user_abi|::INVALID_ARGUMENT)
-        }
-    }
-
-    machine write_checked(
-        context: @|context|::BootstrapInterruptContext,
-        ptr: u64,
-        len: u64
-    ) -> UserStepAction
-    requires len <= |user_abi|::MAX_WRITE {
-        let ok: bool = user_write_from_pool(context, ptr, len);
-        let ret: u64 = match ok { true -> (len), _ -> (|user_abi|::BAD_ADDRESS) };
-        reply_and_continue(context, ret)
-    }
-
-    machine reply_and_continue(
-        context: @|context|::BootstrapInterruptContext,
-        ret: u64
-    ) -> UserStepAction {
-        stage_resume_from_trap(context, true, ret);
-        UserStepAction::Continue
-    }
-
-    machine report_exit(status: u64) -> UserStepAction {
-        |serial|::initial_program_returned(status);
-        UserStepAction::Finished { ok: true }
-    }
-
-    machine report_fault(context: @|context|::BootstrapInterruptContext, vec: u64) -> UserStepAction {
-        let err: u64 = context.state.trap_error_code.load(NoOrdering);
-        |serial|::initial_program_faulted(vec, err);
-        UserStepAction::Finished { ok: false }
-    }
-}
-
-machine step_bundle_user_task(
-    context: @|context|::BootstrapInterruptContext,
-    remaining: u64
-) -> bool
-reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
-terminates by remaining -> |nat|::Nat::Descending {
-    transition remaining > 0u64 {
-        true -> continue_bundle_user_task(context, remaining - 1u64),
-        _ -> (false)
-    }
-}
-
-machine continue_bundle_user_task(
-    context: @|context|::BootstrapInterruptContext,
-    remaining: u64
-) -> bool
-reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
-terminates by remaining -> |nat|::Nat::Descending {
-    transition run_one_bundle_step(context) {
-        UserStepAction::Continue -> step_bundle_user_task(context, remaining),
-        UserStepAction::Finished { ok } -> (ok)
-    }
-}
-
-// Execute the real ELF64 program loaded from `\EFI\CATHEDRAL\BUNDLE.BIN` in
-// Ring-3, servicing `WRITE` (0), `YIELD` (1), `EXIT` (2), and hardware IRQs.
-machine run_bundle_user_task(
-    context: @|context|::BootstrapInterruptContext,
-    user_cr3: u64
-) -> bool
-reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
-    let entry_rip: u64 = context.bundle_entry_rip;
-    let stack_rsp: u64 = context.bundle_stack_rsp;
-    |serial|::initial_program_starting();
-    context.state.user_enter_cr3.store(user_cr3, NoOrdering);
-    context.state.user_enter_frame[0].store(entry_rip, NoOrdering);
-    context.state.user_enter_frame[1].store(USER_CS, NoOrdering);
-    context.state.user_enter_frame[2].store(USER_INITIAL_RFLAGS, NoOrdering);
-    context.state.user_enter_frame[3].store(stack_rsp, NoOrdering);
-    context.state.user_enter_frame[4].store(USER_SS, NoOrdering);
-    context.state.user_enter_gprs[0].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[1].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[2].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[3].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[4].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[5].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[6].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[7].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[8].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[9].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[10].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[11].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[12].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[13].store(0u64, NoOrdering);
-    context.state.user_enter_gprs[14].store(0u64, NoOrdering);
-    step_bundle_user_task(context, MAX_USER_STEPS)
-}
-
 data TimerWakeStep [copy] {
     case Retry(previous: u64, observed: u64);
     case Done(ok: bool);
@@ -618,6 +261,7 @@ const MAX_TIMER_WAKE_POLLS: u64 = 1000000u64;
 
 machine wait_one_timer_step(
     context: @|context|::BootstrapInterruptContext,
+    state: @mutable |rstate|::KernelWorkState,
     previous: u64,
     observed: u64
 ) -> TimerWakeStep
@@ -626,7 +270,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
     asm { cli }
     transition |wake|::claim_pending(@context.state.wake) {
         |wake|::TimerRootWakeClaim::Idle -> sleep(previous, observed),
-        |wake|::TimerRootWakeClaim::Claimed { observed_time } -> received(context, previous, observed, observed_time)
+        |wake|::TimerRootWakeClaim::Claimed { observed_time } -> received(context, state, previous, observed, observed_time)
     }
 
     machine sleep(previous: u64, observed: u64) -> TimerWakeStep {
@@ -636,6 +280,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
 
     machine received(
         context: @|context|::BootstrapInterruptContext,
+        state: @mutable |rstate|::KernelWorkState,
         previous: u64,
         observed: u64,
         current: u64
@@ -644,40 +289,78 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         transition current >= previous
             && context.before == 0x13579BDF2468ACE0u64
             && context.after == 0xFEDCBA9876543210u64 {
-            true -> compare(previous, observed, current),
+            true -> compare(state, previous, observed, current),
             _ -> TimerWakeStep::Done { ok: false }
         }
     }
 
-    machine compare(previous: u64, observed: u64, current: u64) -> TimerWakeStep
+    machine compare(state: @mutable |rstate|::KernelWorkState, previous: u64, observed: u64, current: u64) -> TimerWakeStep
     requires observed <= 8 {
         transition current > previous {
-            true -> advanced(current, observed),
+            true -> advanced(state, current, observed),
             _ -> TimerWakeStep::Retry { previous: previous, observed: observed }
         }
     }
 
-    machine advanced(current: u64, observed: u64) -> TimerWakeStep
+    machine advanced(state: @mutable |rstate|::KernelWorkState, current: u64, observed: u64) -> TimerWakeStep
     requires observed <= 8 {
         transition observed < 8 {
-            true -> count(current, observed),
+            true -> count(state, current, observed),
             _ -> TimerWakeStep::Done { ok: true }
         }
     }
 
-    machine count(current: u64, observed: u64) -> TimerWakeStep
+    machine count(state: @mutable |rstate|::KernelWorkState, current: u64, observed: u64) -> TimerWakeStep
     requires observed < 8 {
         |serial|::serial_byte(46);
         let next: u64 = observed + 1;
+        sample_tsc(state, next);
         transition next == 8 {
             true -> TimerWakeStep::Done { ok: true },
             _ -> TimerWakeStep::Retry { previous: current, observed: next }
         }
     }
+
+    machine sample_tsc(state: @mutable |rstate|::KernelWorkState, tick_num: u64) reaches none {
+        transition tick_num == 1u64 {
+            true -> mark_origin(state),
+            _ -> maybe_finish_cal(state, tick_num)
+        }
+        machine mark_origin(state: @mutable |rstate|::KernelWorkState) reaches none {
+            state.tsc_origin = |hw|::read_tsc();
+        }
+        machine maybe_finish_cal(state: @mutable |rstate|::KernelWorkState, tick_num: u64) reaches none {
+            transition tick_num == 6u64 {
+                true -> finish_cal(state),
+                _ -> noop()
+            }
+        }
+        machine finish_cal(state: @mutable |rstate|::KernelWorkState) reaches none {
+            let now: u64 = |hw|::read_tsc();
+            let orig: u64 = state.tsc_origin;
+            transition now > orig {
+                true -> store_hz(state, now - orig),
+                _ -> noop()
+            }
+        }
+        machine store_hz(state: @mutable |rstate|::KernelWorkState, elapsed: u64) reaches none {
+            // 5 nominal 100 Hz PIT periods = 50 ms -> multiply by 20 for Hz.
+            let hz: u64 = elapsed *% 20u64;
+            transition hz >= 1000000u64 {
+                true -> set_hz(state, hz),
+                _ -> noop()
+            }
+        }
+        machine set_hz(state: @mutable |rstate|::KernelWorkState, hz: u64) reaches none {
+            state.tsc_hz = hz;
+        }
+        machine noop() reaches none {}
+    }
 }
 
 machine step_timer_wake(
     context: @|context|::BootstrapInterruptContext,
+    state: @mutable |rstate|::KernelWorkState,
     previous: u64,
     observed: u64,
     remaining: u64
@@ -686,13 +369,14 @@ requires observed <= 8
 reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 terminates by remaining -> |nat|::Nat::Descending {
     transition remaining > 0u64 {
-        true -> continue_timer_wake(context, previous, observed, remaining - 1u64),
+        true -> continue_timer_wake(context, state, previous, observed, remaining - 1u64),
         _ -> (false)
     }
 }
 
 machine continue_timer_wake(
     context: @|context|::BootstrapInterruptContext,
+    state: @mutable |rstate|::KernelWorkState,
     previous: u64,
     observed: u64,
     remaining: u64
@@ -700,20 +384,21 @@ machine continue_timer_wake(
 requires observed <= 8
 reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 terminates by remaining -> |nat|::Nat::Descending {
-    transition wait_one_timer_step(context, previous, observed) {
-        TimerWakeStep::Retry { previous as next_prev, observed as next_obs } -> retry_if_valid(context, next_prev, next_obs, remaining),
+    transition wait_one_timer_step(context, state, previous, observed) {
+        TimerWakeStep::Retry { previous as next_prev, observed as next_obs } -> retry_if_valid(context, state, next_prev, next_obs, remaining),
         TimerWakeStep::Done { ok } -> (ok)
     }
 
     machine retry_if_valid(
         context: @|context|::BootstrapInterruptContext,
+        state: @mutable |rstate|::KernelWorkState,
         next_prev: u64,
         next_obs: u64,
         remaining: u64
     ) -> bool
     terminates by remaining -> |nat|::Nat::Descending {
         transition next_obs <= 8 {
-            true -> step_timer_wake(context, next_prev, next_obs, remaining),
+            true -> step_timer_wake(context, state, next_prev, next_obs, remaining),
             _ -> (false)
         }
     }
@@ -727,42 +412,68 @@ terminates? {
 }
 
 // Scope invokes Work only after publishing the complete table and retaining
-// its code, context and stacks. PIC/PIT preparation leaves IRQs masked until
-// the separate unmask. CLI plus clear/claim and STI;HLT close the lost-wake gap.
-machine timer_work(context: @|context|::BootstrapInterruptContext) -> |never|::Never
+// its code, context, stacks, and exclusive mutable KernelWorkState.
+machine timer_work(
+    context: @|context|::BootstrapInterruptContext,
+    state: @mutable |rstate|::KernelWorkState
+) -> |never|::Never
 reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 terminates? {
     mutable provider: |timer|::LegacyPicPitTimerProvider;
     |timer|::prepare_masked(@mutable provider);
     |pic|::unmask_timer(@mutable provider.pic);
-    transition step_timer_wake(context, 0u64, 0u64, MAX_TIMER_WAKE_POLLS) {
-        true -> after_timer_wakes(context),
+    transition step_timer_wake(context, state, 0u64, 0u64, MAX_TIMER_WAKE_POLLS) {
+        true -> after_timer_wakes(context, state),
         _ -> |serial|::timer_failed()
     }
 
-    machine after_timer_wakes(context: @|context|::BootstrapInterruptContext) -> |never|::Never
+    machine after_timer_wakes(
+        context: @|context|::BootstrapInterruptContext,
+        state: @mutable |rstate|::KernelWorkState
+    ) -> |never|::Never
     terminates? {
         |serial|::timer_wakes_observed();
-        let elf_cr3: u64 = context.bundle_user_cr3;
-        transition elf_cr3 != 0u64 {
-            true -> run_bundle(context, elf_cr3),
-            _ -> run_smoke(context)
+        transition state.bundle.valid {
+            true -> run_bundle(context, state),
+            _ -> run_smoke(context, state.smoke_user_cr3)
         }
     }
 
-    machine run_bundle(context: @|context|::BootstrapInterruptContext, elf_cr3: u64) -> |never|::Never
+    machine run_bundle(
+        context: @|context|::BootstrapInterruptContext,
+        state: @mutable |rstate|::KernelWorkState
+    ) -> |never|::Never
     terminates? {
-        transition run_bundle_user_task(context, elf_cr3) {
-            true -> park_forever(),
-            _ -> |serial|::ring3_failed()
+        transition |sloop|::run_bundle_session(context, state) {
+            true -> finish_bundle(),
+            _ -> fail_bundle()
         }
     }
 
-    machine run_smoke(context: @|context|::BootstrapInterruptContext) -> |never|::Never
+    machine finish_bundle() -> |never|::Never
     terminates? {
-        transition run_ring3_smoke(context) {
-            true -> park_forever(),
-            _ -> |serial|::ring3_failed()
+        |serial|::user_bundle_exit_ok();
+        |hw|::qemu_debug_exit(|hw|::QEMU_EXIT_SUCCESS);
+        park_forever()
+    }
+
+    machine fail_bundle() -> |never|::Never
+    terminates? {
+        |hw|::qemu_debug_exit(|hw|::QEMU_EXIT_FAILURE);
+        |serial|::ring3_failed()
+    }
+
+    machine run_smoke(context: @|context|::BootstrapInterruptContext, smoke_cr3: u64) -> |never|::Never
+    terminates? {
+        transition run_ring3_smoke(context, smoke_cr3) {
+            true -> finish_smoke(),
+            _ -> fail_bundle()
         }
+    }
+
+    machine finish_smoke() -> |never|::Never
+    terminates? {
+        |hw|::qemu_debug_exit(|hw|::QEMU_EXIT_SUCCESS);
+        park_forever()
     }
 }

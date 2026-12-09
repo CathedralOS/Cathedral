@@ -1,32 +1,27 @@
-use context.omg;
-use table.omg;
-use entries/fatal.omg;
-use timer.omg;
-use traps.omg;
-use registrar.omg;
-use arrivals.omg;
+use {bootstrap_interrupts}/context.omg;
+use {bootstrap_interrupts}/runtime_state.omg as rstate;
+use {bootstrap_interrupts}/table.omg;
+use {bootstrap_interrupts}/entries/fatal.omg;
+use {bootstrap_interrupts}/timer.omg;
+use {bootstrap_interrupts}/traps.omg;
+use {bootstrap_interrupts}/registrar.omg;
+use {bootstrap_interrupts}/arrivals.omg;
 use {arch}/isa/x86_64/interrupts/task_state.omg;
-use {omega}/language/core/assembly.omg;
-use {omega}/language/core/extent.omg;
-use {omega}/language/core/static_interrupt.omg;
+use {omega}/language/core/hardware/assembly.omg;
+use {omega}/language/core/hardware/static_interrupt.omg;
 
-// This call remains in Kernel's activation, which owns image, memory, mapping
-// roots, user smoke storage, user ELF pool, and TaskStateStorage. Success
-// never returns; refusal traps after releasing linear context ownership.
+// This call lives in the `cathedral` application package so build provider
+// selection routes `BootstrapInterruptRegistrar::install` to
+// `CheckedBootstrapInterruptRegistrar::install` during permission verification.
+// Success never returns; refusal traps cleanly.
 public machine install_bootstrap_interrupts(
     storage: @mutable |task_state|::TaskStateStorage,
-    kernel_cr3: u64,
-    smoke_user_cr3: u64,
-    bundle_user_cr3: u64,
-    bundle_entry_rip: u64,
-    bundle_stack_rsp: u64,
-    user_pool_base: u64,
-    user_pool: |extent|::Extent in |extent|::Extent::Granted
+    work_state: @mutable |rstate|::KernelWorkState
 )
 reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 invokes |registrar|::BootstrapInterruptRegistrar
 invokes |static_interrupt|::StaticInterruptTableValidation<|table|::BootstrapIdt, |table|::table_policy>
-invokes |static_interrupt|::StaticInterruptWork<|context|::BootstrapInterruptContext>
+invokes |static_interrupt|::StaticInterruptWorkWithState<|context|::BootstrapInterruptContext, |rstate|::KernelWorkState>
 crashes? Trap terminates? ensures false {
     asm { cli }
     mutable retained: |table|::RetainedIdt;
@@ -34,25 +29,10 @@ crashes? Trap terminates? ensures false {
     retained.after = 0x8877665544332211u64;
     |table|::initialize_table(@mutable retained.table);
     mutable state: |context|::BootstrapInterruptState;
-    state.ticks.store(0, NoOrdering);
-    state.wake.observed_time.store(0, NoOrdering);
-    state.wake.wake_pending.store(0, NoOrdering);
-    state.kernel_cr3.store(kernel_cr3, NoOrdering);
-    state.user_enter_cr3.store(0, NoOrdering);
-    state.trap_vector.store(0, NoOrdering);
-    state.trap_error_code.store(0, NoOrdering);
-    state.trap_cr2.store(0, NoOrdering);
-    state.irq_keyboard_count.store(0, NoOrdering);
-    state.irq_serial_count.store(0, NoOrdering);
+    |context|::init_interrupt_state(@mutable state, work_state.kernel_cr3);
     mutable context: |context|::BootstrapInterruptContext = |context|::BootstrapInterruptContext {
         before: 0x13579BDF2468ACE0u64,
         state: state,
-        smoke_user_cr3: smoke_user_cr3,
-        bundle_user_cr3: bundle_user_cr3,
-        bundle_entry_rip: bundle_entry_rip,
-        bundle_stack_rsp: bundle_stack_rsp,
-        user_pool_base: user_pool_base,
-        user_pool: user_pool,
         after: 0xFEDCBA9876543210u64,
     };
     storage.double_fault_stack[0] = 0xA1B2C3D4E5F60718u64;
@@ -81,18 +61,7 @@ crashes? Trap terminates? ensures false {
         |traps|::UserEnterHandler::enter,
         |traps|::UserSyscallHandler::enter,
         |traps|::UserYieldHandler::enter
-    >(@mutable retained.table, storage, @context, @profile);
+    >(@mutable retained.table, storage, @context, @profile, work_state);
     let _r: bool = refused;
-    let {
-        before, state as _s, smoke_user_cr3 as _sc,
-        bundle_user_cr3 as _bc, bundle_entry_rip as _br, bundle_stack_rsp as _bs,
-        user_pool_base as _upb, user_pool as owned_pool, after
-    } = context;
-    let _b: u64 = before;
-    let _a: u64 = after;
-    let raw_pool: |extent|::Extent = owned_pool as - |extent|::Extent::Granted;
-    let { base, length } = raw_pool;
-    let _pb: address = base;
-    let _pl: u64 = length;
     crash Trap;
 }

@@ -1,0 +1,512 @@
+// CATHBND1 v1 and v2 composition bundle parser directly over `ram_pool: @[u8]`.
+//
+// - Version 1: entry 0 is a single ELF64 initial program with default grants
+//   (backward-compatible with Milestone B-1 `hello.bnd`).
+// - Version 2: entry 0 is a binary `CompositionRecord` describing `initial`,
+//   `launches[0..30]`, `executables[0..30]`, `links[0..32]`, and
+//   `dynamic_tasks`, while entries `1..entry_count` hold deduplicated ELF64
+//   images referenced by 1-based `elf_entry_idx`.
+
+use address_space.omg as aspace;
+use {omega}/language/core/math/nat.omg;
+
+public const BUNDLE_MAGIC: u64 = 0x31444E4248544143u64; // "CATHBND1" LE
+public const MAX_ENTRIES: u64 = 32u64;
+public const MAX_LAUNCHES: u64 = 30u64;
+public const MAX_EXECUTABLES: u64 = 30u64;
+public const MAX_LINKS: u64 = 32u64;
+
+public const SPEC_FLAG_CLOCK: u64 = 1u64;
+public const SPEC_FLAG_FRAMEBUFFER: u64 = 2u64;
+public const SPEC_FLAG_KEYBOARD: u64 = 4u64;
+public const SPEC_FLAG_DISK: u64 = 8u64;
+public const SPEC_FLAG_DEVICE: u64 = 16u64;
+
+public data ElfBlob [copy] {
+    offset: u64;
+    length: u64;
+}
+
+public data TaskSpec [copy] {
+    elf_entry: u64;
+    argument: u64;
+    clock: bool;
+    framebuffer: bool;
+    keyboard: bool;
+    disk: bool;
+    has_device: bool;
+    device_id: u64;
+    private_pages: u64;
+    shared_pages: u64;
+    ipc_channels: u64;
+    cpu_budget_us: u64;
+    owner: u64;
+    peer: u64;
+}
+
+public data ExecSpec [copy] {
+    elf_entry: u64;
+    argument: u64;
+}
+
+public data LinkPair [copy] {
+    client: u64;
+    service: u64;
+}
+
+public data ParsedBundle [copy] {
+    valid: bool;
+    entry_count: u64;
+    entries: [ElfBlob; 32];
+    initial: TaskSpec;
+    launch_count: u64;
+    launches: [TaskSpec; 30];
+    exec_count: u64;
+    executables: [ExecSpec; 30];
+    link_count: u64;
+    links: [LinkPair; 32];
+    dynamic_tasks: u64;
+}
+
+public machine empty_task_spec() -> TaskSpec reaches none {
+    TaskSpec {
+        elf_entry: 0u64,
+        argument: 0u64,
+        clock: false,
+        framebuffer: false,
+        keyboard: false,
+        disk: false,
+        has_device: false,
+        device_id: 0u64,
+        private_pages: 0u64,
+        shared_pages: 0u64,
+        ipc_channels: 0u64,
+        cpu_budget_us: 0u64,
+        owner: 0u64,
+        peer: 0u64,
+    }
+}
+
+public machine empty_bundle() -> ParsedBundle reaches none {
+    let entries: [ElfBlob; 32];
+    let launches: [TaskSpec; 30];
+    let executables: [ExecSpec; 30];
+    let links: [LinkPair; 32];
+    ParsedBundle {
+        valid: false,
+        entry_count: 0u64,
+        entries: entries,
+        initial: empty_task_spec(),
+        launch_count: 0u64,
+        launches: launches,
+        exec_count: 0u64,
+        executables: executables,
+        link_count: 0u64,
+        links: links,
+        dynamic_tasks: 0u64,
+    }
+}
+
+machine read_task_spec(pool: @[u8], base: u64, entry_count: u64) -> TaskSpec
+requires pool.length == |aspace|::RAM_POOL_BYTES && base <= |aspace|::RAM_POOL_BYTES - 80u64
+reaches none {
+    let elf_entry: u64 = |aspace|::read_u64_le(pool, base);
+    let argument: u64 = |aspace|::read_u64_le(pool, base + 8u64);
+    let flags: u64 = |aspace|::read_u64_le(pool, base + 16u64);
+    let private_pages: u64 = |aspace|::read_u64_le(pool, base + 24u64);
+    let shared_pages: u64 = |aspace|::read_u64_le(pool, base + 32u64);
+    let ipc_channels: u64 = |aspace|::read_u64_le(pool, base + 40u64);
+    let cpu_budget_us: u64 = |aspace|::read_u64_le(pool, base + 48u64);
+    let owner: u64 = |aspace|::read_u64_le(pool, base + 56u64);
+    let peer: u64 = |aspace|::read_u64_le(pool, base + 64u64);
+    let device_id: u64 = |aspace|::read_u64_le(pool, base + 72u64);
+    let safe_entry: u64 = match elf_entry < entry_count { true -> (elf_entry), _ -> (0u64) };
+    TaskSpec {
+        elf_entry: safe_entry,
+        argument: argument,
+        clock: (flags & SPEC_FLAG_CLOCK) != 0u64,
+        framebuffer: (flags & SPEC_FLAG_FRAMEBUFFER) != 0u64,
+        keyboard: (flags & SPEC_FLAG_KEYBOARD) != 0u64,
+        disk: (flags & SPEC_FLAG_DISK) != 0u64,
+        has_device: (flags & SPEC_FLAG_DEVICE) != 0u64,
+        device_id: device_id,
+        private_pages: private_pages,
+        shared_pages: shared_pages,
+        ipc_channels: ipc_channels,
+        cpu_budget_us: cpu_budget_us,
+        owner: owner,
+        peer: peer,
+    }
+}
+
+public machine parse_bundle(
+    pool: @[u8],
+    payload_len: u64,
+    entry_count: u64,
+    version: u64,
+    out: @mutable ParsedBundle
+) -> bool
+requires pool.length == |aspace|::RAM_POOL_BYTES
+reaches none {
+    out.valid = false;
+    transition payload_len >= 1u64 && payload_len <= |aspace|::RAM_POOL_BYTES {
+        true -> dispatch_version(pool, payload_len, entry_count, version, out),
+        _ -> (false)
+    }
+
+    machine dispatch_version(
+        pool: @[u8],
+        payload_len: u64,
+        entry_count: u64,
+        version: u64,
+        out: @mutable ParsedBundle
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && payload_len >= 1u64 && payload_len <= |aspace|::RAM_POOL_BYTES
+    reaches none {
+        transition {
+            version == 1u64 -> setup_v1(payload_len, out),
+            version == 2u64 -> start_v2(pool, payload_len, entry_count, out),
+            _ -> (false)
+        }
+    }
+
+    machine setup_v1(payload_len: u64, out: @mutable ParsedBundle) -> bool reaches none {
+        out.entry_count = 1u64;
+        out.entries[0] = ElfBlob { offset: 0u64, length: payload_len };
+        out.initial = empty_task_spec();
+        out.initial.elf_entry = 0u64;
+        out.initial.clock = true;
+        out.launch_count = 0u64;
+        out.exec_count = 0u64;
+        out.link_count = 0u64;
+        out.dynamic_tasks = 0u64;
+        out.valid = true;
+        true
+    }
+
+    machine start_v2(
+        pool: @[u8],
+        payload_len: u64,
+        entry_count: u64,
+        out: @mutable ParsedBundle
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && payload_len <= |aspace|::RAM_POOL_BYTES
+    reaches none {
+        transition entry_count >= 2u64 && entry_count <= MAX_ENTRIES && payload_len >= entry_count * 32u64 {
+            true -> load_entries(pool, payload_len, entry_count, out),
+            _ -> (false)
+        }
+    }
+
+    machine load_entries(
+        pool: @[u8],
+        total_bytes: u64,
+        entry_count: u64,
+        out: @mutable ParsedBundle
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && total_bytes <= |aspace|::RAM_POOL_BYTES
+        && entry_count >= 2u64 && entry_count <= MAX_ENTRIES
+        && total_bytes >= entry_count * 32u64
+    reaches none {
+        out.entry_count = entry_count;
+        let ok: bool = read_entry_loop(pool, total_bytes, entry_count, out, 0u64);
+        transition ok {
+            true -> parse_v2_composition(pool, total_bytes, entry_count, out),
+            _ -> (false)
+        }
+    }
+
+    machine read_entry_loop(
+        pool: @[u8],
+        total_bytes: u64,
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        i: u64
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && total_bytes <= |aspace|::RAM_POOL_BYTES
+        && entry_count <= MAX_ENTRIES && total_bytes >= entry_count * 32u64
+        && i <= entry_count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(entry_count) {
+        transition i < entry_count {
+            true -> read_one_entry(pool, total_bytes, entry_count, out, i),
+            _ -> (true)
+        }
+    }
+
+    machine read_one_entry(
+        pool: @[u8],
+        total_bytes: u64,
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        i: u64
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && total_bytes <= |aspace|::RAM_POOL_BYTES
+        && entry_count <= MAX_ENTRIES && total_bytes >= entry_count * 32u64
+        && i < entry_count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(entry_count) {
+        let dir_off: u64 = i * 32u64;
+        let off: u64 = |aspace|::read_u64_le(pool, dir_off + 8u64);
+        let len: u64 = |aspace|::read_u64_le(pool, dir_off + 16u64);
+        transition off <= total_bytes && len > 0u64 {
+            true -> check_entry_end(pool, total_bytes, entry_count, out, i, off, len),
+            _ -> (false)
+        }
+    }
+
+    machine check_entry_end(
+        pool: @[u8],
+        total_bytes: u64,
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        i: u64,
+        off: u64,
+        len: u64
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && total_bytes <= |aspace|::RAM_POOL_BYTES
+        && entry_count <= MAX_ENTRIES && total_bytes >= entry_count * 32u64
+        && i < entry_count && off <= total_bytes
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(entry_count) {
+        transition len <= total_bytes - off {
+            true -> store_entry(pool, total_bytes, entry_count, out, i, off, len),
+            _ -> (false)
+        }
+    }
+
+    machine store_entry(
+        pool: @[u8],
+        total_bytes: u64,
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        i: u64,
+        off: u64,
+        len: u64
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && total_bytes <= |aspace|::RAM_POOL_BYTES
+        && entry_count <= MAX_ENTRIES && total_bytes >= entry_count * 32u64
+        && i < entry_count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(entry_count) {
+        out.entries[i] = ElfBlob { offset: off, length: len };
+        read_entry_loop(pool, total_bytes, entry_count, out, i + 1u64)
+    }
+
+    machine parse_v2_composition(
+        pool: @[u8],
+        total_bytes: u64,
+        entry_count: u64,
+        out: @mutable ParsedBundle
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && total_bytes <= |aspace|::RAM_POOL_BYTES
+        && entry_count >= 1u64 && entry_count <= MAX_ENTRIES
+    reaches none {
+        let comp_off: u64 = out.entries[0].offset;
+        let comp_len: u64 = out.entries[0].length;
+        transition entry_count >= 2u64 && comp_off <= total_bytes && comp_len >= 144u64 {
+            true -> check_comp_end(pool, total_bytes, entry_count, out, comp_off, comp_len),
+            _ -> (false)
+        }
+    }
+
+    machine check_comp_end(
+        pool: @[u8],
+        total_bytes: u64,
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        comp_off: u64,
+        comp_len: u64
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && total_bytes <= |aspace|::RAM_POOL_BYTES
+        && entry_count >= 2u64 && entry_count <= MAX_ENTRIES
+        && comp_off <= total_bytes && comp_len >= 144u64
+    reaches none {
+        transition comp_len <= total_bytes - comp_off && comp_off <= |aspace|::RAM_POOL_BYTES - 4096u64 {
+            true -> read_comp_header(pool, entry_count, out, comp_off, comp_len),
+            _ -> (false)
+        }
+    }
+
+    machine read_comp_header(
+        pool: @[u8],
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        comp_off: u64,
+        comp_len: u64
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && entry_count >= 2u64 && entry_count <= MAX_ENTRIES
+        && comp_off <= |aspace|::RAM_POOL_BYTES - 4096u64 && comp_len >= 144u64
+    reaches none {
+        let launch_count: u64 = |aspace|::read_u64_le(pool, comp_off);
+        let exec_count: u64 = |aspace|::read_u64_le(pool, comp_off + 8u64);
+        let link_count: u64 = |aspace|::read_u64_le(pool, comp_off + 16u64);
+        let dynamic_tasks: u64 = |aspace|::read_u64_le(pool, comp_off + 24u64);
+        transition launch_count <= MAX_LAUNCHES && exec_count <= MAX_EXECUTABLES
+            && link_count <= MAX_LINKS && dynamic_tasks <= MAX_LAUNCHES {
+            true -> check_comp_size(pool, entry_count, out, comp_off, comp_len, launch_count, exec_count, link_count, dynamic_tasks),
+            _ -> (false)
+        }
+    }
+
+    machine check_comp_size(
+        pool: @[u8],
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        comp_off: u64,
+        comp_len: u64,
+        launch_count: u64,
+        exec_count: u64,
+        link_count: u64,
+        dynamic_tasks: u64
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && entry_count >= 2u64 && entry_count <= MAX_ENTRIES
+        && comp_off <= |aspace|::RAM_POOL_BYTES - 4096u64 && comp_len >= 144u64
+        && launch_count <= MAX_LAUNCHES && exec_count <= MAX_EXECUTABLES && link_count <= MAX_LINKS
+    reaches none {
+        let need: u64 = 144u64 + launch_count * 80u64 + exec_count * 24u64 + link_count * 16u64;
+        transition comp_len >= need {
+            true -> read_comp_body(pool, entry_count, out, comp_off, launch_count, exec_count, link_count, dynamic_tasks),
+            _ -> (false)
+        }
+    }
+
+    machine read_comp_body(
+        pool: @[u8],
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        comp_off: u64,
+        launch_count: u64,
+        exec_count: u64,
+        link_count: u64,
+        dynamic_tasks: u64
+    ) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && entry_count >= 2u64 && entry_count <= MAX_ENTRIES
+        && launch_count <= MAX_LAUNCHES && exec_count <= MAX_EXECUTABLES && link_count <= MAX_LINKS
+        && comp_off <= |aspace|::RAM_POOL_BYTES - 4096u64
+    reaches none {
+        out.initial = read_task_spec(pool, comp_off + 64u64, entry_count);
+        out.launch_count = launch_count;
+        out.exec_count = exec_count;
+        out.link_count = link_count;
+        out.dynamic_tasks = dynamic_tasks;
+        let launches_base: u64 = comp_off + 144u64;
+        read_launches(pool, entry_count, out, launches_base, launch_count, 0u64);
+        let execs_base: u64 = launches_base + launch_count * 80u64;
+        read_execs(pool, entry_count, out, execs_base, exec_count, 0u64);
+        let links_base: u64 = execs_base + exec_count * 24u64;
+        read_links(pool, out, links_base, link_count, 0u64);
+        out.valid = out.initial.elf_entry >= 1u64 && out.initial.elf_entry < entry_count;
+        out.valid
+    }
+
+    machine read_launches(
+        pool: @[u8],
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        base: u64,
+        count: u64,
+        i: u64
+    )
+    requires pool.length == |aspace|::RAM_POOL_BYTES && count <= MAX_LAUNCHES
+        && base <= |aspace|::RAM_POOL_BYTES - 2400u64 && i <= count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        transition i < count {
+            true -> step_launch(pool, entry_count, out, base, count, i),
+            _ -> done()
+        }
+    }
+
+    machine step_launch(
+        pool: @[u8],
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        base: u64,
+        count: u64,
+        i: u64
+    )
+    requires pool.length == |aspace|::RAM_POOL_BYTES && count <= MAX_LAUNCHES
+        && base <= |aspace|::RAM_POOL_BYTES - 2400u64 && i < count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        out.launches[i] = read_task_spec(pool, base + i * 80u64, entry_count);
+        read_launches(pool, entry_count, out, base, count, i + 1u64)
+    }
+
+    machine read_execs(
+        pool: @[u8],
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        base: u64,
+        count: u64,
+        i: u64
+    )
+    requires pool.length == |aspace|::RAM_POOL_BYTES && count <= MAX_EXECUTABLES
+        && base <= |aspace|::RAM_POOL_BYTES - 720u64 && i <= count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        transition i < count {
+            true -> step_exec(pool, entry_count, out, base, count, i),
+            _ -> done()
+        }
+    }
+
+    machine step_exec(
+        pool: @[u8],
+        entry_count: u64,
+        out: @mutable ParsedBundle,
+        base: u64,
+        count: u64,
+        i: u64
+    )
+    requires pool.length == |aspace|::RAM_POOL_BYTES && count <= MAX_EXECUTABLES
+        && base <= |aspace|::RAM_POOL_BYTES - 720u64 && i < count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        let off: u64 = base + i * 24u64;
+        let idx: u64 = |aspace|::read_u64_le(pool, off);
+        let arg: u64 = |aspace|::read_u64_le(pool, off + 8u64);
+        let safe_idx: u64 = match idx < entry_count { true -> (idx), _ -> (0u64) };
+        out.executables[i] = ExecSpec { elf_entry: safe_idx, argument: arg };
+        read_execs(pool, entry_count, out, base, count, i + 1u64)
+    }
+
+    machine read_links(
+        pool: @[u8],
+        out: @mutable ParsedBundle,
+        base: u64,
+        count: u64,
+        i: u64
+    )
+    requires pool.length == |aspace|::RAM_POOL_BYTES && count <= MAX_LINKS
+        && base <= |aspace|::RAM_POOL_BYTES - 512u64 && i <= count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        transition i < count {
+            true -> step_link(pool, out, base, count, i),
+            _ -> done()
+        }
+    }
+
+    machine step_link(
+        pool: @[u8],
+        out: @mutable ParsedBundle,
+        base: u64,
+        count: u64,
+        i: u64
+    )
+    requires pool.length == |aspace|::RAM_POOL_BYTES && count <= MAX_LINKS
+        && base <= |aspace|::RAM_POOL_BYTES - 512u64 && i < count
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        let off: u64 = base + i * 16u64;
+        out.links[i] = LinkPair {
+            client: |aspace|::read_u64_le(pool, off),
+            service: |aspace|::read_u64_le(pool, off + 8u64),
+        };
+        read_links(pool, out, base, count, i + 1u64)
+    }
+
+    machine done() reaches none {}
+}

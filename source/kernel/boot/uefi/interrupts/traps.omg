@@ -11,8 +11,8 @@
 //      switch `CR3`, and execute checked full-context `iretq`.
 
 use context.omg;
-use {omega}/language/core/assembly.omg;
-use {omega}/language/core/interrupt.omg;
+use {omega}/language/core/hardware/assembly.omg;
+use {omega}/language/core/hardware/interrupt.omg;
 use {std}/calling.omg;
 use {arch}/isa/x86_64/interrupts/entry.omg;
 use {arch}/isa/x86_64/interrupts/privilege_exit.omg as priv_exit;
@@ -288,7 +288,8 @@ crashes? Trap {
 machine prepare_irq_trap(
     acknowledgement: @|interrupt|::InterruptAcknowledgement in |interrupt|::InterruptAcknowledgement::Pending,
     vector: u64
-) -> TrapDispatch reaches none {
+) -> TrapDispatch
+reaches |assembly|::PortIo {
     let ctx: @|context|::BootstrapInterruptContext =
         view_static_interrupt_context::<|context|::BootstrapInterruptContext>(acknowledgement);
     let arrival: @[u64; 21] = view_static_interrupt_arrival_frame(acknowledgement);
@@ -297,11 +298,32 @@ machine prepare_irq_trap(
         true -> TrapDispatch::ResumeKernel { target: capture_user_trap(ctx, arrival, vector, 0u64) },
         _ -> TrapDispatch::ReturnNormal
     }
-    machine record_irq(ctx: @|context|::BootstrapInterruptContext, vector: u64) reaches none {
+    machine record_irq(ctx: @|context|::BootstrapInterruptContext, vector: u64)
+    reaches |assembly|::PortIo {
         transition vector == 33u64 {
             true -> inc(@ctx.state.irq_keyboard_count),
-            _ -> inc(@ctx.state.irq_serial_count)
+            _ -> handle_com2(ctx)
         }
+    }
+    machine handle_com2(ctx: @|context|::BootstrapInterruptContext)
+    reaches |assembly|::PortIo {
+        // COM2 IIR = 0x2FA (762). Ignore stale latched edges when bit 0 is set.
+        mutable iir: u8 = 0u8;
+        asm { in iir, 762 }
+        transition (iir & 1u8) != 0u8 {
+            true -> done(),
+            _ -> mask_and_latch(ctx)
+        }
+    }
+    machine mask_and_latch(ctx: @|context|::BootstrapInterruptContext)
+    reaches |assembly|::PortIo {
+        // Mask IRQ3 (bit 3 = 0x08) on master PIC (0x21 = 33) before EOI so a
+        // stalled user driver cannot cause an interrupt storm.
+        mutable mask: u8 = 0u8;
+        asm { in mask, 33 }
+        let next_mask: u8 = mask | 8u8;
+        asm { out 33, next_mask }
+        ctx.state.irq_serial_pending.store(1u64, NoOrdering);
     }
     machine inc(counter: @AtomicU64) reaches none {
         let prev: u64 = counter.load(NoOrdering);
@@ -378,7 +400,7 @@ public SerialIrqHandler satisfies SerialIrqRoot {
     machine enter(acknowledgement: |interrupt|::InterruptAcknowledgement in |interrupt|::Pending)
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
     crashes? Trap {
-        handle_pic_irq(acknowledgement, 36u64);
+        handle_pic_irq(acknowledgement, 35u64);
     }
 }
 
