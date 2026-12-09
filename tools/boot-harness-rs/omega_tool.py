@@ -8,27 +8,79 @@ import pathlib
 import platform
 import shutil
 import subprocess
+import sysconfig
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
+_HOST_OMEGA_TARGET: tuple[str, str] | None = None
 
 
-def find_compiler() -> str:
-    exe = "omega.exe" if platform.system() == "Windows" else "omega"
+def _detect_host_omega_target() -> tuple[str, str]:
+    system = platform.system()
+    machine = platform.machine().lower()
+    if system == "Windows" and not machine:
+        plat = sysconfig.get_platform().lower()
+        if "amd64" in plat or "x86_64" in plat:
+            machine = "amd64"
+        elif "arm64" in plat:
+            machine = "arm64"
+    mapping = {
+        ("Windows", "amd64"): ("windows_x86_64", "omega-program.exe"),
+        ("Windows", "x86_64"): ("windows_x86_64", "omega-program.exe"),
+        ("Windows", "arm64"): ("windows_arm64", "omega-program.exe"),
+        ("Linux", "x86_64"): ("linux_x86_64", "omega-program"),
+        ("Linux", "aarch64"): ("linux_arm64", "omega-program"),
+        ("Darwin", "arm64"): ("macos_arm64", "omega-program"),
+        ("Darwin", "x86_64"): ("macos_x86_64", "omega-program"),
+    }
+    target = mapping.get((system, machine))
+    if target is None:
+        raise RuntimeError(f"unsupported host for native Omega tools: {system} {machine}")
+    return target
+
+
+def default_omega_repo(repo_root: pathlib.Path | None = None) -> pathlib.Path:
+    if repo_root is None:
+        repo_root = REPO
+    raw = os.environ.get("OMEGA_REPO")
+    if raw:
+        return pathlib.Path(raw).resolve()
+    direct = repo_root.parent / "Omega"
+    if direct.is_dir():
+        return direct.resolve()
+    git_entry = repo_root / ".git"
+    if git_entry.is_file():
+        for line in git_entry.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("gitdir:"):
+                gitdir = pathlib.Path(line.split(":", 1)[1].strip())
+                if not gitdir.is_absolute():
+                    gitdir = (repo_root / gitdir).resolve()
+                # Worktree gitdir is <main>/.git/worktrees/<name>; resolve sibling ../Omega of <main>.
+                if gitdir.parent.name == "worktrees" and gitdir.parent.parent.name == ".git":
+                    main_sibling = gitdir.parent.parent.parent.parent / "Omega"
+                    if main_sibling.is_dir():
+                        return main_sibling.resolve()
+    return direct.resolve()
+
+
+def find_compiler(explicit: pathlib.Path | str | None = None) -> str:
+    if explicit is not None and str(explicit).strip():
+        return str(pathlib.Path(explicit).resolve())
     for var in ("OMEGA_BIN", "OMEGA_USER_BIN"):
         raw = os.environ.get(var)
-        if raw and pathlib.Path(raw).is_file():
-            return str(pathlib.Path(raw).resolve())
-    cached = REPO / "build/omega-user/compiler" / exe
-    if cached.is_file():
-        return str(cached.resolve())
-    installed = shutil.which("omega")
-    if installed:
-        return installed
-    repo = pathlib.Path(os.environ.get("OMEGA_REPO", REPO.parent / "Omega"))
-    for candidate in (repo / "target/release" / exe, repo / "target/debug" / exe):
-        if candidate.is_file():
-            return str(candidate.resolve())
-    raise RuntimeError("No Omega compiler found to build native Omega tools; set OMEGA_BIN or OMEGA_REPO.")
+        if raw:
+            candidate = pathlib.Path(raw).resolve()
+            if not candidate.is_file():
+                raise RuntimeError(f"{var} does not point to a compiler binary: {candidate}")
+            return str(candidate)
+    exe = "omega.exe" if platform.system() == "Windows" else "omega"
+    repo = default_omega_repo()
+    release_bin = repo / "target/release" / exe
+    if release_bin.is_file():
+        return str(release_bin.resolve())
+    raise RuntimeError(
+        f"No Omega release compiler found at {release_bin}; "
+        f"build it in {repo} with 'mbx build --release -p omega' or set OMEGA_BIN / OMEGA_REPO."
+    )
 
 
 def library_root(compiler_path: pathlib.Path | str | None = None) -> str | None:
@@ -41,8 +93,7 @@ def library_root(compiler_path: pathlib.Path | str | None = None) -> str | None:
                 candidate = resolved.parents[parent_idx] / rel
                 if candidate.is_dir():
                     return str(candidate)
-    repo = pathlib.Path(os.environ.get("OMEGA_REPO", REPO.parent / "Omega"))
-    lib_root = repo / "source/library"
+    lib_root = default_omega_repo() / "source/library"
     if lib_root.is_dir():
         return str(lib_root.resolve())
     return None
@@ -58,21 +109,10 @@ def omega_env(compiler_path: pathlib.Path | str | None = None) -> dict[str, str]
 
 
 def host_omega_target() -> tuple[str, str]:
-    system = platform.system()
-    machine = platform.machine().lower()
-    mapping = {
-        ("Windows", "amd64"): ("windows_x86_64", "omega-program.exe"),
-        ("Windows", "x86_64"): ("windows_x86_64", "omega-program.exe"),
-        ("Windows", "arm64"): ("windows_arm64", "omega-program.exe"),
-        ("Linux", "x86_64"): ("linux_x86_64", "omega-program"),
-        ("Linux", "aarch64"): ("linux_arm64", "omega-program"),
-        ("Darwin", "arm64"): ("macos_arm64", "omega-program"),
-        ("Darwin", "x86_64"): ("macos_x86_64", "omega-program"),
-    }
-    target = mapping.get((system, machine))
-    if target is None:
-        raise RuntimeError(f"unsupported host for native Omega tools: {system} {machine}")
-    return target
+    global _HOST_OMEGA_TARGET
+    if _HOST_OMEGA_TARGET is None:
+        _HOST_OMEGA_TARGET = _detect_host_omega_target()
+    return _HOST_OMEGA_TARGET
 
 
 def ensure_native_package(

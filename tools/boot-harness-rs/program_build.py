@@ -9,6 +9,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import omega_tool
+
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / 'build/boot-harness-rs'
 
@@ -40,8 +42,8 @@ def build(program, release, features):
         raise ValueError(f"profile executable must be an Omega .omg package: {program.get('entry')!r}")
     if features:
         raise ValueError('Cargo features cannot configure an Omega executable; select its native package')
-    compiler = Path(os.environ.get('OMEGA_USER_BIN') or os.environ.get('OMEGA_BIN') or
-                    ROOT / 'build/omega-user/compiler' / ('omega.exe' if os.name == 'nt' else 'omega'))
+    explicit = os.environ.get('OMEGA_USER_BIN') or os.environ.get('OMEGA_BIN')
+    compiler = Path(explicit) if explicit else Path(omega_tool.find_compiler())
     subprocess.run([sys.executable, str(ROOT / 'tools/omega-user/build.py'), str(source),
                     '--compiler', str(compiler.resolve())], cwd=ROOT, check=True)
     return image(program, release)
