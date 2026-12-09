@@ -1,0 +1,175 @@
+// Pure-Omega serial witness verification for `tools/omega-user/*_test.py`
+// (`--run-witness <out-dir> <timeout-ms> <ready-marker> <kind> -- <qemu...>`).
+// Replaces Python regex and substring verifiers across entry, matrix-refusal,
+// connection (peer/service/admission/pipeline), and standalone app control tests.
+
+use qmp.omg as qmp;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/stderr.omg as stderr;
+
+machine is_lower_hex(b: u8) -> bool
+reaches none {
+    (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
+}
+
+machine is_hex16(s: @[u8]) -> bool
+reaches none {
+    transition s.length == 16 {
+        true -> walk(s, 0, 16),
+        false -> false
+    }
+
+    machine walk(s: @[u8], i: u64, rem: u64) -> bool
+    requires s.length == 16 && i <= 16
+    terminates by rem {
+        transition rem > 0 && i < 16 {
+            true -> match is_lower_hex(s[i]) {
+                true -> walk(s, i + 1, rem - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+// Match Python:
+//   re.findall(r'Matrix control: [0-9a-f]{16} 7 5 ([0-9a-f]{16})', text) == ['ffffffffffffffea']
+// Pattern length is 16 ("Matrix control: ") + 16 (hex) + 5 (" 7 5 ") + 16 (hex) = 53 bytes.
+public machine verify_matrix_refusal(text: @[u8]) -> bool
+reaches none {
+    transition text.length <= |qmp|::SERIAL_CAP {
+        true -> scan(text, 0, 0, false, text.length),
+        false -> false
+    }
+
+    machine scan(text: @[u8], pos: u64, matches: u64, saw_target: bool, fuel: u64) -> bool
+    requires text.length <= |qmp|::SERIAL_CAP && pos <= text.length
+    terminates by fuel {
+        transition fuel > 0 && pos < text.length {
+            true -> {
+                let hit: u64 = |qmp|::find_bytes(text, pos, "Matrix control: ");
+                transition hit != |qmp|::NOT_FOUND && hit >= pos && hit <= |qmp|::SERIAL_CAP && hit + 53 <= text.length {
+                    true -> {
+                        let matched: bool = is_hex16(@text[(hit + 16)..(hit + 32)])
+                            && |qmp|::bytes_eq(@text[(hit + 32)..(hit + 37)], " 7 5 ")
+                            && is_hex16(@text[(hit + 37)..(hit + 53)]);
+                        match matched {
+                            true -> {
+                                let is_target: bool = |qmp|::bytes_eq(@text[(hit + 37)..(hit + 53)], "ffffffffffffffea");
+                                let next_matches: u64 = match matches < 2 {
+                                    true -> matches + 1,
+                                    false -> 2
+                                };
+                                scan(text, hit + 53, next_matches, saw_target || is_target, fuel - 1)
+                            },
+                            false -> scan(text, hit + 1, matches, saw_target, fuel - 1)
+                        }
+                    },
+                    false -> { matches == 1 && saw_target }
+                }
+            },
+            false -> { matches == 1 && saw_target }
+        }
+    }
+}
+
+public machine verify_witness(kind: @[u8], text: @[u8]) -> bool
+reaches none {
+    transition |qmp|::bytes_eq(kind, "entry-no-clock") {
+        true -> |qmp|::contains(text, "Omega IPC ready\n") && !|qmp|::contains(text, "Omega wait ready\n"),
+        false -> match |qmp|::bytes_eq(kind, "entry-clock") {
+            true -> |qmp|::contains(text, "Omega IPC ready\n") && |qmp|::contains(text, "Omega wait ready\n"),
+            false -> match |qmp|::bytes_eq(kind, "entry-fail") {
+                true -> !|qmp|::contains(text, "Omega IPC ready\n") && !|qmp|::contains(text, "Omega wait ready\n"),
+                false -> match |qmp|::bytes_eq(kind, "matrix-refusal") {
+                    true -> verify_matrix_refusal(text),
+                    false -> verify_returned_zero_witness(kind, text)
+                }
+            }
+        }
+    }
+
+    machine verify_returned_zero_witness(kind: @[u8], text: @[u8]) -> bool
+    reaches none {
+        let stopped_zero: bool = |qmp|::contains(text, "initial program stopped: Returned(0)");
+        transition stopped_zero {
+            true -> match |qmp|::bytes_eq(kind, "peer") {
+                true -> |qmp|::contains(text, "Omega shared connection PASS\n")
+                    && |qmp|::contains(text, "Omega owner connection PASS\n")
+                    && |qmp|::contains(text, "Omega service acquisition PASS\n"),
+                false -> match |qmp|::bytes_eq(kind, "service") {
+                    true -> |qmp|::contains(text, "Omega multi-client service PASS\n"),
+                    false -> match |qmp|::bytes_eq(kind, "admission") {
+                        true -> |qmp|::contains(text, "Omega child admission PASS\n"),
+                        false -> match |qmp|::bytes_eq(kind, "pipeline") {
+                            true -> |qmp|::contains(text, "Omega overlapping requests PASS\n"),
+                            false -> match |qmp|::bytes_eq(kind, "background") {
+                                true -> |qmp|::contains(text, "Omega Background independent control PASS\n"),
+                                false -> match |qmp|::bytes_eq(kind, "colors") {
+                                    true -> |qmp|::contains(text, "Omega Colors storage/control/images PASS\n"),
+                                    false -> match |qmp|::bytes_eq(kind, "notes") {
+                                        true -> |qmp|::contains(text, "Omega Notes storage/control/images PASS\n"),
+                                        false -> match |qmp|::bytes_eq(kind, "chooser") {
+                                            true -> |qmp|::contains(text, "Omega chooser catalogue/control/images PASS\n"),
+                                            false -> false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+public machine run_witness_suite(kind: @[u8], serial_text: @[u8], out_dir: @[u8]) -> bool
+reaches |proc_auth|::StandardError {
+    transition verify_witness(kind, serial_text) {
+        true -> true,
+        false -> {
+            |stderr|::ErrorConsole::write("Witness verification failed (");
+            |stderr|::ErrorConsole::write(kind);
+            |stderr|::ErrorConsole::write("); see ");
+            |stderr|::ErrorConsole::write(out_dir);
+            |stderr|::ErrorConsole::write_line("/serial.log");
+            false
+        }
+    }
+}
+
+public machine witness_self_test() -> bool
+reaches none {
+    let t_entry_nc_ok: bool = verify_witness("entry-no-clock", "Omega IPC ready\ninitial program stopped: Returned(0)\n");
+    let t_entry_nc_bad: bool = !verify_witness("entry-no-clock", "Omega IPC ready\nOmega wait ready\n");
+    let t_entry_cl_ok: bool = verify_witness("entry-clock", "Omega IPC ready\nOmega wait ready\n");
+    let t_entry_cl_bad: bool = !verify_witness("entry-clock", "Omega IPC ready\n");
+    let t_entry_fail_ok: bool = verify_witness("entry-fail", "initial program stopped: Returned(102)\n");
+    let t_entry_fail_bad: bool = !verify_witness("entry-fail", "Omega IPC ready\n");
+
+    let t_mat_ok: bool = verify_witness("matrix-refusal", "boot\nMatrix control: 0123456789abcdef 7 5 ffffffffffffffea\ninitial program stopped: Returned(18446744073709551594)\n");
+    let t_mat_wrong_code: bool = !verify_witness("matrix-refusal", "Matrix control: 0123456789abcdef 7 5 0000000000000000\n");
+    let t_mat_dup: bool = !verify_witness("matrix-refusal", "Matrix control: 0123456789abcdef 7 5 ffffffffffffffea\nMatrix control: 0123456789abcdef 7 5 ffffffffffffffea\n");
+    let t_mat_upper: bool = !verify_witness("matrix-refusal", "Matrix control: 0123456789ABCDEF 7 5 ffffffffffffffea\n");
+    let t_mat_none: bool = !verify_witness("matrix-refusal", "Matrix control: short 7 5 ffffffffffffffea\n");
+
+    let t_peer_ok: bool = verify_witness("peer", "Omega shared connection PASS\nOmega owner connection PASS\nOmega service acquisition PASS\ninitial program stopped: Returned(0)\n");
+    let t_peer_bad: bool = !verify_witness("peer", "Omega shared connection PASS\nOmega owner connection PASS\ninitial program stopped: Returned(0)\n");
+    let t_svc_ok: bool = verify_witness("service", "Omega multi-client service PASS\ninitial program stopped: Returned(0)\n");
+    let t_adm_ok: bool = verify_witness("admission", "Omega child admission PASS\ninitial program stopped: Returned(0)\n");
+    let t_pipe_ok: bool = verify_witness("pipeline", "Omega overlapping requests PASS\ninitial program stopped: Returned(0)\n");
+    let t_bg_ok: bool = verify_witness("background", "Omega Background independent control PASS\ninitial program stopped: Returned(0)\n");
+    let t_col_ok: bool = verify_witness("colors", "Omega Colors storage/control/images PASS\ninitial program stopped: Returned(0)\n");
+    let t_not_ok: bool = verify_witness("notes", "Omega Notes storage/control/images PASS\ninitial program stopped: Returned(0)\n");
+    let t_cho_ok: bool = verify_witness("chooser", "Omega chooser catalogue/control/images PASS\ninitial program stopped: Returned(0)\n");
+    let t_no_ret0: bool = !verify_witness("chooser", "Omega chooser catalogue/control/images PASS\n");
+    let t_unknown: bool = !verify_witness("unknown-kind", "initial program stopped: Returned(0)\n");
+
+    t_entry_nc_ok && t_entry_nc_bad && t_entry_cl_ok && t_entry_cl_bad
+        && t_entry_fail_ok && t_entry_fail_bad
+        && t_mat_ok && t_mat_wrong_code && t_mat_dup && t_mat_upper && t_mat_none
+        && t_peer_ok && t_peer_bad && t_svc_ok && t_adm_ok && t_pipe_ok
+        && t_bg_ok && t_col_ok && t_not_ok && t_cho_ok && t_no_ret0 && t_unknown
+}

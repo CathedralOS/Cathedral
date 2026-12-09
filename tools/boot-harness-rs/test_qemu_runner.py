@@ -1627,6 +1627,68 @@ class QemuRunnerTests(unittest.TestCase):
             )
             self.assertNotEqual(res_bad.returncode, 0)
 
+    def test_run_witness_end_to_end(self) -> None:
+        """Pure-Omega --run-witness verifies omega-user serial witnesses with allow_initial_exit=true."""
+        import textwrap
+        import omega_tool
+
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        mock_wit = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            qmp_spec = args[args.index("-qmp") + 1]
+            port = int(qmp_spec.split(":")[2].split(",")[0])
+            payload = args[args.index("--payload") + 1].replace("\\\\n", "\\n")
+            pathlib.Path("serial.log").write_text(
+                "Cathedral kernel: starting supplied initial program\\n" + payload,
+                encoding="utf-8",
+            )
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                f = sock.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    msg = json.loads(raw.decode("utf-8"))
+                    f.write(b'{"return": {}}\\n')
+                    if msg.get("execute") == "quit":
+                        break
+        """)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            script = root / "mock_wit.py"
+            script.write_text(mock_wit, encoding="utf-8")
+
+            cases = [
+                ("ok_entry_clock", "initial program stopped: Returned(0)", "entry-clock",
+                 "Omega IPC ready\\nOmega wait ready\\ninitial program stopped: Returned(0)\\n", True),
+                ("bad_entry_no_clock", "initial program stopped: Returned(0)", "entry-no-clock",
+                 "Omega IPC ready\\nOmega wait ready\\ninitial program stopped: Returned(0)\\n", False),
+                ("ok_matrix_refusal", "initial program stopped: Returned(18446744073709551594)", "matrix-refusal",
+                 "Matrix control: 0123456789abcdef 7 5 ffffffffffffffea\\ninitial program stopped: Returned(18446744073709551594)\\n", True),
+                ("bad_matrix_dup", "initial program stopped: Returned(18446744073709551594)", "matrix-refusal",
+                 "Matrix control: 0123456789abcdef 7 5 ffffffffffffffea\\nMatrix control: 0123456789abcdef 7 5 ffffffffffffffea\\ninitial program stopped: Returned(18446744073709551594)\\n", False),
+                ("ok_peer", "initial program stopped: Returned(0)", "peer",
+                 "Omega shared connection PASS\\nOmega owner connection PASS\\nOmega service acquisition PASS\\ninitial program stopped: Returned(0)\\n", True),
+                ("bad_peer_missing", "initial program stopped: Returned(0)", "peer",
+                 "Omega shared connection PASS\\nOmega owner connection PASS\\ninitial program stopped: Returned(0)\\n", False),
+                ("ok_chooser", "initial program stopped: Returned(0)", "chooser",
+                 "Omega chooser catalogue/control/images PASS\\ninitial program stopped: Returned(0)\\n", True),
+                ("bad_unknown_kind", "initial program stopped: Returned(0)", "does-not-exist",
+                 "initial program stopped: Returned(0)\\n", False),
+            ]
+            for name, ready, kind, payload, expect_ok in cases:
+                out_dir = root / name
+                out_dir.mkdir()
+                res = subprocess.run(
+                    [str(tool), "--run-witness", str(out_dir), "10000", ready, kind, "--",
+                     sys.executable, str(script), "--payload", payload],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                )
+                if expect_ok:
+                    self.assertEqual(res.returncode, 0, f"{name}: {res.stdout}\n{res.stderr}")
+                else:
+                    self.assertNotEqual(res.returncode, 0, f"{name} unexpectedly succeeded")
+
 
 if __name__ == "__main__":
     unittest.main()
