@@ -126,7 +126,7 @@ def _run_native_capture(qemu_command, output, timeout, ready_marker, verify, all
 
 
 def run(qemu_command, output, timeout, creationflags, ready_marker, verify, *, allow_initial_exit=False):
-    if platform.system() == "Linux":
+    if platform.system() in ("Linux", "Darwin"):
         _run_native_capture(qemu_command, output, timeout, ready_marker, verify, allow_initial_exit)
         return
 

@@ -7,7 +7,7 @@ import omega_tool
 
 
 def run(command, output, timeout, creationflags, marker, *, abrupt=False):
-    if platform.system() == "Linux":
+    if platform.system() in ("Linux", "Darwin"):
         tool = omega_tool.ensure_native_tool("qemu-runner")
         timeout_ms = max(1, int(round(timeout * 1000)))
         result = subprocess.run(

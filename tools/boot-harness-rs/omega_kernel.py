@@ -76,7 +76,7 @@ def extract_install_op(data: bytes, opt_idx: int) -> int:
 
 def synthesize_records(psi_path: Path, boot_rec: Path, deliv_rec: Path) -> None:
     """Synthesize `OMGINST1` bootstrap and interrupt-delivery assumption records."""
-    if platform.system() == "Linux":
+    if platform.system() in ("Linux", "Darwin"):
         tool = omega_tool.ensure_native_tool("omega-kernel")
         result = subprocess.run(
             [str(tool), "--synthesize", str(Path(psi_path).resolve()),
@@ -119,7 +119,7 @@ def ensure_efi(work_dir: Path = DEFAULT_WORK) -> Path:
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True)
 
-    if platform.system() == "Linux" and env.get("OMEGA_LIBRARY_ROOT"):
+    if platform.system() in ("Linux", "Darwin") and env.get("OMEGA_LIBRARY_ROOT"):
         tool = omega_tool.ensure_native_tool("omega-kernel")
         subprocess.run(
             [

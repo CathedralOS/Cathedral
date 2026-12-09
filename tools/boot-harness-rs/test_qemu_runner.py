@@ -60,7 +60,7 @@ sys.exit(2 if mode == "bad-exit" else 0)
 
 
 class QemuRunnerTests(unittest.TestCase):
-    @unittest.skipUnless(platform.system() == "Linux", "native qemu-runner binds Linux targets")
+    @unittest.skipUnless(platform.system() in ("Linux", "Darwin"), "native qemu-runner binds Linux and macOS targets")
     def test_self_test(self) -> None:
         tool = omega_tool.ensure_native_tool("qemu-runner")
         res = subprocess.run(
