@@ -1,0 +1,272 @@
+// End-to-end pure-Omega lab for Cathedral's standardized console byte streams
+// (`wiki/spec/execution/components_and_matrices.md#standardized-console-byte-streams`).
+//
+// Proves all six ratified contract scenarios:
+//   1. Full parent->child->parent stdin/stdout/stderr round-trip across >48B
+//      multi-frame IPC chunks and clean EOF propagation.
+//   2. Partial stream attachment (stdout-only): ungranted stdin behaves as EOF,
+//      ungranted stderr discards writes, granted stdout delivers exact bytes.
+//   3. Zero-overhead non-console child: manifest without CONSOLE_STREAMS
+//      allocates 0 channels and refuses ACQUIRE(CONSOLE_STREAMS) with UNAVAILABLE.
+//   4. Single-take and fail-closed acquisition: repeat ACQUIRE -> TAKEN,
+//      invalid part (3) -> INVALID, incompatible version -> INCOMPATIBLE.
+//   5. Parent-side reader revocation: closing stdout reader causes child write
+//      to observe Closed.
+//   6. Wire codec boundary and malformed-frame rejection (0B, 1B, 48B, >48B,
+//      non-zero padding).
+
+use {console_wire}/console.omg as wire;
+use {imports}/main.omg as imp_bind;
+use {imports}/types.omg as imp;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {services}/services.omg as svc;
+use {streams}/broker.omg as brk;
+use {streams}/client.omg as cli;
+use {system}/console.omg as host_console;
+
+machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none {
+    transition a.length == b.length {
+        true -> walk(a, b, a.length),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], rem: u64) -> bool
+    requires a.length == b.length && rem <= a.length
+    terminates by rem {
+        transition rem > 0u64 {
+            true -> match a[rem - 1u64] == b[rem - 1u64] {
+                true -> walk(a, b, rem - 1u64),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine is_denied(o: |svc|::SelectOutcome, expected: u64) -> bool
+reaches none {
+    transition o {
+        |svc|::SelectOutcome::Denied { code } -> { code == expected },
+        _ -> false
+    }
+}
+
+machine is_right(o: |svc|::SelectOutcome, expected: u64) -> bool
+reaches none {
+    transition o {
+        |svc|::SelectOutcome::Right { index } -> { index == expected },
+        _ -> false
+    }
+}
+
+// Scenario 1: Full attached stdin/stdout/stderr with >48B multi-frame payloads.
+machine test_full_attached_streams() -> bool
+reaches none {
+    // Child manifest imports CONSOLE_STREAMS (optional or required); parent offers it.
+    let entries: [|imp|::Import; 4] = [
+        |imp|::Import { contract: |imp|::CONSOLE_STREAMS, minimum: 1u64, maximum: 1u64, required: true },
+        |imp|::Import { contract: 0u64, minimum: 0u64, maximum: 0u64, required: false },
+        |imp|::Import { contract: 0u64, minimum: 0u64, maximum: 0u64, required: false },
+        |imp|::Import { contract: 0u64, minimum: 0u64, maximum: 0u64, required: false }
+    ];
+    let bound: |imp|::Binding = |imp_bind|::bind(@entries, 1u64, |imp|::CONSOLE_STREAMS);
+    let ok_bind: bool = bound.status == 0u64 && bound.mask == |imp|::CONSOLE_STREAMS;
+
+    mutable broker: |brk|::ConsoleBroker = |brk|::broker_create(bound.mask, |wire|::ATTACH_ALL);
+    let ok_alloc: bool = broker.allocated_channels == 3u64;
+
+    mutable child: |cli|::ChildConsole = |cli|::child_console_new();
+    |cli|::child_acquire_all(@mutable child, @mutable broker);
+    let ok_acq: bool = child.has_stdin && child.has_stdout && child.has_stderr;
+
+    // Parent writes a 62-byte (>48B = 2 IPC frames) payload to stdin and closes stdin.
+    let in_msg: @[u8] = "hello from Cathedral parent over two IPC console stream frames";
+    let ok_in_w: bool = match |brk|::broker_write_stdin(@mutable broker, in_msg) {
+        |brk|::StreamWrite::Ok { count } -> count == in_msg.length,
+        _ -> false
+    };
+    |brk|::broker_close_stdin(@mutable broker);
+
+    // Child reads all bytes from stdin, then observes EOF on the next read.
+    mutable in_buf: [u8; 256];
+    let ok_in_r: bool = match |cli|::child_read_stdin(@mutable child, @mutable broker, @mutable in_buf[..]) {
+        |brk|::StreamRead::Data { count } -> count <= 256u64 && bytes_eq(@in_buf[0u64..count], in_msg),
+        _ -> false
+    };
+    let ok_in_eof: bool = match |cli|::child_read_stdin(@mutable child, @mutable broker, @mutable in_buf[..]) {
+        |brk|::StreamRead::Eof -> true,
+        _ -> false
+    };
+
+    // Child writes multi-frame stdout and diagnostic stderr, then closes both.
+    let out_msg: @[u8] = "child stdout reply spanning more than forty-eight bytes cleanly";
+    let err_msg: @[u8] = "child stderr diagnostic";
+    let ok_out_w: bool = match |cli|::child_write_stdout(@child, @mutable broker, out_msg) {
+        |brk|::StreamWrite::Ok { count } -> count == out_msg.length,
+        _ -> false
+    };
+    let ok_err_w: bool = match |cli|::child_write_stderr(@child, @mutable broker, err_msg) {
+        |brk|::StreamWrite::Ok { count } -> count == err_msg.length,
+        _ -> false
+    };
+    |cli|::child_close_stdout(@mutable child, @mutable broker);
+    |cli|::child_close_stderr(@mutable child, @mutable broker);
+
+    // Parent reads exact stdout and stderr bytes, then observes EOF on both.
+    mutable out_buf: [u8; 256];
+    mutable err_buf: [u8; 256];
+    let ok_out_r: bool = match |brk|::broker_read_stdout(@mutable broker, @mutable out_buf[..]) {
+        |brk|::StreamRead::Data { count } -> count <= 256u64 && bytes_eq(@out_buf[0u64..count], out_msg),
+        _ -> false
+    };
+    let ok_out_eof: bool = match |brk|::broker_read_stdout(@mutable broker, @mutable out_buf[..]) {
+        |brk|::StreamRead::Eof -> true,
+        _ -> false
+    };
+    let ok_err_r: bool = match |brk|::broker_read_stderr(@mutable broker, @mutable err_buf[..]) {
+        |brk|::StreamRead::Data { count } -> count <= 256u64 && bytes_eq(@err_buf[0u64..count], err_msg),
+        _ -> false
+    };
+    let ok_err_eof: bool = match |brk|::broker_read_stderr(@mutable broker, @mutable err_buf[..]) {
+        |brk|::StreamRead::Eof -> true,
+        _ -> false
+    };
+
+    ok_bind && ok_alloc && ok_acq && ok_in_w && ok_in_r && ok_in_eof
+        && ok_out_w && ok_err_w && ok_out_r && ok_out_eof && ok_err_r && ok_err_eof
+}
+
+// Scenario 2: Partial attachment (stdout-only).
+machine test_partial_attachment() -> bool
+reaches none {
+    mutable broker: |brk|::ConsoleBroker = |brk|::broker_create(|imp|::CONSOLE_STREAMS, |wire|::ATTACH_STDOUT);
+    let ok_alloc: bool = broker.allocated_channels == 1u64;
+
+    mutable child: |cli|::ChildConsole = |cli|::child_console_new();
+    |cli|::child_acquire_all(@mutable child, @mutable broker);
+    let ok_acq: bool = !child.has_stdin && child.has_stdout && !child.has_stderr;
+
+    // Ungranted stdin -> immediate EOF; ungranted stderr -> Discarded.
+    mutable tmp: [u8; 128];
+    let ok_in: bool = match |cli|::child_read_stdin(@mutable child, @mutable broker, @mutable tmp[..]) {
+        |brk|::StreamRead::Eof -> true,
+        _ -> false
+    };
+    let ok_err: bool = match |cli|::child_write_stderr(@child, @mutable broker, "ignored") {
+        |brk|::StreamWrite::Discarded -> true,
+        _ -> false
+    };
+    let ok_out_w: bool = match |cli|::child_write_stdout(@child, @mutable broker, "stdout-only") {
+        |brk|::StreamWrite::Ok { count } -> count == 11u64,
+        _ -> false
+    };
+    |cli|::child_close_stdout(@mutable child, @mutable broker);
+    let ok_out_r: bool = match |brk|::broker_read_stdout(@mutable broker, @mutable tmp[..]) {
+        |brk|::StreamRead::Data { count } -> count <= 128u64 && bytes_eq(@tmp[0u64..count], "stdout-only"),
+        _ -> false
+    };
+
+    ok_alloc && ok_acq && ok_in && ok_err && ok_out_w && ok_out_r
+}
+
+// Scenario 3: Zero-overhead non-console child (manifest does not admit CONSOLE_STREAMS).
+machine test_non_console_zero_overhead() -> bool
+reaches none {
+    // Ordinary GUI/storage child: granted ALL_ORDINARY only, even if parent passed ATTACH_ALL.
+    mutable broker: |brk|::ConsoleBroker = |brk|::broker_create(|svc|::ALL_ORDINARY, |wire|::ATTACH_ALL);
+    let ok_zero: bool = broker.allocated_channels == 0u64 && broker.attached_mask == 0u64;
+
+    // Probing ACQUIRE(CONSOLE_STREAMS) fails closed with UNAVAILABLE.
+    let req0: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, |wire|::PART_STDIN);
+    let req1: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, |wire|::PART_STDOUT);
+    let req2: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, |wire|::PART_STDERR);
+    let ok_deny: bool = is_denied(|brk|::broker_acquire(@mutable broker, req0), |svc|::UNAVAILABLE)
+        && is_denied(|brk|::broker_acquire(@mutable broker, req1), |svc|::UNAVAILABLE)
+        && is_denied(|brk|::broker_acquire(@mutable broker, req2), |svc|::UNAVAILABLE);
+
+    // Ordinary INTERACTION right still acquires normally.
+    let req_int: [u64; 8] = |svc|::request(|imp|::INTERACTION, 1u64, 1u64, 0u64);
+    let ok_int: bool = is_right(|brk|::broker_acquire(@mutable broker, req_int), 0u64);
+
+    ok_zero && ok_deny && ok_int
+}
+
+// Scenario 4: Single-take and fail-closed acquisition guards.
+machine test_single_take_and_guards() -> bool
+reaches none {
+    mutable broker: |brk|::ConsoleBroker = |brk|::broker_create(|imp|::CONSOLE_STREAMS, |wire|::ATTACH_ALL);
+    let r_out: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, |wire|::PART_STDOUT);
+    let r_bad_part: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, 3u64);
+    let r_bad_ver: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 2u64, 2u64, |wire|::PART_STDOUT);
+
+    is_right(|brk|::broker_acquire(@mutable broker, r_out), |wire|::RIGHT_STDOUT)
+        && is_denied(|brk|::broker_acquire(@mutable broker, r_out), |svc|::TAKEN)
+        && is_denied(|brk|::broker_acquire(@mutable broker, r_bad_part), |svc|::INVALID)
+        && is_denied(|brk|::broker_acquire(@mutable broker, r_bad_ver), |svc|::INCOMPATIBLE)
+}
+
+// Scenario 5: Parent-side reader close / revocation causes child writes to fail with Closed.
+machine test_parent_revocation() -> bool
+reaches none {
+    mutable broker: |brk|::ConsoleBroker = |brk|::broker_create(|imp|::CONSOLE_STREAMS, |wire|::ATTACH_STDOUT);
+    mutable child: |cli|::ChildConsole = |cli|::child_console_new();
+    let ok_acq: bool = |cli|::child_acquire_stdout(@mutable child, @mutable broker);
+    |brk|::broker_close_stdout_reader(@mutable broker);
+    let ok_closed: bool = match |cli|::child_write_stdout(@child, @mutable broker, "after-close") {
+        |brk|::StreamWrite::Closed -> true,
+        _ -> false
+    };
+    ok_acq && ok_closed
+}
+
+// Scenario 6: Wire codec boundary checks (0B, 1B, 48B, malformed >48B, non-zero padding).
+machine test_wire_codec_boundaries() -> bool
+reaches none {
+    let f0: [u64; 8] = |wire|::encode_data("");
+    let d0: |wire|::DecodedFrame = |wire|::decode_frame(f0);
+    let ok0: bool = match d0.kind { |wire|::FrameKind::Data { length } -> length == 0u64, _ -> false };
+
+    let s48: @[u8] = "0123456789abcdef0123456789abcdef0123456789abcdef";
+    let f48: [u64; 8] = |wire|::encode_data(s48);
+    let d48: |wire|::DecodedFrame = |wire|::decode_frame(f48);
+    let ok48: bool = match d48.kind {
+        |wire|::FrameKind::Data { length } -> length == 48u64 && bytes_eq(@d48.bytes[..], s48),
+        _ -> false
+    };
+
+    // Malformed length 49 -> Invalid.
+    let bad_len: [u64; 8] = [|wire|::OP_DATA, 49u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let ok_bad_len: bool = match |wire|::decode_frame(bad_len).kind { |wire|::FrameKind::Invalid -> true, _ -> false };
+
+    // Non-zero trailing padding past length 1 -> Invalid.
+    let bad_pad: [u64; 8] = [|wire|::OP_DATA, 1u64, 0x000000000000FF41u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let ok_bad_pad: bool = match |wire|::decode_frame(bad_pad).kind { |wire|::FrameKind::Invalid -> true, _ -> false };
+
+    // EOF with non-zero payload -> Invalid.
+    let bad_eof: [u64; 8] = [|wire|::OP_EOF, 0u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let ok_bad_eof: bool = match |wire|::decode_frame(bad_eof).kind { |wire|::FrameKind::Invalid -> true, _ -> false };
+
+    ok0 && ok48 && ok_bad_len && ok_bad_pad && ok_bad_eof
+}
+
+public machine entry()
+reaches |proc_auth|::StandardOutput + |proc_exit|::ProcessExit {
+    let ok1: bool = test_full_attached_streams();
+    let ok2: bool = test_partial_attachment();
+    let ok3: bool = test_non_console_zero_overhead();
+    let ok4: bool = test_single_take_and_guards();
+    let ok5: bool = test_parent_revocation();
+    let ok6: bool = test_wire_codec_boundaries();
+    let all_ok: bool = ok1 && ok2 && ok3 && ok4 && ok5 && ok6;
+    match all_ok {
+        true -> {
+            |host_console|::Console::write_line("PASS: Cathedral standardized console byte streams (6/6)");
+            |proc_exit|::ProcessExit::exit_process(0);
+        },
+        false -> {
+            |host_console|::Console::write_line("FAIL: Cathedral standardized console byte streams");
+            |proc_exit|::ProcessExit::exit_process(1);
+        }
+    };
+}
