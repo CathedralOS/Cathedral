@@ -150,6 +150,21 @@ def record_ppm(ppm_path):
     _LAST_PPM = Path(ppm_path)
 
 
+def read_scanout(stream, output):
+    """Capture a 1024x768 P6 PPM frame via QMP screendump, record it, and return (width, height, pixels)."""
+    ppm = output / "display.ppm"
+    command(stream, "screendump", {"filename": str(ppm)})
+    record_ppm(ppm)
+    with ppm.open("rb") as source:
+        if source.readline() != b"P6\n":
+            raise RuntimeError("Unexpected scanout encoding")
+        width, height = map(int, source.readline().split())
+        if source.readline() != b"255\n" or (width, height) != (1024, 768):
+            raise RuntimeError("Expected 1024x768 scanout")
+        pixels = source.read()
+    return width, height, pixels
+
+
 def check_ppm(ppm_path, ops, *, out_png=None, font_hex=None):
     """Run streaming 1024x768 P6 PPM query ops via native pure-Omega `qemu-runner --check-ppm`."""
     tool = omega_tool.ensure_native_tool("qemu-runner")

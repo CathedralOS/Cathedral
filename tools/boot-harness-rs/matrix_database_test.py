@@ -12,7 +12,6 @@ import sys
 import time
 import capture
 import disk_image
-import pointer_test
 import run as harness
 import database_image
 import notes_test
@@ -33,7 +32,7 @@ def desktop(stream, output, serial, reboot):
 
     def click(x, y):
         if absolute:
-            width, height, _ = pointer_test.read_scanout(stream, output)
+            width, height, _ = capture.read_scanout(stream, output)
             send([{'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
                   {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (height - 1))}}])
             time.sleep(0.07)
@@ -62,7 +61,7 @@ def desktop(stream, output, serial, reboot):
             text = (output / 'serial.log').read_text(encoding='utf-8', errors='replace')
             if 'user panic:' in text or 'CATHEDRAL_RS_PANIC' in text:
                 raise RuntimeError(f'Database desktop process failed; logs: {output}')
-            width, height, data = pointer_test.read_scanout(stream, output)
+            width, height, data = capture.read_scanout(stream, output)
             assert (width, height) == (1024, 768)
             if all(data[(y * width + x) * 3:(y * width + x) * 3 + 3] == bytes.fromhex(color)
                    for x, y, color in checks):

@@ -26,13 +26,14 @@ checks kernel counters, and verifies cleanup. None of these are public platform 
 From the repository root:
 
 ```text
-python3 tools/rendering-lab/run.py --test
-python3 tools/rendering-lab/run.py
+"$OMEGA_BIN" build --target linux_x86_64 --build-dir build/rendering-lab-cli source/distribution/lab/rendering/host/build.omg
+./build/rendering-lab-cli/omega-program --test
+./build/rendering-lab-cli/omega-program --output build/rendering-lab --compiler "$OMEGA_BIN" --target linux_x86_64
 python3 tools/boot-harness-rs/run.py --smoke --timeout 240
 python3 tools/boot-harness-rs/run.py --smoke --release --timeout 240
 ```
 
-`python3 tools/rendering-lab/run.py --test` runs all rendering core and benchmark
+`./build/rendering-lab-cli/omega-program --test` runs all rendering core and benchmark
 accounting tests: neighboring row spans with linear split/narrow consumption, odd
 sizes across all depths, nested translation and clipping, overlap and invalid-parent
 rejection, invalid-source rejection before output writes, withholding an aborted back

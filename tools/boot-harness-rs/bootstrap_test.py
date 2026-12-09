@@ -13,7 +13,6 @@ import capture
 import colors_test
 import database_image
 import disk_image
-import pointer_test
 import run as harness
 
 STAGES = {'display': 0, 'input': 1, 'root': 2}

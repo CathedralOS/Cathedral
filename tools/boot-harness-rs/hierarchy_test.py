@@ -11,7 +11,6 @@ import capture
 import colors_test
 import database_image
 import disk_image
-import pointer_test
 import run as harness
 import volume_cli
 
@@ -45,10 +44,10 @@ def run(source):
             if mode == 'renamed':
                 colors_test.exercise(stream, folder, serial, 1, 1, None, False)
                 # The text object named Fake.exe must not occupy a third program tile.
-                width, height, data = pointer_test.read_scanout(stream, folder)
+                width, height, data = capture.read_scanout(stream, folder)
                 assert data[(336 * width + 120) * 3:(336 * width + 120) * 3 + 3] == bytes.fromhex('101827')
                 return
-            width, height, _ = pointer_test.read_scanout(stream, folder)
+            width, height, _ = capture.read_scanout(stream, folder)
             x = (width - 280) // 2 + 64
             capture.command(stream, 'input-send-event', {'events': [
                 {'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
@@ -67,7 +66,7 @@ def run(source):
             assert 'configured from realm paths' not in log
             # Wait for the restored picker rather than accepting a serial refusal alone.
             while True:
-                width, height, data = pointer_test.read_scanout(stream, folder)
+                width, height, data = capture.read_scanout(stream, folder)
                 if data[((height // 2 - 20) * width + x) * 3:((height // 2 - 20) * width + x) * 3 + 3] != bytes.fromhex('101827'):
                     break
                 assert time.monotonic() < deadline

@@ -12,7 +12,6 @@ import time
 import capture
 import database_image
 import disk_image
-import pointer_test
 import run as harness
 
 CASES = ('precommit', 'postcommit', 'exhausted', 'readiness-stall', 'nested', 'deep')
@@ -22,7 +21,7 @@ def exercise(stream, folder, mode, saved=None):
     nested = mode in ('nested', 'deep')
     offset_y = 64 if mode == 'deep' else 32 if nested else 0
     loaded = 4 if mode == 'deep' else 2 if nested else 1
-    width, height, _ = pointer_test.read_scanout(stream, folder)
+    width, height, _ = capture.read_scanout(stream, folder)
 
     def log():
         value = (folder / 'serial.log').read_text(errors='replace')
@@ -45,7 +44,7 @@ def exercise(stream, folder, mode, saved=None):
         deadline = time.monotonic() + seconds
         while True:
             observed = log()
-            w, h, data = pointer_test.read_scanout(stream, folder)
+            w, h, data = capture.read_scanout(stream, folder)
             if check(data, observed):
                 capture.save_png(folder, w, h, data)
                 return data
@@ -112,7 +111,7 @@ def exercise(stream, folder, mode, saved=None):
         assert log().count('note-loaded') == loaded
         return saved
 
-    right = sibling(pointer_test.read_scanout(stream, folder)[2]) if nested else None
+    right = sibling(capture.read_scanout(stream, folder)[2]) if nested else None
     key('z')
     draft = stable(lambda d, _: header(d) == '9b7028' and bitmap(d) != initial, 'dirty draft')
     attempts = 4 if mode == 'exhausted' else 1
@@ -185,7 +184,7 @@ def exercise(stream, folder, mode, saved=None):
         key('f1')
         scan(lambda d, _: bitmap(d) == draft and header(d) == '27664a', 'save after reconciliation')
         if nested:
-            assert sibling(pointer_test.read_scanout(stream, folder)[2]) == right, 'sibling contents changed'
+            assert sibling(capture.read_scanout(stream, folder)[2]) == right, 'sibling contents changed'
         click(width - 22, 18)
         scan(lambda d, _: header(d) == '101827', 'saved app closes')
         expected = draft
