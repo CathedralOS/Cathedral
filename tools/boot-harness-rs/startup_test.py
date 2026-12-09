@@ -22,16 +22,9 @@ import volume_cli
 
 def exercise(stream, output, serial, mode):
     width, height, _ = pointer_test.read_scanout(stream, output)
-    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
     def text(data, x, y, value):
-        for i, ch in enumerate(value):
-            for row, bits in enumerate(font[(ord(ch) - 32) * 7:(ord(ch) - 31) * 7]):
-                for col in range(5):
-                    at = ((y + row * 2) * width + x + i * 12 + col * 2) * 3
-                    if (data[at:at + 3] == b'\xff\xff\xff') != bool(bits & (1 << (4 - col))):
-                        return False
-        return True
+        return capture.check_text(output, x, y, value)
 
     def scan(attempt):
         deadline = time.monotonic() + 45

@@ -767,6 +767,50 @@ class QemuRunnerTests(unittest.TestCase):
                 ],
             )
 
+    def test_check_text_and_wrapped_text_helpers(self) -> None:
+        """capture.check_text and capture.check_wrapped_text verify single/multi-row glyphs and _LAST_PPM fallback."""
+        import capture
+
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font = (repo / "source/platform/libraries/bitmap-font/font.hex").read_text(encoding="utf-8").splitlines()
+        w, h = 1024, 768
+        buf = bytearray(bytes.fromhex("101827") * (w * h))
+
+        def put(x: int, y: int, hex_rgb: str) -> None:
+            rgb = bytes.fromhex(hex_rgb)
+            off = (y * w + x) * 3
+            buf[off:off + 3] = rgb
+
+        # 18-character string wraps across 2 rows at 15 columns (row 0: 15 chars, row 1: 3 chars)
+        wrapped = "0123456789abcdeXYZ"
+        for i, ch in enumerate(wrapped):
+            for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                for c in range(5):
+                    if bits & (1 << (4 - c)):
+                        for dy in range(2):
+                            for dx in range(2):
+                                put(20 + (i % 15) * 12 + c * 2 + dx, 40 + (i // 15) * 16 + r * 2 + dy, "ffffff")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            ppm = root / "display.ppm"
+            ppm.write_bytes(b"P6\n1024 768\n255\n" + bytes(buf))
+
+            # Explicit output directory
+            self.assertTrue(capture.check_text(root, 20, 40, ""))
+            self.assertTrue(capture.check_text(root, 20, 40, "0123456789abcde"))
+            self.assertTrue(capture.check_text(root, 20, 56, "XYZ"))
+            self.assertFalse(capture.check_text(root, 20, 56, "XYW"))
+
+            # Multi-row wrapped text (including trailing space clear check)
+            self.assertTrue(capture.check_wrapped_text(root, 20, 40, wrapped + " "))
+            self.assertFalse(capture.check_wrapped_text(root, 20, 40, "0123456789abcdeXYW "))
+
+            # _LAST_PPM fallback when output is None
+            capture.record_ppm(ppm)
+            self.assertTrue(capture.check_text(None, 20, 40, "0123456789abcde"))
+            self.assertTrue(capture.check_wrapped_text(None, 20, 40, wrapped))
+
 
 if __name__ == "__main__":
     unittest.main()

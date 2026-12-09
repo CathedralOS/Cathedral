@@ -1,16 +1,11 @@
 """Physical and synthetic input in the installed Split matrix, through normal F5."""
-from pathlib import Path
 import shutil
+import capture
 
 def exercise(output, click, key, scan, width, height, resumed):
-    font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source/platform/libraries/bitmap-font/font.hex').read_text())
     def pixel(w, d, x, y): return d[(y*w+x)*3:(y*w+x+1)*3]
     def text(w, d, x, y, value):
-        for i, ch in enumerate(value + ' '):
-            for row, bits in enumerate(font[(ord(ch)-32)*7:(ord(ch)-31)*7]):
-                for col in range(5):
-                    if (pixel(w,d,x+(i%15)*12+col*2,y+(i//15)*16+row*2)==b'\xff\xff\xff') != bool(bits & (1<<(4-col))): return False
-        return True
+        return capture.check_wrapped_text(output, x, y, value + ' ')
     column = (width-28)//2
     positions = [(8,40,column),(20+column,40,column)]
     def note(slot, value, dirty=False):

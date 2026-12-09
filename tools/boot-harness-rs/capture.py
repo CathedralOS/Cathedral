@@ -141,6 +141,13 @@ def save_png(output, width, height, pixels, name="display.png"):
 
 
 _DEFAULT_FONT_HEX = Path(__file__).resolve().parents[2] / "source/platform/libraries/bitmap-font/font.hex"
+_LAST_PPM = None
+
+
+def record_ppm(ppm_path):
+    """Record the latest captured display.ppm path for callers without an output dir handle."""
+    global _LAST_PPM
+    _LAST_PPM = Path(ppm_path)
 
 
 def check_ppm(ppm_path, ops, *, out_png=None, font_hex=None):
@@ -155,6 +162,28 @@ def check_ppm(ppm_path, ops, *, out_png=None, font_hex=None):
         text=True,
     )
     return result.returncode == 0
+
+
+def check_text(output, x, y, value, color="ffffff"):
+    """Verify scaled-2x bitmap text at `(x, y)` in `output / 'display.ppm'` via pure-Omega `qemu-runner`."""
+    if not value:
+        return True
+    ppm = (Path(output) / "display.ppm") if output is not None else _LAST_PPM
+    if ppm is None:
+        raise RuntimeError("check_text requires an output directory or a prior scanout capture")
+    return check_ppm(ppm, [f"text:{int(x)},{int(y)},{color},{value}"])
+
+
+def check_wrapped_text(output, x, y, value, cols=15, color="ffffff"):
+    """Verify 15-column wrapped scaled-2x bitmap text at `(x, y)` via pure-Omega `qemu-runner`."""
+    ppm = (Path(output) / "display.ppm") if output is not None else _LAST_PPM
+    if ppm is None:
+        raise RuntimeError("check_wrapped_text requires an output directory or a prior scanout capture")
+    ops = [
+        f"text:{int(x)},{int(y) + row * 16},{color},{value[row * cols:(row + 1) * cols]}"
+        for row in range((len(value) + cols - 1) // cols)
+    ]
+    return check_ppm(ppm, ops) if ops else True
 
 
 def check_failed_children(source):

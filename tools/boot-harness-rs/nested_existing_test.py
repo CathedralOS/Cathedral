@@ -20,13 +20,10 @@ import run as harness
 
 
 def exercise(depths, output, click, key, scan, width, height, reboot):
-    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
     def pixel(w, data, x, y):
         return data[(y*w+x)*3:(y*w+x+1)*3]
     def text(w, data, x, y, value):
-        return all((pixel(w,data,x+i*12+c*2,y+r*2)==b'\xff\xff\xff') == bool(bits & (1 << (4-c)))
-                   for i,ch in enumerate(value)
-                   for r,bits in enumerate(font[(ord(ch)-32)*7:(ord(ch)-31)*7]) for c in range(5))
+        return capture.check_text(output, x, y, value)
     for depth in range(1, depths+1):
         parent = depth-1
         click(8*parent+40+56*(3 if depth==1 else 2),8*parent+height-104*parent-48)
