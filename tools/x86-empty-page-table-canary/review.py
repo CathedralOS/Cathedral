@@ -5,70 +5,46 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-VALIDATION = Path('isa/x86_64/memory/validation')
-PACKAGE = '''use {omega}/build/dependency.omg;
+TOOL_DIR = Path(__file__).resolve().parent / 'reviewer'
 
-machine build(builder: @mutable BuildPlan) {
-    builder.product = BuildProduct::Package { name: "cathedral_arch_page_validation" };
-    mutable facts: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/platform/drivers/facts" });
-    |dependency|::with_alias(@mutable facts, "facts");
-    _ = Build::dependency(builder, facts);
-    mutable paging: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../source/kernel/boot/policy/x86_64-paging" });
-    |dependency|::with_alias(@mutable paging, "paging");
-    _ = Build::dependency(builder, paging);
-}
-'''
+_HARNESS_DIR = str(ROOT / 'tools/boot-harness-rs')
+if _HARNESS_DIR not in sys.path:
+    sys.path.append(_HARNESS_DIR)
+import omega_tool
 
 
+def _resolve_compiler(explicit):
+    if explicit:
+        found = shutil.which(explicit)
+        return str(Path(found or explicit).resolve())
+    return omega_tool.find_compiler()
 
-def exercise(compiler, package, target, output):
-    with tempfile.TemporaryDirectory(prefix='x86-page-exercise-', dir=output) as temporary:
-        project = Path(temporary)
-        shutil.copyfile(Path(__file__).with_name('hosted-check.omg'), project / 'main.omg')
-        (project / 'build.omg').write_text(f'''use {{omega}}/build/dependency.omg;
-use main.omg;
-
-machine build(builder: @mutable BuildPlan) {{
-    builder.product = BuildProduct::Application {{ name: "cathedral_checked_empty_pages" }};
-    mutable pages: DependencyDescription = |dependency|::from_source(Source::Path {{ location: "../{package.name}" }});
-    |dependency|::with_alias(@mutable pages, "paging_images");
-    _ = Build::dependency(builder, pages);
-    mutable facts: DependencyDescription = |dependency|::from_source(Source::Path {{ location: "../../source/platform/drivers/facts" }});
-    |dependency|::with_alias(@mutable facts, "facts");
-    _ = Build::dependency(builder, facts);
-    Build::bind(builder, {target}::ProgramEntry, |main|::main);
-}}
-''')
-        native = project / 'build/native'
-        entry = str(project / 'build.omg')
-        for command in (
-            [compiler, 'packages', 'update', '--project', str(project), '--target', target],
-            [compiler, 'build', '--target', target, '--build-dir', str(native), entry],
-            [native / ('omega-program.exe' if target == 'windows_x86_64' else 'omega-program')],
-            [compiler, 'run', '--target', target, entry],
-        ):
-            subprocess.run(command, cwd=ROOT, check=True)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--compiler', default=os.environ.get('OMEGA_BIN', 'omega'))
+    parser.add_argument('--compiler', default=os.environ.get('OMEGA_BIN'))
     parser.add_argument('--target', default='uefi_x86_64')
     parser.add_argument('--exercise-host', choices=('linux_x86_64', 'linux_arm64', 'macos_arm64', 'windows_x86_64'),
                         help='Run the zero-page and dirty-last-slot checks in both Psi and native code on this host.')
     args = parser.parse_args()
-    output = ROOT / 'build'
-    output.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='x86-page-validation-', dir=output) as temporary:
-        project = Path(temporary)
-        shutil.copytree(ROOT / 'source/kernel/arch' / VALIDATION, project / VALIDATION)
-        (project / 'build.omg').write_text(PACKAGE)
-        subprocess.run([args.compiler, 'packages', 'update', '--project', str(project),
-                        '--target', args.target], cwd=ROOT, check=True)
-        if args.exercise_host:
-            exercise(args.compiler, project, args.exercise_host, output)
+    compiler = _resolve_compiler(args.compiler)
+    binary = omega_tool.ensure_native_package(TOOL_DIR, 'x86-page-canary-reviewer')
+    env = omega_tool.omega_env(compiler)
+    forwarded = [
+        f'{key}={env[key]}'
+        for key in ('HOME', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'OMEGA_LIBRARY_ROOT', 'PATH', 'TMPDIR', 'TEMP', 'TMP')
+        if key in env
+    ]
+    subprocess.run(
+        [str(binary), 'review', str(ROOT), compiler, args.target, args.exercise_host or '-', *forwarded],
+        cwd=ROOT,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        check=True,
+    )
 
 
 if __name__ == '__main__':
