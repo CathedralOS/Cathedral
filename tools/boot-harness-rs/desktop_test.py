@@ -580,7 +580,9 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
     migration = ROOT / 'source/distribution/migrations/readable-labels.txt'
     database_image.prepare(path, programs, migration, app_close=True, realm_programs=harness.realm_programs(profile, True))
     qemu = harness.find_qemu()
-    command = [qemu, '-machine', 'q35,vmport=off' if relative_pointer else 'q35', '-cpu', harness.QEMU_X86_64_CPU, '-accel', accel, '-smp', '1', '-m', harness.guest_memory_mib(output / 'esp')]
+    command = [qemu, '-machine', 'q35', '-cpu', harness.QEMU_X86_64_CPU, '-accel', accel, '-smp', '1', '-m', harness.guest_memory_mib(output / 'esp')]
+    if not relative_pointer:
+        command += harness.QEMU_VIRTIO_TABLET_ARGS
     command += harness.firmware_args(qemu, output)
     command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
     command += disk_image.arguments(path)

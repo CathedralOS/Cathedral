@@ -350,6 +350,8 @@ QEMU_X86_64_CPU = "Haswell"
 # Mount the virtual FAT ESP read-only with an ephemeral snapshot overlay so
 # OVMF NvVars writes never write back through vvfat and corrupt BUNDLE.BIN.
 QEMU_ESP_DRIVE = "format=raw,snapshot=on,file=fat:esp"
+# Architectural VirtIO 1.0 PCI tablet device for 1:1 absolute pointer tracking.
+QEMU_VIRTIO_TABLET_ARGS = ["-device", "virtio-tablet-pci"]
 
 
 def guest_memory_mib(esp=None):
@@ -536,6 +538,7 @@ def main():
 
     qemu = find_qemu()
     command = [qemu, "-machine", "q35", "-cpu", QEMU_X86_64_CPU, "-accel", args.accel, "-smp", "1", "-m", str(args.memory)]
+    command += QEMU_VIRTIO_TABLET_ARGS
     command += firmware_args(qemu, output)
     command += ["-drive", QEMU_ESP_DRIVE, "-nic", "none",
                 "-monitor", "none", "-no-reboot"]
