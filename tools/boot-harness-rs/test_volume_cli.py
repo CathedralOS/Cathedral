@@ -262,6 +262,103 @@ class VolumeCliTests(unittest.TestCase):
             self.assertIn('empty creation refused; collection cannot reclaim live data', out)
             self.assertIn('VOLUME ready=true', volume_cli.open_volume(disk, 4096, size))
 
+    def test_lab_fixture_format_patch_compare_guards_and_serial(self):
+        import shutil
+        size = 4 * 1024 * 1024
+        scratch = 4096 + size + 4096
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lab = root / 'guest.raw'
+            out = volume_cli.format_lab(lab, size, '1')
+            self.assertIn(f'FORMATTED lab CoW volume; bytes={size}', out)
+            self.assertEqual(lab.stat().st_size, size + 16384)
+            raw_bytes = lab.read_bytes()
+            self.assertEqual(raw_bytes[:4096], b'\x5a' * 4096)
+            self.assertEqual(raw_bytes[4096 + size:scratch], b'\xa5' * 4096)
+            self.assertEqual(raw_bytes[scratch:scratch + 256], raw_bytes[4096 + 8192:4096 + 8192 + 256])
+            self.assertEqual(raw_bytes[scratch + 256:scratch + 264], (0).to_bytes(8, 'little'))
+            self.assertEqual(raw_bytes[scratch + 264:scratch + 4096], b'\xc3' * (4096 - 264))
+            self.assertEqual(raw_bytes[scratch + 4096:], b'\x69' * 4096)
+            self.assertIn('VOLUME ready=true', volume_cli.open_volume(lab, 4096, size))
+
+            # Compare-exact & verify-guards positive + negative twins
+            copy = root / 'expected.raw'
+            shutil.copyfile(lab, copy)
+            self.assertIn('EXACT OK', volume_cli.compare_exact(copy, lab))
+            self.assertIn('GUARDS OK', volume_cli.verify_guards(copy, lab, 4096, size))
+
+            volume_cli.patch_lab('write-expect', copy, size)
+            with self.assertRaisesRegex(RuntimeError, f'unexpected disk mutation at {scratch + 256}'):
+                volume_cli.compare_exact(copy, lab)
+            # Mutating scratch breaks guards outside [4096..4096+size)
+            with self.assertRaises(RuntimeError):
+                volume_cli.verify_guards(copy, lab, 4096, size)
+
+            volume_cli.patch_lab('write-expect', lab, size)
+            self.assertIn('EXACT OK', volume_cli.compare_exact(copy, lab))
+            patched = lab.read_bytes()
+            self.assertEqual(patched[scratch + 256:scratch + 264], (1).to_bytes(8, 'little'))
+            self.assertEqual(patched[scratch + 509:scratch + 1540], b'\x37' * 1031)
+            self.assertEqual(patched[scratch + 4095], 0x58)
+
+            # Single-copy damage still opens; both-copy damage refuses; restore-both recovers
+            volume_cli.patch_lab('flip-copy0', lab, size)
+            self.assertIn('VOLUME ready=true', volume_cli.open_volume(lab, 4096, size))
+            volume_cli.patch_lab('flip-copy1-gen2', lab, size)
+            self.assertEqual(lab.read_bytes()[scratch + 256:scratch + 264], (2).to_bytes(8, 'little'))
+            with self.assertRaises(RuntimeError):
+                volume_cli.open_volume(lab, 4096, size)
+            volume_cli.patch_lab('restore-both', lab, size)
+            self.assertIn('VOLUME ready=true', volume_cli.open_volume(lab, 4096, size))
+
+            # Serial verification: database (boot 1 & 2) + negative twin
+            db_log = root / 'db.log'
+            db_log.write_text('Cathedral database: worker budget reclaimed\n' * 2, encoding='utf-8')
+            volume_cli.verify_lab_serial('database', db_log, 1)
+            with self.assertRaises(RuntimeError):
+                volume_cli.verify_lab_serial('database', db_log, 2)
+            db_log.write_text('Cathedral database: worker budget reclaimed\n' * 3, encoding='utf-8')
+            volume_cli.verify_lab_serial('database', db_log, 2)
+
+            # Serial verification: objects (with ABI-split prefix) + objects-retention + negative twin
+            obj_log = root / 'obj.log'
+            obj_log.write_text('\n'.join([
+                'Cathedral objects: cCathedral Rust lab: lient content and refusal checks passed',
+                'Cathedral objects: client content and refusal checks passed',
+                'Cathedral objects: shared root connection ready',
+                'Cathedral objects: shared root connection ready',
+                'Cathedral objects: shared owner control ready',
+                'Cathedral objects: shared owner resources reclaimed',
+                'Cathedral objects heap: recovered live=0 failures=0',
+                'Cathedral objects heap: prepared live=1 failures=0',
+                'Cathedral objects heap: committed live=2 failures=0',
+                'Cathedral objects heap: committed live=2 failures=0',
+                'Cathedral objects heap: closed live=0 failures=0',
+            ]) + '\n', encoding='utf-8')
+            heap_out = volume_cli.verify_lab_serial('objects', obj_log, 2)
+            self.assertEqual(len(heap_out.splitlines()), 5)
+            # Failure count > 0 must refuse
+            bad_obj = root / 'obj_bad.log'
+            bad_obj.write_text(obj_log.read_text(encoding='utf-8').replace('failures=0', 'failures=1', 1), encoding='utf-8')
+            with self.assertRaises(RuntimeError):
+                volume_cli.verify_lab_serial('objects', bad_obj, 2)
+
+            ret_log = root / 'ret.log'
+            ret_log.write_text('\n'.join([
+                'Cathedral objects: retention and bulk checks passed',
+                'Cathedral objects: retention and bulk checks passed',
+                'Cathedral objects: shared root connection ready',
+                'Cathedral objects: shared root connection ready',
+                'Cathedral objects: shared owner control ready',
+                'Cathedral objects: shared owner resources reclaimed',
+                'Cathedral objects heap: recovered live=0 failures=0',
+                'Cathedral objects heap: closed live=0 failures=0',
+            ]) + '\n', encoding='utf-8')
+            ret_out = volume_cli.verify_lab_serial('objects-retention', ret_log, 3)
+            self.assertEqual(len(ret_out.splitlines()), 2)
+            with self.assertRaises(RuntimeError):
+                volume_cli.verify_lab_serial('objects-retention', ret_log, 1)
+
 
 if __name__ == '__main__':
     unittest.main()
