@@ -1444,6 +1444,168 @@ reaches |proc_auth|::StandardOutput
     }
 }
 
+public data RectDigest [copy] {
+    ok: bool;
+    h1: u64;
+    h2: u64;
+    has_rgb: bool;
+}
+
+public machine digest_eq(a: RectDigest, b: RectDigest) -> bool
+reaches none {
+    a.ok && b.ok && a.h1 == b.h1 && a.h2 == b.h2
+}
+
+machine mix_h1(h: u64, b: u8) -> u64
+reaches none {
+    let x: u64 = h ^ (b as u64);
+    let r: u64 = ((x & 144115188075855871) << 7) ^ (x >> 57);
+    r ^ (x >> 13) ^ 11400714819323198485
+}
+
+machine mix_h2(h: u64, b: u8) -> u64
+reaches none {
+    let x: u64 = h ^ ((b as u64) << 3) ^ (b as u64);
+    let r: u64 = ((x & 288230376151711743) << 5) ^ (x >> 59);
+    r ^ (x >> 17) ^ 14029467366897019727
+}
+
+// Stream a 1024x768 P6 PPM file row-by-row and compute a 128-bit digest of
+// rectangle `(rx..rx+rw, ry..ry+rh)` plus whether any pixel matches `(find_r, find_g, find_b)`.
+public machine ppm_rect_digest(
+    ppm_path: @[u8],
+    rx: u64,
+    ry: u64,
+    rw: u64,
+    rh: u64,
+    find_r: u8,
+    find_g: u8,
+    find_b: u8
+) -> RectDigest
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let bad: RectDigest = RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
+    transition ppm_path.length > 0 && |byte_obs|::no_nul(ppm_path)
+        && rx <= 1024 && rw <= 1024 && rx + rw <= 1024
+        && ry <= 768 && rh <= 768 && ry + rh <= 768 {
+        true -> blocks? open_and_scan(ppm_path, rx, ry, rw, rh, find_r, find_g, find_b),
+        false -> bad
+    }
+
+    machine open_and_scan(
+        ppm_p: @[u8],
+        rx: u64,
+        ry: u64,
+        rw: u64,
+        rh: u64,
+        fr: u8,
+        fg: u8,
+        fb: u8
+    ) -> RectDigest
+    requires |byte_obs|::no_nul(ppm_p)
+        && rx <= 1024 && rw <= 1024 && rx + rw <= 1024
+        && ry <= 768 && rh <= 768 && ry + rh <= 768
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let bad: RectDigest = RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
+        let op: |fs|::OpenResult = blocks? |fs|::Filesystem::open(ppm_p as + |paths|::Path);
+        transition op {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable hdr: [u8; 16];
+                let ok_h: bool = (blocks? |scn|::read_exact(file, @mutable hdr[..], 16))
+                    && |qmp|::bytes_eq(@hdr[..], "P6\n1024 768\n255\n");
+                let res: RectDigest = match ok_h {
+                    true -> {
+                        mutable row_buf: [u8; 3072];
+                        let init: RectDigest = RectDigest {
+                            ok: true,
+                            h1: 14695981039346656037,
+                            h2: 7319884752106172913,
+                            has_rgb: false,
+                        };
+                        blocks? scan_rows(file, @mutable row_buf, 0, ry, ry + rh, rx, rx + rw, fr, fg, fb, init)
+                    },
+                    false -> bad
+                };
+                _ = blocks? |fs|::Filesystem::close(file);
+                res
+            },
+            |fs|::OpenResult::Error { .. } -> bad
+        }
+    }
+
+    machine hash_row_range(
+        row: @[u8],
+        x: u64,
+        x_end: u64,
+        fr: u8,
+        fg: u8,
+        fb: u8,
+        acc: RectDigest
+    ) -> RectDigest
+    requires row.length == 3072 && x <= x_end && x_end <= 1024
+    reaches none
+    terminates by x_end - x {
+        transition x < x_end {
+            true -> {
+                let off: u64 = x * 3;
+                let r: u8 = row[off];
+                let g: u8 = row[off + 1];
+                let b: u8 = row[off + 2];
+                let h1a: u64 = mix_h1(acc.h1, r);
+                let h1b: u64 = mix_h1(h1a, g);
+                let h1c: u64 = mix_h1(h1b, b);
+                let h2a: u64 = mix_h2(acc.h2, r);
+                let h2b: u64 = mix_h2(h2a, g);
+                let h2c: u64 = mix_h2(h2b, b);
+                let hit: bool = acc.has_rgb || (r == fr && g == fg && b == fb);
+                hash_row_range(row, x + 1, x_end, fr, fg, fb, RectDigest { ok: true, h1: h1c, h2: h2c, has_rgb: hit })
+            },
+            false -> acc
+        }
+    }
+
+    machine scan_rows(
+        f: |fs|::File,
+        row_buf: @mutable [u8; 3072],
+        y: u64,
+        y0: u64,
+        y1: u64,
+        x0: u64,
+        x1: u64,
+        fr: u8,
+        fg: u8,
+        fb: u8,
+        acc: RectDigest
+    ) -> RectDigest
+    requires y <= y1 && y1 <= 768 && x0 <= x1 && x1 <= 1024
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition y < y1 {
+            true -> match blocks? |scn|::read_exact(f, @mutable row_buf[..], 3072) {
+                true -> {
+                    let next: RectDigest = match y >= y0 {
+                        true -> hash_row_range(@row_buf[..], x0, x1, fr, fg, fb, acc),
+                        false -> acc
+                    };
+                    blocks? scan_rows(f, row_buf, y + 1, y0, y1, x0, x1, fr, fg, fb, next)
+                },
+                false -> RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false }
+            },
+            false -> acc
+        }
+    }
+}
+
 public machine query_self_test() -> bool
 reaches |proc_auth|::StandardOutput {
     mutable q: QueryList;
@@ -1459,6 +1621,8 @@ reaches |proc_auth|::StandardOutput {
     let bx: Box4 = parse_box4("600,400,12,16");
     let ok_box: bool = bx.ok && in_box4(bx, 600, 400) && in_box4(bx, 612, 416) && !in_box4(bx, 613, 400);
 
+    let ok_mix: bool = mix_h1(1, 65) != mix_h1(1, 66) && mix_h2(1, 65) != mix_h2(1, 66);
+
     // Verify prefix stripping + failure detection without stdout noise (emit=false)
     mutable acc: LineAccum;
     acc.len = 0;
@@ -1466,5 +1630,5 @@ reaches |proc_auth|::StandardOutput {
     let sample: @[u8] = "Cathedral Rust lab: Cathedral matrix: child 1 0000000000000001 0000000000000000\nCathedral matrix: chCathedral Rust lab: ild 2 0000000000000002 0000000000000001\nMatrix control: 0000000000000001 7 3 0000000000000000\nMatrix control: 0000000000000001 7 3 0000000000000009\nCathedral chooser: owner handshake failed\n";
     feed_chunk(@mutable acc, sample, false);
     // Expected 3 failures: child 2 (kind 2), Matrix control status 9, chooser owner handshake
-    ok_p && ok_box && q.count == 6 && q.needs_font && acc.found == 3
+    ok_p && ok_box && ok_mix && q.count == 6 && q.needs_font && acc.found == 3
 }
