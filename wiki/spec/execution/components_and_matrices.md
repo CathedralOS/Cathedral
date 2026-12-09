@@ -235,6 +235,23 @@ availability.
 Privileged programs establishing brokers still need direct startup grants; this
 contract neither adds a kernel registry nor eliminates explicit handles.
 
+### Standardized console byte streams
+
+Console byte streams (`stdin`, `stdout`, and `stderr`) are a pure userspace
+formality built on Matrix launch and service acquisition—never a kernel
+primitive or ambiently inherited file descriptor.
+
+When a parent launches a child through a portable console-process library, the
+parent allocates capability-scoped IPC byte-stream channels for whichever
+streams it opts to attach and binds them on the child's bootstrap connection
+under a standard console-streams service contract (with distinct parts for
+input, output, and error). A child that imports Omega's portable `Console` or
+`StandardError` interfaces acquires those parts over its bootstrap Matrix
+connection via `ACQUIRE`: granted parts connect directly to the parent's IPC
+channels, while ungranted parts report unavailable (behaving as EOF on read
+and closed/discarded on write). Applications that do not use console streams
+never import or acquire them and incur no startup or channel overhead.
+
 ## Privileged startup
 
 Privileged startup coordinates resource owners and hands out initial service
