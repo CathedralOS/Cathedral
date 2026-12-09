@@ -22,7 +22,7 @@ def main():
                        CATHEDRAL_LAUNCH_0_PRIVATE_PAGES='2', CATHEDRAL_LAUNCH_0_SHARED_PAGES='2')
 
     def verify(stream, directory, text):
-        if 'Omega Background independent control PASS\n' not in text or 'initial program stopped: Some(Returned(0))' not in text:
+        if 'Omega Background independent control PASS\n' not in text or 'initial program stopped: Returned(0)' not in text:
             raise RuntimeError(f'Background control witness failed: {directory / "serial.log"}')
 
     boot(owner, output / 'boot', True, 90, composition=composition, verifier=verify)
