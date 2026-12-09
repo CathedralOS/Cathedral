@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -84,122 +83,42 @@ def firmware_arguments(qemu, directory):
     raise ValueError('OVMF firmware unavailable; set OVMF or install QEMU firmware.')
 
 
+def _harness_cli():
+    boot_harness_rs = str(ROOT / 'tools/boot-harness-rs')
+    if boot_harness_rs not in sys.path:
+        sys.path.append(boot_harness_rs)
+    import omega_tool  # noqa: E402
+    return omega_tool.ensure_native_package(Path(__file__).resolve().parent / 'harness-cli', 'boot-harness-cli')
+
+
+def _run_serial_check(flag, output):
+    tool = _harness_cli()
+    with tempfile.TemporaryDirectory(prefix='boot-check-') as tmp:
+        log_path = Path(tmp) / 'serial.log'
+        log_path.write_bytes(output)
+        result = subprocess.run(
+            [str(tool), flag, str(log_path)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(detail or f'harness-cli {flag} failed (exit {result.returncode})')
+
+
 def check_boot_milestones(output):
-    greeting = output.find(b'Hello from Omega')
-    owned = re.search(rb'(?:^|[\r\n])Owned [0-9]+\+? MiB\r?\n', output)
-    if greeting < 0 or owned is None or owned.start() <= greeting:
-        raise ValueError('Expected greeting followed by a complete owned-memory report.')
-    after_owned = output[owned.end():]
-    handoff = re.search(rb'(?:^|\n)Boot map ready\r?\n', after_owned)
-    if handoff is None:
-        raise ValueError('Expected complete boot-map handoff after the owned-memory report.')
-    kernel = output.find(b'Kernel entered\r\n', owned.end() + handoff.end())
-    if kernel < 0:
-        raise ValueError('Expected selected kernel entry after the boot-map handoff.')
-    after_kernel = output[kernel + len(b'Kernel entered\r\n'):]
-    gop = re.search(rb'(?:^|\n)GOP ready\r?\n', after_kernel)
-    if gop is None:
-        raise ValueError('Expected validated GOP framebuffer handoff after kernel entry.')
-    after_gop = after_kernel[gop.end():]
-    frames = re.search(rb'(?:^|\n)Frames ready\r?\n', after_gop)
-    if frames is None:
-        raise ValueError('Expected full-map reclaiming frame allocator readiness after GOP ready.')
-    after_frames = after_gop[frames.end():]
-    image = re.search(rb'(?:^|\n)Image ready\r?\n', after_frames)
-    if image is None:
-        raise ValueError('Expected live PE32+ W^X kernel image verification after frames ready.')
-    after_image = after_frames[image.end():]
-    policy = re.search(rb'(?:^|\n)Policy ready\r?\n', after_image)
-    if policy is None:
-        raise ValueError('Expected W^X page-table and boot-layout policy verification after image ready.')
-    after_policy = after_image[policy.end():]
-    memory = after_policy.find(b'Memory split\r\n')
-    if memory < 0:
-        raise ValueError('Expected checked memory partition after policy ready.')
-    after_partition = after_policy[memory + len(b'Memory split\r\n'):]
-    checked = re.search(rb'(?:^|\n)Memory checked\r?\n', after_partition)
-    if checked is None:
-        raise ValueError('Expected resident initialization, read/write and extraction after memory split.')
-    after_checked = after_partition[checked.end():]
-    paired = re.search(rb'(?:^|\n)Memory paired\r?\n', after_checked)
-    if paired is None:
-        raise ValueError('Expected two coexisting resident allocations after memory checked.')
-    after_paired = after_checked[paired.end():]
-    page = re.search(rb'(?:^|\n)Page ready\r?\n', after_paired)
-    if page is None:
-        raise ValueError('Expected aligned page initialization and zero readback after memory paired.')
-    after_page = after_paired[page.end():]
-    tables = re.search(rb'(?:^|\n)Tables ready\r?\n', after_page)
-    if tables is None:
-        raise ValueError('Expected resident page-table links and unused-slot readback after page ready.')
-    after_tables = after_page[tables.end():]
-    cpu = re.search(rb'(?:^|\n)CPU checked\r?\n', after_tables)
-    if cpu is None:
-        raise ValueError('Expected supported CPU paging profile after tables ready.')
-    after_cpu = after_tables[cpu.end():]
-    root = re.search(rb'(?:^|\n)Root located\r?\n', after_cpu)
-    if root is None:
-        raise ValueError('Expected firmware root location in the final map after CPU checked.')
-    after_root = after_cpu[root.end():]
-    observed = re.search(rb'(?:^|\n)Root read\r?\n', after_root)
-    if observed is None:
-        raise ValueError('Expected admitted firmware root snapshot after root location.')
-    after_observed = after_root[observed.end():]
-    retained = re.search(rb'(?:^|\n)Tables retained\r?\n', after_observed)
-    if retained is None:
-        raise ValueError('Expected complete reachable firmware-table retention after root read.')
-    after_retained = after_observed[retained.end():]
-    retired = re.search(rb'(?:^|\n)Mapping retired\r?\n', after_retained)
-    if retired is None:
-        raise ValueError('Expected completed mapping retirement and original root readback after table retention.')
-    after_retired = after_retained[retired.end():]
-    mapping = re.search(rb'(?:^|\n)Mapping checked\r?\n', after_retired)
-    if mapping is None:
-        raise ValueError('Expected mapped writes and physical readback after mapping retirement.')
-    after_mapping = after_retired[mapping.end():]
-    wx = re.search(rb'(?:^|\n)W\^X active\r?\n', after_mapping)
-    if wx is None:
-        raise ValueError('Expected persistent W^X kernel page-table activation after Mapping checked.')
-    after_wx = after_mapping[wx.end():]
-    segments = re.search(rb'(?:^|\n)GDT checked\r?\n', after_wx)
-    if segments is None:
-        raise ValueError('Expected descriptor-table load, readback and restoration after W^X active.')
-    after_segments = after_wx[segments.end():]
-    task = re.search(rb'(?:^|\n)TSS checked\r?\n', after_segments)
-    if task is None:
-        raise ValueError('Expected task-register selection and complete busy descriptor readback after GDT checked.')
-    selectors = re.search(rb'(?:^|\n)Segments ready\r?\n', after_segments[task.end():])
-    if selectors is None:
-        raise ValueError('Expected kernel code/data selector readback and retained task-state checks after TSS checked.')
-    after_selectors = after_segments[task.end() + selectors.end():]
-    if re.search(rb'(?:^|\n)FX ready\r?\n', after_selectors) is None:
-        raise ValueError('Expected live fxsave64/fxrstor64 round-trip after Segments ready.')
+    _run_serial_check('--check-milestones', output)
 
 
 def check_boot_output(output):
     # Keep the startup-only checker usable at the pre-Work observation cut.
     # Normal smoke acceptance additionally requires the authored timer result.
-    check_boot_milestones(output)
-    if b'Timer failed' in output:
-        raise ValueError('The kernel reported timer failure.')
-    ready = list(re.finditer(rb'(?:^|\n)FX ready\r?\n', output))
-    after_ready = output[ready[-1].end():]
-    if re.search(rb'(?:^|\n)\.{8}Timer wakes 8\r?\n', after_ready) is None:
-        raise ValueError('Expected exactly eight timer wake dots and a complete Timer wakes 8 line after FX ready.')
+    _run_serial_check('--check-smoke', output)
 
 
 def check_firmware_arrival(output):
-    started = set()
-    for line in output.splitlines():
-        start = re.search(rb'BdsDxe: starting (Boot[0-9a-fA-F]{4}) ("UEFI QEMU HARDDISK[^"]*" from .+)', line)
-        if start:
-            started.add(start.groups())
-        returned = re.search(
-            rb'BdsDxe: failed to start (Boot[0-9a-fA-F]{4}) ("[^"]+" from .+): Not Ready$', line
-        )
-        if returned and returned.groups() in started:
-            return
-    raise ValueError('Expected OVMF to start the arrival image and report EFI_NOT_READY for that boot option.')
+    _run_serial_check('--check-arrival', output)
 
 
 def main(arguments=None):
