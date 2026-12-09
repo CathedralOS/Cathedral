@@ -7,154 +7,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import time
-import capture
 import database_image
 import disk_image
 import elf_trim
+import omega_tool
 import probe_programs
 import program_build
 import run as harness
 import volume_cli
-
-
-def exercise(stream, output, serial, mode, saved=None):
-    recover = mode in ('recovered', 'revoked')
-    width, height, _ = capture.read_scanout(stream, output)
-
-    def click(x, y):
-        capture.command(stream, 'input-send-event', {'events': [
-            {'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
-            {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (height - 1))}}]})
-        time.sleep(0.07)
-        for down in (True, False):
-            capture.command(stream, 'input-send-event', {'events': [
-                {'type': 'btn', 'data': {'button': 'left', 'down': down}}]})
-            time.sleep(0.1)
-
-    def key(code):
-        for down in (True, False):
-            capture.command(stream, 'input-send-event', {'events': [
-                {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': code}}}]})
-            time.sleep(0.08)
-
-    def pixel(data, x, y):
-        return data[(y * width + x) * 3:(y * width + x) * 3 + 3].hex()
-
-    def text(data, x, y, value):
-        return capture.check_text(output, x, y, value)
-
-    def scan(check, description):
-        deadline = time.monotonic() + 50
-        while True:
-            log = (output / 'serial.log').read_text(encoding='utf-8', errors='replace')
-            assert all(s not in log for s in ('CATHEDRAL_RS_PANIC', 'initial program stopped', 'storage offline')), log[-3000:]
-            for report in log.replace('Cathedral Rust lab: ', '').split('Cathedral user panic:')[1:]:
-                if report.count('\n') >= 2:
-                    assert recover and report.splitlines()[1] == 'deliberate launcher failure', log[-3000:]
-            w, h, data = capture.read_scanout(stream, output)
-            if check(data, log):
-                capture.save_png(output, w, h, data)
-                return data
-            if time.monotonic() >= deadline:
-                capture.save_png(output, w, h, data)
-                raise AssertionError(f'{description}: {output}; {log[-3000:]}')
-            time.sleep(0.1)
-
-    def bitmap(data):
-        return b''.join(data[((28 + y) * width + 18) * 3:((28 + y) * width + 198) * 3] for y in range(64))
-
-    def warning():
-        click(width - 100, height - 72)
-        scan(lambda d, _: text(d, (width-572)//2+18, height-68, 'UNSAVED WORK') and text(d, (width-572)//2+196+48, height-64, 'END APP')
-             and text(d, (width-572)//2+392+54, height-64, 'CANCEL'), 'explicit loss warning and both choices')
-
-    click((width - 280) // 2 + 64, height // 2)
-    scan(lambda d, _: pixel(d, 32, height-56) == 'd6e5ef', 'launcher')
-    click(40, height - 48)
-    def stable(check, description):
-        previous = None
-        def settled(data, observed):
-            nonlocal previous
-            if not check(data, observed):
-                previous = None
-                return False
-            current = bitmap(data)
-            matched = previous == current
-            previous = current
-            return matched
-        return bitmap(scan(settled, description))
-
-    initial = stable(lambda d, s: pixel(d, 13, 18) == '27664a' and pixel(d, 197, 91) == '182132'
-                     and b'\xff\xff\xff' in bitmap(d) and 'note-loaded' in s
-                     and 'ungranted management denied' in s, 'Notes and denied app authority')
-    if saved is not None:
-        scan(lambda d, _: bitmap(d) == saved, 'only saved work survives cold reboot')
-        return saved
-    if mode == 'revoked':
-        click(232, height-48)
-        key('f6')
-        scan(lambda d, s: 'management ticket retained' in s, 'ticket before revocation')
-    click(440, 180)
-    key('z')
-    draft = stable(lambda d, _: pixel(d, 13, 18) == '9b7028' and bitmap(d) != initial, 'dirty Notes')
-    if mode == 'revoked':
-        scan(lambda d, s: 'launcher owner probe applied' in s
-             and not text(d, width - 144, height - 80, 'END APP'), 'owner revocation removes management visibility')
-        click(232, height-48)
-        key('f5')
-        scan(lambda d, s: 'stale management ticket denied' in s and bitmap(d) == draft, 'revoked ticket cannot stop app')
-        key('f8')
-        scan(lambda d, s: 'deliberate launcher failure' in s and pixel(d, 32, height-56) == '101827'
-             and bitmap(d) == draft, 'explicit revoke cancels automatic launcher policy')
-        click(440, 180)
-        key('f1')
-        scan(lambda d, s: pixel(d, 13, 18) == '27664a' and 'launcher recovered' not in s, 'app saves after authority revocation')
-        click(width - 22, 18)
-        scan(lambda d, _: pixel(d, 13, 18) == '101827', 'app-owned close after revocation')
-        return draft
-    warning()
-    key('ret')  # Cancel is the default keyboard choice.
-    scan(lambda d, s: bitmap(d) == draft and pixel(d, 32, height-56) == 'd6e5ef'
-         and 'managed task stopped' not in s, 'default Cancel preserves the task and draft')
-    warning()
-    click((width-572)//2+392+90, height-56)  # Explicit pointer Cancel.
-    scan(lambda d, _: bitmap(d) == draft and pixel(d, 32, height-56) == 'd6e5ef', 'pointer Cancel')
-    click(440, 180)
-    key('f1')
-    saved = bitmap(scan(lambda d, _: pixel(d, 13, 18) == '27664a', 'saved baseline'))
-    key('x')
-    draft = bitmap(scan(lambda d, _: pixel(d, 13, 18) == '9b7028' and bitmap(d) != saved, 'unsaved suffix'))
-    key('f8')
-    scan(lambda d, s: 'deliberate management hang' in s and bitmap(d) == draft, 'non-yielding app')
-    if recover:
-        click(232, height-48)
-        key('f8')
-        scan(lambda d, s: 'launcher recovered; retry consumed' in s
-             and pixel(d, 32, height-56) == 'd6e5ef' and bitmap(d) == draft, 'new launcher with the existing hung app')
-    click(232, height-48)
-    key('f6')
-    scan(lambda d, s: 'management ticket retained' in s, 'retain the old task ticket')
-    warning()
-    shutil.copyfile(output / 'display.png', output / 'confirmation.png')
-    click((width-572)//2+196+90, height-56)
-    scan(lambda d, s: pixel(d, 13, 18) == '101827' and s.count('managed task stopped') == 1, 'explicit stop reclaims hung task')
-    click(40, height - 48)
-    scan(lambda d, s: pixel(d, 13, 18) == '27664a' and bitmap(d) == saved
-         and s.count('ungranted management denied') == 2, 'replacement Notes contains only saved work')
-    click(232, height-48)
-    key('f5')
-    scan(lambda d, s: 'stale management ticket denied' in s and bitmap(d) == saved
-         and pixel(d, 13, 18) == '27664a', 'old confirmation cannot stop replacement')
-    click(width - 22, 18)
-    scan(lambda d, _: pixel(d, 13, 18) == '101827', 'ordinary app close')
-    click(96, height - 48)
-    before = pixel(scan(lambda d, _: pixel(d, 13, 18) in ('315ca8', 'd18b35'), 'Colors after force stop'), 13, 18)
-    click(440, 180)
-    key('ret')
-    scan(lambda d, _: pixel(d, 13, 18) in ('315ca8', 'd18b35') and pixel(d, 13, 18) != before
-         and pixel(d, 40, 50) == 'e5e7eb', 'Colors still saves')
-    return saved
 
 
 def run(source):
@@ -177,6 +37,8 @@ def run(source):
     images['launcher'] = output / 'launcher.elf'
     elf_trim.trim(program_build.build(launcher_probe, True, []), images['launcher'], None)
     modes = ('original', 'recovered', 'revoked')
+    runner = omega_tool.ensure_native_tool('qemu-runner')
+    font_hex = harness.REPO / 'source/platform/libraries/bitmap-font/font.hex'
     for mode in modes:
         folder = output / mode
         folder.mkdir()
@@ -204,13 +66,14 @@ def run(source):
         command += harness.firmware_args(qemu, folder)
         command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
         command += disk_image.arguments(image)
-        saved = [None]
-        def verify(stream, folder, serial):
-            saved[0] = exercise(stream, folder, serial, mode, saved[0])
         for boot in ((1,) if mode == 'revoked' else (1, 2)):
-            capture.run(command, folder, 240, subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                        'Cathedral desktop: ready; choose a user', verify)
-            assert 'Cathedral chooser probe: shared interaction and storage ready' in (folder / 'serial.log').read_text(errors='replace')
+            spec = f'{mode},{boot}|{font_hex}'
+            subprocess.run(
+                [str(runner), '--run-management-test', str(folder), '240000', spec, '--', *command],
+                stdin=subprocess.DEVNULL,
+                check=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
+            )
             for name in ('serial.log', 'display.png'):
                 shutil.copyfile(folder / name, folder / f'boot-{boot}-{name}')
     assert source.read_bytes() == before, 'source fixture changed'
