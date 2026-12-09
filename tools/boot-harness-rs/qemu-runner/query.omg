@@ -1,0 +1,1068 @@
+// Pure-Omega streaming PPM scanout query engine and serial child-failure scanner
+// for `cathedral_qemu_runner`:
+//   --check-ppm <ppm> <font.hex|-> <out-png|-> <op1> [<op2> ...]
+//       ops:
+//         px:<x>,<y>,<rrggbb>
+//         nepx:<x>,<y>,<rrggbb>
+//         rect:<x>,<y>,<w>,<h>,<rrggbb>
+//         text:<x>,<y>,<rrggbb>,<string>
+//         note:<x>,<y>,<cursor:0|1>,<string>
+//   --check-failed-children <serial.log>
+
+use png.omg as png;
+use qmp.omg as qmp;
+use scanout.omg as scn;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/math/nat.omg;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+public const MAX_OPS: u64 = 32;
+const TEXT_CAP: u64 = 2048;
+const LINE_CAP: u64 = 4096;
+const CHUNK_CAP: u64 = 4096;
+
+public data QueryList {
+    kind: [u8; 32]; // 1=px, 2=nepx, 3=rect, 4=text, 5=note
+    x: [u64; 32];
+    y: [u64; 32];
+    w: [u64; 32];
+    h: [u64; 32];
+    r: [u8; 32];
+    g: [u8; 32];
+    b: [u8; 32];
+    flag: [u8; 32];
+    t_start: [u64; 32];
+    t_len: [u64; 32];
+    text_buf: [u8; 2048];
+    text_used: u64;
+    count: u64;
+    needs_font: bool;
+}
+
+data RgbScan [copy] {
+    ok: bool;
+    r: u8;
+    g: u8;
+    b: u8;
+    next: u64;
+}
+
+public machine query_init(q: @mutable QueryList)
+reaches none {
+    q.count = 0;
+    q.text_used = 0;
+    q.needs_font = false;
+}
+
+machine parse_rgb6(s: @[u8], pos: u64) -> RgbScan
+requires pos <= s.length
+ensures result.next <= s.length
+reaches none {
+    transition s.length - pos >= 6 {
+        true -> decode(@s[pos..(pos + 6)], pos, pos + 6),
+        false -> RgbScan { ok: false, r: 0, g: 0, b: 0, next: pos }
+    }
+    machine decode(h: @[u8], pos: u64, end_pos: u64) -> RgbScan
+    requires h.length == 6
+    ensures result.next == pos || result.next == end_pos
+    reaches none {
+        let r0: u8 = |scn|::hex_nibble(h[0]);
+        let r1: u8 = |scn|::hex_nibble(h[1]);
+        let g0: u8 = |scn|::hex_nibble(h[2]);
+        let g1: u8 = |scn|::hex_nibble(h[3]);
+        let b0: u8 = |scn|::hex_nibble(h[4]);
+        let b1: u8 = |scn|::hex_nibble(h[5]);
+        match r0 < 16 && r1 < 16 && g0 < 16 && g1 < 16 && b0 < 16 && b1 < 16 {
+            true -> RgbScan {
+                ok: true,
+                r: (r0 << 4) | r1,
+                g: (g0 << 4) | g1,
+                b: (b0 << 4) | b1,
+                next: end_pos,
+            },
+            false -> RgbScan { ok: false, r: 0, g: 0, b: 0, next: pos }
+        }
+    }
+}
+
+machine copy_text(q: @mutable QueryList, src: @[u8], dst_idx: u64) -> bool
+requires dst_idx < MAX_OPS
+reaches none {
+    let cur: u64 = q.text_used;
+    transition cur <= TEXT_CAP && src.length <= TEXT_CAP - cur {
+        true -> {
+            copy_loop(src, @mutable q.text_buf, cur, 0, src.length);
+            q.t_start[dst_idx] = cur;
+            q.t_len[dst_idx] = src.length;
+            q.text_used = cur + src.length;
+            true
+        },
+        false -> false
+    }
+    machine copy_loop(src: @[u8], dst: @mutable [u8; 2048], base: u64, i: u64, n: u64)
+    requires base <= TEXT_CAP && n <= TEXT_CAP - base && n <= src.length && i <= n
+    terminates by n - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < n {
+            true -> {
+                dst[base + i] = src[i];
+                copy_loop(src, dst, base, i + 1, n)
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine query_push_op(q: @mutable QueryList, spec: @[u8]) -> bool
+reaches none {
+    let idx: u64 = q.count;
+    transition idx < MAX_OPS {
+        true -> parse_kind(q, idx, spec),
+        false -> false
+    }
+
+    machine parse_kind(q: @mutable QueryList, idx: u64, spec: @[u8]) -> bool
+    requires idx < MAX_OPS
+    reaches none {
+        transition spec.length >= 3 && |qmp|::bytes_eq(@spec[0..3], "px:") {
+            true -> parse_px(q, idx, spec, 3, 1),
+            false -> {
+                transition spec.length >= 5 {
+                    true -> match |qmp|::bytes_eq(@spec[0..5], "nepx:") {
+                        true -> parse_px(q, idx, spec, 5, 2),
+                        false -> match |qmp|::bytes_eq(@spec[0..5], "rect:") {
+                            true -> parse_rect(q, idx, spec, 5),
+                            false -> match |qmp|::bytes_eq(@spec[0..5], "text:") {
+                                true -> parse_text(q, idx, spec, 5),
+                                false -> match |qmp|::bytes_eq(@spec[0..5], "note:") {
+                                    true -> parse_note(q, idx, spec, 5),
+                                    false -> false
+                                }
+                            }
+                        }
+                    },
+                    false -> false
+                }
+            }
+        }
+    }
+
+    machine parse_px(q: @mutable QueryList, idx: u64, s: @[u8], p: u64, kind: u8) -> bool
+    requires idx < MAX_OPS && p <= s.length
+    reaches none {
+        let rx: |scn|::U64Scan = |scn|::scan_u64(s, p);
+        transition rx.ok && rx.next < s.length && s[rx.next] == 44 {
+            true -> {
+                let ry: |scn|::U64Scan = |scn|::scan_u64(s, rx.next + 1);
+                transition ry.ok && ry.next < s.length && s[ry.next] == 44 {
+                    true -> {
+                        let rc: RgbScan = parse_rgb6(s, ry.next + 1);
+                        transition rc.ok && rc.next == s.length && rx.val < |scn|::SCENE_W && ry.val < |scn|::SCENE_H {
+                            true -> {
+                                q.kind[idx] = kind;
+                                q.x[idx] = rx.val;
+                                q.y[idx] = ry.val;
+                                q.w[idx] = 1;
+                                q.h[idx] = 1;
+                                q.r[idx] = rc.r;
+                                q.g[idx] = rc.g;
+                                q.b[idx] = rc.b;
+                                q.flag[idx] = 0;
+                                q.t_start[idx] = 0;
+                                q.t_len[idx] = 0;
+                                q.count = idx + 1;
+                                true
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine parse_rect(q: @mutable QueryList, idx: u64, s: @[u8], p: u64) -> bool
+    requires idx < MAX_OPS && p <= s.length
+    reaches none {
+        let rx: |scn|::U64Scan = |scn|::scan_u64(s, p);
+        transition rx.ok && rx.next < s.length && s[rx.next] == 44 {
+            true -> {
+                let ry: |scn|::U64Scan = |scn|::scan_u64(s, rx.next + 1);
+                transition ry.ok && ry.next < s.length && s[ry.next] == 44 {
+                    true -> {
+                        let rw: |scn|::U64Scan = |scn|::scan_u64(s, ry.next + 1);
+                        transition rw.ok && rw.next < s.length && s[rw.next] == 44 {
+                            true -> {
+                                let rh: |scn|::U64Scan = |scn|::scan_u64(s, rw.next + 1);
+                                transition rh.ok && rh.next < s.length && s[rh.next] == 44 {
+                                    true -> {
+                                        let rc: RgbScan = parse_rgb6(s, rh.next + 1);
+                                        let ok_b: bool = rc.ok && rc.next == s.length
+                                            && rw.val > 0 && rh.val > 0
+                                            && rx.val <= |scn|::SCENE_W && rw.val <= |scn|::SCENE_W - rx.val
+                                            && ry.val <= |scn|::SCENE_H && rh.val <= |scn|::SCENE_H - ry.val;
+                                        transition ok_b {
+                                            true -> {
+                                                q.kind[idx] = 3;
+                                                q.x[idx] = rx.val;
+                                                q.y[idx] = ry.val;
+                                                q.w[idx] = rw.val;
+                                                q.h[idx] = rh.val;
+                                                q.r[idx] = rc.r;
+                                                q.g[idx] = rc.g;
+                                                q.b[idx] = rc.b;
+                                                q.flag[idx] = 0;
+                                                q.t_start[idx] = 0;
+                                                q.t_len[idx] = 0;
+                                                q.count = idx + 1;
+                                                true
+                                            },
+                                            false -> false
+                                        }
+                                    },
+                                    false -> false
+                                }
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine parse_text(q: @mutable QueryList, idx: u64, s: @[u8], p: u64) -> bool
+    requires idx < MAX_OPS && p <= s.length
+    reaches none {
+        let rx: |scn|::U64Scan = |scn|::scan_u64(s, p);
+        transition rx.ok && rx.next < s.length && s[rx.next] == 44 {
+            true -> {
+                let ry: |scn|::U64Scan = |scn|::scan_u64(s, rx.next + 1);
+                transition ry.ok && ry.next < s.length && s[ry.next] == 44 {
+                    true -> {
+                        let rc: RgbScan = parse_rgb6(s, ry.next + 1);
+                        transition rc.ok && rc.next < s.length && s[rc.next] == 44 {
+                            true -> {
+                                let txt: @[u8] = @s[(rc.next + 1)..s.length];
+                                let ok_b: bool = rx.val < |scn|::SCENE_W && ry.val <= |scn|::SCENE_H - 14
+                                    && txt.length <= 85;
+                                transition ok_b && copy_text(q, txt, idx) {
+                                    true -> {
+                                        q.kind[idx] = 4;
+                                        q.x[idx] = rx.val;
+                                        q.y[idx] = ry.val;
+                                        q.w[idx] = txt.length;
+                                        q.h[idx] = 14;
+                                        q.r[idx] = rc.r;
+                                        q.g[idx] = rc.g;
+                                        q.b[idx] = rc.b;
+                                        q.flag[idx] = 0;
+                                        q.needs_font = true;
+                                        q.count = idx + 1;
+                                        true
+                                    },
+                                    false -> false
+                                }
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine parse_note(q: @mutable QueryList, idx: u64, s: @[u8], p: u64) -> bool
+    requires idx < MAX_OPS && p <= s.length
+    reaches none {
+        let rx: |scn|::U64Scan = |scn|::scan_u64(s, p);
+        transition rx.ok && rx.next < s.length && s[rx.next] == 44 {
+            true -> {
+                let ry: |scn|::U64Scan = |scn|::scan_u64(s, rx.next + 1);
+                transition ry.ok && ry.next < s.length && s[ry.next] == 44 {
+                    true -> {
+                        let cf: |scn|::U64Scan = |scn|::scan_u64(s, ry.next + 1);
+                        transition cf.ok && (cf.val == 0 || cf.val == 1) && cf.next < s.length && s[cf.next] == 44 {
+                            true -> {
+                                let txt: @[u8] = @s[(cf.next + 1)..s.length];
+                                let ok_b: bool = rx.val <= |scn|::SCENE_W - 180
+                                    && ry.val <= |scn|::SCENE_H - 64
+                                    && txt.length <= 60;
+                                transition ok_b && copy_text(q, txt, idx) {
+                                    true -> {
+                                        q.kind[idx] = 5;
+                                        q.x[idx] = rx.val;
+                                        q.y[idx] = ry.val;
+                                        q.w[idx] = 180;
+                                        q.h[idx] = 64;
+                                        q.r[idx] = 255;
+                                        q.g[idx] = 255;
+                                        q.b[idx] = 255;
+                                        q.flag[idx] = match cf.val == 1 { true -> 1, false -> 0 };
+                                        q.needs_font = true;
+                                        q.count = idx + 1;
+                                        true
+                                    },
+                                    false -> false
+                                }
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+machine px_eq(row_px: @[u8], x: u64, r: u8, g: u8, b: u8) -> bool
+requires row_px.length == |scn|::SCENE_ROW_BYTES
+reaches none {
+    transition x < |scn|::SCENE_W {
+        true -> {
+            let off: u64 = x * 3;
+            row_px[off] == r && row_px[off + 1] == g && row_px[off + 2] == b
+        },
+        false -> false
+    }
+}
+
+machine check_rect_row(row_px: @[u8], x0: u64, w: u64, r: u8, g: u8, b: u8) -> bool
+requires row_px.length == |scn|::SCENE_ROW_BYTES && x0 <= |scn|::SCENE_W && w <= |scn|::SCENE_W - x0
+reaches none {
+    walk(row_px, x0, x0 + w, r, g, b)
+    machine walk(row_px: @[u8], x: u64, x_end: u64, r: u8, g: u8, b: u8) -> bool
+    requires row_px.length == |scn|::SCENE_ROW_BYTES && x <= x_end && x_end <= |scn|::SCENE_W
+    terminates by x_end - x -> |nat|::Nat::Descending
+    reaches none {
+        transition x < x_end {
+            true -> match px_eq(row_px, x, r, g, b) {
+                true -> walk(row_px, x + 1, x_end, r, g, b),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine check_text_row(
+    font: @|scn|::FontTable,
+    row_px: @[u8],
+    x0: u64,
+    y0: u64,
+    y: u64,
+    r: u8,
+    g: u8,
+    b: u8,
+    txt: @[u8]
+) -> bool
+requires row_px.length == |scn|::SCENE_ROW_BYTES && y >= y0
+reaches none {
+    let dy: u64 = y - y0;
+    // Matches `pixel(x + i*12 + c*2, y + row*2) == fg` iff glyph bit set for row in 0..7.
+    transition dy < 14 && (dy % 2) == 0 {
+        true -> walk_chars(font, row_px, x0, dy / 2, r, g, b, txt, 0),
+        false -> true
+    }
+
+    machine walk_chars(
+        font: @|scn|::FontTable,
+        row_px: @[u8],
+        x0: u64,
+        grow: u64,
+        r: u8,
+        g: u8,
+        b: u8,
+        txt: @[u8],
+        ci: u64
+    ) -> bool
+    requires row_px.length == |scn|::SCENE_ROW_BYTES && ci <= txt.length
+    terminates by txt.length - ci -> |nat|::Nat::Descending
+    reaches none {
+        transition ci < txt.length {
+            true -> match check_char(font, row_px, x0, grow, r, g, b, txt[ci], ci, 0) {
+                true -> walk_chars(font, row_px, x0, grow, r, g, b, txt, ci + 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+
+    machine check_char(
+        font: @|scn|::FontTable,
+        row_px: @[u8],
+        x0: u64,
+        grow: u64,
+        r: u8,
+        g: u8,
+        b: u8,
+        ch: u8,
+        ci: u64,
+        col: u64
+    ) -> bool
+    requires row_px.length == |scn|::SCENE_ROW_BYTES && col <= 5
+    terminates by 5 - col -> |nat|::Nat::Descending
+    reaches none {
+        transition col < 5 {
+            true -> {
+                transition ci < 86 && x0 < |scn|::SCENE_W {
+                    true -> {
+                        let px_x: u64 = x0 + ci * 12 + col * 2;
+                        let lit: bool = px_eq(row_px, px_x, r, g, b);
+                        let want: bool = |scn|::glyph_bit(font, ch, grow, col);
+                        match lit == want {
+                            true -> check_char(font, row_px, x0, grow, r, g, b, ch, ci, col + 1),
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine check_note_row(
+    font: @|scn|::FontTable,
+    row_px: @[u8],
+    x0: u64,
+    ly: u64,
+    cursor: bool,
+    txt: @[u8]
+) -> bool
+requires row_px.length == |scn|::SCENE_ROW_BYTES
+reaches none {
+    transition x0 <= |scn|::SCENE_W - 180 && ly < 64 && txt.length <= 60 {
+        true -> walk_x(font, row_px, x0, ly, cursor, txt, 0),
+        false -> false
+    }
+    machine walk_x(
+        font: @|scn|::FontTable,
+        row_px: @[u8],
+        x0: u64,
+        ly: u64,
+        cursor: bool,
+        txt: @[u8],
+        lx: u64
+    ) -> bool
+    requires row_px.length == |scn|::SCENE_ROW_BYTES && x0 <= |scn|::SCENE_W - 180 && ly < 64 && txt.length <= 60 && lx <= 180
+    terminates by 180 - lx -> |nat|::Nat::Descending
+    reaches none {
+        transition lx < 180 {
+            true -> {
+                let line: u64 = ly / 16;
+                let in_y: u64 = ly % 16;
+                let cell: u64 = lx / 12;
+                let in_x: u64 = lx % 12;
+                let ci: u64 = line * 15 + cell;
+                let is_glyph: bool = match in_y < 14 && in_x < 10 && ci < txt.length {
+                    true -> |scn|::glyph_bit(font, txt[ci], in_y / 2, in_x / 2),
+                    false -> false
+                };
+                let cx: u64 = (txt.length % 15) * 12;
+                let cy: u64 = (txt.length / 15) * 16 + 14;
+                let is_cur: bool = cursor && ly == cy && lx >= cx && lx < cx + 10;
+                let exp_r: u8 = match is_cur { true -> 102, false -> match is_glyph { true -> 255, false -> 24 } };
+                let exp_g: u8 = match is_cur { true -> 204, false -> match is_glyph { true -> 255, false -> 33 } };
+                let exp_b: u8 = match is_cur { true -> 255, false -> match is_glyph { true -> 255, false -> 50 } };
+                match px_eq(row_px, x0 + lx, exp_r, exp_g, exp_b) {
+                    true -> walk_x(font, row_px, x0, ly, cursor, txt, lx + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine check_row_ops(q: @QueryList, font: @|scn|::FontTable, y: u64, row_px: @[u8]) -> u64
+requires row_px.length == |scn|::SCENE_ROW_BYTES && y < |scn|::SCENE_H
+ensures result <= MAX_OPS
+reaches none {
+    let lim: u64 = |qmp|::clamp_u64(q.count, MAX_OPS);
+    walk(q, font, y, row_px, 0, lim)
+
+    machine walk(q: @QueryList, font: @|scn|::FontTable, y: u64, row_px: @[u8], k: u64, lim: u64) -> u64
+    requires row_px.length == |scn|::SCENE_ROW_BYTES && y < |scn|::SCENE_H && k <= lim && lim <= MAX_OPS
+    ensures result <= MAX_OPS
+    terminates by lim - k -> |nat|::Nat::Descending
+    reaches none {
+        transition k < lim {
+            true -> match eval_op(q, font, y, row_px, k) {
+                true -> walk(q, font, y, row_px, k + 1, lim),
+                false -> k
+            },
+            false -> MAX_OPS
+        }
+    }
+
+    machine eval_op(q: @QueryList, font: @|scn|::FontTable, y: u64, row_px: @[u8], k: u64) -> bool
+    requires row_px.length == |scn|::SCENE_ROW_BYTES && y < |scn|::SCENE_H && k < MAX_OPS
+    reaches none {
+        let kind: u8 = q.kind[k];
+        let x0: u64 = q.x[k];
+        let y0: u64 = q.y[k];
+        let w0: u64 = q.w[k];
+        let h0: u64 = q.h[k];
+        let r0: u8 = q.r[k];
+        let g0: u8 = q.g[k];
+        let b0: u8 = q.b[k];
+        transition kind == 1 {
+            true -> match y == y0 { true -> px_eq(row_px, x0, r0, g0, b0), false -> true },
+            false -> match kind == 2 {
+                true -> match y == y0 { true -> !px_eq(row_px, x0, r0, g0, b0), false -> true },
+                false -> match kind == 3 {
+                    true -> match y >= y0 && h0 <= |scn|::SCENE_H && y0 <= |scn|::SCENE_H - h0 && y < y0 + h0
+                               && x0 <= |scn|::SCENE_W && w0 <= |scn|::SCENE_W - x0 {
+                        true -> check_rect_row(row_px, x0, w0, r0, g0, b0),
+                        false -> true
+                    },
+                    false -> match kind == 4 {
+                        true -> match y >= y0 && y0 <= |scn|::SCENE_H - 14 && y < y0 + 14 {
+                            true -> {
+                                let ts: u64 = |qmp|::clamp_u64(q.t_start[k], TEXT_CAP);
+                                let tl: u64 = |qmp|::clamp_u64(q.t_len[k], TEXT_CAP - ts);
+                                check_text_row(font, row_px, x0, y0, y, r0, g0, b0, @q.text_buf[ts..(ts + tl)])
+                            },
+                            false -> true
+                        },
+                        false -> match kind == 5 {
+                            true -> eval_note_op(q, font, y, row_px, k),
+                            false -> false
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    machine eval_note_op(q: @QueryList, font: @|scn|::FontTable, y: u64, row_px: @[u8], k: u64) -> bool
+    requires row_px.length == |scn|::SCENE_ROW_BYTES && y < |scn|::SCENE_H && k < MAX_OPS
+    reaches none {
+        let x0: u64 = q.x[k];
+        let y0: u64 = q.y[k];
+        transition y >= y0 && y0 <= |scn|::SCENE_H - 64 && y < y0 + 64 {
+            true -> {
+                let ly: u64 = y - y0;
+                let ts: u64 = |qmp|::clamp_u64(q.t_start[k], TEXT_CAP);
+                let tl: u64 = |qmp|::clamp_u64(q.t_len[k], TEXT_CAP - ts);
+                check_note_row(font, row_px, x0, ly, q.flag[k] != 0, @q.text_buf[ts..(ts + tl)])
+            },
+            false -> true
+        }
+    }
+}
+
+public machine cmd_check_ppm(
+    ppm_path: @[u8],
+    font_path: @[u8],
+    out_png: @[u8],
+    q: @QueryList
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable font: |scn|::FontTable;
+    font.glyphs = 0;
+    let ok_font: bool = match q.needs_font {
+        true -> blocks? |scn|::read_font_file(font_path, @mutable font),
+        false -> true
+    };
+    transition ok_font && ppm_path.length > 0 && |byte_obs|::no_nul(ppm_path) {
+        true -> blocks? open_ppm(q, @font, ppm_path, out_png),
+        false -> {
+            |stderr|::ErrorConsole::write_line("check-ppm: failed to load bitmap font or invalid PPM path");
+            1
+        }
+    }
+
+    machine open_ppm(q: @QueryList, font: @|scn|::FontTable, ppm_path: @[u8], out_png: @[u8]) -> i32
+    requires |byte_obs|::no_nul(ppm_path)
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(ppm_path as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> {
+                let code: i32 = blocks? verify_open(q, font, file, out_png);
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("check-ppm: failed to open display.ppm");
+                1
+            }
+        }
+    }
+
+    machine verify_open(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File, out_png: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable hdr: [u8; 16];
+        let ok_hdr: bool = (blocks? |scn|::read_exact(in_f, @mutable hdr[..], 16))
+            && |qmp|::bytes_eq(@hdr[..], "P6\n1024 768\n255\n");
+        transition ok_hdr {
+            true -> {
+                let want_png: bool = out_png.length > 0 && !|qmp|::bytes_eq(out_png, "-") && |byte_obs|::no_nul(out_png);
+                match want_png {
+                    true -> blocks? verify_and_write_png(q, font, in_f, out_png),
+                    false -> blocks? verify_only(q, font, in_f)
+                }
+            },
+            false -> {
+                |stderr|::ErrorConsole::write_line("Expected 1024x768 P6 RGB scanout");
+                1
+            }
+        }
+    }
+
+    machine verify_only(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead {
+        mutable row_buf: [u8; 3072];
+        blocks? loop_rows(q, font, in_f, @mutable row_buf, 0)
+    }
+
+    machine loop_rows(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File, row_buf: @mutable [u8; 3072], y: u64) -> i32
+    requires y <= |scn|::SCENE_H
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead {
+        transition y < |scn|::SCENE_H {
+            true -> match blocks? |scn|::read_exact(in_f, @mutable row_buf[..], |scn|::SCENE_ROW_BYTES) {
+                true -> {
+                    let bad_op: u64 = check_row_ops(q, font, y, @row_buf[..]);
+                    transition bad_op == MAX_OPS {
+                        true -> blocks? loop_rows(q, font, in_f, row_buf, y + 1),
+                        false -> report_fail(bad_op, y)
+                    }
+                },
+                false -> {
+                    |stderr|::ErrorConsole::write_line("Truncated 1024x768 scanout");
+                    1
+                }
+            },
+            false -> 0
+        }
+    }
+
+    machine verify_and_write_png(q: @QueryList, font: @|scn|::FontTable, in_f: |fs|::File, out_png: @[u8]) -> i32
+    requires |byte_obs|::no_nul(out_png)
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let cr: |fs|::OpenResult = blocks? |fs|::Filesystem::create(out_png as + |paths|::Path);
+        transition cr {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable prefix: [u8; 47];
+                |png|::build_png_prefix(|scn|::SCENE_W as u32, |scn|::SCENE_H as u32, @mutable prefix);
+                let ok_p: bool = blocks? |scn|::write_exact(file, @prefix[..]);
+                mutable row_buf: [u8; 3072];
+                let code: i32 = match ok_p {
+                    true -> blocks? loop_both(q, font, in_f, file, @mutable row_buf, 0, |png|::adler32_init()),
+                    false -> {
+                        |stderr|::ErrorConsole::write_line("check-ppm: failed to write PNG header");
+                        1
+                    }
+                };
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("check-ppm: failed to create output PNG");
+                1
+            }
+        }
+    }
+
+    machine loop_both(
+        q: @QueryList,
+        font: @|scn|::FontTable,
+        in_f: |fs|::File,
+        out_f: |fs|::File,
+        row_buf: @mutable [u8; 3072],
+        y: u64,
+        adler: |png|::Adler32
+    ) -> i32
+    requires y <= |scn|::SCENE_H
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite {
+        transition y < |scn|::SCENE_H {
+            true -> match blocks? |scn|::read_exact(in_f, @mutable row_buf[..], |scn|::SCENE_ROW_BYTES) {
+                true -> {
+                    let bad_op: u64 = check_row_ops(q, font, y, @row_buf[..]);
+                    transition bad_op == MAX_OPS {
+                        true -> {
+                            let is_last: bool = y + 1 == |scn|::SCENE_H;
+                            mutable rhdr: [u8; 14];
+                            |png|::build_row_idat_header(|scn|::SCENE_ROW_BYTES, is_last, @mutable rhdr);
+                            let px: @[u8] = @row_buf[..];
+                            let rcrc: u32 = |png|::row_idat_crc(@rhdr, px);
+                            mutable crc_be: [u8; 4];
+                            |png|::put_be32(@mutable crc_be[..], 0, rcrc);
+                            let a1: |png|::Adler32 = |png|::adler32_update_byte(adler, 0);
+                            let a2: |png|::Adler32 = |png|::adler32_update(a1, px);
+                            let ok_w: bool = (blocks? |scn|::write_exact(out_f, @rhdr[..]))
+                                && (blocks? |scn|::write_exact(out_f, px))
+                                && (blocks? |scn|::write_exact(out_f, @crc_be[..]));
+                            match ok_w {
+                                true -> blocks? loop_both(q, font, in_f, out_f, row_buf, y + 1, a2),
+                                false -> {
+                                    |stderr|::ErrorConsole::write_line("check-ppm: failed writing PNG row");
+                                    1
+                                }
+                            }
+                        },
+                        false -> report_fail(bad_op, y)
+                    }
+                },
+                false -> {
+                    |stderr|::ErrorConsole::write_line("Truncated 1024x768 scanout");
+                    1
+                }
+            },
+            false -> {
+                mutable suffix: [u8; 28];
+                |png|::build_png_suffix(|png|::adler32_finish(adler), @mutable suffix);
+                match blocks? |scn|::write_exact(out_f, @suffix[..]) {
+                    true -> 0,
+                    false -> {
+                        |stderr|::ErrorConsole::write_line("check-ppm: failed writing PNG suffix");
+                        1
+                    }
+                }
+            }
+        }
+    }
+
+    machine report_fail(op_idx: u64, y: u64) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write("check-ppm: op ");
+        |scn|::write_u64_err(op_idx);
+        |stderr|::ErrorConsole::write(" failed at row ");
+        |scn|::write_u64_err(y);
+        |stderr|::ErrorConsole::write_line("");
+        1
+    }
+}
+
+// ---------- Streaming serial child-failure scanner (--check-failed-children) ----------
+
+data LineAccum {
+    bytes: [u8; 4096];
+    len: u64;
+    found: u64;
+}
+
+machine sat_add(a: u64, b: u64) -> u64
+reaches none {
+    match b <= 18446744073709551615 - a {
+        true -> a + b,
+        false -> 18446744073709551615
+    }
+}
+
+machine is_lower_hex16(h: @[u8]) -> bool
+requires h.length == 16
+reaches none {
+    walk(h, 0)
+    machine walk(h: @[u8], i: u64) -> bool
+    requires h.length == 16 && i <= 16
+    terminates by 16 - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < 16 {
+            true -> {
+                let c: u8 = h[i];
+                let ok: bool = (c >= 48 && c <= 57) || (c >= 97 && c <= 102);
+                match ok {
+                    true -> walk(h, i + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine is_child_fail_win(w: @[u8]) -> bool
+requires w.length == 59
+reaches none {
+    let d: u8 = w[24];
+    let sp1: u8 = w[25];
+    let sp2: u8 = w[42];
+    let h1: @[u8] = @w[26..42];
+    let h2: @[u8] = @w[43..59];
+    let matched: bool = d >= 48 && d <= 57 && sp1 == 32 && sp2 == 32
+        && is_lower_hex16(h1) && is_lower_hex16(h2);
+    let is_cancel: bool = |qmp|::bytes_eq(h1, "0000000000000003");
+    let is_clean_exit: bool = |qmp|::bytes_eq(h1, "0000000000000001")
+        && |qmp|::bytes_eq(h2, "0000000000000000");
+    matched && !is_cancel && !is_clean_exit
+}
+
+machine is_ctrl_fail_win(w: @[u8]) -> bool
+requires w.length == 53
+reaches none {
+    let h0: @[u8] = @w[16..32];
+    let mid_ok: bool = |qmp|::bytes_eq(@w[32..35], " 7 ");
+    let slot: u8 = w[35];
+    let sp: u8 = w[36];
+    let h1: @[u8] = @w[37..53];
+    is_lower_hex16(h0) && mid_ok && slot >= 48 && slot <= 55 && sp == 32
+        && is_lower_hex16(h1) && !|qmp|::bytes_eq(h1, "0000000000000000")
+}
+
+machine scan_line_failures(line: @[u8], emit: bool) -> u64
+reaches |proc_auth|::StandardOutput {
+    let c1: u64 = scan_fixed(line, "Cathedral chooser: owner handshake failed", emit, 0, 0, line.length);
+    let c2: u64 = scan_fixed(line, "Cathedral chooser: broker handshake failed", emit, 0, 0, line.length);
+    let c3: u64 = scan_child(line, emit, 0, 0, line.length);
+    let c4: u64 = scan_ctrl(line, emit, 0, 0, line.length);
+    sat_add(sat_add(c1, c2), sat_add(c3, c4))
+
+    machine scan_fixed(s: @[u8], needle: @[u8], emit: bool, pos: u64, acc: u64, fuel: u64) -> u64
+    requires pos <= s.length && needle.length > 0
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        transition fuel == 0 || pos >= s.length {
+            true -> acc,
+            false -> {
+                let r: |scn|::FindRes = |scn|::find_sub(s, needle, pos);
+                transition r.found && r.next > pos {
+                    true -> {
+                        match emit { true -> |console|::Console::write_line(needle), false -> {} };
+                        scan_fixed(s, needle, emit, r.next, sat_add(acc, 1), fuel - 1)
+                    },
+                    false -> acc
+                }
+            }
+        }
+    }
+
+    // "Cathedral matrix: child <d> <16hex> <16hex>" (59 bytes)
+    machine scan_child(s: @[u8], emit: bool, pos: u64, acc: u64, fuel: u64) -> u64
+    requires pos <= s.length
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        transition fuel == 0 || pos >= s.length {
+            true -> acc,
+            false -> {
+                let r: |scn|::FindRes = |scn|::find_sub(s, "Cathedral matrix: child ", pos);
+                transition r.found && r.next > pos && s.length - r.pos >= 59 {
+                    true -> {
+                        let win: @[u8] = @s[r.pos..(r.pos + 59)];
+                        match is_child_fail_win(win) {
+                            true -> {
+                                match emit { true -> |console|::Console::write_line(win), false -> {} };
+                                scan_child(s, emit, r.pos + 59, sat_add(acc, 1), fuel - 1)
+                            },
+                            false -> scan_child(s, emit, r.next, acc, fuel - 1)
+                        }
+                    },
+                    false -> acc
+                }
+            }
+        }
+    }
+
+    // "Matrix control: <16hex> 7 <0..7> <16hex>" (53 bytes)
+    machine scan_ctrl(s: @[u8], emit: bool, pos: u64, acc: u64, fuel: u64) -> u64
+    requires pos <= s.length
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        transition fuel == 0 || pos >= s.length {
+            true -> acc,
+            false -> {
+                let r: |scn|::FindRes = |scn|::find_sub(s, "Matrix control: ", pos);
+                transition r.found && r.next > pos && s.length - r.pos >= 53 {
+                    true -> {
+                        let win: @[u8] = @s[r.pos..(r.pos + 53)];
+                        match is_ctrl_fail_win(win) {
+                            true -> {
+                                match emit { true -> |console|::Console::write_line(win), false -> {} };
+                                scan_ctrl(s, emit, r.pos + 53, sat_add(acc, 1), fuel - 1)
+                            },
+                            false -> scan_ctrl(s, emit, r.next, acc, fuel - 1)
+                        }
+                    },
+                    false -> acc
+                }
+            }
+        }
+    }
+}
+
+machine feed_chunk(acc: @mutable LineAccum, chunk: @[u8], emit: bool)
+reaches |proc_auth|::StandardOutput {
+    walk(acc, chunk, 0, emit)
+    machine walk(acc: @mutable LineAccum, chunk: @[u8], i: u64, emit: bool)
+    requires i <= chunk.length
+    terminates by chunk.length - i -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        transition i < chunk.length {
+            true -> {
+                let b: u8 = chunk[i];
+                transition b == 10 {
+                    true -> {
+                        let n: u64 = |qmp|::clamp_u64(acc.len, LINE_CAP);
+                        acc.found = sat_add(acc.found, scan_line_failures(@acc.bytes[0..n], emit));
+                        acc.len = 0;
+                        walk(acc, chunk, i + 1, emit)
+                    },
+                    false -> {
+                        let cur: u64 = |qmp|::clamp_u64(acc.len, LINE_CAP);
+                        match cur < LINE_CAP {
+                            true -> {
+                                acc.bytes[cur] = b;
+                                let nl: u64 = cur + 1;
+                                // Strip "Cathedral Rust lab: " (20 bytes) immediately whenever it lands at tail.
+                                let stripped: u64 = match nl >= 20 {
+                                    true -> match |qmp|::bytes_eq(@acc.bytes[(nl - 20)..nl], "Cathedral Rust lab: ") {
+                                        true -> nl - 20,
+                                        false -> nl
+                                    },
+                                    false -> nl
+                                };
+                                acc.len = stripped;
+                            },
+                            false -> {}
+                        };
+                        walk(acc, chunk, i + 1, emit)
+                    }
+                }
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine cmd_check_failed_children(serial_path: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition serial_path.length > 0 && |byte_obs|::no_nul(serial_path) {
+        true -> blocks? open_it(serial_path),
+        false -> {
+            |stderr|::ErrorConsole::write_line("check-failed-children: invalid serial log path");
+            2
+        }
+    }
+    machine open_it(p: @[u8]) -> i32
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let r: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable acc: LineAccum;
+                acc.len = 0;
+                acc.found = 0;
+                mutable chunk: [u8; 4096];
+                let ok_r: bool = blocks? stream_loop(file, @mutable chunk, @mutable acc);
+                _ = blocks? |fs|::Filesystem::close(file);
+                transition ok_r {
+                    true -> {
+                        let tail: u64 = |qmp|::clamp_u64(acc.len, LINE_CAP);
+                        acc.found = sat_add(acc.found, scan_line_failures(@acc.bytes[0..tail], true));
+                        match acc.found == 0 { true -> 0, false -> 1 }
+                    },
+                    false -> {
+                        |stderr|::ErrorConsole::write_line("check-failed-children: read failed");
+                        2
+                    }
+                }
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("check-failed-children: failed to open serial log");
+                2
+            }
+        }
+    }
+    machine stream_loop(file: |fs|::File, chunk: @mutable [u8; 4096], acc: @mutable LineAccum) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |fs_auth|::FilesystemContentRead {
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable chunk[0..CHUNK_CAP], CHUNK_CAP);
+        match rd {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> {
+                    let n: u64 = |qmp|::clamp_u64(count, CHUNK_CAP);
+                    feed_chunk(acc, @chunk[0..n], true);
+                    blocks? stream_loop(file, chunk, acc)
+                }
+            },
+            _ -> false
+        }
+    }
+}
+
+public machine query_self_test() -> bool
+reaches |proc_auth|::StandardOutput {
+    mutable q: QueryList;
+    query_init(@mutable q);
+    let ok_p: bool = query_push_op(@mutable q, "px:10,20,112233")
+        && query_push_op(@mutable q, "nepx:11,20,112233")
+        && query_push_op(@mutable q, "rect:0,0,4,2,abcdef")
+        && query_push_op(@mutable q, "text:8,8,ffffff,A")
+        && query_push_op(@mutable q, "note:8,28,1,A")
+        && !query_push_op(@mutable q, "px:9999,0,ffffff");
+
+    // Verify prefix stripping + failure detection without stdout noise (emit=false)
+    mutable acc: LineAccum;
+    acc.len = 0;
+    acc.found = 0;
+    let sample: @[u8] = "Cathedral Rust lab: Cathedral matrix: child 1 0000000000000001 0000000000000000\nCathedral matrix: chCathedral Rust lab: ild 2 0000000000000002 0000000000000001\nMatrix control: 0000000000000001 7 3 0000000000000000\nMatrix control: 0000000000000001 7 3 0000000000000009\nCathedral chooser: owner handshake failed\n";
+    feed_chunk(@mutable acc, sample, false);
+    // Expected 3 failures: child 2 (kind 2), Matrix control status 9, chooser owner handshake
+    ok_p && q.count == 5 && q.needs_font && acc.found == 3
+}

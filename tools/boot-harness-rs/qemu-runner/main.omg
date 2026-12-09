@@ -4,6 +4,7 @@
 
 use png.omg as png;
 use qmp.omg as qmp;
+use query.omg as qry;
 use scanout.omg as scn;
 use stage.omg as stg;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
@@ -1553,6 +1554,48 @@ terminates? {
     }
 }
 
+machine run_check_ppm(slab: @ArgSlab) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    // --check-ppm <ppm> <font.hex|-> <out-png|-> <op1> [<op2> ...]
+    let total: u64 = |qmp|::clamp_u64(slab.count, MAX_ARGS);
+    transition total >= 6 {
+        true -> {
+            mutable q: |qry|::QueryList;
+            |qry|::query_init(@mutable q);
+            let ok_ops: bool = parse_ops(slab, 5, total, @mutable q, total - 5);
+            transition ok_ops {
+                true -> blocks? |qry|::cmd_check_ppm(arg_at(slab, 2), arg_at(slab, 3), arg_at(slab, 4), @q),
+                false -> {
+                    |stderr|::ErrorConsole::write_line("check-ppm: invalid or too many query ops");
+                    2
+                }
+            }
+        },
+        false -> {
+            |stderr|::ErrorConsole::write_line("usage: qemu-runner --check-ppm <ppm> <font.hex|-> <out-png|-> <op1> [<op2> ...]");
+            2
+        }
+    }
+
+    machine parse_ops(slab: @ArgSlab, i: u64, total: u64, q: @mutable |qry|::QueryList, fuel: u64) -> bool
+    terminates by fuel {
+        transition fuel > 0 && i < total {
+            true -> match |qry|::query_push_op(q, arg_at(slab, i)) {
+                true -> parse_ops(slab, i + 1, total, q, fuel - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
 public machine main()
 blocks?
 reaches |proc_auth|::ProcessArguments
@@ -1602,7 +1645,7 @@ terminates? {
             true -> {
                 let cmd: @[u8] = arg_at(slab, 1);
                 match |qmp|::bytes_eq(cmd, "--self-test") {
-                    true -> match |qmp|::self_test() && |png|::png_self_test() && |stg|::stage_self_test() && |scn|::scanout_self_test() {
+                    true -> match |qmp|::self_test() && |png|::png_self_test() && |stg|::stage_self_test() && |scn|::scanout_self_test() && |qry|::query_self_test() {
                         true -> { |console|::Console::write_line("self-test ok"); 0 },
                         false -> { |stderr|::ErrorConsole::write_line("self-test failed"); 1 }
                     },
@@ -1681,7 +1724,16 @@ terminates? {
                                                                                 ),
                                                                                 false -> usage()
                                                                             },
-                                                                            false -> usage()
+                                                                            false -> match |qmp|::bytes_eq(cmd, "--check-ppm") {
+                                                                                true -> blocks? run_check_ppm(slab),
+                                                                                false -> match |qmp|::bytes_eq(cmd, "--check-failed-children") {
+                                                                                    true -> match slab.count == 3 {
+                                                                                        true -> blocks? |qry|::cmd_check_failed_children(arg_at(slab, 2)),
+                                                                                        false -> usage()
+                                                                                    },
+                                                                                    false -> usage()
+                                                                                }
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
@@ -1704,7 +1756,7 @@ terminates? {
 
     machine usage() -> i32
     reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol ... | --capture ... | --save-png ... | --interactive ... | --verify-smoke <log> | --verify-matrix <mode> <log> | --stage-ovmf ... | --resolve-ovmf ... | --stage-esp ... | --check-program-size <elf> | --verify-compositor-ppm <ppm> <font> <png|-> | --verify-pointer-ppm <ppm> <font> <png|-> | --verify-session-ppm <ppm> <font> <png|-> <v0,v1,v2> <s0,s1,s2> <m0> <m1> <m2> <px,py> <sx,sy> <0|1> <status> <focus> | --verify-matrix-desktop-serial <boot1|boot1-end|boot2> <0|1> <log> [n0 s0]");
+        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol ... | --capture ... | --save-png ... | --interactive ... | --verify-smoke <log> | --verify-matrix <mode> <log> | --stage-ovmf ... | --resolve-ovmf ... | --stage-esp ... | --check-program-size <elf> | --verify-compositor-ppm ... | --verify-pointer-ppm ... | --verify-session-ppm ... | --check-ppm <ppm> <font|-> <png|-> <op...> | --check-failed-children <serial.log> | --verify-matrix-desktop-serial ...");
         2
     }
 }
