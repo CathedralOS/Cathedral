@@ -4,7 +4,9 @@
 //   harness-cli --check-smoke <serial.log>
 //   harness-cli --check-arrival <serial.log>
 //   harness-cli --run-policies <compiler> <repo-root> <target> <tmp-dir> <omega-lib-root>
+//   harness-cli --boot <interactive|smoke|arrival> <timeout-ms> <run-dir> <qemu> <fw-code-or-bios> <fw-vars-or-dash>
 
+use boot.omg as boot;
 use milestones.omg as ms;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -17,6 +19,7 @@ use {system}/console_process.omg as cp;
 use {system}/filesystem.omg as fs;
 use {system}/filesystem_host.omg as paths;
 use {system}/stderr.omg as stderr;
+use {system}/time_host.omg as time_host;
 
 const SERIAL_CAP: u64 = 262144; // 256 KiB serial log ceiling
 
@@ -451,12 +454,13 @@ reaches |proc_auth|::ProcessArguments
     + |fs_auth|::FilesystemMetadataMutation
     + |fs_auth|::FilesystemNamespaceMutation
     + |launch_auth|::ProgramLaunch
+    + |time_host|::TimeHost
 terminates? {
     let code: i32 = blocks? dispatch();
     |proc_exit|::ProcessExit::exit_process(code);
 
     machine usage() -> i32 reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: harness-cli --self-test | --check-milestones <log> | --check-smoke <log> | --check-arrival <log> | --run-policies <compiler> <repo> <target> <tmp-dir> [omega-lib-root]");
+        |stderr|::ErrorConsole::write_line("usage: harness-cli --self-test | --check-milestones <log> | --check-smoke <log> | --check-arrival <log> | --run-policies <compiler> <repo> <target> <tmp-dir> [omega-lib-root] | --boot <interactive|smoke|arrival> <timeout-ms> <run-dir> <qemu> <fw-code> <fw-vars|->");
         2
     }
 
@@ -470,6 +474,7 @@ terminates? {
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
         + |launch_auth|::ProgramLaunch
+        + |time_host|::TimeHost
     terminates? {
         mutable a1: ArgBuf;
         transition read_arg_status(1, @mutable a1) == 1 {
@@ -488,11 +493,70 @@ terminates? {
                                 true -> blocks? dispatch_check(2),
                                 false -> match |ms|::bytes_eq(s1, "--run-policies") {
                                     true -> blocks? dispatch_policies(),
-                                    false -> usage()
+                                    false -> match |ms|::bytes_eq(s1, "--boot") {
+                                        true -> blocks? dispatch_boot(),
+                                        false -> usage()
+                                    }
                                 }
                             }
                         }
                     }
+                }
+            },
+            false -> usage()
+        }
+    }
+
+    machine dispatch_boot() -> i32
+    blocks?
+    reaches |proc_auth|::ProcessArguments
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |launch_auth|::ProgramLaunch
+        + |time_host|::TimeHost
+    terminates? {
+        mutable a2: ArgBuf;
+        mutable a3: ArgBuf;
+        mutable a4: ArgBuf;
+        mutable a5: ArgBuf;
+        mutable a6: ArgBuf;
+        mutable a7: ArgBuf;
+        mutable a8: ArgBuf;
+        let ok: bool = read_arg_status(2, @mutable a2) == 1
+            && read_arg_status(3, @mutable a3) == 1
+            && read_arg_status(4, @mutable a4) == 1
+            && read_arg_status(5, @mutable a5) == 1
+            && read_arg_status(6, @mutable a6) == 1
+            && read_arg_status(7, @mutable a7) == 1
+            && read_arg_status(8, @mutable a8) == 0;
+        transition ok {
+            true -> {
+                let smode: @[u8] = @a2.bytes[0..clamp_u64(a2.len, 4096)];
+                let timeout_ms: u64 = |boot|::parse_pos_u64(@a3.bytes[0..clamp_u64(a3.len, 4096)]);
+                let mode: u8 = match |ms|::bytes_eq(smode, "interactive") {
+                    true -> 0,
+                    false -> match |ms|::bytes_eq(smode, "smoke") {
+                        true -> 1,
+                        false -> match |ms|::bytes_eq(smode, "arrival") {
+                            true -> 2,
+                            false -> 9
+                        }
+                    }
+                };
+                match mode <= 2 && timeout_ms > 0 {
+                    true -> blocks? |boot|::run_boot(
+                        mode,
+                        timeout_ms,
+                        @a4.bytes[0..clamp_u64(a4.len, 4096)],
+                        @a5.bytes[0..clamp_u64(a5.len, 4096)],
+                        @a6.bytes[0..clamp_u64(a6.len, 4096)],
+                        @a7.bytes[0..clamp_u64(a7.len, 4096)]
+                    ),
+                    false -> usage()
                 }
             },
             false -> usage()

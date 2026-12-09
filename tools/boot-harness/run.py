@@ -56,13 +56,13 @@ def build_image(command, entry, target, directory, *, compiler_directory=ROOT):
         return destination
 
 
-def firmware_arguments(qemu, directory):
+def resolve_firmware(qemu):
     combined = os.environ.get('OVMF')
     if combined:
         firmware = Path(combined).resolve()
         if not firmware.is_file():
             raise ValueError(f'OVMF does not name a firmware file: {firmware}')
-        return ['-bios', str(firmware)]
+        return firmware, None
     candidates = [
         (qemu.parent / 'share/edk2-x86_64-code.fd', qemu.parent / 'share/edk2-i386-vars.fd'),
         (qemu.parent / '../share/qemu/edk2-x86_64-code.fd',
@@ -74,12 +74,7 @@ def firmware_arguments(qemu, directory):
     ]
     for code, variables in candidates:
         if code.is_file() and variables.is_file():
-            code_copy = directory / 'ovmf_code.fd'
-            variable_copy = directory / 'ovmf_vars.fd'
-            shutil.copyfile(code, code_copy)
-            shutil.copyfile(variables, variable_copy)
-            return ['-drive', f'if=pflash,format=raw,readonly=on,file={code_copy}',
-                    '-drive', f'if=pflash,format=raw,file={variable_copy}']
+            return code, variables
     raise ValueError('OVMF firmware unavailable; set OVMF or install QEMU firmware.')
 
 
@@ -181,44 +176,17 @@ def main(arguments=None):
         qemu = Path(qemu_name or 'C:/Program Files/qemu/qemu-system-x86_64.exe')
         if not qemu.is_file():
             raise ValueError('qemu-system-x86_64 unavailable; use --build-only or install QEMU.')
-        serial = directory / 'serial.log'
-        headless = options.smoke or options.firmware_arrival
-        invocation = [str(qemu), '-machine', 'q35', '-cpu', 'Haswell', '-m', '256M', '-smp', '1',
-                      *firmware_arguments(qemu, directory),
-                      '-drive', f'format=raw,snapshot=on,file=fat:{directory / "esp"}',
-                      '-net', 'none', '-no-reboot', '-monitor', 'none',
-                      '-serial', f'file:{serial}' if headless else 'stdio',
-                      '-debugcon', f'file:{directory / "ovmf-debug.log"}',
-                      '-global', 'isa-debugcon.iobase=0x402']
-        if headless:
-            invocation += ['-display', 'none']
-        # Record the exact VM configuration, including the single virtual CPU,
-        # before launch. This does not establish source-level CPU authority.
-        (directory / 'qemu-command.json').write_text(
-            json.dumps(invocation, indent=2) + '\n', encoding='utf-8')
-        if not headless:
-            run_checked(invocation)
-            return 0
-        serial.write_bytes(b'')
-        # Each headless mode requires its own serial evidence before passing.
-        try:
-            subprocess.run(invocation, stdin=subprocess.DEVNULL, check=True,
-                           timeout=options.timeout)
-        except subprocess.TimeoutExpired:
-            pass
-        output = serial.read_bytes()
-        try:
-            if options.firmware_arrival:
-                check_firmware_arrival(output)
-            else:
-                check_boot_output(output)
-        except ValueError as error:
-            raise ValueError(f'{error} Inspect {serial}') from error
-        if options.firmware_arrival:
-            print(f'OVMF observed the validated physical entry return EFI_NOT_READY: {serial}')
-        else:
-            print(f'Boot milestones and eight timer wakes observed: {serial}')
-        return 0
+        fw_code, fw_vars = resolve_firmware(qemu)
+        mode = 'arrival' if options.firmware_arrival else ('smoke' if options.smoke else 'interactive')
+        timeout_ms = max(1, int(options.timeout * 1000))
+        tool = _harness_cli()
+        result = subprocess.run(
+            [str(tool), '--boot', mode, str(timeout_ms), str(directory),
+             str(qemu), str(fw_code), str(fw_vars) if fw_vars is not None else '-'],
+            stdin=subprocess.DEVNULL if mode != 'interactive' else None,
+            check=False,
+        )
+        return result.returncode
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f'Cathedral Omega boot failed: {error}', file=sys.stderr)
         return 1
