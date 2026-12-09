@@ -18,7 +18,6 @@ import run as harness
 
 def exercise(stream, folder, mode):
     width, height, _ = pointer_test.read_scanout(stream, folder)
-    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
     permanent = mode in ('repeat-crash', 'bad-volume')
 
     def log():
@@ -41,12 +40,7 @@ def exercise(stream, folder, mode):
 
     def text(data, title, y):
         x = (width - len(title) * 12) // 2
-        for i, ch in enumerate(title):
-            for row, bits in enumerate(font[(ord(ch) - 32) * 7:(ord(ch) - 31) * 7]):
-                for col in range(5):
-                    if (pixel(data, x + i * 12 + col * 2, y + row * 2) == 'ffffff') != bool(bits & (1 << (4 - col))):
-                        return False
-        return True
+        return capture.check_text(folder, x, y, title)
 
     def scan(check, description, seconds=45):
         deadline = time.monotonic() + seconds

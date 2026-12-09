@@ -23,7 +23,6 @@ def exercise(stream, folder, mode, saved=None):
     offset_y = 64 if mode == 'deep' else 32 if nested else 0
     loaded = 4 if mode == 'deep' else 2 if nested else 1
     width, height, _ = pointer_test.read_scanout(stream, folder)
-    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
     def log():
         value = (folder / 'serial.log').read_text(errors='replace')
@@ -40,12 +39,7 @@ def exercise(stream, folder, mode, saved=None):
         return pixel(data, 13, 18 + offset_y)
 
     def text(data, value, y):
-        for i, ch in enumerate(value):
-            for row, bits in enumerate(font[(ord(ch) - 32) * 7:(ord(ch) - 31) * 7]):
-                for col in range(5):
-                    if (pixel(data, 18 + i * 12 + col * 2, y + row * 2) == 'ffffff') != bool(bits & (1 << (4 - col))):
-                        return False
-        return True
+        return capture.check_text(folder, 18, y, value)
 
     def scan(check, description, seconds=45):
         deadline = time.monotonic() + seconds

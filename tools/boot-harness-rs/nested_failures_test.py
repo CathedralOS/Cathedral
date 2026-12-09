@@ -20,12 +20,10 @@ import volume_cli
 
 
 def check(mode, output, click, key, scan, width, height, reboot):
-    nested = Nested(click, key, scan, width, height)
-    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
+    nested = Nested(click, key, scan, width, height, output=output)
     def pixel(w,d,x,y): return d[(y*w+x)*3:(y*w+x+1)*3].hex()
     def text(w,d,x,y,value):
-        return all((pixel(w,d,x+i*12+c*2,y+r*2)=='ffffff') == bool(bits & (1<<(4-c)))
-                   for i,ch in enumerate(value) for r,bits in enumerate(font[(ord(ch)-32)*7:(ord(ch)-31)*7]) for c in range(5))
+        return capture.check_text(output, x, y, value)
     def log(): return (output/'serial.log').read_text(errors='replace')
     def label(x,y,value): scan(lambda w,d:text(w,d,x,y,value),value)
     def draft(): scan(lambda w,d:pixel(w,d,13,18)=='9b7028' and text(w,d,18,28,'z'),'outer draft intact')

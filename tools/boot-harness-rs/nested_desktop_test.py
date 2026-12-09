@@ -1,7 +1,7 @@
 """Recursive ordinary desktops: nested logins, persistence and reclamation."""
-from pathlib import Path
 import shutil
 import time
+import capture
 
 
 class Nested:
@@ -11,22 +11,17 @@ class Nested:
     depth selects one viewport. Checks compare exact glyphs and status colors.
     """
 
-    def __init__(self, click, key, scan, width, height, pointer_stress=False):
+    def __init__(self, click, key, scan, width, height, pointer_stress=False, output=None):
         self.click, self.key, self.scan = click, key, scan
         self.width, self.height, self.pointer_stress = width, height, pointer_stress
-        self.font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source/platform/libraries/bitmap-font/font.hex').read_text())
+        self.output = output
 
     @staticmethod
     def pixel(w, data, x, y):
         return data[(y*w+x)*3:(y*w+x+1)*3]
 
     def text(self, w, data, x, y, value):
-        for i, ch in enumerate(value):
-            for row, bits in enumerate(self.font[(ord(ch)-32)*7:(ord(ch)-31)*7]):
-                for col in range(5):
-                    if (self.pixel(w,data,x+i*12+col*2,y+row*2)==b'\xff\xff\xff') != bool(bits & (1 << (4-col))):
-                        return False
-        return True
+        return capture.check_text(self.output, x, y, value)
 
     def label(self, x, y, value):
         self.scan(lambda w,d: self.text(w,d,x,y,value), value)
@@ -102,7 +97,7 @@ class Nested:
 
 
 def exercise(output, click, key, scan, width, height, reboot, pointer_stress=False, interaction_delay=False, nested_depth=3):
-    n = Nested(click, key, scan, width, height, pointer_stress)
+    n = Nested(click, key, scan, width, height, pointer_stress, output=output)
     launch, task_close, app_close, enter, note, background = n.launch, n.task_close, n.app_close, n.enter, n.note, n.background
 
     def delayed(trigger, action, markers):

@@ -53,16 +53,14 @@ def exercise(stream, folder, stage, mode, repeat, dynamic_tasks):
         assert text.count('shared root control ready') == (2 if stage == 'input' else 0), text
         assert 'storage startup attempt' not in text and 'bootstrap accepted' not in text
         if stage != 'display':
-            font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
-            width, height, data = pointer_test.read_scanout(stream, folder)
-            for title, y in [('COULD NOT START', height // 2 - 24), ('PLEASE RESTART', height // 2 + 12)]:
-                x = (width - len(title) * 12) // 2
-                for i, ch in enumerate(title):
-                    for row, bits in enumerate(font[(ord(ch) - 32) * 7:(ord(ch) - 31) * 7]):
-                        for col in range(5):
-                            offset = ((y + row * 2) * width + x + i * 12 + col * 2) * 3
-                            assert (data[offset:offset + 3] == b'\xff\xff\xff') == bool(bits & (1 << (4 - col)))
-            capture.save_png(folder, width, height, data)
+            ppm = folder / 'display.ppm'
+            capture.command(stream, 'screendump', {'filename': str(ppm)})
+            width, height = 1024, 768
+            ops = [
+                f'text:{(width - len(title) * 12) // 2},{y},ffffff,{title}'
+                for title, y in [('COULD NOT START', height // 2 - 24), ('PLEASE RESTART', height // 2 + 12)]
+            ]
+            assert capture.check_ppm(ppm, ops, out_png=folder / 'display.png'), f'bootstrap failure banner missing; {folder}'
         time.sleep(1)
         assert log().count('bootstrap attempt') == 2, 'unbounded bootstrap restart'
     else:

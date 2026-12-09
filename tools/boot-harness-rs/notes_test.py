@@ -1,8 +1,6 @@
 """Physical typing workload; every expected glyph is checked across cold reboot."""
-from pathlib import Path
 import time
 import capture
-import pointer_test
 
 FULL = 'hello cathedral notes abcdefghijklmnopqrstuvwxyz 0123456789abc'[:60]
 FINAL = FULL[:35]
@@ -11,7 +9,8 @@ SIBLING = 'private sibling note 2'
 
 def desktop(stream, output, serial, reboot, recovery=False):
     position = [40, 40]
-    font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source/platform/libraries/bitmap-font/font.hex').read_text())
+    width, height = 1024, 768
+    ppm = output / 'display.ppm'
 
     def send(events):
         capture.command(stream, 'input-send-event', {'events': events})
@@ -30,7 +29,6 @@ def desktop(stream, output, serial, reboot, recovery=False):
 
     def click(x, y):
         if absolute:
-            width, height, _ = pointer_test.read_scanout(stream, output)
             send([{'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
                   {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (height - 1))}}])
             time.sleep(0.07)
@@ -49,34 +47,22 @@ def desktop(stream, output, serial, reboot, recovery=False):
 
     def check(text, nested=True, dirty=False, cursor=None, error=False):
         x0, y0 = (144, 200) if nested else (510, 200)
+        bx, by = (140, 190) if nested else (505, 190)
         cursor = len(text) if cursor is None else cursor
         # This workload contains no newlines; row scrolling follows the cursor.
         top = max(0, cursor // 15 - 3)
-        expected = bytearray(bytes.fromhex('182132') * (180 * 64))
-        def pixel(x, y, color):
-            expected[(y * 180 + x) * 3:(y * 180 + x) * 3 + 3] = bytes.fromhex(color)
-        for index, char in enumerate(text):
-            row = index // 15 - top
-            if not 0 <= row < 4: continue
-            for y, bits in enumerate(font[(ord(char) - 32) * 7:(ord(char) - 31) * 7]):
-                for x in range(5):
-                    if bits & (1 << (4 - x)):
-                        for dy in range(2):
-                            for dx in range(2): pixel(index % 15 * 12 + x * 2 + dx, row * 16 + y * 2 + dy, 'ffffff')
-        for dx in range(10): pixel(cursor % 15 * 12 + dx, (cursor // 15 - top) * 16 + 14, '66ccff')
+        visible = text[top * 15:(top + 4) * 15]
+        border_hex = '993f46' if error else '9b7028' if dirty else '27664a'
+        ops = [f'note:{x0},{y0},1,{visible}', f'px:{bx},{by},{border_hex}']
         deadline = time.monotonic() + 15
         while True:
             serial = (output / 'serial.log').read_text(errors='replace')
             assert 'user panic:' not in serial and 'CATHEDRAL_RS_PANIC' not in serial, serial[-1500:]
-            width, height, data = pointer_test.read_scanout(stream, output)
-            actual = b''.join(data[((y0 + y) * width + x0) * 3:((y0 + y) * width + x0 + 180) * 3] for y in range(64))
-            bx, by = (140, 190) if nested else (505, 190)
-            border = data[(by * width + bx) * 3:(by * width + bx) * 3 + 3]
-            if actual == expected and border == bytes.fromhex('993f46' if error else '9b7028' if dirty else '27664a'):
-                capture.save_png(output, width, height, data)
+            capture.command(stream, 'screendump', {'filename': str(ppm)})
+            if capture.check_ppm(ppm, ops, out_png=output / 'display.png'):
                 return
             if time.monotonic() >= deadline:
-                capture.save_png(output, width, height, data)
+                capture.save_png(output, width, height, ppm.read_bytes()[16:])
                 raise AssertionError(f'Notes text/status differs: nested={nested}, text={text!r}; {output}')
             time.sleep(0.05)
 

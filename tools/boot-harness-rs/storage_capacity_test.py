@@ -15,11 +15,9 @@ import volume_cli
 
 
 def exercise(output, click, key, scan, width, height, reboot):
-    font = bytes.fromhex((harness.REPO / 'source/platform/libraries/bitmap-font/font.hex').read_text())
     def pixel(w,d,x,y): return d[(y*w+x)*3:(y*w+x+1)*3].hex()
     def text(w,d,x,y,value):
-        return all((pixel(w,d,x+i*12+c*2,y+r*2)=='ffffff') == bool(bits & (1<<(4-c)))
-                   for i,ch in enumerate(value) for r,bits in enumerate(font[(ord(ch)-32)*7:(ord(ch)-31)*7]) for c in range(5))
+        return capture.check_text(output, x, y, value)
     def note(error=False):
         scan(lambda w,d: pixel(w,d,13,18)==('993f46' if error else '27664a') and text(w,d,18,28,'hello cathedral'), 'saved text with expected save status')
     click(40,height-48); note()

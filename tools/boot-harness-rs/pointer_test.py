@@ -133,8 +133,10 @@ def verify(stream, output, serial):
 
 
 def read_scanout(stream, output):
-    capture.command(stream, "screendump", {"filename": str(output / "display.ppm")})
-    with (output / "display.ppm").open("rb") as source:
+    ppm = output / "display.ppm"
+    capture.command(stream, "screendump", {"filename": str(ppm)})
+    capture.record_ppm(ppm)
+    with ppm.open("rb") as source:
         if source.readline() != b"P6\n":
             raise RuntimeError("Unexpected scanout encoding")
         width, height = map(int, source.readline().split())
