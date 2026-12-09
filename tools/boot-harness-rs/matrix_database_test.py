@@ -158,7 +158,7 @@ def run(args):
             out = volume_cli.verify_colors(snapshot, 4096, database_image.VOLUME_BYTES, 2, 2)
         (output / f'host-{boot}.txt').write_text(out, encoding='utf-8')
         print(out, end='')
-    sources = [profile, Path(__file__), HERE / 'notes_test.py', *(HERE / 'desktop-timing').glob('*.omg'), HERE / 'database_image.py', HERE / 'volume_cli.py', ROOT / 'source-rs/Cargo.lock',
+    sources = [profile, Path(__file__), HERE / 'notes_test.py', *(HERE / 'desktop-timing').glob('*.omg'), HERE / 'database_image.py', HERE / 'volume_cli.py', ROOT / 'source/kernel/boot/uefi/build.omg',
                *(ROOT / 'tools/volume-cli').glob('*.omg'),
                *(ROOT / 'source/distribution/applications/notes').rglob('*.omg'),
                *(ROOT / 'source/distribution/desktop/lab').rglob('*.omg'),

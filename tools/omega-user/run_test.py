@@ -65,22 +65,21 @@ def boot(image, output, clock, timeout, *, composition=None, verifier=None, expe
                        CATHEDRAL_INIT_SHARED_PAGES='1')
     if composition is not None:
         environment.update(composition)
-    cargo = ROOT / 'build/boot-harness-rs/cargo'
-    with (output / 'kernel-build.log').open('w', encoding='utf-8') as log:
-        subprocess.run(['cargo', 'build', '--locked', '--release', '--package', 'cathedral-boot-uefi',
-                        '--features', 'bundled-user',
-                        '--target', 'x86_64-unknown-uefi', '--target-dir', str(cargo)],
-                       cwd=ROOT / 'source-rs', env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)
+    import bundle_v2
+    import omega_kernel
     esp = output / 'esp/EFI/BOOT'
     esp.mkdir(parents=True)
-    shutil.copyfile(cargo / 'x86_64-unknown-uefi/release/cathedral-boot-uefi.efi', esp / 'BOOTX64.EFI')
+    shutil.copyfile(omega_kernel.ensure_efi(), esp / 'BOOTX64.EFI')
+    bundle_path = output / 'esp/EFI/CATHEDRAL/BUNDLE.BIN'
+    bundle_path.parent.mkdir(parents=True, exist_ok=True)
+    bundle_path.write_bytes(bundle_v2.pack_from_env(environment))
     qemu = harness.find_qemu()
-    command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1',
+    command = [qemu, '-machine', 'q35', '-cpu', 'qemu64,+nx', '-accel', 'tcg', '-smp', '1',
                '-m', '256', '-display', 'none', '-nic', 'none', '-monitor', 'none', '-no-reboot']
     command += harness.firmware_args(qemu, output)
     command += ['-drive', 'format=raw,file=fat:rw:esp']
 
-    stopped = f'initial program stopped: Some(Returned({expected_exit}))\n'
+    stopped = f'initial program stopped: Returned({expected_exit})'
 
     def verify(stream, directory, text):
         if ('Omega IPC ready\n' in text) != (expected_exit == 0):

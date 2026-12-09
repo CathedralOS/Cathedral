@@ -132,8 +132,7 @@ def prepare(source, compiler=None, target='linux_x86_64'):
                   component / 'app.bin', component / 'receipt.json', MANIFEST_TOOL / 'manifest.omg']
         declaration = source / 'process.json'
         declared_bytes = declaration.read_bytes() if declaration.is_file() else None
-        record = encode_manifest(declaration, compiler=compiler) if declared_bytes is not None else None
-        if record is not None:
+        if declared_bytes is not None:
             inputs.append(declaration)
         # The program's own stack need, declared through PT_GNU_STACK; the kernel
         # maps that many pages below the fixed stack top instead of its default.
@@ -149,6 +148,15 @@ def prepare(source, compiler=None, target='linux_x86_64'):
         hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
         if declared_bytes is not None:
             hashes[str(declaration)] = hashlib.sha256(declared_bytes).hexdigest()
+        final = output / 'program.elf'
+        receipt_path = output / 'receipt.json'
+        if final.is_file() and receipt_path.is_file():
+            saved = json.loads(receipt_path.read_text(encoding='utf-8'))
+            if (saved.get('target') == target
+                    and saved.get('inputs') == hashes
+                    and hashlib.sha256(final.read_bytes()).hexdigest() == saved.get('elf_sha256')):
+                return final
+        record = encode_manifest(declaration, compiler=compiler) if declared_bytes is not None else None
         for source_file, object_name in ((abi / 'entry.S', 'entry.o'), (component / 'component.S', 'program.o')):
             subprocess.run([clang, f'--target={spec_t["clang_target"]}', '-c', str(source_file),
                             '-o', str(output / object_name)], check=True)

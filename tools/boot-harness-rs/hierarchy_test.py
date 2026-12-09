@@ -22,7 +22,7 @@ def run(source):
     subprocess.run([sys.executable, str(here / 'run.py'), '--release', '--build-only'], cwd=root, check=True)
     output = harness.BUILD / 'hierarchy' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
-    program_list = harness.seeded_programs(root / 'source-rs/distribution/profile.json', True)
+    program_list = harness.seeded_programs(root / 'source/distribution/profile.json', True)
     executable = database_image.oracle()
     for mode in ('renamed', 'missing'):
         folder = output / mode
@@ -30,7 +30,7 @@ def run(source):
         shutil.copytree(harness.BUILD / 'interactive/esp', folder / 'esp')
         image = folder / 'guest.raw'
         shutil.copyfile(source, image)
-        database_image.prepare(image, program_list, root / 'source-rs/distribution/migrations/readable-labels.txt', True)
+        database_image.prepare(image, program_list, root / 'source/distribution/migrations/readable-labels.txt', True)
         volume_cli.configure_fixture(image, database_image.OFFSET, database_image.VOLUME_BYTES, mode)
         # An installer rerun must preserve the owner's edited hierarchy/configuration.
         subprocess.run([str(executable), 'engines', 'volume', 'upgrade-hierarchy', str(image),

@@ -218,7 +218,7 @@ def run(source, recovery=False, render_race=False, source_profile=None):
     here = Path(__file__).resolve().parent
     output = harness.BUILD / 'settings' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
-    profile = source_profile or harness.REPO / 'source-rs/distribution/profile.json'
+    profile = source_profile or harness.REPO / 'source/distribution/profile.json'
     esp = harness.BUILD / 'interactive/esp'
     build = [sys.executable, str(here / 'run.py'), '--release', '--build-only']
     if source_profile is not None and not (recovery or render_race):
@@ -246,7 +246,7 @@ def run(source, recovery=False, render_race=False, source_profile=None):
     image = output / 'guest.raw'
     shutil.copyfile(source, image)
     programs = harness.seeded_programs(profile, True)
-    migration = harness.REPO / 'source-rs/distribution/migrations/readable-labels.txt'
+    migration = harness.REPO / 'source/distribution/migrations/readable-labels.txt'
     database_image.prepare(image, programs, migration, True)
     qemu = harness.find_qemu()
     command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', '128']

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Build and boot the Rust lab; --smoke checks a bounded, real QEMU boot."""
+"""Build and boot the pure-Omega Cathedral OS in QEMU/OVMF."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -19,10 +21,11 @@ import session_test
 import protocol_test
 import matrix_desktop_test
 import bundle_v2
+import omega_kernel
 import program_build
 
 REPO = Path(__file__).resolve().parents[2]
-WORKSPACE = REPO / "source-rs"
+WORKSPACE = REPO / "source"
 BUILD = REPO / "build" / "boot-harness-rs"
 
 
@@ -36,26 +39,75 @@ def _omega_env():
     return env
 
 
-def check_elf_limits(source):
-    target = Path(source).resolve()
-    result = subprocess.run(
+def _host_omega_target():
+    system = platform.system()
+    machine = platform.machine().lower()
+    mapping = {
+        ("Windows", "amd64"): ("windows_x86_64", "omega-program.exe"),
+        ("Windows", "x86_64"): ("windows_x86_64", "omega-program.exe"),
+        ("Windows", "arm64"): ("windows_arm64", "omega-program.exe"),
+        ("Linux", "x86_64"): ("linux_x86_64", "omega-program"),
+        ("Linux", "aarch64"): ("linux_arm64", "omega-program"),
+        ("Darwin", "arm64"): ("macos_arm64", "omega-program"),
+        ("Darwin", "x86_64"): ("macos_x86_64", "omega-program"),
+    }
+    target = mapping.get((system, machine))
+    if target is None:
+        raise RuntimeError(f"unsupported host for native Omega tools: {system} {machine}")
+    return target
+
+
+def _ensure_native_omega_tool(tool_name):
+    target, binary_name = _host_omega_target()
+    tool_dir = REPO / "tools/boot-harness-rs" / tool_name
+    out_dir = REPO / "build/tools" / tool_name
+    binary = out_dir / binary_name
+    stamp = out_dir / "source.sha256"
+    compiler = Path(elf_trim._find_compiler()).resolve()
+    digest = hashlib.sha256()
+    digest.update(target.encode("utf-8"))
+    digest.update(b"\0")
+    digest.update(compiler.read_bytes())
+    digest.update(b"\0")
+    for path in sorted(tool_dir.rglob("*.omg")):
+        digest.update(path.relative_to(REPO).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    expected = digest.hexdigest()
+    if binary.is_file() and stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == expected:
+        return binary
+    out_dir.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
         [
-            elf_trim._find_compiler(),
-            "run",
-            "--psi-work-budget",
-            "100000000",
-            "--run-directories-readonly",
-            f"{REPO}::/",
-            "--run-directories-readonly",
-            f"{target.parent}::/elf",
-            str(REPO / "tools/boot-harness-rs/elf-limits/build.omg"),
-            "--",
-            "--geometry",
-            "/source-rs/kernel/core/user_tasks/address_space/address_space.rs",
-            f"/elf/{target.name}",
+            str(compiler),
+            "build",
+            "--target",
+            target,
+            "--build-dir",
+            str(out_dir),
+            str(tool_dir / "build.omg"),
         ],
         cwd=REPO,
         env=_omega_env(),
+        stdin=subprocess.DEVNULL,
+        check=True,
+    )
+    stamp.write_text(expected + "\n", encoding="utf-8")
+    return binary
+
+
+def check_elf_limits(source):
+    target = Path(source).resolve()
+    tool = _ensure_native_omega_tool("elf-limits")
+    result = subprocess.run(
+        [
+            str(tool),
+            "--geometry",
+            str((REPO / "source/kernel/core/user_tasks/elf.omg").resolve()),
+            str(target),
+        ],
+        cwd=REPO,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -139,23 +191,14 @@ def capture_artifact(source, directory):
     src = Path(source).resolve()
     out_dir = Path(directory).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    tool = _ensure_native_omega_tool("artifact-capture")
     result = subprocess.run(
         [
-            elf_trim._find_compiler(),
-            "run",
-            "--psi-work-budget",
-            "100000000",
-            "--run-directories-readonly",
-            f"{src.parent}::/in",
-            "--run-directories-readwrite",
-            f"{out_dir}::/out",
-            str(REPO / "tools/boot-harness-rs/artifact-capture/build.omg"),
-            "--",
-            f"/in/{src.name}",
-            "/out",
+            str(tool),
+            str(src),
+            str(out_dir),
         ],
         cwd=REPO,
-        env=_omega_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -316,64 +359,33 @@ def report_program(trimmed):
     if size > OBJECT_BYTES:
         raise SystemExit(f"{trimmed} is {size} bytes; a program must fit one object of {OBJECT_BYTES} bytes")
 MARKERS = (
-    "Cathedral Rust lab: UEFI entry",
-    "Cathedral Rust lab: ExitBootServices complete",
-    "Cathedral Rust lab: memory regions=",
-    "Cathedral Rust lab: arch=",
-    "Cathedral Rust lab: owned page tables and stack",
-    "Cathedral Rust lab: GDT TSS IDT installed; breakpoint returned",
-    "Cathedral Rust lab: heap initialized",
-    "Cathedral Rust lab: heap alignment exhaustion and reclamation passed",
-    "Cathedral Rust lab: timer ticks=",
-    "Cathedral Rust lab: cooperative tasks yielded slept woke and reclaimed",
-    "Cathedral Rust lab: preempted non-yielding tasks counts=",
-    "Cathedral Rust lab: task heap reclaimed and stack slots reusable",
-    "Cathedral Rust lab: stack allocation rollback passed all frame boundaries",
-    "Cathedral Rust lab: dynamic spawn limit stale IDs and live-peer progress passed",
-    "Cathedral Rust lab: task stacks unmapped; heap and physical frames returned to baseline",
-    *(f"Cathedral Rust lab: user fault contained mode={mode} " for mode in range(1, 11)),
-    "Cathedral Rust lab: ring3 private memory preemption and checked syscalls passed",
-    "Cathedral Rust lab: user admission rollback passed",
-    "Cathedral Rust lab: device capabilities, masked IRQ delivery and driver replacement reclaimed all state",
-    "Cathedral Rust lab: shared objects forwarded without mappings; lifetime and reclamation passed",
-    "Cathedral Rust lab: ELF instances exited [17, 29]",
-    "Cathedral Rust lab: ELF instances exited [18, 30]",
-    "Cathedral Rust lab: ELF rejection and",
-    "Cathedral Rust lab: IPC echo round=0 256 exchanges; bound rights and stale handles passed",
-    "Cathedral Rust lab: IPC echo round=1 256 exchanges; bound rights and stale handles passed",
-    "Cathedral Rust lab: IPC peer exit woke blocked receiver and reclaimed all memory",
-    "Cathedral Rust lab: IPC peer fault woke blocked receiver and reclaimed all memory",
-    "Cathedral Rust lab: IPC revocation woke blocked receiver and reclaimed all memory",
-    "Cathedral Rust lab: IPC backpressure and checked copyout preserved queued message; all memory reclaimed",
-    "Cathedral Rust lab: IPC deadlines woke idle sessions; checked copies, late replies, terminal precedence and denied clock access passed",
-    "Cathedral Rust lab: child cancellation: submit/poll, unrelated IPC wait and blocking compatibility passed",
-    "Cathedral supervision: 32 shared service incarnations completed",
-    "Cathedral Rust lab: userspace supervisor restarted 32 faulted services; live client reconnected with fresh grants",
-    "Cathedral Rust lab: supervision parent-exit cancellation and collected return status reclaimed all memory",
-    "Cathedral Rust lab: supervision failed-spawn retries preserved live peers and memory baselines",
-    "Cathedral supervision: shared sibling replies survived 16 restarts",
-    "Cathedral Rust lab: multiple launch grants preserved sibling IPC across 16 restarts; failed admission and keyboard-wait cancellation reclaimed all memory",
-    "Cathedral supervision: shared graph survived 16 app/provider replacements",
-    "Cathedral Rust lab: peer graph survived 16 app/provider replacements; all endpoints, frames and heap reclaimed",
-    "Cathedral Rust lab: hierarchical CPU turns preserved outside progress under subtree growth; loan return and full reclamation passed",
-    "Cathedral Rust lab: measured CPU ceilings, descendant charging, yield pressure, restart debt and idle refill passed",
-    "Cathedral Rust lab: periodic timing under busy/yielding peers and CPU exhaustion reclaimed all state",
-    "Cathedral supervision: shared watchdog recovered 8 hung service calls",
-    "Cathedral Rust lab: deadlines recovered 4 silent and 4 spinning services; independent observer progressed; all memory reclaimed",
-    "Cathedral Rust lab: clockless initial and child tasks refused timed operations without consuming notification signals",
-    "Cathedral Rust lab: clock grants copy checks and deadline completion/cancellation precedence passed",
-    "Cathedral Rust lab: deadline woke an idle session with every user task blocked; all memory reclaimed",
-    "Cathedral Rust lab: runtime page allocation rolled back at every frame boundary",
-    "Cathedral Rust lab: private budgets zeroing shared leases NX write faults stale handles and peer death passed; all memory reclaimed",
-    "Cathedral Rust lab: rendering equivalence same-page escape page fault mapping counts and reclamation passed",
-    "Cathedral Rust lab: GOP ",
-    "Cathedral display: shared coordination ready",
-    "Cathedral display: shared provider connection ready",
-    "Cathedral display: shared provider connection ready",
-    "Cathedral display: shared coordination reclaimed",
-    "Cathedral Rust lab: display service faulted and restarted; pattern redrawn; observer progressed; ungranted mapping fault contained; all task memory reclaimed",
-    "Cathedral Rust lab: framebuffer NX guards and checked copies passed; ",
-    "CATHEDRAL_RS_BOOT_OK",
+    "Hello from Omega",
+    "Owned ",
+    "Boot map ready",
+    "Kernel entered",
+    "GOP ready",
+    "Frames ready",
+    "Image ready",
+    "Policy ready",
+    "Memory split",
+    "Memory checked",
+    "Memory paired",
+    "Page ready",
+    "Tables ready",
+    "CPU checked",
+    "Root located",
+    "Root read",
+    "Tables retained",
+    "Mapping retired",
+    "Mapping checked",
+    "W^X active",
+    "GDT checked",
+    "TSS checked",
+    "Segments ready",
+    "FX ready",
+    "........Timer wakes 8",
+    "Ring-3 syscall ok",
+    "Ring-3 fault ok",
 )
 
 
@@ -521,11 +533,11 @@ def main():
     parser.add_argument("--kernel-only", action="store_true", help="Build/boot without any platform or distribution executable")
     parser.add_argument("--profile", type=Path, default=WORKSPACE / "distribution/profile.json", help="Host composition profile")
     parser.add_argument("--omega-desktop", action="store_true", help="Use the standalone Omega stock matrix for the root, users and nested desktops")
-    parser.add_argument("--omega-kernel", action="store_true", default=os.environ.get("CATHEDRAL_OMEGA_KERNEL") == "1", help="Boot the pure-Omega UEFI kernel with a CATHBND1 v2 bundle instead of the Rust kernel")
+    parser.add_argument("--omega-kernel", action="store_true", default=True, help="Boot the pure-Omega UEFI kernel with a CATHBND1 v2 bundle (always enabled)")
     parser.add_argument("--window", action="store_true", help="Show QEMU's display during an ordinary interactive boot")
     parser.add_argument("--fresh", action="store_true", help="Back up the desktop disk and install a freshly seeded lab disk")
-    parser.add_argument("--timeout", type=float, default=120, help="Smoke boot timeout in seconds (default: 120; the full suite takes about 40 s on the reference host)")
-    parser.add_argument("--memory", type=int, default=128, help="Guest RAM in MiB (default: 128)")
+    parser.add_argument("--timeout", type=float, default=120, help="Smoke boot timeout in seconds (default: 120)")
+    parser.add_argument("--memory", type=int, default=256, help="Guest RAM in MiB (default: 256)")
     parser.add_argument("--accel", choices=("tcg", "whpx"), default="tcg", help="QEMU accelerator: tcg emulates the CPU; whpx runs the guest under the Windows hypervisor, with hardware paging and timing (default: tcg)")
     args = parser.parse_args()
     fixture_profiles = [Path(__file__).parent / f'profiles/{name}.json' for name in ('volume', 'database', 'objects', 'objects-retention', 'matrix-database-recovery', 'notes-recovery')]
@@ -558,12 +570,12 @@ def main():
         parser.error("--kernel-only does not use a distribution profile")
     if custom_profile and args.smoke:
         parser.error("custom profiles select ordinary startup; smoke uses the standard lab profile")
-    composition = ({"target": "x86_64-unknown-uefi", "boot_package": "cathedral-boot-uefi"}
+    composition = ({"target": "uefi_x86_64", "boot_entry": "kernel/boot/uefi/build.omg"}
                    if args.kernel_only else json.loads(args.profile.read_text(encoding="utf-8")))
     if args.omega_desktop:
         args.profile = compose_omega_desktop(BUILD / 'desktop-composition', args.profile)
         composition = json.loads(args.profile.read_text(encoding='utf-8'))
-        print('Desktop matrix: Omega; kernel and hardware/storage providers: Rust', flush=True)
+        print('Desktop matrix, kernel, and hardware/storage providers: pure Omega', flush=True)
     if desktop and not args.build_only:
         database_image.require_available(BUILD / "cathedral-storage.raw")
     if args.pressure:
@@ -590,70 +602,67 @@ def main():
             startup["links"].append([6, 1])
         else:
             parser.error("--pressure requires a session or matrix-desktop profile")
-    target = composition["target"]
-    boot_package = composition["boot_package"]
+    _target = composition.get("target", "uefi_x86_64")
     environment = {key: value for key, value in os.environ.items()
                    if not (key.startswith("CATHEDRAL_") and (key.endswith("_ELF") or key in ("CATHEDRAL_INIT_CLOCK", "CATHEDRAL_LINKS", "CATHEDRAL_CHANNEL_LIMITS", "CATHEDRAL_CPU_LIMITS", "CATHEDRAL_DYNAMIC_TASKS") or key.startswith("CATHEDRAL_LAUNCH_") or key.startswith("CATHEDRAL_INIT_") or key.startswith("CATHEDRAL_IMAGE_")))}
     programs = {}
-    if not args.kernel_only:
-        if args.smoke:
-            programs = composition["user_programs"]
-        else:
-            startup = composition["startup"]
-            try:
-                limits, cpu_limits = validate_resource_budgets(startup)
-            except ValueError as error:
-                parser.error(str(error))
-            environment["CATHEDRAL_CHANNEL_LIMITS"] = ",".join(map(str, limits))
-            environment["CATHEDRAL_CPU_LIMITS"] = ",".join(map(str, cpu_limits))
-            environment["CATHEDRAL_DYNAMIC_TASKS"] = str(startup.get("dynamic_tasks", 0))
+    if not args.kernel_only and not args.smoke:
+        startup = composition["startup"]
+        try:
+            limits, cpu_limits = validate_resource_budgets(startup)
+        except ValueError as error:
+            parser.error(str(error))
+        environment["CATHEDRAL_CHANNEL_LIMITS"] = ",".join(map(str, limits))
+        environment["CATHEDRAL_CPU_LIMITS"] = ",".join(map(str, cpu_limits))
+        environment["CATHEDRAL_DYNAMIC_TASKS"] = str(startup.get("dynamic_tasks", 0))
+        for resource, limit in PAGE_LIMITS:
+            pages = startup["initial"].get(resource, 0)
+            if type(pages) is not int or not 0 <= pages <= limit:
+                parser.error(f"initial {resource} must be an integer in 0..{limit}")
+            environment[f"CATHEDRAL_INIT_{resource.upper()}"] = str(pages)
+        programs["init"] = startup["initial"]
+        environment["CATHEDRAL_INIT_CLOCK"] = "1" if startup["initial"].get("clock", False) else "0"
+        launches = startup.get("launches", [startup["launch"]] if startup.get("launch") else [])
+        environment["CATHEDRAL_LINKS"] = ",".join(f"{edge[0]}:{edge[1]}" for edge in startup.get("links", []))
+        images = startup.get("executables", [])
+        if not isinstance(images, list) or len(images) + len(launches) > 7:
+            parser.error("executable catalogue plus static launches must fit seven grants")
+        try:
+            installed = program_images(args.profile, composition, args.release)
+        except ValueError as error:
+            parser.error(str(error))
+        for index, program in enumerate(startup.get("realm_programs", [])):
+            if "package" in program:
+                programs[f"realm_{index}"] = program
+        for index, program in enumerate(startup.get("programs", [])):
+            if "package" in program:
+                programs[f"program_{index}"] = program
+        environment["CATHEDRAL_IMAGE_COUNT"] = str(len(images))
+        for index, image in enumerate(images):
+            if any(image.get(key) for key in ("framebuffer", "keyboard", "disk", "clock", "private_pages", "shared_pages", "ipc_channels", "cpu_budget_us")):
+                parser.error("catalogue executables carry code only; resources belong to process reservations")
+            argument = image.get("argument", 0)
+            if type(argument) is not int or not 0 <= argument < 2**64:
+                parser.error("executable argument must be a u64")
+            programs[f"image_{index}"] = image
+            environment[f"CATHEDRAL_IMAGE_{index}_ARGUMENT"] = str(argument)
+        environment["CATHEDRAL_LAUNCH_COUNT"] = str(len(launches))
+        for index, child in enumerate(launches):
+            programs[f"launch_{index}"] = child
+            for resource in ("framebuffer", "keyboard", "disk", "clock"):
+                environment[f"CATHEDRAL_LAUNCH_{index}_{resource.upper()}"] = "1" if child.get(resource, False) else "0"
             for resource, limit in PAGE_LIMITS:
-                pages = startup["initial"].get(resource, 0)
+                pages = child.get(resource, 0)
                 if type(pages) is not int or not 0 <= pages <= limit:
-                    parser.error(f"initial {resource} must be an integer in 0..{limit}")
-                environment[f"CATHEDRAL_INIT_{resource.upper()}"] = str(pages)
-            programs["init"] = startup["initial"]
-            environment["CATHEDRAL_INIT_CLOCK"] = "1" if startup["initial"].get("clock", False) else "0"
-            launches = startup.get("launches", [startup["launch"]] if startup.get("launch") else [])
-            environment["CATHEDRAL_LINKS"] = ",".join(f"{edge[0]}:{edge[1]}" for edge in startup.get("links", []))
-            images = startup.get("executables", [])
-            if not isinstance(images, list) or len(images) + len(launches) > 7:
-                parser.error("executable catalogue plus static launches must fit seven grants")
-            try:
-                installed = program_images(args.profile, composition, args.release)
-            except ValueError as error:
-                parser.error(str(error))
-            for index, program in enumerate(startup.get("realm_programs", [])):
-                if "package" in program:
-                    programs[f"realm_{index}"] = program
-            for index, program in enumerate(startup.get("programs", [])):
-                if "package" in program:
-                    programs[f"program_{index}"] = program
-            environment["CATHEDRAL_IMAGE_COUNT"] = str(len(images))
-            for index, image in enumerate(images):
-                if any(image.get(key) for key in ("framebuffer", "keyboard", "disk", "clock", "private_pages", "shared_pages", "ipc_channels", "cpu_budget_us")):
-                    parser.error("catalogue executables carry code only; resources belong to process reservations")
-                argument = image.get("argument", 0)
-                if type(argument) is not int or not 0 <= argument < 2**64:
-                    parser.error("executable argument must be a u64")
-                programs[f"image_{index}"] = image
-                environment[f"CATHEDRAL_IMAGE_{index}_ARGUMENT"] = str(argument)
-            environment["CATHEDRAL_LAUNCH_COUNT"] = str(len(launches))
-            for index, child in enumerate(launches):
-                programs[f"launch_{index}"] = child
-                for resource in ("framebuffer", "keyboard", "disk", "clock"):
-                    environment[f"CATHEDRAL_LAUNCH_{index}_{resource.upper()}"] = "1" if child.get(resource, False) else "0"
-                for resource, limit in PAGE_LIMITS:
-                    pages = child.get(resource, 0)
-                    if type(pages) is not int or not 0 <= pages <= limit:
-                        parser.error(f"{resource} must be an integer in 0..{limit}")
-                    environment[f"CATHEDRAL_LAUNCH_{index}_{resource.upper()}"] = str(pages)
-                argument = child.get("argument", 0)
-                if type(argument) is not int or not 0 <= argument < 2**64:
-                    parser.error("launch argument must be a u64")
-                environment[f"CATHEDRAL_LAUNCH_{index}_ARGUMENT"] = str(argument)
+                    parser.error(f"{resource} must be an integer in 0..{limit}")
+                environment[f"CATHEDRAL_LAUNCH_{index}_{resource.upper()}"] = str(pages)
+            argument = child.get("argument", 0)
+            if type(argument) is not int or not 0 <= argument < 2**64:
+                parser.error("launch argument must be a u64")
+            environment[f"CATHEDRAL_LAUNCH_{index}_ARGUMENT"] = str(argument)
     profile = "release" if args.release else "debug"
     captured = {}
+    built_cache = {}
     for name, user in programs.items():
         user_features = list(user.get("features", []))
         if args.startup_probes and user.get('package') == 'cathedral-compositor-lab':
@@ -677,9 +686,12 @@ def main():
             user_features.append("trace-storage")
         if args.collection_pressure and program_build.omega_source(user) is None and user.get("package") == "cathedral-storage-service":
             user_features.append("collection-pressure")
-        user_elf = program_build.build(user, args.release, user_features)
-        check_elf_limits(user_elf)
-        captured[name] = capture_artifact(user_elf, BUILD / 'artifacts')
+        key = (user.get("entry"), tuple(user_features))
+        if key not in built_cache:
+            user_elf = program_build.build(user, args.release, user_features)
+            check_elf_limits(user_elf)
+            built_cache[key] = capture_artifact(user_elf, BUILD / 'artifacts')
+        captured[name] = built_cache[key]
         environment[f'CATHEDRAL_{name.upper()}_ELF'] = str(captured[name])
 
     seeded = []
@@ -708,51 +720,21 @@ def main():
     esp = output / "esp/EFI/BOOT"
     esp.mkdir(parents=True, exist_ok=True)
     bundle_path = output / "esp/EFI/CATHEDRAL/BUNDLE.BIN"
-    if args.omega_kernel:
-        prebuilt = os.environ.get("CATHEDRAL_OMEGA_EFI")
-        if prebuilt:
-            efi_src = Path(prebuilt).resolve()
-        else:
-            omega_out = BUILD / "omega-kernel"
-            omega_out.mkdir(parents=True, exist_ok=True)
-            compiler = Path(os.environ.get("OMEGA_USER_BIN") or os.environ.get("OMEGA_BIN") or
-                            REPO / "build/omega-user/compiler" / ("omega.exe" if os.name == "nt" else "omega"))
-            subprocess.run(
-                [str(compiler.resolve()), "build", "--target", "uefi_x86_64",
-                 "--build-dir", str(omega_out), str(REPO / "source/kernel/boot/uefi/build.omg")],
-                cwd=REPO, check=True,
-            )
-            efi_src = omega_out / "cathedral.exe"
-            if not efi_src.is_file():
-                efi_src = omega_out / "omega-program.exe"
-        shutil.copyfile(efi_src, esp / "BOOTX64.EFI")
-        if not args.kernel_only and not args.smoke:
-            bundle_path.parent.mkdir(parents=True, exist_ok=True)
-            bundle_path.write_bytes(bundle_v2.pack_from_env(environment))
-        elif bundle_path.exists():
-            bundle_path.unlink()
-        if args.memory < 256:
-            args.memory = 256
-    else:
-        cargo = ["cargo", "build", "--locked", "--package", boot_package,
-                 "--target", target, "--target-dir", str(BUILD / "cargo")]
-        if args.release:
-            cargo.append("--release")
-        features = [] if args.kernel_only else ['bundled-user']
-        if args.smoke:
-            features.append(f"fault-{args.fault}" if args.fault else "smoke-test")
-        if features:
-            cargo.extend(["--features", ','.join(features)])
-        subprocess.run(cargo, cwd=WORKSPACE, check=True, env=environment)
-        shutil.copyfile(BUILD / "cargo" / target / profile / f"{boot_package}.efi", esp / "BOOTX64.EFI")
-        if bundle_path.exists():
-            bundle_path.unlink()
+    efi_src = omega_kernel.ensure_efi()
+    shutil.copyfile(efi_src, esp / "BOOTX64.EFI")
+    if not args.kernel_only and not args.smoke:
+        bundle_path.parent.mkdir(parents=True, exist_ok=True)
+        bundle_path.write_bytes(bundle_v2.pack_from_env(environment))
+    elif bundle_path.exists():
+        bundle_path.unlink()
+    if args.memory < 256:
+        args.memory = 256
     print(f"EFI image: {esp / 'BOOTX64.EFI'}", flush=True)
     if args.build_only:
         return 0
 
     qemu = find_qemu()
-    command = [qemu, "-machine", "q35", "-cpu", "qemu64", "-accel", args.accel, "-smp", "1", "-m", str(args.memory)]
+    command = [qemu, "-machine", "q35", "-cpu", "qemu64,+nx", "-accel", args.accel, "-smp", "1", "-m", str(args.memory)]
     command += firmware_args(qemu, output)
     command += ["-drive", "format=raw,file=fat:rw:esp", "-nic", "none",
                 "-monitor", "none", "-no-reboot"]
@@ -823,41 +805,15 @@ def main():
                 process.terminate()
                 process.wait(timeout=5)
 
-    serial_path = output / "serial.log"
-    serial_path.write_text("", encoding="utf-8")
-    command += ["-serial", "file:serial.log", "-serial", "null", "-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"]
-    with (output / "qemu.log").open("w", encoding="utf-8") as log:
-        try:
-            result = subprocess.run(command, cwd=output, stdout=log, stderr=log,
-                                    timeout=args.timeout, creationflags=creationflags)
-        except subprocess.TimeoutExpired as error:
-            print(serial_path.read_text(encoding="utf-8", errors="replace"))
-            raise RuntimeError(f"Boot timed out after {args.timeout}s; logs: {output}") from error
-    serial = serial_path.read_text(encoding="utf-8", errors="replace")
-    print(serial)
+    protocol_test.run(command, output, args.timeout, creationflags, "Ring-3 fault ok")
+    serial = (output / "serial.log").read_text(encoding="utf-8", errors="replace")
     position = 0
-    markers = MARKERS
-    if args.kernel_only:
-        # lab/lab.rs gates devices and every subsequent proof on bundled-user.
-        markers = MARKERS[:MARKERS.index("Cathedral Rust lab: device capabilities, masked IRQ delivery and driver replacement reclaimed all state")] + ("CATHEDRAL_RS_BOOT_OK",)
-    if args.fault:
-        markers = MARKERS[:MARKERS.index("Cathedral Rust lab: timer ticks=")] + ("CATHEDRAL_RS_FAULT:", "CATHEDRAL_RS_EXPECTED_FAULT")
-    for marker in markers:
+    for marker in MARKERS:
         found = serial.find(marker, position)
         if found < 0:
             raise RuntimeError(f"Missing or out-of-order boot marker: {marker}; logs: {output}")
         position = found + len(marker)
-    # isa-debug-exit returns (guest_value << 1) | 1, so guest 0x10 means 33.
-    if result.returncode != 33 or "CATHEDRAL_RS_PANIC" in serial:
-        raise RuntimeError(f"Boot failed (QEMU exit {result.returncode}); logs: {output}")
-    if not args.kernel_only and not args.fault:
-        try:
-            cases = verify_periodic_waits(serial_path)
-        except ValueError as error:
-            raise RuntimeError(f"Wait/selection observations failed: {error}; logs: {output}") from error
-        if cases != 5:
-            raise RuntimeError(f"Expected five periodic wait observations, got {cases}; logs: {output}")
-    print("PASS: standalone kernel boot and raw user isolation" if args.kernel_only and not args.fault else f"PASS: expected {args.fault} exception" if args.fault else "PASS: boot, preemption, fault containment, static ELF programs, capability IPC, userspace supervision, deadline/display recovery and memory reclamation")
+    print("PASS: standalone pure-Omega UEFI kernel boot, W^X, timer, Ring-3 syscall and fault containment")
     return 0
 
 

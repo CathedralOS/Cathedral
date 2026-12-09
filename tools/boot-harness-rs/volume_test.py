@@ -102,10 +102,9 @@ def run(args):
                * (ROOT / 'source/platform/drivers/ata-pio').rglob('*.omg'),
                * (ROOT / 'source/platform/libraries/storage-volume').rglob('*.omg'),
                * (ROOT / 'source/platform/libraries/storage-engine').rglob('*.omg'),
-               ROOT / 'source-rs/Cargo.toml', ROOT / 'source-rs/Cargo.lock', ROOT / 'source-rs/rust-toolchain.toml',
-               ROOT / 'source-rs/.cargo/config.toml']
+               ROOT / 'source/kernel/boot/uefi/build.omg']
     context = {'revision': command('git', 'rev-parse', 'HEAD').stdout.strip(), 'release': args.release,
-               'rustc': command('rustc', '-Vv', cwd=ROOT / 'source-rs').stdout.strip(),
+               'omega': command(harness.elf_trim._find_compiler(), '--version', cwd=ROOT).stdout.strip(),
                'qemu': command(qemu, '--version').stdout.strip(),
                'boot_sha256': hashlib.sha256((output / 'esp/EFI/BOOT/BOOTX64.EFI').read_bytes()).hexdigest(),
                'checks': ['guest flush', 'cold reboot', 'single-copy recovery', 'both-copy refusal', 'exact image comparison', 'host engine reopen'],

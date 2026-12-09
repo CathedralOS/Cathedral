@@ -275,7 +275,7 @@ def main():
                     '--profile', str(profile), '--release', '--build-only'], cwd=ROOT, check=True)
     shutil.copytree(harness.BUILD / f'{profile.stem}-interactive/esp', output / 'esp')
     data = output / 'guest.raw'
-    migration = ROOT / 'source-rs/distribution/migrations/readable-labels.txt'
+    migration = ROOT / 'source/distribution/migrations/readable-labels.txt'
     database_image.prepare(data, harness.seeded_programs(profile, True), migration, app_close=True,
                            realm_programs=harness.realm_programs(profile, True))
     qemu = harness.find_qemu()
