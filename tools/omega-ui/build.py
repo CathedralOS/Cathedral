@@ -1,13 +1,13 @@
 """Build Cathedral's checked-in Omega UI, then package its pure native exports."""
 import argparse
-import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import importlib.util
 import sys
+
 _COMPONENT_DIR = Path(__file__).resolve().parents[1] / 'omega-component'
 sys.path.insert(0, str(_COMPONENT_DIR))
 _comp_spec = importlib.util.spec_from_file_location('omega_component_build', _COMPONENT_DIR / 'build.py')
@@ -34,21 +34,37 @@ def select_compiler(explicit=None):
     return Path(selected).resolve()
 
 
+def _run_packager(*args):
+    tool = _comp_build._packager_binary()
+    result = subprocess.run(
+        [str(tool), *(str(a) for a in args)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f'omega-component/packager exited {result.returncode}'
+        raise ValueError(detail)
+    return result.stdout
+
+
 def digest(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return _run_packager('sha256', Path(path).resolve()).strip()
 
 
 def fingerprint(library, compiler):
-    inputs = {'compiler': digest(compiler)}
-    inputs['adapter/build.py'] = digest(Path(__file__))
-    inputs['adapter/../omega-component/compiler_cli.py'] = digest(Path(compiler_cli.__file__))
-    inputs['adapter/../omega-component/process.py'] = digest(Path(process.__file__))
-    for elf_src in sorted((_COMPONENT_DIR / 'elf').glob('*.omg')):
-        inputs[f'adapter/../omega-component/elf/{elf_src.name}'] = digest(elf_src)
-    for folder in ('src', 'platform/native', 'tests/native_component'):
-        for path in sorted((library / folder).rglob('*.omg')):
-            if 'build' not in path.relative_to(library / folder).parts[:-1]:
-                inputs[path.relative_to(library).as_posix()] = digest(path)
+    out = _run_packager(
+        'ui-fingerprint',
+        Path(library).resolve(),
+        Path(compiler).resolve(),
+        Path(__file__).resolve(),
+        _COMPONENT_DIR.resolve(),
+    )
+    inputs = {}
+    for line in out.splitlines():
+        if '\t' in line:
+            key, val = line.split('\t', 1)
+            inputs[key] = val
     return inputs
 
 
@@ -56,12 +72,7 @@ def component_description(source, symbol, build_manifest):
     if not build_manifest:
         return source.with_suffix('.so.component')
     manifest = source.parent / 'omega-components.tsv'
-    lines = manifest.read_text(encoding='utf-8').splitlines()
-    if len(lines) != 2 or lines[0] != 'omega-native-components-v1':
-        raise ValueError('the probe requires a native manifest with one component')
-    row = lines[1].split('\t')
-    if len(row) != 3 or not row[0] or row[1:] != [source.name, symbol]:
-        raise ValueError('native manifest does not match the exported component')
+    _run_packager('verify-manifest', manifest.resolve(), source.name, symbol)
     return manifest
 
 

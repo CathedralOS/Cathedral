@@ -1087,6 +1087,471 @@ reaches |proc_auth|::StandardError
     }
 }
 
+machine verify_manifest_bytes(raw: @[u8], source_name: @[u8], symbol: @[u8]) -> i32
+reaches none {
+    let n: u64 = strip_trailing_eol(raw, raw.length);
+    let nl1: u64 = find_byte(raw, 0, n, 10);
+    transition nl1 < n {
+        true -> check_two_lines(raw, nl1, n, source_name, symbol),
+        false -> 1
+    }
+    machine strip_trailing_eol(s: @[u8], len: u64) -> u64
+    requires len <= s.length
+    ensures result <= s.length
+    terminates by len {
+        transition len > 0 {
+            true -> check_last(s, len),
+            false -> 0
+        }
+    }
+    machine check_last(s: @[u8], len: u64) -> u64
+    requires len > 0 && len <= s.length
+    ensures result <= s.length
+    terminates by len {
+        transition s[len - 1] == 10 || s[len - 1] == 13 {
+            true -> strip_trailing_eol(s, len - 1),
+            false -> len
+        }
+    }
+    machine find_byte(s: @[u8], pos: u64, end: u64, target: u8) -> u64
+    requires pos <= end && end <= s.length
+    ensures result >= pos && result <= end
+    terminates by end - pos {
+        transition pos < end {
+            true -> match s[pos] == target {
+                true -> pos,
+                false -> find_byte(s, pos + 1, end, target)
+            },
+            false -> end
+        }
+    }
+    machine trim_cr(s: @[u8], start: u64, end: u64) -> u64
+    requires start <= end && end <= s.length
+    ensures result >= start && result <= end {
+        transition end > start {
+            true -> match s[end - 1] == 13 { true -> end - 1, false -> end },
+            false -> end
+        }
+    }
+    machine check_two_lines(raw: @[u8], nl1: u64, n: u64, source_name: @[u8], symbol: @[u8]) -> i32
+    requires nl1 < n && n <= raw.length {
+        let l0_end: u64 = trim_cr(raw, 0, nl1);
+        let l1_start: u64 = nl1 + 1;
+        let nl2: u64 = find_byte(raw, l1_start, n, 10);
+        transition nl2 == n && |d|::bytes_eq(@raw[0..l0_end], "omega-native-components-v1") {
+            true -> check_row(raw, l1_start, trim_cr(raw, l1_start, n), source_name, symbol),
+            false -> 1
+        }
+    }
+    machine check_row(raw: @[u8], start: u64, end: u64, source_name: @[u8], symbol: @[u8]) -> i32
+    requires start <= end && end <= raw.length {
+        let t1: u64 = find_byte(raw, start, end, 9);
+        transition t1 > start && t1 < end {
+            true -> check_fields(raw, t1 + 1, end, source_name, symbol),
+            false -> 2
+        }
+    }
+    machine check_fields(raw: @[u8], f1_start: u64, end: u64, source_name: @[u8], symbol: @[u8]) -> i32
+    requires f1_start <= end && end <= raw.length {
+        let t2: u64 = find_byte(raw, f1_start, end, 9);
+        transition t2 < end {
+            true -> check_tail(raw, f1_start, t2, t2 + 1, end, source_name, symbol),
+            false -> 2
+        }
+    }
+    machine check_tail(raw: @[u8], f1_start: u64, t2: u64, f2_start: u64, end: u64, source_name: @[u8], symbol: @[u8]) -> i32
+    requires f1_start <= t2 && t2 <= end && f2_start <= end && end <= raw.length {
+        let t3: u64 = find_byte(raw, f2_start, end, 9);
+        let ok: bool = t3 == end
+            && |d|::bytes_eq(@raw[f1_start..t2], source_name)
+            && |d|::bytes_eq(@raw[f2_start..end], symbol);
+        match ok { true -> 0, false -> 2 }
+    }
+}
+
+machine cmd_verify_manifest(manifest_path: @[u8], source_name: @[u8], symbol: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable text: |d|::TextBuf;
+    let ok_r: bool = blocks? read_text_file(manifest_path, @mutable text);
+    transition ok_r {
+        true -> {
+            let n: u64 = |d|::clamp_u64(text.len, |d|::TEXT_CAP);
+            let rc: i32 = verify_manifest_bytes(@text.bytes[0..n], source_name, symbol);
+            transition rc {
+                0 -> { |console|::Console::write_line("ok"); 0 },
+                1 -> fail("the probe requires a native manifest with one component"),
+                _ -> fail("native manifest does not match the exported component")
+            }
+        },
+        false -> fail("verify-manifest: failed to read manifest")
+    }
+}
+
+machine emit_hash_line(key: @[u8], path: @[u8]) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let h: |sha|::DigestHex = blocks? sha256_file(path);
+    transition h.ok {
+        true -> {
+            |console|::Console::write(key);
+            |console|::Console::write("\t");
+            |console|::Console::write_line(@h.hex[..]);
+            true
+        },
+        false -> false
+    }
+}
+
+machine cmd_ui_fingerprint(lib_dir: @[u8], compiler: @[u8], ui_build_py: @[u8], comp_dir: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable p_cli: |d|::PathBuf;
+    mutable p_proc: |d|::PathBuf;
+    mutable p_elf: |d|::PathBuf;
+    let ok_paths: bool = |d|::p_join(@mutable p_cli, comp_dir, "compiler_cli.py")
+        && |d|::p_join(@mutable p_proc, comp_dir, "process.py")
+        && |d|::p_join(@mutable p_elf, comp_dir, "elf");
+    transition ok_paths {
+        true -> blocks? run_all(lib_dir, compiler, ui_build_py, pslice(@p_cli), pslice(@p_proc), pslice(@p_elf)),
+        false -> fail("ui-fingerprint: path too long")
+    }
+
+    machine run_all(
+        lib_dir: @[u8],
+        compiler: @[u8],
+        ui_build_py: @[u8],
+        p_cli: @[u8],
+        p_proc: @[u8],
+        p_elf: @[u8]
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let ok_fixed: bool = (blocks? emit_hash_line("compiler", compiler))
+            && (blocks? emit_hash_line("adapter/build.py", ui_build_py))
+            && (blocks? emit_hash_line("adapter/../omega-component/compiler_cli.py", p_cli))
+            && (blocks? emit_hash_line("adapter/../omega-component/process.py", p_proc));
+        transition ok_fixed {
+            true -> blocks? emit_elf_and_lib(lib_dir, p_elf),
+            false -> fail("ui-fingerprint: failed to hash compiler or adapter files")
+        }
+    }
+
+    machine emit_elf_and_lib(lib_dir: @[u8], elf_dir: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable elf_files: FileSet;
+        let ok_elf: bool = blocks? scan_flat_omg(elf_dir, @mutable elf_files);
+        sort_files(@mutable elf_files);
+        let ok_elf_emit: bool = ok_elf && (blocks? emit_prefixed(@elf_files, elf_dir, "adapter/../omega-component/elf/", 0, |d|::clamp_u64(elf_files.count, MAX_FILES)));
+        transition ok_elf_emit {
+            true -> blocks? emit_lib_dirs(lib_dir),
+            false -> fail("ui-fingerprint: failed to scan omega-component/elf")
+        }
+    }
+
+    machine scan_flat_omg(dir: @[u8], fs_set: @mutable FileSet) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition |byte_obs|::no_nul(dir) {
+            true -> blocks? do_open(dir, fs_set),
+            false -> false
+        }
+        machine do_open(dir: @[u8], fs_set: @mutable FileSet) -> bool
+        requires |byte_obs|::no_nul(dir)
+        blocks?
+        terminates?
+        reaches |fs_auth|::DirectoryEnumeration
+              + |fs_auth|::FilesystemContentRead
+              + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataQuery
+              + |fs_auth|::FilesystemMetadataMutation
+              + |fs_auth|::FilesystemNamespaceMutation {
+            let od: |fs|::OpenDirResult = blocks? |fs|::Filesystem::open_dir(dir as + |paths|::Path);
+            transition od {
+                |fs|::OpenDirResult::Ok { directory } -> {
+                    mutable rd: |fs|::ReadDir = directory;
+                    let ok: bool = blocks? walk(@mutable rd, fs_set);
+                    _ = blocks? |fs|::Filesystem::close_dir(rd);
+                    ok
+                },
+                _ -> false
+            }
+        }
+        machine walk(rd: @mutable |fs|::ReadDir, fs_set: @mutable FileSet) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::DirectoryEnumeration
+              + |fs_auth|::FilesystemContentRead
+              + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataQuery
+              + |fs_auth|::FilesystemMetadataMutation
+              + |fs_auth|::FilesystemNamespaceMutation {
+            let nxt: |fs|::DirEntryResult = blocks? |fs|::Filesystem::read_dir_next(rd);
+            transition nxt {
+                |fs|::DirEntryResult::End -> true,
+                |fs|::DirEntryResult::Ok { entry } -> {
+                    let nlen: u64 = |d|::clamp_u64(entry.name_len, 765);
+                    let name: @[u8] = @entry.name[0..nlen];
+                    let ok_one: bool = match entry.is_file && |d|::ends_with(name, ".omg") {
+                        true -> file_add(fs_set, name),
+                        false -> true
+                    };
+                    match ok_one {
+                        true -> blocks? walk(rd, fs_set),
+                        false -> false
+                    }
+                },
+                _ -> false
+            }
+        }
+    }
+
+    machine emit_prefixed(fs_set: @FileSet, base_dir: @[u8], key_prefix: @[u8], i: u64, n: u64) -> bool
+    requires i <= n && n <= MAX_FILES
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition i < n {
+            true -> {
+                let idx: u64 = |d|::clamp_u64(fs_set.order[i], MAX_FILES - 1);
+                let s: u64 = |d|::clamp_u64(fs_set.starts[idx], FILES_BUF_CAP);
+                let e: u64 = |d|::clamp_u64(fs_set.ends[idx], FILES_BUF_CAP);
+                let ok_one: bool = match s <= e {
+                    true -> {
+                        let name: @[u8] = @fs_set.bytes[s..e];
+                        mutable full: |d|::PathBuf;
+                        mutable key: |d|::PathBuf;
+                        let ok_j: bool = |d|::p_join(@mutable full, base_dir, name)
+                            && |d|::p_append(@mutable key, key_prefix)
+                            && |d|::p_append(@mutable key, name);
+                        match ok_j {
+                            true -> blocks? emit_hash_line(pslice(@key), pslice(@full)),
+                            false -> false
+                        }
+                    },
+                    false -> false
+                };
+                match ok_one {
+                    true -> blocks? emit_prefixed(fs_set, base_dir, key_prefix, i + 1, n),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine emit_lib_dirs(lib_dir: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable norm_lib: |d|::PathBuf;
+        let ok_norm: bool = |d|::normalize_path(lib_dir, @mutable norm_lib);
+        transition ok_norm {
+            true -> blocks? scan_three(pslice(@norm_lib)),
+            false -> fail("ui-fingerprint: invalid library path")
+        }
+    }
+
+    machine scan_three(lib_norm: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable files: FileSet;
+        let ok1: bool = blocks? maybe_scan_sub(lib_norm, "src", @mutable files);
+        let ok2: bool = ok1 && (blocks? maybe_scan_sub(lib_norm, "platform/native", @mutable files));
+        let ok3: bool = ok2 && (blocks? maybe_scan_sub(lib_norm, "tests/native_component", @mutable files));
+        sort_files(@mutable files);
+        let ok_emit: bool = ok3 && (blocks? emit_rel_files(@files, lib_norm, 0, |d|::clamp_u64(files.count, MAX_FILES)));
+        match ok_emit {
+            true -> 0,
+            false -> fail("ui-fingerprint: failed to scan library sources")
+        }
+    }
+
+    machine maybe_scan_sub(lib_norm: @[u8], sub: @[u8], files: @mutable FileSet) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable sub_path: |d|::PathBuf;
+        let ok_j: bool = |d|::p_join(@mutable sub_path, lib_norm, sub);
+        transition ok_j {
+            true -> blocks? check_and_scan(pslice(@sub_path), files),
+            false -> false
+        }
+        machine check_and_scan(p: @[u8], files: @mutable FileSet) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::DirectoryEnumeration
+              + |fs_auth|::FilesystemContentRead
+              + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataQuery
+              + |fs_auth|::FilesystemMetadataMutation
+              + |fs_auth|::FilesystemNamespaceMutation {
+            transition |byte_obs|::no_nul(p) {
+                true -> blocks? check_dir(p, files),
+                false -> false
+            }
+        }
+        machine check_dir(p: @[u8], files: @mutable FileSet) -> bool
+        requires |byte_obs|::no_nul(p)
+        blocks?
+        terminates?
+        reaches |fs_auth|::DirectoryEnumeration
+              + |fs_auth|::FilesystemContentRead
+              + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataQuery
+              + |fs_auth|::FilesystemMetadataMutation
+              + |fs_auth|::FilesystemNamespaceMutation {
+            let od: |fs|::OpenDirResult = blocks? |fs|::Filesystem::open_dir(p as + |paths|::Path);
+            transition od {
+                |fs|::OpenDirResult::Ok { directory } -> {
+                    _ = blocks? |fs|::Filesystem::close_dir(directory);
+                    mutable dirs: RootSet;
+                    _ = root_add(@mutable dirs, p);
+                    blocks? walk_dirs(@mutable dirs, 0, files)
+                },
+                _ -> true
+            }
+        }
+        machine walk_dirs(dirs: @mutable RootSet, idx: u64, files: @mutable FileSet) -> bool
+        requires idx <= MAX_ROOTS
+        blocks?
+        terminates?
+        reaches |fs_auth|::DirectoryEnumeration
+              + |fs_auth|::FilesystemContentRead
+              + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataQuery
+              + |fs_auth|::FilesystemMetadataMutation
+              + |fs_auth|::FilesystemNamespaceMutation {
+            let total: u64 = |d|::clamp_u64(dirs.count, MAX_ROOTS);
+            transition idx < total {
+                true -> {
+                    let s: u64 = |d|::clamp_u64(dirs.starts[idx], ROOTS_BUF_CAP);
+                    let e: u64 = |d|::clamp_u64(dirs.ends[idx], ROOTS_BUF_CAP);
+                    mutable cur: |d|::PathBuf;
+                    let ok_c: bool = match s <= e {
+                        true -> |d|::p_append(@mutable cur, @dirs.bytes[s..e]),
+                        false -> false
+                    };
+                    let ok_one: bool = match ok_c {
+                        true -> blocks? scan_one_dir(pslice(@cur), dirs, files),
+                        false -> false
+                    };
+                    match ok_one {
+                        true -> blocks? walk_dirs(dirs, idx + 1, files),
+                        false -> false
+                    }
+                },
+                false -> true
+            }
+        }
+    }
+
+    machine emit_rel_files(fs_set: @FileSet, lib_norm: @[u8], i: u64, n: u64) -> bool
+    requires i <= n && n <= MAX_FILES
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition i < n {
+            true -> {
+                let idx: u64 = |d|::clamp_u64(fs_set.order[i], MAX_FILES - 1);
+                let s: u64 = |d|::clamp_u64(fs_set.starts[idx], FILES_BUF_CAP);
+                let e: u64 = |d|::clamp_u64(fs_set.ends[idx], FILES_BUF_CAP);
+                let ok_one: bool = match s <= e {
+                    true -> {
+                        let full: @[u8] = @fs_set.bytes[s..e];
+                        match lib_norm.length < full.length {
+                            true -> {
+                                let pref: u64 = lib_norm.length + 1;
+                                match pref < full.length && full[lib_norm.length] == 47 {
+                                    true -> blocks? emit_hash_line(@full[pref..full.length], full),
+                                    false -> false
+                                }
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                };
+                match ok_one {
+                    true -> blocks? emit_rel_files(fs_set, lib_norm, i + 1, n),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
 public machine main()
 blocks?
 terminates?
@@ -1103,7 +1568,7 @@ reaches |proc_auth|::ProcessArguments
     mutable a1: |d|::PathBuf;
     let code: i32 = match read_arg(1, @mutable a1) == 1 {
         true -> blocks? dispatch(pslice(@a1)),
-        false -> fail("usage: packager --self-test | sha256 <f> | deps <src-root> <pkg> [extra...] | check-cache <t> <out> <tsv> | finish <t> <out> <so> <sym> <entry> <prof> <tsv>")
+        false -> fail("usage: packager --self-test | sha256 <f> | deps <src-root> <pkg> [extra...] | check-cache <t> <out> <tsv> | finish <t> <out> <so> <sym> <entry> <prof> <tsv> | verify-manifest <tsv> <so-name> <sym> | ui-fingerprint <lib> <compiler> <ui-build-py> <comp-dir>")
     };
     |proc_exit|::ProcessExit::exit_process(code);
 
@@ -1156,11 +1621,69 @@ reaches |proc_auth|::ProcessArguments
                         },
                         false -> match |d|::bytes_eq(cmd, "finish") {
                             true -> blocks? dispatch_finish(),
-                            false -> fail("unknown packager command")
+                            false -> match |d|::bytes_eq(cmd, "verify-manifest") {
+                                true -> blocks? dispatch_verify_manifest(),
+                                false -> match |d|::bytes_eq(cmd, "ui-fingerprint") {
+                                    true -> blocks? dispatch_ui_fingerprint(),
+                                    false -> fail("unknown packager command")
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    machine dispatch_verify_manifest() -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments
+          + |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable a2: |d|::PathBuf;
+        mutable a3: |d|::PathBuf;
+        mutable a4: |d|::PathBuf;
+        mutable a5: |d|::PathBuf;
+        let ok: bool = read_arg(2, @mutable a2) == 1
+            && read_arg(3, @mutable a3) == 1
+            && read_arg(4, @mutable a4) == 1
+            && read_arg(5, @mutable a5) == 0;
+        transition ok {
+            true -> blocks? cmd_verify_manifest(pslice(@a2), pslice(@a3), pslice(@a4)),
+            false -> fail("verify-manifest expects 3 arguments")
+        }
+    }
+
+    machine dispatch_ui_fingerprint() -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments
+          + |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable a2: |d|::PathBuf;
+        mutable a3: |d|::PathBuf;
+        mutable a4: |d|::PathBuf;
+        mutable a5: |d|::PathBuf;
+        mutable a6: |d|::PathBuf;
+        let ok: bool = read_arg(2, @mutable a2) == 1
+            && read_arg(3, @mutable a3) == 1
+            && read_arg(4, @mutable a4) == 1
+            && read_arg(5, @mutable a5) == 1
+            && read_arg(6, @mutable a6) == 0;
+        transition ok {
+            true -> blocks? cmd_ui_fingerprint(pslice(@a2), pslice(@a3), pslice(@a4), pslice(@a5)),
+            false -> fail("ui-fingerprint expects 4 arguments")
         }
     }
 
