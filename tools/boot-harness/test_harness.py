@@ -463,6 +463,85 @@ class BootHarnessTests(unittest.TestCase):
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn('Boot policy fixture failed: root-geometry', bad.stderr)
 
+    def test_harness_cli_boot_smoke_arrival_and_timeout(self):
+        import json
+        tool = boot._harness_cli()
+        smoke_log = (
+            'Hello from Omega\r\nOwned 128 MiB\r\nBoot map ready\r\n'
+            'Kernel entered\r\nGOP ready\r\nFrames ready\r\nImage ready\r\nPolicy ready\r\n'
+            'Memory split\r\nMemory checked\r\nMemory paired\r\nPage ready\r\nTables ready\r\n'
+            'CPU checked\r\nRoot located\r\nRoot read\r\nTables retained\r\nMapping retired\r\n'
+            'Mapping checked\r\nW^X active\r\nGDT checked\r\nTSS checked\r\nSegments ready\r\n'
+            'FX ready\r\n........Timer wakes 8\r\n'
+        )
+        arrival_log = (
+            'BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK" from PciRoot(0x0)/Sata(0x0)\r\n'
+            'BdsDxe: failed to start Boot0001 "UEFI QEMU HARDDISK" from PciRoot(0x0)/Sata(0x0): Not Ready\r\n'
+        )
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            fw_code = tmp / 'OVMF_CODE.fd'
+            fw_vars = tmp / 'OVMF_VARS.fd'
+            fw_code.write_bytes(b'CODE' * 256)
+            fw_vars.write_bytes(b'VARS' * 256)
+
+            # 1. Smoke + pflash copy + qemu-command.json verification.
+            run1 = tmp / 'run-smoke'
+            run1.mkdir()
+            mock_smoke = tmp / 'mock_qemu_smoke.sh'
+            mock_smoke.write_text(
+                f'#!/bin/sh\nprintf %s "{smoke_log}" > "{run1 / "serial.log"}"\nexit 0\n',
+                encoding='utf-8',
+            )
+            mock_smoke.chmod(0o755)
+            r1 = subprocess.run(
+                [str(tool), '--boot', 'smoke', '5000', str(run1), str(mock_smoke), str(fw_code), str(fw_vars)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertIn('Boot milestones and eight timer wakes observed:', r1.stdout)
+            self.assertEqual((run1 / 'ovmf_code.fd').read_bytes(), fw_code.read_bytes())
+            self.assertEqual((run1 / 'ovmf_vars.fd').read_bytes(), fw_vars.read_bytes())
+            cmd1 = json.loads((run1 / 'qemu-command.json').read_text(encoding='utf-8'))
+            self.assertEqual(cmd1[0], str(mock_smoke))
+            self.assertIn('-cpu', cmd1)
+            self.assertIn('Haswell', cmd1)
+            self.assertIn('-display', cmd1)
+
+            # 2. Arrival + -bios mode + timeout termination (mock sleeps 10s after writing serial).
+            run2 = tmp / 'run-arrival'
+            run2.mkdir()
+            mock_arr = tmp / 'mock_qemu_arrival.sh'
+            mock_arr.write_text(
+                f'#!/bin/sh\ncat > "{run2 / "serial.log"}" <<\'EOF\'\n{arrival_log}EOF\nsleep 10\n',
+                encoding='utf-8',
+            )
+            mock_arr.chmod(0o755)
+            r2 = subprocess.run(
+                [str(tool), '--boot', 'arrival', '300', str(run2), str(mock_arr), str(fw_code), '-'],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn('OVMF observed the validated physical entry return EFI_NOT_READY:', r2.stdout)
+            cmd2 = json.loads((run2 / 'qemu-command.json').read_text(encoding='utf-8'))
+            self.assertIn('-bios', cmd2)
+
+            # 3. Negative twin: incomplete serial log fails with Inspect <serial>.
+            run3 = tmp / 'run-bad'
+            run3.mkdir()
+            mock_bad = tmp / 'mock_qemu_bad.sh'
+            mock_bad.write_text(
+                f'#!/bin/sh\nprintf "Hello from Omega\\r\\n" > "{run3 / "serial.log"}"\nexit 0\n',
+                encoding='utf-8',
+            )
+            mock_bad.chmod(0o755)
+            r3 = subprocess.run(
+                [str(tool), '--boot', 'smoke', '5000', str(run3), str(mock_bad), str(fw_code), '-'],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r3.returncode, 0)
+            self.assertIn('Inspect ', r3.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

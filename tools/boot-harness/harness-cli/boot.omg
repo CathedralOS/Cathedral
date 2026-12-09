@@ -1,0 +1,789 @@
+// Pure-Omega QEMU UEFI boot orchestration for `tools/boot-harness/harness-cli`:
+// - Streams OVMF code/vars firmware copies into the run directory (or uses `-bios`).
+// - Records exact invocation in `qemu-command.json`.
+// - Launches QEMU via `ConsoleProcessService`, enforces headless deadline via
+//   `TimeHost` + `try_wait` + `terminate`, and verifies `serial.log` via `milestones.omg`.
+
+use milestones.omg as ms;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/console.omg as console;
+use {system}/console_process.omg as cp;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+use {system}/time.omg as time;
+use {system}/time_host.omg as time_host;
+
+const PATH_CAP: u64 = 4096;
+const JSON_CAP: u64 = 32768;
+const SERIAL_CAP: u64 = 262144;
+
+data PathBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+data JsonBuf {
+    bytes: [u8; 32768];
+    len: u64;
+}
+
+data SerialBuf {
+    bytes: [u8; 262144];
+    len: u64;
+}
+
+machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    match v <= hi { true -> v, false -> hi }
+}
+
+machine pslice<'a>(pb: @'a PathBuf) -> @'a [u8]
+reaches none {
+    @pb.bytes[0..clamp_u64(pb.len, PATH_CAP)]
+}
+
+machine p_append(p: @mutable PathBuf, s: @[u8]) -> bool
+reaches none {
+    walk(p, s, 0)
+    machine walk(p: @mutable PathBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match p.len < PATH_CAP {
+                true -> {
+                    p.bytes[p.len] = s[i];
+                    p.len = p.len + 1;
+                    walk(p, s, i + 1)
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine p_join(dst: @mutable PathBuf, dir: @[u8], leaf: @[u8]) -> bool
+reaches none {
+    dst.len = 0;
+    let ok1: bool = p_append(dst, dir);
+    let need_sep: bool = match dst.len > 0 && dst.len <= PATH_CAP {
+        true -> dst.bytes[dst.len - 1] != 47 && dst.bytes[dst.len - 1] != 92,
+        false -> false
+    };
+    let ok2: bool = match ok1 {
+        true -> match need_sep { true -> p_append(dst, "/"), false -> true },
+        false -> false
+    };
+    match ok2 { true -> p_append(dst, leaf), false -> false }
+}
+
+machine p_prefixed(dst: @mutable PathBuf, prefix: @[u8], value: @[u8]) -> bool
+reaches none {
+    dst.len = 0;
+    p_append(dst, prefix) && p_append(dst, value)
+}
+
+machine j_append(j: @mutable JsonBuf, s: @[u8]) -> bool
+reaches none {
+    walk(j, s, 0)
+    machine walk(j: @mutable JsonBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match j.len < JSON_CAP {
+                true -> {
+                    j.bytes[j.len] = s[i];
+                    j.len = j.len + 1;
+                    walk(j, s, i + 1)
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine j_byte(j: @mutable JsonBuf, b: u8) -> bool
+reaches none {
+    match j.len < JSON_CAP {
+        true -> { j.bytes[j.len] = b; j.len = j.len + 1; true },
+        false -> false
+    }
+}
+
+machine j_str(j: @mutable JsonBuf, s: @[u8]) -> bool
+reaches none {
+    let o0: bool = j_byte(j, 34);
+    let o1: bool = match o0 { true -> walk(j, s, 0), false -> false };
+    match o1 { true -> j_byte(j, 34), false -> false }
+    machine walk(j: @mutable JsonBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> {
+                let b: u8 = s[i];
+                let ok: bool = match b {
+                    34 -> j_append(j, "\\\""),
+                    92 -> j_append(j, "\\\\"),
+                    10 -> j_append(j, "\\n"),
+                    13 -> j_append(j, "\\r"),
+                    9 -> j_append(j, "\\t"),
+                    _ -> j_byte(j, b)
+                };
+                match ok { true -> walk(j, s, i + 1), false -> false }
+            },
+            false -> true
+        }
+    }
+}
+
+public machine parse_pos_u64(s: @[u8]) -> u64
+reaches none {
+    transition s.length > 0 && s.length <= 18 {
+        true -> walk(s, 0, 0),
+        false -> 0
+    }
+    machine walk(s: @[u8], i: u64, acc: u64) -> u64
+    requires i <= s.length && s.length <= 18 && acc <= 1000000000000000000
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> {
+                let b: u8 = s[i];
+                match b >= 48 && b <= 57 {
+                    true -> match acc <= 99999999999999999 {
+                        true -> walk(s, i + 1, acc * 10 + ((b - 48) as u64)),
+                        false -> 0
+                    },
+                    false -> 0
+                }
+            },
+            false -> acc
+        }
+    }
+}
+
+machine duration_to_ms(d: |time|::Duration) -> u64
+reaches none {
+    let sec_ms: u64 = match d.seconds <= 18446744073709551 {
+        true -> d.seconds * 1000,
+        false -> 18446744073709551000
+    };
+    let sub_ms: u64 = (d.subsecond_nanoseconds / 1000000) as u64;
+    match sub_ms <= 18446744073709551615 - sec_ms {
+        true -> sec_ms + sub_ms,
+        false -> 18446744073709551615
+    }
+}
+
+machine fail(msg: @[u8]) -> i32
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine write_file(path: @[u8], data: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_w(path, data),
+        false -> false
+    }
+    machine do_w(path: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::write_all(path as + |paths|::Path, data) {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+}
+
+machine copy_file(src: @[u8], dst: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(src) {
+        true -> blocks? check_dst(src, dst),
+        false -> false
+    }
+    machine check_dst(src: @[u8], dst: @[u8]) -> bool
+    requires |byte_obs|::no_nul(src)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition |byte_obs|::no_nul(dst) {
+            true -> blocks? open_both(src, dst),
+            false -> false
+        }
+    }
+    machine open_both(src: @[u8], dst: @[u8]) -> bool
+    requires |byte_obs|::no_nul(src) && |byte_obs|::no_nul(dst)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let o_in: |fs|::OpenResult = blocks? |fs|::Filesystem::open(src as + |paths|::Path);
+        transition o_in {
+            |fs|::OpenResult::Ok { file } -> blocks? open_out(file, dst),
+            _ -> false
+        }
+    }
+    machine open_out(fin: |fs|::File, dst: @[u8]) -> bool
+    requires |byte_obs|::no_nul(dst)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let o_out: |fs|::OpenResult = blocks? |fs|::Filesystem::create(dst as + |paths|::Path);
+        transition o_out {
+            |fs|::OpenResult::Ok { file } -> blocks? pump(fin, file),
+            _ -> {
+                _ = blocks? |fs|::Filesystem::close(fin);
+                false
+            }
+        }
+    }
+    machine pump(fin: |fs|::File, fout: |fs|::File) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable buf: [u8; 16384];
+        let ok: bool = blocks? loop_copy(fin, fout, @mutable buf);
+        _ = blocks? |fs|::Filesystem::close(fin);
+        let c_out: |fs|::UnitResult = blocks? |fs|::Filesystem::close(fout);
+        match c_out {
+            |fs|::UnitResult::Ok -> ok,
+            _ -> false
+        }
+    }
+    machine loop_copy(fin: |fs|::File, fout: |fs|::File, buf: @mutable [u8; 16384]) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(fin, @mutable buf[..], 16384);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> {
+                    let n: u64 = clamp_u64(count, 16384);
+                    match blocks? write_all_chunk(fout, @buf[0..n], 0) {
+                        true -> blocks? loop_copy(fin, fout, buf),
+                        false -> false
+                    }
+                }
+            },
+            _ -> false
+        }
+    }
+    machine write_all_chunk(fout: |fs|::File, data: @[u8], off: u64) -> bool
+    requires off <= data.length
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        transition off < data.length {
+            true -> {
+                let w: |fs|::IoResult = blocks? |fs|::Filesystem::write(fout, @data[off..data.length]);
+                match w {
+                    |fs|::IoResult::Ok { count } -> match count > 0 {
+                        true -> {
+                            let adv: u64 = clamp_u64(count, data.length - off);
+                            blocks? write_all_chunk(fout, data, off + adv)
+                        },
+                        false -> false
+                    },
+                    _ -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine read_serial(path: @[u8], out: @mutable SerialBuf) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    out.len = 0;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, out),
+        false -> false
+    }
+    machine do_open(path: @[u8], out: @mutable SerialBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> blocks? loop_r(file, out),
+            _ -> false
+        }
+    }
+    machine loop_r(file: |fs|::File, out: @mutable SerialBuf) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let pos: u64 = clamp_u64(out.len, SERIAL_CAP);
+        transition pos < SERIAL_CAP {
+            true -> blocks? step(file, out, pos),
+            false -> {
+                _ = blocks? |fs|::Filesystem::close(file);
+                true
+            }
+        }
+    }
+    machine step(file: |fs|::File, out: @mutable SerialBuf, pos: u64) -> bool
+    requires pos < SERIAL_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rem: u64 = SERIAL_CAP - pos;
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..SERIAL_CAP], rem);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> {
+                    _ = blocks? |fs|::Filesystem::close(file);
+                    true
+                },
+                false -> {
+                    let adv: u64 = clamp_u64(count, rem);
+                    out.len = pos + adv;
+                    blocks? loop_r(file, out)
+                }
+            },
+            _ -> {
+                _ = blocks? |fs|::Filesystem::close(file);
+                false
+            }
+        }
+    }
+}
+
+machine write_cmd_json(path: @[u8], qemu: @[u8], argv: @[@[u8]]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable jb: JsonBuf;
+    let o0: bool = j_append(@mutable jb, "[\n  ") && j_str(@mutable jb, qemu);
+    let o1: bool = match o0 { true -> walk(@mutable jb, argv, 0), false -> false };
+    let o2: bool = match o1 { true -> j_append(@mutable jb, "\n]\n"), false -> false };
+    let n: u64 = clamp_u64(jb.len, JSON_CAP);
+    match o2 {
+        true -> blocks? write_file(path, @jb.bytes[0..n]),
+        false -> false
+    }
+    machine walk(jb: @mutable JsonBuf, argv: @[@[u8]], i: u64) -> bool
+    requires i <= argv.length
+    terminates by argv.length - i {
+        transition i < argv.length {
+            true -> match j_append(jb, ",\n  ") && j_str(jb, argv[i]) {
+                true -> walk(jb, argv, i + 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine spawn_and_wait_interactive(qemu: @[u8], argv: @[@[u8]]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+    let empty_env: [@[u8]; 0] = [];
+    let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Inherit,
+        stdout: |cp|::StreamMode::Inherit,
+        stderr: |cp|::StreamMode::Inherit
+    };
+    let sp: |cp|::SpawnOutcome = blocks? |cp|::ConsoleProcessService::spawn(qemu, argv, "", @empty_env[..], stdio);
+    transition sp {
+        |cp|::SpawnOutcome::Ok { child } -> {
+            _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+            let w: |cp|::WaitOutcome = blocks? |cp|::ConsoleProcessService::wait(child.process);
+            match w {
+                |cp|::WaitOutcome::Ok { status } -> match status {
+                    |cp|::ExitStatus::Exited { code } -> match code == 0 { true -> 0, false -> 1 },
+                    _ -> 1
+                },
+                _ -> fail("QEMU wait failed")
+            }
+        },
+        _ -> fail("Failed to spawn qemu-system-x86_64")
+    }
+}
+
+// Returns: 0 = exited 0 or timed out cleanly; 1 = non-zero exit or spawn error.
+machine run_qemu_headless(qemu: @[u8], argv: @[@[u8]], timeout_ms: u64) -> bool
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch + |time_host|::TimeHost {
+    let empty_env: [@[u8]; 0] = [];
+    let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Null,
+        stdout: |cp|::StreamMode::Inherit,
+        stderr: |cp|::StreamMode::Inherit
+    };
+    let sp: |cp|::SpawnOutcome = blocks? |cp|::ConsoleProcessService::spawn(qemu, argv, "", @empty_env[..], stdio);
+    transition sp {
+        |cp|::SpawnOutcome::Ok { child } -> {
+            _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+            let started: |time|::Instant = |time|::instant_now();
+            blocks? poll(child.process, started, timeout_ms)
+        },
+        _ -> false
+    }
+    machine poll(proc: |cp|::ChildProcess, started: |time|::Instant, timeout_ms: u64) -> bool
+    blocks?
+    terminates?
+    reaches |time_host|::TimeHost {
+        let p: |cp|::WaitPollOutcome = |cp|::ConsoleProcessService::try_wait(proc);
+        transition p {
+            |cp|::WaitPollOutcome::Running { child } -> {
+                let elapsed: u64 = duration_to_ms(|time|::elapsed_since(started));
+                match elapsed >= timeout_ms {
+                    true -> {
+                        _ = blocks? |cp|::ConsoleProcessService::terminate(child);
+                        true
+                    },
+                    false -> {
+                        blocks? |time_host|::TimeHost::sleep(50);
+                        blocks? poll(child, started, timeout_ms)
+                    }
+                }
+            },
+            |cp|::WaitPollOutcome::Exited { status } -> match status {
+                |cp|::ExitStatus::Exited { code } -> code == 0,
+                _ -> false
+            },
+            |cp|::WaitPollOutcome::Error { .. } -> false
+        }
+    }
+}
+
+machine exec_with_argv<'a>(
+    mode: u8,
+    timeout_ms: u64,
+    cmd_json: @[u8],
+    serial_path: @[u8],
+    qemu: @'a [u8],
+    argv: @[@'a [u8]]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |time_host|::TimeHost {
+    let ok_json: bool = blocks? write_cmd_json(cmd_json, qemu, argv);
+    transition ok_json {
+        true -> match mode == 0 {
+            true -> blocks? spawn_and_wait_interactive(qemu, argv),
+            false -> blocks? run_headless_and_verify(mode, timeout_ms, serial_path, qemu, argv)
+        },
+        false -> fail("failed to write qemu-command.json")
+    }
+
+    machine run_headless_and_verify(
+        mode: u8,
+        timeout_ms: u64,
+        serial_path: @[u8],
+        qemu: @[u8],
+        argv: @[@[u8]]
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |time_host|::TimeHost {
+        let ok_trunc: bool = blocks? write_file(serial_path, "");
+        transition ok_trunc {
+            true -> {
+                let ok_q: bool = blocks? run_qemu_headless(qemu, argv, timeout_ms);
+                transition ok_q {
+                    true -> blocks? verify_serial(mode, serial_path),
+                    false -> fail("QEMU exited with non-zero status")
+                }
+            },
+            false -> fail("failed to initialize serial.log")
+        }
+    }
+
+    machine verify_serial(mode: u8, serial_path: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable sbuf: SerialBuf;
+        let ok_r: bool = blocks? read_serial(serial_path, @mutable sbuf);
+        transition ok_r {
+            true -> {
+                let slen: u64 = clamp_u64(sbuf.len, SERIAL_CAP);
+                let data: @[u8] = @sbuf.bytes[0..slen];
+                let code: u8 = match mode == 2 {
+                    true -> |ms|::check_firmware_arrival(data),
+                    false -> |ms|::check_boot_output(data)
+                };
+                match code == |ms|::ERR_OK {
+                    true -> {
+                        match mode == 2 {
+                            true -> |console|::Console::write("OVMF observed the validated physical entry return EFI_NOT_READY: "),
+                            false -> |console|::Console::write("Boot milestones and eight timer wakes observed: ")
+                        };
+                        |console|::Console::write_line(serial_path);
+                        0
+                    },
+                    false -> {
+                        |stderr|::ErrorConsole::write("Boot verification failed (code=");
+                        match mode == 2 {
+                            true -> |stderr|::ErrorConsole::write("arrival"),
+                            false -> |stderr|::ErrorConsole::write("smoke")
+                        };
+                        |stderr|::ErrorConsole::write("). Inspect ");
+                        |stderr|::ErrorConsole::write_line(serial_path);
+                        1
+                    }
+                }
+            },
+            false -> fail("failed to read serial.log")
+        }
+    }
+}
+
+machine launch_bios<'a>(
+    mode: u8,
+    timeout_ms: u64,
+    cmd_json: @[u8],
+    serial_path: @[u8],
+    qemu: @'a [u8],
+    fw_bios: @'a [u8],
+    esp_arg: @'a [u8],
+    serial_arg: @'a [u8],
+    debug_arg: @'a [u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |time_host|::TimeHost {
+    transition mode == 0 {
+        true -> {
+            let argv: [@'a [u8]; 23] = [
+                "-machine", "q35", "-cpu", "Haswell", "-m", "256M", "-smp", "1",
+                "-bios", fw_bios,
+                "-drive", esp_arg,
+                "-net", "none", "-no-reboot", "-monitor", "none",
+                "-serial", "stdio",
+                "-debugcon", debug_arg, "-global", "isa-debugcon.iobase=0x402"
+            ];
+            blocks? exec_with_argv(mode, timeout_ms, cmd_json, serial_path, qemu, @argv[..])
+        },
+        false -> {
+            let argv: [@'a [u8]; 25] = [
+                "-machine", "q35", "-cpu", "Haswell", "-m", "256M", "-smp", "1",
+                "-bios", fw_bios,
+                "-drive", esp_arg,
+                "-net", "none", "-no-reboot", "-monitor", "none",
+                "-serial", serial_arg,
+                "-debugcon", debug_arg, "-global", "isa-debugcon.iobase=0x402",
+                "-display", "none"
+            ];
+            blocks? exec_with_argv(mode, timeout_ms, cmd_json, serial_path, qemu, @argv[..])
+        }
+    }
+}
+
+machine launch_pflash<'a>(
+    mode: u8,
+    timeout_ms: u64,
+    cmd_json: @[u8],
+    serial_path: @[u8],
+    qemu: @'a [u8],
+    code_arg: @'a [u8],
+    vars_arg: @'a [u8],
+    esp_arg: @'a [u8],
+    serial_arg: @'a [u8],
+    debug_arg: @'a [u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |time_host|::TimeHost {
+    transition mode == 0 {
+        true -> {
+            let argv: [@'a [u8]; 25] = [
+                "-machine", "q35", "-cpu", "Haswell", "-m", "256M", "-smp", "1",
+                "-drive", code_arg, "-drive", vars_arg,
+                "-drive", esp_arg,
+                "-net", "none", "-no-reboot", "-monitor", "none",
+                "-serial", "stdio",
+                "-debugcon", debug_arg, "-global", "isa-debugcon.iobase=0x402"
+            ];
+            blocks? exec_with_argv(mode, timeout_ms, cmd_json, serial_path, qemu, @argv[..])
+        },
+        false -> {
+            let argv: [@'a [u8]; 27] = [
+                "-machine", "q35", "-cpu", "Haswell", "-m", "256M", "-smp", "1",
+                "-drive", code_arg, "-drive", vars_arg,
+                "-drive", esp_arg,
+                "-net", "none", "-no-reboot", "-monitor", "none",
+                "-serial", serial_arg,
+                "-debugcon", debug_arg, "-global", "isa-debugcon.iobase=0x402",
+                "-display", "none"
+            ];
+            blocks? exec_with_argv(mode, timeout_ms, cmd_json, serial_path, qemu, @argv[..])
+        }
+    }
+}
+
+public machine run_boot(
+    mode: u8,
+    timeout_ms: u64,
+    run_dir: @[u8],
+    qemu: @[u8],
+    fw_code: @[u8],
+    fw_vars: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |time_host|::TimeHost {
+    mutable p_esp: PathBuf;
+    mutable p_serial: PathBuf;
+    mutable p_debug: PathBuf;
+    mutable p_cmd_json: PathBuf;
+    mutable a_esp: PathBuf;
+    mutable a_serial: PathBuf;
+    mutable a_debug: PathBuf;
+
+    let ok_base: bool = p_join(@mutable p_esp, run_dir, "esp")
+        && p_join(@mutable p_serial, run_dir, "serial.log")
+        && p_join(@mutable p_debug, run_dir, "ovmf-debug.log")
+        && p_join(@mutable p_cmd_json, run_dir, "qemu-command.json")
+        && p_prefixed(@mutable a_esp, "format=raw,snapshot=on,file=fat:", pslice(@p_esp))
+        && p_prefixed(@mutable a_serial, "file:", pslice(@p_serial))
+        && p_prefixed(@mutable a_debug, "file:", pslice(@p_debug));
+
+    transition ok_base {
+        true -> match |ms|::bytes_eq(fw_vars, "-") {
+            true -> blocks? launch_bios(
+                mode, timeout_ms, pslice(@p_cmd_json), pslice(@p_serial),
+                qemu, fw_code, pslice(@a_esp), pslice(@a_serial), pslice(@a_debug)
+            ),
+            false -> blocks? stage_pflash(
+                mode, timeout_ms, run_dir, pslice(@p_cmd_json), pslice(@p_serial),
+                qemu, fw_code, fw_vars, pslice(@a_esp), pslice(@a_serial), pslice(@a_debug)
+            )
+        },
+        false -> fail("boot path buffer overflow")
+    }
+
+    machine stage_pflash(
+        mode: u8,
+        timeout_ms: u64,
+        run_dir: @[u8],
+        cmd_json: @[u8],
+        serial_path: @[u8],
+        qemu: @[u8],
+        fw_code: @[u8],
+        fw_vars: @[u8],
+        esp_arg: @[u8],
+        serial_arg: @[u8],
+        debug_arg: @[u8]
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |time_host|::TimeHost {
+        mutable p_code: PathBuf;
+        mutable p_vars: PathBuf;
+        mutable a_code: PathBuf;
+        mutable a_vars: PathBuf;
+        let ok_p: bool = p_join(@mutable p_code, run_dir, "ovmf_code.fd")
+            && p_join(@mutable p_vars, run_dir, "ovmf_vars.fd")
+            && p_prefixed(@mutable a_code, "if=pflash,format=raw,readonly=on,file=", pslice(@p_code))
+            && p_prefixed(@mutable a_vars, "if=pflash,format=raw,file=", pslice(@p_vars));
+        let ok_copy: bool = ok_p
+            && (blocks? copy_file(fw_code, pslice(@p_code)))
+            && (blocks? copy_file(fw_vars, pslice(@p_vars)));
+        transition ok_copy {
+            true -> blocks? launch_pflash(
+                mode, timeout_ms, cmd_json, serial_path,
+                qemu, pslice(@a_code), pslice(@a_vars), esp_arg, serial_arg, debug_arg
+            ),
+            false -> fail("failed to copy OVMF firmware files into run directory")
+        }
+    }
+}
