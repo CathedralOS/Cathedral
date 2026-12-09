@@ -1,4 +1,4 @@
-"""Cached native builder for standalone Omega tools under tools/boot-harness-rs/."""
+"""Cached native builder for standalone Omega tools under tools/."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import subprocess
 import sys
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
-_BOOT_HARNESS = str(REPO / "tools/boot-harness")
-if _BOOT_HARNESS not in sys.path:
-    sys.path.append(_BOOT_HARNESS)
+_BOOT_HARNESS_RS = str(REPO / "tools/boot-harness-rs")
+if _BOOT_HARNESS_RS not in sys.path:
+    sys.path.append(_BOOT_HARNESS_RS)
 import elf_trim  # noqa: E402
 
 
@@ -44,20 +44,24 @@ def host_omega_target() -> tuple[str, str]:
     return target
 
 
-def ensure_native_tool(tool_name: str) -> pathlib.Path:
+def ensure_native_package(
+    tool_dir: pathlib.Path,
+    cache_name: str,
+    compiler: pathlib.Path | str | None = None,
+) -> pathlib.Path:
     target, binary_name = host_omega_target()
-    tool_dir = REPO / "tools/boot-harness-rs" / tool_name
-    out_dir = REPO / "build/tools" / tool_name
+    pkg_dir = pathlib.Path(tool_dir).resolve()
+    out_dir = REPO / "build/tools" / cache_name
     binary = out_dir / binary_name
     stamp = out_dir / "source.sha256"
-    compiler = pathlib.Path(elf_trim._find_compiler()).resolve()
+    compiler_path = pathlib.Path(compiler if compiler is not None else elf_trim._find_compiler()).resolve()
     digest = hashlib.sha256()
     digest.update(target.encode("utf-8"))
     digest.update(b"\0")
-    digest.update(compiler.read_bytes())
+    digest.update(compiler_path.read_bytes())
     digest.update(b"\0")
-    for path in sorted(tool_dir.rglob("*.omg")):
-        digest.update(path.relative_to(REPO).as_posix().encode("utf-8"))
+    for path in sorted(pkg_dir.rglob("*.omg")):
+        digest.update(path.relative_to(pkg_dir).as_posix().encode("utf-8"))
         digest.update(b"\0")
         digest.update(path.read_bytes())
         digest.update(b"\0")
@@ -67,12 +71,12 @@ def ensure_native_tool(tool_name: str) -> pathlib.Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
-            str(compiler),
+            str(compiler_path),
             "--target",
             target,
             "--build-dir",
             str(out_dir),
-            str(tool_dir / "build.omg"),
+            str(pkg_dir / "build.omg"),
         ],
         cwd=REPO,
         env=omega_env(),
@@ -81,3 +85,7 @@ def ensure_native_tool(tool_name: str) -> pathlib.Path:
     )
     stamp.write_text(expected + "\n", encoding="utf-8")
     return binary
+
+
+def ensure_native_tool(tool_name: str, compiler: pathlib.Path | str | None = None) -> pathlib.Path:
+    return ensure_native_package(REPO / "tools/boot-harness-rs" / tool_name, tool_name, compiler=compiler)

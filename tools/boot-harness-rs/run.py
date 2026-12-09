@@ -60,21 +60,10 @@ def check_elf_limits(source):
 
 def verify_periodic_waits(serial_path):
     target = Path(serial_path).resolve()
+    tool = _ensure_native_omega_tool("timing-report")
     result = subprocess.run(
-        [
-            elf_trim._find_compiler(),
-            "run",
-            "--psi-work-budget",
-            "100000000",
-            "--run-directories-readonly",
-            f"{target.parent}::/logs",
-            str(REPO / "tools/boot-harness-rs/timing-report/build.omg"),
-            "--",
-            "--verify-waits-only",
-            f"/logs/{target.name}",
-        ],
+        [str(tool), "--verify-waits-only", str(target)],
         cwd=REPO,
-        env=_omega_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -89,24 +78,13 @@ def verify_periodic_waits(serial_path):
 
 
 def validate_resource_budgets(startup):
-    import tempfile
+    tool = _ensure_native_omega_tool("resource-budgets")
     with tempfile.TemporaryDirectory() as tmp:
         payload = Path(tmp) / "startup.json"
         payload.write_text(json.dumps(startup), encoding="utf-8")
         result = subprocess.run(
-            [
-                elf_trim._find_compiler(),
-                "run",
-                "--psi-work-budget",
-                "100000000",
-                "--run-directories-readonly",
-                f"{payload.parent}::/input",
-                str(REPO / "tools/boot-harness-rs/resource-budgets/build.omg"),
-                "--",
-                f"/input/{payload.name}",
-            ],
+            [str(tool), str(payload)],
             cwd=REPO,
-            env=_omega_env(),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -149,29 +127,12 @@ def capture_artifact(source, directory):
     return (out_dir / lines[-1]).resolve()
 
 
-def _desktop_timing_build():
-    return Path(__file__).resolve().parent / "desktop-timing" / "build.omg"
-
-
 def summarize_storage_timing(output, boot):
     out_dir = Path(output).resolve()
+    tool = _ensure_native_omega_tool("desktop-timing")
     result = subprocess.run(
-        [
-            elf_trim._find_compiler(),
-            "run",
-            "--psi-work-budget",
-            "100000000",
-            "--run-directories-readwrite",
-            f"{out_dir}::/out",
-            str(_desktop_timing_build()),
-            "--",
-            "summarize",
-            "/out/serial.log",
-            "/out",
-            str(int(boot)),
-        ],
+        [str(tool), "summarize", str(out_dir / "serial.log"), str(out_dir), str(int(boot))],
         cwd=REPO,
-        env=_omega_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -186,24 +147,13 @@ def summarize_storage_timing(output, boot):
 
 
 def extract_desktop_samples(serial_bytes):
+    tool = _ensure_native_omega_tool("desktop-timing")
     with tempfile.TemporaryDirectory() as tmp:
-        tmp_dir = Path(tmp).resolve()
-        (tmp_dir / "delta.log").write_bytes(serial_bytes)
+        sample = (Path(tmp) / "delta.log").resolve()
+        sample.write_bytes(serial_bytes)
         result = subprocess.run(
-            [
-                elf_trim._find_compiler(),
-                "run",
-                "--psi-work-budget",
-                "100000000",
-                "--run-directories-readonly",
-                f"{tmp_dir}::/in",
-                str(_desktop_timing_build()),
-                "--",
-                "extract",
-                "/in/delta.log",
-            ],
+            [str(tool), "extract", str(sample)],
             cwd=REPO,
-            env=_omega_env(),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -220,21 +170,10 @@ def report_desktop_timing(output):
     files = sorted(out_dir.glob("boot-*-latency.json"))
     if not files:
         return
+    tool = _ensure_native_omega_tool("desktop-timing")
     result = subprocess.run(
-        [
-            elf_trim._find_compiler(),
-            "run",
-            "--psi-work-budget",
-            "100000000",
-            "--run-directories-readonly",
-            f"{out_dir}::/out",
-            str(_desktop_timing_build()),
-            "--",
-            "report",
-            *[f"/out/{p.name}" for p in files],
-        ],
+        [str(tool), "report", *(str(p) for p in files)],
         cwd=REPO,
-        env=_omega_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -253,23 +192,10 @@ def compose_omega_desktop(output, source_profile=None):
     out_dir.mkdir(parents=True, exist_ok=True)
     src = Path(source_profile or (WORKSPACE / "distribution/profile.json")).resolve()
     out_name = f"omega-desktop-{out_dir.name}.json"
+    tool = _ensure_native_omega_tool("desktop-composition")
     result = subprocess.run(
-        [
-            elf_trim._find_compiler(),
-            "run",
-            "--psi-work-budget",
-            "100000000",
-            "--run-directories-readonly",
-            f"{src.parent}::/in",
-            "--run-directories-readwrite",
-            f"{out_dir}::/out",
-            str(Path(__file__).resolve().parent / "desktop-composition" / "build.omg"),
-            "--",
-            f"/in/{src.name}",
-            f"/out/{out_name}",
-        ],
+        [str(tool), str(src), str(out_dir / out_name)],
         cwd=REPO,
-        env=_omega_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,

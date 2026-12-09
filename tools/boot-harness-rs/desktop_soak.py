@@ -7,14 +7,13 @@ more. Serial-log parsing, resume bookkeeping, and soak report formatting are
 implemented in pure Omega at `tools/boot-harness-rs/desktop-soak/build.omg`.
 """
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
 import time
 
-import elf_trim
 from nested_desktop_test import Nested
+import omega_tool
 
 # Serial markers that mean the session did not stay healthy on its own.
 FAILURES = (
@@ -31,34 +30,13 @@ HEAP_HEADROOM = 32 * 1024
 COLD_CYCLES = 2
 
 _REPO = Path(__file__).resolve().parents[2]
-_SOAK_BUILD = Path(__file__).resolve().parent / 'desktop-soak' / 'build.omg'
 
 
-def _omega_env():
-    env = os.environ.copy()
-    if 'OMEGA_LIBRARY_ROOT' not in env:
-        repo = Path(os.environ.get('OMEGA_REPO', _REPO.parent / 'Omega'))
-        lib = repo / 'source' / 'library'
-        if lib.is_dir():
-            env['OMEGA_LIBRARY_ROOT'] = str(lib.resolve())
-    return env
-
-
-def _run_soak_tool(mount_dir, args):
+def _run_soak_tool(args):
+    tool = omega_tool.ensure_native_tool('desktop-soak')
     result = subprocess.run(
-        [
-            elf_trim._find_compiler(),
-            'run',
-            '--psi-work-budget',
-            '100000000',
-            '--run-directories-readonly',
-            f'{Path(mount_dir).resolve()}::/in',
-            str(_SOAK_BUILD),
-            '--',
-            *args,
-        ],
+        [str(tool), *args],
         cwd=_REPO,
-        env=_omega_env(),
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -72,7 +50,7 @@ def _run_soak_tool(mount_dir, args):
 
 def _analyze_file(path, offset=0):
     target = Path(path).resolve()
-    raw = _run_soak_tool(target.parent, ['analyze', f'/in/{target.name}', str(int(offset))])
+    raw = _run_soak_tool(['analyze', str(target), str(int(offset))])
     return json.loads(raw)
 
 
@@ -103,7 +81,7 @@ def heap_reports(log):
 
 def _resume_info(output):
     out_dir = Path(output).resolve()
-    raw = _run_soak_tool(out_dir, ['resume', '/in/soak-boot-1.json'])
+    raw = _run_soak_tool(['resume', str(out_dir / 'soak-boot-1.json')])
     return json.loads(raw)
 
 
@@ -247,4 +225,4 @@ def report(output):
     files = sorted(out_dir.glob('soak-boot-*.json'))
     if not files:
         return
-    print(_run_soak_tool(out_dir, ['report', *(f'/in/{f.name}' for f in files)]), end='')
+    print(_run_soak_tool(['report', *(str(f) for f in files)]), end='')

@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import platform
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -20,10 +19,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_TOOL = Path(__file__).resolve().parent / 'manifest'
 sys.path.insert(0, str(ROOT / 'tools/omega-component'))
+sys.path.insert(0, str(ROOT / 'tools/boot-harness-rs'))
 spec = importlib.util.spec_from_file_location('omega_component_build', ROOT / 'tools/omega-component/build.py')
 component_build = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(component_build)
 from locking import exclusive
+import omega_tool
 
 ABI = ROOT / 'source/platform/libraries/user-runtime/arch/x86_64'
 TARGETS = {
@@ -62,24 +63,14 @@ def _find_omega_compiler(explicit=None):
 
 def encode_manifest(source_json_path, compiler=None):
     src = Path(source_json_path).resolve()
-    env = os.environ.copy()
-    if 'OMEGA_LIBRARY_ROOT' not in env:
-        repo = Path(os.environ.get('OMEGA_REPO', Path(__file__).resolve().parents[3] / 'Omega'))
-        lib_root = repo / 'source/library'
-        if lib_root.is_dir():
-            env['OMEGA_LIBRARY_ROOT'] = str(lib_root.resolve())
+    tool = omega_tool.ensure_native_package(
+        MANIFEST_TOOL, 'omega-user-manifest', compiler=_find_omega_compiler(compiler)
+    )
     with tempfile.TemporaryDirectory() as tmp:
-        out_dir = Path(tmp)
+        out_bin = Path(tmp) / 'imports.bin'
         result = subprocess.run(
-            [
-                _find_omega_compiler(compiler), 'run', '--psi-work-budget', '100000000',
-                '--run-directories-readonly', f'{src.parent}::/in',
-                '--run-directories-readwrite', f'{out_dir}::/out',
-                str(MANIFEST_TOOL / 'build.omg'), '--',
-                f'/in/{src.name}', '/out/imports.bin',
-            ],
+            [str(tool), str(src), str(out_bin)],
             cwd=MANIFEST_TOOL.parents[1],
-            env=env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -87,7 +78,7 @@ def encode_manifest(source_json_path, compiler=None):
         if result.returncode != 0:
             detail = (result.stderr or result.stdout).strip()
             raise ValueError(detail or f'manifest encoding failed for {src}')
-        return (out_dir / 'imports.bin').read_bytes()
+        return out_bin.read_bytes()
 
 
 def encode_manifest_value(value, compiler=None):
@@ -101,17 +92,9 @@ def validate(data, machine=62, compiler=None):
     return component_build.validate_user_elf(data, machine=machine, compiler=compiler)
 
 
-def declare_stack(image, size):
+def declare_stack(image, size, compiler=None):
     """The image with its one PT_GNU_STACK header's memory size set to `size`."""
-    data = bytearray(image)
-    offset, = struct.unpack_from('<Q', data, 0x20)
-    entry_size, count = struct.unpack_from('<HH', data, 0x36)
-    headers = [offset + index * entry_size for index in range(count)
-               if struct.unpack_from('<I', data, offset + index * entry_size)[0] == 0x6474e551]
-    if len(headers) != 1:
-        raise ValueError('the linked image must carry exactly one PT_GNU_STACK header')
-    struct.pack_into('<Q', data, headers[0] + 40, size)
-    return bytes(data)
+    return component_build.declare_stack(image, size, compiler=compiler)
 
 
 def prepare(source, compiler=None, target='linux_x86_64'):
@@ -176,9 +159,9 @@ def prepare(source, compiler=None, target='linux_x86_64'):
         if stack_pages is not None:
             # The linker script names the PT_GNU_STACK header itself, so the
             # size goes into that header after linking rather than through -z.
-            image.write_bytes(declare_stack(image.read_bytes(), stack_pages * 4096))
+            image.write_bytes(declare_stack(image.read_bytes(), stack_pages * 4096, compiler=compiler))
         image_bytes = image.read_bytes()
-        elf = validate(image_bytes, spec_t['machine'])
+        elf = validate(image_bytes, spec_t['machine'], compiler=compiler)
         if record is not None and not any(flags == 4 and files >= len(record)
                 and image_bytes[offset:offset + len(record)] == record
                 for offset, _, files, _, flags in elf.loads):
