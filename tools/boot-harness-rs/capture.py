@@ -138,3 +138,46 @@ def save_png(output, width, height, pixels, name="display.png"):
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
         raise RuntimeError(detail or f"qemu-runner --save-png failed (exit {result.returncode})")
+
+
+_DEFAULT_FONT_HEX = Path(__file__).resolve().parents[2] / "source/platform/libraries/bitmap-font/font.hex"
+
+
+def check_ppm(ppm_path, ops, *, out_png=None, font_hex=None):
+    """Run streaming 1024x768 P6 PPM query ops via native pure-Omega `qemu-runner --check-ppm`."""
+    tool = omega_tool.ensure_native_tool("qemu-runner")
+    font_arg = str((Path(font_hex) if font_hex is not None else _DEFAULT_FONT_HEX).resolve())
+    png_arg = str(Path(out_png).resolve()) if out_png is not None else "-"
+    result = subprocess.run(
+        [str(tool), "--check-ppm", str(Path(ppm_path).resolve()), font_arg, png_arg, *ops],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0
+
+
+def check_failed_children(source):
+    """Scan a serial log (Path or text) for unexpected child/matrix failures via pure-Omega `qemu-runner`."""
+    tool = omega_tool.ensure_native_tool("qemu-runner")
+    if isinstance(source, Path):
+        result = subprocess.run(
+            [str(tool), "--check-failed-children", str(source.resolve())],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "serial.log"
+            log_path.write_text(source, encoding="utf-8", errors="replace")
+            result = subprocess.run(
+                [str(tool), "--check-failed-children", str(log_path)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+            )
+    if result.returncode not in (0, 1):
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f"qemu-runner --check-failed-children failed (exit {result.returncode})")
+    return [line for line in result.stdout.splitlines() if line]

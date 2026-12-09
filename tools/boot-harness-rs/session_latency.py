@@ -2,7 +2,6 @@
 import json
 import time
 import capture
-import pointer_test
 
 
 def drag(stream, output, move, button, text, wait):
@@ -17,10 +16,10 @@ def drag(stream, output, move, button, text, wait):
         time.sleep(0.01)
     button(False)
     sent = time.monotonic()
+    ppm = output / "display.ppm"
     while True:
-        width, _, pixels = pointer_test.read_scanout(stream, output)
-        at = (280 * width + 240) * 3
-        if pixels[at:at + 3] == b"\xff\xff\xff":
+        capture.command(stream, "screendump", {"filename": str(ppm)})
+        if capture.check_ppm(ppm, ["px:240,280,ffffff"]):
             break
         if time.monotonic() - sent > 1:
             raise RuntimeError("Sustained drag lost motion or cursor lag exceeded one second")

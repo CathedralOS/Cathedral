@@ -643,6 +643,92 @@ class QemuRunnerTests(unittest.TestCase):
             self.assertNotEqual(res_flip.returncode, 0)
             self.assertIn("(505,240)", res_flip.stderr)
 
+    def test_check_ppm_queries_and_failed_children_scanner(self) -> None:
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+        font = font_hex.read_text(encoding="utf-8").splitlines()
+        w, h = 1024, 768
+        buf = bytearray(bytes.fromhex("101827") * (w * h))
+
+        def put(x, y, hex_c):
+            c = bytes.fromhex(hex_c)
+            off = (y * w + x) * 3
+            buf[off:off + 3] = c
+
+        # Solid rect at (10, 20, 8, 6) in #abcdef
+        for ry in range(20, 26):
+            for rx in range(10, 18):
+                put(rx, ry, "abcdef")
+
+        # Scaled 2x text "USER 1" at (300, 50) in #ffffff
+        for i, ch in enumerate("USER 1"):
+            for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                for c in range(5):
+                    if bits & (1 << (4 - c)):
+                        for dy in range(2):
+                            for dx in range(2):
+                                put(300 + i * 12 + c * 2 + dx, 50 + r * 2 + dy, "ffffff")
+
+        # Exact 180x64 Notes box at (18, 28) with text "deep" and cursor=1
+        for ny in range(64):
+            for nx in range(180):
+                put(18 + nx, 28 + ny, "182132")
+        for i, ch in enumerate("deep"):
+            for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                for c in range(5):
+                    if bits & (1 << (4 - c)):
+                        for dy in range(2):
+                            for dx in range(2):
+                                put(18 + i * 12 + c * 2 + dx, 28 + r * 2 + dy, "ffffff")
+        for dx in range(10):
+            put(18 + 4 * 12 + dx, 28 + 14, "66ccff")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            ppm = root / "q.ppm"
+            png = root / "q.png"
+            ppm.write_bytes(b"P6\n1024 768\n255\n" + bytes(buf))
+
+            # Positive multi-op check + PNG streaming
+            ok = capture.check_ppm(
+                ppm,
+                [
+                    "px:0,0,101827",
+                    "nepx:10,20,101827",
+                    "rect:10,20,8,6,abcdef",
+                    "text:300,50,ffffff,USER 1",
+                    "note:18,28,1,deep",
+                ],
+                out_png=png,
+            )
+            self.assertTrue(ok)
+            self.assertEqual(png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            # Negative twins: wrong text, wrong cursor flag, wrong rect color
+            self.assertFalse(capture.check_ppm(ppm, ["text:300,50,ffffff,USER 2"]))
+            self.assertFalse(capture.check_ppm(ppm, ["note:18,28,0,deep"]))
+            self.assertFalse(capture.check_ppm(ppm, ["rect:10,20,8,6,abcdee"]))
+
+            # Streaming failed-children scanner with ABI-split prefix
+            log_path = root / "serial.log"
+            log_path.write_text(
+                "Cathedral Rust lab: Cathedral matrix: child 0 0000000000000003 0000000000000000\n"
+                "Cathedral matrix: child 4 0000000000000001 0000000000000000\n"
+                "Cathedral matrix: chCathedral Rust lab: ild 4 0000000000000001 ffffffffffffff92\n"
+                "Matrix control: 000000000000000a 7 2 0000000000000000\n"
+                "Matrix control: 000000000000000a 7 2 0000000000000005\n"
+                "Cathedral Rust lab: Cathedral chooser: broker handshake failed\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                capture.check_failed_children(log_path),
+                [
+                    "Cathedral matrix: child 4 0000000000000001 ffffffffffffff92",
+                    "Matrix control: 000000000000000a 7 2 0000000000000005",
+                    "Cathedral chooser: broker handshake failed",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
