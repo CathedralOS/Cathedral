@@ -2,7 +2,6 @@
 """Build and boot the pure-Omega Cathedral OS in QEMU/OVMF."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path

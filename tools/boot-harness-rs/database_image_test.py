@@ -101,7 +101,7 @@ class DatabaseImageTests(unittest.TestCase):
             path.write_bytes(bytes(database_image.IMAGE_BYTES))
             program = Path(directory) / 'app.elf'
             program.write_bytes(b'app')
-            with patch.object(database_image, 'oracle', return_value=Path(directory) / 'target/release/oracle.exe'), patch.object(database_image.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
+            with patch.object(database_image, 'oracle', return_value=Path(directory) / 'target/release/oracle.exe'), patch.object(database_image, '_run_install', return_value=subprocess.CompletedProcess([], 0, '', '')) as run:
                 database_image.prepare(path, [(0, program)])
                 self.assertEqual([call.args[0][3] for call in run.call_args_list], ['install'])
                 run.reset_mock()
@@ -114,7 +114,7 @@ class DatabaseImageTests(unittest.TestCase):
             path.write_bytes(bytes(database_image.IMAGE_BYTES))
             program = Path(directory) / 'app.elf'
             program.write_bytes(b'app')
-            with patch.object(database_image, 'oracle', return_value=Path(directory) / 'target/release/oracle.exe'), patch.object(database_image.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'install')) as run:
+            with patch.object(database_image, 'oracle', return_value=Path(directory) / 'target/release/oracle.exe'), patch.object(database_image, '_run_install', side_effect=subprocess.CalledProcessError(1, 'install')) as run:
                 with self.assertRaises(subprocess.CalledProcessError):
                     database_image.prepare(path, [(0, program)])
                 self.assertEqual(run.call_count, 1)
