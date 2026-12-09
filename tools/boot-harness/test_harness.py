@@ -122,14 +122,21 @@ class BootHarnessTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'page-table and boot-layout'):
                     boot.check_boot_milestones(output)
 
-    def test_source_checkout_uses_current_cli_package(self):
+    def test_source_checkout_uses_release_binary_or_current_cli_package(self):
         with tempfile.TemporaryDirectory() as temporary:
             repository = Path(temporary)
             (repository / 'Cargo.toml').touch()
             command, directory = boot.compiler_command(None, repository)
-            self.assertEqual(command[:3], ['mbx', 'run', '--locked'])
+            self.assertEqual(command[:4], ['mbx', 'run', '--locked', '--release'])
             self.assertEqual(command[-3:], ['-p', 'omega', '--'])
             self.assertEqual(directory, repository)
+            exe = 'omega.exe' if boot.os.name == 'nt' else 'omega'
+            release_bin = repository / 'target/release' / exe
+            release_bin.parent.mkdir(parents=True)
+            release_bin.write_bytes(b'omega')
+            command, directory = boot.compiler_command(None, repository)
+            self.assertEqual(command, [str(release_bin.resolve())])
+            self.assertEqual(directory, boot.ROOT)
 
     def test_prepare_and_build_use_producer_checkout_for_toolchain_selection(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -155,11 +162,10 @@ class BootHarnessTests(unittest.TestCase):
             self.assertEqual(calls[0][-6:-4], ['packages', 'update'])
             self.assertIn('--build-dir', calls[1])
 
-    def test_installed_binary_keeps_cathedral_working_directory(self):
+    def test_absent_repo_refuses_installed_path_fallback(self):
         with patch.object(boot.shutil, 'which', return_value='/installed/omega'):
-            command, directory = boot.compiler_command(None, Path('absent'))
-        self.assertEqual(command, ['/installed/omega'])
-        self.assertEqual(directory, boot.ROOT)
+            with self.assertRaisesRegex(ValueError, 'No Omega compiler found'):
+                boot.compiler_command(None, Path('absent'))
 
     def test_condition_records_reach_compile_without_changing_package_review(self):
         with tempfile.TemporaryDirectory() as temporary:

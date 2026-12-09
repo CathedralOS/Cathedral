@@ -7,25 +7,30 @@ from build import LIBRARY, ROOT, fingerprint, prepare, select_compiler
 
 
 class CompilerTests(unittest.TestCase):
-    def test_explicit_environment_local_and_path_precedence(self):
+    def test_explicit_environment_and_sibling_repo_precedence_without_path_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            local = root / 'local'
-            with patch('build.LOCAL_COMPILER', local), patch.dict('os.environ', {}, clear=True), \
-                    patch('build.shutil.which', return_value=str(root / 'installed')):
-                self.assertEqual(select_compiler(), root / 'installed')
-                local.write_bytes(b'compiler')
-                self.assertEqual(select_compiler(), local)
-                with patch.dict('os.environ', {'OMEGA_BIN': str(root / 'configured')}):
-                    self.assertEqual(select_compiler(), root / 'configured')
+            omega_repo = root / 'Omega'
+            exe = 'omega.exe' if Path.home().drive else 'omega'
+            sibling = omega_repo / 'target/release' / exe
+            sibling.parent.mkdir(parents=True)
+            sibling.write_bytes(b'sibling')
+            configured = root / 'configured'
+            configured.write_bytes(b'configured')
+            with patch.dict('os.environ', {'OMEGA_REPO': str(omega_repo)}, clear=True), \
+                    patch('shutil.which', return_value=str(root / 'installed')):
+                self.assertEqual(select_compiler(), sibling)
+                with patch.dict('os.environ', {'OMEGA_BIN': str(configured), 'OMEGA_REPO': str(omega_repo)}, clear=True):
+                    self.assertEqual(select_compiler(), configured)
                     self.assertEqual(select_compiler(root / 'explicit'), root / 'explicit')
 
-    def test_missing_compiler_points_to_setup_instructions(self):
-        with patch('build.LOCAL_COMPILER') as local, patch.dict('os.environ', {}, clear=True), \
-                patch('build.shutil.which', return_value=None):
-            local.is_file.return_value = False
-            with self.assertRaisesRegex(ValueError, 'tools/omega-ui/README.md#build'):
-                select_compiler()
+    def test_missing_compiler_refuses_path_and_points_to_setup_instructions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            with patch.dict('os.environ', {'OMEGA_REPO': str(root / 'missing-omega')}, clear=True), \
+                    patch('shutil.which', return_value=str(root / 'installed')):
+                with self.assertRaisesRegex(ValueError, 'tools/omega-ui/README.md#build'):
+                    select_compiler()
 
     def test_incompatible_selected_compiler_reports_setup_without_fallback(self):
         with patch('build.select_compiler', return_value=Path('selected-omega')), \

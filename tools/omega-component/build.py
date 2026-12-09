@@ -22,11 +22,10 @@ import omega_tool  # noqa: E402
 
 
 def _find_omega_compiler(explicit=None):
-    local = Path(__file__).resolve().parents[2] / 'build/omega-user/compiler' / ('omega.exe' if os.name == 'nt' else 'omega')
-    selected = explicit or os.environ.get('OMEGA_BIN') or (local if local.is_file() else shutil.which('omega'))
-    if not selected:
-        raise ValueError('build the qualified producer in tools/omega-user/README.md or set OMEGA_BIN')
-    return str(Path(selected).resolve())
+    try:
+        return omega_tool.find_compiler(explicit)
+    except RuntimeError as error:
+        raise ValueError(str(error)) from error
 
 
 def _packager_binary():
@@ -152,11 +151,7 @@ def prepare(source, compiler=None, target='linux_x86_64'):
 
 def prepare_locked(source, compiler, output, target='linux_x86_64'):
     machine = MACHINES[target]
-    local = ROOT / 'build/omega-user/compiler' / ('omega.exe' if os.name == 'nt' else 'omega')
-    selected = compiler or os.environ.get('OMEGA_BIN') or (local if local.is_file() else shutil.which('omega'))
-    if not selected:
-        raise ValueError('build the qualified producer in tools/omega-user/README.md or set OMEGA_BIN')
-    compiler = Path(selected).resolve()
+    compiler = Path(_find_omega_compiler(compiler)).resolve()
     cli = compiler_cli.identify(compiler)
     extras = [
         compiler, Path(__file__).resolve(),

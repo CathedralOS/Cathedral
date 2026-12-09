@@ -17,22 +17,21 @@ _comp_spec.loader.exec_module(_comp_build)
 import process
 import compiler_cli
 
+_BOOT_HARNESS_RS = Path(__file__).resolve().parents[1] / 'boot-harness-rs'
+if str(_BOOT_HARNESS_RS) not in sys.path:
+    sys.path.insert(0, str(_BOOT_HARNESS_RS))
+import omega_tool
+
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = ROOT / 'source/distribution/libraries/omega-ui'
 OUTPUT = ROOT / 'build/omega-ui/component'
-# UI source has migrated independently of the still-legacy desktop apps. Give
-# its automatic Cargo build an explicit compiler home, without changing theirs.
-LOCAL_COMPILER = ROOT / 'build/omega-user/compiler' / ('omega.exe' if os.name == 'nt' else 'omega')
 
 
 def select_compiler(explicit=None):
-    selected = explicit or os.environ.get('OMEGA_BIN')
-    if not selected:
-        selected = LOCAL_COMPILER if LOCAL_COMPILER.is_file() else shutil.which('omega')
-    if not selected:
-        raise ValueError('Omega compiler not found; build the supported compiler as described '
-                         'in tools/omega-ui/README.md#build or set OMEGA_BIN')
-    return Path(selected).resolve()
+    try:
+        return Path(omega_tool.find_compiler(explicit)).resolve()
+    except RuntimeError as error:
+        raise ValueError(f'{error} (see tools/omega-ui/README.md#build)') from error
 
 
 def _run_packager(*args):

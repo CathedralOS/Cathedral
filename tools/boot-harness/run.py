@@ -13,18 +13,30 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def _default_omega_repo():
+    boot_harness_rs = str(ROOT / 'tools/boot-harness-rs')
+    if boot_harness_rs not in sys.path:
+        sys.path.append(boot_harness_rs)
+    import omega_tool  # noqa: E402
+    return omega_tool.default_omega_repo(ROOT)
+
+
 def compiler_command(binary, repository):
     if binary:
         return [str(Path(binary).resolve())], ROOT
-    # A checkout is deliberately preferred to a possibly stale installed release.
+    exe = 'omega.exe' if os.name == 'nt' else 'omega'
+    release_binary = repository / 'target/release' / exe
+    if release_binary.is_file():
+        return [str(release_binary.resolve())], ROOT
+    # A sibling checkout is required; do not fall back to an installed omega on PATH.
     if (repository / 'Cargo.toml').is_file():
         # Run from Omega so its Rust toolchain and build settings apply.
-        return (['mbx', 'run', '--locked', '--manifest-path',
+        return (['mbx', 'run', '--locked', '--release', '--manifest-path',
                  str(repository / 'Cargo.toml'), '-p', 'omega', '--'], repository)
-    installed = shutil.which('omega')
-    if installed:
-        return [installed], ROOT
-    raise ValueError('No Omega compiler: set OMEGA_BIN or OMEGA_REPO.')
+    raise ValueError(
+        f'No Omega compiler found in {repository}; '
+        'check out ../Omega (or set OMEGA_BIN / OMEGA_REPO).'
+    )
 
 
 def run_checked(command, *, cwd=ROOT):
@@ -119,8 +131,7 @@ def check_firmware_arrival(output):
 def main(arguments=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler', default=os.environ.get('OMEGA_BIN'))
-    parser.add_argument('--omega-repo', type=Path,
-                        default=Path(os.environ.get('OMEGA_REPO', ROOT.parent / 'Omega')))
+    parser.add_argument('--omega-repo', type=Path, default=_default_omega_repo())
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--prepare', action='store_true',
                         help='run omega packages update for dependency review before building')

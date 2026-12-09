@@ -44,21 +44,7 @@ TARGETS = {
 
 
 def _find_omega_compiler(explicit=None):
-    if explicit is not None and Path(explicit).is_file():
-        return str(Path(explicit).resolve())
-    for var in ('OMEGA_BIN', 'OMEGA_USER_BIN'):
-        raw = os.environ.get(var)
-        if raw and Path(raw).is_file():
-            return str(Path(raw).resolve())
-    installed = shutil.which('omega')
-    if installed:
-        return installed
-    repo = Path(os.environ.get('OMEGA_REPO', Path(__file__).resolve().parents[3] / 'Omega'))
-    exe = 'omega.exe' if platform.system() == 'Windows' else 'omega'
-    for candidate in (repo / 'target/release' / exe, repo / 'target/debug' / exe):
-        if candidate.is_file():
-            return str(candidate.resolve())
-    raise RuntimeError('No Omega compiler found to run tools/omega-user/manifest; set OMEGA_BIN or OMEGA_REPO.')
+    return omega_tool.find_compiler(explicit)
 
 
 def encode_manifest(source_json_path, compiler=None):
