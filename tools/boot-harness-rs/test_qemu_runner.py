@@ -683,6 +683,18 @@ class QemuRunnerTests(unittest.TestCase):
         for dx in range(10):
             put(18 + 4 * 12 + dx, 28 + 14, "66ccff")
 
+        # Exact 160x16 dialog row at (400, 100) with text "SAVE"
+        for ry in range(16):
+            for rx in range(160):
+                put(400 + rx, 100 + ry, "182132")
+        for i, ch in enumerate("SAVE"):
+            for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                for c in range(5):
+                    if bits & (1 << (4 - c)):
+                        for dy in range(2):
+                            for dx in range(2):
+                                put(400 + i * 12 + c * 2 + dx, 100 + r * 2 + dy, "ffffff")
+
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
             ppm = root / "q.ppm"
@@ -698,16 +710,42 @@ class QemuRunnerTests(unittest.TestCase):
                     "rect:10,20,8,6,abcdef",
                     "text:300,50,ffffff,USER 1",
                     "note:18,28,1,deep",
+                    "row:400,100,SAVE",
                 ],
                 out_png=png,
             )
             self.assertTrue(ok)
             self.assertEqual(png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
-            # Negative twins: wrong text, wrong cursor flag, wrong rect color
+            # Negative twins: wrong text, wrong cursor flag, wrong rect color, wrong row text
             self.assertFalse(capture.check_ppm(ppm, ["text:300,50,ffffff,USER 2"]))
             self.assertFalse(capture.check_ppm(ppm, ["note:18,28,0,deep"]))
             self.assertFalse(capture.check_ppm(ppm, ["rect:10,20,8,6,abcdee"]))
+            self.assertFalse(capture.check_ppm(ppm, ["row:400,100,DROP"]))
+
+            # Streaming --diff-ppm equal & cursor motion checks
+            ppm2 = root / "q2.ppm"
+            ppm2.write_bytes(ppm.read_bytes())
+            self.assertTrue(capture.diff_ppm_equal(ppm, ppm2))
+
+            moved = bytearray(buf)
+            # Change cursor pixels at target (602,403) and origin (90,710)
+            for cx, cy in ((602, 403), (603, 404), (90, 710)):
+                off = (cy * w + cx) * 3
+                moved[off:off + 3] = bytes.fromhex("ffffff")
+            ppm2.write_bytes(b"P6\n1024 768\n255\n" + bytes(moved))
+            self.assertFalse(capture.diff_ppm_equal(ppm, ppm2))
+            ok_c, near, far = capture.diff_ppm_cursor(ppm, ppm2, (600, 400, 12, 16), (88, 704, 12, 16))
+            self.assertTrue(ok_c)
+            self.assertEqual((near, far), (2, 0))
+
+            # Stray far pixel must fail closed
+            off_far = (10 * w + 900) * 3
+            moved[off_far:off_far + 3] = bytes.fromhex("ff0000")
+            ppm2.write_bytes(b"P6\n1024 768\n255\n" + bytes(moved))
+            ok_bad, near2, far2 = capture.diff_ppm_cursor(ppm, ppm2, (600, 400, 12, 16), (88, 704, 12, 16))
+            self.assertFalse(ok_bad)
+            self.assertEqual((near2, far2), (2, 1))
 
             # Streaming failed-children scanner with ABI-split prefix
             log_path = root / "serial.log"

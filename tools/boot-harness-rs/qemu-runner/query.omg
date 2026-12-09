@@ -132,21 +132,26 @@ reaches none {
         transition spec.length >= 3 && |qmp|::bytes_eq(@spec[0..3], "px:") {
             true -> parse_px(q, idx, spec, 3, 1),
             false -> {
-                transition spec.length >= 5 {
-                    true -> match |qmp|::bytes_eq(@spec[0..5], "nepx:") {
-                        true -> parse_px(q, idx, spec, 5, 2),
-                        false -> match |qmp|::bytes_eq(@spec[0..5], "rect:") {
-                            true -> parse_rect(q, idx, spec, 5),
-                            false -> match |qmp|::bytes_eq(@spec[0..5], "text:") {
-                                true -> parse_text(q, idx, spec, 5),
-                                false -> match |qmp|::bytes_eq(@spec[0..5], "note:") {
-                                    true -> parse_note(q, idx, spec, 5),
-                                    false -> false
+                transition spec.length >= 4 && |qmp|::bytes_eq(@spec[0..4], "row:") {
+                    true -> parse_row(q, idx, spec, 4),
+                    false -> {
+                        transition spec.length >= 5 {
+                            true -> match |qmp|::bytes_eq(@spec[0..5], "nepx:") {
+                                true -> parse_px(q, idx, spec, 5, 2),
+                                false -> match |qmp|::bytes_eq(@spec[0..5], "rect:") {
+                                    true -> parse_rect(q, idx, spec, 5),
+                                    false -> match |qmp|::bytes_eq(@spec[0..5], "text:") {
+                                        true -> parse_text(q, idx, spec, 5),
+                                        false -> match |qmp|::bytes_eq(@spec[0..5], "note:") {
+                                            true -> parse_note(q, idx, spec, 5),
+                                            false -> false
+                                        }
+                                    }
                                 }
-                            }
+                            },
+                            false -> false
                         }
-                    },
-                    false -> false
+                    }
                 }
             }
         }
@@ -316,6 +321,44 @@ reaches none {
                                     },
                                     false -> false
                                 }
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine parse_row(q: @mutable QueryList, idx: u64, s: @[u8], p: u64) -> bool
+    requires idx < MAX_OPS && p <= s.length
+    reaches none {
+        let rx: |scn|::U64Scan = |scn|::scan_u64(s, p);
+        transition rx.ok && rx.next < s.length && s[rx.next] == 44 {
+            true -> {
+                let ry: |scn|::U64Scan = |scn|::scan_u64(s, rx.next + 1);
+                transition ry.ok && ry.next < s.length && s[ry.next] == 44 {
+                    true -> {
+                        let txt: @[u8] = @s[(ry.next + 1)..s.length];
+                        let ok_b: bool = rx.val <= |scn|::SCENE_W - 160
+                            && ry.val <= |scn|::SCENE_H - 16
+                            && txt.length <= 13;
+                        transition ok_b && copy_text(q, txt, idx) {
+                            true -> {
+                                q.kind[idx] = 6;
+                                q.x[idx] = rx.val;
+                                q.y[idx] = ry.val;
+                                q.w[idx] = 160;
+                                q.h[idx] = 16;
+                                q.r[idx] = 255;
+                                q.g[idx] = 255;
+                                q.b[idx] = 255;
+                                q.flag[idx] = 0;
+                                q.needs_font = true;
+                                q.count = idx + 1;
+                                true
                             },
                             false -> false
                         }
@@ -542,7 +585,10 @@ reaches none {
                         },
                         false -> match kind == 5 {
                             true -> eval_note_op(q, font, y, row_px, k),
-                            false -> false
+                            false -> match kind == 6 {
+                                true -> eval_row_op(q, font, y, row_px, k),
+                                false -> false
+                            }
                         }
                     }
                 }
@@ -563,6 +609,67 @@ reaches none {
                 check_note_row(font, row_px, x0, ly, q.flag[k] != 0, @q.text_buf[ts..(ts + tl)])
             },
             false -> true
+        }
+    }
+
+    machine eval_row_op(q: @QueryList, font: @|scn|::FontTable, y: u64, row_px: @[u8], k: u64) -> bool
+    requires row_px.length == |scn|::SCENE_ROW_BYTES && y < |scn|::SCENE_H && k < MAX_OPS
+    reaches none {
+        let x0: u64 = q.x[k];
+        let y0: u64 = q.y[k];
+        transition y >= y0 && y0 <= |scn|::SCENE_H - 16 && y < y0 + 16 {
+            true -> {
+                let ly: u64 = y - y0;
+                let ts: u64 = |qmp|::clamp_u64(q.t_start[k], TEXT_CAP);
+                let tl: u64 = |qmp|::clamp_u64(q.t_len[k], TEXT_CAP - ts);
+                check_dialog_row(font, row_px, x0, ly, @q.text_buf[ts..(ts + tl)])
+            },
+            false -> true
+        }
+    }
+
+    machine check_dialog_row(
+        font: @|scn|::FontTable,
+        row_px: @[u8],
+        x0: u64,
+        ly: u64,
+        txt: @[u8]
+    ) -> bool
+    requires row_px.length == |scn|::SCENE_ROW_BYTES
+    reaches none {
+        transition x0 <= |scn|::SCENE_W - 160 && ly < 16 && txt.length <= 13 {
+            true -> walk_x(font, row_px, x0, ly, txt, 0),
+            false -> false
+        }
+        machine walk_x(
+            font: @|scn|::FontTable,
+            row_px: @[u8],
+            x0: u64,
+            ly: u64,
+            txt: @[u8],
+            lx: u64
+        ) -> bool
+        requires row_px.length == |scn|::SCENE_ROW_BYTES && x0 <= |scn|::SCENE_W - 160 && ly < 16 && txt.length <= 13 && lx <= 160
+        terminates by 160 - lx -> |nat|::Nat::Descending
+        reaches none {
+            transition lx < 160 {
+                true -> {
+                    let ci: u64 = lx / 12;
+                    let in_x: u64 = lx % 12;
+                    let is_glyph: bool = match ly < 14 && in_x < 10 && ci < txt.length {
+                        true -> |scn|::glyph_bit(font, txt[ci], ly / 2, in_x / 2),
+                        false -> false
+                    };
+                    let exp_r: u8 = match is_glyph { true -> 255, false -> 24 };
+                    let exp_g: u8 = match is_glyph { true -> 255, false -> 33 };
+                    let exp_b: u8 = match is_glyph { true -> 255, false -> 50 };
+                    match px_eq(row_px, x0 + lx, exp_r, exp_g, exp_b) {
+                        true -> walk_x(font, row_px, x0, ly, txt, lx + 1),
+                        false -> false
+                    }
+                },
+                false -> true
+            }
         }
     }
 }
@@ -1046,6 +1153,256 @@ reaches |proc_auth|::StandardOutput
     }
 }
 
+// ---------- Streaming 1024x768 P6 PPM diff engine (--diff-ppm) ----------
+
+data Box4 [copy] {
+    ok: bool;
+    x: u64;
+    y: u64;
+    w: u64;
+    h: u64;
+}
+
+data DiffCounts [copy] {
+    near: u64;
+    far: u64;
+}
+
+machine parse_box4(s: @[u8]) -> Box4
+reaches none {
+    let rx: |scn|::U64Scan = |scn|::scan_u64(s, 0);
+    transition rx.ok && rx.next < s.length && s[rx.next] == 44 {
+        true -> {
+            let ry: |scn|::U64Scan = |scn|::scan_u64(s, rx.next + 1);
+            transition ry.ok && ry.next < s.length && s[ry.next] == 44 {
+                true -> {
+                    let rw: |scn|::U64Scan = |scn|::scan_u64(s, ry.next + 1);
+                    transition rw.ok && rw.next < s.length && s[rw.next] == 44 {
+                        true -> {
+                            let rh: |scn|::U64Scan = |scn|::scan_u64(s, rw.next + 1);
+                            match rh.ok && rh.next == s.length
+                                && rx.val <= 1024 && ry.val <= 768
+                                && rw.val <= 1024 && rh.val <= 768 {
+                                true -> Box4 { ok: true, x: rx.val, y: ry.val, w: rw.val, h: rh.val },
+                                false -> Box4 { ok: false, x: 0, y: 0, w: 0, h: 0 }
+                            }
+                        },
+                        false -> Box4 { ok: false, x: 0, y: 0, w: 0, h: 0 }
+                    }
+                },
+                false -> Box4 { ok: false, x: 0, y: 0, w: 0, h: 0 }
+            }
+        },
+        false -> Box4 { ok: false, x: 0, y: 0, w: 0, h: 0 }
+    }
+}
+
+machine in_box4(b: Box4, x: u64, y: u64) -> bool
+reaches none {
+    b.ok && x >= b.x && y >= b.y && x - b.x <= b.w && y - b.y <= b.h
+}
+
+machine diff_row_counts(
+    row_a: @[u8],
+    row_b: @[u8],
+    y: u64,
+    target: Box4,
+    origin: Box4,
+    acc: DiffCounts
+) -> DiffCounts
+requires row_a.length == |scn|::SCENE_ROW_BYTES && row_b.length == |scn|::SCENE_ROW_BYTES
+reaches none {
+    transition |qmp|::bytes_eq(row_a, row_b) {
+        true -> acc,
+        false -> walk(row_a, row_b, y, target, origin, 0, acc)
+    }
+    machine walk(
+        row_a: @[u8],
+        row_b: @[u8],
+        y: u64,
+        target: Box4,
+        origin: Box4,
+        x: u64,
+        acc: DiffCounts
+    ) -> DiffCounts
+    requires row_a.length == |scn|::SCENE_ROW_BYTES && row_b.length == |scn|::SCENE_ROW_BYTES && x <= |scn|::SCENE_W
+    terminates by |scn|::SCENE_W - x -> |nat|::Nat::Descending
+    reaches none {
+        transition x < |scn|::SCENE_W {
+            true -> {
+                let off: u64 = x * 3;
+                let same: bool = row_a[off] == row_b[off]
+                    && row_a[off + 1] == row_b[off + 1]
+                    && row_a[off + 2] == row_b[off + 2];
+                let nacc: DiffCounts = match same {
+                    true -> acc,
+                    false -> match in_box4(target, x, y) {
+                        true -> DiffCounts { near: sat_add(acc.near, 1), far: acc.far },
+                        false -> match in_box4(origin, x, y) {
+                            true -> acc,
+                            false -> DiffCounts { near: acc.near, far: sat_add(acc.far, 1) }
+                        }
+                    }
+                };
+                walk(row_a, row_b, y, target, origin, x + 1, nacc)
+            },
+            false -> acc
+        }
+    }
+}
+
+public machine cmd_diff_ppm(
+    before_path: @[u8],
+    after_path: @[u8],
+    mode_or_box1: @[u8],
+    box2_s: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let is_eq: bool = |qmp|::bytes_eq(mode_or_box1, "equal");
+    let b1: Box4 = match is_eq { true -> Box4 { ok: false, x: 0, y: 0, w: 0, h: 0 }, false -> parse_box4(mode_or_box1) };
+    let b2: Box4 = match is_eq || |qmp|::bytes_eq(box2_s, "-") {
+        true -> Box4 { ok: false, x: 0, y: 0, w: 0, h: 0 },
+        false -> parse_box4(box2_s)
+    };
+    let ok_args: bool = before_path.length > 0 && |byte_obs|::no_nul(before_path)
+        && after_path.length > 0 && |byte_obs|::no_nul(after_path)
+        && (is_eq || (b1.ok && (|qmp|::bytes_eq(box2_s, "-") || b2.ok)));
+    transition ok_args {
+        true -> blocks? open_both(before_path, after_path, is_eq, b1, b2),
+        false -> {
+            |stderr|::ErrorConsole::write_line("diff-ppm: invalid paths or box arguments");
+            2
+        }
+    }
+
+    machine open_both(before_p: @[u8], after_p: @[u8], is_eq: bool, b1: Box4, b2: Box4) -> i32
+    requires |byte_obs|::no_nul(before_p) && |byte_obs|::no_nul(after_p)
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let oa: |fs|::OpenResult = blocks? |fs|::Filesystem::open(before_p as + |paths|::Path);
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> {
+                let code: i32 = blocks? open_second(file, after_p, is_eq, b1, b2);
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("diff-ppm: failed to open before PPM");
+                2
+            }
+        }
+    }
+
+    machine open_second(fa: |fs|::File, after_p: @[u8], is_eq: bool, b1: Box4, b2: Box4) -> i32
+    requires |byte_obs|::no_nul(after_p)
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let ob: |fs|::OpenResult = blocks? |fs|::Filesystem::open(after_p as + |paths|::Path);
+        transition ob {
+            |fs|::OpenResult::Ok { file } -> {
+                let code: i32 = blocks? compare_open(fa, file, is_eq, b1, b2);
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("diff-ppm: failed to open after PPM");
+                2
+            }
+        }
+    }
+
+    machine compare_open(fa: |fs|::File, fb: |fs|::File, is_eq: bool, b1: Box4, b2: Box4) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead {
+        mutable ha: [u8; 16];
+        mutable hb: [u8; 16];
+        let ok_h: bool = (blocks? |scn|::read_exact(fa, @mutable ha[..], 16))
+            && (blocks? |scn|::read_exact(fb, @mutable hb[..], 16))
+            && |qmp|::bytes_eq(@ha[..], "P6\n1024 768\n255\n")
+            && |qmp|::bytes_eq(@hb[..], "P6\n1024 768\n255\n");
+        transition ok_h {
+            true -> {
+                mutable ra: [u8; 3072];
+                mutable rb: [u8; 3072];
+                blocks? loop_rows(fa, fb, @mutable ra, @mutable rb, 0, is_eq, b1, b2, DiffCounts { near: 0, far: 0 })
+            },
+            false -> {
+                |stderr|::ErrorConsole::write_line("diff-ppm: expected 1024x768 P6 PPM inputs");
+                2
+            }
+        }
+    }
+
+    machine loop_rows(
+        fa: |fs|::File,
+        fb: |fs|::File,
+        ra: @mutable [u8; 3072],
+        rb: @mutable [u8; 3072],
+        y: u64,
+        is_eq: bool,
+        b1: Box4,
+        b2: Box4,
+        acc: DiffCounts
+    ) -> i32
+    requires y <= |scn|::SCENE_H
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead {
+        transition y < |scn|::SCENE_H {
+            true -> {
+                let ok_r: bool = (blocks? |scn|::read_exact(fa, @mutable ra[..], |scn|::SCENE_ROW_BYTES))
+                    && (blocks? |scn|::read_exact(fb, @mutable rb[..], |scn|::SCENE_ROW_BYTES));
+                transition ok_r {
+                    true -> match is_eq {
+                        true -> match |qmp|::bytes_eq(@ra[..], @rb[..]) {
+                            true -> blocks? loop_rows(fa, fb, ra, rb, y + 1, is_eq, b1, b2, acc),
+                            false -> 1
+                        },
+                        false -> {
+                            let nacc: DiffCounts = diff_row_counts(@ra[..], @rb[..], y, b1, b2, acc);
+                            blocks? loop_rows(fa, fb, ra, rb, y + 1, is_eq, b1, b2, nacc)
+                        }
+                    },
+                    false -> {
+                        |stderr|::ErrorConsole::write_line("diff-ppm: truncated PPM input");
+                        2
+                    }
+                }
+            },
+            false -> match is_eq {
+                true -> 0,
+                false -> {
+                    |scn|::write_u64_out(acc.near);
+                    |console|::Console::write(" ");
+                    |scn|::write_u64_out(acc.far);
+                    |console|::Console::write_line("");
+                    match acc.near > 0 && acc.far == 0 { true -> 0, false -> 1 }
+                }
+            }
+        }
+    }
+}
+
 public machine query_self_test() -> bool
 reaches |proc_auth|::StandardOutput {
     mutable q: QueryList;
@@ -1055,7 +1412,11 @@ reaches |proc_auth|::StandardOutput {
         && query_push_op(@mutable q, "rect:0,0,4,2,abcdef")
         && query_push_op(@mutable q, "text:8,8,ffffff,A")
         && query_push_op(@mutable q, "note:8,28,1,A")
+        && query_push_op(@mutable q, "row:18,28,SAVE")
         && !query_push_op(@mutable q, "px:9999,0,ffffff");
+
+    let bx: Box4 = parse_box4("600,400,12,16");
+    let ok_box: bool = bx.ok && in_box4(bx, 600, 400) && in_box4(bx, 612, 416) && !in_box4(bx, 613, 400);
 
     // Verify prefix stripping + failure detection without stdout noise (emit=false)
     mutable acc: LineAccum;
@@ -1064,5 +1425,5 @@ reaches |proc_auth|::StandardOutput {
     let sample: @[u8] = "Cathedral Rust lab: Cathedral matrix: child 1 0000000000000001 0000000000000000\nCathedral matrix: chCathedral Rust lab: ild 2 0000000000000002 0000000000000001\nMatrix control: 0000000000000001 7 3 0000000000000000\nMatrix control: 0000000000000001 7 3 0000000000000009\nCathedral chooser: owner handshake failed\n";
     feed_chunk(@mutable acc, sample, false);
     // Expected 3 failures: child 2 (kind 2), Matrix control status 9, chooser owner handshake
-    ok_p && q.count == 5 && q.needs_font && acc.found == 3
+    ok_p && ok_box && q.count == 6 && q.needs_font && acc.found == 3
 }

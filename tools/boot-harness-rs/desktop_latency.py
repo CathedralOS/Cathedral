@@ -3,21 +3,15 @@
 Run through desktop_test.py --latency. Each boot uses the same workload; no
 latency threshold depends on host load. Screenshots and QMP add measurement cost.
 """
-from pathlib import Path
 import shutil
 import capture
 
 
 def exercise(stream, output, click, point, scan, width, height, reboot, timings, nested_depth=3):
-    font = bytes.fromhex((Path(__file__).resolve().parents[2] / 'source/platform/libraries/bitmap-font/font.hex').read_text())
+    ppm = output / 'display.ppm'
 
-    def pixel(w, data, x, y):
-        return data[(y*w+x)*3:(y*w+x+1)*3]
-
-    def text(w, data, x, y, value):
-        return all((pixel(w, data, x+i*12+c*2, y+r*2) == b'\xff\xff\xff') == bool(bits & (1 << (4-c)))
-                   for i, ch in enumerate(value)
-                   for r, bits in enumerate(font[(ord(ch)-32)*7:(ord(ch)-31)*7]) for c in range(5))
+    def check(*ops):
+        return capture.check_ppm(ppm, ops)
 
     def key(code):
         # No artificial key dwell: observation still includes QMP and capture.
@@ -35,21 +29,27 @@ def exercise(stream, output, click, point, scan, width, height, reboot, timings,
             left = x+(w-(280 if reboot else 128))//2
             with timings.step(f'depth-{depth}-launch-picker'):
                 click(8*parent+40+56*(3 if depth == 1 else 2), 8*parent+height-104*parent-48)
-                scan(lambda sw, d: text(sw, d, left+(28 if reboot else 16), top+76,
-                                       'USER 1' if reboot else 'NEW USER'), 'nested picker')
+                label = 'USER 1' if reboot else 'NEW USER'
+                lx = left + (28 if reboot else 16)
+                scan(lambda _sw, _d, lx=lx, top=top, label=label: check(f'text:{lx},{top+76},ffffff,{label}'), 'nested picker')
             if not reboot:
                 with timings.step(f'depth-{depth}-create-user'):
                     click(left+64, top+48)
                     left = x+(w-280)//2
-                    scan(lambda sw, d: text(sw, d, left+28, top+76, 'USER 1'), 'nested user')
+                    scan(lambda _sw, _d, left=left, top=top: check(f'text:{left+28},{top+76},ffffff,USER 1'), 'nested user')
             with timings.step(f'depth-{depth}-enter-user'):
                 click(left+64, top+48)
-                scan(lambda sw, d: pixel(sw, d, x+148, y+h-48) == bytes.fromhex('c7a2ed')
-                     and text(sw, d, x+w-150, y+h-32, 'SETTINGS'), 'nested taskbar')
+                scan(lambda _sw, _d, x=x, y=y, w=w, h=h: check(
+                    f'px:{x+148},{y+h-48},c7a2ed',
+                    f'text:{x+w-150},{y+h-32},ffffff,SETTINGS',
+                ), 'nested taskbar')
 
         def note(value, dirty=False):
-            scan(lambda sw, d: pixel(sw, d, x+13, y+18) == bytes.fromhex('9b7028' if dirty else '27664a')
-                 and text(sw, d, x+18, y+28, value+' '), f'depth {depth} note {value!r}, dirty={dirty}')
+            status_hex = '9b7028' if dirty else '27664a'
+            scan(lambda _sw, _d, status_hex=status_hex, value=value: check(
+                f'px:{x+13},{y+18},{status_hex}',
+                f'text:{x+18},{y+28},ffffff,{value} ',
+            ), f'depth {depth} note {value!r}, dirty={dirty}')
 
         with timings.step(f'depth-{depth}-launch-notes'):
             click(x+40, y+h-48)
@@ -60,7 +60,7 @@ def exercise(stream, output, click, point, scan, width, height, reboot, timings,
             with timings.step(f'depth-{depth}-pointer-{offset}'):
                 # One absolute position, or the paced relative steps there under PS/2.
                 point(px, py)
-                scan(lambda sw, d: pixel(sw, d, px, py) == b'\xff\xff\xff', 'root pointer tip')
+                scan(lambda _sw, _d, px=px, py=py: check(f'px:{px},{py},ffffff'), 'root pointer tip')
         # Reproduce the same edits after a cold reopen, including a durable save.
         if reboot:
             value = 'xyz'
@@ -80,6 +80,8 @@ def exercise(stream, output, click, point, scan, width, height, reboot, timings,
         shutil.copyfile(output/'display.png', output/f'boot-{2 if reboot else 1}-depth-{depth}.png')
         with timings.step(f'depth-{depth}-close-notes'):
             click(x+w-22, y+18)
-            scan(lambda sw, d: pixel(sw, d, x+13, y+18) == bytes.fromhex('101827')
-                 and pixel(sw, d, x+249+(56 if depth == 0 else 0), y+h-60) == bytes.fromhex('101827'),
-                 'closed and collected Notes')
+            close_x = x+249+(56 if depth == 0 else 0)
+            scan(lambda _sw, _d, x=x, y=y, h=h, close_x=close_x: check(
+                f'px:{x+13},{y+18},101827',
+                f'px:{close_x},{y+h-60},101827',
+            ), 'closed and collected Notes')

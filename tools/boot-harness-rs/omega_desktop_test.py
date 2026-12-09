@@ -30,7 +30,6 @@ import time
 import capture
 import database_image
 import disk_image
-import pointer_test
 import run as harness
 # Shared with the ordinary launcher; fixtures still import this established name.
 compose = harness.compose_omega_desktop
@@ -69,30 +68,6 @@ HEALTHY = 'e5e7eb'
 CHECKER = ('ffcc44', '7755dd')
 BACKDROP = '101827'
 TILE_CARD = '202d43'
-FONT = bytes.fromhex((ROOT / 'source/platform/libraries/bitmap-font/font.hex').read_text())
-
-
-
-def changed_pixels(width, before, after):
-    stride = width * 3
-    for index in range(0, len(before), stride):
-        if before[index:index + stride] != after[index:index + stride]:
-            y = index // stride
-            for x in range(width):
-                at = index + x * 3
-                if before[at:at + 3] != after[at:at + 3]:
-                    yield x, y
-
-
-def glyphs_match(pixel, left, top, text):
-    """Whether the chooser's white label `text` stands at (left, top)."""
-    for index, character in enumerate(text):
-        for row, bits in enumerate(FONT[(ord(character) - 32) * 7:(ord(character) - 31) * 7]):
-            for column in range(5):
-                lit = pixel(left + index * 12 + column * 2, top + row * 2) == 'ffffff'
-                if lit != bool(bits & (1 << (4 - column))):
-                    return False
-    return True
 
 
 def failed_children(text):
@@ -119,22 +94,20 @@ def check(stream, output, serial):
     if 'Cathedral input: absolute pointer ready' not in serial_text():
         raise RuntimeError(f'the input service did not offer an absolute pointer; logs: {output}')
 
-    def pixels():
-        width, height, data = pointer_test.read_scanout(stream, output)
-        def pixel(x, y):
-            return data[(y * width + x) * 3:(y * width + x) * 3 + 3].hex()
-        return width, height, data, pixel
+    width, height = 1024, 768
+    ppm = output / 'display.ppm'
 
-    def expect(description, seconds, condition):
+    def screendump(dest=ppm):
+        capture.command(stream, 'screendump', {'filename': str(dest)})
+
+    def expect(description, seconds, ops, *, out_png=None):
         deadline = time.monotonic() + seconds
         while True:
-            width, height, data, pixel = pixels()
-            if condition(pixel):
-                return width, height, data
+            screendump()
+            if capture.check_ppm(ppm, ops, out_png=out_png):
+                return
             if time.monotonic() > deadline:
-                observed = [pixel(APP[0] + 5, APP[1] + 10), pixel(APP[0] + 35, APP[1] + 45),
-                            pixel(APP[0] + 184, APP[1] + 114), pixel(APP[0] + 192, APP[1] + 114)]
-                raise RuntimeError(f'{description}: view/indicator/checker {observed}; logs: {output}')
+                raise RuntimeError(f'{description}; logs: {output}')
             failures = failed_children(serial_text())
             if failures:
                 raise RuntimeError(f'a program failed during {description!r}: {failures}; logs: {output}')
@@ -153,8 +126,6 @@ def check(stream, output, serial):
                 {'type': 'btn', 'data': {'button': 'left', 'down': down}}]})
             time.sleep(0.1)
 
-    width, height, _, _ = pixels()
-
     # The picker centres one 128 px tile per user, 152 px apart, and labels
     # each 76 px below its top edge; a fresh store offers only a new user.
     def user_tile(index, count):
@@ -164,8 +135,7 @@ def check(stream, output, serial):
         left, top = user_tile(index, count)
         start = left + (128 - len(text) * 12) // 2
         point(8, 8)
-        expect(f'the picker did not show the {text} tile', 30,
-               lambda pixel: glyphs_match(pixel, start, top + 76, text))
+        expect(f'the picker did not show the {text} tile', 30, [f'text:{start},{top + 76},ffffff,{text}'])
 
     def click_user_tile(index, count):
         x, y = user_tile(index, count)
@@ -186,48 +156,49 @@ def check(stream, output, serial):
     bar_top = height - MARGIN - BAR
     tile = (MARGIN + 8 + 56 + 2, bar_top + 16 + 2)
     expect('the launcher did not paint its Colors tile', 30,
-           lambda pixel: pixel(*tile) == TILE_CARD and pixel(4, 4) == BACKDROP)
+           [f'px:{tile[0]},{tile[1]},{TILE_CARD}', f'px:4,4,{BACKDROP}'])
 
     def painted(colour):
-        return lambda pixel: (pixel(APP[0] + 5, APP[1] + 10) == colour
-                              and pixel(width - MARGIN - 5, height - MARGIN - BAR - GAP - 5) == colour
-                              and pixel(APP[0] + 35, APP[1] + 45) == HEALTHY
-                              and pixel(APP[0] + 184, APP[1] + 114) == CHECKER[0]
-                              and pixel(APP[0] + 192, APP[1] + 114) == CHECKER[1]
-                              and pixel(4, 4) == BACKDROP and pixel(width // 2, height - MARGIN - BAR - 4) == BACKDROP)
+        return [
+            f'px:{APP[0] + 5},{APP[1] + 10},{colour}',
+            f'px:{width - MARGIN - 5},{height - MARGIN - BAR - GAP - 5},{colour}',
+            f'px:{APP[0] + 35},{APP[1] + 45},{HEALTHY}',
+            f'px:{APP[0] + 184},{APP[1] + 114},{CHECKER[0]}',
+            f'px:{APP[0] + 192},{APP[1] + 114},{CHECKER[1]}',
+            f'px:4,4,{BACKDROP}',
+            f'px:{width // 2},{height - MARGIN - BAR - 4},{BACKDROP}',
+        ]
 
     # Clicking the tile makes the launcher launch Colors through the user's
     # matrix into the workspace; Colors then reads its realm, creates its
     # record, and paints its view, a healthy indicator and the checker image.
     click(MARGIN + 8 + 56 + 24, bar_top + 16 + 24)
-    width, height, before = expect('Colors not launched and painted through the user matrix', 40, painted(INITIAL))
+    expect('Colors not launched and painted through the user matrix', 40, painted(INITIAL))
     # Colors finishes its first scene a moment after its view fills; the
     # cursor check needs a frame nothing else is still drawing into.
+    before_ppm = output / 'before.ppm'
+    shutil.copyfile(ppm, before_ppm)
     deadline = time.monotonic() + 10
     while True:
         time.sleep(0.3)
-        _, _, after = pointer_test.read_scanout(stream, output)
-        if after == before:
+        screendump()
+        if capture.diff_ppm_equal(before_ppm, ppm):
             break
-        before = after
+        shutil.copyfile(ppm, before_ppm)
         if time.monotonic() > deadline:
             raise RuntimeError(f'the scene never settled after the launch; logs: {output}')
     target = (600, 400)
+    origin = (MARGIN + 8 + 56 + 24, bar_top + 16 + 24)
     point(*target)
     deadline = time.monotonic() + 10
     while True:
         time.sleep(0.2)
-        _, _, after = pointer_test.read_scanout(stream, output)
-        changed = list(changed_pixels(width, before, after))
-        near = [(x, y) for x, y in changed if 0 <= x - target[0] <= 12 and 0 <= y - target[1] <= 16]
-        origin = (MARGIN + 8 + 56 + 24, bar_top + 16 + 24)
-        far = [(x, y) for x, y in changed
-               if not (0 <= x - target[0] <= 12 and 0 <= y - target[1] <= 16)
-               and not (0 <= x - origin[0] <= 12 and 0 <= y - origin[1] <= 16)]
-        if near and not far:
+        screendump()
+        ok, near, far = capture.diff_ppm_cursor(before_ppm, ppm, (target[0], target[1], 12, 16), (origin[0], origin[1], 12, 16))
+        if ok:
             break
         if time.monotonic() > deadline:
-            raise RuntimeError(f'cursor did not follow the pointer: {len(near)} near, {far[:8]} far; logs: {output}')
+            raise RuntimeError(f'cursor did not follow the pointer: {near} near, {far} far; logs: {output}')
     # Click inside Colors for focus, then Enter saves the toggled record
     # through both storage relays and repaints the view in the saved colour.
     click(APP[0] + 150, APP[1] + 200)
@@ -235,8 +206,7 @@ def check(stream, output, serial):
         capture.command(stream, 'input-send-event', {'events': [
             {'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': 'ret'}}}]})
         time.sleep(0.1)
-    width, height, after = expect('Colors did not save through the user matrix', 20, painted(SAVED))
-    capture.save_png(output, width, height, after)
+    expect('Colors did not save through the user matrix', 20, painted(SAVED), out_png=output / 'display.png')
     text = serial_text()
     failures = failed_children(text)
     if 'user panic:' in text or 'initial program stopped' in text or failures:

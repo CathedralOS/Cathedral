@@ -59,7 +59,6 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
     position = [40, 40]
     motion_step = 0
     timings = _DesktopTimings(output, reboot)
-    font = bytes.fromhex((ROOT / 'source/platform/libraries/bitmap-font/font.hex').read_text())
 
     def send(events):
         capture.command(stream, 'input-send-event', {'events': events})
@@ -149,34 +148,20 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
     def rgb(width, data, x, y):
         return data[(y * width + x) * 3:(y * width + x) * 3 + 3]
 
-    def text_image(text, cursor=False):
-        image = bytearray(bytes.fromhex('182132') * (180 * 64))
-        def pixel(x, y, color):
-            image[(y * 180 + x) * 3:(y * 180 + x) * 3 + 3] = bytes.fromhex(color)
-        for index, ch in enumerate(text):
-            for y, bits in enumerate(font[(ord(ch) - 32) * 7:(ord(ch) - 31) * 7]):
-                for x in range(5):
-                    if bits & (1 << (4 - x)):
-                        for dy in range(2):
-                            for dx in range(2):
-                                pixel(index % 15 * 12 + x * 2 + dx, index // 15 * 16 + y * 2 + dy, 'ffffff')
-        if cursor:
-            for dx in range(10):
-                pixel(len(text) % 15 * 12 + dx, len(text) // 15 * 16 + 14, '66ccff')
-        return image
-
     # Selection is centered; entering a user gives it the whole display.
     width, height, _ = pointer_test.read_scanout(stream, output)
     APP = (8, 8)
+    ppm = output / 'display.ppm'
 
     def note(text, dirty=False, temporary=False, error=False, tab=None):
-        expected = text_image(text, cursor=True)
-        def check(width, data):
-            actual = b''.join(data[((APP[1] + 20 + y) * width + APP[0] + 10) * 3:((APP[1] + 20 + y) * width + APP[0] + 190) * 3] for y in range(64))
-            if actual != expected or rgb(width, data, APP[0] + 5, APP[1] + 10) != bytes.fromhex('993f46' if error else '9b7028' if dirty else '55447a' if temporary else '27664a'):
-                return False
-            return tab is None or rgb(width, data, 376 + tab * 144, height - 62) == bytes.fromhex('31506c')
-        scan(check, f'note text/status {text!r}, dirty={dirty}')
+        status_hex = '993f46' if error else '9b7028' if dirty else '55447a' if temporary else '27664a'
+        ops = [
+            f'note:{APP[0] + 10},{APP[1] + 20},1,{text}',
+            f'px:{APP[0] + 5},{APP[1] + 10},{status_hex}',
+        ]
+        if tab is not None:
+            ops.append(f'px:{376 + tab * 144},{height - 62},31506c')
+        scan(lambda _w, _d, ops=ops: capture.check_ppm(ppm, ops), f'note text/status {text!r}, dirty={dirty}')
 
     def measure_input(text):
         # End-to-end upper bounds: QMP key injection through screenshot observation.
@@ -196,32 +181,10 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
         for _ in 'xyz': key('backspace')
         note(text[:-3], dirty=True)
 
-    def rows_image(lines):
-        """The chooser bitmap: 160 px wide rows of 13 glyph cells."""
-        image = bytearray(bytes.fromhex('182132') * (160 * 16 * len(lines)))
-        def pixel(x, y, color):
-            image[(y * 160 + x) * 3:(y * 160 + x) * 3 + 3] = bytes.fromhex(color)
-        for row, text in enumerate(lines):
-            for index, ch in enumerate(text):
-                for y, bits in enumerate(font[(ord(ch) - 32) * 7:(ord(ch) - 31) * 7]):
-                    for x in range(5):
-                        if bits & (1 << (4 - x)):
-                            for dy in range(2):
-                                for dx in range(2):
-                                    pixel(index * 12 + x * 2 + dx, row * 16 + y * 2 + dy, 'ffffff')
-        return image
-
     def tile_label(left, top, text):
         move(8,8)
-        def check(width,data):
-            start=left+(128-len(text)*12)//2
-            for i,ch in enumerate(text):
-                for y,bits in enumerate(font[(ord(ch)-32)*7:(ord(ch)-31)*7]):
-                    for x in range(5):
-                        actual=rgb(width,data,start+i*12+x*2,top+76+y*2)==b'\xff\xff\xff'
-                        if actual != bool(bits & (1 << (4-x))): return False
-            return True
-        scan(check,f'tile {text}')
+        start=left+(128-len(text)*12)//2
+        scan(lambda _w, _d, start=start, top=top, text=text: capture.check_ppm(ppm, [f'text:{start},{top+76},ffffff,{text}']), f'tile {text}')
 
     def user_tile(index,count):
         return ((width-(count*152-24))//2+index*152,(height-96)//2)
@@ -241,12 +204,8 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
 
     def dialog(row, text):
         move(8, 8)
-        expected = rows_image([text])
-        def check(width, data):
-            top = APP[1] + 20 + row * 16
-            actual = b''.join(data[((top + y) * width + APP[0] + 10) * 3:((top + y) * width + APP[0] + 170) * 3] for y in range(16))
-            return actual == expected
-        scan(check, f'Notes close dialog {text!r}')
+        top = APP[1] + 20 + row * 16
+        scan(lambda _w, _d, top=top, text=text: capture.check_ppm(ppm, [f'row:{APP[0] + 10},{top},{text}']), f'Notes close dialog {text!r}')
 
     def choose_close(row):
         click(APP[0] + 40, APP[1] + 28 + row * 16)

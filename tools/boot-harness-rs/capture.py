@@ -181,3 +181,37 @@ def check_failed_children(source):
         detail = (result.stderr or result.stdout).strip()
         raise RuntimeError(detail or f"qemu-runner --check-failed-children failed (exit {result.returncode})")
     return [line for line in result.stdout.splitlines() if line]
+
+
+def diff_ppm_equal(before_ppm, after_ppm):
+    """Return True iff two 1024x768 P6 PPM scanouts are pixel-identical."""
+    tool = omega_tool.ensure_native_tool("qemu-runner")
+    result = subprocess.run(
+        [str(tool), "--diff-ppm", str(Path(before_ppm).resolve()), str(Path(after_ppm).resolve()), "equal"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode not in (0, 1):
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f"qemu-runner --diff-ppm equal failed (exit {result.returncode})")
+    return result.returncode == 0
+
+
+def diff_ppm_cursor(before_ppm, after_ppm, target_box, origin_box=None):
+    """Compare two 1024x768 P6 PPM scanouts and return `(ok, near_count, far_count)`."""
+    tool = omega_tool.ensure_native_tool("qemu-runner")
+    b1 = ",".join(str(int(v)) for v in target_box)
+    b2 = ",".join(str(int(v)) for v in origin_box) if origin_box is not None else "-"
+    result = subprocess.run(
+        [str(tool), "--diff-ppm", str(Path(before_ppm).resolve()), str(Path(after_ppm).resolve()), b1, b2],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode not in (0, 1):
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f"qemu-runner --diff-ppm cursor failed (exit {result.returncode})")
+    parts = result.stdout.strip().split()
+    near, far = (int(parts[0]), int(parts[1])) if len(parts) >= 2 else (0, 0)
+    return result.returncode == 0, near, far
