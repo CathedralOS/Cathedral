@@ -1,0 +1,352 @@
+// Pure-Omega dedicated 4 MiB lab disk image initializer.
+//
+// Enforces the exact safety invariants of `tools/boot-harness-rs/disk_image.py`:
+// - Only the harness's disposable `test-storage.raw` basename may be reset.
+// - Never follow or overwrite symlinks or non-regular files.
+// - Create missing/reset images at exact size 4,194,304 bytes (4 MiB) and
+//   verify the resulting regular file size.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const ZERO_CHUNKS: u64 = 64; // 64 * 65536 = 4,194,304 bytes (4 MiB)
+
+data ArgBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    transition v <= hi {
+        true -> v,
+        false -> hi
+    }
+}
+
+machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none {
+    transition a.length == b.length {
+        true -> walk(a, b, a.length),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], rem: u64) -> bool
+    requires a.length == b.length && rem <= a.length
+    terminates by rem {
+        transition rem > 0 {
+            true -> match a[rem - 1] == b[rem - 1] {
+                true -> walk(a, b, rem - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+// Find index after the last `/` or `\` separator (0 if none).
+machine basename_start(path: @[u8]) -> u64
+reaches none
+ensures result <= path.length {
+    walk(path, path.length)
+    machine walk(path: @[u8], pos: u64) -> u64
+    requires pos <= path.length
+    terminates by pos
+    ensures result <= path.length {
+        transition pos > 0 {
+            true -> {
+                let b: u8 = path[pos - 1];
+                match b == 47 || b == 92 {
+                    true -> pos,
+                    false -> walk(path, pos - 1)
+                }
+            },
+            false -> 0
+        }
+    }
+}
+
+machine is_disposable_name(path: @[u8]) -> bool
+reaches none {
+    let start: u64 = basename_start(path);
+    bytes_eq(@path[start..path.length], "test-storage.raw")
+}
+
+machine parent_len(path: @[u8]) -> u64
+reaches none
+ensures result <= path.length {
+    let start: u64 = basename_start(path);
+    match start > 1 {
+        true -> start - 1,
+        false -> 0
+    }
+}
+
+// Returns 1 on Ok, 0 on End, 2 on error/truncation.
+machine read_arg_status(index: u64, out: @mutable ArgBuf) -> u8
+reaches |proc_auth|::ProcessArguments {
+    out.len = 0;
+    let res: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(index, @mutable out.bytes[..]);
+    transition res {
+        |args|::ArgumentRead::Ok { length } -> {
+            out.len = clamp_u64(length, 4096);
+            1
+        },
+        |args|::ArgumentRead::End -> 0,
+        _ -> 2
+    }
+}
+
+machine write_all_zero_disk(file: |fs|::File) -> bool
+blocks?
+reaches |fs_auth|::FilesystemContentWrite
+terminates? {
+    mutable zeros: [u8; 65536];
+    blocks? write_chunks(file, @zeros[..], ZERO_CHUNKS)
+
+    machine write_chunks(file: |fs|::File, chunk: @[u8], rem: u64) -> bool
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition rem > 0 {
+            true -> match blocks? write_full(file, chunk, 0) {
+                true -> blocks? write_chunks(file, chunk, rem - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+
+    machine write_full(file: |fs|::File, chunk: @[u8], off: u64) -> bool
+    requires off <= chunk.length
+    blocks?
+    reaches |fs_auth|::FilesystemContentWrite
+    terminates? {
+        transition off < chunk.length {
+            true -> {
+                let wr: |fs|::IoResult = blocks? |fs|::Filesystem::write(file, @chunk[off..chunk.length]);
+                match wr {
+                    |fs|::IoResult::Ok { count } -> match count > 0 && count <= chunk.length - off {
+                        true -> blocks? write_full(file, chunk, off + count),
+                        false -> false
+                    },
+                    |fs|::IoResult::Error { .. } -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine prepare_disk(path: @[u8], reset: bool) -> i32
+blocks?
+reaches |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    transition path.length > 0 && |obs|::no_nul(path) {
+        true -> blocks? checked(path, reset),
+        false -> fail("Lab disk image path is invalid")
+    }
+
+    machine fail(msg: @[u8]) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line(msg);
+        1
+    }
+
+    machine checked(path: @[u8], reset: bool) -> i32
+    requires path.length > 0 && |obs|::no_nul(path)
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        transition reset && !is_disposable_name(path) {
+            true -> fail("Only the harness's disposable test-storage.raw may be reset"),
+            false -> blocks? ensure_parent(path, reset)
+        }
+    }
+
+    machine ensure_parent(path: @[u8], reset: bool) -> i32
+    requires path.length > 0 && |obs|::no_nul(path)
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let plen: u64 = parent_len(path);
+        match plen > 0 {
+            true -> {
+                let pslice: @[u8] = @path[0..plen];
+                _ = blocks? |fs|::Filesystem::create_dir_all(pslice as + |paths|::Path);
+            },
+            false -> {}
+        };
+        blocks? inspect_target(path, reset)
+    }
+
+    machine inspect_target(path: @[u8], reset: bool) -> i32
+    requires path.length > 0 && |obs|::no_nul(path)
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let meta_res: |fs|::MetadataResult = blocks? |fs|::Filesystem::symlink_metadata(path as + |paths|::Path);
+        transition meta_res {
+            |fs|::MetadataResult::Ok { meta } -> match meta.kind {
+                |fs|::FileKind::Symlink -> fail("Lab disk image must not be a symlink"),
+                |fs|::FileKind::File -> match reset {
+                    true -> blocks? create_and_fill(path),
+                    false -> match meta.length == 4194304 {
+                        true -> 0,
+                        false -> fail("Expected a 4194304-byte lab disk image")
+                    }
+                },
+                _ -> fail("Lab disk image must be a regular file")
+            },
+            |fs|::MetadataResult::Error { kind } -> match kind {
+                |fs|::ErrorKind::NotFound -> blocks? create_and_fill(path),
+                _ -> fail("Failed to query lab disk image metadata")
+            }
+        }
+    }
+
+    machine create_and_fill(path: @[u8]) -> i32
+    requires path.length > 0 && |obs|::no_nul(path)
+    blocks?
+    reaches |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let cr: |fs|::OpenResult = blocks? |fs|::Filesystem::create(path as + |paths|::Path);
+        transition cr {
+            |fs|::OpenResult::Ok { file } -> {
+                let ok: bool = blocks? write_all_zero_disk(file);
+                _ = blocks? |fs|::Filesystem::close(file);
+                match ok {
+                    true -> blocks? verify_size(path),
+                    false -> fail("Failed to write 4 MiB lab disk image")
+                }
+            },
+            |fs|::OpenResult::Error { .. } -> fail("Failed to create lab disk image")
+        }
+    }
+
+    machine verify_size(path: @[u8]) -> i32
+    requires path.length > 0 && |obs|::no_nul(path)
+    blocks?
+    reaches |proc_auth|::StandardError + |fs_auth|::FilesystemMetadataQuery {
+        let meta_res: |fs|::MetadataResult = blocks? |fs|::Filesystem::symlink_metadata(path as + |paths|::Path);
+        transition meta_res {
+            |fs|::MetadataResult::Ok { meta } -> match meta.kind {
+                |fs|::FileKind::File -> match meta.length == 4194304 {
+                    true -> 0,
+                    false -> fail("Expected a 4194304-byte lab disk image")
+                },
+                _ -> fail("Lab disk image must be a regular file")
+            },
+            |fs|::MetadataResult::Error { .. } -> fail("Failed to verify lab disk image size")
+        }
+    }
+}
+
+machine self_test() -> bool
+reaches none {
+    is_disposable_name("build/boot-harness-rs/test-storage.raw")
+        && is_disposable_name("C:\\cathedral\\test-storage.raw")
+        && is_disposable_name("test-storage.raw")
+        && !is_disposable_name("build/boot-harness-rs/persistent.raw")
+        && parent_len("/tmp/a/test-storage.raw") == 6
+        && parent_len("test-storage.raw") == 0
+}
+
+public machine main()
+blocks?
+reaches |proc_auth|::ProcessArguments
+    + |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |proc_exit|::ProcessExit
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataQuery
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    let code: i32 = blocks? dispatch();
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine usage() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: disk-image --self-test | <path> [--reset]");
+        2
+    }
+
+    machine dispatch() -> i32
+    blocks?
+    reaches |proc_auth|::ProcessArguments
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        mutable a1: ArgBuf;
+        transition read_arg_status(1, @mutable a1) == 1 {
+            true -> {
+                let s1: @[u8] = @a1.bytes[0..clamp_u64(a1.len, 4096)];
+                mutable a2: ArgBuf;
+                let st2: u8 = read_arg_status(2, @mutable a2);
+                match bytes_eq(s1, "--self-test") {
+                    true -> match st2 == 0 {
+                        true -> match self_test() {
+                            true -> { |console|::Console::write_line("self-test ok"); 0 },
+                            false -> { |stderr|::ErrorConsole::write_line("self-test failed"); 1 }
+                        },
+                        false -> usage()
+                    },
+                    false -> match st2 == 0 {
+                        true -> blocks? prepare_disk(s1, false),
+                        false -> match st2 == 1 {
+                            true -> {
+                                mutable a3: ArgBuf;
+                                let st3: u8 = read_arg_status(3, @mutable a3);
+                                match st3 == 0 && bytes_eq(@a2.bytes[0..clamp_u64(a2.len, 4096)], "--reset") {
+                                    true -> blocks? prepare_disk(s1, true),
+                                    false -> usage()
+                                }
+                            },
+                            false -> usage()
+                        }
+                    }
+                }
+            },
+            false -> usage()
+        }
+    }
+}

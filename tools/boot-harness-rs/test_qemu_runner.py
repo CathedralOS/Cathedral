@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import binascii
 import json
 import pathlib
-import platform
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import capture  # noqa: E402
@@ -59,8 +61,42 @@ sys.exit(2 if mode == "bad-exit" else 0)
 """
 
 
+def _decode_png_rgb(data: bytes) -> tuple[int, int, bytes]:
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "missing PNG signature"
+    pos = 8
+    width = height = 0
+    idat_parts: list[bytes] = []
+    saw_iend = False
+    while pos < len(data):
+        length = struct.unpack_from(">I", data, pos)[0]
+        kind = data[pos + 4 : pos + 8]
+        payload = data[pos + 8 : pos + 8 + length]
+        crc = struct.unpack_from(">I", data, pos + 8 + length)[0]
+        expected_crc = binascii.crc32(kind + payload) & 0xFFFFFFFF
+        assert crc == expected_crc, f"CRC mismatch for {kind!r}: {crc:#x} != {expected_crc:#x}"
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, bit_depth, color_type, comp, filt, interlace = struct.unpack(">2I5B", payload)
+            assert (bit_depth, color_type, comp, filt, interlace) == (8, 2, 0, 0, 0)
+        elif kind == b"IDAT":
+            idat_parts.append(payload)
+        elif kind == b"IEND":
+            assert length == 0
+            saw_iend = True
+            break
+    assert saw_iend and pos == len(data), "trailing bytes or missing IEND"
+    raw = zlib.decompress(b"".join(idat_parts))
+    stride = 1 + width * 3
+    assert len(raw) == height * stride
+    pixels = bytearray()
+    for row in range(height):
+        start = row * stride
+        assert raw[start] == 0
+        pixels.extend(raw[start + 1 : start + stride])
+    return width, height, bytes(pixels)
+
+
 class QemuRunnerTests(unittest.TestCase):
-    @unittest.skipUnless(platform.system() in ("Linux", "Darwin"), "native qemu-runner binds Linux and macOS targets")
     def test_self_test(self) -> None:
         tool = omega_tool.ensure_native_tool("qemu-runner")
         res = subprocess.run(
@@ -71,6 +107,30 @@ class QemuRunnerTests(unittest.TestCase):
             check=True,
         )
         self.assertIn("self-test ok", res.stdout)
+
+    def test_save_png_round_trip_multi_block_and_negative_twins(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out = pathlib.Path(td)
+            # 180x140x3 = 75,600 bytes (> 65,535 stored DEFLATE block ceiling -> multi-block IDAT).
+            width, height = 180, 140
+            pixels = bytes(((i * 37 + (i // 3) * 13) & 0xFF) for i in range(width * height * 3))
+            capture.save_png(out, width, height, pixels, "multi.png")
+            dec_w, dec_h, dec_pixels = _decode_png_rgb((out / "multi.png").read_bytes())
+            self.assertEqual((dec_w, dec_h), (width, height))
+            self.assertEqual(dec_pixels, pixels)
+
+            # Small 3x2 image.
+            small = bytes(range(18))
+            capture.save_png(out, 3, 2, small, "small.png")
+            sw, sh, sp = _decode_png_rgb((out / "small.png").read_bytes())
+            self.assertEqual((sw, sh), (3, 2))
+            self.assertEqual(sp, small)
+
+            # Negative twins: truncated input and zero dimensions must fail closed.
+            with self.assertRaises(RuntimeError):
+                capture.save_png(out, 3, 2, small[:-1], "bad_len.png")
+            with self.assertRaises(RuntimeError):
+                capture.save_png(out, 0, 2, b"", "bad_dim.png")
 
     def test_protocol_pass_and_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as td:

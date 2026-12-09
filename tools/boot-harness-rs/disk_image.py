@@ -1,19 +1,27 @@
 """Dedicated data disk; never attach a host block device or the firmware ESP here."""
+from pathlib import Path
+import subprocess
+
+import omega_tool
+
 SIZE = 4 * 1024 * 1024
 
+
 def prepare(path, reset=False):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if reset and path.name != "test-storage.raw":
-        raise RuntimeError("Only the harness's disposable test-storage.raw may be reset")
-    if path.is_symlink():
-        raise RuntimeError(f"Lab disk image must not be a symlink: {path}")
-    if path.exists() and not path.is_file():
-        raise RuntimeError(f"Lab disk image must be a regular file: {path}")
-    if reset or not path.exists():
-        with path.open("wb" if reset else "xb") as image:
-            image.truncate(SIZE)
-    if not path.is_file() or path.stat().st_size != SIZE:
-        raise RuntimeError(f"Expected a {SIZE}-byte lab disk image: {path}")
+    tool = omega_tool.ensure_native_tool("disk-image")
+    cmd = [str(tool), str(Path(path))]
+    if reset:
+        cmd.append("--reset")
+    result = subprocess.run(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f"disk-image failed (exit {result.returncode})")
+
 
 def arguments(path):
     filename = str(path.resolve()).replace(",", ",,")

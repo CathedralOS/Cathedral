@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
-import platform
 import struct
 import subprocess
 import sys
@@ -13,6 +13,24 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import omega_kernel  # noqa: E402
 import omega_tool  # noqa: E402
+
+_PROFILE_UEFI_X64 = 5
+_ENV_DESC = b"QEMU 8.2.2 q35 -cpu Haswell -m 256M -smp 1 TCG with OVMF.fd\n"
+
+
+def _reference_encode_omginst1(
+    condition: int, vocab: int, fp: bytes, entry_id: int, install_op: int
+) -> bytes:
+    """Reference test oracle for OMGINST1 binary record layout."""
+    env_sha = hashlib.sha256(_ENV_DESC).digest()
+    out = bytearray(b"OMGINST1") + struct.pack("<QBH", 1, condition, vocab) + fp
+    out += struct.pack("<HQQB", _PROFILE_UEFI_X64, entry_id, install_op, 0)
+    if condition == 1:
+        out += struct.pack("<B", 0)
+    out += env_sha
+    for text in (b"source/kernel/boot/uefi/build.omg", b"Cathedral pure-Omega UEFI kernel build"):
+        out += struct.pack("<Q", len(text)) + text
+    return bytes(out)
 
 
 def _synthetic_psi(vocab: int, fp: bytes, op_id: int) -> bytes:
@@ -39,7 +57,6 @@ def _synthetic_psi(vocab: int, fp: bytes, op_id: int) -> bytes:
 
 
 class OmegaKernelToolTests(unittest.TestCase):
-    @unittest.skipUnless(platform.system() in ("Linux", "Darwin"), "native omega-kernel binds Linux and macOS targets")
     def test_self_test(self) -> None:
         tool = omega_tool.ensure_native_tool("omega-kernel")
         res = subprocess.run(
@@ -64,8 +81,8 @@ class OmegaKernelToolTests(unittest.TestCase):
 
             omega_kernel.synthesize_records(psi_path, boot_rec, deliv_rec)
 
-            expected_boot = omega_kernel.encode_omginst1(0, vocab, fp, 1, op_id)
-            expected_deliv = omega_kernel.encode_omginst1(1, vocab, fp, 1, op_id)
+            expected_boot = _reference_encode_omginst1(0, vocab, fp, 1, op_id)
+            expected_deliv = _reference_encode_omginst1(1, vocab, fp, 1, op_id)
             self.assertEqual(boot_rec.read_bytes(), expected_boot)
             self.assertEqual(deliv_rec.read_bytes(), expected_deliv)
 
@@ -77,7 +94,6 @@ class OmegaKernelToolTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 omega_kernel.synthesize_records(bad, tmp / "b.rec", tmp / "d.rec")
 
-    @unittest.skipUnless(platform.system() in ("Linux", "Darwin"), "native omega-kernel binds Linux and macOS targets")
     def test_build_mode_drives_compiler_steps_and_reports_failure(self) -> None:
         tool = omega_tool.ensure_native_tool("omega-kernel")
         vocab = 7
@@ -111,11 +127,11 @@ class OmegaKernelToolTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertEqual(
                 (work / "bootstrap.rec").read_bytes(),
-                omega_kernel.encode_omginst1(0, vocab, fp, 1, op_id),
+                _reference_encode_omginst1(0, vocab, fp, 1, op_id),
             )
             self.assertEqual(
                 (work / "delivery.rec").read_bytes(),
-                omega_kernel.encode_omginst1(1, vocab, fp, 1, op_id),
+                _reference_encode_omginst1(1, vocab, fp, 1, op_id),
             )
             self.assertEqual((work / "out/omega-program.exe").read_bytes(), b"OK")
             log_txt = log_file.read_text(encoding="utf-8")
